@@ -1,0 +1,459 @@
+# Developer Toolbox Design System
+
+> 状态：已确认  
+> 适用范围：Tauri 桌面应用全部 React UI  
+> 平台：Windows-first  
+> 主题：Light / Dark / System  
+> 最后更新：2026-08-18
+
+## 1. 设计定位
+
+这是一个面向开发者的高信息密度桌面工作台。视觉目标是安静、精确、克制，重点突出命令、数据和状态，不使用营销网页式的大标题、渐变背景或装饰性卡片。
+
+参考方向：
+
+- 主要借鉴 Linear 的紧凑信息组织、表面层级、细边框和克制强调色。
+- 辅助借鉴 Raycast 的命令面板、键帽提示、快速操作和高密度控件。
+- 两套参考原本都偏暗色；本项目只吸收其设计方法，重新建立自己的明暗双主题。
+- 不使用参考品牌的名称、标志、专有字体、文案、红色条纹或其他识别性资产。
+
+设计原则：
+
+1. 内容优先：系统数据、命令和任务状态是界面主体。
+2. 层级克制：主要依靠背景层级和 1px 边框，不依赖大阴影。
+3. 强调色稀缺：主色只用于主要操作、选中和焦点。
+4. 状态有语义：成功、警告、错误、信息不能共用主色。
+5. 密度可切换：舒适与紧凑模式共享组件，不创建两套界面。
+6. 明暗对称：组件只消费语义令牌，不为主题写两套业务样式。
+7. 桌面优先：为键盘、鼠标、可调整窗口和高密度数据设计。
+
+## 2. 令牌架构
+
+令牌只保留三层，禁止继续增加中间抽象：
+
+```text
+基础令牌：字体、字号、间距、圆角、尺寸、动效
+→ 语义令牌：background、foreground、primary、border、success 等
+→ 少量专用令牌：sidebar、table、terminal、code
+```
+
+规则：
+
+- 业务组件必须使用语义令牌，禁止直接使用 HEX、RGB、OKLCH 或 Tailwind 固定颜色。
+- Light 与 Dark 只替换语义令牌的值，组件类名保持不变。
+- 新颜色只有在现有语义无法准确表达时才能增加。
+- 不为每个组件创建自己的颜色集合。
+- 终端、编辑器、侧边栏等确有独立表面语义的组件可以使用专用令牌。
+- 令牌实现统一放在 `src/styles/tokens.css`；本文是命名和行为的事实来源。
+
+## 3. 颜色令牌
+
+颜色使用 OKLCH，便于在明暗主题中保持可控的亮度和色相。以下数值是首版基线；调整时必须同时检查普通、Hover、Selected、Focus、Disabled 和语义状态。
+
+### 3.1 Light
+
+```css
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  --background: oklch(0.982 0.004 264);
+  --foreground: oklch(0.215 0.015 264);
+
+  --card: oklch(1 0 0);
+  --card-foreground: var(--foreground);
+  --popover: oklch(1 0 0);
+  --popover-foreground: var(--foreground);
+
+  --primary: oklch(0.56 0.17 264);
+  --primary-foreground: oklch(0.985 0.002 264);
+  --secondary: oklch(0.95 0.008 264);
+  --secondary-foreground: oklch(0.285 0.02 264);
+
+  --muted: oklch(0.955 0.006 264);
+  --muted-foreground: oklch(0.49 0.018 264);
+  --accent: oklch(0.925 0.027 264);
+  --accent-foreground: oklch(0.31 0.08 264);
+
+  --border: oklch(0.89 0.009 264);
+  --input: oklch(0.89 0.009 264);
+  --ring: oklch(0.62 0.15 264);
+
+  --destructive: oklch(0.57 0.21 27);
+  --destructive-foreground: oklch(0.985 0 0);
+  --success: oklch(0.56 0.14 151);
+  --success-foreground: oklch(0.99 0 0);
+  --warning: oklch(0.75 0.15 78);
+  --warning-foreground: oklch(0.28 0.06 60);
+  --info: oklch(0.60 0.14 235);
+  --info-foreground: oklch(0.99 0 0);
+
+  --overlay: oklch(0.16 0.01 264 / 0.42);
+  --selection: oklch(0.86 0.06 264);
+
+  --sidebar: oklch(0.965 0.006 264);
+  --sidebar-foreground: oklch(0.30 0.018 264);
+  --sidebar-muted: oklch(0.52 0.016 264);
+  --sidebar-active: oklch(0.91 0.035 264);
+  --sidebar-active-foreground: oklch(0.30 0.09 264);
+
+  --table-header: oklch(0.965 0.005 264);
+  --table-row-hover: oklch(0.95 0.014 264);
+  --table-row-selected: oklch(0.91 0.035 264);
+
+  --terminal-background: oklch(0.965 0.005 264);
+  --terminal-foreground: oklch(0.22 0.014 264);
+  --terminal-selection: oklch(0.82 0.075 264);
+  --terminal-cursor: var(--primary);
+
+  --code-background: oklch(0.945 0.008 264);
+  --code-foreground: oklch(0.25 0.02 264);
+}
+```
+
+### 3.2 Dark
+
+```css
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --background: oklch(0.16 0.012 264);
+  --foreground: oklch(0.94 0.006 264);
+
+  --card: oklch(0.195 0.014 264);
+  --card-foreground: var(--foreground);
+  --popover: oklch(0.215 0.015 264);
+  --popover-foreground: var(--foreground);
+
+  --primary: oklch(0.69 0.15 264);
+  --primary-foreground: oklch(0.16 0.02 264);
+  --secondary: oklch(0.25 0.018 264);
+  --secondary-foreground: oklch(0.91 0.006 264);
+
+  --muted: oklch(0.235 0.014 264);
+  --muted-foreground: oklch(0.67 0.014 264);
+  --accent: oklch(0.28 0.05 264);
+  --accent-foreground: oklch(0.93 0.015 264);
+
+  --border: oklch(0.30 0.015 264);
+  --input: oklch(0.30 0.015 264);
+  --ring: oklch(0.70 0.14 264);
+
+  --destructive: oklch(0.66 0.19 27);
+  --destructive-foreground: oklch(0.985 0 0);
+  --success: oklch(0.72 0.14 151);
+  --success-foreground: oklch(0.16 0.03 151);
+  --warning: oklch(0.78 0.13 78);
+  --warning-foreground: oklch(0.20 0.04 60);
+  --info: oklch(0.74 0.12 235);
+  --info-foreground: oklch(0.17 0.025 235);
+
+  --overlay: oklch(0.06 0.01 264 / 0.66);
+  --selection: oklch(0.38 0.09 264);
+
+  --sidebar: oklch(0.145 0.011 264);
+  --sidebar-foreground: oklch(0.88 0.008 264);
+  --sidebar-muted: oklch(0.62 0.012 264);
+  --sidebar-active: oklch(0.265 0.045 264);
+  --sidebar-active-foreground: oklch(0.93 0.02 264);
+
+  --table-header: oklch(0.185 0.012 264);
+  --table-row-hover: oklch(0.225 0.02 264);
+  --table-row-selected: oklch(0.27 0.05 264);
+
+  --terminal-background: oklch(0.125 0.01 264);
+  --terminal-foreground: oklch(0.88 0.008 264);
+  --terminal-selection: oklch(0.36 0.09 264);
+  --terminal-cursor: var(--primary);
+
+  --code-background: oklch(0.22 0.014 264);
+  --code-foreground: oklch(0.88 0.008 264);
+}
+```
+
+### 3.3 主题切换
+
+- 设置值只有 `system`、`light`、`dark`。
+- 默认使用 `system`；用户显式选择后保存到应用设置。
+- `system` 使用 `prefers-color-scheme` 解析，并监听系统主题变化。
+- 根节点统一设置 `data-theme="light|dark"`，组件不得自行判断主题。
+- 主题切换不使用大面积过渡动画，避免整屏闪烁。
+- Terminal/Editor 使用专用令牌跟随主题；未来允许增加独立终端配色，但不能覆盖应用通用语义色。
+
+## 4. 字体令牌
+
+不引入品牌专有字体。Windows 使用系统字体，代码使用等宽字体：
+
+```css
+:root {
+  --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", ui-monospace, monospace;
+
+  --text-xs: 0.75rem;    /* 12px：说明、Badge */
+  --text-sm: 0.8125rem;  /* 13px：紧凑表格、状态栏 */
+  --text-base: 0.875rem; /* 14px：应用正文 */
+  --text-lg: 1rem;       /* 16px：分区标题 */
+  --text-xl: 1.25rem;    /* 20px：页面标题 */
+  --text-2xl: 1.5rem;    /* 24px：空状态/关键标题，少量使用 */
+
+  --weight-normal: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+}
+```
+
+规则：
+
+- 默认正文为 14px/1.45，数据表格可使用 13px/1.35。
+- 页面标题不超过 24px；这不是营销网站，不使用 40px 以上标题。
+- 按钮、导航和表头使用 500；主要页面标题使用 600。
+- PID、端口、路径、命令、哈希、代码和时间戳使用等宽字体。
+- 中文、英文和数字混排不手动增加字间距。
+- 禁止整页使用等宽字体。
+
+## 5. 间距、尺寸与圆角
+
+使用 4px 基础网格，保留少量稳定档位：
+
+```css
+:root {
+  --space-1: 0.25rem; /* 4px */
+  --space-2: 0.5rem;  /* 8px */
+  --space-3: 0.75rem; /* 12px */
+  --space-4: 1rem;    /* 16px */
+  --space-5: 1.25rem; /* 20px */
+  --space-6: 1.5rem;  /* 24px */
+  --space-8: 2rem;    /* 32px */
+
+  --radius-xs: 0.25rem; /* 4px */
+  --radius-sm: 0.375rem; /* 6px */
+  --radius-md: 0.5rem;   /* 8px */
+  --radius-lg: 0.75rem;  /* 12px */
+  --radius-full: 9999px;
+
+  --sidebar-width: 15.5rem; /* 248px */
+  --sidebar-collapsed-width: 2.8125rem; /* 45px */
+  --statusbar-height: 1.75rem; /* 28px */
+  --content-padding: 1rem; /* 16px */
+  --control-height: 2.25rem; /* 36px */
+  --table-row-height: 2.25rem; /* 36px */
+}
+
+[data-density="compact"] {
+  --content-padding: 0.75rem;
+  --control-height: 2rem;
+  --table-row-height: 2rem;
+}
+```
+
+规则：
+
+- 默认圆角集中在 6–8px；大面板最多 12px。
+- Pill 只用于 Badge、状态和明确的分段筛选，不用于所有按钮。
+- 卡片内边距通常 12–16px；复杂 Inspector 可用 20–24px。
+- 禁止随意使用不在令牌中的 5px、10px、18px 等间距。
+
+## 6. 层级与阴影
+
+层级顺序：
+
+```text
+background
+→ card / sidebar / table-header
+→ popover / dropdown
+→ dialog + overlay
+```
+
+- 普通 Card、Panel、Table 使用表面色 + 1px `--border`，不使用阴影。
+- Dropdown、Popover 可使用一层柔和阴影。
+- Dialog 使用 Overlay、边框和中等阴影。
+- 禁止多层彩色阴影、发光边框和玻璃拟态。
+- Hover 通过表面色变化表达；不要让组件位移或放大。
+
+建议阴影仅保留：
+
+```css
+:root {
+  --shadow-popover: 0 8px 24px oklch(0.08 0.01 264 / 0.18);
+  --shadow-dialog: 0 18px 48px oklch(0.08 0.01 264 / 0.28);
+}
+```
+
+## 7. 组件规范
+
+### 7.1 AppShell
+
+- 不显示自定义顶部栏；Sidebar 248px、折叠态 45px，底部 StatusBar 28px。
+- 主内容滚动与 Sidebar 滚动相互独立。
+- Sidebar 使用 `--sidebar-*`，不直接复用 Card 背景硬凑层级。
+- 当前导航使用背景 + 前景变化，不依赖左侧彩色粗条。
+- 一级功能可折叠；小工具不全部平铺。
+- 设置路由替换整个主内容容器，使用独立设置导航，不继承主 Sidebar。
+
+### 7.2 Button
+
+| Variant | 背景 | 前景 | 用途 |
+|---|---|---|---|
+| Primary | `--primary` | `--primary-foreground` | 页面唯一主要动作 |
+| Secondary | `--secondary` | `--secondary-foreground` | 普通次要动作 |
+| Outline | transparent + `--border` | `--foreground` | 工具栏和并列动作 |
+| Ghost | transparent | `--foreground` | 行内、图标和低强调动作 |
+| Destructive | `--destructive` | `--destructive-foreground` | 已确认的危险动作 |
+
+- 舒适模式高度 36px，紧凑模式 32px。
+- 图标按钮为正方形，必须提供可访问名称和 Tooltip。
+- 同一区域只保留一个 Primary。
+- Disabled 降低对比度但仍可辨认；不能只移除 Hover。
+
+### 7.3 Input / Select / Search
+
+- 使用 `--card` 或透明背景，边框为 `--input`。
+- Focus 使用 2px `--ring`；不能只改变边框颜色。
+- Placeholder 使用 `--muted-foreground`。
+- 错误状态使用 Destructive 边框和文字，并显示具体原因。
+- 命令面板搜索框可以无外边框，但必须与结果区有分隔线。
+- 标准高度跟随 `--control-height`。
+
+### 7.4 DataGrid / Table
+
+- 表头使用 `--table-header`，行通过 1px 分隔线组织。
+- Hover 使用 `--table-row-hover`，Selected 使用 `--table-row-selected`。
+- Hover 与 Selected 必须能同时区分。
+- 数字右对齐；名称和路径左对齐；状态列保持固定宽度。
+- PID、端口、耗时、大小使用 Tabular Numbers 或等宽字体。
+- 行内危险操作默认隐藏在 More 菜单，除非是当前页面核心动作。
+- 大量数据使用虚拟列表，不能通过缩小字号塞入更多内容。
+
+### 7.5 Card / Panel / Inspector
+
+- Card 使用 `--card` + `--border`，圆角 8px。
+- 工作区优先使用连续 Panel 和分隔线，不把每段内容都包成浮动卡片。
+- Inspector 标题、内容、操作区分层，底部危险操作单独分组。
+- 空状态可以放在 Card 内，但不使用大插画占据主要空间。
+
+### 7.6 CommandPalette
+
+- 使用居中浮层，宽度建议 640–720px，最大高度不超过可用窗口的 70%。
+- 搜索区、结果区、上下文动作区清晰分隔。
+- 选中行使用 `--accent` / `--accent-foreground`。
+- 快捷键使用 Keycap：4px 圆角、等宽字体、`--code-background`。
+- 命令名优先，说明次级，快捷键靠右。
+- 危险命令不能在面板内直接无确认执行。
+
+### 7.7 Dialog / PermissionDialog
+
+- 普通 Dialog 最大宽度 520px；复杂预检/Diff 可扩展到 720px。
+- 标题明确动作，正文明确对象和影响。
+- Footer 右对齐：取消在前，确认在后。
+- 危险操作使用 Destructive，不把危险按钮伪装成 Primary。
+- 关闭后焦点返回触发点。
+
+### 7.8 Tabs / Badge / Status
+
+- Tabs 用底边或表面色表达选中，不同时使用多个强调方式。
+- Badge 高度 20–24px，字号 12px，圆角 4px 或 Pill。
+- Success、Warning、Destructive、Info 分别使用对应语义令牌。
+- 状态不能只靠颜色；必须配合文字或图标。
+
+### 7.9 Terminal / Editor / Code
+
+- Terminal 使用专用背景、前景、选择和光标令牌。
+- 应用 Toolbar 与终端正文视觉分离。
+- 终端标签高度与普通 Tabs 一致，不另建一套尺寸。
+- CodeMirror 主题从通用和 Code tokens 映射，不复制硬编码配色。
+- 行号和非活动文本使用 `--muted-foreground`。
+- 日志级别可使用语义色，但大段正文保持中性前景色。
+
+### 7.10 Toast / Progress / Empty / Error
+
+- Toast 用于短反馈，不承载长错误详情。
+- 长任务在页面或任务中心显示进度、取消和终态。
+- Empty State 包含原因和一个最相关动作，不展示营销式插画。
+- Error State 显示可操作信息和 request ID；技术详情折叠。
+- Loading 优先使用 Skeleton 或局部 Progress，避免全屏 Spinner。
+
+## 8. 交互与动效
+
+```css
+:root {
+  --duration-fast: 120ms;
+  --duration-normal: 180ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+```
+
+- Hover、颜色和边框使用 120ms。
+- Popover、Dialog、折叠使用 180ms。
+- 禁止弹性回弹、持续漂浮、页面级大位移动画。
+- 进度动画不得影响读取数据。
+- `prefers-reduced-motion: reduce` 下关闭非必要位移和缩放。
+
+## 9. 窗口与布局适配
+
+本项目是桌面应用，不设计手机页面。
+
+- 推荐默认窗口：1280×640。
+- 最小支持窗口：960×640。
+- 1100px 以下，Inspector 可以变为抽屉或覆盖面板。
+- Sidebar 可折叠为图标栏，但不使用移动端 Hamburger 导航。
+- 表格列不足时优先隐藏低优先级列或提供横向滚动。
+- Terminal、日志和 Diff 面板必须支持可调整分栏。
+- 不要求浏览器、多移动断点或触摸页面验收。
+
+## 10. 可访问性
+
+- 所有交互元素必须可通过键盘到达。
+- Focus Ring 必须可见，禁止全局 `outline: none`。
+- 图标按钮提供 `aria-label`，纯装饰图标隐藏于辅助技术。
+- Dialog、Popover、Menu 使用 Radix 的焦点和键盘语义。
+- 文本、图标和状态保持足够对比度。
+- 状态不只依靠颜色。
+- 快捷键展示与实际命令注册保持一致。
+
+这些是代码规范。当前前端验收不要求浏览器、截图或端到端测试；必须通过 pnpm 的 TypeScript 检查和生产编译。
+
+## 11. Do / Don't
+
+### Do
+
+- 使用语义令牌实现所有颜色和主题。
+- 用表面层级、边框和间距建立结构。
+- 保持 13–14px 高密度应用正文。
+- 为命令、路径、端口和快捷键使用等宽字体。
+- 同时实现 Default、Hover、Focus、Selected、Disabled 和 Error 状态。
+- 让主要操作稀缺且明确。
+
+### Don't
+
+- 不复制 Linear、Raycast 或其他品牌的标志性资产。
+- 不在业务组件硬编码 `text-slate-*`、`bg-zinc-*`、HEX 或 RGB。
+- 不混用多套圆角、阴影和间距系统。
+- 不使用大面积渐变、玻璃拟态、霓虹发光和营销式 Hero。
+- 不把每一块内容都做成悬浮 Card。
+- 不在一个视图放置多个同等权重的 Primary Button。
+- 不用颜色替代文字状态。
+- 不为了“更酷”牺牲表格密度、可读性和键盘效率。
+
+## 12. 前端实现验收
+
+UI 实现后的强制验收仅为：
+
+```bash
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm build
+```
+
+其中 `pnpm build` 必须包含 TypeScript 构建检查与 Vite 生产构建，执行结果零错误。无需浏览器、Playwright、WebdriverIO、截图对比或人工多断点验收。
+
+代码审查仍需确认：
+
+- 只使用语义令牌。
+- Light/Dark 均由同一组件规则映射。
+- 组件状态齐全。
+- 没有引入新的任意颜色、间距或圆角。
+- 没有混入其他品牌身份。
+
+## 13. 参考来源
+
+本规范由项目自身需求制定，视觉方法参考 `awesome-design-md` 中的 Linear 与 Raycast 资料，并已去除品牌专属元素。参考文件只作为灵感来源，不是项目运行依赖。

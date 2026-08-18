@@ -1,0 +1,1 @@
+{"main-window":{"identifier":"main-window","description":"Main window with no frontend IPC permissions until a feature requires them.","local":true,"windows":["main"],"permissions":[]}}

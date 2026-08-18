@@ -1,0 +1,482 @@
+# 后端技术规范
+
+> 技术基线：Rust + Tauri 2 + Tokio  
+> 适用范围：`src-tauri/`、提权 Helper 与后续 Rust sidecar  
+> 目标平台：Windows-first  
+> 最后更新：2026-08-18
+
+## 1. 规范用语
+
+- **必须/禁止**：合并前必须满足；例外需要 ADR 或明确批准。
+- **应该/不应该**：默认遵循；偏离必须记录依据。
+- **可以**：按具体模块选择。
+
+本文规定 Rust 后端的模块边界、IPC、任务、数据库、Windows 集成、安全和测试要求。跨端交付规则见 [Rust + React + Tauri 最佳实践规范](./04-rust-react-tauri-best-practices.md)。
+
+## 2. 后端职责
+
+Rust 后端负责：
+
+- 系统、进程、端口、终端、SSH、网络、文件和 Windows API 操作。
+- 验证来自 WebView、文件、网络和子进程的所有输入。
+- 业务规则、权限判断、危险操作保护和审计上下文。
+- SQLite、migration、Repository 和事务。
+- Credential Manager/DPAPI 密钥访问。
+- 长任务、子进程、Channel、取消、超时、退出和资源回收。
+- 结构化错误、日志、诊断与可测试的平台抽象。
+
+Tauri Command 只是 IPC 适配器，不是业务层。
+
+## 3. 推荐目录与依赖方向
+
+```text
+src-tauri/src/
+├── commands/                    # DTO 转换、调用 application service
+├── modules/
+│   └── <feature>/
+│       ├── application.rs       # 用例编排
+│       ├── domain.rs            # 规则和值对象
+│       ├── dto.rs               # IPC DTO（如不集中放置）
+│       ├── repository.rs        # trait
+│       └── service.rs
+├── domain/                      # 真正跨模块的稳定领域类型
+├── infrastructure/
+│   ├── db/
+│   ├── logging/
+│   ├── secrets/
+│   └── config/
+├── platform/
+│   └── windows/
+├── tasks/
+│   ├── registry.rs
+│   ├── lifecycle.rs
+│   └── progress.rs
+├── error.rs
+├── app.rs
+├── lib.rs
+└── main.rs                      # 只调用库入口
+```
+
+依赖只能朝内：
+
+```text
+commands → application → domain/ports
+infrastructure/platform → domain ports 的实现
+domain 不依赖 Tauri、SQLx、windows-rs 或具体 UI DTO
+```
+
+规则：
+
+- `commands` 禁止直接写 SQL 或直接堆放 Win32 调用。
+- 模块之间通过明确 service/port 交互，不直接访问对方数据库表实现。
+- `platform/windows` 封装 Win32 细节并转换为项目领域错误。
+- 公共抽象必须来自真实复用，不预先建立巨型 `common` crate。
+- `main.rs` 不包含业务逻辑，核心初始化放在可测试的 `lib.rs/app.rs`。
+
+## 4. Rust 代码规范
+
+### 4.1 基线
+
+- 使用固定的 stable 工具链、`rustfmt` 和 Clippy。
+- `Cargo.toml` 声明 `rust-version`，`Cargo.lock` 必须提交。
+- CI 使用 `cargo ... --locked`。
+- 新代码不得引入 Clippy warning；禁止大范围 `#[allow]`。
+- 生产路径禁止 `unwrap()`、`expect()` 和无说明 `panic!()`；仅对编译期/启动期绝对不变量谨慎使用。
+- `unsafe` 默认禁止；确需使用时封装为最小模块，写出 Safety invariant 并提供针对性测试。
+- 对外类型和公开业务函数应有说明其约束的文档注释。
+
+### 4.2 类型设计
+
+- PID、端口、Task ID、Session ID、路径 Scope 等使用 Newtype 或语义类型。
+- 非法状态尽量不可表示；用 Enum 表达生命周期，不用多个互相矛盾的布尔值。
+- DTO、领域模型、数据库模型和 Windows 原始类型分离。
+- 路径使用 `Path`/`PathBuf`，只在 IPC 边界转换字符串。
+- 时间、大小和持续时间必须携带单位语义。
+- 敏感值使用包装类型，并确保 `Debug`/`Display` 不输出明文。
+
+示例：
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct TaskId(uuid::Uuid);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskState {
+    Starting,
+    Running,
+    Cancelling,
+    Completed,
+    Failed,
+    Cancelled,
+}
+```
+
+## 5. 类型化 IPC 契约
+
+### 5.1 单一事实来源
+
+- Rust Request/Response/Event/Error DTO 是 IPC 契约事实来源。
+- 使用 Serde + Specta/tauri-specta v2 生成 TypeScript bindings。
+- 生成文件必须提交或在构建中可确定地产生；CI 验证无漂移。
+- 禁止 Rust 和 TypeScript 各自维护一份同义 DTO。
+- 契约变更必须与调用方、Mock、测试在同一垂直切片中提交。
+
+### 5.2 Command 设计
+
+一个 Command 只代表一个业务动作：
+
+```rust
+#[tauri::command]
+#[specta::specta]
+pub async fn list_processes(
+    state: tauri::State<'_, AppState>,
+    request: ListProcessesRequest,
+) -> Result<ListProcessesResponse, AppErrorDto> {
+    state.processes.list(request).await.map_err(Into::into)
+}
+```
+
+必须：
+
+- 输入 DTO 有长度、范围、枚举和业务约束校验。
+- 输出 DTO 只暴露 UI 所需数据。
+- Command 保持薄，委托 Application Service。
+- 写操作记录 request ID、目标摘要和结果，不记录敏感值。
+- 危险操作具备明确的确认令牌/预检结果或等价保护。
+
+禁止：
+
+```rust
+execute_shell(command: String)
+read_any_file(path: String)
+execute_sql(sql: String)
+set_registry(path: String, name: String, value: String)
+```
+
+应改为固定语义命令、结构化参数和服务端白名单，例如 `terminate_process`、`read_selected_log`、`update_user_environment_variable`。
+
+### 5.3 统一错误
+
+内部错误保留错误链，对 IPC 只暴露稳定、安全的结构：
+
+```rust
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppErrorDto {
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+    pub request_id: String,
+    pub field: Option<String>,
+}
+```
+
+规则：
+
+- `code` 稳定、可枚举，如 `process.not_found`、`permission.denied`。
+- `message` 面向用户但不作为程序分支依据。
+- 内部错误链写入 tracing，并通过 request ID 关联。
+- 错误不得包含密钥、完整环境变量、密码、Authorization Header 或不必要的绝对路径。
+- `retryable` 由后端按操作语义给出；危险写操作通常为 `false`。
+- 禁止返回 `format!("{err:?}")` 给前端。
+
+## 6. IPC 机制与背压
+
+| 数据形态 | 使用方式 |
+|---|---|
+| 一次请求/响应 | Command |
+| 有序、持续、高吞吐数据 | Tauri Channel |
+| 低频窗口/应用通知 | 定向 Event |
+
+流式任务必须：
+
+- 使用有界 `tokio::sync::mpsc` 或等价有界队列。
+- 定义队列满时的策略：等待、合并、丢弃可替代进度，或终止并报错。
+- 对不可丢数据（终端正文、文件内容）实施背压，不得静默丢弃。
+- 对可合并数据（进度百分比、资源采样）只保留最新值。
+- 按合理字节数/时间窗批量发送，禁止每字节一次 Channel send。
+- Channel 断开视为消费者离开，触发取消或进入明确的无消费者策略。
+- 不使用全局 Event 广播终端/日志主数据流。
+
+## 7. 任务与资源生命周期
+
+### 7.1 TaskRegistry
+
+所有跨 Command 生命周期的任务必须注册：
+
+```text
+TaskId
+├── owner（窗口/功能/会话）
+├── task_type
+├── state
+├── started_at / updated_at
+├── CancellationToken
+├── JoinHandle / TaskTracker 归属
+├── resource handles
+└── progress / last_error
+```
+
+必须提供统一能力：启动、查询、取消、等待终止、清理完成记录。
+
+### 7.2 取消
+
+- 使用 `CancellationToken` 传播取消。
+- 长循环在每个有界工作单元检查取消。
+- I/O 使用 `tokio::select!` 同时等待取消与操作完成。
+- 取消是状态转换，不等同于直接丢弃 Handle。
+- 子进程先请求正常退出，超过 grace period 后才强制终止。
+- 前端取消必须调用后端，不得只关闭 Dialog。
+- 取消接口本身应幂等：任务已结束时返回当前终态。
+
+### 7.3 超时
+
+- 所有外部网络连接、DNS、SSH 握手、Helper 调用和等待子进程退出都必须有超时。
+- 超时值集中配置并按操作类型命名，禁止散落 magic number。
+- 超时后继续执行是否安全必须明确；必要时触发取消和资源回收。
+- 用户可配置的超时必须设合理上下界。
+
+### 7.4 资源清理与退出
+
+资源所有者必须明确并实现 Drop/显式 shutdown：
+
+- PTY 与子进程
+- SSH 会话和隧道
+- 文件 watcher 与日志 Tail
+- TCP listener、临时 HTTP 服务
+- Tauri listener/channel
+- 数据库连接池
+- 全局快捷键与托盘资源
+
+应用退出流程：
+
+```text
+停止接受新任务
+→ 广播 CancellationToken
+→ 请求子进程/服务正常退出
+→ TaskTracker 等待（有总超时）
+→ flush 日志与数据库
+→ 超时资源强制回收并记录
+→ 退出
+```
+
+禁止在 `Drop` 中执行不可控的长阻塞等待。
+
+## 8. 幂等与并发
+
+- `cancel_task`、`stop_service`、`close_session` 等停止动作必须幂等。
+- 可能被双击或重试的写操作使用 request/mutation ID，或通过领域唯一约束实现幂等。
+- 创建临时服务、终端和隧道前检查重复业务键与端口占用。
+- 禁止跨 `.await` 持有 `std::sync::MutexGuard`、数据库事务或全局写锁。
+- 异步共享状态优先缩短锁区；可用消息传递时不共享可变状态。
+- 不因方便把整个 `AppState` 放入一个大 Mutex。
+- 明确并发上限：文件哈希、网络探测、进程采样、`spawn_blocking` 均应由 Semaphore 或工作池限制。
+
+## 9. 阻塞操作隔离
+
+不得在 Tokio async worker 上直接运行：
+
+- 阻塞 Win32 API 或 COM 调用。
+- 大文件同步哈希、压缩、解压。
+- CPU 密集解析、图片处理。
+- 同步数据库/第三方库调用。
+
+策略：
+
+- 短异步 I/O 使用 Tokio API。
+- 有界阻塞任务使用 `spawn_blocking`，并通过 Semaphore 限制并发。
+- 持续 CPU 工作使用专用线程池；不能假设 abort 能停止已开始的 `spawn_blocking`。
+- 每个阻塞工作单元要足够小，使其能在单元之间检查取消。
+- 记录队列等待时间和执行时间，发现线程池饱和。
+
+## 10. 数据库规范
+
+### 10.1 所有权
+
+- 仅 Rust Repository 访问 SQLx，前端不得执行 SQL。
+- 每个模块通过 Repository trait 使用数据，不暴露连接池给 Command。
+- SQL 使用 SQLx 查询宏或显式映射；禁止动态拼接用户输入。
+- 可筛选字段、排序字段使用枚举白名单映射。
+
+### 10.2 连接与事务
+
+- SQLite 使用受控的小连接池，依据 WAL 和实际负载设置，不盲目增大。
+- 启用 WAL、foreign keys、busy timeout。
+- 写事务短小；禁止事务中等待网络、用户输入或长文件操作。
+- 对 `SQLITE_BUSY` 做有限、可观测的策略，不无限重试。
+- 批量写入使用事务和批处理。
+- 数据库文件位于 Tauri app data 目录，不依赖当前工作目录。
+
+### 10.3 Migration
+
+- 只追加 migration；已经发布的 migration 禁止修改内容。
+- migration 文件带单调版本和清晰名称。
+- 迁移前评估备份与失败恢复，破坏性变更采用 expand/migrate/contract。
+- CI 必测空库创建和支持版本升级。
+- 启动迁移失败时阻止相关写操作，并提供安全诊断，不带病运行。
+- FTS 索引可重建；主业务数据不可依赖 FTS 表作为唯一副本。
+
+## 11. Windows-first 平台规范
+
+- Windows 深度能力放在 `platform/windows`，通过 trait 暴露给 Application Service。
+- 首版优先支持明确的 Windows 版本/架构矩阵，并在 CI 或实机中验证。
+- Windows 路径比较考虑大小写、前缀、UNC、长路径、重解析点和规范化差异。
+- 注册表区分用户/系统 Hive 与 32/64 位视图。
+- 服务、进程和端口操作必须保留原始系统错误码用于内部诊断。
+- COM 初始化和线程模型由适配器显式管理。
+- 字符串边界正确处理 UTF-16，不用有损转换做授权判断。
+- 未来跨平台通过新增 adapter 实现，不在 Windows 代码中强行抽象最小公分母。
+
+## 12. 文件与路径安全
+
+任何来自前端、剪贴板、拖放、配置或网络的路径均不可信。
+
+必须：
+
+- 明确操作允许的逻辑 Scope，而非只判断字符串前缀。
+- 规范化并检查父目录、符号链接/重解析点、UNC 与设备路径。
+- 将选择路径和使用路径尽量绑定在同一受控流程，降低 TOCTOU 风险。
+- 创建文件使用安全的存在策略，禁止意外覆盖。
+- 临时文件放入应用专用临时目录，权限受限，退出/过期时清理。
+- 解压时拒绝 Zip Slip、绝对路径和越界条目。
+- 删除优先可恢复；不可恢复操作必须预检和确认。
+
+禁止把 `canonicalize().starts_with(root)` 当作所有 Windows 场景的唯一安全策略，需结合具体操作和重解析点策略。
+
+## 13. 系统命令、子进程与 SSH
+
+- 优先调用明确 executable 和结构化 args，不通过 Shell 拼接字符串。
+- executable 来源必须可信：系统路径、固定 sidecar 或用户明确选择的文件。
+- 不依赖当前 PATH 解析高权限 Helper。
+- 参数逐项传递，不把整条命令交给 `cmd /C` 或 PowerShell。
+- 工作目录、环境变量和继承 Handle 必须明确设置。
+- stdout/stderr 有界读取，防止子进程因管道塞满死锁。
+- 子进程归属 TaskRegistry，应用退出必须处理。
+- SSH 首次连接必须确认主机指纹，禁止默认接受未知 Host Key。
+- 日志中对命令参数按敏感字段策略脱敏。
+
+## 14. Tauri 安全配置
+
+### 14.1 Capabilities 与 Scopes
+
+- 按窗口和功能拆分 Capability 文件，不使用一个“全能力”默认文件。
+- 只授予实际使用的 Command/插件权限。
+- 应用自定义 Command 也必须生成/维护明确的 Permission 或 Permission Set，并由目标窗口 Capability 引用；不能只注册进 `invoke_handler` 就视为授权设计完成。
+- 文件、Shell、HTTP、Dialog 等插件 Scope 必须最小化。
+- 不为远程 URL 开放 Tauri API；若未来确需使用，单独威胁建模和 ADR。
+- 多个 Capability 作用于同一窗口时要审查权限合并结果。
+- 自定义 Command 内仍必须执行对象级授权，Capability 不是输入校验替代品。
+
+### 14.2 CSP
+
+- CSP 必须启用且尽可能严格。
+- 脚本和组件资源随应用打包，禁止 CDN 脚本。
+- `connect-src`、`img-src` 等只开放真实需要的协议和源。
+- 禁止为调试长期保留宽泛 `unsafe-eval` 或 `*`。
+- 加载不可信文件时不得将其作为可执行 HTML 注入 WebView。
+
+### 14.3 提权 Helper
+
+主程序保持普通权限。Helper 必须：
+
+- 只实现版本化、枚举化、可审计的高权限动作。
+- 不接受任意 Shell、任意注册表路径或任意文件写入。
+- 校验调用方、协议版本、请求新鲜度和参数范围。
+- 固定可信安装路径并进行签名/完整性验证策略设计。
+- 使用最小权限和短生命周期，完成动作后退出。
+- 返回结构化结果；敏感日志进入受控位置。
+- 对服务、系统环境变量、Hosts 等操作提供预检、备份和恢复数据。
+
+## 15. 密钥与隐私
+
+- 密钥使用 Windows Credential Manager 或 DPAPI 保护。
+- SQLite 只保存凭据引用 ID 与非敏感元数据。
+- 敏感包装类型不得派生会泄漏内容的 `Debug`。
+- tracing 字段、panic、错误链、导出诊断包必须脱敏。
+- 剪贴板历史遵循暂停、忽略应用、自动过期、本地加密和一键清除策略。
+- 上传文件、日志或系统信息到第三方前必须获得单独确认。
+- 凭据读取接口只在实际使用时返回给 Rust 内部调用方，不返回 React。
+
+## 16. 日志与可观测性
+
+结构化日志至少包含：
+
+- `request_id` 或 `task_id`
+- module/action
+- duration
+- outcome/error_code
+- 必要时包含 process/session ID，但避免敏感路径和内容
+
+规则：
+
+- 正常用户错误不记录为 panic。
+- 高频循环不逐条写 INFO；使用采样、聚合或 DEBUG。
+- 记录任务启动、取消请求、取消完成、强制终止和清理失败。
+- 日志滚动、有大小/保留上限，可由用户清理。
+- 导出诊断包前生成内容清单并二次脱敏。
+
+## 17. 测试策略
+
+### 17.1 分层测试
+
+| 层 | 测试重点 |
+|---|---|
+| Domain 单元测试 | 纯规则、状态机、解析、校验 |
+| Application 测试 | 使用 Fake Repository/Platform 验证用例 |
+| Infrastructure 集成测试 | SQLite migration、Repository、密钥适配器 |
+| Command 契约测试 | DTO、错误码、类型生成 |
+| Windows 实机测试 | 服务、进程、端口、ConPTY、提权 |
+| 生命周期测试 | 取消、超时、重复关闭、异常退出 |
+
+### 17.2 可测试设计
+
+- 时钟、文件系统、平台 API、进程启动器和网络客户端通过窄 trait 注入。
+- Mock/Fake 必须保留失败、延迟和取消语义，不只是返回成功。
+- 不为了测试把内部所有实现公开；测试稳定业务接口。
+- 对 Win32 错误做映射测试，保留错误码但不依赖本地语言错误字符串。
+- 并发测试设置确定的同步点，避免用长 `sleep` 猜时序。
+
+## 18. 后端完成定义（Definition of Done）
+
+一个后端切片只有同时满足以下条件才算完成：
+
+- Command 薄且输入在 Rust 端完整校验。
+- IPC 类型已生成，前端没有手写重复 DTO。
+- 统一错误码、request/task ID 和脱敏日志完整。
+- 长任务注册 TaskRegistry，可取消、可超时、可等待退出。
+- 队列有界且背压/丢弃策略明确。
+- 资源在成功、失败、取消、窗口关闭和应用退出路径均被清理。
+- 写操作具备幂等或明确的重复请求处理。
+- 数据库改动有 migration、升级测试和失败策略。
+- Capability/Scope/CSP 为最小权限。
+- Domain/Application 测试与必要的 Windows 冒烟测试通过。
+- `fmt`、Clippy、test、bindings drift check 全部通过。
+
+## 19. 代码审查检查清单
+
+- [ ] Command 是否包含了本应位于 Service 的业务或平台逻辑？
+- [ ] 是否存在任意 Shell、任意路径、任意 SQL 或宽泛 Capability？
+- [ ] async 路径是否执行阻塞调用或跨 `.await` 持锁？
+- [ ] 任务是否能取消、超时并在应用退出时等待？
+- [ ] Channel/队列是否有界，队列满的语义是否明确？
+- [ ] 子进程、PTY、Listener、Watcher、Socket 是否有唯一所有者和清理路径？
+- [ ] 重试/重复调用是否可能产生重复副作用？
+- [ ] 错误和日志是否可能泄露密钥、Header 或敏感内容？
+- [ ] Migration 是否只追加且测试了旧版本升级？
+- [ ] Windows 路径、权限、UTF-16 和错误码是否处理正确？
+- [ ] 新依赖是否职责明确、版本锁定且没有扩大攻击面？
+
+## 20. 官方参考
+
+- [Tauri：Calling Rust from the Frontend](https://v2.tauri.app/develop/calling-rust/)
+- [Tauri State Management](https://v2.tauri.app/develop/state-management/)
+- [Tauri Security](https://v2.tauri.app/security/)
+- [Tauri Runtime Authority](https://v2.tauri.app/security/runtime-authority/)
+- [Tauri Capabilities](https://v2.tauri.app/security/capabilities/)
+- [Tauri Permissions](https://v2.tauri.app/security/permissions/)
+- [Tauri Command Scopes](https://v2.tauri.app/security/scope/)
+- [Tauri Sidecar](https://v2.tauri.app/develop/sidecar/)
+- [Tokio：Graceful Shutdown](https://tokio.rs/tokio/topics/shutdown)
+- [Tokio `spawn_blocking`](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html)
+- [SQLx Migrations](https://docs.rs/sqlx/latest/sqlx/migrate/)
+- [Cargo：Rust version](https://doc.rust-lang.org/stable/cargo/reference/rust-version.html)
