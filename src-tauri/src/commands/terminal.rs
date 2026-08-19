@@ -103,6 +103,8 @@ pub async fn close_terminal_session(
     state: State<'_, AppState>,
     request: TerminalSessionRequest,
 ) -> AppResult<EmptyResponse> {
+    let session_id = request.session_id.clone();
+    state.files.close_session_scopes(&session_id);
     state.terminal.close(request).await
 }
 

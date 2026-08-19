@@ -272,6 +272,7 @@ pub struct OpenDirectoryScopeRequest {
 pub struct DirectoryScope {
     pub id: String,
     pub root_ref: String,
+    pub initial_ref: String,
     pub display_path: String,
     pub provider_kind: FileProviderKind,
     pub synchronized: bool,
@@ -285,6 +286,33 @@ pub struct ListDirectoryEntriesRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct ResolveDirectoryPathRequest {
+    pub directory_ref: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryLocation {
+    pub directory_ref: String,
+    pub display_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CalculateDirectorySizeRequest {
+    pub entry_ref: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectorySize {
+    pub size_bytes: i64,
+    pub skipped_entries: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct DirectoryEntry {
     pub entry_ref: String,
     pub name: String,
@@ -293,6 +321,13 @@ pub struct DirectoryEntry {
     pub is_symlink: bool,
     pub size_bytes: Option<i64>,
     pub modified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryListing {
+    pub entries: Vec<DirectoryEntry>,
+    pub parent: Option<DirectoryLocation>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

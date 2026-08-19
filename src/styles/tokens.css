@@ -52,8 +52,8 @@
   --session-purple: oklch(0.63 0.16 305);
   --session-rose: oklch(0.65 0.18 12);
 
-  --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "Cascadia Code", "Cascadia Mono", ui-monospace, monospace;
+  --font-sans: "JetBrains Mono Variable", "Microsoft YaHei UI", ui-monospace, monospace;
+  --font-mono: "JetBrains Mono Variable", "Microsoft YaHei UI", ui-monospace, monospace;
   --text-xs: 0.75rem;
   --text-sm: 0.8125rem;
   --text-terminal-tab: 0.625rem;

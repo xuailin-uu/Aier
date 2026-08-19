@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-calculate-directory-size"
+description = "Enables the calculate_directory_size command without any pre-configured scope."
+commands.allow = ["calculate_directory_size"]
+
+[[permission]]
+identifier = "deny-calculate-directory-size"
+description = "Denies the calculate_directory_size command without any pre-configured scope."
+commands.deny = ["calculate_directory_size"]

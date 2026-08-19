@@ -77,7 +77,7 @@ export function createWorkspace(shellKind: ShellKind): TerminalWorkspaceSnapshot
   return {
     schemaVersion: WORKSPACE_SCHEMA_VERSION,
     activeTabId: tab.id,
-    fileTreeWidth: 304,
+    fileTreeWidth: 520,
     tabs: [tab],
   };
 }
@@ -109,7 +109,7 @@ export function normalizeWorkspace(
   });
   return {
     ...value,
-    fileTreeWidth: clamp(value.fileTreeWidth, 240, 520),
+    fileTreeWidth: clamp(value.fileTreeWidth, 360, 720),
     tabs,
     activeTabId:
       tabs.length === 0
@@ -193,7 +193,7 @@ export function reduceWorkspace(
         splitRatio: clamp(action.ratio, 25, 75),
       }));
     case "setFileTreeWidth":
-      return { ...workspace, fileTreeWidth: clamp(action.width, 240, 520) };
+      return { ...workspace, fileTreeWidth: clamp(action.width, 360, 720) };
     case "setPaneCwd":
       return {
         ...workspace,

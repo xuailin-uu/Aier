@@ -276,6 +276,10 @@ TaskId
 | 事件转发线程 | 全应用 1 条，不按会话创建 | `TerminalService` dispatcher |
 | 生命周期阻塞操作 | 最多并发 2 个 | lifecycle semaphore |
 | 文件/Win32 阻塞操作 | 全应用最多并发 4 个；退出时停止接受排队操作 | `AppState` blocking semaphore |
+| 文件浏览目录快照 | 单次最多 50,000 个直接子项；超限返回 `file.directory_entry_limit`，禁止递归汇总 | `FileBrowserService` |
+| 文件夹大小统计 | 用户按需触发；单次最多扫描 100,000 项、最长 5s，不跟随重解析点；Scope 变化或终端关闭时取消 | `FileBrowserService` scope cancellation |
+| 文件路径句柄 | 全应用最多 65,536 个；同 Scope 同路径复用句柄，达到上限返回 `file.entry_handle_limit` | `FileBrowserService` entry registry |
+| 文件目录 Scope | 每个终端会话最多 1 个；初始位置为 Shell 工作目录，浏览边界为对应本地卷根或 WSL 分发根；列表响应显式返回可进入的父目录，会话关闭时释放 Scope、句柄和内存恢复记录 | `FileBrowserService` scope lifecycle |
 | 终端事件队列 | 全应用 64 项；满载时背压生产者 | dispatcher sync channel |
 | PTY 读取批次 | 4KiB；避免大消息进入 Tauri fetch 暂存队列 | reader worker |
 | 命令捕获缓冲 | 每会话 32KiB；超限后不记录该命令并在执行边界清空 | `TerminalSession` |

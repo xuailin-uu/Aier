@@ -182,12 +182,12 @@
 
 ## 4. 字体令牌
 
-不引入品牌专有字体。Windows 使用系统字体，代码使用等宽字体：
+应用统一使用随包自托管的 JetBrains Mono Variable；中文字符回退到 Windows UI 字体，避免缺字：
 
 ```css
 :root {
-  --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "Cascadia Code", "Cascadia Mono", ui-monospace, monospace;
+  --font-sans: "JetBrains Mono Variable", "Microsoft YaHei UI", ui-monospace, monospace;
+  --font-mono: "JetBrains Mono Variable", "Microsoft YaHei UI", ui-monospace, monospace;
 
   --text-xs: 0.75rem;    /* 12px：说明、Badge */
   --text-sm: 0.8125rem;  /* 13px：紧凑表格、状态栏 */
@@ -211,7 +211,7 @@
 - 按钮、导航和表头使用 500；主要页面标题使用 600。
 - PID、端口、路径、命令、哈希、代码和时间戳使用等宽字体。
 - 中文、英文和数字混排不手动增加字间距。
-- 禁止整页使用等宽字体。
+- JetBrains Mono Variable 由 `@fontsource-variable/jetbrains-mono` 自托管，不依赖系统预装或外部字体网络；中文缺字使用 `Microsoft YaHei UI` 回退。
 
 ## 5. 间距、尺寸与圆角
 
@@ -363,7 +363,7 @@ background
 - Terminal 使用专用背景、前景、选择和光标令牌。
 - 应用 Toolbar 与终端正文视觉分离。
 - 终端标签高度与普通 Tabs 一致，不另建一套尺寸。
-- 本地终端工作台采用“顶部标签 + 最多两个左右窗格 + 右侧文件树”的连续 Panel 布局；分隔依靠 1px 边框和可拖动分隔条，不使用浮动卡片拼贴。
+- 本地终端工作台采用“顶部标签 + 最多两个左右窗格 + 右侧文件浏览表格”的连续 Panel 布局；分隔依靠 1px 边框和可拖动分隔条，不使用浮动卡片拼贴。
 - 标签栏首项固定为会话资产容器按钮；资产视图使用响应式 Grid 展示已打开会话和本机可用 Shell，新建会话不得重复挂载已有终端。关闭最后一个标签后保留零会话空状态，不自动创建替代进程。
 - 会话颜色使用 `--session-blue/cyan/green/amber/purple/rose` 与当前表面色混合后填充整个标签背景；`none` 使用普通 Card/Muted 状态。颜色不是 Shell 类型标识，PowerShell、CMD、WSL 使用各自的单色 SVG 图标与文字共同表达。
 - 终端标签只显示 Shell SVG、名称和右侧关闭按钮，内容间距使用 4px、左右内边距使用 4–8px；分屏、关闭当前分屏、重命名、颜色和关闭收纳在右键菜单，禁止额外放置省略号或独立分屏按钮。
@@ -374,7 +374,11 @@ background
 - 活动终端窗格使用低对比度 Primary 内描边；非活动窗格仍可读，不降低正文透明度。
 - WSL 原始模式以 Warning Badge 标记，不伪造命令块或退出码。
 - 多行粘贴预览使用等宽可编辑文本区；会执行内容的 CMD/WSL 确认按钮使用 Warning，不使用普通 Primary 掩盖风险。
-- 文件树保持 30–32px 行高，目录优先、名称省略、完整路径通过 Tooltip/Title 提供；拖放目标只通过 `--accent` 表面变化表达。
+- 文件浏览区使用可直接输入并提交的受控路径栏，上一条/下一条仅遍历最多 50 条会话内路径历史；路径必须由后端在当前授权 Scope 内解析，不允许前端将任意路径转换为文件句柄。
+- 文件表格固定使用 32px 紧凑行高和 13px 字号，常规终端工作区至少容纳 18 行；目录始终优先，并提供名称、修改时间、大小排序。
+- 后端在每次目录列表响应中返回实际可进入的父目录；仅当该值存在时，首行显示 `..` 并允许双击返回。前端禁止通过默认启动目录、盘符文本或路径字符串自行猜测父目录。
+- 文件夹大小只允许点击大小列图标后按需统计，点击后必须立即显示加载反馈；禁止在列表加载或汇总时递归扫描。
+- 文件与目录使用内联 SVG 类型图标，颜色只映射到语义令牌（`--session-*`、`--success`、`--info`、`--muted-foreground`）；名称省略时通过 Tooltip/Title 提供完整路径，拖放目标只通过 `--accent` 表面变化表达。
 - CodeMirror 主题从通用和 Code tokens 映射，不复制硬编码配色。
 - 行号和非活动文本使用 `--muted-foreground`。
 - 日志级别可使用语义色，但大段正文保持中性前景色。

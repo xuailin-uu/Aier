@@ -7,11 +7,13 @@ use tokio::sync::Semaphore;
 
 use crate::app::AppState;
 use crate::contracts::{
-    CreateEntryRequest, DirectoryEntry, DirectoryScope, EmptyResponse, EntryRefRequest,
+    CalculateDirectorySizeRequest, CreateEntryRequest, DirectoryEntry, DirectoryListing,
+    DirectoryLocation, DirectoryScope, DirectorySize, EmptyResponse, EntryRefRequest,
     EntryRefsRequest, FileMutationResult, FileOperationEvent, FileOperationKind,
     FileOperationPayload, FileOperationResponse, FileRecoveryEntry, FormatEntryForTerminalRequest,
     FormattedTerminalPath, ListDirectoryEntriesRequest, OpenDirectoryScopeRequest,
-    RenameEntryRequest, RestoreTrashedEntryRequest, TransferEntriesRequest,
+    RenameEntryRequest, ResolveDirectoryPathRequest, RestoreTrashedEntryRequest,
+    TransferEntriesRequest,
 };
 use crate::error::{AppErrorDto, AppResult};
 use crate::tasks::TaskState;
@@ -56,12 +58,42 @@ pub async fn open_directory_scope(
 pub async fn list_directory_entries(
     state: State<'_, AppState>,
     request: ListDirectoryEntriesRequest,
-) -> AppResult<Vec<DirectoryEntry>> {
+) -> AppResult<DirectoryListing> {
     let service = state.files.clone();
     blocking(
         Arc::clone(&state.blocking_slots),
         "无法读取目录",
         move || service.list_entries(&request.directory_ref),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn resolve_directory_path(
+    state: State<'_, AppState>,
+    request: ResolveDirectoryPathRequest,
+) -> AppResult<DirectoryLocation> {
+    let service = state.files.clone();
+    blocking(
+        Arc::clone(&state.blocking_slots),
+        "无法打开目录",
+        move || service.resolve_directory_path(&request.directory_ref, &request.path),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn calculate_directory_size(
+    state: State<'_, AppState>,
+    request: CalculateDirectorySizeRequest,
+) -> AppResult<DirectorySize> {
+    let service = state.files.clone();
+    blocking(
+        Arc::clone(&state.blocking_slots),
+        "无法统计文件夹大小",
+        move || service.calculate_directory_size(&request.entry_ref),
     )
     .await
 }

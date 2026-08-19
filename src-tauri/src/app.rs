@@ -43,6 +43,7 @@ impl AppState {
         }
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
         self.blocking_slots.close();
+        self.files.shutdown();
         self.terminal.shutdown();
         self.tasks.cancel_all();
         let remaining = deadline.saturating_duration_since(Instant::now());

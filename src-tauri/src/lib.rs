@@ -19,8 +19,9 @@ use tauri_specta::{Builder, collect_commands};
 #[cfg(feature = "desktop")]
 use app::AppState;
 use commands::file_browser::{
-    copy_entries, create_directory, create_file, format_entry_for_terminal, list_directory_entries,
-    list_file_recoveries, move_entries, open_directory_scope, rename_entry, restore_trashed_entry,
+    calculate_directory_size, copy_entries, create_directory, create_file,
+    format_entry_for_terminal, list_directory_entries, list_file_recoveries, move_entries,
+    open_directory_scope, rename_entry, resolve_directory_path, restore_trashed_entry,
     reveal_entry, trash_entries,
 };
 use commands::terminal::{
@@ -51,6 +52,8 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             record_terminal_command,
             open_directory_scope,
             list_directory_entries,
+            resolve_directory_path,
+            calculate_directory_size,
             create_file,
             create_directory,
             rename_entry,

@@ -1,45 +1,66 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Channel } from "@tauri-apps/api/core";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  ChevronDown,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { Channel } from "@tauri-apps/api/core";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronLeft,
   ChevronRight,
+  ChevronsUpDown,
+  Clock3,
   Copy,
-  File,
   FilePlus2,
-  Folder,
   FolderOpen,
   FolderPlus,
-  FolderTree,
   LocateFixed,
+  MoreVertical,
   RefreshCw,
   RotateCcw,
   Scissors,
+  Search,
   TerminalSquare,
   Trash2,
 } from "lucide-react";
-import { ContextMenu } from "radix-ui";
+import { ContextMenu, DropdownMenu } from "radix-ui";
 
 import { commands } from "../../lib/ipc/bindings";
 import type {
   DirectoryEntry,
   DirectoryScope,
   FileConflictStrategy,
-  FileRecoveryEntry,
   FileOperationEvent,
+  FileRecoveryEntry,
   ShellCapabilities,
   ShellKind,
 } from "../../lib/ipc/bindings";
+import {
+  displayBrowserPath,
+  formatFileSize,
+  sortDirectoryEntries,
+  summarizeDirectory,
+  type FileSortKey,
+  type SortDirection,
+} from "./file-browser-model";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { commandData, errorMessage } from "./ipc";
 import { ConfirmDialog, TextPromptDialog } from "./TerminalDialogs";
 
-type FlatEntry = DirectoryEntry & { depth: number; parentRef: string | null; root: boolean };
 type PromptState =
   | { type: "createFile" | "createDirectory"; parentRef: string }
-  | { type: "rename"; entry: FlatEntry }
+  | { type: "rename"; entry: DirectoryEntry }
   | null;
 type ClipboardState = { refs: string[]; mode: "copy" | "cut" } | null;
+type DirectoryLocation = { directoryRef: string; displayPath: string };
+type CalculatedDirectorySize = { sizeBytes: number; skippedEntries: number };
 
 type FileTreeProps = {
   scope: DirectoryScope;
@@ -50,6 +71,9 @@ type FileTreeProps = {
   onTaskEvent: (event: FileOperationEvent) => void;
 };
 
+const MAX_DIRECTORY_HISTORY = 50;
+const FILE_ROW_HEIGHT = 32;
+
 export function FileTree({
   scope,
   sessionId,
@@ -58,18 +82,37 @@ export function FileTree({
   onOpenTerminal,
   onTaskEvent,
 }: FileTreeProps) {
-  const [children, setChildren] = useState<Map<string, DirectoryEntry[]>>(() => new Map());
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set([scope.rootRef]));
-  const [loading, setLoading] = useState<Set<string>>(() => new Set());
-  const [selectedRef, setSelectedRef] = useState(scope.rootRef);
+  const initialLocation = useMemo<DirectoryLocation>(
+    () => ({
+      directoryRef: scope.initialRef,
+      displayPath: displayBrowserPath(scope.displayPath, scope.providerKind),
+    }),
+    [scope.displayPath, scope.initialRef, scope.providerKind],
+  );
+  const [history, setHistory] = useState<DirectoryLocation[]>([initialLocation]);
+  const [historyIndex, setHistoryIndex] = useState(0);
+  const [pathDraft, setPathDraft] = useState(initialLocation.displayPath);
+  const [entries, setEntries] = useState<DirectoryEntry[]>([]);
+  const [parentLocation, setParentLocation] = useState<DirectoryLocation | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [selectedRef, setSelectedRef] = useState<string | null>(null);
+  const [sortKey, setSortKey] = useState<FileSortKey>("name");
+  const [sortDirection, setSortDirection] = useState<SortDirection>("ascending");
+  const [directorySizes, setDirectorySizes] = useState<Map<string, CalculatedDirectorySize>>(
+    () => new Map(),
+  );
+  const [sizeLoadingRef, setSizeLoadingRef] = useState<string | null>(null);
   const [clipboard, setClipboard] = useState<ClipboardState>(null);
   const [prompt, setPrompt] = useState<PromptState>(null);
-  const [deleteEntry, setDeleteEntry] = useState<FlatEntry | null>(null);
-  const [replaceTarget, setReplaceTarget] = useState<FlatEntry | null>(null);
+  const [deleteEntry, setDeleteEntry] = useState<DirectoryEntry | null>(null);
+  const [replaceTarget, setReplaceTarget] = useState<DirectoryEntry | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [sessionRecoveries, setSessionRecoveries] = useState<FileRecoveryEntry[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const requestSequenceRef = useRef(0);
   const queryClient = useQueryClient();
+  const currentLocation = history[historyIndex] ?? initialLocation;
+
   const recoveriesQuery = useQuery({
     queryKey: ["file-recoveries"],
     queryFn: () => commandData(commands.listFileRecoveries()),
@@ -83,101 +126,175 @@ export function FileTree({
     return [...byId.values()].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   }, [recoveriesQuery.data, sessionRecoveries]);
 
-  const loadDirectory = useCallback(async (directoryRef: string) => {
-    setLoading((current) => new Set(current).add(directoryRef));
+  const sortedEntries = useMemo(
+    () => sortDirectoryEntries(entries, sortKey, sortDirection),
+    [entries, sortDirection, sortKey],
+  );
+  const visibleEntries = useMemo<(DirectoryEntry | null)[]>(
+    () => parentLocation ? [null, ...sortedEntries] : sortedEntries,
+    [parentLocation, sortedEntries],
+  );
+  const summary = useMemo(() => summarizeDirectory(entries), [entries]);
+  const virtualizer = useVirtualizer({
+    count: visibleEntries.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => FILE_ROW_HEIGHT,
+    overscan: 12,
+    getItemKey: (index) => visibleEntries[index]?.entryRef ?? "parent-directory",
+  });
+
+  const loadLocation = useCallback(async (location: DirectoryLocation): Promise<boolean> => {
+    const sequence = ++requestSequenceRef.current;
+    setLoading(true);
     try {
-      const entries = await commandData(commands.listDirectoryEntries({ directoryRef }));
-      setChildren((current) => {
-        const next = new Map(current);
-        next.set(directoryRef, entries);
-        return next;
+      const listing = await commandData(
+        commands.listDirectoryEntries({ directoryRef: location.directoryRef }),
+      );
+      if (requestSequenceRef.current !== sequence) return false;
+      setEntries(listing.entries);
+      setParentLocation(listing.parent ? {
+        directoryRef: listing.parent.directoryRef,
+        displayPath: displayBrowserPath(listing.parent.displayPath, scope.providerKind),
+      } : null);
+      setDirectorySizes(new Map());
+      setSelectedRef(null);
+      setPathDraft(location.displayPath);
+      setMessage(null);
+      if (scrollRef.current) scrollRef.current.scrollTop = 0;
+      return true;
+    } catch (error) {
+      if (requestSequenceRef.current === sequence) setMessage(errorMessage(error));
+      return false;
+    } finally {
+      if (requestSequenceRef.current === sequence) setLoading(false);
+    }
+  }, [scope.providerKind]);
+
+  useEffect(() => {
+    setHistory([initialLocation]);
+    setHistoryIndex(0);
+    setPathDraft(initialLocation.displayPath);
+    void loadLocation(initialLocation);
+    return () => {
+      requestSequenceRef.current += 1;
+    };
+  }, [initialLocation, loadLocation, scope.id]);
+
+  const commitLocation = useCallback(
+    async (location: DirectoryLocation) => {
+      if (!(await loadLocation(location))) return;
+      setHistory((current) => {
+        const previous = current.slice(0, historyIndex + 1);
+        if (previous.at(-1)?.directoryRef !== location.directoryRef) previous.push(location);
+        const bounded = previous.slice(-MAX_DIRECTORY_HISTORY);
+        setHistoryIndex(bounded.length - 1);
+        return bounded;
       });
+    },
+    [historyIndex, loadLocation],
+  );
+
+  const goToHistory = useCallback(
+    async (nextIndex: number) => {
+      const location = history[nextIndex];
+      if (!location || nextIndex === historyIndex || !(await loadLocation(location))) return;
+      setHistoryIndex(nextIndex);
+    },
+    [history, historyIndex, loadLocation],
+  );
+
+  const enterDirectory = useCallback(
+    (entry: DirectoryEntry) => {
+      if (!entry.isDirectory || entry.isSymlink || loading) return;
+      void commitLocation({
+        directoryRef: entry.entryRef,
+        displayPath: displayBrowserPath(entry.displayPath, scope.providerKind),
+      });
+    },
+    [commitLocation, loading, scope.providerKind],
+  );
+
+  const enterPath = useCallback(
+    async (path: string) => {
+      if (loading) return;
+      try {
+        const location = await commandData(
+          commands.resolveDirectoryPath({
+            directoryRef: currentLocation.directoryRef,
+            path,
+          }),
+        );
+        await commitLocation({
+          directoryRef: location.directoryRef,
+          displayPath: displayBrowserPath(location.displayPath, scope.providerKind),
+        });
+      } catch (error) {
+        setMessage(errorMessage(error));
+      }
+    },
+    [commitLocation, currentLocation.directoryRef, loading, scope.providerKind],
+  );
+
+  const submitPath = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    await enterPath(pathDraft);
+  };
+
+  const calculateFolderSize = useCallback(async (entry: DirectoryEntry) => {
+    if (loading || sizeLoadingRef || entry.isSymlink || !entry.isDirectory) return;
+    setSizeLoadingRef(entry.entryRef);
+    try {
+      const result = await commandData(commands.calculateDirectorySize({ entryRef: entry.entryRef }));
+      setDirectorySizes((current) => new Map(current).set(entry.entryRef, {
+        sizeBytes: result.sizeBytes,
+        skippedEntries: result.skippedEntries,
+      }));
+      setEntries((current) => current.map((item) =>
+        item.entryRef === entry.entryRef ? { ...item, sizeBytes: result.sizeBytes } : item,
+      ));
       setMessage(null);
     } catch (error) {
       setMessage(errorMessage(error));
     } finally {
-      setLoading((current) => {
-        const next = new Set(current);
-        next.delete(directoryRef);
-        return next;
-      });
+      setSizeLoadingRef((current) => current === entry.entryRef ? null : current);
     }
-  }, []);
+  }, [loading, sizeLoadingRef]);
 
-  useEffect(() => {
-    setChildren(new Map());
-    setExpanded(new Set([scope.rootRef]));
-    setSelectedRef(scope.rootRef);
-    void loadDirectory(scope.rootRef);
-  }, [loadDirectory, scope.id, scope.rootRef]);
-
-  const rootEntry: FlatEntry = useMemo(
-    () => ({
-      entryRef: scope.rootRef,
-      name: scope.displayPath,
-      displayPath: scope.displayPath,
-      isDirectory: true,
-      isSymlink: false,
-      sizeBytes: null,
-      modifiedAt: null,
-      depth: 0,
-      parentRef: null,
-      root: true,
-    }),
-    [scope.displayPath, scope.rootRef],
+  const refreshCurrent = useCallback(
+    () => loadLocation(currentLocation),
+    [currentLocation, loadLocation],
   );
-  const flattened = useMemo(() => flattenTree(rootEntry, children, expanded), [children, expanded, rootEntry]);
-  const virtualizer = useVirtualizer({
-    count: flattened.length,
-    getScrollElement: () => scrollRef.current,
-    estimateSize: () => 30,
-    overscan: 12,
-    getItemKey: (index) => flattened[index]?.entryRef ?? index,
-  });
-
-  const toggle = (entry: FlatEntry) => {
-    if (!entry.isDirectory || entry.isSymlink) return;
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (next.has(entry.entryRef)) next.delete(entry.entryRef);
-      else next.add(entry.entryRef);
-      return next;
-    });
-    if (!children.has(entry.entryRef)) void loadDirectory(entry.entryRef);
-  };
-
-  const refreshAll = useCallback(async () => {
-    await Promise.all([...expanded].map((entryRef) => loadDirectory(entryRef)));
-  }, [expanded, loadDirectory]);
 
   const mutate = useCallback(
     async (operation: () => Promise<unknown>) => {
       try {
         await operation();
         setMessage(null);
-        await refreshAll();
+        await refreshCurrent();
       } catch (error) {
         setMessage(errorMessage(error));
       }
     },
-    [refreshAll],
+    [refreshCurrent],
   );
 
   const runFileOperation = useCallback(
     async (
-      operation: (
-        channel: Channel<FileOperationEvent>,
-      ) => ReturnType<typeof commands.copyEntries>,
+      operation: (channel: Channel<FileOperationEvent>) => ReturnType<typeof commands.copyEntries>,
     ) => {
       const channel = new Channel<FileOperationEvent>();
       channel.onmessage = onTaskEvent;
-      const response = await commandData(operation(channel));
-      return response.result;
+      try {
+        const response = await commandData(operation(channel));
+        return response.result;
+      } finally {
+        channel.onmessage = () => undefined;
+      }
     },
     [onTaskEvent],
   );
 
-  const pasteInto = (target: FlatEntry, conflictStrategy: FileConflictStrategy) => {
+  const pasteInto = (target: DirectoryEntry, conflictStrategy: FileConflictStrategy) => {
     if (!clipboard || !target.isDirectory) return;
     void mutate(async () => {
       const request = {
@@ -196,19 +313,46 @@ export function FileTree({
 
   const restoreRecovery = (recoveryId: string) => {
     void mutate(async () => {
-      await runFileOperation((channel) =>
-        commands.restoreTrashedEntry({ recoveryId }, channel),
-      );
+      await runFileOperation((channel) => commands.restoreTrashedEntry({ recoveryId }, channel));
       setSessionRecoveries((current) => current.filter((item) => item.id !== recoveryId));
       await queryClient.invalidateQueries({ queryKey: ["file-recoveries"] });
     });
   };
 
-  const contextContent = (entry: FlatEntry) => (
+  const currentDirectoryEntry = useMemo<DirectoryEntry>(
+    () => ({
+      entryRef: currentLocation.directoryRef,
+      name: directoryName(currentLocation.displayPath),
+      displayPath: currentLocation.displayPath,
+      isDirectory: true,
+      isSymlink: false,
+      sizeBytes: null,
+      modifiedAt: null,
+    }),
+    [currentLocation],
+  );
+
+  const copyPath = (path: string) => {
+    void navigator.clipboard.writeText(path).catch((error: unknown) => setMessage(errorMessage(error)));
+  };
+
+  const changeSort = (key: FileSortKey) => {
+    if (sortKey === key) {
+      setSortDirection((current) => current === "ascending" ? "descending" : "ascending");
+    } else {
+      setSortKey(key);
+      setSortDirection("ascending");
+    }
+  };
+
+  const contextContent = (entry: DirectoryEntry) => (
     <ContextMenu.Portal>
       <ContextMenu.Content className="context-menu">
         {entry.isDirectory && (
           <>
+            <MenuItem icon={<FolderOpen size={14} />} onSelect={() => enterDirectory(entry)}>
+              进入目录
+            </MenuItem>
             <MenuItem icon={<TerminalSquare size={14} />} onSelect={() => onOpenTerminal(entry)}>
               在此处打开终端
             </MenuItem>
@@ -217,35 +361,41 @@ export function FileTree({
               disabled={!scope.synchronized || !capabilities.cwdTracking || shellKind === "wslDefault"}
               onSelect={() =>
                 void mutate(() =>
-                  commandData(
-                    commands.changeTerminalDirectory({ entryRef: entry.entryRef, sessionId }),
-                  ),
+                  commandData(commands.changeTerminalDirectory({ entryRef: entry.entryRef, sessionId })),
                 )
               }
             >
               设为当前目录
             </MenuItem>
             <ContextMenu.Separator />
-            <MenuItem icon={<FilePlus2 size={14} />} onSelect={() => setPrompt({ type: "createFile", parentRef: entry.entryRef })}>
+            <MenuItem
+              icon={<FilePlus2 size={14} />}
+              onSelect={() => setPrompt({ type: "createFile", parentRef: entry.entryRef })}
+            >
               新建文件
             </MenuItem>
-            <MenuItem icon={<FolderPlus size={14} />} onSelect={() => setPrompt({ type: "createDirectory", parentRef: entry.entryRef })}>
+            <MenuItem
+              icon={<FolderPlus size={14} />}
+              onSelect={() => setPrompt({ type: "createDirectory", parentRef: entry.entryRef })}
+            >
               新建目录
             </MenuItem>
           </>
         )}
-        {!entry.root && (
-          <>
-            <ContextMenu.Separator />
-            <MenuItem onSelect={() => setPrompt({ type: "rename", entry })}>重命名</MenuItem>
-            <MenuItem icon={<Copy size={14} />} onSelect={() => setClipboard({ refs: [entry.entryRef], mode: "copy" })}>
-              复制
-            </MenuItem>
-            <MenuItem icon={<Scissors size={14} />} onSelect={() => setClipboard({ refs: [entry.entryRef], mode: "cut" })}>
-              剪切
-            </MenuItem>
-          </>
-        )}
+        <ContextMenu.Separator />
+        <MenuItem onSelect={() => setPrompt({ type: "rename", entry })}>重命名</MenuItem>
+        <MenuItem
+          icon={<Copy size={14} />}
+          onSelect={() => setClipboard({ refs: [entry.entryRef], mode: "copy" })}
+        >
+          复制
+        </MenuItem>
+        <MenuItem
+          icon={<Scissors size={14} />}
+          onSelect={() => setClipboard({ refs: [entry.entryRef], mode: "cut" })}
+        >
+          剪切
+        </MenuItem>
         {entry.isDirectory && (
           <>
             <MenuItem disabled={!clipboard} onSelect={() => pasteInto(entry, "keepBoth")}>
@@ -264,40 +414,129 @@ export function FileTree({
           </>
         )}
         <ContextMenu.Separator />
-        <MenuItem onSelect={() => void navigator.clipboard.writeText(entry.displayPath)}>复制路径</MenuItem>
+        <MenuItem onSelect={() => copyPath(entry.displayPath)}>复制路径</MenuItem>
         <MenuItem
           icon={<FolderOpen size={14} />}
           onSelect={() => void mutate(() => commandData(commands.revealEntry({ entryRef: entry.entryRef })))}
         >
           在资源管理器中定位
         </MenuItem>
-        {!entry.root && (
-          <MenuItem destructive icon={<Trash2 size={14} />} onSelect={() => setDeleteEntry(entry)}>
-            移到回收站
-          </MenuItem>
-        )}
+        <MenuItem destructive icon={<Trash2 size={14} />} onSelect={() => setDeleteEntry(entry)}>
+          移到回收站
+        </MenuItem>
       </ContextMenu.Content>
     </ContextMenu.Portal>
   );
 
   return (
-    <aside className="file-tree" aria-label="终端目录文件树">
-      <header className="file-tree__header">
-        <div>
-          <strong><FolderTree size={15} />文件</strong>
-          <code title={scope.displayPath}>{scope.displayPath}</code>
-        </div>
-        <button className="icon-button" type="button" title="刷新" onClick={() => void refreshAll()}>
-          <RefreshCw size={15} />
+    <aside className="file-tree" aria-label="终端目录文件浏览器">
+      <div className="file-tree__navigation">
+        <button
+          className="icon-button"
+          type="button"
+          title="上一条路径"
+          aria-label="上一条路径"
+          disabled={loading || historyIndex === 0}
+          onClick={() => void goToHistory(historyIndex - 1)}
+        >
+          <ChevronLeft size={18} />
         </button>
-        <button className="icon-button" type="button" title="新建文件" onClick={() => setPrompt({ type: "createFile", parentRef: scope.rootRef })}>
-          <FilePlus2 size={15} />
+        <button
+          className="icon-button"
+          type="button"
+          title="下一条路径"
+          aria-label="下一条路径"
+          disabled={loading || historyIndex >= history.length - 1}
+          onClick={() => void goToHistory(historyIndex + 1)}
+        >
+          <ChevronRight size={18} />
         </button>
-        <button className="icon-button" type="button" title="新建目录" onClick={() => setPrompt({ type: "createDirectory", parentRef: scope.rootRef })}>
-          <FolderPlus size={15} />
-        </button>
-      </header>
-      {!scope.synchronized && <div className="file-tree__notice">当前 Shell 为原始模式，文件树目录未自动同步</div>}
+        <form className="file-tree__path-form" onSubmit={(event) => void submitPath(event)}>
+          <input
+            value={pathDraft}
+            aria-label="目录路径"
+            spellCheck={false}
+            autoComplete="off"
+            disabled={loading}
+            onChange={(event) => setPathDraft(event.target.value)}
+            onFocus={(event) => event.currentTarget.select()}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                setPathDraft(currentLocation.displayPath);
+                event.currentTarget.blur();
+              }
+            }}
+          />
+          <button className="icon-button" type="submit" title="进入路径" aria-label="进入路径" disabled={loading}>
+            <Search size={17} />
+          </button>
+        </form>
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <button className="icon-button" type="button" title="路径历史" aria-label="路径历史">
+              <Clock3 size={17} />
+            </button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content className="context-menu file-tree__history-menu" align="end">
+              {[...history].reverse().map((location, reverseIndex) => {
+                const index = history.length - reverseIndex - 1;
+                return (
+                  <DropdownItem
+                    key={`${location.directoryRef}-${index}`}
+                    disabled={loading || index === historyIndex}
+                    onSelect={() => void goToHistory(index)}
+                  >
+                    <code title={location.displayPath}>{location.displayPath}</code>
+                  </DropdownItem>
+                );
+              })}
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <button className="icon-button" type="button" title="更多操作" aria-label="更多操作">
+              <MoreVertical size={18} />
+            </button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content className="context-menu" align="end">
+              <DropdownItem icon={<RefreshCw size={14} />} onSelect={() => void refreshCurrent()}>
+                刷新
+              </DropdownItem>
+              <DropdownItem
+                icon={<FilePlus2 size={14} />}
+                onSelect={() => setPrompt({ type: "createFile", parentRef: currentLocation.directoryRef })}
+              >
+                新建文件
+              </DropdownItem>
+              <DropdownItem
+                icon={<FolderPlus size={14} />}
+                onSelect={() => setPrompt({ type: "createDirectory", parentRef: currentLocation.directoryRef })}
+              >
+                新建目录
+              </DropdownItem>
+              <DropdownItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry, "keepBoth")}>
+                粘贴到当前目录
+              </DropdownItem>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+      </div>
+
+      <div className="file-tree__summary" aria-live="polite">
+        {loading ? (
+          <span><RefreshCw className="is-spinning" size={15} />正在读取目录…</span>
+        ) : (
+          <span>
+            共 <strong>{summary.fileCount}</strong> 个文件，<strong>{summary.directoryCount}</strong> 个文件夹，
+            <strong>{formatFileSize(summary.totalBytes)}</strong>
+          </span>
+        )}
+      </div>
+
+      {!scope.synchronized && <div className="file-tree__notice">当前 Shell 为原始模式，文件浏览目录未自动同步</div>}
       {message && <div className="file-tree__error" role="status">{message}</div>}
       {clipboard && (
         <div className="file-tree__clipboard">
@@ -307,80 +546,214 @@ export function FileTree({
       )}
       {scope.providerKind === "wsl" && recoveries.length > 0 && (
         <div className="file-tree__recovery">
-          <span title={recoveries[0]?.displayPath}>
-            WSL 恢复区 · {recoveries.length} 项
-          </span>
+          <span title={recoveries[0]?.displayPath}>WSL 恢复区 · {recoveries.length} 项</span>
           <button type="button" onClick={() => restoreRecovery(recoveries[0]!.id)}>
             <RotateCcw size={13} />恢复最近一项
           </button>
         </div>
       )}
-      <div className="file-tree__scroll" ref={scrollRef}>
-        <div className="file-tree__virtual" style={{ height: virtualizer.getTotalSize() }}>
-          {virtualizer.getVirtualItems().map((item) => {
-            const entry = flattened[item.index];
-            if (!entry) return null;
-            const isExpanded = expanded.has(entry.entryRef);
-            return (
-              <ContextMenu.Root key={entry.entryRef}>
-                <ContextMenu.Trigger asChild>
-                  <div
-                    className={selectedRef === entry.entryRef ? "file-row is-selected" : "file-row"}
-                    role="treeitem"
-                    aria-expanded={entry.isDirectory ? isExpanded : undefined}
-                    draggable={!entry.root && !entry.isSymlink}
-                    style={{
-                      paddingLeft: `calc(var(--space-2) + ${entry.depth} * var(--space-4))`,
-                      transform: `translateY(${item.start}px)`,
-                    }}
-                    onClick={() => {
-                      setSelectedRef(entry.entryRef);
-                      if (entry.isDirectory) toggle(entry);
-                    }}
-                    onDoubleClick={() => entry.isDirectory && onOpenTerminal(entry)}
-                    onDragStart={(event) => {
-                      event.dataTransfer.effectAllowed = "copyMove";
-                      event.dataTransfer.setData("application/x-tools-entry-ref", entry.entryRef);
-                    }}
-                    onDragOver={(event) => {
-                      if (entry.isDirectory) event.preventDefault();
-                    }}
-                    onDrop={(event) => {
-                      if (!entry.isDirectory) return;
-                      const sourceRef = event.dataTransfer.getData("application/x-tools-entry-ref");
-                      if (!sourceRef || sourceRef === entry.entryRef) return;
-                      event.preventDefault();
-                      void mutate(() =>
-                        runFileOperation((channel) =>
-                          commands.moveEntries({
-                            sourceRefs: [sourceRef],
-                            targetDirectoryRef: entry.entryRef,
-                            conflictStrategy: "keepBoth",
-                          }, channel),
-                        ),
-                      );
-                    }}
-                  >
-                    <span className="file-row__chevron">
-                      {entry.isDirectory ? (
-                        isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />
-                      ) : null}
-                    </span>
-                    {entry.isDirectory ? (
-                      isExpanded ? <FolderOpen size={15} /> : <Folder size={15} />
-                    ) : (
-                      <File size={15} />
-                    )}
-                    <span title={entry.displayPath}>{entry.name}</span>
-                    {loading.has(entry.entryRef) && <span className="file-row__loading">···</span>}
-                  </div>
-                </ContextMenu.Trigger>
-                {contextContent(entry)}
-              </ContextMenu.Root>
-            );
-          })}
+
+      <div className="file-table" role="table" aria-label="当前目录内容" aria-rowcount={visibleEntries.length}>
+        <div className="file-table__header" role="row">
+          <SortButton
+            label="名称"
+            sortKey="name"
+            activeKey={sortKey}
+            direction={sortDirection}
+            onSelect={changeSort}
+          />
+          <SortButton
+            label="修改时间"
+            sortKey="modifiedAt"
+            activeKey={sortKey}
+            direction={sortDirection}
+            onSelect={changeSort}
+          />
+          <SortButton
+            label="大小"
+            sortKey="sizeBytes"
+            activeKey={sortKey}
+            direction={sortDirection}
+            onSelect={changeSort}
+            end
+          />
         </div>
+        <ContextMenu.Root>
+          <ContextMenu.Trigger asChild>
+            <div
+              className="file-tree__scroll"
+              ref={scrollRef}
+              onClick={() => setSelectedRef(null)}
+              onDragOver={(event) => event.preventDefault()}
+              onDrop={(event) => {
+                const sourceRef = event.dataTransfer.getData("application/x-tools-entry-ref");
+                if (!sourceRef) return;
+                event.preventDefault();
+                void mutate(() =>
+                  runFileOperation((channel) =>
+                    commands.moveEntries({
+                      sourceRefs: [sourceRef],
+                      targetDirectoryRef: currentLocation.directoryRef,
+                      conflictStrategy: "keepBoth",
+                    }, channel),
+                  ),
+                );
+              }}
+            >
+              <div className="file-tree__virtual" style={{ height: virtualizer.getTotalSize() }}>
+                {virtualizer.getVirtualItems().map((item) => {
+                  const entry = visibleEntries[item.index];
+                  const classNames = [
+                    "file-row",
+                    item.index % 2 === 1 ? "is-alternate" : "",
+                    selectedRef === (entry?.entryRef ?? "parent-directory") ? "is-selected" : "",
+                  ].filter(Boolean).join(" ");
+                  if (!entry) {
+                    return (
+                      <div
+                        key="parent-directory"
+                        className={`${classNames} file-row--parent`}
+                        role="row"
+                        aria-rowindex={item.index + 1}
+                        style={{ transform: `translateY(${item.start}px)` }}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setSelectedRef("parent-directory");
+                        }}
+                        onDoubleClick={() => {
+                          if (parentLocation) void commitLocation(parentLocation);
+                        }}
+                      >
+                        <div className="file-row__name" role="cell">
+                          <FileTypeIcon name=".." isDirectory />
+                          <span title={parentLocation?.displayPath ?? "返回上一级目录"}>..</span>
+                        </div>
+                        <span className="file-row__modified" role="cell">—</span>
+                        <span className="file-row__size" role="cell">—</span>
+                      </div>
+                    );
+                  }
+                  const calculatedSize = directorySizes.get(entry.entryRef);
+                  const calculatingSize = sizeLoadingRef === entry.entryRef;
+                  const sizeTitle = calculatedSize
+                    ? `重新统计文件夹大小：${formatFileSize(calculatedSize.sizeBytes)}${calculatedSize.skippedEntries > 0 ? `，已跳过 ${calculatedSize.skippedEntries} 项` : ""}`
+                    : "统计文件夹大小";
+                  return (
+                    <ContextMenu.Root key={entry.entryRef}>
+                      <ContextMenu.Trigger asChild>
+                        <div
+                          className={classNames}
+                          role="row"
+                          aria-rowindex={item.index + 1}
+                          draggable={!entry.isSymlink}
+                          style={{ transform: `translateY(${item.start}px)` }}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setSelectedRef(entry.entryRef);
+                          }}
+                          onDoubleClick={() => enterDirectory(entry)}
+                          onDragStart={(event) => {
+                            event.dataTransfer.effectAllowed = "copyMove";
+                            event.dataTransfer.setData("application/x-tools-entry-ref", entry.entryRef);
+                          }}
+                          onDragOver={(event) => {
+                            if (entry.isDirectory && !entry.isSymlink) event.preventDefault();
+                          }}
+                          onDrop={(event) => {
+                            if (!entry.isDirectory || entry.isSymlink) return;
+                            const sourceRef = event.dataTransfer.getData("application/x-tools-entry-ref");
+                            if (!sourceRef || sourceRef === entry.entryRef) return;
+                            event.preventDefault();
+                            event.stopPropagation();
+                            void mutate(() =>
+                              runFileOperation((channel) =>
+                                commands.moveEntries({
+                                  sourceRefs: [sourceRef],
+                                  targetDirectoryRef: entry.entryRef,
+                                  conflictStrategy: "keepBoth",
+                                }, channel),
+                              ),
+                            );
+                          }}
+                        >
+                          <div className="file-row__name" role="cell">
+                            <FileTypeIcon name={entry.name} isDirectory={entry.isDirectory} />
+                            <span title={entry.displayPath}>{entry.name}</span>
+                          </div>
+                          <time className="file-row__modified" role="cell" dateTime={entry.modifiedAt ?? undefined}>
+                            {formatModifiedTime(entry.modifiedAt)}
+                          </time>
+                          <div className="file-row__size" role="cell">
+                            {entry.isDirectory ? (
+                              <button
+                                className={`file-row__size-action${calculatedSize ? " is-calculated" : ""}`}
+                                type="button"
+                                title={sizeTitle}
+                                aria-label={`${sizeTitle}：${entry.name}`}
+                                disabled={
+                                  entry.isSymlink
+                                  || loading
+                                  || (sizeLoadingRef !== null && !calculatingSize)
+                                }
+                                aria-busy={calculatingSize}
+                                onPointerDown={(event) => event.stopPropagation()}
+                                onDoubleClick={(event) => event.stopPropagation()}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void calculateFolderSize(entry);
+                                }}
+                              >
+                                {calculatingSize ? (
+                                  <><RefreshCw className="is-spinning" size={14} /><span>计算中</span></>
+                                ) : calculatedSize ? (
+                                  formatFileSize(calculatedSize.sizeBytes)
+                                ) : (
+                                  <><FolderOpen size={17} /><Search size={11} /></>
+                                )}
+                              </button>
+                            ) : (
+                              formatFileSize(entry.sizeBytes ?? 0)
+                            )}
+                          </div>
+                        </div>
+                      </ContextMenu.Trigger>
+                      {contextContent(entry)}
+                    </ContextMenu.Root>
+                  );
+                })}
+                {!loading && visibleEntries.length === 0 && (
+                  <div className="file-tree__empty">当前目录为空</div>
+                )}
+              </div>
+            </div>
+          </ContextMenu.Trigger>
+          <ContextMenu.Portal>
+            <ContextMenu.Content className="context-menu">
+              <MenuItem icon={<RefreshCw size={14} />} onSelect={() => void refreshCurrent()}>
+                刷新
+              </MenuItem>
+              <MenuItem
+                icon={<FilePlus2 size={14} />}
+                onSelect={() => setPrompt({ type: "createFile", parentRef: currentLocation.directoryRef })}
+              >
+                新建文件
+              </MenuItem>
+              <MenuItem
+                icon={<FolderPlus size={14} />}
+                onSelect={() => setPrompt({ type: "createDirectory", parentRef: currentLocation.directoryRef })}
+              >
+                新建目录
+              </MenuItem>
+              <MenuItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry, "keepBoth")}>
+                粘贴到当前目录
+              </MenuItem>
+              <ContextMenu.Separator />
+              <MenuItem onSelect={() => copyPath(currentLocation.displayPath)}>复制当前路径</MenuItem>
+            </ContextMenu.Content>
+          </ContextMenu.Portal>
+        </ContextMenu.Root>
       </div>
+
       <TextPromptDialog
         open={prompt !== null}
         title={prompt?.type === "rename" ? "重命名" : prompt?.type === "createDirectory" ? "新建目录" : "新建文件"}
@@ -414,26 +787,22 @@ export function FileTree({
         onConfirm={() => {
           const entry = deleteEntry;
           setDeleteEntry(null);
-          if (entry) {
-            void mutate(async () => {
-              const result = await commandData(
-                commands.trashEntries({ entryRefs: [entry.entryRef] }),
-              );
-              if (result.recoveryIds.length > 0) {
-                const createdAt = new Date().toISOString();
-                setSessionRecoveries((current) => [
-                  ...result.recoveryIds.map((id) => ({
-                    id,
-                    providerKind: "wsl" as const,
-                    displayPath: entry.displayPath,
-                    createdAt,
-                  })),
-                  ...current,
-                ]);
-                await queryClient.invalidateQueries({ queryKey: ["file-recoveries"] });
-              }
-            });
-          }
+          if (!entry) return;
+          void mutate(async () => {
+            const result = await commandData(commands.trashEntries({ entryRefs: [entry.entryRef] }));
+            if (result.recoveryIds.length === 0) return;
+            const createdAt = new Date().toISOString();
+            setSessionRecoveries((current) => [
+              ...result.recoveryIds.map((id) => ({
+                id,
+                providerKind: "wsl" as const,
+                displayPath: entry.displayPath,
+                createdAt,
+              })),
+              ...current,
+            ]);
+            await queryClient.invalidateQueries({ queryKey: ["file-recoveries"] });
+          });
         }}
       />
       <ConfirmDialog
@@ -452,21 +821,57 @@ export function FileTree({
   );
 }
 
-function flattenTree(
-  root: FlatEntry,
-  children: Map<string, DirectoryEntry[]>,
-  expanded: Set<string>,
-): FlatEntry[] {
-  const output: FlatEntry[] = [];
-  const visit = (entry: FlatEntry) => {
-    output.push(entry);
-    if (!entry.isDirectory || !expanded.has(entry.entryRef)) return;
-    for (const child of children.get(entry.entryRef) ?? []) {
-      visit({ ...child, depth: entry.depth + 1, parentRef: entry.entryRef, root: false });
-    }
-  };
-  visit(root);
-  return output;
+function SortButton({
+  label,
+  sortKey,
+  activeKey,
+  direction,
+  onSelect,
+  end = false,
+}: {
+  label: string;
+  sortKey: FileSortKey;
+  activeKey: FileSortKey;
+  direction: SortDirection;
+  onSelect: (key: FileSortKey) => void;
+  end?: boolean;
+}) {
+  const active = activeKey === sortKey;
+  return (
+    <button
+      className={`file-table__sort${active ? " is-active" : ""}${end ? " is-end" : ""}`}
+      type="button"
+      role="columnheader"
+      aria-sort={active ? direction : "none"}
+      onClick={() => onSelect(sortKey)}
+    >
+      <span>{label}</span>
+      {active ? (
+        direction === "ascending" ? <ArrowUp size={14} /> : <ArrowDown size={14} />
+      ) : (
+        <ChevronsUpDown size={14} />
+      )}
+    </button>
+  );
+}
+
+function formatModifiedTime(value: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date).replaceAll("/", "-");
+}
+
+function directoryName(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) ?? path;
 }
 
 function MenuItem({
@@ -490,5 +895,23 @@ function MenuItem({
     >
       {icon}<span>{children}</span>
     </ContextMenu.Item>
+  );
+}
+
+function DropdownItem({
+  children,
+  icon,
+  disabled = false,
+  onSelect,
+}: {
+  children: ReactNode;
+  icon?: ReactNode;
+  disabled?: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <DropdownMenu.Item className="context-menu__item" disabled={disabled} onSelect={onSelect}>
+      {icon}<span>{children}</span>
+    </DropdownMenu.Item>
   );
 }

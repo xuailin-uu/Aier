@@ -22,6 +22,8 @@ const stateLabels: Record<CommandBlock["state"], string> = {
   completedUnknown: "已完成",
 };
 
+const TERMINAL_FONT_FAMILY = '"JetBrains Mono Variable", "Microsoft YaHei UI", ui-monospace, monospace';
+
 function StateIcon({ state }: { state: CommandBlock["state"] }) {
   switch (state) {
     case "running":
@@ -53,7 +55,7 @@ function ReadonlyTerminalSnapshot({ snapshot }: { snapshot: string }) {
       convertEol: true,
       cursorBlink: false,
       disableStdin: true,
-      fontFamily: '"Cascadia Code", "Cascadia Mono", ui-monospace, monospace',
+      fontFamily: TERMINAL_FONT_FAMILY,
       fontSize: 12,
       rows: 12,
       scrollback: 5_000,
@@ -69,6 +71,9 @@ function ReadonlyTerminalSnapshot({ snapshot }: { snapshot: string }) {
     observer.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["data-theme"],
+    });
+    void document.fonts.load('12px "JetBrains Mono Variable"').then(() => {
+      if (!disposed) terminal.refresh(0, Math.max(0, terminal.rows - 1));
     });
     return () => {
       disposed = true;

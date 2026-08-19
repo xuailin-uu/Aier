@@ -13,6 +13,8 @@ permissions = [
   "allow-record-terminal-command",
   "allow-open-directory-scope",
   "allow-list-directory-entries",
+  "allow-resolve-directory-path",
+  "allow-calculate-directory-size",
   "allow-create-file",
   "allow-create-directory",
   "allow-rename-entry",

@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
+import "@fontsource-variable/jetbrains-mono/wght.css";
 
 import { App } from "./app/App";
 import "./styles/tokens.css";

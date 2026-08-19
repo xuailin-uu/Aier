@@ -15,6 +15,8 @@ fn main() {
         "record_terminal_command",
         "open_directory_scope",
         "list_directory_entries",
+        "resolve_directory_path",
+        "calculate_directory_size",
         "create_file",
         "create_directory",
         "rename_entry",

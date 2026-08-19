@@ -54,6 +54,7 @@ const WRITE_CHUNK_CHARS = 4 * 1024;
 const MIN_TERMINAL_FONT_SIZE = 9;
 const MAX_TERMINAL_FONT_SIZE = 24;
 const DEFAULT_TERMINAL_FONT_SIZE = 13;
+const TERMINAL_FONT_FAMILY = '"JetBrains Mono Variable", "Microsoft YaHei UI", ui-monospace, monospace';
 
 export function TerminalPane({
   pane,
@@ -221,7 +222,7 @@ export function TerminalPane({
     const terminal = new Terminal({
       allowProposedApi: false,
       cursorBlink: true,
-      fontFamily: '"Cascadia Code", "Cascadia Mono", ui-monospace, monospace',
+      fontFamily: TERMINAL_FONT_FAMILY,
       fontSize: DEFAULT_TERMINAL_FONT_SIZE,
       lineHeight: 1.25,
       minimumContrastRatio: 4.5,
@@ -318,6 +319,11 @@ export function TerminalPane({
         }
       }, delay);
     };
+    void document.fonts
+      .load(`${DEFAULT_TERMINAL_FONT_SIZE}px "JetBrains Mono Variable"`)
+      .then(() => {
+        if (!cancelled) scheduleResize(0);
+      });
     const resizeObserver = new ResizeObserver(() => scheduleResize());
     resizeObserver.observe(host);
     const onFontZoom = (event: WheelEvent) => {

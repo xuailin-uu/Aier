@@ -23,7 +23,9 @@ export const commands = {
 	listRecentTerminalCommands: () => typedError<RecentTerminalCommand[], AppErrorDto>(__TAURI_INVOKE("list_recent_terminal_commands")),
 	recordTerminalCommand: (request: RecordTerminalCommandRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("record_terminal_command", { request })),
 	openDirectoryScope: (request: OpenDirectoryScopeRequest) => typedError<DirectoryScope, AppErrorDto>(__TAURI_INVOKE("open_directory_scope", { request })),
-	listDirectoryEntries: (request: ListDirectoryEntriesRequest) => typedError<DirectoryEntry[], AppErrorDto>(__TAURI_INVOKE("list_directory_entries", { request })),
+	listDirectoryEntries: (request: ListDirectoryEntriesRequest) => typedError<DirectoryListing, AppErrorDto>(__TAURI_INVOKE("list_directory_entries", { request })),
+	resolveDirectoryPath: (request: ResolveDirectoryPathRequest) => typedError<DirectoryLocation, AppErrorDto>(__TAURI_INVOKE("resolve_directory_path", { request })),
+	calculateDirectorySize: (request: CalculateDirectorySizeRequest) => typedError<DirectorySize, AppErrorDto>(__TAURI_INVOKE("calculate_directory_size", { request })),
 	createFile: (request: CreateEntryRequest) => typedError<DirectoryEntry, AppErrorDto>(__TAURI_INVOKE("create_file", { request })),
 	createDirectory: (request: CreateEntryRequest) => typedError<DirectoryEntry, AppErrorDto>(__TAURI_INVOKE("create_directory", { request })),
 	renameEntry: (request: RenameEntryRequest) => typedError<DirectoryEntry, AppErrorDto>(__TAURI_INVOKE("rename_entry", { request })),
@@ -43,6 +45,10 @@ export type AppErrorDto = {
 	retryable: boolean,
 	requestId: string,
 	field: string | null,
+};
+
+export type CalculateDirectorySizeRequest = {
+	entryRef: string,
 };
 
 export type ChangeTerminalDirectoryRequest = {
@@ -84,12 +90,28 @@ export type DirectoryEntry = {
 	modifiedAt: string | null,
 };
 
+export type DirectoryListing = {
+	entries: DirectoryEntry[],
+	parent: DirectoryLocation | null,
+};
+
+export type DirectoryLocation = {
+	directoryRef: string,
+	displayPath: string,
+};
+
 export type DirectoryScope = {
 	id: string,
 	rootRef: string,
+	initialRef: string,
 	displayPath: string,
 	providerKind: FileProviderKind,
 	synchronized: boolean,
+};
+
+export type DirectorySize = {
+	sizeBytes: number,
+	skippedEntries: number,
 };
 
 export type EmptyResponse = {
@@ -179,6 +201,11 @@ export type ResizeTerminalSessionRequest = {
 	sessionId: string,
 	columns: number,
 	rows: number,
+};
+
+export type ResolveDirectoryPathRequest = {
+	directoryRef: string,
+	path: string,
 };
 
 export type RestoreTrashedEntryRequest = {

@@ -136,6 +136,7 @@ export function LocalTerminalPage() {
     queryFn: () =>
       commandData(commands.openDirectoryScope({ sessionId: currentSession?.sessionId ?? "" })),
     enabled: Boolean(currentSession && activePane),
+    gcTime: 0,
   });
 
   const onSessionReady = useCallback(
@@ -357,7 +358,7 @@ export function LocalTerminalPage() {
             <div className="file-tree-panel" style={{ width: workspace.fileTreeWidth }}>
               {currentSession && activePane && scopeQuery.data ? (
                 <FileTree
-                  key={scopeQuery.data.id}
+                  key={scopeQuery.data.initialRef}
                   scope={scopeQuery.data}
                   sessionId={currentSession.sessionId}
                   shellKind={activePane.shellKind}

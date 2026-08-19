@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resolve-directory-path"
+description = "Enables the resolve_directory_path command without any pre-configured scope."
+commands.allow = ["resolve_directory_path"]
+
+[[permission]]
+identifier = "deny-resolve-directory-path"
+description = "Denies the resolve_directory_path command without any pre-configured scope."
+commands.deny = ["resolve_directory_path"]

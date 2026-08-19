@@ -5,32 +5,48 @@ use std::path::{Component, Path, PathBuf};
 #[cfg(windows)]
 use std::process::Command;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::contracts::{
-    DirectoryEntry, DirectoryScope, FileConflictStrategy, FileMutationResult, FileProviderKind,
-    FormattedTerminalPath, ShellKind, TransferEntriesRequest,
+    DirectoryEntry, DirectoryListing, DirectoryLocation, DirectoryScope, DirectorySize,
+    FileConflictStrategy, FileMutationResult, FileProviderKind, FormattedTerminalPath, ShellKind,
+    TransferEntriesRequest,
 };
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::modules::terminal::TerminalService;
 
+const MAX_DIRECTORY_ENTRIES: usize = 50_000;
+const MAX_ENTRY_HANDLES: usize = 65_536;
+const MAX_DIRECTORY_SIZE_ENTRIES: usize = 100_000;
+const DIRECTORY_SIZE_TIMEOUT: Duration = Duration::from_secs(5);
+
 #[derive(Clone)]
 pub struct FileBrowserService {
     terminal: TerminalService,
+    scope_lifecycle: Arc<Mutex<()>>,
     scopes: Arc<RwLock<HashMap<String, DirectoryScopeState>>>,
-    entries: Arc<RwLock<HashMap<String, EntryHandle>>>,
+    entries: Arc<RwLock<EntryRegistry>>,
     recoveries: Arc<RwLock<HashMap<String, RecoveryHandle>>>,
 }
 
 #[derive(Clone)]
 struct DirectoryScopeState {
+    session_id: String,
     root: PathBuf,
+    recovery_base: PathBuf,
     provider: FileProviderKind,
+    cancellation: CancellationToken,
+}
+
+#[derive(Default)]
+struct EntryRegistry {
+    by_ref: HashMap<String, EntryHandle>,
+    by_path: HashMap<(String, PathBuf), String>,
 }
 
 #[derive(Clone)]
@@ -59,6 +75,7 @@ impl FileBrowserService {
     pub fn new(terminal: TerminalService) -> Self {
         Self {
             terminal,
+            scope_lifecycle: Arc::default(),
             scopes: Arc::default(),
             entries: Arc::default(),
             recoveries: Arc::default(),
@@ -66,28 +83,115 @@ impl FileBrowserService {
     }
 
     pub fn open_scope(&self, session_id: &str) -> AppResult<DirectoryScope> {
+        let _lifecycle = self.scope_lifecycle.lock();
         let directory = self.terminal.session_directory(session_id)?;
-        let root = validate_existing_directory(&directory.path)?;
-        let provider = provider_for(&root);
-        let scope_id = uuid::Uuid::new_v4().to_string();
-        let root_ref = self.insert_entry(&scope_id, root.clone());
-        self.scopes.write().insert(
-            scope_id.clone(),
-            DirectoryScopeState {
-                root: root.clone(),
-                provider,
-            },
-        );
+        let initial = validate_existing_directory(&directory.path)?;
+        let provider = provider_for(&initial);
+        let root = browser_scope_root(&initial, provider)?;
+        let (scope_id, root_changed) = {
+            let mut scopes = self.scopes.write();
+            let existing = scopes
+                .iter()
+                .find(|(_, scope)| scope.session_id == session_id)
+                .map(|(scope_id, scope)| (scope_id.clone(), scope.clone()));
+            let scope_id = existing
+                .as_ref()
+                .map(|(scope_id, _)| scope_id.clone())
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let root_changed = existing
+                .as_ref()
+                .is_some_and(|(_, scope)| scope.root != root || scope.provider != provider);
+            let cancellation = existing
+                .as_ref()
+                .filter(|_| !root_changed)
+                .map(|(_, scope)| scope.cancellation.clone())
+                .unwrap_or_default();
+            let recovery_base = existing
+                .as_ref()
+                .filter(|_| !root_changed)
+                .map(|(_, scope)| scope.recovery_base.clone())
+                .unwrap_or_else(|| initial.clone());
+            if root_changed && let Some((_, scope)) = &existing {
+                scope.cancellation.cancel();
+            }
+            scopes.insert(
+                scope_id.clone(),
+                DirectoryScopeState {
+                    session_id: session_id.to_string(),
+                    root: root.clone(),
+                    recovery_base,
+                    provider,
+                    cancellation,
+                },
+            );
+            (scope_id, root_changed)
+        };
+        if root_changed {
+            self.clear_scope_handles(&HashSet::from([scope_id.clone()]));
+        }
+        let root_ref = self.insert_entry(&scope_id, root.clone())?;
+        let initial_ref = self.insert_entry(&scope_id, initial.clone())?;
         Ok(DirectoryScope {
             id: scope_id,
             root_ref,
-            display_path: root.to_string_lossy().into_owned(),
+            initial_ref,
+            display_path: initial.to_string_lossy().into_owned(),
             provider_kind: provider,
             synchronized: directory.synchronized,
         })
     }
 
-    pub fn list_entries(&self, directory_ref: &str) -> AppResult<Vec<DirectoryEntry>> {
+    pub fn close_session_scopes(&self, session_id: &str) {
+        let _lifecycle = self.scope_lifecycle.lock();
+        let scope_ids = {
+            let scopes = self.scopes.read();
+            scopes
+                .iter()
+                .filter(|(_, scope)| scope.session_id == session_id)
+                .map(|(scope_id, scope)| {
+                    scope.cancellation.cancel();
+                    scope_id.clone()
+                })
+                .collect::<HashSet<_>>()
+        };
+        if scope_ids.is_empty() {
+            return;
+        }
+        self.scopes
+            .write()
+            .retain(|scope_id, _| !scope_ids.contains(scope_id));
+        self.clear_scope_handles(&scope_ids);
+    }
+
+    pub fn shutdown(&self) {
+        let _lifecycle = self.scope_lifecycle.lock();
+        let mut scopes = self.scopes.write();
+        for scope in scopes.values() {
+            scope.cancellation.cancel();
+        }
+        scopes.clear();
+        drop(scopes);
+        let mut entries = self.entries.write();
+        entries.by_ref.clear();
+        entries.by_path.clear();
+        self.recoveries.write().clear();
+    }
+
+    fn clear_scope_handles(&self, scope_ids: &HashSet<String>) {
+        let mut entries = self.entries.write();
+        entries
+            .by_ref
+            .retain(|_, handle| !scope_ids.contains(&handle.scope_id));
+        entries
+            .by_path
+            .retain(|(scope_id, _), _| !scope_ids.contains(scope_id));
+        drop(entries);
+        self.recoveries
+            .write()
+            .retain(|_, handle| !scope_ids.contains(&handle.scope_id));
+    }
+
+    pub fn list_entries(&self, directory_ref: &str) -> AppResult<DirectoryListing> {
         let (handle, scope) = self.resolve(directory_ref)?;
         let directory = validate_in_scope(&scope, &handle.path, true)?;
         let metadata =
@@ -99,6 +203,12 @@ impl FileBrowserService {
         let mut result = Vec::new();
         for item in fs::read_dir(&directory).app_error("file.read_failed", "无法读取目录内容")?
         {
+            if result.len() >= MAX_DIRECTORY_ENTRIES {
+                return Err(AppErrorDto::new(
+                    "file.directory_entry_limit",
+                    "目录项目过多，请进入更具体的子目录",
+                ));
+            }
             let item = item.app_error("file.read_failed", "无法读取目录内容")?;
             let path = item.path();
             if is_recovery_area(&scope, &path) {
@@ -113,7 +223,50 @@ impl FileBrowserService {
                 .cmp(&left.is_directory)
                 .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
         });
-        Ok(result)
+        let parent = navigable_parent(&scope.root, &directory)
+            .as_deref()
+            .map(|parent| {
+                Ok(DirectoryLocation {
+                    directory_ref: self.insert_entry(&handle.scope_id, parent.to_path_buf())?,
+                    display_path: parent.to_string_lossy().into_owned(),
+                })
+            })
+            .transpose()?;
+        Ok(DirectoryListing {
+            entries: result,
+            parent,
+        })
+    }
+
+    pub fn resolve_directory_path(
+        &self,
+        directory_ref: &str,
+        requested_path: &str,
+    ) -> AppResult<DirectoryLocation> {
+        let requested_path = requested_path.trim();
+        if requested_path.is_empty() || requested_path.len() > 4096 || requested_path.contains('\0')
+        {
+            return Err(AppErrorDto::new("file.path_invalid", "目录路径无效").with_field("path"));
+        }
+        let (handle, scope) = self.resolve(directory_ref)?;
+        let candidate = resolve_user_directory_path(&scope, &handle.path, requested_path)?;
+        let directory = validate_in_scope(&scope, &candidate, true)?;
+        if !directory.is_dir() {
+            return Err(AppErrorDto::new("file.not_directory", "所选路径不是目录"));
+        }
+        Ok(DirectoryLocation {
+            directory_ref: self.insert_entry(&handle.scope_id, directory.clone())?,
+            display_path: directory.to_string_lossy().into_owned(),
+        })
+    }
+
+    pub fn calculate_directory_size(&self, entry_ref: &str) -> AppResult<DirectorySize> {
+        let (handle, scope) = self.resolve(entry_ref)?;
+        let directory = validate_in_scope(&scope, &handle.path, true)?;
+        if !directory.is_dir() {
+            return Err(AppErrorDto::new("file.not_directory", "所选项目不是目录"));
+        }
+        calculate_directory_size_bounded(&scope, &directory)
     }
 
     pub fn create_file(&self, parent_ref: &str, name: &str) -> AppResult<DirectoryEntry> {
@@ -148,7 +301,7 @@ impl FileBrowserService {
             return Err(AppErrorDto::new("file.conflict", "目标名称已存在"));
         }
         fs::rename(&source, &target).app_error("file.rename_failed", "无法重命名项目")?;
-        self.entries.write().remove(entry_ref);
+        self.remove_entry(entry_ref);
         self.describe(&handle.scope_id, target)
     }
 
@@ -194,7 +347,7 @@ impl FileBrowserService {
                 }
                 FileProviderKind::Wsl => {
                     let recovery_id = uuid::Uuid::new_v4().to_string();
-                    let recovery_root = scope.root.join(".tools-desktop-recovery");
+                    let recovery_root = scope.recovery_base.join(".tools-desktop-recovery");
                     fs::create_dir_all(&recovery_root)
                         .app_error("file.recovery_failed", "无法创建 WSL 恢复区")?;
                     let file_name = path.file_name().and_then(OsStr::to_str).unwrap_or("entry");
@@ -217,7 +370,7 @@ impl FileBrowserService {
                     recovery_ids.push(recovery_id);
                 }
             }
-            self.entries.write().remove(entry_ref);
+            self.remove_entry(entry_ref);
         }
         Ok(FileMutationResult {
             changed_entries: Vec::new(),
@@ -282,8 +435,11 @@ impl FileBrowserService {
         }
         let stored = dunce::canonicalize(&recovery.stored)
             .app_error("file.recovery_not_found", "恢复区项目不存在")?;
-        let recovery_root = root.join(".tools-desktop-recovery");
-        if !stored.starts_with(&recovery_root) {
+        let is_recovery_item = stored
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == ".tools-desktop-recovery");
+        if !is_recovery_item {
             return Err(AppErrorDto::new(
                 "file.recovery_scope_invalid",
                 "恢复记录已超出应用恢复区",
@@ -415,7 +571,7 @@ impl FileBrowserService {
             }
             if moving {
                 move_verified(&source, &target)?;
-                self.entries.write().remove(source_ref);
+                self.remove_entry(source_ref);
             } else {
                 copy_path(&source, &target)?;
                 verify_copy(&source, &target)?;
@@ -448,10 +604,13 @@ impl FileBrowserService {
     }
 
     fn resolve(&self, entry_ref: &str) -> AppResult<(EntryHandle, DirectoryScopeState)> {
-        let handle =
-            self.entries.read().get(entry_ref).cloned().ok_or_else(|| {
-                AppErrorDto::new("file.entry_ref_invalid", "文件引用无效或已过期")
-            })?;
+        let handle = self
+            .entries
+            .read()
+            .by_ref
+            .get(entry_ref)
+            .cloned()
+            .ok_or_else(|| AppErrorDto::new("file.entry_ref_invalid", "文件引用无效或已过期"))?;
         let scope = self.scope(&handle.scope_id)?;
         Ok((handle, scope))
     }
@@ -464,16 +623,35 @@ impl FileBrowserService {
             .ok_or_else(|| AppErrorDto::new("file.scope_invalid", "目录访问范围无效或已过期"))
     }
 
-    fn insert_entry(&self, scope_id: &str, path: PathBuf) -> String {
+    fn insert_entry(&self, scope_id: &str, path: PathBuf) -> AppResult<String> {
+        let key = (scope_id.to_string(), path.clone());
+        let mut entries = self.entries.write();
+        if let Some(entry_ref) = entries.by_path.get(&key) {
+            return Ok(entry_ref.clone());
+        }
+        if entries.by_ref.len() >= MAX_ENTRY_HANDLES {
+            return Err(AppErrorDto::new(
+                "file.entry_handle_limit",
+                "当前文件浏览会话已达到路径句柄上限，请刷新终端会话后重试",
+            ));
+        }
         let entry_ref = uuid::Uuid::new_v4().to_string();
-        self.entries.write().insert(
+        entries.by_ref.insert(
             entry_ref.clone(),
             EntryHandle {
                 scope_id: scope_id.to_string(),
                 path,
             },
         );
-        entry_ref
+        entries.by_path.insert(key, entry_ref.clone());
+        Ok(entry_ref)
+    }
+
+    fn remove_entry(&self, entry_ref: &str) {
+        let mut entries = self.entries.write();
+        if let Some(handle) = entries.by_ref.remove(entry_ref) {
+            entries.by_path.remove(&(handle.scope_id, handle.path));
+        }
     }
 
     fn describe(&self, scope_id: &str, path: PathBuf) -> AppResult<DirectoryEntry> {
@@ -486,7 +664,7 @@ impl FileBrowserService {
             .map(|value| value.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
         Ok(DirectoryEntry {
-            entry_ref: self.insert_entry(scope_id, path.clone()),
+            entry_ref: self.insert_entry(scope_id, path.clone())?,
             name,
             display_path: path.to_string_lossy().into_owned(),
             is_directory: metadata.is_dir(),
@@ -505,6 +683,165 @@ fn provider_for(path: &Path) -> FileProviderKind {
     } else {
         FileProviderKind::Windows
     }
+}
+
+fn browser_scope_root(directory: &Path, provider: FileProviderKind) -> AppResult<PathBuf> {
+    let candidate = match provider {
+        FileProviderKind::Wsl => {
+            let normalized = directory.to_string_lossy().replace('\\', "/");
+            let mut parts = normalized.split('/').filter(|part| !part.is_empty());
+            let host = parts.next().unwrap_or_default();
+            let distribution = parts.next().unwrap_or_default();
+            if !(host.eq_ignore_ascii_case("wsl.localhost") || host.eq_ignore_ascii_case("wsl$"))
+                || distribution.is_empty()
+            {
+                return Err(AppErrorDto::new(
+                    "file.path_conversion_failed",
+                    "无法解析 WSL 根目录",
+                ));
+            }
+            PathBuf::from(format!(r"\\{host}\{distribution}"))
+        }
+        FileProviderKind::Windows => directory
+            .ancestors()
+            .last()
+            .filter(|root| !root.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .ok_or_else(|| AppErrorDto::new("file.path_invalid", "无法解析磁盘根目录"))?,
+    };
+    validate_existing_directory(&candidate)
+}
+
+fn navigable_parent(scope_root: &Path, directory: &Path) -> Option<PathBuf> {
+    directory
+        .parent()
+        .filter(|parent| *parent != directory && parent.starts_with(scope_root))
+        .map(Path::to_path_buf)
+}
+
+fn resolve_user_directory_path(
+    scope: &DirectoryScopeState,
+    current: &Path,
+    requested: &str,
+) -> AppResult<PathBuf> {
+    if scope.provider == FileProviderKind::Wsl && requested.starts_with('/') {
+        return wsl_absolute_path(&scope.root, requested);
+    }
+    let requested = Path::new(requested);
+    Ok(if requested.is_absolute() {
+        requested.to_path_buf()
+    } else {
+        current.join(requested)
+    })
+}
+
+fn wsl_absolute_path(scope_root: &Path, requested: &str) -> AppResult<PathBuf> {
+    let normalized_root = scope_root.to_string_lossy().replace('\\', "/");
+    let mut parts = normalized_root.split('/').filter(|part| !part.is_empty());
+    let host = parts.next().unwrap_or_default();
+    let distribution = parts.next().unwrap_or_default();
+    if !(host.eq_ignore_ascii_case("wsl.localhost") || host.eq_ignore_ascii_case("wsl$"))
+        || distribution.is_empty()
+    {
+        return Err(AppErrorDto::new(
+            "file.path_conversion_failed",
+            "无法解析 WSL 目录路径",
+        ));
+    }
+    let relative = requested.trim_start_matches('/');
+    if Path::new(relative)
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(AppErrorDto::new(
+            "file.scope_escape",
+            "目标路径超出授权目录范围",
+        ));
+    }
+    Ok(PathBuf::from(format!(r"\\{host}\{distribution}")).join(relative))
+}
+
+fn calculate_directory_size_bounded(
+    scope: &DirectoryScopeState,
+    directory: &Path,
+) -> AppResult<DirectorySize> {
+    let deadline = Instant::now() + DIRECTORY_SIZE_TIMEOUT;
+    let mut pending = vec![directory.to_path_buf()];
+    let mut visited = 0usize;
+    let mut skipped = 0u32;
+    let mut total = 0u64;
+    while let Some(current) = pending.pop() {
+        if scope.cancellation.is_cancelled() {
+            return Err(AppErrorDto::new(
+                "file.operation_cancelled",
+                "文件夹大小统计已取消",
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err(AppErrorDto::new(
+                "file.directory_size_timeout",
+                "文件夹大小统计超过 5 秒，请缩小目录范围后重试",
+            ));
+        }
+        let items = match fs::read_dir(&current) {
+            Ok(items) => items,
+            Err(_) => {
+                skipped = skipped.saturating_add(1);
+                continue;
+            }
+        };
+        for item in items {
+            visited = visited.saturating_add(1);
+            if visited > MAX_DIRECTORY_SIZE_ENTRIES {
+                return Err(AppErrorDto::new(
+                    "file.directory_size_limit",
+                    "文件夹大小统计超过 100,000 个项目，请缩小目录范围后重试",
+                ));
+            }
+            if scope.cancellation.is_cancelled() {
+                return Err(AppErrorDto::new(
+                    "file.operation_cancelled",
+                    "文件夹大小统计已取消",
+                ));
+            }
+            if Instant::now() >= deadline {
+                return Err(AppErrorDto::new(
+                    "file.directory_size_timeout",
+                    "文件夹大小统计超过 5 秒，请缩小目录范围后重试",
+                ));
+            }
+            let item = match item {
+                Ok(item) => item,
+                Err(_) => {
+                    skipped = skipped.saturating_add(1);
+                    continue;
+                }
+            };
+            let path = item.path();
+            ensure_lexically_within(&scope.root, &path)?;
+            if is_recovery_area(scope, &path) {
+                continue;
+            }
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(_) => {
+                    skipped = skipped.saturating_add(1);
+                    continue;
+                }
+            };
+            if is_reparse_point(&metadata) {
+                skipped = skipped.saturating_add(1);
+            } else if metadata.is_dir() {
+                pending.push(path);
+            } else {
+                total = total.saturating_add(metadata.len());
+            }
+        }
+    }
+    Ok(DirectorySize {
+        size_bytes: i64::try_from(total).unwrap_or(i64::MAX),
+        skipped_entries: skipped,
+    })
 }
 
 fn validate_existing_directory(path: &Path) -> AppResult<PathBuf> {
@@ -588,7 +925,7 @@ fn ensure_not_scope_root(scope: &DirectoryScopeState, path: &Path) -> AppResult<
 
 fn is_recovery_area(scope: &DirectoryScopeState, path: &Path) -> bool {
     scope.provider == FileProviderKind::Wsl
-        && path.starts_with(scope.root.join(".tools-desktop-recovery"))
+        && path.starts_with(scope.recovery_base.join(".tools-desktop-recovery"))
 }
 
 fn ensure_not_recovery_area(scope: &DirectoryScopeState, path: &Path) -> AppResult<()> {
@@ -783,10 +1120,90 @@ fn system_time_to_string(value: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
-    use tempfile::tempdir;
+    use std::path::Path;
 
-    use super::{copy_path, move_verified, resolve_conflict, to_wsl_path, validate_name};
-    use crate::contracts::FileConflictStrategy;
+    use tempfile::tempdir;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{
+        DIRECTORY_SIZE_TIMEOUT, DirectoryScopeState, FileBrowserService, MAX_DIRECTORY_ENTRIES,
+        MAX_DIRECTORY_SIZE_ENTRIES, MAX_ENTRY_HANDLES, calculate_directory_size_bounded, copy_path,
+        move_verified, navigable_parent, resolve_conflict, to_wsl_path, validate_name,
+        wsl_absolute_path,
+    };
+    use crate::contracts::{FileConflictStrategy, FileProviderKind};
+    use crate::modules::terminal::TerminalService;
+    use crate::tasks::TaskRegistry;
+
+    #[test]
+    fn file_browser_handles_are_stable_bounded_and_session_owned() {
+        assert_eq!(MAX_DIRECTORY_ENTRIES, 50_000);
+        assert_eq!(MAX_ENTRY_HANDLES, 65_536);
+        let terminal = TerminalService::new(TaskRegistry::default()).expect("terminal service");
+        let service = FileBrowserService::new(terminal.clone());
+        service.scopes.write().insert(
+            "scope".to_string(),
+            DirectoryScopeState {
+                session_id: "session".to_string(),
+                root: Path::new("root").to_path_buf(),
+                recovery_base: Path::new("root").to_path_buf(),
+                provider: FileProviderKind::Windows,
+                cancellation: CancellationToken::new(),
+            },
+        );
+        let first = service
+            .insert_entry("scope", Path::new("root/item.txt").to_path_buf())
+            .expect("first handle");
+        let repeated = service
+            .insert_entry("scope", Path::new("root/item.txt").to_path_buf())
+            .expect("stable handle");
+
+        assert_eq!(first, repeated);
+        assert_eq!(service.entries.read().by_ref.len(), 1);
+        service.close_session_scopes("session");
+        assert!(service.entries.read().by_ref.is_empty());
+        assert!(service.scopes.read().is_empty());
+        terminal.shutdown();
+    }
+
+    #[test]
+    fn directory_size_scan_is_recursive_and_bounded() {
+        assert_eq!(MAX_DIRECTORY_SIZE_ENTRIES, 100_000);
+        assert_eq!(DIRECTORY_SIZE_TIMEOUT.as_secs(), 5);
+        let directory = tempdir().unwrap();
+        let nested = directory.path().join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(directory.path().join("one.txt"), "123").unwrap();
+        std::fs::write(nested.join("two.txt"), "4567").unwrap();
+        let scope = DirectoryScopeState {
+            session_id: "session".to_string(),
+            root: directory.path().to_path_buf(),
+            recovery_base: directory.path().to_path_buf(),
+            provider: FileProviderKind::Windows,
+            cancellation: CancellationToken::new(),
+        };
+
+        let result = calculate_directory_size_bounded(&scope, directory.path()).unwrap();
+
+        assert_eq!(result.size_bytes, 7);
+        assert_eq!(result.skipped_entries, 0);
+        scope.cancellation.cancel();
+        let error = calculate_directory_size_bounded(&scope, directory.path()).unwrap_err();
+        assert_eq!(error.code, "file.operation_cancelled");
+    }
+
+    #[test]
+    fn parent_is_reported_only_when_it_is_inside_the_browser_scope() {
+        let directory = tempdir().unwrap();
+        let child = directory.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+
+        assert_eq!(
+            navigable_parent(directory.path(), &child).as_deref(),
+            Some(directory.path()),
+        );
+        assert_eq!(navigable_parent(directory.path(), directory.path()), None);
+    }
 
     #[test]
     fn rejects_reserved_windows_names() {
@@ -800,6 +1217,12 @@ mod tests {
         assert_eq!(
             to_wsl_path(r"\\wsl.localhost\Ubuntu\home\user").unwrap(),
             "/home/user"
+        );
+        let resolved =
+            wsl_absolute_path(Path::new(r"\\wsl.localhost\Ubuntu\root"), "/root/project").unwrap();
+        assert_eq!(
+            resolved.to_string_lossy().replace('\\', "/"),
+            "//wsl.localhost/Ubuntu/root/project"
         );
     }
 
