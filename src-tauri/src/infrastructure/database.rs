@@ -1,0 +1,768 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::{ConnectOptions, Row, SqlitePool};
+
+use crate::contracts::{
+    CommandBlock, CommandBlockState, FileProviderKind, FileRecoveryEntry, RecentTerminalCommand,
+    ShellKind, TerminalWorkspaceSnapshot,
+};
+use crate::error::{AppErrorDto, AppResult, ResultExt};
+use crate::infrastructure::protection::{DataProtector, UserDataProtector};
+use crate::modules::file_browser::FileRecoveryRecord;
+
+const MAX_BLOCK_BYTES: usize = 128 * 1024;
+const MAX_PANE_BLOCKS: i64 = 100;
+const MAX_GLOBAL_BYTES: i64 = 50 * 1024 * 1024;
+const MAX_RECENT_COMMANDS: i64 = 20;
+
+#[derive(Clone)]
+pub struct Persistence {
+    pool: Option<SqlitePool>,
+    protector: Arc<dyn DataProtector>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandBlockPayload {
+    command: Option<String>,
+    cwd: Option<String>,
+    snapshot: Option<String>,
+    request_id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileRecoveryPayload {
+    root: std::path::PathBuf,
+    original: std::path::PathBuf,
+    stored: std::path::PathBuf,
+}
+
+impl Persistence {
+    pub async fn initialize(database_path: &Path) -> Self {
+        let protector: Arc<dyn DataProtector> = Arc::new(UserDataProtector);
+        if !protector.is_available() {
+            tracing::warn!("protected persistence is unavailable on this platform");
+            return Self {
+                pool: None,
+                protector,
+            };
+        }
+
+        let options = SqliteConnectOptions::new()
+            .filename(database_path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .foreign_keys(true)
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .disable_statement_logging();
+
+        let pool = match SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(options)
+            .await
+        {
+            Ok(pool) => pool,
+            Err(error) => {
+                tracing::error!(%error, "failed to open application database");
+                return Self {
+                    pool: None,
+                    protector,
+                };
+            }
+        };
+
+        if let Err(error) = sqlx::migrate!("./migrations").run(&pool).await {
+            tracing::error!(%error, "failed to run database migrations");
+            pool.close().await;
+            return Self {
+                pool: None,
+                protector,
+            };
+        }
+
+        Self {
+            pool: Some(pool),
+            protector,
+        }
+    }
+
+    #[cfg(test)]
+    pub async fn for_test(database_path: &Path, protector: Arc<dyn DataProtector>) -> Self {
+        let options = SqliteConnectOptions::new()
+            .filename(database_path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .ok();
+        if let Some(pool) = &pool
+            && sqlx::migrate!("./migrations").run(pool).await.is_err()
+        {
+            return Self {
+                pool: None,
+                protector,
+            };
+        }
+        Self { pool, protector }
+    }
+
+    pub fn is_available(&self) -> bool {
+        self.pool.is_some()
+    }
+
+    fn pool(&self) -> AppResult<&SqlitePool> {
+        self.pool.as_ref().ok_or_else(|| {
+            AppErrorDto::new(
+                "storage.unavailable",
+                "终端历史存储不可用，当前会话将以临时模式运行",
+            )
+        })
+    }
+
+    pub async fn save_workspace(&self, snapshot: &TerminalWorkspaceSnapshot) -> AppResult<()> {
+        validate_workspace(snapshot)?;
+        let json = serde_json::to_vec(snapshot)
+            .app_error("storage.serialize_failed", "无法保存终端工作台")?;
+        let compressed = zstd::stream::encode_all(json.as_slice(), 3)
+            .app_error("storage.compress_failed", "无法压缩终端工作台")?;
+        let protected = self.protector.protect(&compressed)?;
+        sqlx::query(
+            "INSERT INTO terminal_workspace (singleton_id, schema_version, protected_snapshot, updated_at) \
+             VALUES (1, ?, ?, ?) \
+             ON CONFLICT(singleton_id) DO UPDATE SET \
+             schema_version = excluded.schema_version, \
+             protected_snapshot = excluded.protected_snapshot, updated_at = excluded.updated_at",
+        )
+        .bind(i64::from(snapshot.schema_version))
+        .bind(protected)
+        .bind(Utc::now().to_rfc3339())
+        .execute(self.pool()?)
+        .await
+        .app_error("storage.write_failed", "无法保存终端工作台")?;
+        Ok(())
+    }
+
+    pub async fn restore_workspace(&self) -> AppResult<Option<TerminalWorkspaceSnapshot>> {
+        let row =
+            sqlx::query("SELECT protected_snapshot FROM terminal_workspace WHERE singleton_id = 1")
+                .fetch_optional(self.pool()?)
+                .await
+                .app_error("storage.read_failed", "无法读取终端工作台")?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let protected: Vec<u8> = row
+            .try_get("protected_snapshot")
+            .app_error("storage.invalid_data", "终端工作台数据无效")?;
+        let compressed = self.protector.unprotect(&protected)?;
+        let json = zstd::stream::decode_all(compressed.as_slice())
+            .app_error("storage.decompress_failed", "无法解压终端工作台")?;
+        let snapshot = serde_json::from_slice(&json)
+            .app_error("storage.invalid_data", "终端工作台数据无效")?;
+        Ok(Some(snapshot))
+    }
+
+    pub async fn save_command_block(&self, block: &CommandBlock) -> AppResult<CommandBlock> {
+        validate_block(block)?;
+        let (snapshot, truncated) = block
+            .snapshot
+            .as_deref()
+            .map(truncate_snapshot)
+            .map_or((None, false), |(snapshot, truncated)| {
+                (Some(snapshot), truncated)
+            });
+        let mut stored = block.clone();
+        stored.snapshot = snapshot;
+        stored.truncated |= truncated;
+
+        let payload = CommandBlockPayload {
+            command: stored.command.clone(),
+            cwd: stored.cwd.clone(),
+            snapshot: stored.snapshot.clone(),
+            request_id: stored.request_id.clone(),
+        };
+        let json =
+            serde_json::to_vec(&payload).app_error("storage.serialize_failed", "无法保存命令块")?;
+        let compressed = zstd::stream::encode_all(json.as_slice(), 3)
+            .app_error("storage.compress_failed", "无法压缩命令块")?;
+        let protected = self.protector.protect(&compressed)?;
+        let stored_bytes = i64::try_from(protected.len())
+            .map_err(|_| AppErrorDto::new("storage.payload_too_large", "命令块超过允许大小"))?;
+
+        sqlx::query(
+            "INSERT INTO terminal_command_blocks \
+             (id, pane_id, sequence, shell_kind, state, exit_code, started_at, finished_at, \
+              duration_ms, protected_payload, stored_bytes, truncated, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(id) DO UPDATE SET state = excluded.state, exit_code = excluded.exit_code, \
+              finished_at = excluded.finished_at, duration_ms = excluded.duration_ms, \
+              protected_payload = excluded.protected_payload, stored_bytes = excluded.stored_bytes, \
+              truncated = excluded.truncated",
+        )
+        .bind(&stored.id)
+        .bind(&stored.pane_id)
+        .bind(i64::from(stored.sequence))
+        .bind(stored.shell_kind.as_storage_key())
+        .bind(stored.state.as_storage_key())
+        .bind(stored.exit_code)
+        .bind(&stored.started_at)
+        .bind(&stored.finished_at)
+        .bind(stored.duration_ms)
+        .bind(protected)
+        .bind(stored_bytes)
+        .bind(if stored.truncated { 1_i64 } else { 0_i64 })
+        .bind(Utc::now().to_rfc3339())
+        .execute(self.pool()?)
+        .await
+        .app_error("storage.write_failed", "无法保存命令块")?;
+
+        if let Some(command) = stored.command.as_deref()
+            && stored.shell_kind != ShellKind::WslDefault
+        {
+            self.save_recent_command(stored.shell_kind, command).await?;
+        }
+        self.prune_blocks(&stored.pane_id).await?;
+        Ok(stored)
+    }
+
+    pub async fn list_command_blocks(
+        &self,
+        pane_id: &str,
+        limit: u16,
+    ) -> AppResult<Vec<CommandBlock>> {
+        let limit = i64::from(limit.clamp(1, 200));
+        let rows = sqlx::query(
+            "SELECT id, pane_id, sequence, shell_kind, state, exit_code, started_at, finished_at, \
+             duration_ms, protected_payload, truncated FROM terminal_command_blocks \
+             WHERE pane_id = ? ORDER BY sequence DESC LIMIT ?",
+        )
+        .bind(pane_id)
+        .bind(limit)
+        .fetch_all(self.pool()?)
+        .await
+        .app_error("storage.read_failed", "无法读取命令块历史")?;
+
+        let mut blocks = Vec::with_capacity(rows.len());
+        for row in rows.into_iter().rev() {
+            let protected: Vec<u8> = row
+                .try_get("protected_payload")
+                .app_error("storage.invalid_data", "命令块数据无效")?;
+            let compressed = self.protector.unprotect(&protected)?;
+            let json = zstd::stream::decode_all(compressed.as_slice())
+                .app_error("storage.decompress_failed", "无法解压命令块")?;
+            let payload: CommandBlockPayload = serde_json::from_slice(&json)
+                .app_error("storage.invalid_data", "命令块数据无效")?;
+            let (snapshot, response_truncated) = payload
+                .snapshot
+                .as_deref()
+                .map(truncate_snapshot)
+                .map_or((None, false), |(snapshot, truncated)| {
+                    (Some(snapshot), truncated)
+                });
+            let shell_key: String = row.try_get("shell_kind").map_err(invalid_row)?;
+            let state_key: String = row.try_get("state").map_err(invalid_row)?;
+            blocks.push(CommandBlock {
+                id: row.try_get("id").map_err(invalid_row)?,
+                pane_id: row.try_get("pane_id").map_err(invalid_row)?,
+                sequence: u32::try_from(row.try_get::<i64, _>("sequence").map_err(invalid_row)?)
+                    .map_err(|_| AppErrorDto::new("storage.invalid_data", "命令块序号无效"))?,
+                shell_kind: parse_shell_kind(&shell_key)?,
+                state: CommandBlockState::from_storage_key(&state_key)
+                    .ok_or_else(|| AppErrorDto::new("storage.invalid_data", "命令块状态无效"))?,
+                command: payload.command,
+                cwd: payload.cwd,
+                started_at: row.try_get("started_at").map_err(invalid_row)?,
+                finished_at: row.try_get("finished_at").map_err(invalid_row)?,
+                duration_ms: row.try_get("duration_ms").map_err(invalid_row)?,
+                exit_code: row.try_get("exit_code").map_err(invalid_row)?,
+                snapshot,
+                truncated: response_truncated
+                    || row.try_get::<i64, _>("truncated").map_err(invalid_row)? != 0,
+                request_id: payload.request_id,
+            });
+        }
+        Ok(blocks)
+    }
+
+    pub async fn list_recent_commands(&self) -> AppResult<Vec<RecentTerminalCommand>> {
+        let rows = sqlx::query(
+            "SELECT id, shell_kind, protected_command, used_at FROM terminal_recent_commands \
+             ORDER BY used_at DESC LIMIT 20",
+        )
+        .fetch_all(self.pool()?)
+        .await
+        .app_error("storage.read_failed", "无法读取最近命令")?;
+        let mut commands = Vec::with_capacity(rows.len());
+        for row in rows {
+            let shell_key: String = row.try_get("shell_kind").map_err(invalid_row)?;
+            let protected: Vec<u8> = row.try_get("protected_command").map_err(invalid_row)?;
+            let plaintext = self.protector.unprotect(&protected)?;
+            let command = String::from_utf8(plaintext)
+                .app_error("storage.invalid_data", "最近命令数据无效")?;
+            commands.push(RecentTerminalCommand {
+                id: row.try_get("id").map_err(invalid_row)?,
+                shell_kind: parse_shell_kind(&shell_key)?,
+                command,
+                used_at: row.try_get("used_at").map_err(invalid_row)?,
+            });
+        }
+        Ok(commands)
+    }
+
+    pub(crate) async fn save_file_recovery(&self, record: &FileRecoveryRecord) -> AppResult<()> {
+        let payload = FileRecoveryPayload {
+            root: record.root.clone(),
+            original: record.original.clone(),
+            stored: record.stored.clone(),
+        };
+        let json = serde_json::to_vec(&payload)
+            .app_error("storage.serialize_failed", "无法保存文件恢复记录")?;
+        let compressed = zstd::stream::encode_all(json.as_slice(), 3)
+            .app_error("storage.compress_failed", "无法压缩文件恢复记录")?;
+        let protected = self.protector.protect(&compressed)?;
+        sqlx::query(
+            "INSERT INTO file_recovery_entries (id, provider_kind, protected_metadata, created_at) \
+             VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET \
+             protected_metadata = excluded.protected_metadata, created_at = excluded.created_at",
+        )
+        .bind(&record.id)
+        .bind(provider_storage_key(record.provider))
+        .bind(protected)
+        .bind(&record.created_at)
+        .execute(self.pool()?)
+        .await
+        .app_error("storage.write_failed", "无法保存文件恢复记录")?;
+        Ok(())
+    }
+
+    pub async fn list_file_recoveries(&self) -> AppResult<Vec<FileRecoveryEntry>> {
+        let records = self.load_file_recoveries(None).await?;
+        Ok(records
+            .into_iter()
+            .map(|record| FileRecoveryEntry {
+                id: record.id,
+                provider_kind: record.provider,
+                display_path: record.original.to_string_lossy().into_owned(),
+                created_at: record.created_at,
+            })
+            .collect())
+    }
+
+    pub(crate) async fn load_file_recovery(
+        &self,
+        recovery_id: &str,
+    ) -> AppResult<Option<FileRecoveryRecord>> {
+        Ok(self
+            .load_file_recoveries(Some(recovery_id))
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    async fn load_file_recoveries(
+        &self,
+        recovery_id: Option<&str>,
+    ) -> AppResult<Vec<FileRecoveryRecord>> {
+        let rows = match recovery_id {
+            Some(recovery_id) => {
+                sqlx::query(
+                    "SELECT id, provider_kind, protected_metadata, created_at \
+                     FROM file_recovery_entries WHERE id = ?",
+                )
+                .bind(recovery_id)
+                .fetch_all(self.pool()?)
+                .await
+            }
+            None => {
+                sqlx::query(
+                    "SELECT id, provider_kind, protected_metadata, created_at \
+                     FROM file_recovery_entries ORDER BY created_at DESC",
+                )
+                .fetch_all(self.pool()?)
+                .await
+            }
+        }
+        .app_error("storage.read_failed", "无法读取文件恢复记录")?;
+
+        let mut records = Vec::with_capacity(rows.len());
+        for row in rows {
+            let provider: String = row.try_get("provider_kind").map_err(invalid_row)?;
+            let protected: Vec<u8> = row.try_get("protected_metadata").map_err(invalid_row)?;
+            let compressed = self.protector.unprotect(&protected)?;
+            let json = zstd::stream::decode_all(compressed.as_slice())
+                .app_error("storage.decompress_failed", "无法解压文件恢复记录")?;
+            let payload: FileRecoveryPayload = serde_json::from_slice(&json)
+                .app_error("storage.invalid_data", "文件恢复记录无效")?;
+            records.push(FileRecoveryRecord {
+                id: row.try_get("id").map_err(invalid_row)?,
+                provider: parse_provider_kind(&provider)?,
+                root: payload.root,
+                original: payload.original,
+                stored: payload.stored,
+                created_at: row.try_get("created_at").map_err(invalid_row)?,
+            });
+        }
+        Ok(records)
+    }
+
+    pub(crate) async fn delete_file_recovery(&self, recovery_id: &str) -> AppResult<()> {
+        sqlx::query("DELETE FROM file_recovery_entries WHERE id = ?")
+            .bind(recovery_id)
+            .execute(self.pool()?)
+            .await
+            .app_error("storage.write_failed", "无法清理文件恢复记录")?;
+        Ok(())
+    }
+
+    async fn save_recent_command(&self, shell_kind: ShellKind, command: &str) -> AppResult<()> {
+        let normalized = normalize_command(command);
+        if normalized.is_empty() || normalized.len() > 32 * 1024 {
+            return Ok(());
+        }
+        let existing = self.list_recent_commands().await.unwrap_or_default();
+        for item in existing {
+            if normalize_command(&item.command) == normalized {
+                sqlx::query("DELETE FROM terminal_recent_commands WHERE id = ?")
+                    .bind(item.id)
+                    .execute(self.pool()?)
+                    .await
+                    .app_error("storage.write_failed", "无法更新最近命令")?;
+            }
+        }
+        let protected = self.protector.protect(normalized.as_bytes())?;
+        sqlx::query(
+            "INSERT INTO terminal_recent_commands (id, shell_kind, protected_command, used_at) \
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(shell_kind.as_storage_key())
+        .bind(protected)
+        .bind(Utc::now().to_rfc3339())
+        .execute(self.pool()?)
+        .await
+        .app_error("storage.write_failed", "无法保存最近命令")?;
+        sqlx::query(
+            "DELETE FROM terminal_recent_commands WHERE id IN (\
+             SELECT id FROM terminal_recent_commands ORDER BY used_at DESC LIMIT -1 OFFSET ?)",
+        )
+        .bind(MAX_RECENT_COMMANDS)
+        .execute(self.pool()?)
+        .await
+        .app_error("storage.write_failed", "无法清理最近命令")?;
+        Ok(())
+    }
+
+    async fn prune_blocks(&self, pane_id: &str) -> AppResult<()> {
+        sqlx::query(
+            "DELETE FROM terminal_command_blocks WHERE pane_id = ? AND id IN (\
+             SELECT id FROM terminal_command_blocks WHERE pane_id = ? \
+             ORDER BY sequence DESC LIMIT -1 OFFSET ?)",
+        )
+        .bind(pane_id)
+        .bind(pane_id)
+        .bind(MAX_PANE_BLOCKS)
+        .execute(self.pool()?)
+        .await
+        .app_error("storage.write_failed", "无法清理命令块历史")?;
+
+        loop {
+            let total: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(stored_bytes), 0) FROM terminal_command_blocks",
+            )
+            .fetch_one(self.pool()?)
+            .await
+            .app_error("storage.read_failed", "无法统计命令块存储")?;
+            if total <= MAX_GLOBAL_BYTES {
+                break;
+            }
+            let affected = sqlx::query(
+                "DELETE FROM terminal_command_blocks WHERE id = (\
+                 SELECT id FROM terminal_command_blocks ORDER BY created_at ASC LIMIT 1)",
+            )
+            .execute(self.pool()?)
+            .await
+            .app_error("storage.write_failed", "无法清理命令块存储")?
+            .rows_affected();
+            if affected == 0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn close(&self) {
+        if let Some(pool) = &self.pool {
+            pool.close().await;
+        }
+    }
+}
+
+fn validate_workspace(snapshot: &TerminalWorkspaceSnapshot) -> AppResult<()> {
+    if snapshot.schema_version != 1 {
+        return Err(AppErrorDto::new(
+            "terminal.workspace_version_unsupported",
+            "终端工作台版本不受支持",
+        ));
+    }
+    if snapshot.tabs.len() > 64 {
+        return Err(AppErrorDto::new(
+            "terminal.too_many_tabs",
+            "终端标签数量超过限制",
+        ));
+    }
+    for tab in &snapshot.tabs {
+        if tab.id.len() > 80
+            || tab.title.chars().count() > 80
+            || tab.panes.is_empty()
+            || tab.panes.len() > 2
+        {
+            return Err(AppErrorDto::new(
+                "terminal.workspace_invalid",
+                "终端工作台布局无效",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_block(block: &CommandBlock) -> AppResult<()> {
+    if block.id.len() > 80 || block.pane_id.len() > 80 {
+        return Err(AppErrorDto::new("terminal.block_invalid", "命令块标识无效"));
+    }
+    if block
+        .command
+        .as_ref()
+        .is_some_and(|command| command.len() > 32 * 1024)
+    {
+        return Err(AppErrorDto::new(
+            "terminal.command_too_long",
+            "命令文本超过允许大小",
+        ));
+    }
+    Ok(())
+}
+
+fn truncate_snapshot(snapshot: &str) -> (String, bool) {
+    if snapshot.len() <= MAX_BLOCK_BYTES {
+        return (snapshot.to_string(), false);
+    }
+    let marker = "\r\n\x1b[2m… 输出已截断 …\x1b[0m\r\n";
+    let budget = (MAX_BLOCK_BYTES - marker.len()) / 2;
+    let head_end = floor_char_boundary(snapshot, budget);
+    let tail_start = ceil_char_boundary(snapshot, snapshot.len().saturating_sub(budget));
+    (
+        format!(
+            "{}{}{}",
+            &snapshot[..head_end],
+            marker,
+            &snapshot[tail_start..]
+        ),
+        true,
+    )
+}
+
+fn floor_char_boundary(value: &str, mut index: usize) -> usize {
+    while index > 0 && !value.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn ceil_char_boundary(value: &str, mut index: usize) -> usize {
+    while index < value.len() && !value.is_char_boundary(index) {
+        index += 1;
+    }
+    index
+}
+
+fn normalize_command(command: &str) -> String {
+    command
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim_matches('\n')
+        .to_string()
+}
+
+fn parse_shell_kind(value: &str) -> AppResult<ShellKind> {
+    match value {
+        "powerShell7" => Ok(ShellKind::PowerShell7),
+        "windowsPowerShell" => Ok(ShellKind::WindowsPowerShell),
+        "cmd" => Ok(ShellKind::Cmd),
+        "wslDefault" => Ok(ShellKind::WslDefault),
+        _ => Err(AppErrorDto::new("storage.invalid_data", "Shell 类型无效")),
+    }
+}
+
+fn provider_storage_key(provider: FileProviderKind) -> &'static str {
+    match provider {
+        FileProviderKind::Windows => "windows",
+        FileProviderKind::Wsl => "wsl",
+    }
+}
+
+fn parse_provider_kind(value: &str) -> AppResult<FileProviderKind> {
+    match value {
+        "windows" => Ok(FileProviderKind::Windows),
+        "wsl" => Ok(FileProviderKind::Wsl),
+        _ => Err(AppErrorDto::new("storage.invalid_data", "文件系统类型无效")),
+    }
+}
+
+fn invalid_row(error: sqlx::Error) -> AppErrorDto {
+    tracing::error!(%error, "invalid database row");
+    AppErrorDto::new("storage.invalid_data", "本地存储数据无效")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use tempfile::tempdir;
+
+    use super::{Persistence, normalize_command, truncate_snapshot};
+    use crate::contracts::{
+        CommandBlock, CommandBlockState, SessionColor, ShellKind, TerminalPaneSnapshot,
+        TerminalTabSnapshot, TerminalWorkspaceSnapshot,
+    };
+    use crate::infrastructure::protection::TestDataProtector;
+    use crate::modules::file_browser::FileRecoveryRecord;
+
+    #[test]
+    fn truncation_preserves_utf8_boundaries() {
+        let value = "终端".repeat(400_000);
+        let (truncated, did_truncate) = truncate_snapshot(&value);
+        assert!(did_truncate);
+        assert!(truncated.len() <= 128 * 1024);
+        assert!(truncated.contains("输出已截断"));
+    }
+
+    #[test]
+    fn command_normalization_only_changes_line_endings() {
+        assert_eq!(normalize_command("  Get-Item\r\n"), "  Get-Item");
+        assert_eq!(normalize_command("A  B"), "A  B");
+    }
+
+    #[tokio::test]
+    async fn workspace_and_block_round_trip() {
+        let directory = tempdir().expect("test directory");
+        let persistence = Persistence::for_test(
+            &directory.path().join("test.sqlite"),
+            Arc::new(TestDataProtector),
+        )
+        .await;
+        assert!(persistence.is_available());
+
+        let snapshot = TerminalWorkspaceSnapshot {
+            schema_version: 1,
+            active_tab_id: "tab-1".into(),
+            file_tree_width: 320,
+            tabs: vec![TerminalTabSnapshot {
+                id: "tab-1".into(),
+                title: "PowerShell".into(),
+                custom_title: false,
+                color: SessionColor::None,
+                active_pane_id: "pane-1".into(),
+                split_ratio: 50,
+                panes: vec![TerminalPaneSnapshot {
+                    id: "pane-1".into(),
+                    shell_kind: ShellKind::PowerShell7,
+                    last_known_cwd: None,
+                }],
+            }],
+        };
+        persistence
+            .save_workspace(&snapshot)
+            .await
+            .expect("save workspace");
+        let restored = persistence
+            .restore_workspace()
+            .await
+            .expect("restore workspace")
+            .expect("workspace exists");
+        assert_eq!(restored.active_tab_id, "tab-1");
+
+        let block = CommandBlock {
+            id: "block-1".into(),
+            pane_id: "pane-1".into(),
+            sequence: 1,
+            shell_kind: ShellKind::PowerShell7,
+            state: CommandBlockState::Succeeded,
+            command: Some("Get-Location".into()),
+            cwd: Some("C:\\Users\\Test".into()),
+            started_at: "2026-01-01T00:00:00Z".into(),
+            finished_at: Some("2026-01-01T00:00:01Z".into()),
+            duration_ms: Some(1000),
+            exit_code: Some(0),
+            snapshot: Some("output".into()),
+            truncated: false,
+            request_id: "request-1".into(),
+        };
+        persistence
+            .save_command_block(&block)
+            .await
+            .expect("save block");
+        let blocks = persistence
+            .list_command_blocks("pane-1", 200)
+            .await
+            .expect("list blocks");
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].command.as_deref(), Some("Get-Location"));
+        assert_eq!(
+            persistence
+                .list_recent_commands()
+                .await
+                .expect("recent")
+                .len(),
+            1
+        );
+
+        let recovery = FileRecoveryRecord {
+            id: "recovery-1".into(),
+            provider: crate::contracts::FileProviderKind::Wsl,
+            root: PathBuf::from(r"\\wsl.localhost\Ubuntu\home\user"),
+            original: PathBuf::from(r"\\wsl.localhost\Ubuntu\home\user\file.txt"),
+            stored: PathBuf::from(
+                r"\\wsl.localhost\Ubuntu\home\user\.tools-desktop-recovery\recovery-1-file.txt",
+            ),
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+        persistence
+            .save_file_recovery(&recovery)
+            .await
+            .expect("save recovery");
+        let recoveries = persistence
+            .list_file_recoveries()
+            .await
+            .expect("list recoveries");
+        assert_eq!(recoveries.len(), 1);
+        assert_eq!(
+            recoveries[0].display_path,
+            recovery.original.to_string_lossy()
+        );
+        let restored = persistence
+            .load_file_recovery(&recovery.id)
+            .await
+            .expect("load recovery")
+            .expect("recovery exists");
+        assert_eq!(restored.stored, recovery.stored);
+        persistence
+            .delete_file_recovery(&recovery.id)
+            .await
+            .expect("delete recovery");
+        assert!(
+            persistence
+                .list_file_recoveries()
+                .await
+                .expect("list empty recoveries")
+                .is_empty()
+        );
+    }
+}

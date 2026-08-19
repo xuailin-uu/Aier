@@ -1,3 +1,112 @@
+pub mod app;
+pub mod commands;
+pub mod contracts;
+pub mod error;
+pub mod infrastructure;
+pub mod modules;
+pub mod tasks;
+
+#[cfg(feature = "binding-export")]
+use std::path::Path;
+
+#[cfg(feature = "binding-export")]
+use specta_typescript::Typescript;
+#[cfg(feature = "desktop")]
+use tauri::Manager;
+use tauri::Runtime;
+use tauri_specta::{Builder, collect_commands};
+
+#[cfg(feature = "desktop")]
+use app::AppState;
+use commands::file_browser::{
+    copy_entries, create_directory, create_file, format_entry_for_terminal, list_directory_entries,
+    list_file_recoveries, move_entries, open_directory_scope, rename_entry, restore_trashed_entry,
+    reveal_entry, trash_entries,
+};
+use commands::terminal::{
+    change_terminal_directory, close_terminal_session, interrupt_terminal_command,
+    list_recent_terminal_commands, list_terminal_command_blocks, list_terminal_profiles,
+    resize_terminal_session, restore_terminal_workspace, save_terminal_command_blocks,
+    save_terminal_workspace, start_terminal_session, write_terminal_input,
+};
+#[cfg(feature = "desktop")]
+use infrastructure::database::Persistence;
+
+pub fn specta_builder<R: Runtime>() -> Builder<R> {
+    Builder::<R>::new()
+        .commands(collect_commands![
+            list_terminal_profiles,
+            restore_terminal_workspace,
+            save_terminal_workspace,
+            start_terminal_session,
+            write_terminal_input,
+            resize_terminal_session,
+            interrupt_terminal_command,
+            change_terminal_directory,
+            close_terminal_session,
+            save_terminal_command_blocks,
+            list_terminal_command_blocks,
+            list_recent_terminal_commands,
+            open_directory_scope,
+            list_directory_entries,
+            create_file,
+            create_directory,
+            rename_entry,
+            copy_entries,
+            move_entries,
+            trash_entries,
+            restore_trashed_entry,
+            list_file_recoveries,
+            reveal_entry,
+            format_entry_for_terminal,
+        ])
+        // Durations and file sizes are bounded well below JavaScript's safe integer range.
+        .dangerously_cast_bigints_to_number()
+}
+
+#[cfg(feature = "binding-export")]
+pub fn export_bindings(path: &Path) -> Result<(), String> {
+    specta_builder::<tauri::test::MockRuntime>()
+        .export(Typescript::default(), path)
+        .map_err(|error| error.to_string())?;
+    let generated = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    std::fs::write(path, format!("{}\n", generated.trim_end())).map_err(|error| error.to_string())
+}
+
+#[cfg(feature = "desktop")]
 pub fn run() -> tauri::Result<()> {
-    tauri::Builder::default().run(tauri::generate_context!())
+    let bindings = specta_builder::<tauri::Wry>();
+    let event_bindings = bindings.clone();
+    let app = tauri::Builder::default()
+        .invoke_handler(bindings.invoke_handler())
+        .setup(move |app| {
+            event_bindings.mount_events(app);
+            let app_data = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&app_data)?;
+            let persistence = tauri::async_runtime::block_on(Persistence::initialize(
+                &app_data.join("tools-desktop.sqlite3"),
+            ));
+            app.manage(AppState::new(persistence)?);
+            Ok(())
+        })
+        .build(tauri::generate_context!())?;
+
+    app.run(|handle, event| {
+        let should_shutdown = match &event {
+            tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => true,
+            tauri::RunEvent::WindowEvent { label, event, .. } => {
+                label == "main"
+                    && matches!(
+                        event,
+                        tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+                    )
+            }
+            _ => false,
+        };
+        if should_shutdown {
+            let state = handle.state::<AppState>();
+            state.shutdown();
+        }
+    });
+    Ok(())
 }

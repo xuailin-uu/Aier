@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-start-terminal-session"
+description = "Enables the start_terminal_session command without any pre-configured scope."
+commands.allow = ["start_terminal_session"]
+
+[[permission]]
+identifier = "deny-start-terminal-session"
+description = "Denies the start_terminal_session command without any pre-configured scope."
+commands.deny = ["start_terminal_session"]

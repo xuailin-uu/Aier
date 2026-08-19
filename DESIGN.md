@@ -360,6 +360,13 @@ background
 - Terminal 使用专用背景、前景、选择和光标令牌。
 - 应用 Toolbar 与终端正文视觉分离。
 - 终端标签高度与普通 Tabs 一致，不另建一套尺寸。
+- 本地终端工作台采用“顶部标签 + 最多两个左右窗格 + 右侧文件树”的连续 Panel 布局；分隔依靠 1px 边框和可拖动分隔条，不使用浮动卡片拼贴。
+- 会话颜色只使用 `--session-blue/cyan/green/amber/purple/rose` 作为 8px 圆点标记；`none` 显示中性描边，不把整个标签染色。
+- 命令块折叠态固定展示状态图标、命令和耗时；展开态展示 Shell、cwd、时间、可用的退出码、请求 ID 和只读 VT 快照。状态必须同时使用图标/文字与语义色。
+- 活动终端窗格使用低对比度 Primary 内描边；非活动窗格仍可读，不降低正文透明度。
+- PowerShell/CMD 的完成块使用 Success/Destructive/Warning/Info 左边界；WSL 原始模式以 Warning Badge 标记，不伪造命令块或退出码。
+- 多行粘贴预览使用等宽可编辑文本区；会执行内容的 CMD/WSL 确认按钮使用 Warning，不使用普通 Primary 掩盖风险。
+- 文件树保持 30–32px 行高，目录优先、名称省略、完整路径通过 Tooltip/Title 提供；拖放目标只通过 `--accent` 表面变化表达。
 - CodeMirror 主题从通用和 Code tokens 映射，不复制硬编码配色。
 - 行号和非活动文本使用 `--muted-foreground`。
 - 日志级别可使用语义色，但大段正文保持中性前景色。

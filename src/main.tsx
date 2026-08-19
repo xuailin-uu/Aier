@@ -1,4 +1,5 @@
 import { StrictMode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 
@@ -7,6 +8,15 @@ import "./styles/tokens.css";
 import "./styles/app.css";
 
 const rootElement = document.getElementById("root");
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      refetchOnWindowFocus: false,
+      retry: false,
+      staleTime: 10_000,
+    },
+  },
+});
 
 if (!rootElement) {
   throw new Error("应用根节点不存在");
@@ -14,8 +24,10 @@ if (!rootElement) {
 
 createRoot(rootElement).render(
   <StrictMode>
-    <MemoryRouter initialEntries={["/workbench"]}>
-      <App />
-    </MemoryRouter>
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/workbench"]}>
+        <App />
+      </MemoryRouter>
+    </QueryClientProvider>
   </StrictMode>,
 );

@@ -1,0 +1,125 @@
+use crate::error::{AppErrorDto, AppResult};
+
+#[cfg(windows)]
+mod platform {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    };
+    use windows::core::PCWSTR;
+
+    use super::{AppErrorDto, AppResult};
+
+    pub struct ProcessJob(HANDLE);
+
+    // HANDLE is an owned kernel handle. Access is limited to thread-safe Win32 functions and Drop.
+    unsafe impl Send for ProcessJob {}
+    // The handle is immutable after construction; termination may safely race with Drop/process exit.
+    unsafe impl Sync for ProcessJob {}
+
+    impl ProcessJob {
+        pub fn attach(process_id: Option<u32>) -> AppResult<Self> {
+            let process_id = process_id.ok_or_else(|| {
+                AppErrorDto::new("terminal.process_id_unavailable", "无法获取 Shell 进程标识")
+            })?;
+            // SAFETY: null security/name parameters request a private job with default security.
+            let job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(|error| {
+                tracing::error!(%error, "failed to create terminal job object");
+                AppErrorDto::new("terminal.job_failed", "无法创建终端进程作业")
+            })?;
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = u32::try_from(std::mem::size_of_val(&limits))
+                .map_err(|_| AppErrorDto::new("terminal.job_failed", "终端进程作业配置无效"))?;
+            // SAFETY: job is valid and limits points to a correctly-sized structure for this class.
+            if let Err(error) = unsafe {
+                SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    size,
+                )
+            } {
+                // SAFETY: job was returned by CreateJobObjectW and is owned here.
+                let _ = unsafe { CloseHandle(job) };
+                tracing::error!(%error, "failed to configure terminal job object");
+                return Err(AppErrorDto::new(
+                    "terminal.job_failed",
+                    "无法配置终端进程作业",
+                ));
+            }
+            // SAFETY: the access mask is limited to assignment/query/termination for the known child PID.
+            let process = match unsafe {
+                OpenProcess(
+                    PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                    false,
+                    process_id,
+                )
+            } {
+                Ok(process) => process,
+                Err(error) => {
+                    // SAFETY: job is owned here.
+                    let _ = unsafe { CloseHandle(job) };
+                    tracing::error!(%error, process_id, "failed to open terminal process for job");
+                    return Err(AppErrorDto::new(
+                        "terminal.job_failed",
+                        "无法保护终端子进程树",
+                    ));
+                }
+            };
+            // SAFETY: both handles are valid; the process handle has PROCESS_SET_QUOTA access.
+            let assignment = unsafe { AssignProcessToJobObject(job, process) };
+            // SAFETY: process is a temporary owned handle returned by OpenProcess.
+            let _ = unsafe { CloseHandle(process) };
+            if let Err(error) = assignment {
+                // SAFETY: job is owned here.
+                let _ = unsafe { CloseHandle(job) };
+                tracing::error!(%error, process_id, "failed to assign terminal process to job");
+                return Err(AppErrorDto::new(
+                    "terminal.job_failed",
+                    "无法将 Shell 加入受控进程作业",
+                ));
+            }
+            Ok(Self(job))
+        }
+
+        pub fn terminate(&self) {
+            // SAFETY: the job handle remains valid for the lifetime of self.
+            if let Err(error) = unsafe { TerminateJobObject(self.0, 1) } {
+                tracing::warn!(%error, "failed to terminate terminal job object");
+            }
+        }
+    }
+
+    impl Drop for ProcessJob {
+        fn drop(&mut self) {
+            // SAFETY: self owns this handle and closes it exactly once.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    use super::{AppErrorDto, AppResult};
+
+    pub struct ProcessJob;
+
+    impl ProcessJob {
+        pub fn attach(_process_id: Option<u32>) -> AppResult<Self> {
+            Err(AppErrorDto::new(
+                "platform.windows_required",
+                "终端进程作业仅支持 Windows",
+            ))
+        }
+
+        pub fn terminate(&self) {}
+    }
+}
+
+pub use platform::ProcessJob;

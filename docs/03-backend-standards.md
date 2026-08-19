@@ -262,6 +262,49 @@ TaskId
 
 禁止在 `Drop` 中执行不可控的长阻塞等待。
 
+### 7.5 资源预算与 Windows 终端验收
+
+资源预算是硬边界，不是建议值。新增或修改长生命周期能力必须在代码常量、测试和文档中保持一致；达到上限时返回稳定错误，不能静默扩容。
+
+首版本地终端预算：
+
+| 资源 | 硬上限/策略 | 唯一所有者 |
+|---|---|---|
+| 活动终端会话 | 全应用 8 个；同一 `paneId` 只能有 1 个 | `TerminalService` registry |
+| Shell/ConPTY/conhost/进程树 | 每会话各 1 组，Shell 进程树进入 Kill-on-close Job | `TerminalSession` |
+| 阻塞线程 | 每会话 1 条 PTY reader + 1 条 child waiter | `TerminalSession` workers |
+| 事件转发线程 | 全应用 1 条，不按会话创建 | `TerminalService` dispatcher |
+| 生命周期阻塞操作 | 最多并发 2 个 | lifecycle semaphore |
+| 文件/Win32 阻塞操作 | 全应用最多并发 4 个；退出时停止接受排队操作 | `AppState` blocking semaphore |
+| 终端事件队列 | 全应用 64 项；满载时背压生产者 | dispatcher sync channel |
+| PTY 读取批次 | 4KiB；避免大消息进入 Tauri fetch 暂存队列 | reader worker |
+| 命令捕获缓冲 | 每会话 32KiB；超限后不记录该命令并在执行边界清空 | `TerminalSession` |
+| 正常退出宽限 | 250ms，之后终止 Job/Child 并关闭 PTY | `TerminalSession` |
+| 工作线程回收 | 强制终止后总计最多等待 2s，超时报稳定错误并记录 | close/shutdown coordinator |
+| 同窗格重挂载 | 前端释放屏障与后端 registry notification 双重串行化，最多等待 3s；失联 Channel 只探测一次，不得并行创建第二组 PTY 或循环重试 | pane lifecycle coordinator |
+| 应用退出总时限 | 主窗口关闭起 3s；终端清理后以剩余时间关闭数据库池 | `AppState` |
+
+应用收到主窗口 `CloseRequested`、窗口销毁或 `ExitRequested` 时，必须幂等执行同一 shutdown：停止接收新会话，等待正在启动的会话完成或回滚，统一发送正常退出，强制终止剩余进程树，关闭 PTY/管道/Job 句柄，等待 reader/waiter/dispatcher，最后退出。
+
+PowerShell 的 Shell Integration 必须覆盖 Windows PowerShell 5.1 和 PowerShell 7。OSC 标记使用真实 `ESC`（`0x1b`）起始并以 `BEL`（`0x07`）或 `ESC \\` 结束，不得依赖 5.1 不支持的 `` `e `` 转义。首次提示符必须过滤应用启动注入命令，终端正文中不得出现注入脚本、Base64 载荷或 `]633;` 明文；自动测试至少校验控制字节和启动过滤逻辑，Windows 实机验收两种 Shell 的首次提示符、首条命令、退出码与关闭回收。
+
+Windows 实机性能与泄漏验收必须保存原始 CSV/JSON 和以下上下文：Git commit、Debug/Release、Windows build、CPU 型号/逻辑核数、内存、Shell 类型、会话数、命令负载、采样间隔和持续时间。至少重复 3 次并报告中位数与最差值，包含：
+
+1. 冷启动基线；依次创建 1、4、8 个终端后的进程、线程、句柄、Private Working Set 和 CPU。
+2. 8 个空闲会话持续 5 分钟；不得持续忙循环，整个应用进程树平均 CPU 初始门槛为不超过整机 5%。
+3. 单会话持续输出不少于 100MiB；记录吞吐、UI 输入反馈、队列背压、峰值内存和事件连续性，内存必须形成平台而非随输出线性增长。
+4. 连续 30 次创建/关闭；每次关闭后 3 秒内 Shell、ConPTY/conhost、子进程和两条会话线程回到创建前基线，最终句柄/Private Working Set 不得呈单调增长。
+5. 关闭主窗口和调用应用退出各 3 次；3 秒后应用创建的 Shell、conhost、子进程和任务数量必须为 0。
+
+在 Windows PowerShell 中使用仓库脚本采样应用进程树；测试者在采样窗口内按对应场景创建、运行或关闭终端，并保留脚本生成的 CSV 与 summary JSON：
+
+```powershell
+$rootProcessId = (Get-Process tools-desktop | Sort-Object StartTime -Descending | Select-Object -First 1).Id
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\measure-terminal-resources.ps1 -RootProcessId $rootProcessId -DurationSeconds 300 -IntervalMilliseconds 500 -ExpectedSessionUpperBound 8
+```
+
+只有上述数据全部通过，才可使用“性能最佳”“已优化”或“无资源泄漏”等结论；未执行 Windows 实机协议时必须明确标注为“实现与静态检查通过，性能待实机验证”。
+
 ## 8. 幂等与并发
 
 - `cancel_task`、`stop_service`、`close_session` 等停止动作必须幂等。

@@ -1,0 +1,319 @@
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use base64::Engine;
+use portable_pty::CommandBuilder;
+
+use crate::contracts::{ShellCapabilities, ShellKind, ShellProfile};
+use crate::error::{AppErrorDto, AppResult};
+
+pub struct ResolvedShell {
+    pub command: CommandBuilder,
+    pub capabilities: ShellCapabilities,
+    pub initial_cwd: Option<PathBuf>,
+    pub nonce: String,
+}
+
+pub fn list_profiles() -> Vec<ShellProfile> {
+    vec![
+        profile(
+            ShellKind::PowerShell7,
+            "PowerShell 7",
+            executable_for(ShellKind::PowerShell7).is_some(),
+        ),
+        profile(
+            ShellKind::WindowsPowerShell,
+            "Windows PowerShell",
+            executable_for(ShellKind::WindowsPowerShell).is_some(),
+        ),
+        profile(
+            ShellKind::Cmd,
+            "命令提示符",
+            executable_for(ShellKind::Cmd).is_some(),
+        ),
+        profile(
+            ShellKind::WslDefault,
+            "WSL（默认发行版）",
+            executable_for(ShellKind::WslDefault).is_some(),
+        ),
+    ]
+}
+
+pub fn capabilities(kind: ShellKind) -> ShellCapabilities {
+    match kind {
+        ShellKind::PowerShell7 | ShellKind::WindowsPowerShell => ShellCapabilities {
+            command_blocks: true,
+            cwd_tracking: true,
+            exit_code: true,
+            bracketed_paste: true,
+        },
+        ShellKind::Cmd => ShellCapabilities {
+            command_blocks: true,
+            cwd_tracking: true,
+            exit_code: false,
+            bracketed_paste: false,
+        },
+        ShellKind::WslDefault => ShellCapabilities {
+            command_blocks: false,
+            cwd_tracking: false,
+            exit_code: false,
+            bracketed_paste: false,
+        },
+    }
+}
+
+pub fn resolve_shell(kind: ShellKind, requested_cwd: Option<&str>) -> AppResult<ResolvedShell> {
+    let executable = executable_for(kind)
+        .ok_or_else(|| AppErrorDto::new("terminal.profile_unavailable", "所选 Shell 当前不可用"))?;
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let initial_cwd = resolve_initial_cwd(kind, requested_cwd, &executable)?;
+    let mut command = CommandBuilder::new(executable);
+
+    match kind {
+        ShellKind::PowerShell7 | ShellKind::WindowsPowerShell => {
+            let script = powershell_integration_script(&nonce);
+            let encoded = base64::engine::general_purpose::STANDARD.encode(script.as_bytes());
+            command.env("TOOLS_DESKTOP_INTEGRATION", encoded);
+            command.args([
+                "-NoLogo",
+                "-NoExit",
+                "-Command",
+                "try { $__td=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:TOOLS_DESKTOP_INTEGRATION)); Invoke-Expression $__td } finally { Remove-Item Env:TOOLS_DESKTOP_INTEGRATION -ErrorAction SilentlyContinue; Remove-Variable __td -ErrorAction SilentlyContinue }",
+            ]);
+            if let Some(cwd) = &initial_cwd {
+                command.cwd(cwd);
+            }
+        }
+        ShellKind::Cmd => {
+            let prompt =
+                format!("$E]633;D;{nonce}$E\\$E]633;A;{nonce};$P$E\\$P$G$E]633;B;{nonce}$E\\");
+            command.env("PROMPT", prompt);
+            command.args(["/D"]);
+            if let Some(cwd) = &initial_cwd {
+                command.cwd(cwd);
+            }
+        }
+        ShellKind::WslDefault => {
+            let requested = initial_cwd
+                .as_ref()
+                .and_then(|path| path_for_wsl_argument(&path.to_string_lossy()).ok())
+                .unwrap_or_else(|| "~".to_string());
+            command.args(["--cd", &requested]);
+        }
+    }
+
+    Ok(ResolvedShell {
+        command,
+        capabilities: capabilities(kind),
+        initial_cwd,
+        nonce,
+    })
+}
+
+fn profile(kind: ShellKind, display_name: &str, available: bool) -> ShellProfile {
+    ShellProfile {
+        id: kind.as_storage_key().to_string(),
+        kind,
+        display_name: display_name.to_string(),
+        available,
+        capabilities: capabilities(kind),
+    }
+}
+
+#[cfg(windows)]
+fn executable_for(kind: ShellKind) -> Option<OsString> {
+    let system_root =
+        std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
+    let fixed = |segments: &[&str]| {
+        let mut path = PathBuf::from(&system_root);
+        for segment in segments {
+            path.push(segment);
+        }
+        path.exists().then(|| path.into_os_string())
+    };
+    match kind {
+        ShellKind::PowerShell7 => find_on_path("pwsh.exe"),
+        ShellKind::WindowsPowerShell => {
+            fixed(&["System32", "WindowsPowerShell", "v1.0", "powershell.exe"])
+        }
+        ShellKind::Cmd => fixed(&["System32", "cmd.exe"]),
+        ShellKind::WslDefault => fixed(&["System32", "wsl.exe"]),
+    }
+}
+
+#[cfg(not(windows))]
+fn executable_for(_kind: ShellKind) -> Option<OsString> {
+    None
+}
+
+#[cfg(windows)]
+fn find_on_path(name: &str) -> Option<OsString> {
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .map(|directory| directory.join(name))
+        .find(|candidate| candidate.is_file())
+        .map(PathBuf::into_os_string)
+}
+
+fn resolve_initial_cwd(
+    kind: ShellKind,
+    requested: Option<&str>,
+    executable: &std::ffi::OsStr,
+) -> AppResult<Option<PathBuf>> {
+    if kind == ShellKind::WslDefault {
+        return resolve_wsl_initial_cwd(executable, requested);
+    }
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    if let Some(requested) = requested
+        && let Ok(directory) = validate_terminal_directory(Path::new(requested))
+    {
+        return Ok(Some(directory));
+    }
+    let candidate = home;
+    let Some(candidate) = candidate else {
+        return Ok(None);
+    };
+    validate_terminal_directory(&candidate).map(Some)
+}
+
+#[cfg(windows)]
+fn resolve_wsl_initial_cwd(
+    _executable: &std::ffi::OsStr,
+    requested: Option<&str>,
+) -> AppResult<Option<PathBuf>> {
+    if let Some(requested) = requested
+        && let Ok(directory) = validate_terminal_directory(Path::new(requested))
+    {
+        return Ok(Some(directory));
+    }
+    // The raw WSL profile cannot synchronize its cwd with the Windows file tree.
+    // Starting a second `wsl.exe` only to discover $HOME doubles process churn and
+    // can hang application shutdown, so the interactive shell resolves `~` itself.
+    Ok(None)
+}
+
+#[cfg(not(windows))]
+fn resolve_wsl_initial_cwd(
+    _executable: &std::ffi::OsStr,
+    _requested: Option<&str>,
+) -> AppResult<Option<PathBuf>> {
+    Ok(None)
+}
+
+fn path_for_wsl_argument(path: &str) -> AppResult<String> {
+    let normalized = path.replace('\\', "/");
+    let lower = normalized.to_ascii_lowercase();
+    if lower.starts_with("//wsl.localhost/") || lower.starts_with("//wsl$/") {
+        let mut parts = normalized.split('/').filter(|part| !part.is_empty());
+        let _host = parts.next();
+        let _distribution = parts.next();
+        return Ok(format!("/{}", parts.collect::<Vec<_>>().join("/")));
+    }
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 3 && bytes[1] == b':' && bytes[2] == b'/' && bytes[0].is_ascii_alphabetic() {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        return Ok(format!("/mnt/{drive}/{}", &normalized[3..]));
+    }
+    if normalized.starts_with('/') || normalized == "~" {
+        return Ok(normalized);
+    }
+    Err(AppErrorDto::new(
+        "file.path_conversion_failed",
+        "无法将启动目录转换为 WSL 路径",
+    ))
+}
+
+pub fn validate_terminal_directory(path: &Path) -> AppResult<PathBuf> {
+    let raw = path.to_string_lossy();
+    if raw.contains('\0') || raw.starts_with(r"\\.\") || raw.starts_with(r"\\?\GLOBALROOT") {
+        return Err(AppErrorDto::new("file.path_invalid", "终端工作目录无效"));
+    }
+    if raw.starts_with(r"\\")
+        && !raw.starts_with(r"\\wsl.localhost\")
+        && !raw.starts_with(r"\\wsl$\")
+    {
+        return Err(AppErrorDto::new(
+            "file.remote_unc_denied",
+            "首版不支持远程 UNC 工作目录",
+        ));
+    }
+    let canonical = dunce::canonicalize(path)
+        .map_err(|_| AppErrorDto::new("file.directory_not_found", "终端工作目录不存在"))?;
+    if !canonical.is_dir() {
+        return Err(AppErrorDto::new(
+            "file.not_directory",
+            "终端工作目录不是目录",
+        ));
+    }
+    Ok(canonical)
+}
+
+fn powershell_integration_script(nonce: &str) -> String {
+    format!(
+        r#"
+$Global:__ToolsDesktopNonce = '{nonce}'
+$Global:__ToolsDesktopLastHistoryId = -1
+$Global:__ToolsDesktopFirstPrompt = $true
+$Global:__ToolsDesktopEsc = [char]27
+$Global:__ToolsDesktopBel = [char]7
+$Global:__ToolsDesktopOriginalPrompt = $function:prompt
+function Global:prompt {{
+  $lastSucceeded = $?
+  $nativeExit = $LASTEXITCODE
+  $last = Get-History -Count 1
+  $isBootstrap = $null -ne $last -and ([string]$last.CommandLine).Contains('TOOLS_DESKTOP_INTEGRATION')
+  if ($Global:__ToolsDesktopFirstPrompt -or $isBootstrap) {{
+    if ($null -ne $last) {{
+      $Global:__ToolsDesktopLastHistoryId = $last.Id
+    }}
+    $Global:__ToolsDesktopFirstPrompt = $false
+  }} elseif ($null -ne $last -and $last.Id -ne $Global:__ToolsDesktopLastHistoryId) {{
+    $exitCode = if ($lastSucceeded) {{ 0 }} elseif ($null -ne $nativeExit) {{ $nativeExit }} else {{ -1 }}
+    $commandBytes = [Text.Encoding]::UTF8.GetBytes([string]$last.CommandLine)
+    $command = [Convert]::ToBase64String($commandBytes)
+    [Console]::Write(([string]$Global:__ToolsDesktopEsc + "]633;D;" + $Global:__ToolsDesktopNonce + ";" + $exitCode + ";" + $command + [string]$Global:__ToolsDesktopBel))
+    $Global:__ToolsDesktopLastHistoryId = $last.Id
+  }}
+  $location = [string]$executionContext.SessionState.Path.CurrentLocation
+  $cwd = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($location))
+  [Console]::Write(([string]$Global:__ToolsDesktopEsc + "]633;A;" + $Global:__ToolsDesktopNonce + ";" + $cwd + [string]$Global:__ToolsDesktopBel))
+  $rendered = & $Global:__ToolsDesktopOriginalPrompt
+  return ([string]$rendered + [string]$Global:__ToolsDesktopEsc + "]633;B;" + $Global:__ToolsDesktopNonce + [string]$Global:__ToolsDesktopBel)
+}}
+"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{capabilities, path_for_wsl_argument, powershell_integration_script};
+    use crate::contracts::ShellKind;
+
+    #[test]
+    fn converts_valid_windows_locations_for_wsl() {
+        assert_eq!(
+            path_for_wsl_argument(r"C:\Users\测试").unwrap(),
+            "/mnt/c/Users/测试"
+        );
+        assert_eq!(
+            path_for_wsl_argument(r"\\wsl.localhost\Ubuntu\home\user").unwrap(),
+            "/home/user"
+        );
+        assert_eq!(path_for_wsl_argument("/srv/app").unwrap(), "/srv/app");
+    }
+
+    #[test]
+    fn enables_command_blocks_only_for_integrated_windows_shells() {
+        assert!(capabilities(ShellKind::WindowsPowerShell).command_blocks);
+        assert!(capabilities(ShellKind::Cmd).command_blocks);
+        assert!(!capabilities(ShellKind::WslDefault).command_blocks);
+        let script = powershell_integration_script("trusted");
+        assert!(script.contains("633;D;"));
+        assert!(script.contains("[char]27"));
+        assert!(script.contains("[char]7"));
+        assert!(script.contains("__ToolsDesktopFirstPrompt"));
+        assert!(script.contains("isBootstrap"));
+        assert!(!script.contains("`e]633"));
+    }
+}

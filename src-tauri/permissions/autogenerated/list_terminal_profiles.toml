@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-terminal-profiles"
+description = "Enables the list_terminal_profiles command without any pre-configured scope."
+commands.allow = ["list_terminal_profiles"]
+
+[[permission]]
+identifier = "deny-list-terminal-profiles"
+description = "Denies the list_terminal_profiles command without any pre-configured scope."
+commands.deny = ["list_terminal_profiles"]

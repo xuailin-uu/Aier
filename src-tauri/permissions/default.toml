@@ -1,0 +1,28 @@
+[default]
+description = "Allows the main window to use typed terminal and scoped file browser commands."
+permissions = [
+  "allow-list-terminal-profiles",
+  "allow-restore-terminal-workspace",
+  "allow-save-terminal-workspace",
+  "allow-start-terminal-session",
+  "allow-write-terminal-input",
+  "allow-resize-terminal-session",
+  "allow-interrupt-terminal-command",
+  "allow-change-terminal-directory",
+  "allow-close-terminal-session",
+  "allow-save-terminal-command-blocks",
+  "allow-list-terminal-command-blocks",
+  "allow-list-recent-terminal-commands",
+  "allow-open-directory-scope",
+  "allow-list-directory-entries",
+  "allow-create-file",
+  "allow-create-directory",
+  "allow-rename-entry",
+  "allow-copy-entries",
+  "allow-move-entries",
+  "allow-trash-entries",
+  "allow-restore-trashed-entry",
+  "allow-list-file-recoveries",
+  "allow-reveal-entry",
+  "allow-format-entry-for-terminal",
+]

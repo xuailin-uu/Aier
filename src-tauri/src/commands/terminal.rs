@@ -1,0 +1,136 @@
+use tauri::State;
+use tauri::ipc::Channel;
+
+use crate::app::AppState;
+use crate::contracts::{
+    ChangeTerminalDirectoryRequest, CommandBlock, EmptyResponse, ListTerminalCommandBlocksRequest,
+    RecentTerminalCommand, ResizeTerminalSessionRequest, SaveTerminalCommandBlockRequest,
+    SaveTerminalWorkspaceRequest, ShellProfile, StartTerminalSessionRequest,
+    StartTerminalSessionResponse, TerminalSessionRequest, TerminalStreamEvent,
+    TerminalWorkspaceSnapshot, WriteTerminalInputRequest,
+};
+use crate::error::AppResult;
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_terminal_profiles(state: State<'_, AppState>) -> AppResult<Vec<ShellProfile>> {
+    Ok(state.terminal.list_profiles())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_terminal_workspace(
+    state: State<'_, AppState>,
+) -> AppResult<Option<TerminalWorkspaceSnapshot>> {
+    state.persistence.restore_workspace().await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_terminal_workspace(
+    state: State<'_, AppState>,
+    request: SaveTerminalWorkspaceRequest,
+) -> AppResult<EmptyResponse> {
+    state.persistence.save_workspace(&request.snapshot).await?;
+    Ok(EmptyResponse { ok: true })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_terminal_session(
+    state: State<'_, AppState>,
+    request: StartTerminalSessionRequest,
+    on_event: Channel<TerminalStreamEvent>,
+) -> AppResult<StartTerminalSessionResponse> {
+    state.terminal.start(request, on_event).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn write_terminal_input(
+    state: State<'_, AppState>,
+    request: WriteTerminalInputRequest,
+) -> AppResult<EmptyResponse> {
+    state.terminal.write(request)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn resize_terminal_session(
+    state: State<'_, AppState>,
+    request: ResizeTerminalSessionRequest,
+) -> AppResult<EmptyResponse> {
+    state.terminal.resize(request)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn interrupt_terminal_command(
+    state: State<'_, AppState>,
+    request: TerminalSessionRequest,
+) -> AppResult<EmptyResponse> {
+    state.terminal.interrupt(request)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn change_terminal_directory(
+    state: State<'_, AppState>,
+    request: ChangeTerminalDirectoryRequest,
+) -> AppResult<EmptyResponse> {
+    let files = state.files.clone();
+    let permit = state
+        .blocking_slots
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| crate::error::AppErrorDto::new("app.shutting_down", "应用正在退出"))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        files.change_terminal_directory(&request.entry_ref, &request.session_id)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "change directory worker failed");
+        crate::error::AppErrorDto::new("file.worker_failed", "无法切换终端目录")
+    })??;
+    Ok(EmptyResponse { ok: true })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn close_terminal_session(
+    state: State<'_, AppState>,
+    request: TerminalSessionRequest,
+) -> AppResult<EmptyResponse> {
+    state.terminal.close(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_terminal_command_blocks(
+    state: State<'_, AppState>,
+    request: SaveTerminalCommandBlockRequest,
+) -> AppResult<CommandBlock> {
+    state.persistence.save_command_block(&request.block).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_terminal_command_blocks(
+    state: State<'_, AppState>,
+    request: ListTerminalCommandBlocksRequest,
+) -> AppResult<Vec<CommandBlock>> {
+    state
+        .persistence
+        .list_command_blocks(&request.pane_id, request.limit)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_recent_terminal_commands(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<RecentTerminalCommand>> {
+    state.persistence.list_recent_commands().await
+}

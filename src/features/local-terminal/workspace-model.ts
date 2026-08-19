@@ -1,0 +1,223 @@
+import type {
+  SessionColor,
+  ShellKind,
+  TerminalPaneSnapshot,
+  TerminalTabSnapshot,
+  TerminalWorkspaceSnapshot,
+} from "../../lib/ipc/bindings";
+
+export type WorkspaceAction =
+  | { type: "activateTab"; tabId: string }
+  | { type: "activatePane"; tabId: string; paneId: string }
+  | { type: "addTab"; shellKind: ShellKind; cwd?: string | null }
+  | { type: "closeTab"; tabId: string; fallbackShell: ShellKind }
+  | { type: "renameTab"; tabId: string; title: string }
+  | { type: "setTabColor"; tabId: string; color: SessionColor }
+  | { type: "splitTab"; tabId: string; shellKind: ShellKind; cwd?: string | null }
+  | { type: "closePane"; tabId: string; paneId: string }
+  | { type: "setSplitRatio"; tabId: string; ratio: number }
+  | { type: "setFileTreeWidth"; width: number }
+  | { type: "setPaneCwd"; paneId: string; cwd: string | null };
+
+export const WORKSPACE_SCHEMA_VERSION = 1;
+
+function id(prefix: string): string {
+  const value = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
+  return `${prefix}-${value}`;
+}
+
+export function directoryName(path: string | null | undefined): string {
+  if (!path) return "主目录";
+  const normalized = path.replace(/[\\/]+$/, "");
+  const segments = normalized.split(/[\\/]/);
+  return segments.at(-1) || path;
+}
+
+export function shellLabel(kind: ShellKind): string {
+  switch (kind) {
+    case "powerShell7":
+      return "PowerShell 7";
+    case "windowsPowerShell":
+      return "Windows PowerShell";
+    case "cmd":
+      return "CMD";
+    case "wslDefault":
+      return "WSL";
+  }
+}
+
+export function createPane(shellKind: ShellKind, cwd?: string | null): TerminalPaneSnapshot {
+  return {
+    id: id("pane"),
+    shellKind,
+    lastKnownCwd: cwd ?? null,
+  };
+}
+
+export function createTab(shellKind: ShellKind, cwd?: string | null): TerminalTabSnapshot {
+  const pane = createPane(shellKind, cwd);
+  return {
+    id: id("tab"),
+    title: `${shellLabel(shellKind)} · ${directoryName(cwd)}`,
+    customTitle: false,
+    color: "none",
+    activePaneId: pane.id,
+    splitRatio: 50,
+    panes: [pane],
+  };
+}
+
+export function createWorkspace(shellKind: ShellKind): TerminalWorkspaceSnapshot {
+  const tab = createTab(shellKind);
+  return {
+    schemaVersion: WORKSPACE_SCHEMA_VERSION,
+    activeTabId: tab.id,
+    fileTreeWidth: 304,
+    tabs: [tab],
+  };
+}
+
+export function normalizeWorkspace(
+  value: TerminalWorkspaceSnapshot,
+  fallbackShell: ShellKind,
+): TerminalWorkspaceSnapshot {
+  if (value.schemaVersion !== WORKSPACE_SCHEMA_VERSION || value.tabs.length === 0) {
+    return createWorkspace(fallbackShell);
+  }
+  const tabs = value.tabs.slice(0, 64).map((tab) => {
+    const panes = tab.panes.slice(0, 2);
+    if (panes.length === 0) panes.push(createPane(fallbackShell));
+    const firstPane = panes[0]!;
+    return {
+      ...tab,
+      title: tab.title.trim().slice(0, 80) || `${shellLabel(firstPane.shellKind)} · 主目录`,
+      splitRatio: clamp(tab.splitRatio, 25, 75),
+      panes,
+      activePaneId: panes.some((pane) => pane.id === tab.activePaneId)
+        ? tab.activePaneId
+        : firstPane.id,
+    };
+  });
+  return {
+    ...value,
+    fileTreeWidth: clamp(value.fileTreeWidth, 240, 520),
+    tabs,
+    activeTabId: tabs.some((tab) => tab.id === value.activeTabId)
+      ? value.activeTabId
+      : tabs[0]!.id,
+  };
+}
+
+export function reduceWorkspace(
+  workspace: TerminalWorkspaceSnapshot,
+  action: WorkspaceAction,
+): TerminalWorkspaceSnapshot {
+  switch (action.type) {
+    case "activateTab":
+      return workspace.tabs.some((tab) => tab.id === action.tabId)
+        ? { ...workspace, activeTabId: action.tabId }
+        : workspace;
+    case "activatePane":
+      return mapTab(workspace, action.tabId, (tab) => {
+        const pane = tab.panes.find((item) => item.id === action.paneId);
+        if (!pane) return tab;
+        return {
+          ...tab,
+          activePaneId: action.paneId,
+          title: tab.customTitle ? tab.title : paneTitle(pane),
+        };
+      });
+    case "addTab": {
+      const tab = createTab(action.shellKind, action.cwd);
+      return { ...workspace, activeTabId: tab.id, tabs: [...workspace.tabs, tab] };
+    }
+    case "closeTab": {
+      const tabs = workspace.tabs.filter((tab) => tab.id !== action.tabId);
+      if (tabs.length === workspace.tabs.length) return workspace;
+      if (tabs.length === 0) return createWorkspace(action.fallbackShell);
+      const closedIndex = workspace.tabs.findIndex((tab) => tab.id === action.tabId);
+      const activeTabId =
+        workspace.activeTabId === action.tabId
+          ? tabs[Math.min(closedIndex, tabs.length - 1)]!.id
+          : workspace.activeTabId;
+      return { ...workspace, activeTabId, tabs };
+    }
+    case "renameTab":
+      return mapTab(workspace, action.tabId, (tab) => ({
+        ...tab,
+        title: action.title.trim().slice(0, 80) || tab.title,
+        customTitle: Boolean(action.title.trim()),
+      }));
+    case "setTabColor":
+      return mapTab(workspace, action.tabId, (tab) => ({ ...tab, color: action.color }));
+    case "splitTab":
+      return mapTab(workspace, action.tabId, (tab) => {
+        if (tab.panes.length >= 2) return tab;
+        const pane = createPane(action.shellKind, action.cwd);
+        return {
+          ...tab,
+          panes: [...tab.panes, pane],
+          activePaneId: pane.id,
+          title: tab.customTitle ? tab.title : paneTitle(pane),
+        };
+      });
+    case "closePane":
+      return mapTab(workspace, action.tabId, (tab) => {
+        if (tab.panes.length <= 1) return tab;
+        const panes = tab.panes.filter((pane) => pane.id !== action.paneId);
+        const activePaneId =
+          tab.activePaneId === action.paneId ? panes[0]!.id : tab.activePaneId;
+        const activePane = panes.find((pane) => pane.id === activePaneId) ?? panes[0]!;
+        return {
+          ...tab,
+          panes,
+          activePaneId,
+          title: tab.customTitle ? tab.title : paneTitle(activePane),
+        };
+      });
+    case "setSplitRatio":
+      return mapTab(workspace, action.tabId, (tab) => ({
+        ...tab,
+        splitRatio: clamp(action.ratio, 25, 75),
+      }));
+    case "setFileTreeWidth":
+      return { ...workspace, fileTreeWidth: clamp(action.width, 240, 520) };
+    case "setPaneCwd":
+      return {
+        ...workspace,
+        tabs: workspace.tabs.map((tab) => {
+          if (!tab.panes.some((pane) => pane.id === action.paneId)) return tab;
+          const panes = tab.panes.map((pane) =>
+            pane.id === action.paneId ? { ...pane, lastKnownCwd: action.cwd } : pane,
+          );
+          if (tab.customTitle) return { ...tab, panes };
+          const activePane = panes.find((pane) => pane.id === tab.activePaneId) ?? panes[0];
+          if (!activePane) return { ...tab, panes };
+          return {
+            ...tab,
+            panes,
+            title: `${shellLabel(activePane.shellKind)} · ${directoryName(activePane.lastKnownCwd)}`,
+          };
+        }),
+      };
+  }
+}
+
+function mapTab(
+  workspace: TerminalWorkspaceSnapshot,
+  tabId: string,
+  update: (tab: TerminalTabSnapshot) => TerminalTabSnapshot,
+): TerminalWorkspaceSnapshot {
+  return {
+    ...workspace,
+    tabs: workspace.tabs.map((tab) => (tab.id === tabId ? update(tab) : tab)),
+  };
+}
+
+function clamp(value: number, minimum: number, maximum: number): number {
+  return Math.min(maximum, Math.max(minimum, Math.round(value)));
+}
+
+function paneTitle(pane: TerminalPaneSnapshot): string {
+  return `${shellLabel(pane.shellKind)} · ${directoryName(pane.lastKnownCwd)}`;
+}

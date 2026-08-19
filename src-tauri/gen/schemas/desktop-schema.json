@@ -177,6 +177,300 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Allows the main window to use typed terminal and scoped file browser commands.\n#### This default permission set includes:\n\n- `allow-list-terminal-profiles`\n- `allow-restore-terminal-workspace`\n- `allow-save-terminal-workspace`\n- `allow-start-terminal-session`\n- `allow-write-terminal-input`\n- `allow-resize-terminal-session`\n- `allow-interrupt-terminal-command`\n- `allow-change-terminal-directory`\n- `allow-close-terminal-session`\n- `allow-save-terminal-command-blocks`\n- `allow-list-terminal-command-blocks`\n- `allow-list-recent-terminal-commands`\n- `allow-open-directory-scope`\n- `allow-list-directory-entries`\n- `allow-create-file`\n- `allow-create-directory`\n- `allow-rename-entry`\n- `allow-copy-entries`\n- `allow-move-entries`\n- `allow-trash-entries`\n- `allow-restore-trashed-entry`\n- `allow-list-file-recoveries`\n- `allow-reveal-entry`\n- `allow-format-entry-for-terminal`",
+          "type": "string",
+          "const": "default",
+          "markdownDescription": "Allows the main window to use typed terminal and scoped file browser commands.\n#### This default permission set includes:\n\n- `allow-list-terminal-profiles`\n- `allow-restore-terminal-workspace`\n- `allow-save-terminal-workspace`\n- `allow-start-terminal-session`\n- `allow-write-terminal-input`\n- `allow-resize-terminal-session`\n- `allow-interrupt-terminal-command`\n- `allow-change-terminal-directory`\n- `allow-close-terminal-session`\n- `allow-save-terminal-command-blocks`\n- `allow-list-terminal-command-blocks`\n- `allow-list-recent-terminal-commands`\n- `allow-open-directory-scope`\n- `allow-list-directory-entries`\n- `allow-create-file`\n- `allow-create-directory`\n- `allow-rename-entry`\n- `allow-copy-entries`\n- `allow-move-entries`\n- `allow-trash-entries`\n- `allow-restore-trashed-entry`\n- `allow-list-file-recoveries`\n- `allow-reveal-entry`\n- `allow-format-entry-for-terminal`"
+        },
+        {
+          "description": "Enables the change_terminal_directory command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-change-terminal-directory",
+          "markdownDescription": "Enables the change_terminal_directory command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the close_terminal_session command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-close-terminal-session",
+          "markdownDescription": "Enables the close_terminal_session command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the copy_entries command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-copy-entries",
+          "markdownDescription": "Enables the copy_entries command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the create_directory command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-create-directory",
+          "markdownDescription": "Enables the create_directory command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the create_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-create-file",
+          "markdownDescription": "Enables the create_file command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the format_entry_for_terminal command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-format-entry-for-terminal",
+          "markdownDescription": "Enables the format_entry_for_terminal command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the interrupt_terminal_command command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-interrupt-terminal-command",
+          "markdownDescription": "Enables the interrupt_terminal_command command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_directory_entries command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-directory-entries",
+          "markdownDescription": "Enables the list_directory_entries command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_file_recoveries command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-file-recoveries",
+          "markdownDescription": "Enables the list_file_recoveries command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_recent_terminal_commands command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-recent-terminal-commands",
+          "markdownDescription": "Enables the list_recent_terminal_commands command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_terminal_command_blocks command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-terminal-command-blocks",
+          "markdownDescription": "Enables the list_terminal_command_blocks command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_terminal_profiles command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-terminal-profiles",
+          "markdownDescription": "Enables the list_terminal_profiles command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the move_entries command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-move-entries",
+          "markdownDescription": "Enables the move_entries command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_directory_scope command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-directory-scope",
+          "markdownDescription": "Enables the open_directory_scope command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the rename_entry command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-rename-entry",
+          "markdownDescription": "Enables the rename_entry command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the resize_terminal_session command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-resize-terminal-session",
+          "markdownDescription": "Enables the resize_terminal_session command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the restore_terminal_workspace command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-restore-terminal-workspace",
+          "markdownDescription": "Enables the restore_terminal_workspace command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the restore_trashed_entry command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-restore-trashed-entry",
+          "markdownDescription": "Enables the restore_trashed_entry command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the reveal_entry command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-reveal-entry",
+          "markdownDescription": "Enables the reveal_entry command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the save_terminal_command_blocks command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-terminal-command-blocks",
+          "markdownDescription": "Enables the save_terminal_command_blocks command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the save_terminal_workspace command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-terminal-workspace",
+          "markdownDescription": "Enables the save_terminal_workspace command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the start_terminal_session command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-start-terminal-session",
+          "markdownDescription": "Enables the start_terminal_session command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the trash_entries command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-trash-entries",
+          "markdownDescription": "Enables the trash_entries command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the write_terminal_input command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-write-terminal-input",
+          "markdownDescription": "Enables the write_terminal_input command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the change_terminal_directory command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-change-terminal-directory",
+          "markdownDescription": "Denies the change_terminal_directory command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the close_terminal_session command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-close-terminal-session",
+          "markdownDescription": "Denies the close_terminal_session command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the copy_entries command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-copy-entries",
+          "markdownDescription": "Denies the copy_entries command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the create_directory command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-create-directory",
+          "markdownDescription": "Denies the create_directory command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the create_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-create-file",
+          "markdownDescription": "Denies the create_file command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the format_entry_for_terminal command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-format-entry-for-terminal",
+          "markdownDescription": "Denies the format_entry_for_terminal command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the interrupt_terminal_command command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-interrupt-terminal-command",
+          "markdownDescription": "Denies the interrupt_terminal_command command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_directory_entries command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-directory-entries",
+          "markdownDescription": "Denies the list_directory_entries command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_file_recoveries command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-file-recoveries",
+          "markdownDescription": "Denies the list_file_recoveries command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_recent_terminal_commands command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-recent-terminal-commands",
+          "markdownDescription": "Denies the list_recent_terminal_commands command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_terminal_command_blocks command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-terminal-command-blocks",
+          "markdownDescription": "Denies the list_terminal_command_blocks command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_terminal_profiles command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-terminal-profiles",
+          "markdownDescription": "Denies the list_terminal_profiles command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the move_entries command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-move-entries",
+          "markdownDescription": "Denies the move_entries command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_directory_scope command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-directory-scope",
+          "markdownDescription": "Denies the open_directory_scope command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the rename_entry command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-rename-entry",
+          "markdownDescription": "Denies the rename_entry command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the resize_terminal_session command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-resize-terminal-session",
+          "markdownDescription": "Denies the resize_terminal_session command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the restore_terminal_workspace command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-restore-terminal-workspace",
+          "markdownDescription": "Denies the restore_terminal_workspace command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the restore_trashed_entry command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-restore-trashed-entry",
+          "markdownDescription": "Denies the restore_trashed_entry command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the reveal_entry command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-reveal-entry",
+          "markdownDescription": "Denies the reveal_entry command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the save_terminal_command_blocks command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-terminal-command-blocks",
+          "markdownDescription": "Denies the save_terminal_command_blocks command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the save_terminal_workspace command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-terminal-workspace",
+          "markdownDescription": "Denies the save_terminal_workspace command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the start_terminal_session command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-start-terminal-session",
+          "markdownDescription": "Denies the start_terminal_session command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the trash_entries command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-trash-entries",
+          "markdownDescription": "Denies the trash_entries command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the write_terminal_input command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-write-terminal-input",
+          "markdownDescription": "Denies the write_terminal_input command without any pre-configured scope."
+        },
+        {
           "description": "Default core plugins set.\n#### This default permission set includes:\n\n- `core:path:default`\n- `core:event:default`\n- `core:window:default`\n- `core:webview:default`\n- `core:app:default`\n- `core:image:default`\n- `core:resources:default`\n- `core:menu:default`\n- `core:tray:default`",
           "type": "string",
           "const": "core:default",

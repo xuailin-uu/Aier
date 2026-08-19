@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-interrupt-terminal-command"
+description = "Enables the interrupt_terminal_command command without any pre-configured scope."
+commands.allow = ["interrupt_terminal_command"]
+
+[[permission]]
+identifier = "deny-interrupt-terminal-command"
+description = "Denies the interrupt_terminal_command command without any pre-configured scope."
+commands.deny = ["interrupt_terminal_command"]

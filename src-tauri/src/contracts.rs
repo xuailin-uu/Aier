@@ -1,0 +1,428 @@
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ShellKind {
+    PowerShell7,
+    WindowsPowerShell,
+    Cmd,
+    WslDefault,
+}
+
+impl ShellKind {
+    pub fn as_storage_key(self) -> &'static str {
+        match self {
+            Self::PowerShell7 => "powerShell7",
+            Self::WindowsPowerShell => "windowsPowerShell",
+            Self::Cmd => "cmd",
+            Self::WslDefault => "wslDefault",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellCapabilities {
+    pub command_blocks: bool,
+    pub cwd_tracking: bool,
+    pub exit_code: bool,
+    pub bracketed_paste: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellProfile {
+    pub id: String,
+    pub kind: ShellKind,
+    pub display_name: String,
+    pub available: bool,
+    pub capabilities: ShellCapabilities,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionColor {
+    None,
+    Blue,
+    Cyan,
+    Green,
+    Amber,
+    Purple,
+    Rose,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalPaneSnapshot {
+    pub id: String,
+    pub shell_kind: ShellKind,
+    pub last_known_cwd: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalTabSnapshot {
+    pub id: String,
+    pub title: String,
+    pub custom_title: bool,
+    pub color: SessionColor,
+    pub active_pane_id: String,
+    pub split_ratio: u16,
+    pub panes: Vec<TerminalPaneSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalWorkspaceSnapshot {
+    pub schema_version: u32,
+    pub active_tab_id: String,
+    pub file_tree_width: u16,
+    pub tabs: Vec<TerminalTabSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveTerminalWorkspaceRequest {
+    pub snapshot: TerminalWorkspaceSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StartTerminalSessionRequest {
+    pub pane_id: String,
+    pub shell_kind: ShellKind,
+    pub starting_directory: Option<String>,
+    pub columns: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StartTerminalSessionResponse {
+    pub session_id: String,
+    pub task_id: String,
+    pub initial_cwd: Option<String>,
+    pub capabilities: ShellCapabilities,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalSessionRequest {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteTerminalInputRequest {
+    pub session_id: String,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ResizeTerminalSessionRequest {
+    pub session_id: String,
+    pub columns: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ShellPhase {
+    Prompt,
+    CommandInput,
+    Running,
+    Finished,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TerminalStreamPayload {
+    Started {
+        cwd: Option<String>,
+    },
+    Output {
+        data: String,
+    },
+    ShellState {
+        phase: ShellPhase,
+        command: Option<String>,
+        cwd: Option<String>,
+        exit_code: Option<i32>,
+    },
+    Exited {
+        exit_code: Option<i32>,
+    },
+    Failed {
+        error: crate::error::AppErrorDto,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalStreamEvent {
+    pub task_id: String,
+    pub session_id: String,
+    pub sequence: u32,
+    #[serde(flatten)]
+    pub payload: TerminalStreamPayload,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CommandBlockState {
+    Running,
+    Succeeded,
+    Failed,
+    Interrupted,
+    CompletedUnknown,
+}
+
+impl CommandBlockState {
+    pub fn as_storage_key(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+            Self::CompletedUnknown => "completedUnknown",
+        }
+    }
+
+    pub fn from_storage_key(value: &str) -> Option<Self> {
+        match value {
+            "running" => Some(Self::Running),
+            "succeeded" => Some(Self::Succeeded),
+            "failed" => Some(Self::Failed),
+            "interrupted" => Some(Self::Interrupted),
+            "completedUnknown" => Some(Self::CompletedUnknown),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandBlock {
+    pub id: String,
+    pub pane_id: String,
+    pub sequence: u32,
+    pub shell_kind: ShellKind,
+    pub state: CommandBlockState,
+    pub command: Option<String>,
+    pub cwd: Option<String>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub exit_code: Option<i32>,
+    pub snapshot: Option<String>,
+    pub truncated: bool,
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveTerminalCommandBlockRequest {
+    pub block: CommandBlock,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ListTerminalCommandBlocksRequest {
+    pub pane_id: String,
+    pub limit: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentTerminalCommand {
+    pub id: String,
+    pub shell_kind: ShellKind,
+    pub command: String,
+    pub used_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum FileProviderKind {
+    Windows,
+    Wsl,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenDirectoryScopeRequest {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryScope {
+    pub id: String,
+    pub root_ref: String,
+    pub display_path: String,
+    pub provider_kind: FileProviderKind,
+    pub synchronized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDirectoryEntriesRequest {
+    pub directory_ref: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryEntry {
+    pub entry_ref: String,
+    pub name: String,
+    pub display_path: String,
+    pub is_directory: bool,
+    pub is_symlink: bool,
+    pub size_bytes: Option<i64>,
+    pub modified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateEntryRequest {
+    pub parent_ref: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameEntryRequest {
+    pub entry_ref: String,
+    pub new_name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum FileConflictStrategy {
+    Skip,
+    KeepBoth,
+    Replace,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferEntriesRequest {
+    pub source_refs: Vec<String>,
+    pub target_directory_ref: String,
+    pub conflict_strategy: FileConflictStrategy,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryRefsRequest {
+    pub entry_refs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreTrashedEntryRequest {
+    pub recovery_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRecoveryEntry {
+    pub id: String,
+    pub provider_kind: FileProviderKind,
+    pub display_path: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryRefRequest {
+    pub entry_ref: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FormatEntryForTerminalRequest {
+    pub entry_ref: String,
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeTerminalDirectoryRequest {
+    pub entry_ref: String,
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FormattedTerminalPath {
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileMutationResult {
+    pub changed_entries: Vec<DirectoryEntry>,
+    pub skipped: u32,
+    pub recovery_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum FileOperationKind {
+    Copy,
+    Move,
+    Restore,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum FileOperationPayload {
+    Started {
+        total_entries: u32,
+    },
+    Progress {
+        completed_entries: u32,
+        total_entries: u32,
+    },
+    Completed {
+        changed_entries: u32,
+        skipped: u32,
+    },
+    Failed {
+        error: crate::error::AppErrorDto,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileOperationEvent {
+    pub task_id: String,
+    pub operation: FileOperationKind,
+    pub sequence: u32,
+    #[serde(flatten)]
+    pub payload: FileOperationPayload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileOperationResponse {
+    pub task_id: String,
+    pub result: FileMutationResult,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EmptyResponse {
+    pub ok: bool,
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-terminal-command-blocks"
+description = "Enables the save_terminal_command_blocks command without any pre-configured scope."
+commands.allow = ["save_terminal_command_blocks"]
+
+[[permission]]
+identifier = "deny-save-terminal-command-blocks"
+description = "Denies the save_terminal_command_blocks command without any pre-configured scope."
+commands.deny = ["save_terminal_command_blocks"]

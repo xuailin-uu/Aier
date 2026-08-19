@@ -3,16 +3,58 @@ name = "tools-desktop"
 version = "0.1.0"
 description = "Windows-first developer toolbox"
 edition = "2024"
+rust-version = "1.97.1"
+default-run = "tools-desktop"
 
 [lib]
 name = "tools_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "export-bindings"
+path = "src/bin/export-bindings.rs"
+required-features = ["binding-export"]
+
+[features]
+default = ["desktop"]
+binding-export = ["tauri/test"]
+desktop = ["tauri/wry", "tauri/compression", "tauri/common-controls-v6", "tauri/dynamic-acl"]
+
 [build-dependencies]
 tauri-build = { version = "=2.6.3", features = [] }
 
 [dependencies]
-tauri = { version = "=2.11.5", features = [] }
+base64 = "=0.22.1"
+chrono = { version = "=0.4.42", features = ["serde"] }
+dunce = "=1.0.5"
+parking_lot = "=0.12.5"
+portable-pty = "=0.9.0"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+specta = { version = "=2.0.0-rc.25", features = ["derive"] }
+specta-typescript = "=0.0.12"
+sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+tauri = { version = "=2.11.5", default-features = false, features = ["specta"] }
+tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
+thiserror = "=2.0.20"
+tokio = { version = "=1.49.0", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "=0.7.19", features = ["rt"] }
+tracing = "=0.1.44"
+trash = { version = "=5.2.6", default-features = false, features = ["coinit_multithreaded"] }
+uuid = { version = "=1.21.0", features = ["serde", "v4"] }
+zstd = "=0.13.3"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Cryptography",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "=3.25.0"
 
 [profile.dev]
 incremental = true

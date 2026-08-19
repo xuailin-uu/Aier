@@ -181,6 +181,8 @@ Component
 - 低频 Event 监听必须在 Effect 清理函数中调用 `unlisten`。
 - React Strict Mode 下重复执行 setup/cleanup 后必须仍然正确。
 - 每个订阅必须明确所有者：组件、Feature Controller 或应用级 Service。
+- 会创建进程、PTY、Watcher 或服务的 Effect 必须把启动延后到 Strict Mode 探测 setup/cleanup 之后，并由后端业务唯一键再次防重；只依赖前端布尔值不能作为唯一性保证。
+- 组件 cleanup 必须立即停止回调、Observer、AnimationFrame、Timer 和本地缓冲，并调用可等待终态的后端关闭命令；不得用无法观察完成状态的 fire-and-forget 后端清理实现。
 
 示例：
 
@@ -323,6 +325,8 @@ type AppError = {
 | 进程/端口列表常规刷新 | 不造成明显焦点丢失或滚动跳动 |
 | 终端持续输出 | 不逐字触发 React render |
 | 初始路由 | 不加载未访问的终端/编辑器重型包 |
+| 终端待发送输入 | 每窗格最多 16K 字符，单批最多 4K 字符 |
+| 命令输出快照 | 每命令最多 128KiB，单窗格首屏最多加载 50 条 |
 
 性能优化必须以 IPC/tracing 指标或明确的渲染分析为依据，但不构成浏览器验收门禁。
 
