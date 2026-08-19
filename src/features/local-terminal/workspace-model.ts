@@ -10,7 +10,7 @@ export type WorkspaceAction =
   | { type: "activateTab"; tabId: string }
   | { type: "activatePane"; tabId: string; paneId: string }
   | { type: "addTab"; shellKind: ShellKind; cwd?: string | null }
-  | { type: "closeTab"; tabId: string; fallbackShell: ShellKind }
+  | { type: "closeTab"; tabId: string }
   | { type: "renameTab"; tabId: string; title: string }
   | { type: "setTabColor"; tabId: string; color: SessionColor }
   | { type: "splitTab"; tabId: string; shellKind: ShellKind; cwd?: string | null }
@@ -26,19 +26,24 @@ function id(prefix: string): string {
   return `${prefix}-${value}`;
 }
 
-export function directoryName(path: string | null | undefined): string {
-  if (!path) return "主目录";
-  const normalized = path.replace(/[\\/]+$/, "");
-  const segments = normalized.split(/[\\/]/);
-  return segments.at(-1) || path;
-}
-
 export function shellLabel(kind: ShellKind): string {
   switch (kind) {
     case "powerShell7":
       return "PowerShell 7";
     case "windowsPowerShell":
       return "Windows PowerShell";
+    case "cmd":
+      return "CMD";
+    case "wslDefault":
+      return "WSL";
+  }
+}
+
+export function shellTabLabel(kind: ShellKind): string {
+  switch (kind) {
+    case "powerShell7":
+    case "windowsPowerShell":
+      return "PowerShell";
     case "cmd":
       return "CMD";
     case "wslDefault":
@@ -58,7 +63,7 @@ export function createTab(shellKind: ShellKind, cwd?: string | null): TerminalTa
   const pane = createPane(shellKind, cwd);
   return {
     id: id("tab"),
-    title: `${shellLabel(shellKind)} · ${directoryName(cwd)}`,
+    title: shellTabLabel(shellKind),
     customTitle: false,
     color: "none",
     activePaneId: pane.id,
@@ -81,30 +86,37 @@ export function normalizeWorkspace(
   value: TerminalWorkspaceSnapshot,
   fallbackShell: ShellKind,
 ): TerminalWorkspaceSnapshot {
-  if (value.schemaVersion !== WORKSPACE_SCHEMA_VERSION || value.tabs.length === 0) {
+  if (value.schemaVersion !== WORKSPACE_SCHEMA_VERSION) {
     return createWorkspace(fallbackShell);
   }
   const tabs = value.tabs.slice(0, 64).map((tab) => {
     const panes = tab.panes.slice(0, 2);
     if (panes.length === 0) panes.push(createPane(fallbackShell));
     const firstPane = panes[0]!;
+    const activePaneId = panes.some((pane) => pane.id === tab.activePaneId)
+      ? tab.activePaneId
+      : firstPane.id;
+    const activePane = panes.find((pane) => pane.id === activePaneId) ?? firstPane;
+    const customTitle = Boolean(tab.customTitle && tab.title.trim());
     return {
       ...tab,
-      title: tab.title.trim().slice(0, 80) || `${shellLabel(firstPane.shellKind)} · 主目录`,
+      title: customTitle ? tab.title.trim().slice(0, 80) : shellTabLabel(activePane.shellKind),
+      customTitle,
       splitRatio: clamp(tab.splitRatio, 25, 75),
       panes,
-      activePaneId: panes.some((pane) => pane.id === tab.activePaneId)
-        ? tab.activePaneId
-        : firstPane.id,
+      activePaneId,
     };
   });
   return {
     ...value,
     fileTreeWidth: clamp(value.fileTreeWidth, 240, 520),
     tabs,
-    activeTabId: tabs.some((tab) => tab.id === value.activeTabId)
-      ? value.activeTabId
-      : tabs[0]!.id,
+    activeTabId:
+      tabs.length === 0
+        ? ""
+        : tabs.some((tab) => tab.id === value.activeTabId)
+          ? value.activeTabId
+          : tabs[0]!.id,
   };
 }
 
@@ -134,7 +146,7 @@ export function reduceWorkspace(
     case "closeTab": {
       const tabs = workspace.tabs.filter((tab) => tab.id !== action.tabId);
       if (tabs.length === workspace.tabs.length) return workspace;
-      if (tabs.length === 0) return createWorkspace(action.fallbackShell);
+      if (tabs.length === 0) return { ...workspace, activeTabId: "", tabs: [] };
       const closedIndex = workspace.tabs.findIndex((tab) => tab.id === action.tabId);
       const activeTabId =
         workspace.activeTabId === action.tabId
@@ -196,7 +208,7 @@ export function reduceWorkspace(
           return {
             ...tab,
             panes,
-            title: `${shellLabel(activePane.shellKind)} · ${directoryName(activePane.lastKnownCwd)}`,
+            title: shellTabLabel(activePane.shellKind),
           };
         }),
       };
@@ -219,5 +231,5 @@ function clamp(value: number, minimum: number, maximum: number): number {
 }
 
 function paneTitle(pane: TerminalPaneSnapshot): string {
-  return `${shellLabel(pane.shellKind)} · ${directoryName(pane.lastKnownCwd)}`;
+  return shellTabLabel(pane.shellKind);
 }

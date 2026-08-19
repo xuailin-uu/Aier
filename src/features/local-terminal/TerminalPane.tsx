@@ -6,22 +6,24 @@ import {
   useState,
   type DragEvent,
 } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { Channel } from "@tauri-apps/api/core";
-import { CircleStop, History, X } from "lucide-react";
+import { History } from "lucide-react";
+import { HoverCard } from "radix-ui";
 
 import { commands } from "../../lib/ipc/bindings";
 import type {
-  CommandBlock,
+  RecentTerminalCommand,
   ShellCapabilities,
   TerminalPaneSnapshot,
   TerminalStreamEvent,
 } from "../../lib/ipc/bindings";
-import { CommandBlockList, terminalTheme } from "./CommandBlockList";
+import { terminalTheme } from "./CommandBlockList";
 import { commandData, errorMessage } from "./ipc";
 import { encodePaste, isMultilinePaste } from "./paste-policy";
+import { encodeCommandInsertion, recentCommandsForShell } from "./recent-commands";
 import { trackPaneRelease, waitForPaneRelease } from "./session-lifecycle";
 import { PastePreviewDialog } from "./TerminalDialogs";
 import { shellLabel } from "./workspace-model";
@@ -30,17 +32,14 @@ type TerminalPaneProps = {
   pane: TerminalPaneSnapshot;
   active: boolean;
   visible: boolean;
-  canClose: boolean;
+  recentCommands: RecentTerminalCommand[];
   onActivate: () => void;
-  onClose: () => void;
   onCwdChange: (cwd: string | null) => void;
   onSessionReady: (
     paneId: string,
     sessionId: string | null,
     capabilities: ShellCapabilities | null,
   ) => void;
-  onBlocksChange: (paneId: string, blocks: CommandBlock[]) => void;
-  registerWriter: (paneId: string, writer: ((value: string) => void) | null) => void;
 };
 
 const FALLBACK_CAPABILITIES: ShellCapabilities = {
@@ -50,36 +49,25 @@ const FALLBACK_CAPABILITIES: ShellCapabilities = {
   bracketedPaste: false,
 };
 
-const MAX_HISTORY_BLOCKS = 50;
-const MAX_LIVE_BLOCK_OUTPUT_CHARS = 128 * 1024;
 const MAX_PENDING_INPUT_CHARS = 16 * 1024;
 const WRITE_CHUNK_CHARS = 4 * 1024;
-
-function uuid(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `request-${Date.now()}-${Math.random()}`;
-}
+const MIN_TERMINAL_FONT_SIZE = 9;
+const MAX_TERMINAL_FONT_SIZE = 24;
+const DEFAULT_TERMINAL_FONT_SIZE = 13;
 
 export function TerminalPane({
   pane,
   active,
   visible,
-  canClose,
+  recentCommands,
   onActivate,
-  onClose,
   onCwdChange,
   onSessionReady,
-  onBlocksChange,
-  registerWriter,
 }: TerminalPaneProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const sessionIdRef = useRef<string | null>(null);
-  const capabilitiesRef = useRef<ShellCapabilities>(FALLBACK_CAPABILITIES);
-  const runningBlockRef = useRef<CommandBlock | null>(null);
-  const runningOutputRef = useRef("");
-  const runningOutputTruncatedRef = useRef(false);
-  const interruptRequestedRef = useRef(false);
   const latestCwdRef = useRef<string | null>(pane.lastKnownCwd);
   const expectedSequenceRef = useRef(0);
   const inputQueueRef = useRef("");
@@ -95,24 +83,8 @@ export function TerminalPane({
   const [capabilities, setCapabilities] = useState(FALLBACK_CAPABILITIES);
   const [pasteValue, setPasteValue] = useState("");
   const [pasteOpen, setPasteOpen] = useState(false);
-  const [showBlocks, setShowBlocks] = useState(false);
   const queryClient = useQueryClient();
-
-  const historyQuery = useQuery({
-    queryKey: ["terminal-command-blocks", pane.id],
-    queryFn: () =>
-      commandData(commands.listTerminalCommandBlocks({ paneId: pane.id, limit: MAX_HISTORY_BLOCKS })),
-  });
-  const [blocks, setBlocks] = useState<CommandBlock[]>([]);
-  const sequenceRef = useRef(0);
-
-  useEffect(() => {
-    if (!historyQuery.data) return;
-    setBlocks(historyQuery.data);
-    sequenceRef.current = historyQuery.data.at(-1)?.sequence ?? 0;
-  }, [historyQuery.data]);
-
-  useEffect(() => onBlocksChange(pane.id, blocks), [blocks, onBlocksChange, pane.id]);
+  const visibleRecentCommands = recentCommandsForShell(recentCommands, pane.shellKind);
 
   const sendNow = useCallback((value: string) => {
     const sessionId = sessionIdRef.current;
@@ -185,69 +157,14 @@ export function TerminalPane({
     [queueInput],
   );
 
-  useEffect(() => {
-    registerWriter(pane.id, insertText);
-    return () => registerWriter(pane.id, null);
-  }, [insertText, pane.id, registerWriter]);
-
-  const finishBlock = useCallback(
-    (event: TerminalStreamEvent, interrupted = false) => {
-      if (!capabilitiesRef.current.commandBlocks) return;
-      const now = new Date();
-      const base = runningBlockRef.current ?? {
-        id: uuid(),
-        paneId: pane.id,
-        sequence: ++sequenceRef.current,
-        shellKind: pane.shellKind,
-        state: "running" as const,
-        command: null,
-        cwd: latestCwdRef.current,
-        startedAt: now.toISOString(),
-        finishedAt: null,
-        durationMs: null,
-        exitCode: null,
-        snapshot: null,
-        truncated: false,
-        requestId: event.taskId,
-      };
-      const exitCode = event.type === "shellState" ? event.exitCode : null;
-      const command = event.type === "shellState" ? event.command : base.command;
-      const finishedAt = now.toISOString();
-      const wasInterrupted = interrupted || interruptRequestedRef.current;
-      interruptRequestedRef.current = false;
-      const block: CommandBlock = {
-        ...base,
-        state: wasInterrupted
-          ? "interrupted"
-          : exitCode === null
-            ? "completedUnknown"
-            : exitCode === 0
-              ? "succeeded"
-              : "failed",
-        command: command ?? base.command,
-        cwd: latestCwdRef.current,
-        finishedAt,
-        durationMs: Math.max(0, now.getTime() - new Date(base.startedAt).getTime()),
-        exitCode,
-        snapshot: runningOutputRef.current || null,
-        truncated: base.truncated || runningOutputTruncatedRef.current,
-      };
-      runningBlockRef.current = null;
-      runningOutputRef.current = "";
-      runningOutputTruncatedRef.current = false;
-      setBlocks((current) =>
-        [...current.filter((item) => item.id !== block.id), block].slice(-MAX_HISTORY_BLOCKS),
-      );
-      void commandData(commands.saveTerminalCommandBlocks({ block }))
-        .then((stored) => {
-          setBlocks((current) => current.map((item) => (item.id === stored.id ? stored : item)));
-          return queryClient.invalidateQueries({ queryKey: ["recent-terminal-commands"] });
-        })
-        .catch(() => {
-          terminalRef.current?.writeln("\r\n临时模式：命令块仅保留在当前窗口");
-        });
+  const recordCommand = useCallback(
+    (command: string | null) => {
+      if (!command) return;
+      void commandData(commands.recordTerminalCommand({ shellKind: pane.shellKind, command }))
+        .then(() => queryClient.invalidateQueries({ queryKey: ["recent-terminal-commands"] }))
+        .catch(() => undefined);
     },
-    [pane.id, pane.shellKind, queryClient],
+    [pane.shellKind, queryClient],
   );
 
   const handleStreamEvent = useCallback(
@@ -266,56 +183,22 @@ export function TerminalPane({
           break;
         case "output":
           terminalRef.current?.write(event.data);
-          if (runningBlockRef.current && !runningOutputTruncatedRef.current) {
-            const remaining = MAX_LIVE_BLOCK_OUTPUT_CHARS - runningOutputRef.current.length;
-            if (event.data.length > remaining) {
-              runningOutputRef.current += event.data.slice(0, Math.max(0, remaining));
-              runningOutputTruncatedRef.current = true;
-            } else {
-              runningOutputRef.current += event.data;
-            }
-          }
           break;
         case "shellState":
           if (event.cwd && event.cwd !== latestCwdRef.current) {
             latestCwdRef.current = event.cwd;
             onCwdChange(event.cwd);
           }
-          if (
-            event.phase === "running" &&
-            capabilitiesRef.current.commandBlocks &&
-            !runningBlockRef.current
-          ) {
-            const block: CommandBlock = {
-              id: uuid(),
-              paneId: pane.id,
-              sequence: ++sequenceRef.current,
-              shellKind: pane.shellKind,
-              state: "running",
-              command: event.command,
-              cwd: latestCwdRef.current,
-              startedAt: new Date().toISOString(),
-              finishedAt: null,
-              durationMs: null,
-              exitCode: null,
-              snapshot: null,
-              truncated: false,
-              requestId: event.taskId,
-            };
-            runningBlockRef.current = block;
-            runningOutputRef.current = "";
-            runningOutputTruncatedRef.current = false;
-            setBlocks((current) => [...current, block].slice(-MAX_HISTORY_BLOCKS));
-          }
-          if (
+          if (event.phase === "running" && pane.shellKind !== "powerShell7" && pane.shellKind !== "windowsPowerShell") {
+            recordCommand(event.command);
+          } else if (
             event.phase === "finished" &&
-            (runningBlockRef.current !== null || event.command !== null)
+            (pane.shellKind === "powerShell7" || pane.shellKind === "windowsPowerShell")
           ) {
-            finishBlock(event);
+            recordCommand(event.command);
           }
           break;
         case "exited":
-          if (runningBlockRef.current) finishBlock(event, true);
           setStatus("exited");
           terminalRef.current?.writeln(
             event.exitCode === null ? "\r\nShell 已退出" : `\r\nShell 已退出（${event.exitCode}）`,
@@ -327,7 +210,7 @@ export function TerminalPane({
           break;
       }
     },
-    [finishBlock, onCwdChange, pane.id, pane.shellKind],
+    [onCwdChange, pane.shellKind, recordCommand],
   );
 
   useLayoutEffect(() => {
@@ -339,7 +222,7 @@ export function TerminalPane({
       allowProposedApi: false,
       cursorBlink: true,
       fontFamily: '"Cascadia Code", "Cascadia Mono", ui-monospace, monospace',
-      fontSize: 13,
+      fontSize: DEFAULT_TERMINAL_FONT_SIZE,
       lineHeight: 1.25,
       minimumContrastRatio: 4.5,
       scrollback: 5_000,
@@ -392,7 +275,6 @@ export function TerminalPane({
           return;
         }
         sessionIdRef.current = result.sessionId;
-        capabilitiesRef.current = result.capabilities;
         setCapabilities(result.capabilities);
         flushInput();
         terminal.focus();
@@ -418,10 +300,11 @@ export function TerminalPane({
       })();
     });
 
-    const resizeObserver = new ResizeObserver(() => {
+    const scheduleResize = (delay = 60) => {
       if (!visibleRef.current || cancelled) return;
       if (resizeTimerRef.current !== null) window.clearTimeout(resizeTimerRef.current);
       resizeTimerRef.current = window.setTimeout(() => {
+        resizeTimerRef.current = null;
         fit.fit();
         const sessionId = sessionIdRef.current;
         if (sessionId) {
@@ -433,9 +316,23 @@ export function TerminalPane({
             }),
           ).catch(() => undefined);
         }
-      }, 60);
-    });
+      }, delay);
+    };
+    const resizeObserver = new ResizeObserver(() => scheduleResize());
     resizeObserver.observe(host);
+    const onFontZoom = (event: WheelEvent) => {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      const current = terminal.options.fontSize ?? DEFAULT_TERMINAL_FONT_SIZE;
+      const next = Math.min(
+        MAX_TERMINAL_FONT_SIZE,
+        Math.max(MIN_TERMINAL_FONT_SIZE, current + (event.deltaY < 0 ? 1 : -1)),
+      );
+      if (next === current) return;
+      terminal.options.fontSize = next;
+      scheduleResize(24);
+    };
+    host.addEventListener("wheel", onFontZoom, { passive: false });
 
     return () => {
       cancelled = true;
@@ -443,6 +340,7 @@ export function TerminalPane({
       inputDisposable.dispose();
       themeObserver.disconnect();
       resizeObserver.disconnect();
+      host.removeEventListener("wheel", onFontZoom);
       cancelAnimationFrame(initialFitFrame);
       if (inputTimerRef.current !== null) window.clearTimeout(inputTimerRef.current);
       if (resizeTimerRef.current !== null) window.clearTimeout(resizeTimerRef.current);
@@ -469,7 +367,10 @@ export function TerminalPane({
   }, [pane.id, pane.shellKind]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      terminalRef.current?.blur();
+      return;
+    }
     const frame = requestAnimationFrame(() => {
       fitRef.current?.fit();
       if (active) terminalRef.current?.focus();
@@ -506,68 +407,47 @@ export function TerminalPane({
         <span className={statusClass} aria-hidden="true" />
         <strong>{shellLabel(pane.shellKind)}</strong>
         {pane.shellKind === "wslDefault" && <span className="badge badge--warning">原始模式</span>}
-        <button
-          className={showBlocks ? "icon-button is-active" : "icon-button"}
-          type="button"
-          title="查看命令与输出历史"
-          aria-label="查看命令与输出历史"
-          aria-pressed={showBlocks}
-          disabled={!capabilities.commandBlocks}
-          onClick={() => {
-            setShowBlocks((value) => {
-              if (value) requestAnimationFrame(() => terminalRef.current?.focus());
-              return !value;
-            });
-          }}
-        >
-          <History size={15} />
-        </button>
-        {status === "running" && (
-          <button
-            className="icon-button"
-            type="button"
-            title="发送 Ctrl+C"
-            onClick={() => {
-              const sessionId = sessionIdRef.current;
-              if (sessionId) {
-                interruptRequestedRef.current = runningBlockRef.current !== null;
-                void commandData(commands.interruptTerminalCommand({ sessionId })).catch((error) => {
-                  interruptRequestedRef.current = false;
-                  terminalRef.current?.writeln(`\r\n无法发送 Ctrl+C：${errorMessage(error)}`);
-                });
-              }
-            }}
-          >
-            <CircleStop size={15} />
-          </button>
-        )}
-        {canClose && (
-          <button className="icon-button" type="button" title="关闭窗格" onClick={onClose}>
-            <X size={15} />
-          </button>
-        )}
-      </header>
-      {showBlocks && capabilities.commandBlocks && (
-        <div className="terminal-pane__history" role="region" aria-label="命令与输出历史">
-          <div className="terminal-pane__history-label">
-            <History size={13} />
-            <strong>命令与输出历史</strong>
-            <span>{blocks.length} 条</span>
+        <HoverCard.Root openDelay={180} closeDelay={120}>
+          <HoverCard.Trigger asChild>
             <button
               className="icon-button"
               type="button"
-              aria-label="关闭命令历史"
-              onClick={() => {
-                setShowBlocks(false);
-                requestAnimationFrame(() => terminalRef.current?.focus());
-              }}
+              title="最近历史命令"
+              aria-label="最近历史命令"
             >
-              <X size={14} />
+              <History size={15} />
             </button>
-          </div>
-          <CommandBlockList blocks={blocks} />
-        </div>
-      )}
+          </HoverCard.Trigger>
+          <HoverCard.Portal>
+            <HoverCard.Content
+              className="terminal-history-popover"
+              align="end"
+              sideOffset={6}
+            >
+              <div className="terminal-history-popover__heading">
+                <strong>最近历史命令</strong>
+                <span>{visibleRecentCommands.length} / 20</span>
+              </div>
+              <div className="terminal-history-popover__list">
+                {visibleRecentCommands.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() =>
+                      insertText(encodeCommandInsertion(item.command, capabilities.bracketedPaste))
+                    }
+                  >
+                    <code>{item.command}</code>
+                  </button>
+                ))}
+                {visibleRecentCommands.length === 0 && (
+                  <div className="empty-compact">当前 Shell 暂无历史命令</div>
+                )}
+              </div>
+            </HoverCard.Content>
+          </HoverCard.Portal>
+        </HoverCard.Root>
+      </header>
       <div
         className="terminal-pane__xterm"
         ref={hostRef}

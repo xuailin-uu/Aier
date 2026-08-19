@@ -26,8 +26,9 @@ use commands::file_browser::{
 use commands::terminal::{
     change_terminal_directory, close_terminal_session, interrupt_terminal_command,
     list_recent_terminal_commands, list_terminal_command_blocks, list_terminal_profiles,
-    resize_terminal_session, restore_terminal_workspace, save_terminal_command_blocks,
-    save_terminal_workspace, start_terminal_session, write_terminal_input,
+    record_terminal_command, resize_terminal_session, restore_terminal_workspace,
+    save_terminal_command_blocks, save_terminal_workspace, start_terminal_session,
+    write_terminal_input,
 };
 #[cfg(feature = "desktop")]
 use infrastructure::database::Persistence;
@@ -47,6 +48,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             save_terminal_command_blocks,
             list_terminal_command_blocks,
             list_recent_terminal_commands,
+            record_terminal_command,
             open_directory_scope,
             list_directory_entries,
             create_file,

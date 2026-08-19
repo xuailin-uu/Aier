@@ -1,5 +1,19 @@
 import type { RecentTerminalCommand, ShellKind } from "../../lib/ipc/bindings";
 
+export type TerminalHistoryGroup = "powershell" | "cmd" | "wsl";
+
+export function terminalHistoryGroup(shellKind: ShellKind): TerminalHistoryGroup {
+  switch (shellKind) {
+    case "powerShell7":
+    case "windowsPowerShell":
+      return "powershell";
+    case "cmd":
+      return "cmd";
+    case "wslDefault":
+      return "wsl";
+  }
+}
+
 export function normalizeRecentCommand(command: string): string {
   return command.replace(/\r\n?/g, "\n");
 }
@@ -12,9 +26,41 @@ export function updateRecentCommands(
   id: string,
 ): RecentTerminalCommand[] {
   const normalized = normalizeRecentCommand(command);
-  if (!normalized) return current.slice(0, 20);
-  return [
+  if (!normalized) return recentCommandsForShell(current, shellKind);
+  const group = terminalHistoryGroup(shellKind);
+  const next = [
     { id, shellKind, command: normalized, usedAt },
-    ...current.filter((item) => normalizeRecentCommand(item.command) !== normalized),
-  ].slice(0, 20);
+    ...current.filter(
+      (item) =>
+        terminalHistoryGroup(item.shellKind) !== group ||
+        normalizeRecentCommand(item.command) !== normalized,
+    ),
+  ];
+  const counts: Record<TerminalHistoryGroup, number> = {
+    powershell: 0,
+    cmd: 0,
+    wsl: 0,
+  };
+  return next.filter((item) => {
+    const itemGroup = terminalHistoryGroup(item.shellKind);
+    counts[itemGroup] += 1;
+    return counts[itemGroup] <= 20;
+  });
+}
+
+export function recentCommandsForShell(
+  commands: RecentTerminalCommand[],
+  shellKind: ShellKind,
+): RecentTerminalCommand[] {
+  const group = terminalHistoryGroup(shellKind);
+  return commands
+    .filter((item) => terminalHistoryGroup(item.shellKind) === group)
+    .slice(0, 20);
+}
+
+export function encodeCommandInsertion(command: string, bracketedPaste: boolean): string {
+  const normalized = normalizeRecentCommand(command).replace(/\n+$/, "");
+  if (!normalized.includes("\n")) return normalized;
+  if (bracketedPaste) return `\u001b[200~${normalized}\u001b[201~`;
+  return normalized.replace(/\n+/g, " ");
 }

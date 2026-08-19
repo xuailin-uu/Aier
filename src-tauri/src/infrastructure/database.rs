@@ -171,16 +171,9 @@ impl Persistence {
 
     pub async fn save_command_block(&self, block: &CommandBlock) -> AppResult<CommandBlock> {
         validate_block(block)?;
-        let (snapshot, truncated) = block
-            .snapshot
-            .as_deref()
-            .map(truncate_snapshot)
-            .map_or((None, false), |(snapshot, truncated)| {
-                (Some(snapshot), truncated)
-            });
         let mut stored = block.clone();
-        stored.snapshot = snapshot;
-        stored.truncated |= truncated;
+        stored.snapshot = None;
+        stored.truncated = false;
 
         let payload = CommandBlockPayload {
             command: stored.command.clone(),
@@ -223,9 +216,7 @@ impl Persistence {
         .await
         .app_error("storage.write_failed", "无法保存命令块")?;
 
-        if let Some(command) = stored.command.as_deref()
-            && stored.shell_kind != ShellKind::WslDefault
-        {
+        if let Some(command) = stored.command.as_deref() {
             self.save_recent_command(stored.shell_kind, command).await?;
         }
         self.prune_blocks(&stored.pane_id).await?;
@@ -293,9 +284,18 @@ impl Persistence {
 
     pub async fn list_recent_commands(&self) -> AppResult<Vec<RecentTerminalCommand>> {
         let rows = sqlx::query(
-            "SELECT id, shell_kind, protected_command, used_at FROM terminal_recent_commands \
-             ORDER BY used_at DESC LIMIT 20",
+            "SELECT id, shell_kind, protected_command, used_at FROM (\
+               SELECT id, shell_kind, protected_command, used_at, \
+                 ROW_NUMBER() OVER (\
+                   PARTITION BY CASE \
+                     WHEN shell_kind IN ('powerShell7', 'windowsPowerShell') THEN 'powershell' \
+                     ELSE shell_kind END \
+                   ORDER BY used_at DESC\
+                 ) AS history_rank \
+               FROM terminal_recent_commands\
+             ) WHERE history_rank <= ? ORDER BY used_at DESC",
         )
+        .bind(MAX_RECENT_COMMANDS)
         .fetch_all(self.pool()?)
         .await
         .app_error("storage.read_failed", "无法读取最近命令")?;
@@ -421,14 +421,22 @@ impl Persistence {
         Ok(())
     }
 
-    async fn save_recent_command(&self, shell_kind: ShellKind, command: &str) -> AppResult<()> {
+    pub async fn save_recent_command(&self, shell_kind: ShellKind, command: &str) -> AppResult<()> {
         let normalized = normalize_command(command);
-        if normalized.is_empty() || normalized.len() > 32 * 1024 {
+        if normalized.is_empty() {
             return Ok(());
+        }
+        if normalized.len() > 32 * 1024 {
+            return Err(AppErrorDto::new(
+                "terminal.command_too_long",
+                "命令文本超过允许大小",
+            ));
         }
         let existing = self.list_recent_commands().await.unwrap_or_default();
         for item in existing {
-            if normalize_command(&item.command) == normalized {
+            if same_history_group(item.shell_kind, shell_kind)
+                && normalize_command(&item.command) == normalized
+            {
                 sqlx::query("DELETE FROM terminal_recent_commands WHERE id = ?")
                     .bind(item.id)
                     .execute(self.pool()?)
@@ -450,8 +458,13 @@ impl Persistence {
         .app_error("storage.write_failed", "无法保存最近命令")?;
         sqlx::query(
             "DELETE FROM terminal_recent_commands WHERE id IN (\
-             SELECT id FROM terminal_recent_commands ORDER BY used_at DESC LIMIT -1 OFFSET ?)",
+             SELECT id FROM terminal_recent_commands \
+             WHERE CASE \
+               WHEN shell_kind IN ('powerShell7', 'windowsPowerShell') THEN 'powershell' \
+               ELSE shell_kind END = ? \
+             ORDER BY used_at DESC LIMIT -1 OFFSET ?)",
         )
+        .bind(history_group_storage_key(shell_kind))
         .bind(MAX_RECENT_COMMANDS)
         .execute(self.pool()?)
         .await
@@ -590,6 +603,18 @@ fn normalize_command(command: &str) -> String {
         .to_string()
 }
 
+fn history_group_storage_key(shell_kind: ShellKind) -> &'static str {
+    match shell_kind {
+        ShellKind::PowerShell7 | ShellKind::WindowsPowerShell => "powershell",
+        ShellKind::Cmd => "cmd",
+        ShellKind::WslDefault => "wslDefault",
+    }
+}
+
+fn same_history_group(left: ShellKind, right: ShellKind) -> bool {
+    history_group_storage_key(left) == history_group_storage_key(right)
+}
+
 fn parse_shell_kind(value: &str) -> AppResult<ShellKind> {
     match value {
         "powerShell7" => Ok(ShellKind::PowerShell7),
@@ -715,14 +740,60 @@ mod tests {
             .expect("list blocks");
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].command.as_deref(), Some("Get-Location"));
+        assert_eq!(blocks[0].snapshot, None);
+        assert!(!blocks[0].truncated);
+
+        persistence
+            .save_recent_command(ShellKind::PowerShell7, "Get-Item")
+            .await
+            .expect("save PowerShell 7 command");
+        persistence
+            .save_recent_command(ShellKind::WindowsPowerShell, "Get-Item")
+            .await
+            .expect("share Windows PowerShell command");
+        persistence
+            .save_recent_command(ShellKind::Cmd, "Get-Item")
+            .await
+            .expect("keep CMD history separate");
+        let recent = persistence
+            .list_recent_commands()
+            .await
+            .expect("recent commands");
         assert_eq!(
-            persistence
-                .list_recent_commands()
-                .await
-                .expect("recent")
-                .len(),
-            1
+            recent
+                .iter()
+                .filter(|item| item.command == "Get-Item")
+                .count(),
+            2
         );
+        for index in 0..25 {
+            persistence
+                .save_recent_command(ShellKind::WslDefault, &format!("echo {index}"))
+                .await
+                .expect("save bounded WSL history");
+        }
+        let bounded_recent = persistence
+            .list_recent_commands()
+            .await
+            .expect("list bounded history");
+        assert_eq!(
+            bounded_recent
+                .iter()
+                .filter(|item| item.shell_kind == ShellKind::WslDefault)
+                .count(),
+            20
+        );
+
+        let empty_workspace = TerminalWorkspaceSnapshot {
+            schema_version: 1,
+            active_tab_id: String::new(),
+            file_tree_width: 320,
+            tabs: Vec::new(),
+        };
+        persistence
+            .save_workspace(&empty_workspace)
+            .await
+            .expect("save empty workspace");
 
         let recovery = FileRecoveryRecord {
             id: "recovery-1".into(),

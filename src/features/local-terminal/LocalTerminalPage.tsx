@@ -2,17 +2,15 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  ChevronDown,
+  Check,
+  ChevronRight,
   Files,
-  History,
-  ListChecks,
-  MoreHorizontal,
+  LayoutGrid,
   PanelRightClose,
   PanelRightOpen,
   Plus,
@@ -20,33 +18,39 @@ import {
   TerminalSquare,
   X,
 } from "lucide-react";
-import { DropdownMenu } from "radix-ui";
+import { ContextMenu } from "radix-ui";
 
 import { commands } from "../../lib/ipc/bindings";
 import type {
-  CommandBlock,
   DirectoryEntry,
-  FileOperationEvent,
+  RecentTerminalCommand,
   SessionColor,
   ShellCapabilities,
   ShellKind,
   ShellProfile,
   TerminalTabSnapshot,
 } from "../../lib/ipc/bindings";
-import { CommandBlockList } from "./CommandBlockList";
 import { FileTree } from "./FileTree";
 import { commandData, errorMessage } from "./ipc";
+import { ShellIcon } from "./ShellIcon";
 import {
   NewSessionDialog,
-  RecentCommandsDialog,
-  SideDrawer,
   TextPromptDialog,
 } from "./TerminalDialogs";
 import { activeSession, TerminalPane, type PaneSessionState } from "./TerminalPane";
 import { useTerminalWorkspaceStore } from "./terminal-store";
-import type { WorkspaceAction } from "./workspace-model";
+import { shellLabel, type WorkspaceAction } from "./workspace-model";
 
 const sessionColors: SessionColor[] = ["none", "blue", "cyan", "green", "amber", "purple", "rose"];
+const sessionColorLabels: Record<SessionColor, string> = {
+  none: "默认",
+  blue: "蓝色",
+  cyan: "青色",
+  green: "绿色",
+  amber: "琥珀色",
+  purple: "紫色",
+  rose: "玫红色",
+};
 
 export function LocalTerminalPage() {
   const workspace = useTerminalWorkspaceStore((state) => state.workspace);
@@ -68,16 +72,12 @@ export function LocalTerminalPage() {
   });
   const [temporaryMode, setTemporaryMode] = useState(false);
   const [newSessionOpen, setNewSessionOpen] = useState(false);
+  const [overviewOpen, setOverviewOpen] = useState(false);
   const [renameTab, setRenameTab] = useState<TerminalTabSnapshot | null>(null);
-  const [recentOpen, setRecentOpen] = useState(false);
-  const [tasksOpen, setTasksOpen] = useState(false);
   const [fileTreeVisible, setFileTreeVisible] = useState(true);
   const [startedTabs, setStartedTabs] = useState<Set<string>>(() => new Set());
   const [sessions, setSessions] = useState<Map<string, PaneSessionState>>(() => new Map());
-  const [blocksByPane, setBlocksByPane] = useState<Map<string, CommandBlock[]>>(() => new Map());
-  const [fileTasks, setFileTasks] = useState<Map<string, FileOperationEvent>>(() => new Map());
   const [cwdRevision, setCwdRevision] = useState<Map<string, number>>(() => new Map());
-  const writersRef = useRef<Map<string, (value: string) => void>>(new Map());
 
   const profiles = profilesQuery.data ?? [];
   const fallbackShell = useMemo(() => preferredShell(profiles), [profiles]);
@@ -103,8 +103,14 @@ export function LocalTerminalPage() {
 
   useEffect(() => {
     if (!hydrated) return;
-    setStartedTabs((current) => new Set(current).add(workspace.activeTabId));
+    if (workspace.activeTabId) {
+      setStartedTabs((current) => new Set(current).add(workspace.activeTabId));
+    }
   }, [hydrated, workspace.activeTabId]);
+
+  useEffect(() => {
+    if (hydrated && workspace.tabs.length === 0) setOverviewOpen(true);
+  }, [hydrated, workspace.tabs.length]);
 
   useEffect(() => {
     if (!hydrated || temporaryMode) return;
@@ -143,33 +149,11 @@ export function LocalTerminalPage() {
     },
     [],
   );
-  const onBlocksChange = useCallback((paneId: string, blocks: CommandBlock[]) => {
-    setBlocksByPane((current) => new Map(current).set(paneId, blocks));
-  }, []);
-  const onFileTaskEvent = useCallback((event: FileOperationEvent) => {
-    setFileTasks((current) => {
-      const previous = current.get(event.taskId);
-      if (previous && previous.sequence >= event.sequence) return current;
-      const next = new Map(current).set(event.taskId, event);
-      while (next.size > 100) {
-        const oldest = next.keys().next().value;
-        if (oldest === undefined) break;
-        next.delete(oldest);
-      }
-      return next;
-    });
-  }, []);
-  const registerWriter = useCallback(
-    (paneId: string, writer: ((value: string) => void) | null) => {
-      if (writer) writersRef.current.set(paneId, writer);
-      else writersRef.current.delete(paneId);
-    },
-    [],
-  );
-
+  const ignoreFileTaskEvent = useCallback(() => undefined, []);
   const createTab = (shellKind: ShellKind, cwd?: string | null) => {
     dispatch(cwd === undefined ? { type: "addTab", shellKind } : { type: "addTab", shellKind, cwd });
     setNewSessionOpen(false);
+    setOverviewOpen(false);
   };
 
   const openTerminalAt = (entry: DirectoryEntry) => {
@@ -206,93 +190,122 @@ export function LocalTerminalPage() {
     <div className="terminal-workspace">
       <header className="terminal-tabs" aria-label="终端会话标签">
         <div className="terminal-tabs__list">
-          {workspace.tabs.map((tab) => (
-            <div className={tab.id === workspace.activeTabId ? "terminal-tab is-active" : "terminal-tab"} key={tab.id}>
-              <button
-                className="terminal-tab__select"
-                type="button"
-                title={tab.title}
-                onDoubleClick={() => setRenameTab(tab)}
-                onClick={() => dispatch({ type: "activateTab", tabId: tab.id })}
-              >
-                <span className={`session-color session-color--${tab.color}`} aria-hidden="true" />
-                <span>{tab.title}</span>
-              </button>
-              <DropdownMenu.Root>
-                <DropdownMenu.Trigger className="terminal-tab__menu" aria-label={`${tab.title} 菜单`}>
-                  <MoreHorizontal size={14} />
-                </DropdownMenu.Trigger>
-                <DropdownMenu.Portal>
-                  <DropdownMenu.Content className="context-menu" align="start">
-                    <DropdownMenu.Item className="context-menu__item" onSelect={() => setRenameTab(tab)}>
+          <button
+            className={overviewOpen ? "terminal-tabs__overview is-active" : "terminal-tabs__overview"}
+            type="button"
+            title="会话资产容器"
+            aria-label="会话资产容器"
+            aria-pressed={overviewOpen}
+            onClick={() =>
+              setOverviewOpen((value) => (workspace.tabs.length === 0 ? true : !value))
+            }
+          >
+            <LayoutGrid size={15} />
+          </button>
+          {workspace.tabs.map((tab) => {
+            const tabPane = tab.panes.find((pane) => pane.id === tab.activePaneId) ?? tab.panes[0];
+            const tabClasses = [
+              "terminal-tab",
+              `terminal-tab--${tab.color}`,
+              tab.color === "none" ? "" : "has-session-color",
+              !overviewOpen && tab.id === workspace.activeTabId ? "is-active" : "",
+            ].filter(Boolean).join(" ");
+            return (
+              <ContextMenu.Root key={tab.id}>
+                <ContextMenu.Trigger asChild>
+                  <div
+                    className={tabClasses}
+                    onContextMenu={() => dispatch({ type: "activateTab", tabId: tab.id })}
+                  >
+                    <button
+                      className="terminal-tab__select"
+                      type="button"
+                      title={tab.title}
+                      onDoubleClick={() => setRenameTab(tab)}
+                      onClick={() => {
+                        dispatch({ type: "activateTab", tabId: tab.id });
+                        setOverviewOpen(false);
+                      }}
+                    >
+                      {tabPane && <ShellIcon kind={tabPane.shellKind} />}
+                      <span>{tab.title}</span>
+                    </button>
+                    <button
+                      className="terminal-tab__close"
+                      type="button"
+                      aria-label={`关闭 ${tab.title}`}
+                      onClick={() => dispatch({ type: "closeTab", tabId: tab.id })}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </ContextMenu.Trigger>
+                <ContextMenu.Portal>
+                  <ContextMenu.Content className="context-menu">
+                    <ContextMenu.Item
+                      className="context-menu__item"
+                      disabled={tab.panes.length >= 2 || !tabPane}
+                      onSelect={() =>
+                        tabPane && dispatch({
+                          type: "splitTab",
+                          tabId: tab.id,
+                          shellKind: tabPane.shellKind,
+                          cwd: tabPane.lastKnownCwd,
+                        })
+                      }
+                    >
+                      <SplitSquareHorizontal size={14} />分屏
+                    </ContextMenu.Item>
+                    {tab.panes.length > 1 && tabPane && (
+                      <ContextMenu.Item
+                        className="context-menu__item"
+                        onSelect={() => dispatch({ type: "closePane", tabId: tab.id, paneId: tabPane.id })}
+                      >
+                        <X size={14} />关闭当前分屏
+                      </ContextMenu.Item>
+                    )}
+                    <ContextMenu.Separator />
+                    <ContextMenu.Item className="context-menu__item" onSelect={() => setRenameTab(tab)}>
                       重命名
-                    </DropdownMenu.Item>
-                    <DropdownMenu.Sub>
-                      <DropdownMenu.SubTrigger className="context-menu__item">
-                        颜色标记 <ChevronDown size={13} />
-                      </DropdownMenu.SubTrigger>
-                      <DropdownMenu.Portal>
-                        <DropdownMenu.SubContent className="context-menu context-menu--colors">
+                    </ContextMenu.Item>
+                    <ContextMenu.Sub>
+                      <ContextMenu.SubTrigger className="context-menu__item">
+                        标签颜色 <ChevronRight className="context-menu__chevron" size={13} />
+                      </ContextMenu.SubTrigger>
+                      <ContextMenu.Portal>
+                        <ContextMenu.SubContent className="context-menu context-menu--colors">
                           {sessionColors.map((color) => (
-                            <DropdownMenu.Item
+                            <ContextMenu.Item
                               className="context-menu__item"
                               key={color}
                               onSelect={() => dispatch({ type: "setTabColor", tabId: tab.id, color })}
                             >
-                              <span className={`session-color session-color--${color}`} />
-                              {color === "none" ? "无" : color}
-                            </DropdownMenu.Item>
+                              <span className={`session-color-swatch terminal-tab--${color}`} aria-hidden="true" />
+                              {sessionColorLabels[color]}
+                              {tab.color === color && <Check className="context-menu__check" size={13} />}
+                            </ContextMenu.Item>
                           ))}
-                        </DropdownMenu.SubContent>
-                      </DropdownMenu.Portal>
-                    </DropdownMenu.Sub>
-                    <DropdownMenu.Separator />
-                    <DropdownMenu.Item
+                        </ContextMenu.SubContent>
+                      </ContextMenu.Portal>
+                    </ContextMenu.Sub>
+                    <ContextMenu.Separator />
+                    <ContextMenu.Item
                       className="context-menu__item is-destructive"
-                      onSelect={() => dispatch({ type: "closeTab", tabId: tab.id, fallbackShell })}
+                      onSelect={() => dispatch({ type: "closeTab", tabId: tab.id })}
                     >
                       关闭标签
-                    </DropdownMenu.Item>
-                  </DropdownMenu.Content>
-                </DropdownMenu.Portal>
-              </DropdownMenu.Root>
-              <button
-                className="terminal-tab__close"
-                type="button"
-                aria-label={`关闭 ${tab.title}`}
-                onClick={() => dispatch({ type: "closeTab", tabId: tab.id, fallbackShell })}
-              >
-                <X size={13} />
-              </button>
-            </div>
-          ))}
+                    </ContextMenu.Item>
+                  </ContextMenu.Content>
+                </ContextMenu.Portal>
+              </ContextMenu.Root>
+            );
+          })}
           <button className="terminal-tabs__new" type="button" title="新建标签" onClick={() => setNewSessionOpen(true)}>
             <Plus size={15} />
           </button>
         </div>
         <div className="terminal-toolbar">
           {temporaryMode && <span className="badge badge--warning">临时模式</span>}
-          <button
-            className="toolbar-button"
-            type="button"
-            disabled={!activeTab || activeTab.panes.length >= 2}
-            onClick={() =>
-              activeTab && activePane && dispatch({
-                type: "splitTab",
-                tabId: activeTab.id,
-                shellKind: activePane.shellKind,
-                cwd: activePane.lastKnownCwd,
-              })
-            }
-          >
-            <SplitSquareHorizontal size={15} />分屏
-          </button>
-          <button className="toolbar-button" type="button" onClick={() => setRecentOpen(true)}>
-            <History size={15} />最近命令
-          </button>
-          <button className="toolbar-button" type="button" onClick={() => setTasksOpen(true)}>
-            <ListChecks size={15} />任务记录
-          </button>
           <button className="icon-button" type="button" title={fileTreeVisible ? "隐藏文件树" : "显示文件树"} onClick={() => setFileTreeVisible((value) => !value)}>
             {fileTreeVisible ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
           </button>
@@ -301,19 +314,30 @@ export function LocalTerminalPage() {
 
       <div className="terminal-workspace__body">
         <main className="terminal-stage">
+          {overviewOpen && (
+            <SessionOverview
+              tabs={workspace.tabs}
+              profiles={profiles}
+              activeTabId={workspace.activeTabId}
+              onActivate={(tabId) => {
+                dispatch({ type: "activateTab", tabId });
+                setOverviewOpen(false);
+              }}
+              onCreate={createTab}
+            />
+          )}
           {[...startedTabs].map((tabId) => {
             const tab = workspace.tabs.find((item) => item.id === tabId);
             if (!tab) return null;
-            const visible = tab.id === workspace.activeTabId;
+            const visible = !overviewOpen && tab.id === workspace.activeTabId;
             return (
               <TerminalTabView
                 key={tab.id}
                 tab={tab}
                 visible={visible}
                 dispatch={dispatch}
+                recentCommands={recentQuery.data ?? []}
                 onSessionReady={onSessionReady}
-                onBlocksChange={onBlocksChange}
-                registerWriter={registerWriter}
                 onCwdChange={(paneId, cwd) => {
                   dispatch({ type: "setPaneCwd", paneId, cwd });
                   setCwdRevision((current) =>
@@ -339,7 +363,7 @@ export function LocalTerminalPage() {
                   shellKind={activePane.shellKind}
                   capabilities={currentSession.capabilities}
                   onOpenTerminal={openTerminalAt}
-                  onTaskEvent={onFileTaskEvent}
+                  onTaskEvent={ignoreFileTaskEvent}
                 />
               ) : (
                 <div className="file-tree-placeholder">
@@ -371,30 +395,82 @@ export function LocalTerminalPage() {
           if (tab) dispatch({ type: "renameTab", tabId: tab.id, title });
         }}
       />
-      <RecentCommandsDialog
-        open={recentOpen}
-        commands={recentQuery.data ?? []}
-        onOpenChange={setRecentOpen}
-        onInsert={(command) => {
-          setRecentOpen(false);
-          if (activePane) writersRef.current.get(activePane.id)?.(command);
-        }}
-      />
-      <TaskRecordsDrawer
-        open={tasksOpen}
-        workspaceTabs={workspace.tabs}
-        blocks={[...blocksByPane.values()].flat()}
-        fileTasks={[...fileTasks.values()]}
-        onOpenChange={setTasksOpen}
-        onLocate={(block) => {
-          const tab = workspace.tabs.find((item) => item.panes.some((pane) => pane.id === block.paneId));
-          if (!tab) return;
-          dispatch({ type: "activateTab", tabId: tab.id });
-          dispatch({ type: "activatePane", tabId: tab.id, paneId: block.paneId });
-          setTasksOpen(false);
-        }}
-      />
     </div>
+  );
+}
+
+function SessionOverview({
+  tabs,
+  profiles,
+  activeTabId,
+  onActivate,
+  onCreate,
+}: {
+  tabs: TerminalTabSnapshot[];
+  profiles: ShellProfile[];
+  activeTabId: string;
+  onActivate: (tabId: string) => void;
+  onCreate: (shellKind: ShellKind) => void;
+}) {
+  const availableProfiles = profiles.filter((profile) => profile.available);
+  return (
+    <section className="terminal-session-overview" aria-label="本地终端会话资产">
+      <div className="terminal-session-overview__heading">
+        <div>
+          <h1>本地终端</h1>
+          <p>切换已打开的会话，或从本机可用的 Shell 创建新终端。</p>
+        </div>
+        <span>{tabs.length} 个会话</span>
+      </div>
+      <section className="terminal-session-overview__section">
+        <h2>已打开的会话</h2>
+        {tabs.length > 0 ? (
+          <div className="terminal-session-grid">
+            {tabs.map((tab) => {
+              const pane = tab.panes.find((item) => item.id === tab.activePaneId) ?? tab.panes[0];
+              if (!pane) return null;
+              return (
+                <button
+                  className={tab.id === activeTabId ? "terminal-session-card is-active" : "terminal-session-card"}
+                  type="button"
+                  key={tab.id}
+                  onClick={() => onActivate(tab.id)}
+                >
+                  <span className="terminal-session-card__icon"><ShellIcon kind={pane.shellKind} /></span>
+                  <span className="terminal-session-card__content">
+                    <strong>{tab.title}</strong>
+                    <small>{shellLabel(pane.shellKind)} · {tab.panes.length} 个窗格</small>
+                    <code title={pane.lastKnownCwd ?? undefined}>{pane.lastKnownCwd ?? "等待 Shell 目录"}</code>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="terminal-session-overview__empty">暂无已打开会话，请创建一个本地终端。</div>
+        )}
+      </section>
+      <section className="terminal-session-overview__section">
+        <h2>创建本地终端</h2>
+        <div className="terminal-session-grid terminal-session-grid--create">
+          {availableProfiles.map((profile) => (
+            <button
+              className="terminal-session-card terminal-session-card--create"
+              type="button"
+              key={profile.id}
+              onClick={() => onCreate(profile.kind)}
+            >
+              <span className="terminal-session-card__icon"><ShellIcon kind={profile.kind} /></span>
+              <span className="terminal-session-card__content">
+                <strong>{profile.displayName}</strong>
+                <small>新建本地终端</small>
+              </span>
+              <Plus size={16} aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+      </section>
+    </section>
   );
 }
 
@@ -402,13 +478,12 @@ type TerminalTabViewProps = {
   tab: TerminalTabSnapshot;
   visible: boolean;
   dispatch: (action: WorkspaceAction) => void;
+  recentCommands: RecentTerminalCommand[];
   onSessionReady: (
     paneId: string,
     sessionId: string | null,
     capabilities: ShellCapabilities | null,
   ) => void;
-  onBlocksChange: (paneId: string, blocks: CommandBlock[]) => void;
-  registerWriter: (paneId: string, writer: ((value: string) => void) | null) => void;
   onCwdChange: (paneId: string, cwd: string | null) => void;
 };
 
@@ -416,9 +491,8 @@ function TerminalTabView({
   tab,
   visible,
   dispatch,
+  recentCommands,
   onSessionReady,
-  onBlocksChange,
-  registerWriter,
   onCwdChange,
 }: TerminalTabViewProps) {
   return (
@@ -433,13 +507,10 @@ function TerminalTabView({
             pane={pane}
             active={visible && pane.id === tab.activePaneId}
             visible={visible}
-            canClose={tab.panes.length > 1}
+            recentCommands={recentCommands}
             onActivate={() => dispatch({ type: "activatePane", tabId: tab.id, paneId: pane.id })}
-            onClose={() => dispatch({ type: "closePane", tabId: tab.id, paneId: pane.id })}
             onCwdChange={(cwd) => onCwdChange(pane.id, cwd)}
             onSessionReady={onSessionReady}
-            onBlocksChange={onBlocksChange}
-            registerWriter={registerWriter}
           />
           {index === 0 && tab.panes.length === 2 && (
             <PanelResizer
@@ -478,107 +549,6 @@ function PanelResizer({
     window.addEventListener("pointerup", up, { once: true });
   };
   return <div className="panel-resizer" role="separator" aria-label={label} onPointerDown={onPointerDown} />;
-}
-
-function TaskRecordsDrawer({
-  open,
-  workspaceTabs,
-  blocks,
-  fileTasks,
-  onOpenChange,
-  onLocate,
-}: {
-  open: boolean;
-  workspaceTabs: TerminalTabSnapshot[];
-  blocks: CommandBlock[];
-  fileTasks: FileOperationEvent[];
-  onOpenChange: (open: boolean) => void;
-  onLocate: (block: CommandBlock) => void;
-}) {
-  const [tabId, setTabId] = useState("all");
-  const [shell, setShell] = useState<"all" | ShellKind>("all");
-  const [state, setState] = useState<"all" | CommandBlock["state"]>("all");
-  const paneIds = useMemo(
-    () => new Set(workspaceTabs.find((tab) => tab.id === tabId)?.panes.map((pane) => pane.id) ?? []),
-    [tabId, workspaceTabs],
-  );
-  const visible = blocks
-    .filter((block) => tabId === "all" || paneIds.has(block.paneId))
-    .filter((block) => shell === "all" || block.shellKind === shell)
-    .filter((block) => state === "all" || block.state === state)
-    .sort((left, right) => right.startedAt.localeCompare(left.startedAt));
-  const visibleFileTasks = fileTasks
-    .slice()
-    .reverse()
-    .filter(() => tabId === "all" && shell === "all")
-    .filter((event) => {
-      if (state === "all") return true;
-      if (event.type === "failed") return state === "failed";
-      if (event.type === "completed") return state === "succeeded";
-      return state === "running";
-    });
-  return (
-    <SideDrawer open={open} title="任务记录" onOpenChange={onOpenChange}>
-      <div className="task-filters">
-        <select aria-label="标签筛选" value={tabId} onChange={(event) => setTabId(event.target.value)}>
-          <option value="all">全部标签</option>
-          {workspaceTabs.map((tab) => <option value={tab.id} key={tab.id}>{tab.title}</option>)}
-        </select>
-        <select aria-label="Shell 筛选" value={shell} onChange={(event) => setShell(event.target.value as "all" | ShellKind)}>
-          <option value="all">全部 Shell</option>
-          <option value="powerShell7">PowerShell 7</option>
-          <option value="windowsPowerShell">Windows PowerShell</option>
-          <option value="cmd">CMD</option>
-        </select>
-        <select aria-label="状态筛选" value={state} onChange={(event) => setState(event.target.value as "all" | CommandBlock["state"])}>
-          <option value="all">全部状态</option>
-          <option value="running">运行中</option>
-          <option value="succeeded">成功</option>
-          <option value="failed">失败</option>
-          <option value="interrupted">中断</option>
-          <option value="completedUnknown">已完成</option>
-        </select>
-      </div>
-      <div className="task-records">
-        {visibleFileTasks.length > 0 && (
-          <div className="file-task-records">
-            {visibleFileTasks.map((event) => (
-              <div className={`file-task-record file-task-record--${event.type}`} key={event.taskId}>
-                <strong>{fileOperationLabel(event.operation)}</strong>
-                <span>{fileOperationStatus(event)}</span>
-                <code title={event.taskId}>{event.taskId}</code>
-              </div>
-            ))}
-          </div>
-        )}
-        <CommandBlockList blocks={visible} onLocate={onLocate} />
-      </div>
-    </SideDrawer>
-  );
-}
-
-function fileOperationLabel(operation: FileOperationEvent["operation"]): string {
-  switch (operation) {
-    case "copy":
-      return "复制文件";
-    case "move":
-      return "移动文件";
-    case "restore":
-      return "恢复文件";
-  }
-}
-
-function fileOperationStatus(event: FileOperationEvent): string {
-  switch (event.type) {
-    case "started":
-      return `准备处理 ${event.totalEntries} 项`;
-    case "progress":
-      return `${event.completedEntries} / ${event.totalEntries}`;
-    case "completed":
-      return `完成 ${event.changedEntries} 项${event.skipped ? `，跳过 ${event.skipped} 项` : ""}`;
-    case "failed":
-      return event.error.message;
-  }
 }
 
 function preferredShell(profiles: ShellProfile[]): ShellKind {

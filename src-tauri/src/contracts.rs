@@ -233,6 +233,13 @@ pub struct SaveTerminalCommandBlockRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct RecordTerminalCommandRequest {
+    pub shell_kind: ShellKind,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct ListTerminalCommandBlocksRequest {
     pub pane_id: String,
     pub limit: u16,

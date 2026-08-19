@@ -12,6 +12,7 @@ fn main() {
         "save_terminal_command_blocks",
         "list_terminal_command_blocks",
         "list_recent_terminal_commands",
+        "record_terminal_command",
         "open_directory_scope",
         "list_directory_entries",
         "create_file",

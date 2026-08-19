@@ -4,7 +4,7 @@
 > 适用范围：Tauri 桌面应用全部 React UI  
 > 平台：Windows-first  
 > 主题：Light / Dark / System  
-> 最后更新：2026-08-18
+> 最后更新：2026-08-19
 
 ## 1. 设计定位
 
@@ -191,6 +191,7 @@
 
   --text-xs: 0.75rem;    /* 12px：说明、Badge */
   --text-sm: 0.8125rem;  /* 13px：紧凑表格、状态栏 */
+  --text-terminal-tab: 0.625rem; /* 10px：终端会话标签 */
   --text-base: 0.875rem; /* 14px：应用正文 */
   --text-lg: 1rem;       /* 16px：分区标题 */
   --text-xl: 1.25rem;    /* 20px：页面标题 */
@@ -205,6 +206,7 @@
 规则：
 
 - 默认正文为 14px/1.45，数据表格可使用 13px/1.35。
+- 终端会话标签标题是唯一的超小字号例外，使用 `--text-terminal-tab`；必须同时保留 Shell SVG、完整 `title` 和可访问名称。
 - 页面标题不超过 24px；这不是营销网站，不使用 40px 以上标题。
 - 按钮、导航和表头使用 500；主要页面标题使用 600。
 - PID、端口、路径、命令、哈希、代码和时间戳使用等宽字体。
@@ -234,6 +236,7 @@
   --sidebar-width: 15.5rem; /* 248px */
   --sidebar-collapsed-width: 2.8125rem; /* 45px */
   --statusbar-height: 1.75rem; /* 28px */
+  --terminal-tab-height: 1.6875rem; /* 27px：终端标签栏 */
   --content-padding: 1rem; /* 16px */
   --control-height: 2.25rem; /* 36px */
   --table-row-height: 2.25rem; /* 36px */
@@ -361,10 +364,15 @@ background
 - 应用 Toolbar 与终端正文视觉分离。
 - 终端标签高度与普通 Tabs 一致，不另建一套尺寸。
 - 本地终端工作台采用“顶部标签 + 最多两个左右窗格 + 右侧文件树”的连续 Panel 布局；分隔依靠 1px 边框和可拖动分隔条，不使用浮动卡片拼贴。
-- 会话颜色只使用 `--session-blue/cyan/green/amber/purple/rose` 作为 8px 圆点标记；`none` 显示中性描边，不把整个标签染色。
-- 命令块折叠态固定展示状态图标、命令和耗时；展开态展示 Shell、cwd、时间、可用的退出码、请求 ID 和只读 VT 快照。状态必须同时使用图标/文字与语义色。
+- 标签栏首项固定为会话资产容器按钮；资产视图使用响应式 Grid 展示已打开会话和本机可用 Shell，新建会话不得重复挂载已有终端。关闭最后一个标签后保留零会话空状态，不自动创建替代进程。
+- 会话颜色使用 `--session-blue/cyan/green/amber/purple/rose` 与当前表面色混合后填充整个标签背景；`none` 使用普通 Card/Muted 状态。颜色不是 Shell 类型标识，PowerShell、CMD、WSL 使用各自的单色 SVG 图标与文字共同表达。
+- 终端标签只显示 Shell SVG、名称和右侧关闭按钮，内容间距使用 4px、左右内边距使用 4–8px；分屏、关闭当前分屏、重命名、颜色和关闭收纳在右键菜单，禁止额外放置省略号或独立分屏按钮。
+- 新建和自动标题只使用 `PowerShell`、`CMD`、`WSL`，不得拼接序号、工作目录或“主目录”；用户主动重命名的标题不被自动覆盖。
+- 窗格标题栏只保留 Shell 状态、名称和最近历史入口；最近历史使用 Hover Card 展示当前 Shell 历史组的最近 20 条命令，点击只插入当前光标位置，不自动执行。
+- PowerShell 7 与 Windows PowerShell 共享一个历史组，CMD 与 WSL 各自隔离；历史仅持久化规范化后的命令文本，不保存、缓存或回放终端输出快照。
+- 终端正文支持 `Ctrl + 鼠标滚轮` 按 1px 步长在 9–24px 范围内缩放字体；每次变化需重新 Fit 并同步 PTY 行列数。
 - 活动终端窗格使用低对比度 Primary 内描边；非活动窗格仍可读，不降低正文透明度。
-- PowerShell/CMD 的完成块使用 Success/Destructive/Warning/Info 左边界；WSL 原始模式以 Warning Badge 标记，不伪造命令块或退出码。
+- WSL 原始模式以 Warning Badge 标记，不伪造命令块或退出码。
 - 多行粘贴预览使用等宽可编辑文本区；会执行内容的 CMD/WSL 确认按钮使用 Warning，不使用普通 Primary 掩盖风险。
 - 文件树保持 30–32px 行高，目录优先、名称省略、完整路径通过 Tooltip/Title 提供；拖放目标只通过 `--accent` 表面变化表达。
 - CodeMirror 主题从通用和 Code tokens 映射，不复制硬编码配色。

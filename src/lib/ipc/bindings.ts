@@ -21,6 +21,7 @@ export const commands = {
 	saveTerminalCommandBlocks: (request: SaveTerminalCommandBlockRequest) => typedError<CommandBlock, AppErrorDto>(__TAURI_INVOKE("save_terminal_command_blocks", { request })),
 	listTerminalCommandBlocks: (request: ListTerminalCommandBlocksRequest) => typedError<CommandBlock[], AppErrorDto>(__TAURI_INVOKE("list_terminal_command_blocks", { request })),
 	listRecentTerminalCommands: () => typedError<RecentTerminalCommand[], AppErrorDto>(__TAURI_INVOKE("list_recent_terminal_commands")),
+	recordTerminalCommand: (request: RecordTerminalCommandRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("record_terminal_command", { request })),
 	openDirectoryScope: (request: OpenDirectoryScopeRequest) => typedError<DirectoryScope, AppErrorDto>(__TAURI_INVOKE("open_directory_scope", { request })),
 	listDirectoryEntries: (request: ListDirectoryEntriesRequest) => typedError<DirectoryEntry[], AppErrorDto>(__TAURI_INVOKE("list_directory_entries", { request })),
 	createFile: (request: CreateEntryRequest) => typedError<DirectoryEntry, AppErrorDto>(__TAURI_INVOKE("create_file", { request })),
@@ -162,6 +163,11 @@ export type RecentTerminalCommand = {
 	shellKind: ShellKind,
 	command: string,
 	usedAt: string,
+};
+
+export type RecordTerminalCommandRequest = {
+	shellKind: ShellKind,
+	command: string,
 };
 
 export type RenameEntryRequest = {

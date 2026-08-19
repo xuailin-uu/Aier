@@ -4,10 +4,10 @@ use tauri::ipc::Channel;
 use crate::app::AppState;
 use crate::contracts::{
     ChangeTerminalDirectoryRequest, CommandBlock, EmptyResponse, ListTerminalCommandBlocksRequest,
-    RecentTerminalCommand, ResizeTerminalSessionRequest, SaveTerminalCommandBlockRequest,
-    SaveTerminalWorkspaceRequest, ShellProfile, StartTerminalSessionRequest,
-    StartTerminalSessionResponse, TerminalSessionRequest, TerminalStreamEvent,
-    TerminalWorkspaceSnapshot, WriteTerminalInputRequest,
+    RecentTerminalCommand, RecordTerminalCommandRequest, ResizeTerminalSessionRequest,
+    SaveTerminalCommandBlockRequest, SaveTerminalWorkspaceRequest, ShellProfile,
+    StartTerminalSessionRequest, StartTerminalSessionResponse, TerminalSessionRequest,
+    TerminalStreamEvent, TerminalWorkspaceSnapshot, WriteTerminalInputRequest,
 };
 use crate::error::AppResult;
 
@@ -133,4 +133,17 @@ pub async fn list_recent_terminal_commands(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<RecentTerminalCommand>> {
     state.persistence.list_recent_commands().await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn record_terminal_command(
+    state: State<'_, AppState>,
+    request: RecordTerminalCommandRequest,
+) -> AppResult<EmptyResponse> {
+    state
+        .persistence
+        .save_recent_command(request.shell_kind, &request.command)
+        .await?;
+    Ok(EmptyResponse { ok: true })
 }

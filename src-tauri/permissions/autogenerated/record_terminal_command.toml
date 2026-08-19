@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-record-terminal-command"
+description = "Enables the record_terminal_command command without any pre-configured scope."
+commands.allow = ["record_terminal_command"]
+
+[[permission]]
+identifier = "deny-record-terminal-command"
+description = "Denies the record_terminal_command command without any pre-configured scope."
+commands.deny = ["record_terminal_command"]

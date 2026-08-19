@@ -1,25 +1,53 @@
 import { describe, expect, it } from "vitest";
 
 import type { RecentTerminalCommand } from "../../lib/ipc/bindings";
-import { updateRecentCommands } from "./recent-commands";
+import {
+  encodeCommandInsertion,
+  recentCommandsForShell,
+  updateRecentCommands,
+} from "./recent-commands";
 
 describe("最近命令 LRU", () => {
-  it("按规范化后的完整文本去重并移到首位", () => {
+  it("只在同一 Shell 历史组内去重并移到首位", () => {
     const current: RecentTerminalCommand[] = [
       { id: "old", shellKind: "cmd", command: "echo one\r\necho two", usedAt: "1" },
       { id: "keep", shellKind: "powerShell7", command: "Get-Date", usedAt: "0" },
     ];
     const next = updateRecentCommands(current, "powerShell7", "echo one\necho two", "2", "new");
-    expect(next.map((item) => item.id)).toEqual(["new", "keep"]);
+    expect(next.map((item) => item.id)).toEqual(["new", "old", "keep"]);
     expect(next[0]?.command).toBe("echo one\necho two");
   });
 
-  it("最多保留 20 条且保留大小写和内部空白", () => {
+  it("每个 Shell 历史组最多保留 20 条且保留大小写和内部空白", () => {
     let current: RecentTerminalCommand[] = [];
     for (let index = 0; index < 25; index += 1) {
       current = updateRecentCommands(current, "cmd", `Echo  value ${index}`, `${index}`, `${index}`);
     }
     expect(current).toHaveLength(20);
     expect(current[0]?.command).toBe("Echo  value 24");
+  });
+
+  it("PowerShell 7 与 Windows PowerShell 共享历史，CMD 与 WSL 相互隔离", () => {
+    const commands: RecentTerminalCommand[] = [
+      { id: "pwsh", shellKind: "powerShell7", command: "Get-Date", usedAt: "3" },
+      { id: "powershell", shellKind: "windowsPowerShell", command: "Get-Item", usedAt: "2" },
+      { id: "cmd", shellKind: "cmd", command: "dir", usedAt: "1" },
+      { id: "wsl", shellKind: "wslDefault", command: "ls", usedAt: "0" },
+    ];
+
+    expect(recentCommandsForShell(commands, "windowsPowerShell").map((item) => item.id)).toEqual([
+      "pwsh",
+      "powershell",
+    ]);
+    expect(recentCommandsForShell(commands, "cmd").map((item) => item.id)).toEqual(["cmd"]);
+    expect(recentCommandsForShell(commands, "wslDefault").map((item) => item.id)).toEqual(["wsl"]);
+  });
+
+  it("历史命令只插入不执行，多行 PowerShell 使用 bracketed paste", () => {
+    expect(encodeCommandInsertion("Get-Date", true)).toBe("Get-Date");
+    expect(encodeCommandInsertion("Get-Date\nGet-Item\n", true)).toBe(
+      "\u001b[200~Get-Date\nGet-Item\u001b[201~",
+    );
+    expect(encodeCommandInsertion("echo one\necho two", false)).toBe("echo one echo two");
   });
 });

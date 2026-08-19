@@ -1,13 +1,13 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { AlertTriangle, ClipboardPaste, Command, Search, X } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { AlertTriangle, ClipboardPaste, X } from "lucide-react";
 import { AlertDialog, Dialog } from "radix-ui";
 
 import type {
-  RecentTerminalCommand,
   ShellKind,
   ShellProfile,
 } from "../../lib/ipc/bindings";
 import { decidePaste, type PasteDecision } from "./paste-policy";
+import { ShellIcon } from "./ShellIcon";
 import { shellLabel } from "./workspace-model";
 
 type NewSessionDialogProps = {
@@ -48,7 +48,7 @@ export function NewSessionDialog({
                 key={profile.id}
                 onClick={() => onChoose(profile.kind)}
               >
-                <Command size={17} aria-hidden="true" />
+                <ShellIcon kind={profile.kind} />
                 <span>
                   <strong>{profile.displayName}</strong>
                   <small>
@@ -213,97 +213,5 @@ export function ConfirmDialog({
         </AlertDialog.Content>
       </AlertDialog.Portal>
     </AlertDialog.Root>
-  );
-}
-
-type RecentCommandsDialogProps = {
-  open: boolean;
-  commands: RecentTerminalCommand[];
-  onOpenChange: (open: boolean) => void;
-  onInsert: (command: string) => void;
-};
-
-export function RecentCommandsDialog({
-  open,
-  commands,
-  onOpenChange,
-  onInsert,
-}: RecentCommandsDialogProps) {
-  const [search, setSearch] = useState("");
-  const visible = commands.filter((item) =>
-    item.command.toLocaleLowerCase().includes(search.toLocaleLowerCase()),
-  );
-  const groups = [
-    {
-      id: "powershell",
-      label: "PowerShell",
-      items: visible.filter((item) => item.shellKind !== "cmd"),
-    },
-    {
-      id: "cmd",
-      label: "CMD",
-      items: visible.filter((item) => item.shellKind === "cmd"),
-    },
-  ].filter((group) => group.items.length > 0);
-  return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content command-history-dialog">
-          <div className="dialog-heading">
-            <div>
-              <Dialog.Title>最近命令</Dialog.Title>
-              <Dialog.Description>全应用最近 20 条不同命令；选择后只插入，不执行。</Dialog.Description>
-            </div>
-            <Dialog.Close className="icon-button" aria-label="关闭"><X size={16} /></Dialog.Close>
-          </div>
-          <label className="search-field">
-            <Search size={15} aria-hidden="true" />
-            <input value={search} placeholder="筛选命令" onChange={(event) => setSearch(event.target.value)} />
-          </label>
-          <div className="recent-command-list">
-            {groups.map((group) => (
-              <section className="recent-command-group" key={group.id}>
-                <h3>{group.label}</h3>
-                {group.items.map((item) => (
-                  <button key={item.id} type="button" onClick={() => onInsert(item.command)}>
-                    <code>{item.command}</code>
-                    <small>{shellLabel(item.shellKind)}</small>
-                  </button>
-                ))}
-              </section>
-            ))}
-            {visible.length === 0 && <div className="empty-compact">暂无匹配命令</div>}
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
-  );
-}
-
-export function SideDrawer({
-  open,
-  title,
-  onOpenChange,
-  children,
-}: {
-  open: boolean;
-  title: string;
-  onOpenChange: (open: boolean) => void;
-  children: ReactNode;
-}) {
-  return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="side-drawer">
-          <div className="dialog-heading">
-            <Dialog.Title>{title}</Dialog.Title>
-            <Dialog.Close className="icon-button" aria-label="关闭"><X size={16} /></Dialog.Close>
-          </div>
-          {children}
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
   );
 }
