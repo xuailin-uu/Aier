@@ -1,6 +1,23 @@
 import type { AiModel } from "../../lib/ipc/bindings";
 
 type SelectableModelFields = Pick<AiModel, "category" | "providerName">;
+type ModelCapabilities = AiModel["config"]["capabilities"];
+
+export type ModelCapabilityKind =
+  | "vision"
+  | "functionCalling"
+  | "structuredOutput"
+  | "text";
+
+export function modelCapabilityKinds(
+  capabilities: ModelCapabilities,
+): ModelCapabilityKind[] {
+  const kinds: ModelCapabilityKind[] = [];
+  if (capabilities.supportsVision) kinds.push("vision");
+  if (capabilities.supportsFunctionCalling) kinds.push("functionCalling");
+  if (capabilities.supportsStructuredOutput) kinds.push("structuredOutput");
+  return kinds.length > 0 ? kinds : ["text"];
+}
 
 export function selectableChatModels<T extends SelectableModelFields>(models: readonly T[]): T[] {
   return models.filter(

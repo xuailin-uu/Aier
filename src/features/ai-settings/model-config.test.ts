@@ -2,14 +2,22 @@ import { describe, expect, it } from "vitest";
 
 import {
   categoryPurpose,
-  changeExtraBodyParameterType,
+  changeExtraBodyArrayBehavior,
+  changeExtraBodyArrayItemType,
+  changeExtraBodyArraySelectionMode,
+  changeExtraBodyValueType,
   configuredRemoteModelIds,
+  createExtraBodyJsonPreview,
   createDefaultModelConfig,
   createRemoteModelRequest,
   extraBodyDraftToParameter,
+  extraBodyDraftsToParameters,
   extraBodyParameterToDraft,
   modelOrderAfterDrop,
+  newExtraBodyArrayItemDraft,
+  newExtraBodyObjectItemDraft,
   newExtraBodyParameterDraft,
+  newExtraBodyValueDraft,
   parseDimensions,
 } from "./model-config";
 
@@ -25,36 +33,195 @@ describe("AI 模型配置", () => {
     expect(() => parseDimensions("0, 768")).toThrow("正整数");
   });
 
-  it("按类型生成 extra_body 参数默认值", () => {
+  it("按六种类型生成 extra_body 参数值", () => {
     const base = newExtraBodyParameterDraft();
-    expect(extraBodyDraftToParameter({ ...base, key: "mode", defaultText: "fast" })).toEqual({
+    expect(extraBodyDraftToParameter({
+      ...base,
+      key: "mode",
+      value: { ...base.value, stringValue: "fast" },
+    })).toEqual({
       key: "mode",
       description: "",
-      valueType: "text",
-      options: [],
-      defaultValue: "fast",
+      value: { valueType: "string", stringValue: "fast" },
     });
-    expect(extraBodyDraftToParameter({ ...base, key: "top_k", valueType: "number", defaultText: "40" }).defaultValue).toBe(40);
-    expect(extraBodyDraftToParameter({ ...base, key: "enabled", valueType: "boolean", defaultBoolean: true }).defaultValue).toBe(true);
-    expect(extraBodyDraftToParameter({ ...base, key: "thinking", valueType: "json", defaultText: '{"budget":4096}' }).defaultValue).toEqual({ budget: 4096 });
-    expect(extraBodyDraftToParameter({ ...base, key: "effort", valueType: "singleSelect", optionsText: "low\nhigh", defaultText: "high" }).defaultValue).toBe("high");
-    expect(extraBodyDraftToParameter({ ...base, key: "sources", valueType: "multiSelect", optionsText: "web\nnews", defaultMulti: ["web", "news"] }).defaultValue).toEqual(["web", "news"]);
+    expect(extraBodyDraftToParameter({ ...base, key: "top_k", value: { ...newExtraBodyValueDraft("integer"), integerText: "40" } }).value).toEqual({ valueType: "integer", integerValue: 40 });
+    expect(extraBodyDraftToParameter({ ...base, key: "temperature", value: { ...newExtraBodyValueDraft("number"), numberText: "0.25" } }).value).toEqual({ valueType: "number", numberValue: 0.25 });
+    expect(extraBodyDraftToParameter({ ...base, key: "enabled", value: { ...newExtraBodyValueDraft("boolean"), booleanValue: true } }).value).toEqual({ valueType: "boolean", booleanValue: true });
+
+    const objectValue = newExtraBodyValueDraft("object");
+    objectValue.objectItems = [
+      { key: "budget", value: { ...newExtraBodyValueDraft("integer"), integerText: "4096" } },
+    ];
+    expect(extraBodyDraftToParameter({ ...base, key: "thinking", value: objectValue }).value).toEqual({
+      valueType: "object",
+      objectItems: [{ key: "budget", value: { valueType: "integer", integerValue: 4096 } }],
+    });
+
+    const arrayValue = changeExtraBodyArrayItemType(newExtraBodyValueDraft("array"), "string");
+    arrayValue.arrayItems = [
+      { ...newExtraBodyArrayItemDraft("string"), stringValue: "web" },
+      { ...newExtraBodyArrayItemDraft("string"), stringValue: "news" },
+    ];
+    expect(extraBodyDraftToParameter({ ...base, key: "sources", value: arrayValue }).value).toEqual({
+      valueType: "array",
+      arrayItemType: "string",
+      arraySelectionMode: "fixed",
+      arrayItems: [
+        { valueType: "string", stringValue: "web", itemId: expect.any(String) },
+        { valueType: "string", stringValue: "news", itemId: expect.any(String) },
+      ],
+    });
   });
 
-  it("校验选项与类型切换并支持回填", () => {
+  it("校验数值、嵌套深度并支持递归回填", () => {
     const base = newExtraBodyParameterDraft();
-    expect(() => extraBodyDraftToParameter({ ...base, key: "effort", valueType: "singleSelect", optionsText: "low\nlow", defaultText: "low" })).toThrow("不能重复");
-    expect(() => extraBodyDraftToParameter({ ...base, key: "top_k", valueType: "number", defaultText: "" })).toThrow("数字默认值");
-    expect(changeExtraBodyParameterType({ ...base, defaultText: "old" }, "json").defaultText).toBe("{}");
+    expect(() => extraBodyDraftToParameter({ ...base, key: "top_k", value: newExtraBodyValueDraft("integer") })).toThrow("integer 值");
+    expect(() => extraBodyDraftToParameter({ ...base, key: "top_k", value: { ...newExtraBodyValueDraft("integer"), integerText: "1.5" } })).toThrow("安全整数");
+    expect(changeExtraBodyValueType({ ...base.value, stringValue: "old" }, "object")).toEqual(newExtraBodyValueDraft("object"));
 
     const parameter = {
-      key: "reasoning_effort",
-      description: "推理强度",
-      valueType: "singleSelect" as const,
-      options: ["low", "high"],
-      defaultValue: "high",
+      key: "thinking",
+      description: "思考配置",
+      value: {
+        valueType: "object" as const,
+        objectItems: [{
+          key: "budget",
+          value: { valueType: "integer" as const, integerValue: 4096 },
+        }],
+      },
     };
     expect(extraBodyDraftToParameter(extraBodyParameterToDraft(parameter))).toEqual(parameter);
+
+    const level1 = newExtraBodyValueDraft("object");
+    const level2 = newExtraBodyObjectItemDraft();
+    level2.key = "level2";
+    level2.value = newExtraBodyValueDraft("object");
+    const level3 = newExtraBodyObjectItemDraft();
+    level3.key = "level3";
+    level3.value = newExtraBodyValueDraft("object");
+    const level4 = newExtraBodyObjectItemDraft();
+    level4.key = "level4";
+    level4.value = newExtraBodyValueDraft("object");
+    const level5 = newExtraBodyObjectItemDraft();
+    level5.key = "level5";
+    level5.value = { ...newExtraBodyValueDraft("string"), stringValue: "too deep" };
+    level4.value.objectItems = [level5];
+    level3.value.objectItems = [level4];
+    level2.value.objectItems = [level3];
+    level1.objectItems = [level2];
+    expect(() => extraBodyDraftToParameter({ ...base, key: "nested", value: level1 })).toThrow("4 层");
+  });
+
+  it("生成与最终请求字段一致的 extra_body JSON 预览", () => {
+    const thinking = newExtraBodyValueDraft("object");
+    thinking.objectItems = [
+      { key: "enabled", value: { ...newExtraBodyValueDraft("boolean"), booleanValue: true } },
+      { key: "budget", value: { ...newExtraBodyValueDraft("integer"), integerText: "4096" } },
+    ];
+    const sources = changeExtraBodyArrayItemType(newExtraBodyValueDraft("array"), "string");
+    sources.arrayItems = [
+      { ...newExtraBodyArrayItemDraft("string"), stringValue: "web" },
+      { ...newExtraBodyArrayItemDraft("string"), stringValue: "news" },
+    ];
+    const drafts = [
+      { ...newExtraBodyParameterDraft(), key: "thinking", value: thinking },
+      { ...newExtraBodyParameterDraft(), key: "sources", value: sources },
+    ];
+
+    expect(createExtraBodyJsonPreview(drafts)).toEqual({
+      json: JSON.stringify({
+        thinking: { enabled: true, budget: 4096 },
+        sources: ["web", "news"],
+      }, null, 2),
+      error: null,
+    });
+  });
+
+  it("JSON 预览与保存共用根参数去重和数值校验", () => {
+    const duplicateDrafts = [
+      { ...newExtraBodyParameterDraft(), key: "mode" },
+      { ...newExtraBodyParameterDraft(), key: " mode " },
+    ];
+    expect(() => extraBodyDraftsToParameters(duplicateDrafts)).toThrow("参数键不能重复：mode");
+    expect(createExtraBodyJsonPreview(duplicateDrafts)).toEqual({
+      json: null,
+      error: "extra_body 参数键不能重复：mode",
+    });
+
+    const invalidInteger = {
+      ...newExtraBodyParameterDraft(),
+      key: "top_k",
+      value: newExtraBodyValueDraft("integer"),
+    };
+    expect(createExtraBodyJsonPreview([invalidInteger])).toEqual({
+      json: null,
+      error: "参数 top_k 需要设置 integer 值",
+    });
+  });
+
+  it("配置数组单选和多选默认值并生成默认 JSON", () => {
+    const fixed = newExtraBodyValueDraft("array");
+    fixed.arrayItems = [
+      { ...newExtraBodyArrayItemDraft("string"), stringValue: "web", itemLabel: "网页", itemDescription: "网页来源" },
+      { ...newExtraBodyArrayItemDraft("string"), stringValue: "news", itemLabel: "新闻", itemDescription: "新闻来源" },
+    ];
+    const multiple = changeExtraBodyArraySelectionMode(fixed, "multiple");
+    expect(multiple.arrayControlId).not.toBe("");
+    expect(multiple.arrayItems.every((item) => item.itemDefaultSelected)).toBe(true);
+
+    const single = changeExtraBodyArraySelectionMode(multiple, "single");
+    expect(single.arrayItems.map((item) => item.itemDefaultSelected)).toEqual([true, false]);
+    expect(createExtraBodyJsonPreview([{
+      ...newExtraBodyParameterDraft(),
+      key: "sources",
+      description: "搜索来源",
+      value: single,
+    }])).toEqual({
+      json: JSON.stringify({ sources: "web" }, null, 2),
+      error: null,
+    });
+
+    const singleArray = changeExtraBodyArrayBehavior(single, "singleArray");
+    expect(createExtraBodyJsonPreview([{
+      ...newExtraBodyParameterDraft(),
+      key: "tools",
+      description: "工具",
+      value: singleArray,
+    }])).toEqual({
+      json: JSON.stringify({ tools: ["web"] }, null, 2),
+      error: null,
+    });
+
+    const legacyTools = extraBodyParameterToDraft({
+      key: "tools",
+      description: "工具",
+      value: {
+        valueType: "array",
+        arrayItemType: "string",
+        arraySelectionMode: "single",
+        arrayControlId: "tools-control",
+        arrayItems: [{
+          valueType: "string",
+          stringValue: "web",
+          itemId: "web",
+          itemDescription: "网页搜索",
+          itemDefaultSelected: true,
+        }],
+      },
+    });
+    expect(legacyTools.value.singleSelectionOutput).toBe("array");
+    expect(extraBodyDraftToParameter(legacyTools).value.singleSelectionOutput).toBe("array");
+
+    const invalid = {
+      ...single,
+      arrayItems: single.arrayItems.map((item) => ({ ...item, itemDefaultSelected: false })),
+    };
+    expect(createExtraBodyJsonPreview([{
+      ...newExtraBodyParameterDraft(),
+      key: "sources",
+      description: "搜索来源",
+      value: invalid,
+    }]).error).toContain("必须且只能设置一个默认选项");
   });
 
   it("远端模型一键添加为待配置的文本模型", () => {

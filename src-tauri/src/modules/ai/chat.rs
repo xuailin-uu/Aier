@@ -17,6 +17,9 @@ use tokio_util::sync::CancellationToken;
 use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::infrastructure::database::Persistence;
+use crate::modules::ai::domain::{
+    ExtraBodySelection, SemanticAiOptions, render_extra_body_with_selections,
+};
 use crate::modules::ai::service::{
     AiChatRequestMessage, AiChatRequestPart, AiService, AiStreamResult, AiStreamUsage,
 };
@@ -360,6 +363,8 @@ pub struct StartAiChatGenerationRequest {
     pub conversation_id: String,
     pub content: String,
     pub attachment_ids: Vec<String>,
+    #[serde(default)]
+    pub extra_body_selections: Vec<ExtraBodySelection>,
 }
 
 #[derive(Debug, Clone, Deserialize, Type)]
@@ -399,6 +404,7 @@ struct ActiveChatTask {
     text: Arc<Mutex<String>>,
     delivered_bytes: Arc<AtomicUsize>,
     event_lock: Arc<Mutex<()>>,
+    extra_body_selections: Arc<Vec<ExtraBodySelection>>,
 }
 
 struct StartReservation {
@@ -1002,6 +1008,11 @@ impl AiChatService {
             Err(error) => return Err(error),
         };
         let attachments = self.validate_staged_selection(&request).await?;
+        render_extra_body_with_selections(
+            &model.config,
+            &SemanticAiOptions::default(),
+            &request.extra_body_selections,
+        )?;
         if attachments
             .iter()
             .any(|item| item.public.kind == AiChatAttachmentKind::Image)
@@ -1038,6 +1049,7 @@ impl AiChatService {
             text: Arc::new(Mutex::new(String::new())),
             delivered_bytes: Arc::new(AtomicUsize::new(0)),
             event_lock: Arc::new(Mutex::new(())),
+            extra_body_selections: Arc::new(request.extra_body_selections.clone()),
         };
         self.inner
             .active
@@ -1280,6 +1292,7 @@ impl AiChatService {
                 .stream_chat(
                     Some(model_id),
                     &request_messages,
+                    active.extra_body_selections.as_slice(),
                     &active.cancellation,
                     move |delta| {
                         {
@@ -2466,6 +2479,7 @@ mod tests {
                 conversation_id: conversation.id.clone(),
                 content: "read it".into(),
                 attachment_ids: vec![attachment.id.clone()],
+                extra_body_selections: Vec::new(),
             })
             .await
             .expect("select attachment");
@@ -2475,6 +2489,7 @@ mod tests {
                     conversation_id: conversation.id.clone(),
                     content: "read it".into(),
                     attachment_ids: vec![attachment.id],
+                    extra_body_selections: Vec::new(),
                 },
                 &selected,
             )
@@ -2545,6 +2560,7 @@ mod tests {
             conversation_id: conversation.id,
             content: "describe it".into(),
             attachment_ids: vec![attachment.id.clone()],
+            extra_body_selections: Vec::new(),
         };
         let selected = service
             .validate_staged_selection(&request)

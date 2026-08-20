@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { groupModelsByProvider, selectableChatModels } from "./model-options";
+import {
+  groupModelsByProvider,
+  modelCapabilityKinds,
+  selectableChatModels,
+} from "./model-options";
 
 const models = [
   { id: "text-a", category: "text" as const, providerName: "供应商 A" },
@@ -28,5 +32,21 @@ describe("聊天模型选择器选项", () => {
       ["供应商 A", ["text-a", "vision-a"]],
       ["供应商 B", ["text-b"]],
     ]);
+  });
+
+  it("为每个已启用能力返回独立图标类型", () => {
+    expect(modelCapabilityKinds({
+      supportsVision: true,
+      supportsFunctionCalling: true,
+      supportsStructuredOutput: true,
+    })).toEqual(["vision", "functionCalling", "structuredOutput"]);
+  });
+
+  it("没有扩展能力时显示普通文本模型图标", () => {
+    expect(modelCapabilityKinds({
+      supportsVision: false,
+      supportsFunctionCalling: false,
+      supportsStructuredOutput: false,
+    })).toEqual(["text"]);
   });
 });

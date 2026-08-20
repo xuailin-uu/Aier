@@ -2,6 +2,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { useQuery } from "@tanstack/react-query";
 import {
   Bot,
+  Braces,
   Check,
   ChevronDown,
   Copy,
@@ -14,11 +15,13 @@ import {
   SendHorizontal,
   Sparkles,
   Square,
+  SquareFunction,
 } from "lucide-react";
 import {
   type ChangeEvent,
   type DragEvent,
   type FormEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -26,6 +29,7 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
+import { DropdownMenu } from "radix-ui";
 
 import {
   Attachment,
@@ -68,7 +72,20 @@ import { AiChatSidebar } from "./AiChatSidebar";
 import { CurrentResponseToc, UserMessageLineNav } from "./ConversationNavigation";
 import { inferAttachmentMediaType } from "./attachment-media-type";
 import { messageAnchorId } from "./chat-navigation";
-import { groupModelsByProvider, selectableChatModels } from "./model-options";
+import {
+  activeExtraBodyControls,
+  buildExtraBodySelections,
+  effectiveExtraBodySelectedItemIds,
+  extraBodyControlSummary,
+  type ExtraBodyControl,
+  type ExtraBodySelectionState,
+} from "./extra-body-controls";
+import {
+  groupModelsByProvider,
+  modelCapabilityKinds,
+  type ModelCapabilityKind,
+  selectableChatModels,
+} from "./model-options";
 import { restoreConversationId } from "./sidebar-model";
 import { useAiChatSidebarStore } from "./sidebar-store";
 import { commandData, errorMessage } from "../local-terminal/ipc";
@@ -102,6 +119,7 @@ const maxAttachments = 8;
 const maxAttachmentBytes = 40 * 1024 * 1024;
 const maxFileBytes = 5 * 1024 * 1024;
 const attachmentWarningRatio = 0.8;
+const maxExtraBodySelectionScopes = 64;
 const acceptedImage = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const acceptedText = new Set([
   "text/plain",
@@ -134,6 +152,73 @@ function toolLabel(tool: AiModel["config"]["builtInTools"][number]): string {
     webExtractor: "网页提取",
     codeInterpreter: "代码解释器",
   }[tool];
+}
+
+function ModelCapabilityIcon({ kind }: { kind: ModelCapabilityKind }) {
+  const values = {
+    vision: { label: "支持图片理解", icon: <ScanEye aria-hidden="true" size={16} /> },
+    functionCalling: { label: "支持 Function Calling", icon: <SquareFunction aria-hidden="true" size={16} /> },
+    structuredOutput: { label: "支持结构化输出", icon: <Braces aria-hidden="true" size={16} /> },
+    text: { label: "文本对话模型", icon: <MessageSquareText aria-hidden="true" size={16} /> },
+  } satisfies Record<ModelCapabilityKind, { label: string; icon: ReactNode }>;
+  const value = values[kind];
+
+  return (
+    <ModelSelectorCapability aria-label={value.label} title={value.label}>
+      {value.icon}
+    </ModelSelectorCapability>
+  );
+}
+
+function ExtraBodyControlMenu({
+  control,
+  selectedItemIds,
+  onChange,
+}: {
+  control: ExtraBodyControl;
+  selectedItemIds: string[];
+  onChange: (selectedItemIds: string[]) => void;
+}) {
+  const selected = new Set(selectedItemIds);
+  return (
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        <button className="ai-chat-extra-body-control" type="button" title={control.label}>
+          <span>{control.label}</span>
+          <small>{extraBodyControlSummary(control, selectedItemIds)}</small>
+          <ChevronDown size={13} aria-hidden="true" />
+        </button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content className="ai-chat-extra-body-menu" align="start" sideOffset={6} collisionPadding={8}>
+          <DropdownMenu.Label className="ai-chat-extra-body-menu__label">{control.label}</DropdownMenu.Label>
+          {control.mode === "single" ? (
+            <DropdownMenu.RadioGroup value={selectedItemIds[0] ?? ""} onValueChange={(itemId) => onChange([itemId])}>
+              {control.options.map((option) => (
+                <DropdownMenu.RadioItem className="ai-chat-extra-body-menu__item" key={option.id} value={option.id}>
+                  <DropdownMenu.ItemIndicator className="ai-chat-extra-body-menu__indicator"><Check size={13} /></DropdownMenu.ItemIndicator>
+                  <span><strong>{option.label}</strong></span>
+                </DropdownMenu.RadioItem>
+              ))}
+            </DropdownMenu.RadioGroup>
+          ) : control.options.map((option) => (
+            <DropdownMenu.CheckboxItem
+              checked={selected.has(option.id)}
+              className="ai-chat-extra-body-menu__item"
+              key={option.id}
+              onCheckedChange={(checked) => onChange(checked
+                ? [...selectedItemIds, option.id]
+                : selectedItemIds.filter((itemId) => itemId !== option.id))}
+              onSelect={(event) => event.preventDefault()}
+            >
+              <DropdownMenu.ItemIndicator className="ai-chat-extra-body-menu__indicator"><Check size={13} /></DropdownMenu.ItemIndicator>
+              <span><strong>{option.label}</strong></span>
+            </DropdownMenu.CheckboxItem>
+          ))}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
 }
 
 function isTextFile(file: File): boolean {
@@ -365,10 +450,12 @@ export function AiChatPage() {
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const [attachmentPreview, setAttachmentPreview] = useState<AttachmentPreviewState | null>(null);
+  const [extraBodySelectionsByScope, setExtraBodySelectionsByScope] = useState<Record<string, ExtraBodySelectionState>>({});
   const [conversationStage, setConversationStage] = useState<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<DraftAttachment[]>([]);
   const pendingRef = useRef<Record<string, PendingMessage>>({});
+  const pendingStopConversationIdsRef = useRef<Set<string>>(new Set());
   const activeTasksRef = useRef<Record<string, AiChatTask>>({});
   const selectedIdRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
@@ -398,6 +485,14 @@ export function AiChatPage() {
     chatModels.find((candidate) => candidate.isDefault) ??
     chatModels[0] ??
     null;
+  const extraBodySelectionScope = selected && model ? `${selected.id}:${model.id}` : null;
+  const extraBodySelectionState = extraBodySelectionScope
+    ? extraBodySelectionsByScope[extraBodySelectionScope] ?? {}
+    : {};
+  const extraBodyControls = useMemo(
+    () => activeExtraBodyControls(model?.config.extraBodyParameters ?? [], extraBodySelectionState),
+    [extraBodySelectionState, model?.config.extraBodyParameters],
+  );
   const attachmentBytes = attachments.reduce((sum, item) => sum + item.file.size, 0);
   const attachmentLimitExceeded =
     attachments.length > maxAttachments || attachmentBytes > maxAttachmentBytes;
@@ -486,6 +581,13 @@ export function AiChatPage() {
       };
       setActiveTasks((current) => ({ ...current, [conversationId]: payload.task }));
       setStartingConversationId((current) => (current === conversationId ? null : current));
+      if (pendingStopConversationIdsRef.current.delete(conversationId)) {
+        void commandData(commands.cancelAiChatTask({ taskId: payload.task.taskId })).catch(
+          (error) => {
+            if (mountedRef.current) setNotice(errorMessage(error));
+          },
+        );
+      }
       const pending = pendingRef.current[conversationId];
       setSessions((current) =>
         current.map((session) => {
@@ -570,6 +672,7 @@ export function AiChatPage() {
       return;
     }
     if (payload.type === "completed" || payload.type === "cancelled") {
+      pendingStopConversationIdsRef.current.delete(conversationId);
       setSessions((current) =>
         current.map((session) =>
           session.id === conversationId
@@ -595,6 +698,7 @@ export function AiChatPage() {
       return;
     }
     if (payload.type === "failed") {
+      pendingStopConversationIdsRef.current.delete(conversationId);
       setNotice(payload.message);
       const failedAssistantId = activeTasksRef.current[conversationId]?.assistantMessageId;
       setSessions((current) =>
@@ -994,29 +1098,50 @@ export function AiChatPage() {
     clearDraftAttachments(false);
     setNotice(null);
     try {
+      const extraBodySelections = buildExtraBodySelections(
+        extraBodyControls,
+        extraBodySelectionState,
+      );
       const task = await commandData(
         commands.startAiChatGeneration(
           {
             conversationId: selected.id,
             content,
             attachmentIds: remoteAttachments.map((attachment) => attachment.id),
+            extraBodySelections,
           },
           channel,
         ),
       );
-      activeTasksRef.current = { ...activeTasksRef.current, [selected.id]: task };
-      setActiveTasks((current) => ({ ...current, [selected.id]: task }));
+      if (pendingRef.current[selected.id]) {
+        activeTasksRef.current = { ...activeTasksRef.current, [selected.id]: task };
+        setActiveTasks((current) => ({ ...current, [selected.id]: task }));
+      }
+      if (pendingStopConversationIdsRef.current.delete(selected.id)) {
+        void commandData(commands.cancelAiChatTask({ taskId: task.taskId })).catch((error) => {
+          if (mountedRef.current) setNotice(errorMessage(error));
+        });
+      }
     } catch (error) {
       delete pendingRef.current[selected.id];
+      pendingStopConversationIdsRef.current.delete(selected.id);
       setStartingConversationId(null);
       setNotice(errorMessage(error));
     }
   };
 
   const stop = async () => {
-    if (!activeTask) return;
+    const conversationId = selectedIdRef.current;
+    if (!conversationId) return;
+    const task = activeTasksRef.current[conversationId];
+    if (!task) {
+      if (startingConversationId === conversationId) {
+        pendingStopConversationIdsRef.current.add(conversationId);
+      }
+      return;
+    }
     try {
-      await commandData(commands.cancelAiChatTask({ taskId: activeTask.taskId }));
+      await commandData(commands.cancelAiChatTask({ taskId: task.taskId }));
     } catch (error) {
       setNotice(errorMessage(error));
     }
@@ -1205,7 +1330,17 @@ export function AiChatPage() {
             </div>
           )}
           {notice && <p className="ai-chat-notice">{notice}</p>}
-          <textarea value={input} onChange={(event) => setInput(event.target.value)} placeholder={model ? "输入消息…" : "请先配置对话模型"} disabled={isGenerating} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} />
+          <textarea
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+            placeholder={model ? "输入消息…" : "请先配置对话模型"}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !isGenerating) {
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }
+            }}
+          />
           <footer>
             <div className="ai-chat-composer__tools">
               <button type="button" className="icon-button" onClick={() => fileInputRef.current?.click()} disabled={isGenerating || isUploading || attachments.length >= maxAttachments || attachmentBytes >= maxAttachmentBytes} aria-label="添加附件"><Paperclip size={16} /></button>
@@ -1245,21 +1380,11 @@ export function AiChatPage() {
                               value={candidate.id}
                             >
                               <ModelSelectorName>{candidate.displayName}</ModelSelectorName>
-                              {candidate.category === "multimodal" || candidate.config.capabilities.supportsVision ? (
-                                <ModelSelectorCapability
-                                  aria-label="支持图片理解"
-                                  title="支持图片理解"
-                                >
-                                  <ScanEye aria-hidden="true" size={16} />
-                                </ModelSelectorCapability>
-                              ) : (
-                                <ModelSelectorCapability
-                                  aria-label="文本对话模型"
-                                  title="文本对话模型"
-                                >
-                                  <MessageSquareText aria-hidden="true" size={16} />
-                                </ModelSelectorCapability>
-                              )}
+                              <span className="ai-element-model-selector__capabilities">
+                                {modelCapabilityKinds(candidate.config.capabilities).map((kind) => (
+                                  <ModelCapabilityIcon kind={kind} key={kind} />
+                                ))}
+                              </span>
                               <span className="ai-element-model-selector__selection" aria-hidden="true">
                                 {candidate.id === model?.id && <Check size={14} />}
                               </span>
@@ -1271,6 +1396,34 @@ export function AiChatPage() {
                   </ModelSelectorContent>
                 </ModelSelector>
               </div>
+              {extraBodyControls.map((control) => (
+                <ExtraBodyControlMenu
+                  control={control}
+                  key={control.controlId}
+                  selectedItemIds={effectiveExtraBodySelectedItemIds(
+                    control,
+                    extraBodySelectionState[control.controlId],
+                  )}
+                  onChange={(selectedItemIds) => {
+                    if (!extraBodySelectionScope) return;
+                    setExtraBodySelectionsByScope((current) => {
+                      const next = {
+                        ...current,
+                        [extraBodySelectionScope]: {
+                          ...(current[extraBodySelectionScope] ?? {}),
+                          [control.controlId]: selectedItemIds,
+                        },
+                      };
+                      const scopes = Object.keys(next);
+                      if (scopes.length > maxExtraBodySelectionScopes) {
+                        const oldest = scopes.find((scope) => scope !== extraBodySelectionScope);
+                        if (oldest) delete next[oldest];
+                      }
+                      return next;
+                    });
+                  }}
+                />
+              ))}
               {model?.config.builtInTools.map((tool) => <span className="ai-chat-tool" key={tool}>{tool === "webSearch" ? <Globe2 size={13} /> : <Code2 size={13} />}{toolLabel(tool)}</span>)}
             </div>
             <div className="ai-chat-composer__actions">

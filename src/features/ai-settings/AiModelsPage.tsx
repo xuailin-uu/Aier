@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type FormEvent } from "react";
+import { useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   closestCenter,
@@ -17,9 +17,14 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  Check,
+  ChevronDown,
+  ChevronRight,
   Cpu,
+  GitBranchPlus,
   GripVertical,
   LoaderCircle,
+  Minus,
   Pencil,
   Plus,
   Search,
@@ -27,7 +32,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { AlertDialog, Dialog } from "radix-ui";
+import { AlertDialog, Dialog, DropdownMenu } from "radix-ui";
 
 import {
   commands,
@@ -39,20 +44,33 @@ import {
 } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "./ipc";
 import {
-  changeExtraBodyParameterType,
+  changeExtraBodyArrayItemType,
+  changeExtraBodyArrayBehavior,
+  changeExtraBodyValueType,
   categoryLabels,
   categoryPurpose,
+  createExtraBodyJsonPreview,
   createDefaultModelConfig,
-  extraBodyDraftToParameter,
+  extraBodyArrayBehavior,
+  extraBodyArrayBehaviorLabels,
+  extraBodyArrayItemTypes,
+  extraBodyDraftsToParameters,
   extraBodyParameterToDraft,
   extraBodyValueTypeLabels,
   extraBodyValueTypes,
+  maxExtraBodyCollectionItems,
+  maxExtraBodyValueDepth,
+  newExtraBodyArrayItemDraft,
+  newExtraBodyObjectItemDraft,
   newExtraBodyParameterDraft,
   modelOrderAfterDrop,
   optionalNumber,
   parseDimensions,
   purposeLabels,
+  type ExtraBodyArrayItemType,
+  type ExtraBodyArrayBehavior,
   type ExtraBodyParameterDraft,
+  type ExtraBodyValueDraft,
 } from "./model-config";
 import {
   aiModelQueryKey,
@@ -362,6 +380,10 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isTextLike = category === "text" || category === "multimodal";
+  const extraBodyPreview = useMemo(
+    () => createExtraBodyJsonPreview(extraBodyParameters),
+    [extraBodyParameters],
+  );
 
   const selectedProvider = providers.find((provider) => provider.id === providerId);
   const selectedProtocol = selectedProvider?.apiFormat;
@@ -376,10 +398,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
     try {
       if (!providerId || !modelId.trim() || !displayName.trim()) throw new Error("请填写供应商、模型 ID 和显示名称");
       const baseConfig = createDefaultModelConfig();
-      const parameters = isTextLike ? extraBodyParameters.map(extraBodyDraftToParameter) : [];
-      if (new Set(parameters.map((parameter) => parameter.key)).size !== parameters.length) {
-        throw new Error("extra_body 参数键不能重复");
-      }
+      const parameters = isTextLike ? extraBodyDraftsToParameters(extraBodyParameters) : [];
       const parsedContextWindow = isTextLike ? integerOrNull(contextWindow, "上下文窗口") : null;
       const parsedMaxTokens = isTextLike ? integerOrNull(maxTokens, "最大输出 Token") : null;
       if (parsedContextWindow !== null && parsedMaxTokens !== null && parsedMaxTokens > parsedContextWindow) {
@@ -445,7 +464,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                 </section>
                 <section className="model-form-section">
                   <h3>标准生成参数</h3>
-                  <p>这些字段保持 OpenAI 标准语义，不会写入 extra_body。</p>
+                  <p>这些字段用于生成基础请求；同名 extra_body 参数会在发送前覆盖它们。</p>
                   <div className="settings-form-grid settings-form-grid--numbers">
                     <NumberField label="上下文窗口" value={contextWindow} onChange={setContextWindow} min="1" />
                     <NumberField label="最大输出 Token" value={maxTokens} onChange={setMaxTokens} min="1" />
@@ -459,15 +478,35 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                   <div className="extra-body-parameters-heading">
                     <div>
                       <h3>extra_body 参数</h3>
-                      <p>当前协议：{selectedProtocol === "responses" ? "Responses" : "Chat Completions"}。每个默认值会按所选类型直接加入请求。</p>
+                      <p>当前协议：{selectedProtocol === "responses" ? "Responses" : "Chat Completions"}。支持类型化 Object/Array 与最多 4 层嵌套，配置值会直接加入请求并覆盖同名标准字段。</p>
                     </div>
                     <button className="button button--quiet" type="button" disabled={extraBodyParameters.length >= 32} onClick={() => setExtraBodyParameters((current) => [...current, newExtraBodyParameterDraft()])}><Plus size={14} />添加参数</button>
                   </div>
                   {extraBodyParameters.length === 0 ? (
                     <div className="extra-body-parameters-empty">未配置扩展参数，请按模型接口文档按需添加。</div>
                   ) : (
-                    <div className="extra-body-parameters">{extraBodyParameters.map((parameter, index) => <ExtraBodyParameterEditor key={index} index={index} parameter={parameter} onChange={(value) => updateExtraBodyParameter(index, value)} onDelete={() => setExtraBodyParameters((current) => current.filter((_, parameterIndex) => parameterIndex !== index))} />)}</div>
+                    <div className="extra-body-tree">
+                      <div className="extra-body-tree__columns" aria-hidden="true">
+                        <span />
+                        <span>参数名</span>
+                        <span>参数类型</span>
+                        <span>参数值</span>
+                        <span>操作</span>
+                      </div>
+                      <div className="extra-body-parameters">{extraBodyParameters.map((parameter, index) => <ExtraBodyParameterEditor key={index} index={index} parameter={parameter} onChange={(value) => updateExtraBodyParameter(index, value)} onDelete={() => setExtraBodyParameters((current) => current.filter((_, parameterIndex) => parameterIndex !== index))} />)}</div>
+                    </div>
                   )}
+                  <div className={`extra-body-json-preview${extraBodyPreview.error ? " extra-body-json-preview--invalid" : ""}`}>
+                    <div className="extra-body-json-preview__heading">
+                      <strong>最终 JSON 预览</strong>
+                      <span>{extraBodyPreview.error ? "配置待完善" : "将直接合并到请求体"}</span>
+                    </div>
+                    {extraBodyPreview.error ? (
+                      <p className="extra-body-json-preview__error" role="status" aria-live="polite">{extraBodyPreview.error}</p>
+                    ) : (
+                      <pre tabIndex={0} aria-label="extra_body 最终 JSON"><code>{extraBodyPreview.json}</code></pre>
+                    )}
+                  </div>
                 </section>
               </>
             )}
@@ -507,42 +546,355 @@ function rangedNumberOrNull(value: string, label: string, minimum: number, maxim
 }
 
 function ExtraBodyParameterEditor({ index, parameter, onChange, onDelete }: { index: number; parameter: ExtraBodyParameterDraft; onChange: (value: ExtraBodyParameterDraft) => void; onDelete: () => void }) {
-  const options = parameter.optionsText.split(/\r?\n/).map((option) => option.trim()).filter(Boolean);
-  const updateOptions = (optionsText: string) => {
-    const nextOptions = optionsText.split(/\r?\n/).map((option) => option.trim()).filter(Boolean);
-    onChange({
-      ...parameter,
-      optionsText,
-      defaultText: parameter.valueType === "singleSelect" && !nextOptions.includes(parameter.defaultText) ? "" : parameter.defaultText,
-      defaultMulti: parameter.defaultMulti.filter((value) => nextOptions.includes(value)),
-    });
-  };
-  const defaultControl = (() => {
-    switch (parameter.valueType) {
-      case "text":
-        return <label className="field-label">默认值<input value={parameter.defaultText} onChange={(event) => onChange({ ...parameter, defaultText: event.target.value })} /></label>;
-      case "number":
-        return <label className="field-label">默认值<input type="number" step="any" value={parameter.defaultText} onChange={(event) => onChange({ ...parameter, defaultText: event.target.value })} /></label>;
-      case "boolean":
-        return <div className="field-label"><span>默认值</span><label className="checkbox-field extra-body-boolean"><input type="checkbox" checked={parameter.defaultBoolean} onChange={(event) => onChange({ ...parameter, defaultBoolean: event.target.checked })} /><span>{parameter.defaultBoolean ? "true（启用）" : "false（禁用）"}</span></label></div>;
-      case "json":
-        return <label className="field-label settings-form-grid__wide">默认值 JSON<textarea className="json-editor json-editor--small" spellCheck={false} value={parameter.defaultText} onChange={(event) => onChange({ ...parameter, defaultText: event.target.value })} /></label>;
-      case "singleSelect":
-        return <label className="field-label">默认值<select value={parameter.defaultText} disabled={options.length === 0} onChange={(event) => onChange({ ...parameter, defaultText: event.target.value })}><option value="">{options.length === 0 ? "请先填写选项" : "请选择默认值"}</option>{options.map((option, optionIndex) => <option key={`${option}:${optionIndex}`} value={option}>{option}</option>)}</select></label>;
-      case "multiSelect":
-        return <fieldset className="extra-body-multiselect settings-form-grid__wide" disabled={options.length === 0}><legend>默认值</legend>{options.length === 0 ? <small>请先填写选项</small> : <div className="checkbox-grid checkbox-grid--compact">{options.map((option, optionIndex) => <label className="checkbox-field" key={`${option}:${optionIndex}`}><input type="checkbox" checked={parameter.defaultMulti.includes(option)} onChange={(event) => onChange({ ...parameter, defaultMulti: event.target.checked ? [...parameter.defaultMulti, option] : parameter.defaultMulti.filter((value) => value !== option) })} /><span>{option}</span></label>)}</div>}</fieldset>;
-    }
-  })();
   return (
     <div className="extra-body-parameter">
-      <div className="extra-body-parameter__heading"><strong>参数 {index + 1}</strong><button className="icon-button icon-button--destructive" type="button" aria-label={`删除 extra_body 参数 ${index + 1}`} onClick={onDelete}><Trash2 size={14} /></button></div>
-      <div className="settings-form-grid">
-        <label className="field-label">键<input maxLength={80} placeholder="例如 enable_thinking" value={parameter.key} onChange={(event) => onChange({ ...parameter, key: event.target.value })} /></label>
-        <label className="field-label">类型<select value={parameter.valueType} onChange={(event) => onChange(changeExtraBodyParameterType(parameter, event.target.value as ExtraBodyValueType))}>{extraBodyValueTypes.map((valueType) => <option key={valueType} value={valueType}>{extraBodyValueTypeLabels[valueType]}</option>)}</select></label>
-        <label className="field-label settings-form-grid__wide">描述<input maxLength={240} placeholder="说明参数用途和可接受值" value={parameter.description} onChange={(event) => onChange({ ...parameter, description: event.target.value })} /></label>
-        {(parameter.valueType === "singleSelect" || parameter.valueType === "multiSelect") && <label className="field-label">选项（每行一项）<textarea className="extra-body-options-editor" spellCheck={false} value={parameter.optionsText} onChange={(event) => updateOptions(event.target.value)} /></label>}
-        {defaultControl}
+      <ExtraBodyValueEditor
+        depth={1}
+        descriptionControl={(
+          <input
+            aria-label={`extra_body 参数 ${index + 1} 的键描述`}
+            maxLength={240}
+            placeholder="键描述（可选择数组会用于前台显示）"
+            value={parameter.description}
+            onChange={(event) => onChange({ ...parameter, description: event.target.value })}
+          />
+        )}
+        label={`参数 ${index + 1}`}
+        nameControl={(
+          <input
+            aria-label={`extra_body 参数 ${index + 1} 的名称`}
+            maxLength={80}
+            placeholder="输入参数名"
+            value={parameter.key}
+            onChange={(event) => onChange({ ...parameter, key: event.target.value })}
+          />
+        )}
+        value={parameter.value}
+        onChange={(value) => onChange({ ...parameter, value })}
+        onDelete={onDelete}
+      />
+    </div>
+  );
+}
+
+const extraBodyValueTypeMarks: Record<ExtraBodyValueType, string> = {
+  string: "str.",
+  integer: "123",
+  number: "1.2",
+  boolean: "✓",
+  object: "{ }",
+  array: "[ ]",
+};
+
+function ExtraBodyTypeLabel({ valueType, arrayItemType }: { valueType: ExtraBodyValueType; arrayItemType?: ExtraBodyArrayItemType }) {
+  return (
+    <>
+      <span className="extra-body-type__mark" data-type={valueType} aria-hidden="true">
+        {extraBodyValueTypeMarks[valueType]}
+      </span>
+      <span className="extra-body-type__label">{extraBodyValueTypeLabels[valueType]}</span>
+      {valueType === "array" && arrayItemType && (
+        <small>{extraBodyValueTypeLabels[arrayItemType]}</small>
+      )}
+    </>
+  );
+}
+
+function ExtraBodyTypeSelect({ value, editable, label, onChange }: { value: ExtraBodyValueDraft; editable: boolean; label: string; onChange: (value: ExtraBodyValueDraft) => void }) {
+  if (!editable) {
+    return (
+      <div className="extra-body-type extra-body-type--readonly" aria-label={`${label} 类型为 ${extraBodyValueTypeLabels[value.valueType]}`}>
+        <ExtraBodyTypeLabel valueType={value.valueType} />
       </div>
+    );
+  }
+
+  const selectArrayType = (itemType: ExtraBodyArrayItemType) => {
+    const arrayValue = value.valueType === "array"
+      ? value
+      : changeExtraBodyValueType(value, "array");
+    onChange(changeExtraBodyArrayItemType(arrayValue, itemType));
+  };
+
+  return (
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        <button className="extra-body-type extra-body-type--trigger" type="button" aria-label={`设置 ${label} 的类型`}>
+          <ExtraBodyTypeLabel
+            valueType={value.valueType}
+            {...(value.valueType === "array" ? { arrayItemType: value.arrayItemType } : {})}
+          />
+          <ChevronDown className="extra-body-type__chevron" size={15} aria-hidden="true" />
+        </button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content className="extra-body-type-menu" align="start" sideOffset={4} collisionPadding={8}>
+          {extraBodyValueTypes.filter((valueType) => valueType !== "array").map((valueType) => (
+            <DropdownMenu.Item
+              className="extra-body-type-menu__item"
+              key={valueType}
+              onSelect={() => onChange(changeExtraBodyValueType(value, valueType))}
+            >
+              <ExtraBodyTypeLabel valueType={valueType} />
+              {value.valueType === valueType && <Check className="extra-body-type-menu__check" size={14} aria-hidden="true" />}
+            </DropdownMenu.Item>
+          ))}
+          <DropdownMenu.Sub>
+            <DropdownMenu.SubTrigger className="extra-body-type-menu__item">
+              <ExtraBodyTypeLabel valueType="array" />
+              {value.valueType === "array" && <Check className="extra-body-type-menu__check" size={14} aria-hidden="true" />}
+              <ChevronRight className="extra-body-type-menu__submenu" size={15} aria-hidden="true" />
+            </DropdownMenu.SubTrigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.SubContent className="extra-body-type-menu" sideOffset={6} alignOffset={-4} collisionPadding={8}>
+                {extraBodyArrayItemTypes.map((itemType) => (
+                  <DropdownMenu.Item
+                    className="extra-body-type-menu__item"
+                    key={itemType}
+                    onSelect={() => selectArrayType(itemType)}
+                  >
+                    <ExtraBodyTypeLabel valueType={itemType} />
+                    {value.valueType === "array" && value.arrayItemType === itemType && (
+                      <Check className="extra-body-type-menu__check" size={14} aria-hidden="true" />
+                    )}
+                  </DropdownMenu.Item>
+                ))}
+              </DropdownMenu.SubContent>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Sub>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
+type ExtraBodyValueEditorProps = {
+  depth: number;
+  descriptionControl?: ReactNode;
+  label: string;
+  nameControl: ReactNode;
+  value: ExtraBodyValueDraft;
+  onChange: (value: ExtraBodyValueDraft) => void;
+  onDelete: () => void;
+  showType?: boolean;
+  defaultControl?: ReactNode;
+};
+
+function ExtraBodyValueEditor({ depth, descriptionControl, label, nameControl, value, onChange, onDelete, showType = true, defaultControl }: ExtraBodyValueEditorProps) {
+  const [expanded, setExpanded] = useState(true);
+  const atDepthLimit = depth >= maxExtraBodyValueDepth;
+  const isObject = value.valueType === "object";
+  const isArray = value.valueType === "array";
+  const isCollection = isObject || isArray;
+  const itemCount = isObject ? value.objectItems.length : isArray ? value.arrayItems.length : 0;
+  const collectionLimitReached = itemCount >= maxExtraBodyCollectionItems;
+
+  const updateObjectItem = (index: number, item: ExtraBodyValueDraft, key?: string) => {
+    onChange({
+      ...value,
+      objectItems: value.objectItems.map((current, itemIndex) => itemIndex === index ? { key: key ?? current.key, value: item } : current),
+    });
+  };
+
+  const addCollectionItem = () => {
+    if (!isCollection || atDepthLimit || collectionLimitReached) return;
+    setExpanded(true);
+    if (isObject) {
+      onChange({ ...value, objectItems: [...value.objectItems, newExtraBodyObjectItemDraft()] });
+      return;
+    }
+    const item = newExtraBodyArrayItemDraft(value.arrayItemType);
+    if (value.arraySelectionMode === "single" && !value.arrayItems.some((entry) => entry.itemDefaultSelected)) {
+      item.itemDefaultSelected = true;
+    }
+    onChange({
+      ...value,
+      arrayItems: [...value.arrayItems, item],
+    });
+  };
+
+  const updateArrayItem = (index: number, item: ExtraBodyValueDraft) => {
+    onChange({
+      ...value,
+      arrayItems: value.arrayItems.map((current, itemIndex) => itemIndex === index ? item : current),
+    });
+  };
+
+  const removeArrayItem = (index: number) => {
+    const remaining = value.arrayItems.filter((_, itemIndex) => itemIndex !== index);
+    const arrayItems = value.arraySelectionMode === "single"
+      && remaining.length > 0
+      && !remaining.some((item) => item.itemDefaultSelected)
+      ? remaining.map((item, itemIndex) => itemIndex === 0
+        ? { ...item, itemDefaultSelected: true }
+        : item)
+      : remaining;
+    onChange({ ...value, arrayItems });
+  };
+
+  const setArrayItemDefault = (index: number, selected: boolean) => {
+    onChange({
+      ...value,
+      arrayItems: value.arrayItems.map((item, itemIndex) => ({
+        ...item,
+        itemDefaultSelected: value.arraySelectionMode === "single"
+          ? itemIndex === index
+          : itemIndex === index
+            ? selected
+            : item.itemDefaultSelected,
+      })),
+    });
+  };
+
+  const valueControl = (() => {
+    switch (value.valueType) {
+      case "string":
+        return <input aria-label={`${label} 的 string 值`} placeholder="输入 string 值" value={value.stringValue} onChange={(event) => onChange({ ...value, stringValue: event.target.value })} />;
+      case "integer":
+        return <input aria-label={`${label} 的 integer 值`} type="number" step="1" placeholder="输入整数" value={value.integerText} onChange={(event) => onChange({ ...value, integerText: event.target.value })} />;
+      case "number":
+        return <input aria-label={`${label} 的 Number 值`} type="number" step="any" placeholder="输入数值" value={value.numberText} onChange={(event) => onChange({ ...value, numberText: event.target.value })} />;
+      case "boolean":
+        return (
+          <select aria-label={`${label} 的 Boolean 值`} value={String(value.booleanValue)} onChange={(event) => onChange({ ...value, booleanValue: event.target.value === "true" })}>
+            <option value="true">true</option>
+            <option value="false">false</option>
+          </select>
+        );
+      case "object":
+        return <span className="extra-body-tree__collection-summary">{itemCount} 个子项</span>;
+      case "array":
+        return (
+          <select
+            aria-label={`${label} 的数组选择方式`}
+            value={extraBodyArrayBehavior(value)}
+            onChange={(event) => onChange(changeExtraBodyArrayBehavior(value, event.target.value as ExtraBodyArrayBehavior))}
+          >
+            {(Object.entries(extraBodyArrayBehaviorLabels) as [ExtraBodyArrayBehavior, string][]).map(([behavior, behaviorLabel]) => (
+              <option key={behavior} value={behavior}>{behaviorLabel} · {itemCount} 项</option>
+            ))}
+          </select>
+        );
+    }
+  })();
+
+  return (
+    <div className="extra-body-tree__node" data-depth={depth} data-collection={isCollection ? "true" : "false"}>
+      <div className="extra-body-tree__row">
+        {isCollection ? (
+          <button
+            className="extra-body-tree__toggle"
+            type="button"
+            aria-expanded={expanded}
+            aria-label={`${expanded ? "收起" : "展开"}${label}`}
+            onClick={() => setExpanded((current) => !current)}
+          >
+            {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+          </button>
+        ) : (
+          <span className="extra-body-tree__toggle-placeholder" />
+        )}
+        <div className="extra-body-tree__name">{nameControl}</div>
+        <ExtraBodyTypeSelect value={value} editable={showType} label={label} onChange={onChange} />
+        <div className="extra-body-tree__value">{valueControl}</div>
+        <div className="extra-body-tree__actions">
+          {defaultControl}
+          {isCollection && (
+            <button
+              className="extra-body-tree__action"
+              type="button"
+              disabled={atDepthLimit || collectionLimitReached}
+              title={atDepthLimit ? `最多允许 ${maxExtraBodyValueDepth} 层嵌套` : undefined}
+              aria-label={`为 ${label} 添加${isObject ? "子项" : "元素"}`}
+              onClick={addCollectionItem}
+            >
+              <GitBranchPlus size={15} />
+            </button>
+          )}
+          <button className="extra-body-tree__action extra-body-tree__action--remove" type="button" aria-label={`删除 ${label}`} onClick={onDelete}>
+            <Minus size={15} />
+          </button>
+        </div>
+      </div>
+
+      {descriptionControl && (
+        <div className="extra-body-tree__description">{descriptionControl}</div>
+      )}
+
+      {isCollection && expanded && (
+        <div className="extra-body-tree__children">
+          {itemCount === 0 && (
+            <button
+              className="extra-body-tree__empty"
+              type="button"
+              disabled={atDepthLimit}
+              onClick={addCollectionItem}
+            >
+              {atDepthLimit ? `已达到 ${maxExtraBodyValueDepth} 层嵌套上限` : `暂无${isObject ? "子项" : "元素"}，点击添加`}
+            </button>
+          )}
+          {isObject && value.objectItems.map((item, index) => (
+            <ExtraBodyValueEditor
+              depth={depth + 1}
+              key={index}
+              label={`${label}.${item.key || `子项 ${index + 1}`}`}
+              nameControl={(
+                <input
+                  aria-label={`${label} 的子项 ${index + 1} 名称`}
+                  maxLength={80}
+                  placeholder="输入参数名"
+                  value={item.key}
+                  onChange={(event) => updateObjectItem(index, item.value, event.target.value)}
+                />
+              )}
+              descriptionControl={(
+                <input
+                  aria-label={`${label} 的子项 ${index + 1} 描述`}
+                  maxLength={240}
+                  placeholder="键描述（嵌套数组会用于前台显示）"
+                  value={item.value.itemDescription}
+                  onChange={(event) => updateObjectItem(index, { ...item.value, itemDescription: event.target.value })}
+                />
+              )}
+              value={item.value}
+              onChange={(itemValue) => updateObjectItem(index, itemValue)}
+              onDelete={() => onChange({ ...value, objectItems: value.objectItems.filter((_, itemIndex) => itemIndex !== index) })}
+            />
+          ))}
+          {isArray && value.arrayItems.map((item, index) => (
+            <ExtraBodyValueEditor
+              depth={depth + 1}
+              key={item.itemId || index}
+              label={`${label}[${index}]`}
+              nameControl={<span className="extra-body-tree__array-index">元素 {index + 1}</span>}
+              descriptionControl={(
+                <input
+                  aria-label={`${label} 的元素 ${index + 1} 描述`}
+                  maxLength={240}
+                  placeholder={value.arraySelectionMode === "fixed" ? "元素描述（可选）" : "输入前台显示的元素描述"}
+                  value={item.itemDescription}
+                  onChange={(event) => updateArrayItem(index, { ...item, itemDescription: event.target.value })}
+                />
+              )}
+              defaultControl={value.arraySelectionMode === "fixed" ? undefined : (
+                <label className="extra-body-tree__default" title="设为默认选项">
+                  <input
+                    type={value.arraySelectionMode === "single" ? "radio" : "checkbox"}
+                    name={value.arraySelectionMode === "single" ? `extra-body-default-${value.arrayControlId}` : undefined}
+                    checked={item.itemDefaultSelected}
+                    onChange={(event) => setArrayItemDefault(index, event.target.checked)}
+                  />
+                  <span>默认</span>
+                </label>
+              )}
+              showType={false}
+              value={item}
+              onChange={(itemValue) => updateArrayItem(index, itemValue)}
+              onDelete={() => removeArrayItem(index)}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

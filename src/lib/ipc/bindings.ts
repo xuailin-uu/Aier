@@ -11,9 +11,9 @@ export const commands = {
 	deleteAiProvider: (request: DeleteAiProviderRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_provider", { request })),
 	fetchAiProviderModels: (request: AiProviderIdRequest) => typedError<FetchAiModelsResponse, AppErrorDto>(__TAURI_INVOKE("fetch_ai_provider_models", { request })),
 	testAiProvider: (request: AiProviderIdRequest) => typedError<AiProviderTestResult, AppErrorDto>(__TAURI_INVOKE("test_ai_provider", { request })),
-	listAiModels: () => typedError<AiModel[], AppErrorDto>(__TAURI_INVOKE("list_ai_models")),
-	createAiModel: (request: CreateAiModelRequest) => typedError<AiModel, AppErrorDto>(__TAURI_INVOKE("create_ai_model", { request })),
-	updateAiModel: (request: UpdateAiModelRequest) => typedError<AiModel, AppErrorDto>(__TAURI_INVOKE("update_ai_model", { request })),
+	listAiModels: () => typedError<AiModel_Serialize[], AppErrorDto>(__TAURI_INVOKE("list_ai_models")),
+	createAiModel: (request: CreateAiModelRequest_Deserialize) => typedError<AiModel_Serialize, AppErrorDto>(__TAURI_INVOKE("create_ai_model", { request })),
+	updateAiModel: (request: UpdateAiModelRequest_Deserialize) => typedError<AiModel_Serialize, AppErrorDto>(__TAURI_INVOKE("update_ai_model", { request })),
 	deleteAiModel: (request: AiModelIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_model", { request })),
 	reorderAiModels: (request: ReorderAiModelsRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reorder_ai_models", { request })),
 	listAiChatGroups: () => typedError<AiChatGroup[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_groups")),
@@ -163,20 +163,7 @@ export type AiChatUsage = {
 	trimmedTurns: number,
 };
 
-export type AiModel = {
-	id: string,
-	providerId: string,
-	providerName: string,
-	modelId: string,
-	displayName: string,
-	category: AiModelCategory,
-	purpose: AiModelPurpose,
-	sortOrder: number,
-	isDefault: boolean,
-	config: AiModelConfig,
-	createdAt: string,
-	updatedAt: string,
-};
+export type AiModel = AiModel_Serialize | AiModel_Deserialize;
 
 export type AiModelCapabilities = {
 	supportsVision: boolean,
@@ -186,7 +173,9 @@ export type AiModelCapabilities = {
 
 export type AiModelCategory = "text" | "image" | "multimodal" | "embedding" | "reranker";
 
-export type AiModelConfig = {
+export type AiModelConfig = AiModelConfig_Serialize | AiModelConfig_Deserialize;
+
+export type AiModelConfig_Deserialize = {
 	schemaVersion: number,
 	capabilities: AiModelCapabilities,
 	contextWindow: number | null,
@@ -197,7 +186,21 @@ export type AiModelConfig = {
 	embeddingDimensions: number[],
 	staticExtraBody: JsonValue,
 	extraBodyRules: ExtraBodyRule[],
-	extraBodyParameters?: ExtraBodyParameter[],
+	extraBodyParameters?: ExtraBodyParameter_Deserialize[],
+};
+
+export type AiModelConfig_Serialize = {
+	schemaVersion: number,
+	capabilities: AiModelCapabilities,
+	contextWindow: number | null,
+	generation: GenerationDefaults,
+	thinking: ThinkingDefaults,
+	supportedReasoningEfforts: ReasoningEffort[],
+	builtInTools: BuiltInToolKind[],
+	embeddingDimensions: number[],
+	staticExtraBody: JsonValue,
+	extraBodyRules: ExtraBodyRule[],
+	extraBodyParameters: ExtraBodyParameter_Serialize[],
 };
 
 export type AiModelIdRequest = {
@@ -205,6 +208,36 @@ export type AiModelIdRequest = {
 };
 
 export type AiModelPurpose = "chat" | "imageGeneration" | "embedding" | "rerank";
+
+export type AiModel_Deserialize = {
+	id: string,
+	providerId: string,
+	providerName: string,
+	modelId: string,
+	displayName: string,
+	category: AiModelCategory,
+	purpose: AiModelPurpose,
+	sortOrder: number,
+	isDefault: boolean,
+	config: AiModelConfig_Deserialize,
+	createdAt: string,
+	updatedAt: string,
+};
+
+export type AiModel_Serialize = {
+	id: string,
+	providerId: string,
+	providerName: string,
+	modelId: string,
+	displayName: string,
+	category: AiModelCategory,
+	purpose: AiModelPurpose,
+	sortOrder: number,
+	isDefault: boolean,
+	config: AiModelConfig_Serialize,
+	createdAt: string,
+	updatedAt: string,
+};
 
 export type AiProvider = {
 	id: string,
@@ -289,13 +322,24 @@ export type CreateAiChatGroupRequest = {
 	name: string,
 };
 
-export type CreateAiModelRequest = {
+export type CreateAiModelRequest = CreateAiModelRequest_Serialize | CreateAiModelRequest_Deserialize;
+
+export type CreateAiModelRequest_Deserialize = {
 	providerId: string,
 	modelId: string,
 	displayName: string,
 	category: AiModelCategory,
 	isDefault: boolean,
-	config: AiModelConfig,
+	config: AiModelConfig_Deserialize,
+};
+
+export type CreateAiModelRequest_Serialize = {
+	providerId: string,
+	modelId: string,
+	displayName: string,
+	category: AiModelCategory,
+	isDefault: boolean,
+	config: AiModelConfig_Serialize,
 };
 
 export type CreateAiProviderRequest = {
@@ -368,12 +412,32 @@ export type EntryRefsRequest = {
 	entryRefs: string[],
 };
 
-export type ExtraBodyParameter = {
+export type ExtraBodyArraySelectionMode = "fixed" | "single" | "multiple";
+
+export type ExtraBodyObjectItem = ExtraBodyObjectItem_Serialize | ExtraBodyObjectItem_Deserialize;
+
+export type ExtraBodyObjectItem_Deserialize = {
+	key: string,
+	value: ExtraBodyValue_Deserialize,
+};
+
+export type ExtraBodyObjectItem_Serialize = {
+	key: string,
+	value: ExtraBodyValue_Serialize,
+};
+
+export type ExtraBodyParameter = ExtraBodyParameter_Serialize | ExtraBodyParameter_Deserialize;
+
+export type ExtraBodyParameter_Deserialize = {
 	key: string,
 	description: string,
-	valueType: ExtraBodyValueType,
-	options: string[],
-	defaultValue: JsonValue,
+	value: ExtraBodyValue_Deserialize,
+};
+
+export type ExtraBodyParameter_Serialize = {
+	key: string,
+	description: string,
+	value: ExtraBodyValue_Serialize,
 };
 
 export type ExtraBodyRule = {
@@ -383,9 +447,54 @@ export type ExtraBodyRule = {
 	transform: ExtraBodyTransform,
 };
 
+export type ExtraBodySelection = {
+	controlId: string,
+	selectedItemIds: string[],
+};
+
+export type ExtraBodySingleSelectionOutput = "value" | "array";
+
 export type ExtraBodyTransform = { type: "passthrough" } | { type: "booleanMap"; trueValue: JsonValue; falseValue: JsonValue | null } | { type: "enumMap"; values: { [key in string]: JsonValue } } | { type: "constant"; value: JsonValue };
 
-export type ExtraBodyValueType = "text" | "number" | "boolean" | "json" | "singleSelect" | "multiSelect";
+export type ExtraBodyValue = ExtraBodyValue_Serialize | ExtraBodyValue_Deserialize;
+
+export type ExtraBodyValueType = "string" | "integer" | "number" | "boolean" | "object" | "array";
+
+export type ExtraBodyValue_Deserialize = {
+	valueType: ExtraBodyValueType,
+	stringValue?: string | null,
+	integerValue?: number | null,
+	numberValue?: number | null,
+	booleanValue?: boolean | null,
+	objectItems?: ExtraBodyObjectItem_Deserialize[],
+	arrayItemType?: ExtraBodyValueType | null,
+	arrayItems?: ExtraBodyValue_Deserialize[],
+	arraySelectionMode?: ExtraBodyArraySelectionMode,
+	singleSelectionOutput?: ExtraBodySingleSelectionOutput | null,
+	arrayControlId?: string | null,
+	itemId?: string | null,
+	itemLabel?: string | null,
+	itemDescription?: string | null,
+	itemDefaultSelected?: boolean,
+};
+
+export type ExtraBodyValue_Serialize = {
+	valueType: ExtraBodyValueType,
+	stringValue: string | null,
+	integerValue: number | null,
+	numberValue: number | null,
+	booleanValue: boolean | null,
+	objectItems: ExtraBodyObjectItem_Serialize[],
+	arrayItemType: ExtraBodyValueType | null,
+	arrayItems: ExtraBodyValue_Serialize[],
+	arraySelectionMode?: ExtraBodyArraySelectionMode,
+	singleSelectionOutput?: ExtraBodySingleSelectionOutput | null,
+	arrayControlId?: string | null,
+	itemId?: string | null,
+	itemLabel?: string | null,
+	itemDescription?: string | null,
+	itemDefaultSelected?: boolean,
+};
 
 export type FetchAiModelsResponse = {
 	models: RemoteAiModel[],
@@ -595,6 +704,7 @@ export type StartAiChatGenerationRequest = {
 	conversationId: string,
 	content: string,
 	attachmentIds: string[],
+	extraBodySelections?: ExtraBodySelection[],
 };
 
 export type StartTerminalSessionRequest = {
@@ -671,14 +781,26 @@ export type TransferEntriesRequest = {
 	conflictStrategy: FileConflictStrategy,
 };
 
-export type UpdateAiModelRequest = {
+export type UpdateAiModelRequest = UpdateAiModelRequest_Serialize | UpdateAiModelRequest_Deserialize;
+
+export type UpdateAiModelRequest_Deserialize = {
 	id: string,
 	providerId: string,
 	modelId: string,
 	displayName: string,
 	category: AiModelCategory,
 	isDefault: boolean,
-	config: AiModelConfig,
+	config: AiModelConfig_Deserialize,
+};
+
+export type UpdateAiModelRequest_Serialize = {
+	id: string,
+	providerId: string,
+	modelId: string,
+	displayName: string,
+	category: AiModelCategory,
+	isDefault: boolean,
+	config: AiModelConfig_Serialize,
 };
 
 export type UpdateAiProviderRequest = {

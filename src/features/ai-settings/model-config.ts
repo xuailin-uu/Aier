@@ -3,7 +3,10 @@ import type {
   AiModelConfig,
   AiModelPurpose,
   AiModel,
+  ExtraBodyArraySelectionMode,
+  ExtraBodySingleSelectionOutput,
   ExtraBodyParameter,
+  ExtraBodyValue,
   ExtraBodyValueType,
   JsonValue,
   CreateAiModelRequest,
@@ -25,32 +28,93 @@ export const purposeLabels: Record<AiModelPurpose, string> = {
 };
 
 export const extraBodyValueTypes: readonly ExtraBodyValueType[] = [
-  "text",
+  "string",
+  "integer",
   "number",
   "boolean",
-  "json",
-  "singleSelect",
-  "multiSelect",
+  "object",
+  "array",
 ];
 
 export const extraBodyValueTypeLabels: Record<ExtraBodyValueType, string> = {
-  text: "文本",
-  number: "数字",
-  boolean: "布尔值",
-  json: "JSON",
-  singleSelect: "单选",
-  multiSelect: "多选",
+  string: "string",
+  integer: "integer",
+  number: "Number",
+  boolean: "Boolean",
+  object: "Object",
+  array: "Array",
+};
+
+export type ExtraBodyArrayItemType = Exclude<ExtraBodyValueType, "array">;
+
+export const extraBodyArrayItemTypes: readonly ExtraBodyArrayItemType[] = [
+  "string",
+  "integer",
+  "number",
+  "boolean",
+  "object",
+];
+
+export const maxExtraBodyValueDepth = 4;
+export const maxExtraBodyCollectionItems = 64;
+
+export const extraBodyArraySelectionModeLabels: Record<ExtraBodyArraySelectionMode, string> = {
+  fixed: "固定数组",
+  single: "单选",
+  multiple: "多选",
+};
+
+export type ExtraBodyArrayBehavior = "fixed" | "singleValue" | "singleArray" | "multiple";
+
+export const extraBodyArrayBehaviorLabels: Record<ExtraBodyArrayBehavior, string> = {
+  fixed: "固定数组",
+  singleValue: "单选 · 输出单值",
+  singleArray: "单选 · 输出数组",
+  multiple: "多选 · 输出数组",
+};
+
+let fallbackExtraBodyId = 0;
+
+function newExtraBodyId(prefix: "control" | "item"): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  fallbackExtraBodyId += 1;
+  return `${prefix}-${Date.now().toString(36)}-${fallbackExtraBodyId.toString(36)}`;
+}
+
+export type ExtraBodyObjectItemDraft = {
+  key: string;
+  value: ExtraBodyValueDraft;
+};
+
+export type ExtraBodyValueDraft = {
+  valueType: ExtraBodyValueType;
+  stringValue: string;
+  integerText: string;
+  numberText: string;
+  booleanValue: boolean;
+  objectItems: ExtraBodyObjectItemDraft[];
+  arrayItemType: ExtraBodyArrayItemType;
+  arrayItems: ExtraBodyValueDraft[];
+  arraySelectionMode: ExtraBodyArraySelectionMode;
+  singleSelectionOutput: ExtraBodySingleSelectionOutput;
+  arrayControlId: string;
+  itemId: string;
+  itemLabel: string;
+  itemDescription: string;
+  itemDefaultSelected: boolean;
 };
 
 export type ExtraBodyParameterDraft = {
   key: string;
   description: string;
-  valueType: ExtraBodyValueType;
-  optionsText: string;
-  defaultText: string;
-  defaultBoolean: boolean;
-  defaultMulti: string[];
+  value: ExtraBodyValueDraft;
 };
+
+export type ExtraBodyJsonPreview =
+  | { json: string; error: null }
+  | { json: null; error: string };
 
 export type ModelDropPosition = "before" | "after";
 
@@ -178,65 +242,149 @@ export function newExtraBodyParameterDraft(): ExtraBodyParameterDraft {
   return {
     key: "",
     description: "",
-    valueType: "text",
-    optionsText: "",
-    defaultText: "",
-    defaultBoolean: false,
-    defaultMulti: [],
+    value: newExtraBodyValueDraft(),
   };
+}
+
+export function newExtraBodyValueDraft(
+  valueType: ExtraBodyValueType = "string",
+): ExtraBodyValueDraft {
+  return {
+    valueType,
+    stringValue: "",
+    integerText: "",
+    numberText: "",
+    booleanValue: false,
+    objectItems: [],
+    arrayItemType: "string",
+    arrayItems: [],
+    arraySelectionMode: "fixed",
+    singleSelectionOutput: "value",
+    arrayControlId: "",
+    itemId: "",
+    itemLabel: "",
+    itemDescription: "",
+    itemDefaultSelected: false,
+  };
+}
+
+export function newExtraBodyObjectItemDraft(): ExtraBodyObjectItemDraft {
+  return { key: "", value: newExtraBodyValueDraft() };
+}
+
+export function newExtraBodyArrayItemDraft(
+  itemType: ExtraBodyArrayItemType,
+): ExtraBodyValueDraft {
+  return { ...newExtraBodyValueDraft(itemType), itemId: newExtraBodyId("item") };
 }
 
 export function extraBodyParameterToDraft(
   parameter: ExtraBodyParameter,
 ): ExtraBodyParameterDraft {
-  const defaultText = (() => {
-    if (parameter.valueType === "text" || parameter.valueType === "singleSelect") {
-      return typeof parameter.defaultValue === "string" ? parameter.defaultValue : "";
-    }
-    if (parameter.valueType === "number") return String(parameter.defaultValue);
-    if (parameter.valueType === "json") return JSON.stringify(parameter.defaultValue, null, 2);
-    return "";
-  })();
   return {
     key: parameter.key,
     description: parameter.description,
-    valueType: parameter.valueType,
-    optionsText: parameter.options.join("\n"),
-    defaultText,
-    defaultBoolean:
-      parameter.valueType === "boolean" && typeof parameter.defaultValue === "boolean"
-        ? parameter.defaultValue
-        : false,
-    defaultMulti:
-      parameter.valueType === "multiSelect" && Array.isArray(parameter.defaultValue)
-        ? parameter.defaultValue.filter((value): value is string => typeof value === "string")
-        : [],
+    value: extraBodyValueToDraft(parameter.value, parameter.key === "tools"),
   };
 }
 
-export function changeExtraBodyParameterType(
-  draft: ExtraBodyParameterDraft,
+export function extraBodyValueToDraft(
+  value: ExtraBodyValue,
+  legacyRootTools = false,
+): ExtraBodyValueDraft {
+  const arrayItemType = value.arrayItemType && value.arrayItemType !== "array"
+    ? value.arrayItemType
+    : "string";
+  return {
+    valueType: value.valueType,
+    stringValue: value.stringValue ?? "",
+    integerText: value.integerValue === null || value.integerValue === undefined
+      ? ""
+      : String(value.integerValue),
+    numberText: value.numberValue === null || value.numberValue === undefined
+      ? ""
+      : String(value.numberValue),
+    booleanValue: value.booleanValue ?? false,
+    objectItems: (value.objectItems ?? []).map((item) => ({
+      key: item.key,
+      value: extraBodyValueToDraft(item.value),
+    })),
+    arrayItemType,
+    arrayItems: (value.arrayItems ?? []).map((item) => extraBodyValueToDraft(item)),
+    arraySelectionMode: value.arraySelectionMode ?? "fixed",
+    singleSelectionOutput: value.singleSelectionOutput
+      ?? (legacyRootTools && value.arraySelectionMode === "single" ? "array" : "value"),
+    arrayControlId: value.arrayControlId ?? "",
+    itemId: value.itemId ?? "",
+    itemLabel: value.itemLabel ?? "",
+    itemDescription: value.itemDescription ?? "",
+    itemDefaultSelected: value.itemDefaultSelected ?? false,
+  };
+}
+
+export function changeExtraBodyValueType(
+  draft: ExtraBodyValueDraft,
   valueType: ExtraBodyValueType,
-): ExtraBodyParameterDraft {
+): ExtraBodyValueDraft {
+  if (draft.valueType === valueType) return draft;
+  return newExtraBodyValueDraft(valueType);
+}
+
+export function changeExtraBodyArrayItemType(
+  draft: ExtraBodyValueDraft,
+  itemType: ExtraBodyArrayItemType,
+): ExtraBodyValueDraft {
+  if (draft.arrayItemType === itemType) return draft;
+  return { ...draft, arrayItemType: itemType, arrayItems: [] };
+}
+
+export function changeExtraBodyArraySelectionMode(
+  draft: ExtraBodyValueDraft,
+  mode: ExtraBodyArraySelectionMode,
+): ExtraBodyValueDraft {
+  if (draft.valueType !== "array" || draft.arraySelectionMode === mode) return draft;
+  const wasFixed = draft.arraySelectionMode === "fixed";
+  let selectedSingle = draft.arrayItems.findIndex((item) => item.itemDefaultSelected);
+  if (selectedSingle < 0 && draft.arrayItems.length > 0) selectedSingle = 0;
   return {
     ...draft,
-    valueType,
-    optionsText: "",
-    defaultText: valueType === "json" ? "{}" : "",
-    defaultBoolean: false,
-    defaultMulti: [],
+    arraySelectionMode: mode,
+    singleSelectionOutput: mode === "single" ? draft.singleSelectionOutput : "value",
+    arrayControlId: mode === "fixed"
+      ? draft.arrayControlId
+      : draft.arrayControlId || newExtraBodyId("control"),
+    arrayItems: draft.arrayItems.map((item, index) => ({
+      ...item,
+      itemId: item.itemId || newExtraBodyId("item"),
+      itemDefaultSelected: mode === "fixed"
+        ? item.itemDefaultSelected
+        : mode === "single"
+          ? index === selectedSingle
+          : wasFixed
+            ? true
+            : item.itemDefaultSelected,
+    })),
   };
 }
 
-export function parseExtraBodyOptions(value: string): string[] {
-  const options = value
-    .split(/\r?\n/)
-    .map((option) => option.trim())
-    .filter(Boolean);
-  if (options.length === 0) throw new Error("单选或多选参数至少需要一个选项");
-  if (options.length > 64) throw new Error("单个参数最多支持 64 个选项");
-  if (new Set(options).size !== options.length) throw new Error("参数选项不能重复");
-  return options;
+export function extraBodyArrayBehavior(draft: ExtraBodyValueDraft): ExtraBodyArrayBehavior {
+  if (draft.arraySelectionMode === "single") {
+    return draft.singleSelectionOutput === "array" ? "singleArray" : "singleValue";
+  }
+  return draft.arraySelectionMode;
+}
+
+export function changeExtraBodyArrayBehavior(
+  draft: ExtraBodyValueDraft,
+  behavior: ExtraBodyArrayBehavior,
+): ExtraBodyValueDraft {
+  if (behavior === "singleValue" || behavior === "singleArray") {
+    return {
+      ...changeExtraBodyArraySelectionMode(draft, "single"),
+      singleSelectionOutput: behavior === "singleArray" ? "array" : "value",
+    };
+  }
+  return changeExtraBodyArraySelectionMode(draft, behavior);
 }
 
 export function extraBodyDraftToParameter(
@@ -244,44 +392,213 @@ export function extraBodyDraftToParameter(
 ): ExtraBodyParameter {
   const key = draft.key.trim();
   if (!key) throw new Error("每个 extra_body 参数都需要填写键");
-  const options =
-    draft.valueType === "singleSelect" || draft.valueType === "multiSelect"
-      ? parseExtraBodyOptions(draft.optionsText)
-      : [];
-  let defaultValue: JsonValue;
-  switch (draft.valueType) {
-    case "text":
-      defaultValue = draft.defaultText;
-      break;
-    case "number": {
-      if (!draft.defaultText.trim()) throw new Error(`参数 ${key} 需要设置数字默认值`);
-      const value = Number(draft.defaultText);
-      if (!Number.isFinite(value)) throw new Error(`参数 ${key} 的默认值必须是数字`);
-      defaultValue = value;
-      break;
-    }
-    case "boolean":
-      defaultValue = draft.defaultBoolean;
-      break;
-    case "json":
-      defaultValue = parseJsonValue(draft.defaultText, `参数 ${key} 的默认值`);
-      break;
-    case "singleSelect":
-      if (!options.includes(draft.defaultText)) throw new Error(`参数 ${key} 需要选择有效默认值`);
-      defaultValue = draft.defaultText;
-      break;
-    case "multiSelect":
-      if (draft.defaultMulti.some((value) => !options.includes(value))) {
-        throw new Error(`参数 ${key} 的多选默认值无效`);
-      }
-      defaultValue = [...new Set(draft.defaultMulti)];
-      break;
-  }
+  const description = draft.description.trim();
+  validateSelectableArrayDescriptions(draft.value, description, `参数 ${key}`);
   return {
     key,
-    description: draft.description.trim(),
-    valueType: draft.valueType,
-    options,
-    defaultValue,
+    description,
+    value: extraBodyDraftToValue(draft.value, `参数 ${key}`, 1),
+  };
+}
+
+export function extraBodyDraftsToParameters(
+  drafts: readonly ExtraBodyParameterDraft[],
+): ExtraBodyParameter[] {
+  const parameters = drafts.map(extraBodyDraftToParameter);
+  const keys = new Set<string>();
+  for (const parameter of parameters) {
+    if (keys.has(parameter.key)) {
+      throw new Error(`extra_body 参数键不能重复：${parameter.key}`);
+    }
+    keys.add(parameter.key);
+  }
+  return parameters;
+}
+
+export function createExtraBodyJsonPreview(
+  drafts: readonly ExtraBodyParameterDraft[],
+): ExtraBodyJsonPreview {
+  try {
+    const parameters = extraBodyDraftsToParameters(drafts);
+    const body = Object.create(null) as { [key: string]: JsonValue };
+    for (const parameter of parameters) {
+      body[parameter.key] = extraBodyValueToJson(parameter.value, `参数 ${parameter.key}`);
+    }
+    return { json: JSON.stringify(body, null, 2), error: null };
+  } catch (error) {
+    return {
+      json: null,
+      error: error instanceof Error ? error.message : "无法生成 extra_body JSON 预览",
+    };
+  }
+}
+
+function extraBodyValueToJson(value: ExtraBodyValue, label: string): JsonValue {
+  switch (value.valueType) {
+    case "string":
+      return requiredExtraBodyValue(value.stringValue, label);
+    case "integer":
+      return requiredExtraBodyValue(value.integerValue, label);
+    case "number":
+      return requiredExtraBodyValue(value.numberValue, label);
+    case "boolean":
+      return requiredExtraBodyValue(value.booleanValue, label);
+    case "object": {
+      const result = Object.create(null) as { [key: string]: JsonValue };
+      for (const item of value.objectItems ?? []) {
+        result[item.key] = extraBodyValueToJson(item.value, `${label}.${item.key}`);
+      }
+      return result;
+    }
+    case "array": {
+      const items = value.arraySelectionMode === undefined || value.arraySelectionMode === "fixed"
+        ? value.arrayItems ?? []
+        : (value.arrayItems ?? []).filter((item) => item.itemDefaultSelected);
+      if (value.arraySelectionMode === "single" && value.singleSelectionOutput !== "array") {
+        const selected = items[0];
+        if (!selected) throw new Error(`${label} 的单选 Array 缺少默认选项`);
+        return extraBodyValueToJson(selected, `${label}[0]`);
+      }
+      return items.map((item, index) => (
+        extraBodyValueToJson(item, `${label}[${index}]`)
+      ));
+    }
+  }
+}
+
+function requiredExtraBodyValue<T extends string | number | boolean>(
+  value: T | null | undefined,
+  label: string,
+): T {
+  if (value === null || value === undefined) {
+    throw new Error(`${label} 缺少对应类型的值`);
+  }
+  return value;
+}
+
+export function extraBodyDraftToValue(
+  draft: ExtraBodyValueDraft,
+  label: string,
+  depth: number,
+): ExtraBodyValue {
+  if (depth > maxExtraBodyValueDepth) {
+    throw new Error(`${label} 最多允许递归嵌套 ${maxExtraBodyValueDepth} 层`);
+  }
+  const metadata = extraBodyDraftMetadata(draft);
+  switch (draft.valueType) {
+    case "string":
+      return { valueType: "string", stringValue: draft.stringValue, ...metadata };
+    case "integer": {
+      if (!draft.integerText.trim()) throw new Error(`${label} 需要设置 integer 值`);
+      const value = Number(draft.integerText);
+      if (!Number.isSafeInteger(value)) throw new Error(`${label} 必须是安全整数`);
+      return { valueType: "integer", integerValue: value, ...metadata };
+    }
+    case "number": {
+      if (!draft.numberText.trim()) throw new Error(`${label} 需要设置 Number 值`);
+      const value = Number(draft.numberText);
+      if (!Number.isFinite(value)) throw new Error(`${label} 必须是有限数字`);
+      return { valueType: "number", numberValue: value, ...metadata };
+    }
+    case "boolean":
+      return { valueType: "boolean", booleanValue: draft.booleanValue, ...metadata };
+    case "object": {
+      if (draft.objectItems.length > maxExtraBodyCollectionItems) {
+        throw new Error(`${label} 的 Object 子项不能超过 ${maxExtraBodyCollectionItems} 个`);
+      }
+      const keys = new Set<string>();
+      return {
+        valueType: "object",
+        objectItems: draft.objectItems.map((item, index) => {
+          const key = item.key.trim();
+          if (!key) throw new Error(`${label} 的第 ${index + 1} 个 Object 子项需要填写键`);
+          if (keys.has(key)) throw new Error(`${label} 的 Object 子项键不能重复：${key}`);
+          keys.add(key);
+          return {
+            key,
+            value: extraBodyDraftToValue(item.value, `${label}.${key}`, depth + 1),
+          };
+        }),
+        ...metadata,
+      };
+    }
+    case "array": {
+      if (draft.arrayItems.length > maxExtraBodyCollectionItems) {
+        throw new Error(`${label} 的 Array 元素不能超过 ${maxExtraBodyCollectionItems} 个`);
+      }
+      const dynamic = draft.arraySelectionMode !== "fixed";
+      if (dynamic && !draft.arrayControlId.trim()) {
+        throw new Error(`${label} 需要设置可选择数组控件 ID`);
+      }
+      const itemIds = new Set<string>();
+      let defaultCount = 0;
+      const arrayItems = draft.arrayItems.map((item, index) => {
+        if (item.valueType !== draft.arrayItemType) {
+          throw new Error(`${label} 的第 ${index + 1} 个 Array 元素类型不一致`);
+        }
+        if (dynamic) {
+          const itemId = item.itemId.trim();
+          if (!itemId || itemIds.has(itemId)) {
+            throw new Error(`${label} 的 Array 选项 ID 不能为空或重复`);
+          }
+          itemIds.add(itemId);
+          if (!item.itemDescription.trim()) {
+            throw new Error(`${label} 的第 ${index + 1} 个 Array 选项需要填写元素描述`);
+          }
+          if (item.itemDefaultSelected) defaultCount += 1;
+        }
+        return extraBodyDraftToValue(item, `${label}[${index}]`, depth + 1);
+      });
+      if (draft.arraySelectionMode === "single" && defaultCount !== 1) {
+        throw new Error(`${label} 的单选 Array 必须且只能设置一个默认选项`);
+      }
+      return {
+        valueType: "array",
+        arrayItemType: draft.arrayItemType,
+        arrayItems,
+        arraySelectionMode: draft.arraySelectionMode,
+        ...(draft.arraySelectionMode === "single"
+          ? { singleSelectionOutput: draft.singleSelectionOutput }
+          : {}),
+        ...(draft.arrayControlId.trim() ? { arrayControlId: draft.arrayControlId.trim() } : {}),
+        ...metadata,
+      };
+    }
+  }
+}
+
+function validateSelectableArrayDescriptions(
+  draft: ExtraBodyValueDraft,
+  displayDescription: string,
+  label: string,
+): void {
+  if (draft.valueType === "array" && draft.arraySelectionMode !== "fixed" && !displayDescription) {
+    throw new Error(`${label} 需要填写前台显示描述`);
+  }
+  if (draft.valueType === "object") {
+    for (const item of draft.objectItems) {
+      validateSelectableArrayDescriptions(
+        item.value,
+        item.value.itemDescription.trim(),
+        `${label}.${item.key.trim() || "未命名子项"}`,
+      );
+    }
+  } else if (draft.valueType === "array") {
+    draft.arrayItems.forEach((item, index) => {
+      validateSelectableArrayDescriptions(
+        item,
+        item.itemDescription.trim(),
+        `${label}[${index}]`,
+      );
+    });
+  }
+}
+
+function extraBodyDraftMetadata(draft: ExtraBodyValueDraft): Partial<ExtraBodyValue> {
+  return {
+    ...(draft.itemId.trim() ? { itemId: draft.itemId.trim() } : {}),
+    ...(draft.itemLabel.trim() ? { itemLabel: draft.itemLabel.trim() } : {}),
+    ...(draft.itemDescription.trim() ? { itemDescription: draft.itemDescription.trim() } : {}),
+    ...(draft.itemDefaultSelected ? { itemDefaultSelected: true } : {}),
   };
 }

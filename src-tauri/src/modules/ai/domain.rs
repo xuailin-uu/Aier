@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use specta::Type;
 
@@ -12,10 +12,13 @@ pub const MAX_AI_PROVIDERS: i64 = 128;
 pub const MAX_AI_MODELS: i64 = 1_000;
 pub const MAX_ADAPTER_RULES: usize = 32;
 pub const MAX_EXTRA_BODY_PARAMETERS: usize = 32;
-pub const MAX_EXTRA_BODY_OPTIONS: usize = 64;
+pub const MAX_EXTRA_BODY_COLLECTION_ITEMS: usize = 64;
+pub const MAX_EXTRA_BODY_SELECTIONS: usize = 128;
 pub const MAX_EMBEDDING_DIMENSIONS: usize = 64;
 pub const MAX_EXTRA_BODY_BYTES: usize = 32 * 1024;
 const MAX_JSON_DEPTH: usize = 8;
+const MAX_EXTRA_BODY_VALUE_DEPTH: usize = 4;
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(untagged)]
@@ -215,6 +218,106 @@ pub struct ExtraBodyRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ExtraBodyValueType {
+    String,
+    Integer,
+    Number,
+    Boolean,
+    Object,
+    Array,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtraBodyArraySelectionMode {
+    #[default]
+    Fixed,
+    Single,
+    Multiple,
+}
+
+fn is_fixed_array_selection_mode(value: &ExtraBodyArraySelectionMode) -> bool {
+    *value == ExtraBodyArraySelectionMode::Fixed
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtraBodySingleSelectionOutput {
+    #[default]
+    Value,
+    Array,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtraBodySelection {
+    pub control_id: String,
+    pub selected_item_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtraBodyValue {
+    pub value_type: ExtraBodyValueType,
+    #[serde(default)]
+    pub string_value: Option<String>,
+    #[serde(default)]
+    pub integer_value: Option<i64>,
+    #[serde(default)]
+    pub number_value: Option<f64>,
+    #[serde(default)]
+    pub boolean_value: Option<bool>,
+    #[serde(default)]
+    pub object_items: Vec<ExtraBodyObjectItem>,
+    #[serde(default)]
+    pub array_item_type: Option<ExtraBodyValueType>,
+    #[serde(default)]
+    pub array_items: Vec<ExtraBodyValue>,
+    #[serde(default, skip_serializing_if = "is_fixed_array_selection_mode")]
+    pub array_selection_mode: ExtraBodyArraySelectionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub single_selection_output: Option<ExtraBodySingleSelectionOutput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub array_control_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_description: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub item_default_selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtraBodyObjectItem {
+    pub key: String,
+    pub value: ExtraBodyValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraBodyParameter {
+    pub key: String,
+    pub description: String,
+    pub value: ExtraBodyValue,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CurrentExtraBodyParameter {
+    key: String,
+    description: String,
+    value: ExtraBodyValue,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum LegacyExtraBodyValueType {
     Text,
     Number,
     Boolean,
@@ -223,15 +326,155 @@ pub enum ExtraBodyValueType {
     MultiSelect,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExtraBodyParameter {
-    pub key: String,
-    pub description: String,
-    pub value_type: ExtraBodyValueType,
-    pub options: Vec<String>,
-    #[specta(type = JsonValue)]
-    pub default_value: Value,
+struct LegacyExtraBodyParameter {
+    key: String,
+    description: String,
+    value_type: LegacyExtraBodyValueType,
+    #[serde(default)]
+    options: Vec<String>,
+    default_value: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ExtraBodyParameterWire {
+    Current(CurrentExtraBodyParameter),
+    Legacy(LegacyExtraBodyParameter),
+}
+
+impl<'de> Deserialize<'de> for ExtraBodyParameter {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = ExtraBodyParameterWire::deserialize(deserializer)?;
+        Ok(match wire {
+            ExtraBodyParameterWire::Current(parameter) => Self {
+                key: parameter.key,
+                description: parameter.description,
+                value: parameter.value,
+            },
+            ExtraBodyParameterWire::Legacy(parameter) => Self {
+                key: parameter.key,
+                description: parameter.description,
+                value: legacy_extra_body_value(
+                    parameter.value_type,
+                    parameter.options,
+                    parameter.default_value,
+                ),
+            },
+        })
+    }
+}
+
+fn empty_extra_body_value(value_type: ExtraBodyValueType) -> ExtraBodyValue {
+    ExtraBodyValue {
+        value_type,
+        string_value: None,
+        integer_value: None,
+        number_value: None,
+        boolean_value: None,
+        object_items: Vec::new(),
+        array_item_type: None,
+        array_items: Vec::new(),
+        array_selection_mode: ExtraBodyArraySelectionMode::Fixed,
+        single_selection_output: None,
+        array_control_id: None,
+        item_id: None,
+        item_label: None,
+        item_description: None,
+        item_default_selected: false,
+    }
+}
+
+fn legacy_extra_body_value(
+    value_type: LegacyExtraBodyValueType,
+    _options: Vec<String>,
+    default_value: Value,
+) -> ExtraBodyValue {
+    match value_type {
+        LegacyExtraBodyValueType::Text | LegacyExtraBodyValueType::SingleSelect => {
+            let mut value = empty_extra_body_value(ExtraBodyValueType::String);
+            value.string_value = default_value.as_str().map(ToOwned::to_owned);
+            value
+        }
+        LegacyExtraBodyValueType::Number => {
+            let mut value = empty_extra_body_value(ExtraBodyValueType::Number);
+            value.number_value = default_value.as_f64();
+            value
+        }
+        LegacyExtraBodyValueType::Boolean => {
+            let mut value = empty_extra_body_value(ExtraBodyValueType::Boolean);
+            value.boolean_value = default_value.as_bool();
+            value
+        }
+        LegacyExtraBodyValueType::Json => infer_extra_body_value(default_value),
+        LegacyExtraBodyValueType::MultiSelect => {
+            let mut value = empty_extra_body_value(ExtraBodyValueType::Array);
+            value.array_item_type = Some(ExtraBodyValueType::String);
+            value.array_items = default_value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|item| {
+                    let mut item_value = empty_extra_body_value(ExtraBodyValueType::String);
+                    item_value.string_value = item.as_str().map(ToOwned::to_owned);
+                    item_value
+                })
+                .collect();
+            value
+        }
+    }
+}
+
+fn infer_extra_body_value(value: Value) -> ExtraBodyValue {
+    match value {
+        Value::String(string) => {
+            let mut value = empty_extra_body_value(ExtraBodyValueType::String);
+            value.string_value = Some(string);
+            value
+        }
+        Value::Number(number) if number.is_i64() || number.is_u64() => {
+            let mut value = empty_extra_body_value(ExtraBodyValueType::Integer);
+            value.integer_value = number
+                .as_i64()
+                .or_else(|| number.as_u64().and_then(|value| i64::try_from(value).ok()));
+            value
+        }
+        Value::Number(number) => {
+            let mut value = empty_extra_body_value(ExtraBodyValueType::Number);
+            value.number_value = number.as_f64();
+            value
+        }
+        Value::Bool(boolean) => {
+            let mut value = empty_extra_body_value(ExtraBodyValueType::Boolean);
+            value.boolean_value = Some(boolean);
+            value
+        }
+        Value::Object(object) => {
+            let mut value = empty_extra_body_value(ExtraBodyValueType::Object);
+            value.object_items = object
+                .into_iter()
+                .map(|(key, value)| ExtraBodyObjectItem {
+                    key,
+                    value: infer_extra_body_value(value),
+                })
+                .collect();
+            value
+        }
+        Value::Array(items) => {
+            let mut value = empty_extra_body_value(ExtraBodyValueType::Array);
+            value.array_items = items.into_iter().map(infer_extra_body_value).collect();
+            value.array_item_type = value.array_items.first().map(|item| item.value_type);
+            if value.array_item_type.is_none() {
+                value.array_item_type = Some(ExtraBodyValueType::String);
+            }
+            value
+        }
+        Value::Null => empty_extra_body_value(ExtraBodyValueType::String),
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -755,12 +998,28 @@ fn normalize_extra_body_parameters(parameters: &mut [ExtraBodyParameter]) {
     for parameter in parameters {
         parameter.key = parameter.key.trim().to_string();
         parameter.description = parameter.description.trim().to_string();
-        parameter.options = parameter
-            .options
-            .iter()
-            .map(|option| option.trim().to_string())
-            .collect();
+        normalize_extra_body_value(&mut parameter.value);
     }
+}
+
+fn normalize_extra_body_value(value: &mut ExtraBodyValue) {
+    value.array_control_id = normalized_optional_text(value.array_control_id.take());
+    value.item_id = normalized_optional_text(value.item_id.take());
+    value.item_label = normalized_optional_text(value.item_label.take());
+    value.item_description = normalized_optional_text(value.item_description.take());
+    for item in &mut value.object_items {
+        item.key = item.key.trim().to_string();
+        normalize_extra_body_value(&mut item.value);
+    }
+    for item in &mut value.array_items {
+        normalize_extra_body_value(item);
+    }
+}
+
+fn normalized_optional_text(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 pub fn validate_extra_body(
@@ -845,8 +1104,9 @@ pub fn validate_extra_body(
         paths.push(rule.target_path.clone());
     }
     let mut parameter_keys = BTreeSet::new();
+    let mut control_ids = BTreeSet::new();
     for parameter in parameters {
-        validate_extra_body_parameter(parameter)?;
+        validate_extra_body_parameter(parameter, &mut control_ids)?;
         if !parameter_keys.insert(parameter.key.as_str()) {
             return Err(field_error(
                 "ai.extra_body_conflict",
@@ -864,6 +1124,13 @@ pub fn validate_extra_body(
         }
         paths.push(path);
     }
+    if control_ids.len() > MAX_EXTRA_BODY_SELECTIONS {
+        return Err(field_error(
+            "ai.too_many_extra_body_controls",
+            "extra_body 可选择数组控件数量超过上限",
+            "config.extraBodyParameters",
+        ));
+    }
     for (index, left) in paths.iter().enumerate() {
         for right in paths.iter().skip(index + 1) {
             if paths_overlap(left, right) {
@@ -878,22 +1145,17 @@ pub fn validate_extra_body(
     Ok(())
 }
 
-fn validate_extra_body_parameter(parameter: &ExtraBodyParameter) -> AppResult<()> {
+fn validate_extra_body_parameter(
+    parameter: &ExtraBodyParameter,
+    control_ids: &mut BTreeSet<String>,
+) -> AppResult<()> {
     let key = parameter.key.as_str();
-    if key.is_empty()
-        || key.len() > 80
-        || key.chars().any(char::is_control)
-        || is_reserved_standard_key(key)
-    {
-        let (code, message) = if is_reserved_standard_key(key) {
-            (
-                "ai.standard_field_conflict",
-                "extra_body 不得覆盖标准请求字段",
-            )
-        } else {
-            ("ai.invalid_extra_body_parameter", "extra_body 参数键无效")
-        };
-        return Err(field_error(code, message, "config.extraBodyParameters"));
+    if key.is_empty() || key.len() > 80 || key.chars().any(char::is_control) {
+        return Err(field_error(
+            "ai.invalid_extra_body_parameter",
+            "extra_body 参数键无效",
+            "config.extraBodyParameters",
+        ));
     }
     if parameter.description.chars().count() > 240
         || parameter.description.chars().any(char::is_control)
@@ -904,65 +1166,242 @@ fn validate_extra_body_parameter(parameter: &ExtraBodyParameter) -> AppResult<()
             "config.extraBodyParameters",
         ));
     }
-    if parameter.options.len() > MAX_EXTRA_BODY_OPTIONS {
+    validate_extra_body_value(&parameter.value, 1, control_ids)?;
+    validate_selectable_array_descriptions(&parameter.value, Some(parameter.description.as_str()))
+}
+
+fn validate_selectable_array_descriptions(
+    value: &ExtraBodyValue,
+    display_description: Option<&str>,
+) -> AppResult<()> {
+    if value.array_selection_mode != ExtraBodyArraySelectionMode::Fixed
+        && display_description.is_none_or(|description| description.trim().is_empty())
+    {
         return Err(field_error(
-            "ai.too_many_extra_body_options",
-            "extra_body 参数选项数量超过上限",
+            "ai.missing_extra_body_control_description",
+            "可选择 Array 的参数必须填写前台显示描述",
             "config.extraBodyParameters",
         ));
     }
-    let mut options = BTreeSet::new();
-    for option in &parameter.options {
-        if option.is_empty()
-            || option.chars().count() > 120
-            || option.chars().any(char::is_control)
-            || !options.insert(option.as_str())
-        {
-            return Err(field_error(
-                "ai.invalid_extra_body_options",
-                "extra_body 参数选项为空、重复或格式无效",
-                "config.extraBodyParameters",
-            ));
-        }
-    }
-    let valid_default = match parameter.value_type {
-        ExtraBodyValueType::Text => {
-            parameter.options.is_empty() && parameter.default_value.is_string()
-        }
-        ExtraBodyValueType::Number => {
-            parameter.options.is_empty() && parameter.default_value.is_number()
-        }
-        ExtraBodyValueType::Boolean => {
-            parameter.options.is_empty() && parameter.default_value.is_boolean()
-        }
-        ExtraBodyValueType::Json => {
-            parameter.options.is_empty()
-                && json_depth(&parameter.default_value).saturating_add(1) <= MAX_JSON_DEPTH
-        }
-        ExtraBodyValueType::SingleSelect => parameter
-            .default_value
-            .as_str()
-            .is_some_and(|value| !parameter.options.is_empty() && options.contains(value)),
-        ExtraBodyValueType::MultiSelect => {
-            let mut selected = BTreeSet::new();
-            parameter.default_value.as_array().is_some_and(|values| {
-                !parameter.options.is_empty()
-                    && values.iter().all(|value| {
-                        value
-                            .as_str()
-                            .is_some_and(|value| options.contains(value) && selected.insert(value))
-                    })
-            })
-        }
-    };
-    if !valid_default {
+    if value.value_type == ExtraBodyValueType::Array
+        && value.array_selection_mode != ExtraBodyArraySelectionMode::Fixed
+        && value.array_items.iter().any(|item| {
+            item.item_description
+                .as_deref()
+                .is_none_or(|description| description.trim().is_empty())
+        })
+    {
         return Err(field_error(
-            "ai.invalid_extra_body_default",
-            "extra_body 参数默认值与类型或选项不匹配",
+            "ai.missing_extra_body_option_description",
+            "可选择 Array 的每个元素都必须填写描述",
             "config.extraBodyParameters",
         ));
+    }
+    if value
+        .item_description
+        .as_deref()
+        .is_some_and(|description| {
+            description.chars().count() > 240 || description.chars().any(char::is_control)
+        })
+    {
+        return Err(field_error(
+            "ai.invalid_extra_body_array_item",
+            "extra_body 子项描述格式无效",
+            "config.extraBodyParameters",
+        ));
+    }
+    match value.value_type {
+        ExtraBodyValueType::Object => {
+            for item in &value.object_items {
+                validate_selectable_array_descriptions(
+                    &item.value,
+                    item.value.item_description.as_deref(),
+                )?;
+            }
+        }
+        ExtraBodyValueType::Array => {
+            for item in &value.array_items {
+                validate_selectable_array_descriptions(item, item.item_description.as_deref())?;
+            }
+        }
+        _ => {}
     }
     Ok(())
+}
+
+fn validate_extra_body_value(
+    value: &ExtraBodyValue,
+    depth: usize,
+    control_ids: &mut BTreeSet<String>,
+) -> AppResult<()> {
+    if depth > MAX_EXTRA_BODY_VALUE_DEPTH {
+        return Err(field_error(
+            "ai.extra_body_too_deep",
+            "extra_body 参数最多允许递归嵌套 4 层",
+            "config.extraBodyParameters",
+        ));
+    }
+    let scalar_count = usize::from(value.string_value.is_some())
+        + usize::from(value.integer_value.is_some())
+        + usize::from(value.number_value.is_some())
+        + usize::from(value.boolean_value.is_some());
+    if value.single_selection_output.is_some()
+        && (value.value_type != ExtraBodyValueType::Array
+            || value.array_selection_mode != ExtraBodyArraySelectionMode::Single)
+    {
+        return Err(field_error(
+            "ai.invalid_extra_body_value",
+            "只有单选 Array 可以设置单选输出格式",
+            "config.extraBodyParameters",
+        ));
+    }
+    let valid = match value.value_type {
+        ExtraBodyValueType::String => {
+            value.string_value.is_some() && scalar_count == 1 && composite_fields_are_empty(value)
+        }
+        ExtraBodyValueType::Integer => {
+            value
+                .integer_value
+                .is_some_and(|number| (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&number))
+                && scalar_count == 1
+                && composite_fields_are_empty(value)
+        }
+        ExtraBodyValueType::Number => {
+            value.number_value.is_some_and(f64::is_finite)
+                && scalar_count == 1
+                && composite_fields_are_empty(value)
+        }
+        ExtraBodyValueType::Boolean => {
+            value.boolean_value.is_some() && scalar_count == 1 && composite_fields_are_empty(value)
+        }
+        ExtraBodyValueType::Object => {
+            scalar_count == 0
+                && value.array_item_type.is_none()
+                && value.array_items.is_empty()
+                && value.object_items.len() <= MAX_EXTRA_BODY_COLLECTION_ITEMS
+        }
+        ExtraBodyValueType::Array => {
+            scalar_count == 0
+                && value.object_items.is_empty()
+                && value
+                    .array_item_type
+                    .is_some_and(|item_type| item_type != ExtraBodyValueType::Array)
+                && value.array_items.len() <= MAX_EXTRA_BODY_COLLECTION_ITEMS
+        }
+    };
+    if !valid {
+        return Err(field_error(
+            "ai.invalid_extra_body_value",
+            "extra_body 参数值与所选类型不匹配",
+            "config.extraBodyParameters",
+        ));
+    }
+    match value.value_type {
+        ExtraBodyValueType::Object => {
+            let mut keys = BTreeSet::new();
+            for item in &value.object_items {
+                if item.key.is_empty()
+                    || item.key.len() > 80
+                    || item.key.chars().any(char::is_control)
+                    || !keys.insert(item.key.as_str())
+                {
+                    return Err(field_error(
+                        "ai.invalid_extra_body_object_key",
+                        "Object 子项键为空、重复或格式无效",
+                        "config.extraBodyParameters",
+                    ));
+                }
+                validate_extra_body_value(&item.value, depth + 1, control_ids)?;
+            }
+        }
+        ExtraBodyValueType::Array => {
+            let item_type = value.array_item_type.ok_or_else(|| {
+                field_error(
+                    "ai.invalid_extra_body_array_type",
+                    "Array 必须选择元素类型",
+                    "config.extraBodyParameters",
+                )
+            })?;
+            let is_dynamic = value.array_selection_mode != ExtraBodyArraySelectionMode::Fixed;
+            if is_dynamic {
+                let control_id = value.array_control_id.as_deref().ok_or_else(|| {
+                    field_error(
+                        "ai.invalid_extra_body_control",
+                        "可选择 Array 必须设置控件 ID",
+                        "config.extraBodyParameters",
+                    )
+                })?;
+                if !valid_extra_body_identifier(control_id)
+                    || !control_ids.insert(control_id.into())
+                {
+                    return Err(field_error(
+                        "ai.invalid_extra_body_control",
+                        "Array 控件 ID 为空、重复或格式无效",
+                        "config.extraBodyParameters",
+                    ));
+                }
+            }
+            let mut item_ids = BTreeSet::new();
+            let mut default_count = 0_usize;
+            for item in &value.array_items {
+                if item.value_type != item_type {
+                    return Err(field_error(
+                        "ai.invalid_extra_body_array_item",
+                        "Array 元素类型必须保持一致",
+                        "config.extraBodyParameters",
+                    ));
+                }
+                if is_dynamic {
+                    let item_id = item.item_id.as_deref().ok_or_else(|| {
+                        field_error(
+                            "ai.invalid_extra_body_array_item",
+                            "可选择 Array 的元素必须设置选项 ID",
+                            "config.extraBodyParameters",
+                        )
+                    })?;
+                    if !valid_extra_body_identifier(item_id) || !item_ids.insert(item_id) {
+                        return Err(field_error(
+                            "ai.invalid_extra_body_array_item",
+                            "Array 选项 ID 为空、重复或格式无效",
+                            "config.extraBodyParameters",
+                        ));
+                    }
+                    if item.item_default_selected {
+                        default_count = default_count.saturating_add(1);
+                    }
+                }
+                if item.item_description.as_deref().is_some_and(|description| {
+                    description.chars().count() > 240 || description.chars().any(char::is_control)
+                }) {
+                    return Err(field_error(
+                        "ai.invalid_extra_body_array_item",
+                        "Array 元素描述格式无效",
+                        "config.extraBodyParameters",
+                    ));
+                }
+                validate_extra_body_value(item, depth + 1, control_ids)?;
+            }
+            if value.array_selection_mode == ExtraBodyArraySelectionMode::Single
+                && default_count != 1
+            {
+                return Err(field_error(
+                    "ai.invalid_extra_body_default",
+                    "单选 Array 必须且只能设置一个默认选项",
+                    "config.extraBodyParameters",
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn valid_extra_body_identifier(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 80 && !value.chars().any(char::is_control)
+}
+
+fn composite_fields_are_empty(value: &ExtraBodyValue) -> bool {
+    value.object_items.is_empty() && value.array_item_type.is_none() && value.array_items.is_empty()
 }
 
 fn transform_values(transform: &ExtraBodyTransform) -> Vec<&Value> {
@@ -992,37 +1431,30 @@ fn validate_target_path(path: &[String]) -> AppResult<()> {
             "config.extraBodyRules",
         ));
     }
-    if is_reserved_standard_key(&path[0]) {
-        return Err(field_error(
-            "ai.standard_field_conflict",
-            "extra_body 不得覆盖标准请求字段",
-            "config.extraBodyRules",
-        ));
-    }
     Ok(())
 }
 
-fn is_reserved_standard_key(value: &str) -> bool {
-    matches!(
-        value,
-        "model"
-            | "messages"
-            | "input"
-            | "instructions"
-            | "tools"
-            | "tool_choice"
-            | "stream"
-            | "max_tokens"
-            | "max_completion_tokens"
-            | "max_output_tokens"
-            | "temperature"
-            | "top_p"
-            | "frequency_penalty"
-            | "presence_penalty"
-            | "seed"
-            | "response_format"
-            | "text"
-    )
+pub fn apply_extra_body(
+    body: &mut Value,
+    config: &AiModelConfig,
+    semantic: &SemanticAiOptions,
+) -> AppResult<()> {
+    apply_extra_body_with_selections(body, config, semantic, &[])
+}
+
+pub fn apply_extra_body_with_selections(
+    body: &mut Value,
+    config: &AiModelConfig,
+    semantic: &SemanticAiOptions,
+    selections: &[ExtraBodySelection],
+) -> AppResult<()> {
+    let object = body
+        .as_object_mut()
+        .ok_or_else(|| AppErrorDto::new("ai.request_build_failed", "无法构造模型请求"))?;
+    for (key, value) in render_extra_body_with_selections(config, semantic, selections)? {
+        object.insert(key, value);
+    }
+    Ok(())
 }
 
 fn collect_leaf_paths(value: &Value, current: &mut Vec<String>, output: &mut Vec<Vec<String>>) {
@@ -1075,11 +1507,44 @@ pub fn render_extra_body(
     config: &AiModelConfig,
     semantic: &SemanticAiOptions,
 ) -> AppResult<Map<String, Value>> {
+    render_extra_body_with_selections(config, semantic, &[])
+}
+
+pub fn render_extra_body_with_selections(
+    config: &AiModelConfig,
+    semantic: &SemanticAiOptions,
+    selections: &[ExtraBodySelection],
+) -> AppResult<Map<String, Value>> {
     validate_extra_body(
         &config.static_extra_body,
         &config.extra_body_rules,
         &config.extra_body_parameters,
     )?;
+    if selections.len() > MAX_EXTRA_BODY_SELECTIONS {
+        return Err(AppErrorDto::new(
+            "ai.too_many_extra_body_selections",
+            "extra_body 动态选择数量超过上限",
+        ));
+    }
+    let mut requested = BTreeMap::new();
+    for selection in selections {
+        if !valid_extra_body_identifier(&selection.control_id)
+            || selection.selected_item_ids.len() > MAX_EXTRA_BODY_COLLECTION_ITEMS
+            || requested
+                .insert(selection.control_id.as_str(), selection)
+                .is_some()
+        {
+            return Err(invalid_extra_body_selection_error());
+        }
+        let mut item_ids = BTreeSet::new();
+        if selection
+            .selected_item_ids
+            .iter()
+            .any(|item_id| !valid_extra_body_identifier(item_id) || !item_ids.insert(item_id))
+        {
+            return Err(invalid_extra_body_selection_error());
+        }
+    }
     let Value::Object(mut output) = config.static_extra_body.clone() else {
         return Err(AppErrorDto::new(
             "ai.invalid_extra_body",
@@ -1109,10 +1574,167 @@ pub fn render_extra_body(
             set_json_path(&mut output, &rule.target_path, value)?;
         }
     }
+    let mut visited_controls = BTreeSet::new();
     for parameter in &config.extra_body_parameters {
-        output.insert(parameter.key.clone(), parameter.default_value.clone());
+        output.insert(
+            parameter.key.clone(),
+            render_extra_body_value_with_selections(
+                &parameter.value,
+                &requested,
+                &mut visited_controls,
+                parameter.key == "tools",
+            )?,
+        );
+    }
+    if requested
+        .keys()
+        .any(|control_id| !visited_controls.contains(*control_id))
+    {
+        return Err(invalid_extra_body_selection_error());
     }
     Ok(output)
+}
+
+#[cfg(test)]
+fn render_extra_body_value(value: &ExtraBodyValue) -> AppResult<Value> {
+    render_extra_body_value_with_selections(value, &BTreeMap::new(), &mut BTreeSet::new(), false)
+}
+
+fn render_extra_body_value_with_selections(
+    value: &ExtraBodyValue,
+    requested: &BTreeMap<&str, &ExtraBodySelection>,
+    visited_controls: &mut BTreeSet<String>,
+    legacy_single_array_output: bool,
+) -> AppResult<Value> {
+    match value.value_type {
+        ExtraBodyValueType::String => value
+            .string_value
+            .clone()
+            .map(Value::String)
+            .ok_or_else(invalid_extra_body_value_error),
+        ExtraBodyValueType::Integer => value
+            .integer_value
+            .map(|number| json!(number))
+            .ok_or_else(invalid_extra_body_value_error),
+        ExtraBodyValueType::Number => value
+            .number_value
+            .map(|number| json!(number))
+            .ok_or_else(invalid_extra_body_value_error),
+        ExtraBodyValueType::Boolean => value
+            .boolean_value
+            .map(Value::Bool)
+            .ok_or_else(invalid_extra_body_value_error),
+        ExtraBodyValueType::Object => {
+            let mut object = Map::new();
+            for item in &value.object_items {
+                object.insert(
+                    item.key.clone(),
+                    render_extra_body_value_with_selections(
+                        &item.value,
+                        requested,
+                        visited_controls,
+                        false,
+                    )?,
+                );
+            }
+            Ok(Value::Object(object))
+        }
+        ExtraBodyValueType::Array => {
+            let selected_item_ids =
+                selected_extra_body_array_items(value, requested, visited_controls)?;
+            let rendered = value
+                .array_items
+                .iter()
+                .filter(|item| {
+                    selected_item_ids.as_ref().is_none_or(|selected| {
+                        item.item_id
+                            .as_deref()
+                            .is_some_and(|item_id| selected.contains(item_id))
+                    })
+                })
+                .map(|item| {
+                    render_extra_body_value_with_selections(
+                        item,
+                        requested,
+                        visited_controls,
+                        false,
+                    )
+                })
+                .collect::<AppResult<Vec<_>>>()?;
+            if value.array_selection_mode == ExtraBodyArraySelectionMode::Single
+                && value
+                    .single_selection_output
+                    .unwrap_or(if legacy_single_array_output {
+                        ExtraBodySingleSelectionOutput::Array
+                    } else {
+                        ExtraBodySingleSelectionOutput::Value
+                    })
+                    == ExtraBodySingleSelectionOutput::Value
+            {
+                rendered
+                    .into_iter()
+                    .next()
+                    .ok_or_else(invalid_extra_body_selection_error)
+            } else {
+                Ok(Value::Array(rendered))
+            }
+        }
+    }
+}
+
+fn selected_extra_body_array_items(
+    value: &ExtraBodyValue,
+    requested: &BTreeMap<&str, &ExtraBodySelection>,
+    visited_controls: &mut BTreeSet<String>,
+) -> AppResult<Option<BTreeSet<String>>> {
+    if value.array_selection_mode == ExtraBodyArraySelectionMode::Fixed {
+        return Ok(None);
+    }
+    let control_id = value
+        .array_control_id
+        .as_deref()
+        .ok_or_else(invalid_extra_body_selection_error)?;
+    visited_controls.insert(control_id.to_string());
+    let selected: BTreeSet<String> = requested
+        .get(control_id)
+        .map(|selection| selection.selected_item_ids.iter().cloned().collect())
+        .unwrap_or_else(|| {
+            value
+                .array_items
+                .iter()
+                .filter(|item| item.item_default_selected)
+                .filter_map(|item| item.item_id.clone())
+                .collect()
+        });
+    if value.array_selection_mode == ExtraBodyArraySelectionMode::Single && selected.len() != 1 {
+        return Err(invalid_extra_body_selection_error());
+    }
+    let configured_ids: BTreeSet<&str> = value
+        .array_items
+        .iter()
+        .filter_map(|item| item.item_id.as_deref())
+        .collect();
+    if selected
+        .iter()
+        .any(|item_id| !configured_ids.contains(item_id.as_str()))
+    {
+        return Err(invalid_extra_body_selection_error());
+    }
+    Ok(Some(selected))
+}
+
+fn invalid_extra_body_selection_error() -> AppErrorDto {
+    AppErrorDto::new(
+        "ai.invalid_extra_body_selection",
+        "extra_body 动态选项无效或已过期，请重新选择",
+    )
+}
+
+fn invalid_extra_body_value_error() -> AppErrorDto {
+    AppErrorDto::new(
+        "ai.invalid_extra_body_value",
+        "extra_body 参数值与所选类型不匹配",
+    )
 }
 
 fn semantic_value(source: SemanticParameter, options: &SemanticAiOptions) -> Option<Value> {
@@ -1218,15 +1840,7 @@ pub fn build_text_request_body(
         object.insert("tools".into(), Value::Array(tools));
     }
 
-    for (key, value) in render_extra_body(config, &semantic)? {
-        if object.contains_key(&key) || is_reserved_standard_key(&key) {
-            return Err(AppErrorDto::new(
-                "ai.standard_field_conflict",
-                "extra_body 不得覆盖标准请求字段",
-            ));
-        }
-        object.insert(key, value);
-    }
+    apply_extra_body(&mut body, config, &semantic)?;
     Ok(body)
 }
 
@@ -1295,15 +1909,20 @@ mod tests {
     fn parameter(
         key: &str,
         value_type: ExtraBodyValueType,
-        options: &[&str],
+        _options: &[&str],
         default_value: Value,
     ) -> ExtraBodyParameter {
+        let mut value = infer_extra_body_value(default_value);
+        if value_type == ExtraBodyValueType::Number
+            && let Some(integer) = value.integer_value.take()
+        {
+            value.number_value = Some(integer as f64);
+        }
+        value.value_type = value_type;
         ExtraBodyParameter {
             key: key.to_string(),
             description: format!("{key} 参数"),
-            value_type,
-            options: options.iter().map(|value| (*value).to_string()).collect(),
-            default_value,
+            value,
         }
     }
 
@@ -1441,8 +2060,14 @@ mod tests {
     fn raw_extra_body_parameter_defaults_preserve_configured_types() {
         let config = AiModelConfig {
             extra_body_parameters: vec![
-                parameter("prompt_mode", ExtraBodyValueType::Text, &[], json!("fast")),
-                parameter("top_k", ExtraBodyValueType::Number, &[], json!(40)),
+                parameter(
+                    "prompt_mode",
+                    ExtraBodyValueType::String,
+                    &[],
+                    json!("fast"),
+                ),
+                parameter("top_k", ExtraBodyValueType::Integer, &[], json!(40)),
+                parameter("temperature", ExtraBodyValueType::Number, &[], json!(0.75)),
                 parameter(
                     "enable_thinking",
                     ExtraBodyValueType::Boolean,
@@ -1451,19 +2076,19 @@ mod tests {
                 ),
                 parameter(
                     "thinking",
-                    ExtraBodyValueType::Json,
+                    ExtraBodyValueType::Object,
                     &[],
                     json!({"type":"enabled","budget_tokens":4096}),
                 ),
                 parameter(
                     "reasoning_effort",
-                    ExtraBodyValueType::SingleSelect,
+                    ExtraBodyValueType::String,
                     &["low", "high", "max"],
                     json!("max"),
                 ),
                 parameter(
                     "search_sources",
-                    ExtraBodyValueType::MultiSelect,
+                    ExtraBodyValueType::Array,
                     &["web", "news", "academic"],
                     json!(["web", "news"]),
                 ),
@@ -1476,6 +2101,7 @@ mod tests {
             json!({
                 "prompt_mode": "fast",
                 "top_k": 40,
+                "temperature": 0.75,
                 "enable_thinking": false,
                 "thinking": {"type":"enabled","budget_tokens":4096},
                 "reasoning_effort": "max",
@@ -1492,19 +2118,19 @@ mod tests {
         let mut config = AiModelConfig {
             extra_body_parameters: vec![parameter(
                 "model",
-                ExtraBodyValueType::Text,
+                ExtraBodyValueType::String,
                 &[],
-                json!("shadow"),
+                json!("vendor-model-alias"),
             )],
             ..Default::default()
         };
-        assert!(validate_model_input("text", "Text", AiModelCategory::Text, &mut config).is_err());
+        assert!(validate_model_input("text", "Text", AiModelCategory::Text, &mut config).is_ok());
 
         config.extra_body_parameters = vec![parameter(
-            "reasoning_effort",
-            ExtraBodyValueType::SingleSelect,
-            &["low", "high"],
-            json!("max"),
+            "invalid_integer",
+            ExtraBodyValueType::Integer,
+            &[],
+            json!(1.5),
         )];
         assert!(validate_model_input("text", "Text", AiModelCategory::Text, &mut config).is_err());
 
@@ -1516,7 +2142,330 @@ mod tests {
     }
 
     #[test]
-    fn standard_fields_and_overlapping_paths_are_rejected() {
+    fn recursive_object_and_typed_array_values_render_without_json_text() {
+        let config = AiModelConfig {
+            extra_body_parameters: vec![
+                parameter(
+                    "thinking",
+                    ExtraBodyValueType::Object,
+                    &[],
+                    json!({
+                        "mode": "enabled",
+                        "budget": 4096,
+                        "settings": {"temperature": 0.25, "trace": false}
+                    }),
+                ),
+                parameter(
+                    "targets",
+                    ExtraBodyValueType::Array,
+                    &[],
+                    json!([
+                        {"name": "primary", "weight": 1},
+                        {"name": "fallback", "weight": 2}
+                    ]),
+                ),
+            ],
+            ..Default::default()
+        };
+
+        validate_extra_body(
+            &config.static_extra_body,
+            &config.extra_body_rules,
+            &config.extra_body_parameters,
+        )
+        .unwrap();
+        assert_eq!(
+            render_extra_body(&config, &SemanticAiOptions::default()).unwrap(),
+            json!({
+                "thinking": {
+                    "mode": "enabled",
+                    "budget": 4096,
+                    "settings": {"temperature": 0.25, "trace": false}
+                },
+                "targets": [
+                    {"name": "primary", "weight": 1},
+                    {"name": "fallback", "weight": 2}
+                ]
+            })
+            .as_object()
+            .unwrap()
+            .clone()
+        );
+    }
+
+    #[test]
+    fn selectable_array_uses_defaults_and_validated_request_selections() {
+        let mut value = infer_extra_body_value(json!(["web", "news", "academic"]));
+        value.array_selection_mode = ExtraBodyArraySelectionMode::Multiple;
+        value.array_control_id = Some("sources-control".into());
+        for (index, item) in value.array_items.iter_mut().enumerate() {
+            let label = item.string_value.clone().unwrap();
+            item.item_id = Some(label.clone());
+            item.item_label = Some(label);
+            item.item_description = Some(format!("来源 {}", index + 1));
+            item.item_default_selected = index == 0;
+        }
+        let config = AiModelConfig {
+            extra_body_parameters: vec![ExtraBodyParameter {
+                key: "sources".into(),
+                description: "搜索来源".into(),
+                value,
+            }],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            render_extra_body(&config, &SemanticAiOptions::default()).unwrap(),
+            json!({"sources":["web"]}).as_object().unwrap().clone()
+        );
+        assert_eq!(
+            render_extra_body_with_selections(
+                &config,
+                &SemanticAiOptions::default(),
+                &[ExtraBodySelection {
+                    control_id: "sources-control".into(),
+                    selected_item_ids: vec!["news".into(), "academic".into()],
+                }],
+            )
+            .unwrap(),
+            json!({"sources":["news", "academic"]})
+                .as_object()
+                .unwrap()
+                .clone()
+        );
+        let error = render_extra_body_with_selections(
+            &config,
+            &SemanticAiOptions::default(),
+            &[ExtraBodySelection {
+                control_id: "sources-control".into(),
+                selected_item_ids: vec!["missing".into()],
+            }],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "ai.invalid_extra_body_selection");
+    }
+
+    #[test]
+    fn nested_selectable_array_only_accepts_controls_in_selected_branches() {
+        let mut domains = infer_extra_body_value(json!(["all", "docs"]));
+        domains.array_selection_mode = ExtraBodyArraySelectionMode::Single;
+        domains.array_control_id = Some("domains-control".into());
+        for (index, item) in domains.array_items.iter_mut().enumerate() {
+            let id = item.string_value.clone().unwrap();
+            item.item_id = Some(id.clone());
+            item.item_label = Some(id);
+            item.item_description = Some(if index == 0 {
+                "全部网站".into()
+            } else {
+                "文档站".into()
+            });
+            item.item_default_selected = index == 0;
+        }
+        domains.item_description = Some("网站范围".into());
+        let mut web = infer_extra_body_value(json!({"domains": []}));
+        web.object_items[0].value = domains;
+        web.item_id = Some("web".into());
+        web.item_label = Some("联网搜索".into());
+        web.item_description = Some("访问公开网页".into());
+        web.item_default_selected = true;
+        let mut code = infer_extra_body_value(json!({"sandbox": true}));
+        code.item_id = Some("code".into());
+        code.item_label = Some("代码执行".into());
+        code.item_description = Some("运行代码".into());
+        let mut tools = empty_extra_body_value(ExtraBodyValueType::Array);
+        tools.array_item_type = Some(ExtraBodyValueType::Object);
+        tools.array_items = vec![web, code];
+        tools.array_selection_mode = ExtraBodyArraySelectionMode::Multiple;
+        tools.array_control_id = Some("tools-control".into());
+        let config = AiModelConfig {
+            extra_body_parameters: vec![ExtraBodyParameter {
+                key: "tools".into(),
+                description: "工具".into(),
+                value: tools,
+            }],
+            ..Default::default()
+        };
+        let selections = [
+            ExtraBodySelection {
+                control_id: "tools-control".into(),
+                selected_item_ids: vec!["web".into()],
+            },
+            ExtraBodySelection {
+                control_id: "domains-control".into(),
+                selected_item_ids: vec!["docs".into()],
+            },
+        ];
+        assert_eq!(
+            render_extra_body_with_selections(&config, &SemanticAiOptions::default(), &selections,)
+                .unwrap(),
+            json!({"tools":[{"domains":"docs"}]})
+                .as_object()
+                .unwrap()
+                .clone()
+        );
+
+        let inactive = [
+            ExtraBodySelection {
+                control_id: "tools-control".into(),
+                selected_item_ids: vec!["code".into()],
+            },
+            selections[1].clone(),
+        ];
+        assert_eq!(
+            render_extra_body_with_selections(&config, &SemanticAiOptions::default(), &inactive,)
+                .unwrap_err()
+                .code,
+            "ai.invalid_extra_body_selection"
+        );
+    }
+
+    #[test]
+    fn single_selectable_array_renders_the_selected_value_without_an_array_wrapper() {
+        let mut effort = infer_extra_body_value(json!(["low", "medium", "high"]));
+        effort.array_selection_mode = ExtraBodyArraySelectionMode::Single;
+        effort.array_control_id = Some("reasoning-effort-control".into());
+        for item in &mut effort.array_items {
+            let id = item.string_value.clone().unwrap();
+            item.item_id = Some(id.clone());
+            item.item_description = Some(format!("推理强度 {id}"));
+            item.item_default_selected = id == "medium";
+        }
+        effort.item_description = Some("推理强度".into());
+        let mut reasoning = infer_extra_body_value(json!({"effort": []}));
+        reasoning.object_items[0].value = effort;
+        let config = AiModelConfig {
+            extra_body_parameters: vec![ExtraBodyParameter {
+                key: "reasoning".into(),
+                description: "推理配置".into(),
+                value: reasoning,
+            }],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            render_extra_body(&config, &SemanticAiOptions::default()).unwrap(),
+            json!({"reasoning":{"effort":"medium"}})
+                .as_object()
+                .unwrap()
+                .clone()
+        );
+        assert_eq!(
+            render_extra_body_with_selections(
+                &config,
+                &SemanticAiOptions::default(),
+                &[ExtraBodySelection {
+                    control_id: "reasoning-effort-control".into(),
+                    selected_item_ids: vec!["high".into()],
+                }],
+            )
+            .unwrap(),
+            json!({"reasoning":{"effort":"high"}})
+                .as_object()
+                .unwrap()
+                .clone()
+        );
+    }
+
+    #[test]
+    fn single_selectable_array_can_preserve_the_array_wrapper_for_tools() {
+        let mut tools = infer_extra_body_value(json!([{"type": "web_search"}]));
+        tools.array_selection_mode = ExtraBodyArraySelectionMode::Single;
+        tools.single_selection_output = Some(ExtraBodySingleSelectionOutput::Array);
+        tools.array_control_id = Some("tools-control".into());
+        tools.array_items[0].item_id = Some("web-search".into());
+        tools.array_items[0].item_description = Some("网页搜索".into());
+        tools.array_items[0].item_default_selected = true;
+        let config = AiModelConfig {
+            extra_body_parameters: vec![ExtraBodyParameter {
+                key: "tools".into(),
+                description: "工具".into(),
+                value: tools,
+            }],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            render_extra_body(&config, &SemanticAiOptions::default()).unwrap(),
+            json!({"tools":[{"type":"web_search"}]})
+                .as_object()
+                .unwrap()
+                .clone()
+        );
+    }
+
+    #[test]
+    fn legacy_root_tools_single_selection_defaults_to_an_array() {
+        let mut tools = infer_extra_body_value(json!([{"type": "web_search"}]));
+        tools.array_selection_mode = ExtraBodyArraySelectionMode::Single;
+        tools.array_control_id = Some("tools-control".into());
+        tools.array_items[0].item_id = Some("web-search".into());
+        tools.array_items[0].item_description = Some("网页搜索".into());
+        tools.array_items[0].item_default_selected = true;
+        let config = AiModelConfig {
+            extra_body_parameters: vec![ExtraBodyParameter {
+                key: "tools".into(),
+                description: "工具".into(),
+                value: tools,
+            }],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            render_extra_body(&config, &SemanticAiOptions::default()).unwrap(),
+            json!({"tools":[{"type":"web_search"}]})
+                .as_object()
+                .unwrap()
+                .clone()
+        );
+    }
+
+    #[test]
+    fn recursive_values_allow_four_levels_and_reject_a_fifth_or_nested_array() {
+        let valid = parameter(
+            "nested",
+            ExtraBodyValueType::Object,
+            &[],
+            json!({"one":{"two":{"three":"value"}}}),
+        );
+        assert!(validate_extra_body_parameter(&valid, &mut BTreeSet::new()).is_ok());
+
+        let too_deep = parameter(
+            "nested",
+            ExtraBodyValueType::Object,
+            &[],
+            json!({"one":{"two":{"three":{"four":"value"}}}}),
+        );
+        assert!(validate_extra_body_parameter(&too_deep, &mut BTreeSet::new()).is_err());
+
+        let nested_array = parameter(
+            "nested_array",
+            ExtraBodyValueType::Array,
+            &[],
+            json!([[1, 2]]),
+        );
+        assert!(validate_extra_body_parameter(&nested_array, &mut BTreeSet::new()).is_err());
+    }
+
+    #[test]
+    fn legacy_flat_extra_body_parameter_is_converted_on_read() {
+        let parameter: ExtraBodyParameter = serde_json::from_value(json!({
+            "key": "thinking",
+            "description": "旧版 JSON 参数",
+            "valueType": "json",
+            "options": [],
+            "defaultValue": {"enabled": true, "budget": 4096}
+        }))
+        .unwrap();
+
+        assert_eq!(parameter.value.value_type, ExtraBodyValueType::Object);
+        assert_eq!(
+            render_extra_body_value(&parameter.value).unwrap(),
+            json!({"enabled": true, "budget": 4096})
+        );
+    }
+
+    #[test]
+    fn standard_fields_can_be_overridden_but_overlapping_extra_body_paths_are_rejected() {
         let mut config = AiModelConfig::default();
         config.extra_body_rules.push(rule(
             SemanticParameter::ThinkingEnabled,
@@ -1529,7 +2478,7 @@ mod tests {
                 &config.extra_body_rules,
                 &config.extra_body_parameters,
             )
-            .is_err()
+            .is_ok()
         );
 
         config.extra_body_rules = vec![
@@ -1552,6 +2501,54 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn extra_body_is_applied_after_standard_request_fields() {
+        let mut config = AiModelConfig {
+            static_extra_body: json!({
+                "model": "vendor-model-alias",
+                "temperature": "vendor-default"
+            }),
+            extra_body_parameters: vec![parameter(
+                "max_tokens",
+                ExtraBodyValueType::Number,
+                &[],
+                json!(2048),
+            )],
+            ..Default::default()
+        };
+        config.extra_body_rules.push(rule(
+            SemanticParameter::ThinkingEnabled,
+            &["stream"],
+            ExtraBodyTransform::BooleanMap {
+                true_value: json!(false),
+                false_value: None,
+            },
+        ));
+        config.generation.temperature = Some(0.7);
+        let options = TextInvocationOptions {
+            semantic: SemanticAiOptions {
+                thinking_enabled: Some(true),
+                ..Default::default()
+            },
+            use_model_generation_defaults: true,
+            ..Default::default()
+        };
+
+        let body = build_text_request_body(
+            AiApiFormat::ChatCompletions,
+            "standard-model",
+            "hello",
+            &config,
+            &options,
+        )
+        .unwrap();
+
+        assert_eq!(body["model"], "vendor-model-alias");
+        assert_eq!(body["temperature"], "vendor-default");
+        assert_eq!(body["max_tokens"], json!(2048.0));
+        assert_eq!(body["stream"], false);
     }
 
     #[test]

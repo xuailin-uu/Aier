@@ -13,11 +13,13 @@ use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult};
 use crate::infrastructure::ai_repository::{AiModelUpdate, AiProviderCredentials, AiRepository};
 use crate::modules::ai::domain::{
-    AiApiFormat, AiModel, AiModelPurpose, AiProvider, AiProviderIdRequest, AiProviderTestResult,
-    ApiKeyChange, CreateAiModelRequest, CreateAiProviderRequest, DeleteAiProviderPreview,
-    DeleteAiProviderRequest, FetchAiModelsResponse, RemoteAiModel, ReorderAiModelsRequest,
-    SemanticAiOptions, TextInvocationOptions, UpdateAiModelRequest, UpdateAiProviderRequest,
-    build_text_request_body, normalize_provider_input, validate_model_input,
+    AiApiFormat, AiModel, AiModelConfig, AiModelPurpose, AiProvider, AiProviderIdRequest,
+    AiProviderTestResult, ApiKeyChange, CreateAiModelRequest, CreateAiProviderRequest,
+    DeleteAiProviderPreview, DeleteAiProviderRequest, ExtraBodySelection, FetchAiModelsResponse,
+    RemoteAiModel, ReorderAiModelsRequest, SemanticAiOptions, TextInvocationOptions,
+    UpdateAiModelRequest, UpdateAiProviderRequest, apply_extra_body_with_selections,
+    build_text_request_body, normalize_provider_input, resolve_semantic_options,
+    validate_model_input,
 };
 
 const MAX_CONCURRENT_AI_REQUESTS: usize = 4;
@@ -31,6 +33,8 @@ const MAX_MODEL_LIST_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TEST_RESPONSE_BYTES: usize = 256 * 1024;
 const MAX_REMOTE_MODELS: usize = 2_000;
 const MAX_DELETE_CONFIRMATIONS: usize = 256;
+const MAX_AI_REQUEST_LOG_BYTES: usize = 64 * 1024;
+const MAX_AI_ERROR_LOG_BYTES: usize = 16 * 1024;
 
 struct DeleteConfirmation {
     provider_id: String,
@@ -388,6 +392,7 @@ impl AiInvocationService {
         &self,
         configured_model_id: Option<&str>,
         messages: &[AiChatRequestMessage],
+        extra_body_selections: &[ExtraBodySelection],
         cancellation: &CancellationToken,
         mut on_delta: F,
     ) -> AppResult<AiStreamResult>
@@ -417,7 +422,14 @@ impl AiInvocationService {
         };
         let mut body =
             build_text_request_body(format, &model.model_id, "", &model.config, &options)?;
-        configure_chat_stream_body(&mut body, format, messages)?;
+        configure_chat_stream_body(
+            &mut body,
+            format,
+            messages,
+            &model.config,
+            &options,
+            extra_body_selections,
+        )?;
 
         let permit = self
             .request_slots
@@ -425,6 +437,7 @@ impl AiInvocationService {
             .acquire_owned()
             .await
             .map_err(|_| AppErrorDto::new("app.shutting_down", "应用正在退出"))?;
+        let request_id = log_chat_request_body(&model, format, &body);
         let request = self
             .client
             .post(&endpoint)
@@ -436,7 +449,8 @@ impl AiInvocationService {
             result = request.send() => result.map_err(network_error)?,
         };
         if !response.status().is_success() {
-            let error = stream_status_error(response).await;
+            let error =
+                stream_status_error(response, &request_id, credentials.api_key.as_str()).await;
             drop(permit);
             return Err(error);
         }
@@ -622,52 +636,211 @@ fn configure_chat_stream_body(
     body: &mut Value,
     format: AiApiFormat,
     messages: &[AiChatRequestMessage],
+    config: &AiModelConfig,
+    options: &TextInvocationOptions,
+    extra_body_selections: &[ExtraBodySelection],
 ) -> AppResult<()> {
-    let object = body
-        .as_object_mut()
-        .ok_or_else(|| AppErrorDto::new("ai.invalid_request", "无法构造模型请求"))?;
-    object.insert("stream".into(), Value::Bool(true));
-    let rendered: Vec<Value> = messages
-        .iter()
-        .map(|message| {
-            let content: Vec<Value> = message
-                .parts
-                .iter()
-                .map(|part| match (format, part) {
-                    (AiApiFormat::ChatCompletions, AiChatRequestPart::Text(text)) => {
-                        json!({"type": "text", "text": text})
-                    }
-                    (AiApiFormat::ChatCompletions, AiChatRequestPart::ImageDataUrl(url)) => {
-                        json!({"type": "image_url", "image_url": {"url": url}})
-                    }
-                    (AiApiFormat::Responses, AiChatRequestPart::Text(text)) => {
-                        json!({"type": "input_text", "text": text})
-                    }
-                    (AiApiFormat::Responses, AiChatRequestPart::ImageDataUrl(url)) => {
-                        json!({"type": "input_image", "image_url": url})
-                    }
-                })
-                .collect();
-            json!({"role": message.role, "content": content})
-        })
-        .collect();
-    match format {
-        AiApiFormat::ChatCompletions => {
-            object.insert("messages".into(), Value::Array(rendered));
-            object.insert("stream_options".into(), json!({"include_usage": true}));
-        }
-        AiApiFormat::Responses => {
-            object.insert("input".into(), Value::Array(rendered));
+    {
+        let object = body
+            .as_object_mut()
+            .ok_or_else(|| AppErrorDto::new("ai.invalid_request", "无法构造模型请求"))?;
+        object.insert("stream".into(), Value::Bool(true));
+        let rendered: Vec<Value> = messages
+            .iter()
+            .map(|message| render_chat_request_message(format, message))
+            .collect();
+        match format {
+            AiApiFormat::ChatCompletions => {
+                object.insert("messages".into(), Value::Array(rendered));
+                object.insert("stream_options".into(), json!({"include_usage": true}));
+            }
+            AiApiFormat::Responses => {
+                object.insert("input".into(), Value::Array(rendered));
+            }
         }
     }
-    Ok(())
+    let semantic = resolve_semantic_options(
+        &config.thinking,
+        &options.semantic,
+        options.use_model_semantic_defaults,
+    );
+    apply_extra_body_with_selections(body, config, &semantic, extra_body_selections)
+}
+
+fn render_chat_request_message(format: AiApiFormat, message: &AiChatRequestMessage) -> Value {
+    if message
+        .parts
+        .iter()
+        .all(|part| matches!(part, AiChatRequestPart::Text(_)))
+    {
+        let content = message
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                AiChatRequestPart::Text(text) => Some(text.as_str()),
+                AiChatRequestPart::ImageDataUrl(_) => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        return json!({"role": message.role, "content": content});
+    }
+
+    let content: Vec<Value> = message
+        .parts
+        .iter()
+        .map(|part| match (format, part) {
+            (AiApiFormat::ChatCompletions, AiChatRequestPart::Text(text)) => {
+                json!({"type": "text", "text": text})
+            }
+            (AiApiFormat::ChatCompletions, AiChatRequestPart::ImageDataUrl(url)) => {
+                json!({"type": "image_url", "image_url": {"url": url}})
+            }
+            (AiApiFormat::Responses, AiChatRequestPart::Text(text)) => {
+                json!({"type": "input_text", "text": text})
+            }
+            (AiApiFormat::Responses, AiChatRequestPart::ImageDataUrl(url)) => {
+                json!({"type": "input_image", "image_url": url})
+            }
+        })
+        .collect();
+    json!({"role": message.role, "content": content})
 }
 
 fn cancelled_error() -> AppErrorDto {
     AppErrorDto::new("ai.cancelled", "AI 请求已取消")
 }
 
-async fn stream_status_error(mut response: reqwest::Response) -> AppErrorDto {
+fn log_chat_request_body(model: &AiModel, format: AiApiFormat, body: &Value) -> String {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let request_body = request_body_for_log(body);
+    tracing::info!(
+        target: "ai::request",
+        request_id = %request_id,
+        action = "stream_chat",
+        model_config_id = %model.id,
+        model_id = %model.model_id,
+        api_format = ?format,
+        request_body = %request_body,
+        "sending AI chat request"
+    );
+    request_id
+}
+
+fn request_body_for_log(body: &Value) -> String {
+    let sanitized = sanitize_request_log_value(body, None);
+    let serialized = serde_json::to_string(&sanitized)
+        .unwrap_or_else(|_| "[request body serialization failed]".to_string());
+    truncate_log_text(serialized, MAX_AI_REQUEST_LOG_BYTES, "request body log")
+}
+
+fn provider_error_body_for_log(bytes: &[u8], api_key: &str) -> String {
+    let serialized = serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|value| serde_json::to_string(&sanitize_request_log_value(&value, None)).ok())
+        .unwrap_or_else(|| {
+            String::from_utf8_lossy(bytes)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+    let serialized = if serialized.is_empty() {
+        "[empty response body]".to_string()
+    } else if api_key.is_empty() {
+        serialized
+    } else {
+        serialized.replace(api_key, "[redacted]")
+    };
+    truncate_log_text(
+        serialized,
+        MAX_AI_ERROR_LOG_BYTES,
+        "provider error body log",
+    )
+}
+
+fn truncate_log_text(serialized: String, max_bytes: usize, label: &str) -> String {
+    if serialized.len() <= max_bytes {
+        return serialized;
+    }
+    let mut end = max_bytes;
+    while !serialized.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    format!(
+        "{}...[{label} truncated; original_bytes={}]",
+        &serialized[..end],
+        serialized.len()
+    )
+}
+
+fn sanitize_request_log_value(value: &Value, key: Option<&str>) -> Value {
+    if key.is_some_and(is_sensitive_request_key) {
+        return Value::String("[redacted]".to_string());
+    }
+    match value {
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        sanitize_request_log_value(value, Some(key.as_str())),
+                    )
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| sanitize_request_log_value(item, None))
+                .collect(),
+        ),
+        Value::String(value) => {
+            Value::String(data_url_log_summary(value).unwrap_or_else(|| value.clone()))
+        }
+        _ => value.clone(),
+    }
+}
+
+fn is_sensitive_request_key(key: &str) -> bool {
+    let normalized: String = key
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    matches!(
+        normalized.as_str(),
+        "apikey"
+            | "authorization"
+            | "password"
+            | "secret"
+            | "token"
+            | "accesstoken"
+            | "refreshtoken"
+            | "credential"
+            | "credentials"
+    ) || normalized.ends_with("apikey")
+        || normalized.ends_with("password")
+        || normalized.ends_with("secret")
+}
+
+fn data_url_log_summary(value: &str) -> Option<String> {
+    let rest = value.strip_prefix("data:")?;
+    let (metadata, payload) = rest.split_once(',')?;
+    let media_type = metadata
+        .split(';')
+        .next()
+        .filter(|value| !value.is_empty())?;
+    Some(format!(
+        "[redacted data URL: media_type={media_type}; encoded_chars={}]",
+        payload.len()
+    ))
+}
+
+async fn stream_status_error(
+    mut response: reqwest::Response,
+    request_id: &str,
+    api_key: &str,
+) -> AppErrorDto {
     let status = response.status();
     let mut bytes = Vec::new();
     while bytes.len() < MAX_TEST_RESPONSE_BYTES {
@@ -678,9 +851,17 @@ async fn stream_status_error(mut response: reqwest::Response) -> AppErrorDto {
         let remaining = MAX_TEST_RESPONSE_BYTES.saturating_sub(bytes.len());
         bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
     }
+    let response_body = provider_error_body_for_log(&bytes, api_key);
+    tracing::error!(
+        target: "ai::request",
+        request_id = %request_id,
+        http_status = status.as_u16(),
+        response_body = %response_body,
+        "AI provider rejected chat request"
+    );
     let body = String::from_utf8_lossy(&bytes);
     let normalized = body.to_ascii_lowercase();
-    if status == StatusCode::BAD_REQUEST
+    let mut error = if status == StatusCode::BAD_REQUEST
         && (normalized.contains("context")
             || normalized.contains("maximum context")
             || normalized.contains("token limit"))
@@ -688,7 +869,9 @@ async fn stream_status_error(mut response: reqwest::Response) -> AppErrorDto {
         AppErrorDto::new("ai.context_length_exceeded", "当前对话超过模型上下文窗口")
     } else {
         status_error(status)
-    }
+    };
+    error.request_id = request_id.to_string();
+    error
 }
 
 fn drain_sse_events<F>(
@@ -922,7 +1105,8 @@ mod tests {
     use crate::infrastructure::database::Persistence;
     use crate::infrastructure::protection::{DataProtector, TestDataProtector};
     use crate::modules::ai::domain::{
-        AiModelCategory, AiModelConfig, ExtraBodyRule, ExtraBodyTransform, SemanticParameter,
+        AiModelCategory, AiModelConfig, ExtraBodyParameter, ExtraBodyRule, ExtraBodyTransform,
+        SemanticParameter,
     };
 
     use super::*;
@@ -1183,6 +1367,176 @@ mod tests {
         assert_eq!(result.response_excerpt, "OK from responses");
     }
 
+    #[test]
+    fn chat_stream_extra_body_overrides_dynamic_standard_fields() {
+        let config = AiModelConfig {
+            static_extra_body: json!({
+                "stream": false,
+                "messages": [{"role": "system", "content": "vendor payload"}]
+            }),
+            ..Default::default()
+        };
+        let options = TextInvocationOptions::default();
+        let mut body =
+            build_text_request_body(AiApiFormat::ChatCompletions, "model", "", &config, &options)
+                .expect("build request");
+
+        configure_chat_stream_body(
+            &mut body,
+            AiApiFormat::ChatCompletions,
+            &[AiChatRequestMessage {
+                role: "user",
+                parts: vec![AiChatRequestPart::Text("dynamic message".into())],
+            }],
+            &config,
+            &options,
+            &[],
+        )
+        .expect("configure stream request");
+
+        assert_eq!(body["stream"], false);
+        assert_eq!(
+            body["messages"],
+            json!([{
+                "role": "system",
+                "content": "vendor payload"
+            }])
+        );
+    }
+
+    #[test]
+    fn multi_turn_text_history_uses_string_content_for_both_protocols() {
+        let messages = [
+            AiChatRequestMessage {
+                role: "user",
+                parts: vec![AiChatRequestPart::Text("第一条问题".into())],
+            },
+            AiChatRequestMessage {
+                role: "assistant",
+                parts: vec![AiChatRequestPart::Text("第一条回复".into())],
+            },
+            AiChatRequestMessage {
+                role: "user",
+                parts: vec![AiChatRequestPart::Text("第二条问题".into())],
+            },
+        ];
+        let expected = json!([
+            {"role": "user", "content": "第一条问题"},
+            {"role": "assistant", "content": "第一条回复"},
+            {"role": "user", "content": "第二条问题"}
+        ]);
+
+        for (format, field) in [
+            (AiApiFormat::ChatCompletions, "messages"),
+            (AiApiFormat::Responses, "input"),
+        ] {
+            let config = AiModelConfig::default();
+            let options = TextInvocationOptions::default();
+            let mut body = build_text_request_body(format, "model", "", &config, &options)
+                .expect("build request");
+
+            configure_chat_stream_body(&mut body, format, &messages, &config, &options, &[])
+                .expect("configure stream request");
+
+            assert_eq!(body[field], expected);
+        }
+    }
+
+    #[test]
+    fn responses_multimodal_user_message_keeps_typed_content_parts() {
+        let rendered = render_chat_request_message(
+            AiApiFormat::Responses,
+            &AiChatRequestMessage {
+                role: "user",
+                parts: vec![
+                    AiChatRequestPart::Text("描述图片".into()),
+                    AiChatRequestPart::ImageDataUrl("data:image/png;base64,AA==".into()),
+                ],
+            },
+        );
+
+        assert_eq!(
+            rendered,
+            json!({
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": "描述图片"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn chat_request_log_preserves_body_but_redacts_secrets_and_data_urls() {
+        let body = json!({
+            "model": "model-id",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "请分析图片"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAECAw=="}}
+                ]
+            }],
+            "max_tokens": 1024,
+            "api_key": "must-not-appear",
+            "vendor": {"access_token": "also-secret"}
+        });
+
+        let logged = request_body_for_log(&body);
+
+        assert!(logged.contains("请分析图片"));
+        assert!(logged.contains("model-id"));
+        assert!(logged.contains("\"max_tokens\":1024"));
+        assert!(logged.contains("[redacted]"));
+        assert!(logged.contains("media_type=image/png"));
+        assert!(logged.contains("encoded_chars=8"));
+        assert!(!logged.contains('\n'));
+        assert!(!logged.contains("must-not-appear"));
+        assert!(!logged.contains("also-secret"));
+        assert!(!logged.contains("AAECAw=="));
+    }
+
+    #[test]
+    fn chat_request_log_is_utf8_safe_and_bounded() {
+        let body = json!({"messages": "会".repeat(MAX_AI_REQUEST_LOG_BYTES)});
+
+        let logged = request_body_for_log(&body);
+
+        assert!(logged.contains("request body log truncated"));
+        assert!(logged.len() <= MAX_AI_REQUEST_LOG_BYTES + 128);
+    }
+
+    #[test]
+    fn provider_error_log_is_single_line_redacted_and_bounded() {
+        let body = br#"{
+            "error": {
+                "api_key": "secondary-secret",
+                "message": "bad key primary-secret\ninvalid field"
+            }
+        }"#;
+
+        let logged = provider_error_body_for_log(body, "primary-secret");
+
+        assert!(!logged.contains('\n'));
+        assert!(!logged.contains("primary-secret"));
+        assert!(!logged.contains("secondary-secret"));
+        assert!(logged.contains("[redacted]"));
+        assert!(logged.contains(r"\ninvalid field"));
+
+        let oversized = json!({"error": "会".repeat(MAX_AI_ERROR_LOG_BYTES)}).to_string();
+        let logged = provider_error_body_for_log(oversized.as_bytes(), "");
+        assert!(logged.contains("provider error body log truncated"));
+        assert!(logged.len() <= MAX_AI_ERROR_LOG_BYTES + 128);
+    }
+
+    #[test]
+    fn plain_text_provider_error_log_collapses_whitespace() {
+        let logged = provider_error_body_for_log(b"bad request\n\n  invalid   field", "");
+
+        assert_eq!(logged, "bad request invalid field");
+    }
+
     #[tokio::test]
     async fn chat_stream_sends_multimodal_history_and_parses_usage() {
         let body = [
@@ -1201,6 +1555,21 @@ mod tests {
         .await;
         let mut config = AiModelConfig::default();
         config.capabilities.supports_vision = true;
+        config.extra_body_parameters = vec![serde_json::from_value::<ExtraBodyParameter>(json!({
+            "key": "sources",
+            "description": "来源",
+            "value": {
+                "valueType": "array",
+                "arrayItemType": "string",
+                "arraySelectionMode": "multiple",
+                "arrayControlId": "sources-control",
+                "arrayItems": [
+                    {"valueType":"string","stringValue":"web","itemId":"web","itemLabel":"网页","itemDescription":"网页来源","itemDefaultSelected":true},
+                    {"valueType":"string","stringValue":"news","itemId":"news","itemLabel":"新闻","itemDescription":"新闻来源"}
+                ]
+            }
+        }))
+        .expect("dynamic extra body")];
         let (_directory, service, _provider, model) =
             test_service(&base_url, AiApiFormat::ChatCompletions, config).await;
         let cancellation = CancellationToken::new();
@@ -1214,6 +1583,10 @@ mod tests {
                         AiChatRequestPart::Text("描述图片".into()),
                         AiChatRequestPart::ImageDataUrl("data:image/png;base64,AA==".into()),
                     ],
+                }],
+                &[ExtraBodySelection {
+                    control_id: "sources-control".into(),
+                    selected_item_ids: vec!["news".into()],
                 }],
                 &cancellation,
                 |delta| {
@@ -1233,6 +1606,7 @@ mod tests {
         assert_eq!(result.usage.input_tokens, Some(12));
         assert_eq!(result.usage.output_tokens, Some(2));
         assert_eq!(request_body["stream"], true);
+        assert_eq!(request_body["sources"], json!(["news"]));
         assert_eq!(
             request_body["messages"][0]["content"][1]["image_url"]["url"],
             "data:image/png;base64,AA=="
@@ -1296,6 +1670,7 @@ mod tests {
                         role: "user",
                         parts: vec![AiChatRequestPart::Text("cancel".into())],
                     }],
+                    &[],
                     &worker_cancellation,
                     |_| Ok(()),
                 )
