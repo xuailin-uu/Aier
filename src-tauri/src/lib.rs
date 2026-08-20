@@ -127,6 +127,7 @@ pub fn export_bindings(path: &Path) -> Result<(), String> {
 
 #[cfg(feature = "desktop")]
 pub fn run() -> tauri::Result<()> {
+    init_tracing();
     let bindings = specta_builder::<tauri::Wry>();
     let event_bindings = bindings.clone();
     let app = tauri::Builder::default()
@@ -163,4 +164,15 @@ pub fn run() -> tauri::Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(feature = "desktop")]
+fn init_tracing() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(true)
+        .compact()
+        .try_init();
 }
