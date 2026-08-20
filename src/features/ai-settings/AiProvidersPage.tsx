@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -30,19 +30,13 @@ import {
   configuredRemoteModelIds,
   createRemoteModelRequest,
 } from "./model-config";
+import { providerFormInitialValue, type ProviderFormValue } from "./provider-form";
 import {
   aiModelQueryKey,
   aiProviderQueryKey,
   invalidateAiModelsAndProviders,
   invalidateAiProviders,
 } from "./queries";
-
-type ProviderFormValue = {
-  name: string;
-  baseUrl: string;
-  apiFormat: AiApiFormat;
-  apiKey: string;
-};
 
 export function AiProvidersPage() {
   const queryClient = useQueryClient();
@@ -293,16 +287,16 @@ function ProviderDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const initialize = () => {
-    setName(existing?.name ?? "");
-    setBaseUrl(existing?.baseUrl ?? "");
-    setApiFormat(existing?.apiFormat ?? "chatCompletions");
-    setApiKey("");
+  useEffect(() => {
+    const initialValue = providerFormInitialValue(provider);
+    setName(initialValue.name);
+    setBaseUrl(initialValue.baseUrl);
+    setApiFormat(initialValue.apiFormat);
+    setApiKey(initialValue.apiKey);
     setError(null);
-  };
+  }, [provider]);
 
   const handleOpenChange = (open: boolean) => {
-    if (open) initialize();
     if (!open) setApiKey("");
     onOpenChange(open);
   };
@@ -330,7 +324,7 @@ function ProviderDialog({
     <Dialog.Root open={provider !== null} onOpenChange={handleOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content dialog-content--small" onOpenAutoFocus={initialize}>
+        <Dialog.Content className="dialog-content dialog-content--small">
           <form onSubmit={(event) => void submit(event)}>
             <div className="dialog-heading">
               <div>
