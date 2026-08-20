@@ -187,6 +187,18 @@ pub async fn remove_ai_chat_attachment(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn read_ai_chat_attachment(
+    state: State<'_, AppState>,
+    request: ReadAiChatAttachmentRequest,
+) -> AppResult<AiChatAttachmentPreview> {
+    state
+        .ai_chat
+        .read_attachment_preview(&request.attachment_id)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn start_ai_chat_generation(
     state: State<'_, AppState>,
     request: StartAiChatGenerationRequest,

@@ -4,15 +4,16 @@ import {
   Bot,
   Check,
   ChevronDown,
+  Copy,
   Code2,
-  FileText,
   Globe2,
   LoaderCircle,
+  MessageSquareText,
   Paperclip,
+  ScanEye,
   SendHorizontal,
   Sparkles,
   Square,
-  X,
 } from "lucide-react";
 import {
   type ChangeEvent,
@@ -26,7 +27,48 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 
+import {
+  Attachment,
+  AttachmentInfo,
+  AttachmentPreview,
+  AttachmentPreviewDialog,
+  AttachmentRemove,
+  Attachments,
+  Conversation,
+  ConversationContent,
+  ConversationEmptyState,
+  ConversationScrollButton,
+  Context,
+  ContextContent,
+  ContextContentBody,
+  ContextContentHeader,
+  ContextInputUsage,
+  ContextOutputUsage,
+  ContextTrigger,
+  Message,
+  MessageAction,
+  MessageActions,
+  MessageContent,
+  MessageResponse,
+  MessageToolbar,
+  ModelSelector,
+  ModelSelectorCapability,
+  ModelSelectorContent,
+  ModelSelectorEmpty,
+  ModelSelectorGroup,
+  ModelSelectorInput,
+  ModelSelectorItem,
+  ModelSelectorList,
+  ModelSelectorName,
+  ModelSelectorTrigger,
+  Shimmer,
+  type AttachmentData,
+} from "../../components/ai-elements";
 import { AiChatSidebar } from "./AiChatSidebar";
+import { CurrentResponseToc, UserMessageLineNav } from "./ConversationNavigation";
+import { inferAttachmentMediaType } from "./attachment-media-type";
+import { messageAnchorId } from "./chat-navigation";
+import { groupModelsByProvider, selectableChatModels } from "./model-options";
 import { restoreConversationId } from "./sidebar-model";
 import { useAiChatSidebarStore } from "./sidebar-store";
 import { commandData, errorMessage } from "../local-terminal/ipc";
@@ -50,9 +92,16 @@ type DraftAttachment = {
   uploading: boolean;
 };
 type PendingMessage = { content: string; attachments: AiChatAttachment[] };
+type AttachmentPreviewState = {
+  data: AttachmentData;
+  error: string | null;
+  loading: boolean;
+};
 
+const maxAttachments = 8;
 const maxAttachmentBytes = 40 * 1024 * 1024;
 const maxFileBytes = 5 * 1024 * 1024;
+const attachmentWarningRatio = 0.8;
 const acceptedImage = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const acceptedText = new Set([
   "text/plain",
@@ -64,12 +113,19 @@ const acceptedText = new Set([
   "application/javascript",
   "application/yaml",
 ]);
+const emptyMessages: readonly AiChatMessage[] = [];
 
-function dateLabel(value: string): string {
+function dateTimeLabel(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? ""
-    : date.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+    : date.toLocaleString("zh-CN", {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
 }
 
 function toolLabel(tool: AiModel["config"]["builtInTools"][number]): string {
@@ -90,15 +146,196 @@ function isTextFile(file: File): boolean {
 async function fileBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error("无法读取附件"));
+    let settled = false;
+    const finish = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      callback();
+    };
+    const timeout = setTimeout(() => {
+      finish(() => {
+        reader.abort();
+        reject(new Error("读取附件超时，请重试"));
+      });
+    }, 30_000);
+    reader.onerror = () => finish(() => reject(new Error("无法读取附件")));
+    reader.onabort = () => finish(() => reject(new Error("附件读取已取消")));
     reader.onload = () => {
       const result = typeof reader.result === "string" ? reader.result : "";
       const separator = result.indexOf(",");
-      if (separator < 0) reject(new Error("附件编码失败"));
-      else resolve(result.slice(separator + 1));
+      if (separator < 0) finish(() => reject(new Error("附件编码失败")));
+      else finish(() => resolve(result.slice(separator + 1)));
     };
-    reader.readAsDataURL(file);
+    try {
+      reader.readAsDataURL(file);
+    } catch (error) {
+      finish(() => reject(error instanceof Error ? error : new Error("无法读取附件")));
+    }
   });
+}
+
+async function storedAttachmentImageData(attachmentId: string): Promise<AttachmentData> {
+  const preview = await commandData(
+    commands.readAiChatAttachment({ attachmentId }),
+  );
+  if (!preview.dataBase64) throw new Error("图片附件内容为空");
+  return {
+    id: preview.attachmentId,
+    type: "file",
+    filename: preview.fileName,
+    mediaType: preview.mediaType,
+    url: `data:${preview.mediaType};base64,${preview.dataBase64}`,
+  };
+}
+
+async function imageThumbnailDataUrl(source: string): Promise<string> {
+  const image = document.createElement("img");
+  image.decoding = "async";
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const finish = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      image.onload = null;
+      image.onerror = null;
+      callback();
+    };
+    const timeout = setTimeout(
+      () => finish(() => reject(new Error("生成图片缩略图超时"))),
+      15_000,
+    );
+    image.onload = () => finish(resolve);
+    image.onerror = () => finish(() => reject(new Error("图片附件内容无法解码")));
+    image.src = source;
+  });
+  if (image.naturalWidth === 0 || image.naturalHeight === 0) {
+    throw new Error("图片附件内容无法解码");
+  }
+  const maxDimension = 208;
+  const scale = Math.min(1, maxDimension / image.naturalWidth, maxDimension / image.naturalHeight);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("无法生成图片缩略图");
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const thumbnail = canvas.toDataURL("image/webp", 0.78);
+  canvas.width = 0;
+  canvas.height = 0;
+  return thumbnail;
+}
+
+type StoredMessageAttachmentCardProps = {
+  attachment: AiChatAttachment;
+  onPreview: (attachment: AiChatAttachment, thumbnailUrl: string) => void;
+};
+
+function StoredMessageAttachmentCard({
+  attachment,
+  onPreview,
+}: StoredMessageAttachmentCardProps) {
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [isVisible, setIsVisible] = useState(false);
+  const [thumbnailUrl, setThumbnailUrl] = useState("");
+  const [thumbnailError, setThumbnailError] = useState<string | null>(null);
+  const [thumbnailLoading, setThumbnailLoading] = useState(false);
+  const [thumbnailRetry, setThumbnailRetry] = useState(0);
+
+  useEffect(() => {
+    if (attachment.kind !== "image") return;
+    const card = cardRef.current;
+    if (!card || typeof IntersectionObserver === "undefined") {
+      setIsVisible(true);
+      return;
+    }
+    const viewport = card.closest(".ai-element-conversation__viewport");
+    const cardBounds = card.getBoundingClientRect();
+    const viewportBounds = viewport?.getBoundingClientRect() ?? {
+      bottom: window.innerHeight,
+      left: 0,
+      right: window.innerWidth,
+      top: 0,
+    };
+    const preloadMargin = 160;
+    setIsVisible(
+      cardBounds.bottom >= viewportBounds.top - preloadMargin &&
+      cardBounds.top <= viewportBounds.bottom + preloadMargin &&
+      cardBounds.right >= viewportBounds.left - preloadMargin &&
+      cardBounds.left <= viewportBounds.right + preloadMargin,
+    );
+    const observer = new IntersectionObserver(
+      ([entry]) => setIsVisible(Boolean(entry?.isIntersecting)),
+      { root: viewport, rootMargin: `${preloadMargin}px` },
+    );
+    observer.observe(card);
+    return () => observer.disconnect();
+  }, [attachment.kind]);
+
+  useEffect(() => {
+    if (attachment.kind !== "image" || !isVisible) {
+      setThumbnailUrl("");
+      setThumbnailLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setThumbnailError(null);
+    setThumbnailLoading(true);
+    void storedAttachmentImageData(attachment.id)
+      .then(async (data) => {
+        if (cancelled) return;
+        // Render the validated original immediately. Canvas compression is an
+        // optimization and must not become a prerequisite for showing history.
+        setThumbnailUrl(data.url);
+        try {
+          const url = await imageThumbnailDataUrl(data.url);
+          if (!cancelled) setThumbnailUrl(url);
+        } catch {
+          // The browser can still render formats for which canvas export or
+          // eager decoding fails, so retain the already displayed source.
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) setThumbnailError(errorMessage(error));
+      })
+      .finally(() => {
+        if (!cancelled) setThumbnailLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [attachment.id, attachment.kind, isVisible, thumbnailRetry]);
+
+  const data: AttachmentData = {
+    id: attachment.id,
+    type: "file",
+    filename: attachment.fileName,
+    mediaType: attachment.mediaType,
+    url: thumbnailUrl,
+  };
+  const canRetry = attachment.kind === "image" && Boolean(thumbnailError) && !thumbnailLoading;
+  const previewProps = attachment.kind === "image" && thumbnailUrl
+    ? { onPreview: () => onPreview(attachment, thumbnailUrl) }
+    : canRetry
+      ? { onPreview: () => setThumbnailRetry((current) => current + 1) }
+      : {};
+  return (
+    <Attachment
+      data={data}
+      ref={cardRef}
+      title={thumbnailError ?? attachment.fileName}
+      {...previewProps}
+    >
+      <AttachmentPreview
+        aria-label={canRetry ? `重新加载 ${attachment.fileName}` : undefined}
+      />
+      <AttachmentInfo />
+      {thumbnailLoading && (
+        <LoaderCircle className="ai-element-attachment__loading" size={13} />
+      )}
+    </Attachment>
+  );
 }
 
 function backendSession(value: AiChatConversation, messages: AiChatMessage[] = []): ChatSession {
@@ -107,6 +344,12 @@ function backendSession(value: AiChatConversation, messages: AiChatMessage[] = [
 
 function emptyUsage() {
   return { inputTokens: null, outputTokens: null, contextLimit: null, trimmedTurns: 0 };
+}
+
+function usedMessageTokens(message: AiChatMessage): number | null {
+  const { inputTokens, outputTokens } = message.usage;
+  if (inputTokens === null && outputTokens === null) return null;
+  return (inputTokens ?? 0) + (outputTokens ?? 0);
 }
 
 export function AiChatPage() {
@@ -118,10 +361,11 @@ export function AiChatPage() {
   const [activeTasks, setActiveTasks] = useState<Record<string, AiChatTask>>({});
   const [creatingSession, setCreatingSession] = useState(false);
   const [startingConversationId, setStartingConversationId] = useState<string | null>(null);
-  const [usageReset, setUsageReset] = useState<Set<string>>(() => new Set());
   const [notice, setNotice] = useState<string | null>(null);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [modelSearch, setModelSearch] = useState("");
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [attachmentPreview, setAttachmentPreview] = useState<AttachmentPreviewState | null>(null);
+  const [conversationStage, setConversationStage] = useState<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<DraftAttachment[]>([]);
   const pendingRef = useRef<Record<string, PendingMessage>>({});
@@ -130,6 +374,8 @@ export function AiChatPage() {
   const mountedRef = useRef(true);
   const creatingSessionRef = useRef(false);
   const discardedDraftsRef = useRef<Set<string>>(new Set());
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewRequestRef = useRef(0);
   const sidebarCollapsed = useAiChatSidebarStore((state) => state.collapsed);
   const setLastActiveConversationId = useAiChatSidebarStore(
     (state) => state.setLastActiveConversationId,
@@ -142,21 +388,10 @@ export function AiChatPage() {
     queryFn: () => commandData(commands.listAiModels()),
   });
   const chatModels = useMemo(
-    () => (modelsQuery.data ?? []).filter((model) => model.purpose === "chat"),
+    () => selectableChatModels(modelsQuery.data ?? []),
     [modelsQuery.data],
   );
-  const groupedModels = useMemo(() => {
-    const query = modelSearch.trim().toLocaleLowerCase();
-    const result = new Map<string, AiModel[]>();
-    for (const candidate of chatModels) {
-      const searchable = `${candidate.providerName} ${candidate.displayName} ${candidate.modelId}`.toLocaleLowerCase();
-      if (query && !searchable.includes(query)) continue;
-      const values = result.get(candidate.providerName) ?? [];
-      values.push(candidate);
-      result.set(candidate.providerName, values);
-    }
-    return [...result.entries()];
-  }, [chatModels, modelSearch]);
+  const groupedModels = useMemo(() => groupModelsByProvider(chatModels), [chatModels]);
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
   const model =
     chatModels.find((candidate) => candidate.id === selected?.modelConfigId) ??
@@ -164,9 +399,17 @@ export function AiChatPage() {
     chatModels[0] ??
     null;
   const attachmentBytes = attachments.reduce((sum, item) => sum + item.file.size, 0);
+  const attachmentLimitExceeded =
+    attachments.length > maxAttachments || attachmentBytes > maxAttachmentBytes;
+  const attachmentLimitNear =
+    attachmentLimitExceeded ||
+    attachments.length >= Math.ceil(maxAttachments * attachmentWarningRatio) ||
+    attachmentBytes >= maxAttachmentBytes * attachmentWarningRatio;
   const isUploading = attachments.some((item) => item.uploading);
   const hasUnsupportedImage =
-    attachments.some((item) => acceptedImage.has(item.file.type)) &&
+    attachments.some((item) =>
+      acceptedImage.has(inferAttachmentMediaType(item.file.name, item.file.type)),
+    ) &&
     !model?.config.capabilities.supportsVision;
   const activeTask = selected ? activeTasks[selected.id] : undefined;
   const isGenerating = Boolean(activeTask) || startingConversationId === selectedId;
@@ -179,9 +422,12 @@ export function AiChatPage() {
     selectedIdRef.current = selectedId;
   }, [selectedId]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
       mountedRef.current = false;
+      previewRequestRef.current += 1;
+      if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
       for (const attachment of attachmentsRef.current) {
         discardedDraftsRef.current.add(attachment.localId);
         if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
@@ -191,9 +437,8 @@ export function AiChatPage() {
           ).catch(() => undefined);
         }
       }
-    },
-    [],
-  );
+    };
+  }, []);
 
   const replaceConversation = useCallback((updated: AiChatConversation) => {
     setSessions((current) =>
@@ -308,11 +553,20 @@ export function AiChatPage() {
       return;
     }
     if (payload.type === "usage") {
-      setUsageReset((current) => {
-        const next = new Set(current);
-        next.delete(conversationId);
-        return next;
-      });
+      const assistantId = activeTasksRef.current[conversationId]?.assistantMessageId;
+      if (!assistantId) return;
+      setSessions((current) =>
+        current.map((session) =>
+          session.id === conversationId
+            ? {
+                ...session,
+                messages: session.messages.map((message) =>
+                  message.id === assistantId ? { ...message, usage: payload.usage } : message,
+                ),
+              }
+            : session,
+        ),
+      );
       return;
     }
     if (payload.type === "completed" || payload.type === "cancelled") {
@@ -424,6 +678,8 @@ export function AiChatPage() {
   }, [handleStreamEvent, loadMessages, refreshConversations, selectedId]);
 
   const clearDraftAttachments = useCallback((removeRemote: boolean) => {
+    previewRequestRef.current += 1;
+    setAttachmentPreview(null);
     const current = attachmentsRef.current;
     for (const attachment of current) {
       discardedDraftsRef.current.add(attachment.localId);
@@ -555,9 +811,7 @@ export function AiChatPage() {
           }),
         ),
       );
-      setUsageReset((current) => new Set(current).add(selected.id));
       setModelMenuOpen(false);
-      setModelSearch("");
     } catch (error) {
       setNotice(errorMessage(error));
     }
@@ -571,12 +825,13 @@ export function AiChatPage() {
     let count = attachmentsRef.current.length;
     let total = attachmentsRef.current.reduce((sum, item) => sum + item.file.size, 0);
     for (const file of files) {
-      const supported = acceptedImage.has(file.type) || isTextFile(file);
+      const mediaType = inferAttachmentMediaType(file.name, file.type);
+      const supported = acceptedImage.has(mediaType) || isTextFile(file);
       if (!supported || file.size > maxFileBytes) {
         setNotice(`“${file.name}”不是支持的图片/文本文件，或超过 5MB。`);
         continue;
       }
-      if (count >= 8 || total + file.size > maxAttachmentBytes) {
+      if (count >= maxAttachments || total + file.size > maxAttachmentBytes) {
         setNotice("附件最多 8 个，总容量不能超过 40MB。");
         break;
       }
@@ -585,7 +840,7 @@ export function AiChatPage() {
       const draft: DraftAttachment = {
         localId: crypto.randomUUID(),
         file,
-        previewUrl: acceptedImage.has(file.type) ? URL.createObjectURL(file) : null,
+        previewUrl: acceptedImage.has(mediaType) ? URL.createObjectURL(file) : null,
         remote: null,
         uploading: true,
       };
@@ -596,7 +851,7 @@ export function AiChatPage() {
           commands.uploadAiChatAttachment({
             conversationId: target.id,
             fileName: file.name,
-            mediaType: file.type || "text/plain",
+            mediaType,
             dataBase64: await fileBase64(file),
           }),
         );
@@ -608,6 +863,11 @@ export function AiChatPage() {
           await commandData(
             commands.removeAiChatAttachment({ attachmentId: remote.id }),
           ).catch(() => undefined);
+          if (mountedRef.current) {
+            setAttachments((current) =>
+              current.filter((item) => item.localId !== draft.localId),
+            );
+          }
           continue;
         }
         setAttachments((current) =>
@@ -616,6 +876,8 @@ export function AiChatPage() {
           ),
         );
       } catch (error) {
+        count -= 1;
+        total -= file.size;
         if (draft.previewUrl) URL.revokeObjectURL(draft.previewUrl);
         setAttachments((current) => current.filter((item) => item.localId !== draft.localId));
         setNotice(errorMessage(error));
@@ -648,6 +910,61 @@ export function AiChatPage() {
     }
   };
 
+  const openDraftAttachmentPreview = (data: AttachmentData) => {
+    previewRequestRef.current += 1;
+    setAttachmentPreview({ data, error: null, loading: false });
+  };
+
+  const openStoredAttachmentPreview = async (
+    attachment: AiChatAttachment,
+    thumbnailUrl: string,
+  ) => {
+    if (attachment.kind !== "image") return;
+    const requestId = previewRequestRef.current + 1;
+    previewRequestRef.current = requestId;
+    const data: AttachmentData = {
+      id: attachment.id,
+      type: "file",
+      filename: attachment.fileName,
+      mediaType: attachment.mediaType,
+      url: thumbnailUrl,
+    };
+    setAttachmentPreview({ data, error: null, loading: true });
+    try {
+      const preview = await storedAttachmentImageData(attachment.id);
+      if (!mountedRef.current || previewRequestRef.current !== requestId) return;
+      setAttachmentPreview({
+        data: preview,
+        error: null,
+        loading: false,
+      });
+    } catch (error) {
+      if (!mountedRef.current || previewRequestRef.current !== requestId) return;
+      setAttachmentPreview({ data, error: errorMessage(error), loading: false });
+    }
+  };
+
+  const changeAttachmentPreviewOpen = (open: boolean) => {
+    if (open) return;
+    previewRequestRef.current += 1;
+    setAttachmentPreview(null);
+  };
+
+  const copyMessage = async (message: AiChatMessage) => {
+    if (!message.content) return;
+    try {
+      await navigator.clipboard.writeText(message.content);
+      setCopiedMessageId(message.id);
+      if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = setTimeout(() => {
+        setCopiedMessageId(null);
+        copyResetTimerRef.current = null;
+      }, 1_500);
+    } catch (error) {
+      setNotice(errorMessage(error));
+    }
+  };
+
   const send = async (event: FormEvent) => {
     event.preventDefault();
     if (!selected || isGenerating || isUploading) {
@@ -656,6 +973,10 @@ export function AiChatPage() {
     }
     if (!model) {
       setNotice("请先在模型池中配置一个对话模型。");
+      return;
+    }
+    if (attachmentLimitExceeded) {
+      setNotice("附件超过 8 个或 40MB，请移除附件后再发送。");
       return;
     }
     if (hasUnsupportedImage) {
@@ -701,17 +1022,18 @@ export function AiChatPage() {
     }
   };
 
-  const usageMessage = selected && !usageReset.has(selected.id)
-    ? [...selected.messages].reverse().find((message) =>
-        message.role === "assistant" && message.usage.inputTokens !== null,
+  const usageMessage = selected
+    ? [...selected.messages].reverse().find(
+        (message) => message.role === "assistant" && usedMessageTokens(message) !== null,
       )
     : undefined;
-  const usedTokens = usageMessage?.usage.inputTokens != null
-    ? usageMessage.usage.inputTokens + (usageMessage.usage.outputTokens ?? 0)
-    : null;
-  const contextLimit = usageMessage?.usage.contextLimit ?? model?.config.contextWindow ?? null;
+  const usedTokens = usageMessage ? usedMessageTokens(usageMessage) ?? 0 : 0;
+  const contextLimit = model?.config.contextWindow ?? usageMessage?.usage.contextLimit ?? null;
   const firstSequence = selected?.messages[0]?.sequence ?? 0;
-
+  const selectedMessages = selected?.messages ?? emptyMessages;
+  const conversationViewport = conversationStage?.querySelector<HTMLElement>(
+    ".ai-element-conversation__viewport",
+  ) ?? null;
   return (
     <div className={`ai-chat-workspace${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}>
       <AiChatSidebar
@@ -747,50 +1069,239 @@ export function AiChatPage() {
             <button type="button" disabled title="Agent 模式即将支持">Agent <small>即将支持</small></button>
           </div>
         </header>
-        <section className="ai-chat-conversation" aria-live="polite">
-          {selected && firstSequence > 0 && (
-            <button className="ai-chat-load-earlier" type="button" onClick={() => void loadMessages(selected.id, firstSequence)}>
-              加载更早消息
-            </button>
-          )}
-          {!selected ? (
-            <div className="ai-chat-empty"><Sparkles size={28} /><h2>开始一个新对话</h2><p>请从左侧会话面板新建或选择会话。</p></div>
-          ) : selected.messages.length === 0 ? (
-            <div className="ai-chat-empty"><Bot size={28} /><h2>有什么可以帮你？</h2><p>可上传图片、文本或代码文件，模型工具会按配置自动启用。</p></div>
-          ) : (
-            selected.messages.map((message) => (
-              <article className={`chat-message chat-message--${message.role}`} key={message.id}>
-                <div className="chat-message__role">{message.role === "user" ? "你" : "AI"}</div>
-                {message.attachments.length > 0 && <div className="chat-message__attachments">{message.attachments.map((attachment) => <span key={attachment.id}><Paperclip size={12} />{attachment.fileName}</span>)}</div>}
-                <div className="chat-message__content">{message.content || (message.status === "streaming" ? "正在生成回复…" : "")}</div>
-                {message.status === "failed" && <small className="chat-message__status">生成失败</small>}
-                {message.status === "cancelled" && <small className="chat-message__status">已停止</small>}
-                <time>{dateLabel(message.createdAt)}</time>
-              </article>
-            ))
-          )}
-        </section>
+        <div className="ai-chat-stage" ref={setConversationStage}>
+          <aside className="ai-chat-navigation-rail ai-chat-navigation-rail--messages">
+            <UserMessageLineNav
+              messages={selectedMessages}
+              scrollRoot={conversationViewport}
+            />
+          </aside>
+          <Conversation className="ai-chat-conversation" aria-live="polite">
+            <ConversationContent scrollClassName="ai-element-conversation__viewport">
+              {selected && firstSequence > 0 && (
+                <button className="ai-chat-load-earlier" type="button" onClick={() => void loadMessages(selected.id, firstSequence)}>
+                  加载更早消息
+                </button>
+              )}
+              {!selected ? (
+                <ConversationEmptyState
+                  description="请从左侧会话面板新建或选择会话。"
+                  icon={<Sparkles size={28} />}
+                  title="开始一个新对话"
+                />
+              ) : selected.messages.length === 0 && startingConversationId !== selected.id ? (
+                <ConversationEmptyState
+                  description="可上传图片、文本或代码文件，模型工具会按配置自动启用。"
+                  icon={<Bot size={28} />}
+                  title="有什么可以帮你？"
+                />
+              ) : (
+                selected.messages.map((message) => {
+                  return (
+                    <Message from={message.role} id={messageAnchorId(message.id)} key={message.id}>
+                      {message.attachments.length > 0 && (
+                        <Attachments variant="grid">
+                          {message.attachments.map((attachment) => (
+                            <StoredMessageAttachmentCard
+                              attachment={attachment}
+                              key={attachment.id}
+                              onPreview={(value, thumbnailUrl) => {
+                                void openStoredAttachmentPreview(value, thumbnailUrl);
+                              }}
+                            />
+                          ))}
+                        </Attachments>
+                      )}
+                      <MessageContent>
+                        {message.content ? (
+                          <MessageResponse isAnimating={message.status === "streaming"}>
+                            {message.content}
+                          </MessageResponse>
+                        ) : message.status === "streaming" ? (
+                          <Shimmer as="span" className="ai-chat-thinking">正在思考…</Shimmer>
+                        ) : null}
+                      </MessageContent>
+                      <MessageToolbar>
+                        <MessageActions>
+                          <MessageAction
+                            disabled={!message.content}
+                            label={copiedMessageId === message.id ? "已复制消息" : "复制消息"}
+                            onClick={() => void copyMessage(message)}
+                            tooltip={copiedMessageId === message.id ? "已复制" : "复制"}
+                          >
+                            {copiedMessageId === message.id ? <Check size={14} /> : <Copy size={14} />}
+                          </MessageAction>
+                        </MessageActions>
+                        <div className="ai-chat-message__meta">
+                          {message.status === "failed" && <small className="ai-chat-message__status">生成失败</small>}
+                          {message.status === "cancelled" && <small className="ai-chat-message__status">已停止</small>}
+                          <time dateTime={message.createdAt}>{dateTimeLabel(message.createdAt)}</time>
+                        </div>
+                      </MessageToolbar>
+                    </Message>
+                  );
+                })
+              )}
+              {selected && startingConversationId === selected.id && (
+                <Message from="assistant">
+                  <MessageContent>
+                    <Shimmer as="span" className="ai-chat-thinking">正在思考…</Shimmer>
+                  </MessageContent>
+                  </Message>
+              )}
+            </ConversationContent>
+            <ConversationScrollButton />
+          </Conversation>
+          <aside className="ai-chat-navigation-rail ai-chat-navigation-rail--toc">
+            <CurrentResponseToc
+              messages={selectedMessages}
+              scrollRoot={conversationViewport}
+            />
+          </aside>
+        </div>
         <form className="ai-chat-composer" onSubmit={send} onDragOver={(event) => event.preventDefault()} onDrop={(event) => void dropAttachments(event)}>
-          {attachments.length > 0 && <div className="ai-chat-attachments">{attachments.map((attachment) => <div className="ai-chat-attachment" key={attachment.localId}>{attachment.previewUrl ? <img src={attachment.previewUrl} alt="" /> : <FileText size={18} />}<span>{attachment.file.name}</span>{attachment.uploading && <LoaderCircle size={13} />}<button type="button" onClick={() => void removeAttachment(attachment)} disabled={attachment.uploading} aria-label={`移除 ${attachment.file.name}`}><X size={14} /></button></div>)}<span className="ai-chat-attachment-size">{(attachmentBytes / 1024 / 1024).toFixed(1)} / 40 MB</span></div>}
+          {attachments.length > 0 && (
+            <div className="ai-chat-composer__attachments">
+              <Attachments variant="grid">
+                {attachments.map((attachment) => {
+                  const data: AttachmentData = {
+                    id: attachment.localId,
+                    type: "file",
+                    filename: attachment.file.name,
+                    mediaType: inferAttachmentMediaType(
+                      attachment.file.name,
+                      attachment.file.type,
+                    ),
+                    url: attachment.previewUrl ?? "",
+                  };
+                  const interactionProps = {
+                    ...(attachment.uploading
+                      ? {}
+                      : { onRemove: () => void removeAttachment(attachment) }),
+                    ...(attachment.previewUrl
+                      ? { onPreview: () => openDraftAttachmentPreview(data) }
+                      : {}),
+                  };
+                  return (
+                    <Attachment data={data} key={attachment.localId} {...interactionProps}>
+                      <AttachmentPreview />
+                      <AttachmentInfo />
+                      {attachment.uploading ? (
+                        <LoaderCircle className="ai-element-attachment__loading" size={13} />
+                      ) : (
+                        <AttachmentRemove label={`移除 ${attachment.file.name}`} />
+                      )}
+                    </Attachment>
+                  );
+                })}
+              </Attachments>
+              {attachmentLimitNear && (
+                <span
+                  className={`ai-chat-attachment-size${attachmentLimitExceeded ? " is-exceeded" : ""}`}
+                >
+                  附件 {attachments.length} / {maxAttachments} · {(attachmentBytes / 1024 / 1024).toFixed(1)} / 40 MB
+                </span>
+              )}
+            </div>
+          )}
           {notice && <p className="ai-chat-notice">{notice}</p>}
           <textarea value={input} onChange={(event) => setInput(event.target.value)} placeholder={model ? "输入消息…" : "请先配置对话模型"} disabled={isGenerating} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} />
           <footer>
             <div className="ai-chat-composer__tools">
-              <button type="button" className="icon-button" onClick={() => fileInputRef.current?.click()} disabled={isGenerating || isUploading} aria-label="添加附件"><Paperclip size={16} /></button>
+              <button type="button" className="icon-button" onClick={() => fileInputRef.current?.click()} disabled={isGenerating || isUploading || attachments.length >= maxAttachments || attachmentBytes >= maxAttachmentBytes} aria-label="添加附件"><Paperclip size={16} /></button>
               <input ref={fileInputRef} type="file" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif,text/plain,text/markdown,application/json" onChange={(event) => void changeAttachments(event)} />
               <div className="ai-chat-model">
-                <button type="button" onClick={() => setModelMenuOpen((open) => !open)} disabled={isGenerating || !chatModels.length}><Sparkles size={15} />{model?.displayName ?? "选择模型"}<ChevronDown size={14} /></button>
-                {modelMenuOpen && <div className="ai-chat-model__menu"><input value={modelSearch} onChange={(event) => setModelSearch(event.target.value)} placeholder="搜索模型" aria-label="搜索模型" />{groupedModels.map(([provider, candidates]) => <section key={provider}><header>{provider}</header>{candidates.map((candidate) => <button type="button" key={candidate.id} onClick={() => void selectModel(candidate.id)}>{candidate.displayName}<small>{candidate.modelId}</small>{candidate.id === model?.id && <Check size={14} />}</button>)}</section>)}{!chatModels.length && <Link to="/settings/ai/models">前往模型池配置</Link>}{chatModels.length > 0 && groupedModels.length === 0 && <p>没有匹配模型</p>}</div>}
+                <ModelSelector open={modelMenuOpen} onOpenChange={setModelMenuOpen}>
+                  <ModelSelectorTrigger asChild>
+                    <button type="button" disabled={isGenerating || !selected}>
+                      <Sparkles size={15} />
+                      {model?.displayName ?? "选择模型"}
+                      <ChevronDown size={14} />
+                    </button>
+                  </ModelSelectorTrigger>
+                  <ModelSelectorContent title="选择对话模型">
+                    <ModelSelectorInput placeholder="搜索供应商或模型…" />
+                    <ModelSelectorList>
+                      <ModelSelectorEmpty>
+                        {chatModels.length === 0 ? (
+                          <Link to="/settings/ai/models" onClick={() => setModelMenuOpen(false)}>
+                            没有文本或多模态模型，前往模型池配置
+                          </Link>
+                        ) : (
+                          "没有匹配模型"
+                        )}
+                      </ModelSelectorEmpty>
+                      {groupedModels.map(([provider, candidates]) => (
+                        <ModelSelectorGroup heading={provider} key={provider}>
+                          {candidates.map((candidate) => (
+                            <ModelSelectorItem
+                              key={candidate.id}
+                              keywords={[
+                                candidate.providerName,
+                                candidate.displayName,
+                                candidate.modelId,
+                              ]}
+                              onSelect={() => void selectModel(candidate.id)}
+                              value={candidate.id}
+                            >
+                              <ModelSelectorName>{candidate.displayName}</ModelSelectorName>
+                              {candidate.category === "multimodal" || candidate.config.capabilities.supportsVision ? (
+                                <ModelSelectorCapability
+                                  aria-label="支持图片理解"
+                                  title="支持图片理解"
+                                >
+                                  <ScanEye aria-hidden="true" size={16} />
+                                </ModelSelectorCapability>
+                              ) : (
+                                <ModelSelectorCapability
+                                  aria-label="文本对话模型"
+                                  title="文本对话模型"
+                                >
+                                  <MessageSquareText aria-hidden="true" size={16} />
+                                </ModelSelectorCapability>
+                              )}
+                              <span className="ai-element-model-selector__selection" aria-hidden="true">
+                                {candidate.id === model?.id && <Check size={14} />}
+                              </span>
+                            </ModelSelectorItem>
+                          ))}
+                        </ModelSelectorGroup>
+                      ))}
+                    </ModelSelectorList>
+                  </ModelSelectorContent>
+                </ModelSelector>
               </div>
               {model?.config.builtInTools.map((tool) => <span className="ai-chat-tool" key={tool}>{tool === "webSearch" ? <Globe2 size={13} /> : <Code2 size={13} />}{toolLabel(tool)}</span>)}
             </div>
             <div className="ai-chat-composer__actions">
-              <span className="ai-chat-context" title={usedTokens !== null && contextLimit ? `已用 ${usedTokens.toLocaleString()} / ${contextLimit.toLocaleString()} tokens` : "用量未知"}>{usedTokens !== null && contextLimit ? `${usedTokens.toLocaleString()} / ${contextLimit.toLocaleString()} · ${Math.min(100, Math.round((usedTokens / contextLimit) * 100))}%` : "用量未知"}</span>
-              {isGenerating ? <button className="ai-chat-send" type="button" onClick={() => void stop()} aria-label="停止生成"><Square size={14} /></button> : <button className="ai-chat-send" type="submit" disabled={!model || isUploading || (!input.trim() && attachments.length === 0) || hasUnsupportedImage}><SendHorizontal size={16} /></button>}
+              <Context
+                maxTokens={contextLimit}
+                trimmedTurns={usageMessage?.usage.trimmedTurns}
+                usage={usageMessage?.usage}
+                usedTokens={usedTokens}
+              >
+                <ContextTrigger aria-label="查看当前上下文用量" />
+                <ContextContent align="end">
+                  <ContextContentHeader />
+                  {usageMessage && (
+                    <ContextContentBody>
+                      <ContextInputUsage />
+                      <ContextOutputUsage />
+                    </ContextContentBody>
+                  )}
+                </ContextContent>
+              </Context>
+              {isGenerating ? <button className="ai-chat-send" type="button" onClick={() => void stop()} aria-label="停止生成"><Square size={14} /></button> : <button className="ai-chat-send" type="submit" disabled={!model || isUploading || attachmentLimitExceeded || (!input.trim() && attachments.length === 0) || hasUnsupportedImage}><SendHorizontal size={16} /></button>}
             </div>
           </footer>
         </form>
       </main>
+      <AttachmentPreviewDialog
+        data={attachmentPreview?.data ?? null}
+        error={attachmentPreview?.error ?? null}
+        loading={attachmentPreview?.loading ?? false}
+        onOpenChange={changeAttachmentPreviewOpen}
+      />
     </div>
   );
 }

@@ -18,7 +18,7 @@ use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::infrastructure::database::Persistence;
 use crate::modules::ai::service::{
-    AiChatRequestMessage, AiChatRequestPart, AiService, AiStreamResult,
+    AiChatRequestMessage, AiChatRequestPart, AiService, AiStreamResult, AiStreamUsage,
 };
 use crate::tasks::{TaskRegistry, TaskState};
 
@@ -144,6 +144,15 @@ pub struct AiChatAttachment {
     pub byte_size: u64,
     pub kind: AiChatAttachmentKind,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChatAttachmentPreview {
+    pub attachment_id: String,
+    pub file_name: String,
+    pub media_type: String,
+    pub data_base64: String,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -336,6 +345,12 @@ pub struct UploadAiChatAttachmentRequest {
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveAiChatAttachmentRequest {
+    pub attachment_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadAiChatAttachmentRequest {
     pub attachment_id: String,
 }
 
@@ -776,7 +791,8 @@ impl AiChatService {
             ));
         }
         let encoded = request.data_base64;
-        let media_type = request.media_type.to_ascii_lowercase();
+        let media_type = normalized_attachment_media_type(&file_name, &request.media_type);
+        let validation_media_type = media_type.clone();
         let permit = self
             .inner
             .blocking_slots
@@ -784,13 +800,13 @@ impl AiChatService {
             .acquire_owned()
             .await
             .map_err(|_| AppErrorDto::new("app.shutting_down", "应用正在退出"))?;
-        let (bytes, kind) = tokio::task::spawn_blocking(move || {
+        let (bytes, kind, media_type) = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(encoded)
                 .map_err(|_| AppErrorDto::new("ai.attachment_invalid_base64", "附件数据无效"))?;
-            let kind = validate_attachment(&media_type, &bytes)?;
-            Ok::<_, AppErrorDto>((bytes, kind))
+            let (kind, media_type) = validate_attachment(&validation_media_type, &bytes)?;
+            Ok::<_, AppErrorDto>((bytes, kind, media_type))
         })
         .await
         .map_err(|error| {
@@ -857,7 +873,7 @@ impl AiChatService {
         let now = Utc::now().to_rfc3339();
         let insert = sqlx::query("INSERT INTO ai_chat_attachments(id,conversation_id,storage_key,file_name,media_type,byte_size,kind,state,created_at) VALUES(?,?,?,?,?,?,?,'staged',?)")
             .bind(&id).bind(&request.conversation_id).bind(&storage_key).bind(file_name)
-            .bind(request.media_type.to_ascii_lowercase()).bind(byte_size).bind(kind.key()).bind(&now)
+            .bind(media_type).bind(byte_size).bind(kind.key()).bind(&now)
             .execute(self.pool()?).await;
         if let Err(error) = insert {
             let _ = tokio::fs::remove_file(path).await;
@@ -888,6 +904,73 @@ impl AiChatService {
             .app_error("ai.chat_write_failed", "无法移除附件")?;
         let _ = tokio::fs::remove_file(self.attachment_path(&key)?).await;
         Ok(EmptyResponse { ok: true })
+    }
+
+    pub async fn read_attachment_preview(&self, id: &str) -> AppResult<AiChatAttachmentPreview> {
+        let row = sqlx::query("SELECT id,message_id,storage_key,file_name,media_type,byte_size,kind,created_at FROM ai_chat_attachments WHERE id=? AND state='attached'")
+            .bind(id)
+            .fetch_optional(self.pool()?)
+            .await
+            .app_error("ai.attachment_read_failed", "无法读取图片附件")?
+            .ok_or_else(|| AppErrorDto::new("ai.attachment_not_found", "图片附件不存在"))?;
+        let attachment = stored_attachment_from_row(&row)?;
+        if attachment.public.kind != AiChatAttachmentKind::Image {
+            return Err(AppErrorDto::new(
+                "ai.attachment_preview_unsupported",
+                "仅图片附件支持预览",
+            ));
+        }
+        if attachment.public.byte_size > MAX_ATTACHMENT_BYTES as u64 {
+            return Err(AppErrorDto::new(
+                "ai.attachment_too_large",
+                "图片附件超过 5MB，无法预览",
+            ));
+        }
+
+        let bytes = tokio::fs::read(self.attachment_path(&attachment.storage_key)?)
+            .await
+            .app_error("ai.attachment_read_failed", "无法读取图片附件")?;
+        if bytes.len() > MAX_ATTACHMENT_BYTES {
+            return Err(AppErrorDto::new(
+                "ai.attachment_too_large",
+                "图片附件超过 5MB，无法预览",
+            ));
+        }
+
+        let expected_media_type = attachment.public.media_type.clone();
+        let permit = self
+            .inner
+            .blocking_slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| AppErrorDto::new("app.shutting_down", "应用正在退出"))?;
+        let (media_type, data_base64) = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let (kind, media_type) = validate_attachment(&expected_media_type, &bytes)?;
+            if kind != AiChatAttachmentKind::Image {
+                return Err(AppErrorDto::new(
+                    "ai.attachment_preview_invalid",
+                    "图片附件内容无效",
+                ));
+            }
+            Ok::<_, AppErrorDto>((
+                media_type,
+                base64::engine::general_purpose::STANDARD.encode(bytes),
+            ))
+        })
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "attachment preview worker failed");
+            AppErrorDto::new("ai.attachment_read_failed", "无法读取图片附件")
+        })??;
+
+        Ok(AiChatAttachmentPreview {
+            attachment_id: attachment.public.id,
+            file_name: attachment.public.file_name,
+            media_type,
+            data_base64,
+        })
     }
 
     pub async fn start_generation(
@@ -1260,7 +1343,11 @@ impl AiChatService {
                         AiChatStreamPayload::ContextTrimmed { turns: trimmed },
                     );
                 }
-                other => return other,
+                Ok(mut result) => {
+                    fill_missing_usage(&mut result.usage, &messages, &result.text);
+                    return Ok(result);
+                }
+                Err(error) => return Err(error),
             }
         }
     }
@@ -1832,13 +1919,30 @@ fn estimate_parts(parts: &[AiChatRequestPart]) -> u64 {
     parts
         .iter()
         .map(|part| match part {
-            AiChatRequestPart::Text(text) => u64::try_from(text.chars().count())
-                .unwrap_or(u64::MAX)
-                .div_ceil(3)
-                .saturating_add(8),
+            AiChatRequestPart::Text(text) => estimate_text_tokens(text),
             AiChatRequestPart::ImageDataUrl(_) => 2_048,
         })
         .sum()
+}
+
+fn estimate_text_tokens(text: &str) -> u64 {
+    u64::try_from(text.chars().count())
+        .unwrap_or(u64::MAX)
+        .div_ceil(3)
+        .saturating_add(8)
+}
+
+fn fill_missing_usage(usage: &mut AiStreamUsage, messages: &[RequestHistoryMessage], output: &str) {
+    usage.input_tokens.get_or_insert_with(|| {
+        bounded_token_count(messages.iter().map(|message| message.token_estimate).sum())
+    });
+    usage
+        .output_tokens
+        .get_or_insert_with(|| bounded_token_count(estimate_text_tokens(output)));
+}
+
+fn bounded_token_count(value: u64) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
 }
 
 fn validate_message(value: &str, limit: usize) -> AppResult<()> {
@@ -1910,17 +2014,13 @@ fn valid_file_name(value: &str) -> AppResult<String> {
     Ok(value.to_string())
 }
 
-fn validate_attachment(media_type: &str, bytes: &[u8]) -> AppResult<AiChatAttachmentKind> {
+fn validate_attachment(
+    media_type: &str,
+    bytes: &[u8],
+) -> AppResult<(AiChatAttachmentKind, String)> {
     let media_type = media_type.to_ascii_lowercase();
-    let image_valid = match media_type.as_str() {
-        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
-        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
-        _ => false,
-    };
-    if image_valid {
-        return Ok(AiChatAttachmentKind::Image);
+    if let Some(detected_media_type) = detect_image_media_type(bytes) {
+        return Ok((AiChatAttachmentKind::Image, detected_media_type.to_string()));
     }
     let text_type = media_type.starts_with("text/")
         || matches!(
@@ -1931,12 +2031,71 @@ fn validate_attachment(media_type: &str, bytes: &[u8]) -> AppResult<AiChatAttach
                 | "application/yaml"
         );
     if text_type && std::str::from_utf8(bytes).is_ok() {
-        return Ok(AiChatAttachmentKind::Text);
+        return Ok((AiChatAttachmentKind::Text, media_type));
     }
     Err(AppErrorDto::new(
         "ai.attachment_invalid_type",
         "附件 MIME、文件签名或 UTF-8 内容无效",
     ))
+}
+
+fn detect_image_media_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn normalized_attachment_media_type(file_name: &str, reported_media_type: &str) -> String {
+    let reported = reported_media_type.trim().to_ascii_lowercase();
+    if matches!(
+        reported.as_str(),
+        "image/png"
+            | "image/jpeg"
+            | "image/gif"
+            | "image/webp"
+            | "text/plain"
+            | "text/markdown"
+            | "text/javascript"
+            | "text/css"
+            | "application/json"
+            | "application/typescript"
+            | "application/javascript"
+            | "application/yaml"
+    ) {
+        return reported;
+    }
+
+    let extension = file_name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+    let inferred = match extension.as_deref() {
+        Some("png") => Some("image/png"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        Some("json") => Some("application/json"),
+        Some("ts" | "tsx") => Some("application/typescript"),
+        Some("js" | "jsx") => Some("application/javascript"),
+        Some("yaml" | "yml") => Some("application/yaml"),
+        Some("css") => Some("text/css"),
+        Some("txt" | "md" | "rs" | "py" | "java" | "go") => Some("text/plain"),
+        _ => None,
+    };
+    inferred
+        .unwrap_or(if reported.is_empty() {
+            "application/octet-stream"
+        } else {
+            reported.as_str()
+        })
+        .to_string()
 }
 
 fn auto_title(value: &str) -> String {
@@ -2060,14 +2219,38 @@ mod tests {
     fn validates_real_image_signatures_and_utf8() {
         assert_eq!(
             validate_attachment("image/png", b"\x89PNG\r\n\x1a\nrest"),
-            Ok(AiChatAttachmentKind::Image)
+            Ok((AiChatAttachmentKind::Image, "image/png".into()))
+        );
+        assert_eq!(
+            validate_attachment("image/jpeg", b"\x89PNG\r\n\x1a\nrest"),
+            Ok((AiChatAttachmentKind::Image, "image/png".into()))
         );
         assert!(validate_attachment("image/png", b"not png").is_err());
         assert_eq!(
             validate_attachment("text/plain", "你好".as_bytes()),
-            Ok(AiChatAttachmentKind::Text)
+            Ok((AiChatAttachmentKind::Text, "text/plain".into()))
         );
         assert!(validate_attachment("text/plain", &[0xff]).is_err());
+    }
+
+    #[test]
+    fn normalizes_browser_attachment_media_types_before_validation() {
+        assert_eq!(
+            normalized_attachment_media_type("message.ts", "video/mp2t"),
+            "application/typescript"
+        );
+        assert_eq!(
+            normalized_attachment_media_type("config.yaml", "application/x-yaml"),
+            "application/yaml"
+        );
+        assert_eq!(
+            normalized_attachment_media_type("image.webp", ""),
+            "image/webp"
+        );
+        assert_eq!(
+            normalized_attachment_media_type("archive.exe", "application/x-msdownload"),
+            "application/x-msdownload"
+        );
     }
 
     #[test]
@@ -2101,6 +2284,37 @@ mod tests {
         assert_eq!(trim_to_context(&mut messages, Some(100)), Ok(1));
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].token_estimate, 20);
+    }
+
+    #[test]
+    fn fills_missing_stream_usage_without_overwriting_provider_values() {
+        let messages = vec![
+            RequestHistoryMessage {
+                request: AiChatRequestMessage {
+                    role: "user",
+                    parts: vec![],
+                },
+                token_estimate: 24,
+                is_user: true,
+            },
+            RequestHistoryMessage {
+                request: AiChatRequestMessage {
+                    role: "assistant",
+                    parts: vec![],
+                },
+                token_estimate: 16,
+                is_user: false,
+            },
+        ];
+        let mut usage = AiStreamUsage {
+            input_tokens: Some(35),
+            output_tokens: None,
+        };
+
+        fill_missing_usage(&mut usage, &messages, "这是回复");
+
+        assert_eq!(usage.input_tokens, Some(35));
+        assert_eq!(usage.output_tokens, Some(10));
     }
 
     #[tokio::test]
@@ -2295,6 +2509,65 @@ mod tests {
             .await
             .expect("attachment directory");
         assert!(files.next_entry().await.expect("read directory").is_none());
+    }
+
+    #[tokio::test]
+    async fn attached_image_can_be_read_for_preview() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
+        let persistence =
+            Persistence::for_test(&directory.path().join("preview.sqlite"), protector).await;
+        let service = AiChatService::new(
+            &persistence,
+            directory.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+        );
+        let conversation = service
+            .create_conversation(CreateAiChatConversationRequest {
+                title: None,
+                group_id: None,
+                model_config_id: None,
+            })
+            .await
+            .expect("create conversation");
+        let image_bytes = b"\x89PNG\r\n\x1a\npreview";
+        let attachment = service
+            .upload_attachment(UploadAiChatAttachmentRequest {
+                conversation_id: conversation.id.clone(),
+                file_name: "preview.png".into(),
+                media_type: "image/png".into(),
+                data_base64: base64::engine::general_purpose::STANDARD.encode(image_bytes),
+            })
+            .await
+            .expect("upload image");
+        let request = StartAiChatGenerationRequest {
+            conversation_id: conversation.id,
+            content: "describe it".into(),
+            attachment_ids: vec![attachment.id.clone()],
+        };
+        let selected = service
+            .validate_staged_selection(&request)
+            .await
+            .expect("select image");
+        service
+            .create_generation_messages(&request, &selected)
+            .await
+            .expect("attach image to message");
+
+        let preview = service
+            .read_attachment_preview(&attachment.id)
+            .await
+            .expect("read image preview");
+        assert_eq!(preview.attachment_id, attachment.id);
+        assert_eq!(preview.file_name, "preview.png");
+        assert_eq!(preview.media_type, "image/png");
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(preview.data_base64)
+                .expect("decode preview"),
+            image_bytes
+        );
     }
 
     #[tokio::test]

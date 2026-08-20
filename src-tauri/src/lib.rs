@@ -26,7 +26,7 @@ use commands::ai::{
 use commands::ai_chat::{
     append_ai_chat_message, cancel_ai_chat_task, create_ai_chat_conversation, create_ai_chat_group,
     delete_ai_chat_conversation, delete_ai_chat_group, list_ai_chat_conversations,
-    list_ai_chat_groups, list_ai_chat_messages, move_ai_chat_conversation,
+    list_ai_chat_groups, list_ai_chat_messages, move_ai_chat_conversation, read_ai_chat_attachment,
     remove_ai_chat_attachment, rename_ai_chat_conversation, rename_ai_chat_group,
     search_ai_chat_conversations, set_ai_chat_conversation_model, set_ai_chat_conversation_pinned,
     start_ai_chat_generation, subscribe_ai_chat_task, upload_ai_chat_attachment,
@@ -78,6 +78,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             append_ai_chat_message,
             upload_ai_chat_attachment,
             remove_ai_chat_attachment,
+            read_ai_chat_attachment,
             start_ai_chat_generation,
             subscribe_ai_chat_task,
             cancel_ai_chat_task,

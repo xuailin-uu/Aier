@@ -32,6 +32,7 @@ export const commands = {
 	appendAiChatMessage: (request: AppendAiChatMessageRequest) => typedError<AiChatMessage, AppErrorDto>(__TAURI_INVOKE("append_ai_chat_message", { request })),
 	uploadAiChatAttachment: (request: UploadAiChatAttachmentRequest) => typedError<AiChatAttachment, AppErrorDto>(__TAURI_INVOKE("upload_ai_chat_attachment", { request })),
 	removeAiChatAttachment: (request: RemoveAiChatAttachmentRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("remove_ai_chat_attachment", { request })),
+	readAiChatAttachment: (request: ReadAiChatAttachmentRequest) => typedError<AiChatAttachmentPreview, AppErrorDto>(__TAURI_INVOKE("read_ai_chat_attachment", { request })),
 	startAiChatGeneration: (request: StartAiChatGenerationRequest, onEvent: Channel<AiChatStreamEvent>) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("start_ai_chat_generation", { request, onEvent })),
 	subscribeAiChatTask: (request: SubscribeAiChatTaskRequest, onEvent: Channel<AiChatStreamEvent>) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("subscribe_ai_chat_task", { request, onEvent })),
 	cancelAiChatTask: (request: CancelAiChatTaskRequest) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("cancel_ai_chat_task", { request })),
@@ -85,6 +86,13 @@ export type AiChatAttachment = {
 };
 
 export type AiChatAttachmentKind = "image" | "text";
+
+export type AiChatAttachmentPreview = {
+	attachmentId: string,
+	fileName: string,
+	mediaType: string,
+	dataBase64: string,
+};
 
 export type AiChatConversation = {
 	id: string,
@@ -457,6 +465,10 @@ export type MoveAiChatConversationRequest = {
 
 export type OpenDirectoryScopeRequest = {
 	sessionId: string,
+};
+
+export type ReadAiChatAttachmentRequest = {
+	attachmentId: string,
 };
 
 export type ReadTextFileRequest = {
