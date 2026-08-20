@@ -29,6 +29,7 @@ chrono = { version = "=0.4.42", features = ["serde"] }
 dunce = "=1.0.5"
 parking_lot = "=0.12.5"
 portable-pty = "=0.9.0"
+reqwest = { version = "=0.13.4", default-features = false, features = ["json", "rustls"] }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.149"
 specta = { version = "=2.0.0-rc.25", features = ["derive"] }
@@ -37,11 +38,12 @@ sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-toki
 tauri = { version = "=2.11.5", default-features = false, features = ["specta"] }
 tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
 thiserror = "=2.0.20"
-tokio = { version = "=1.49.0", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "=1.49.0", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "=0.7.19", features = ["rt"] }
 tracing = "=0.1.44"
 trash = { version = "=5.2.6", default-features = false, features = ["coinit_multithreaded"] }
 uuid = { version = "=1.21.0", features = ["serde", "v4"] }
+zeroize = "=1.8.2"
 zstd = "=0.13.3"
 
 [target.'cfg(windows)'.dependencies]

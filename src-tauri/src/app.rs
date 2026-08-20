@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
 use crate::error::AppResult;
+use crate::infrastructure::ai_repository::AiRepository;
 use crate::infrastructure::database::Persistence;
+use crate::modules::ai::AiService;
 use crate::modules::file_browser::FileBrowserService;
 use crate::modules::terminal::TerminalService;
 use crate::tasks::TaskRegistry;
@@ -15,6 +17,7 @@ const MAX_BLOCKING_OPERATIONS: usize = 4;
 
 pub struct AppState {
     pub persistence: Persistence,
+    pub ai: AiService,
     pub terminal: TerminalService,
     pub files: FileBrowserService,
     pub tasks: TaskRegistry,
@@ -27,8 +30,10 @@ impl AppState {
         let tasks = TaskRegistry::default();
         let terminal = TerminalService::new(tasks.clone())?;
         let files = FileBrowserService::new(terminal.clone());
+        let ai = AiService::new(AiRepository::from_persistence(&persistence))?;
         Ok(Self {
             persistence,
+            ai,
             terminal,
             files,
             tasks,
@@ -44,6 +49,7 @@ impl AppState {
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
         self.blocking_slots.close();
         self.files.shutdown();
+        self.ai.shutdown();
         self.terminal.shutdown();
         self.tasks.cancel_all();
         let remaining = deadline.saturating_duration_since(Instant::now());

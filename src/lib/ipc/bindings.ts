@@ -4,6 +4,18 @@ import { invoke as __TAURI_INVOKE, Channel } from "@tauri-apps/api/core";
 
 /** Commands */
 export const commands = {
+	listAiProviders: () => typedError<AiProvider[], AppErrorDto>(__TAURI_INVOKE("list_ai_providers")),
+	createAiProvider: (request: CreateAiProviderRequest) => typedError<AiProvider, AppErrorDto>(__TAURI_INVOKE("create_ai_provider", { request })),
+	updateAiProvider: (request: UpdateAiProviderRequest) => typedError<AiProvider, AppErrorDto>(__TAURI_INVOKE("update_ai_provider", { request })),
+	previewDeleteAiProvider: (request: AiProviderIdRequest) => typedError<DeleteAiProviderPreview, AppErrorDto>(__TAURI_INVOKE("preview_delete_ai_provider", { request })),
+	deleteAiProvider: (request: DeleteAiProviderRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_provider", { request })),
+	fetchAiProviderModels: (request: AiProviderIdRequest) => typedError<FetchAiModelsResponse, AppErrorDto>(__TAURI_INVOKE("fetch_ai_provider_models", { request })),
+	testAiProvider: (request: AiProviderIdRequest) => typedError<AiProviderTestResult, AppErrorDto>(__TAURI_INVOKE("test_ai_provider", { request })),
+	listAiModels: () => typedError<AiModel[], AppErrorDto>(__TAURI_INVOKE("list_ai_models")),
+	createAiModel: (request: CreateAiModelRequest) => typedError<AiModel, AppErrorDto>(__TAURI_INVOKE("create_ai_model", { request })),
+	updateAiModel: (request: UpdateAiModelRequest) => typedError<AiModel, AppErrorDto>(__TAURI_INVOKE("update_ai_model", { request })),
+	deleteAiModel: (request: AiModelIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_model", { request })),
+	reorderAiModels: (request: ReorderAiModelsRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reorder_ai_models", { request })),
 	listTerminalProfiles: () => typedError<ShellProfile[], AppErrorDto>(__TAURI_INVOKE("list_terminal_profiles")),
 	restoreTerminalWorkspace: () => typedError<{
 	schemaVersion: number,
@@ -41,6 +53,76 @@ export const commands = {
 };
 
 /* Types */
+export type AiApiFormat = "chatCompletions" | "responses";
+
+export type AiModel = {
+	id: string,
+	providerId: string,
+	providerName: string,
+	modelId: string,
+	displayName: string,
+	category: AiModelCategory,
+	purpose: AiModelPurpose,
+	sortOrder: number,
+	isDefault: boolean,
+	config: AiModelConfig,
+	createdAt: string,
+	updatedAt: string,
+};
+
+export type AiModelCapabilities = {
+	supportsVision: boolean,
+	supportsStructuredOutput: boolean,
+	supportsFunctionCalling: boolean,
+};
+
+export type AiModelCategory = "text" | "image" | "multimodal" | "embedding" | "reranker";
+
+export type AiModelConfig = {
+	schemaVersion: number,
+	capabilities: AiModelCapabilities,
+	contextWindow: number | null,
+	generation: GenerationDefaults,
+	thinking: ThinkingDefaults,
+	supportedReasoningEfforts: ReasoningEffort[],
+	builtInTools: BuiltInToolKind[],
+	embeddingDimensions: number[],
+	staticExtraBody: JsonValue,
+	extraBodyRules: ExtraBodyRule[],
+	extraBodyParameters?: ExtraBodyParameter[],
+};
+
+export type AiModelIdRequest = {
+	modelId: string,
+};
+
+export type AiModelPurpose = "chat" | "imageGeneration" | "embedding" | "rerank";
+
+export type AiProvider = {
+	id: string,
+	name: string,
+	baseUrl: string,
+	apiFormat: AiApiFormat,
+	hasApiKey: boolean,
+	modelCount: number,
+	hasTestableModel: boolean,
+	createdAt: string,
+	updatedAt: string,
+};
+
+export type AiProviderIdRequest = {
+	providerId: string,
+};
+
+export type AiProviderTestResult = {
+	providerId: string,
+	modelId: string,
+	latencyMs: number,
+	responseExcerpt: string,
+};
+
+export type ApiKeyChange = { type: "unchanged" } | { type: "replace"; value: string };
+
 export type AppErrorDto = {
 	code: string,
 	message: string,
@@ -48,6 +130,8 @@ export type AppErrorDto = {
 	requestId: string,
 	field: string | null,
 };
+
+export type BuiltInToolKind = "webSearch" | "webExtractor" | "codeInterpreter";
 
 export type CalculateDirectorySizeRequest = {
 	entryRef: string,
@@ -77,9 +161,37 @@ export type CommandBlock = {
 
 export type CommandBlockState = "running" | "succeeded" | "failed" | "interrupted" | "completedUnknown";
 
+export type CreateAiModelRequest = {
+	providerId: string,
+	modelId: string,
+	displayName: string,
+	category: AiModelCategory,
+	isDefault: boolean,
+	config: AiModelConfig,
+};
+
+export type CreateAiProviderRequest = {
+	name: string,
+	baseUrl: string,
+	apiFormat: AiApiFormat,
+	apiKey: string,
+};
+
 export type CreateEntryRequest = {
 	parentRef: string,
 	name: string,
+};
+
+export type DeleteAiProviderPreview = {
+	providerId: string,
+	providerName: string,
+	modelCount: number,
+	confirmationToken: string,
+};
+
+export type DeleteAiProviderRequest = {
+	providerId: string,
+	confirmationToken: string,
 };
 
 export type DirectoryEntry = {
@@ -128,6 +240,30 @@ export type EntryRefsRequest = {
 	entryRefs: string[],
 };
 
+export type ExtraBodyParameter = {
+	key: string,
+	description: string,
+	valueType: ExtraBodyValueType,
+	options: string[],
+	defaultValue: JsonValue,
+};
+
+export type ExtraBodyRule = {
+	id: string,
+	source: SemanticParameter,
+	targetPath: string[],
+	transform: ExtraBodyTransform,
+};
+
+export type ExtraBodyTransform = { type: "passthrough" } | { type: "booleanMap"; trueValue: JsonValue; falseValue: JsonValue | null } | { type: "enumMap"; values: { [key in string]: JsonValue } } | { type: "constant"; value: JsonValue };
+
+export type ExtraBodyValueType = "text" | "number" | "boolean" | "json" | "singleSelect" | "multiSelect";
+
+export type FetchAiModelsResponse = {
+	models: RemoteAiModel[],
+	truncated: boolean,
+};
+
 export type FileConflictStrategy = "skip" | "keepBoth" | "replace";
 
 export type FileMutationResult = {
@@ -169,6 +305,16 @@ export type FormattedTerminalPath = {
 	value: string,
 };
 
+export type GenerationDefaults = {
+	maxTokens: number | null,
+	temperature: number | null,
+	topP: number | null,
+	frequencyPenalty: number | null,
+	presencePenalty: number | null,
+};
+
+export type JsonValue = null | boolean | number | null | string | JsonValue[] | { [key in string]: JsonValue };
+
 export type ListDirectoryEntriesRequest = {
 	directoryRef: string,
 };
@@ -186,6 +332,8 @@ export type ReadTextFileRequest = {
 	entryRef: string,
 };
 
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
 export type RecentTerminalCommand = {
 	id: string,
 	shellKind: ShellKind,
@@ -198,9 +346,18 @@ export type RecordTerminalCommandRequest = {
 	command: string,
 };
 
+export type RemoteAiModel = {
+	id: string,
+};
+
 export type RenameEntryRequest = {
 	entryRef: string,
 	newName: string,
+};
+
+export type ReorderAiModelsRequest = {
+	purpose: AiModelPurpose,
+	orderedModelIds: string[],
 };
 
 export type ResizeTerminalSessionRequest = {
@@ -238,6 +395,8 @@ export type SaveTextFileResponse = {
 	modifiedAt: string | null,
 	sizeBytes: number,
 };
+
+export type SemanticParameter = "thinkingEnabled" | "thinkingBudgetTokens" | "reasoningEffort" | "webSearchEnabled" | "webExtractorEnabled" | "codeInterpreterEnabled";
 
 export type SessionColor = "none" | "blue" | "cyan" | "green" | "amber" | "purple" | "rose";
 
@@ -318,10 +477,34 @@ export type TextFileContent = {
 
 export type TextFileEncoding = "utf8" | "utf8Bom";
 
+export type ThinkingDefaults = {
+	enabled: boolean | null,
+	budgetTokens: number | null,
+	effort: ReasoningEffort | null,
+};
+
 export type TransferEntriesRequest = {
 	sourceRefs: string[],
 	targetDirectoryRef: string,
 	conflictStrategy: FileConflictStrategy,
+};
+
+export type UpdateAiModelRequest = {
+	id: string,
+	providerId: string,
+	modelId: string,
+	displayName: string,
+	category: AiModelCategory,
+	isDefault: boolean,
+	config: AiModelConfig,
+};
+
+export type UpdateAiProviderRequest = {
+	id: string,
+	name: string,
+	baseUrl: string,
+	apiFormat: AiApiFormat,
+	apiKeyChange: ApiKeyChange,
 };
 
 export type WriteTerminalInputRequest = {

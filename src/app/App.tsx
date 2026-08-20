@@ -2,13 +2,34 @@ import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 
 import { AppShell } from "../components/shell";
-import { PlaceholderPage, SettingsPage, WorkbenchPage } from "../routes";
+import {
+  AppearanceSettingsPage,
+  PlaceholderPage,
+  SettingsPage,
+  WorkbenchPage,
+} from "../routes";
 
 const LocalTerminalPage = lazy(() =>
   import("../features/local-terminal").then((module) => ({
     default: module.LocalTerminalPage,
   })),
 );
+
+const AiProvidersPage = lazy(() =>
+  import("../features/ai-settings").then((module) => ({
+    default: module.AiProvidersPage,
+  })),
+);
+
+const AiModelsPage = lazy(() =>
+  import("../features/ai-settings").then((module) => ({
+    default: module.AiModelsPage,
+  })),
+);
+
+function SettingsRouteFallback() {
+  return <div className="route-loading">正在加载设置…</div>;
+}
 
 export function App() {
   return (
@@ -29,7 +50,26 @@ export function App() {
         <Route path="/terminal/ssh" element={<PlaceholderPage routeKey="ssh" />} />
         <Route path="/system/ports" element={<PlaceholderPage routeKey="ports" />} />
         <Route path="/system/processes" element={<PlaceholderPage routeKey="processes" />} />
-        <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/settings" element={<SettingsPage />}>
+          <Route index element={<Navigate to="appearance" replace />} />
+          <Route path="appearance" element={<AppearanceSettingsPage />} />
+          <Route
+            path="ai/providers"
+            element={
+              <Suspense fallback={<SettingsRouteFallback />}>
+                <AiProvidersPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="ai/models"
+            element={
+              <Suspense fallback={<SettingsRouteFallback />}>
+                <AiModelsPage />
+              </Suspense>
+            }
+          />
+        </Route>
       </Route>
       <Route path="*" element={<Navigate to="/workbench" replace />} />
     </Routes>

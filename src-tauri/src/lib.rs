@@ -18,6 +18,11 @@ use tauri_specta::{Builder, collect_commands};
 
 #[cfg(feature = "desktop")]
 use app::AppState;
+use commands::ai::{
+    create_ai_model, create_ai_provider, delete_ai_model, delete_ai_provider,
+    fetch_ai_provider_models, list_ai_models, list_ai_providers, preview_delete_ai_provider,
+    reorder_ai_models, test_ai_provider, update_ai_model, update_ai_provider,
+};
 use commands::file_browser::{
     calculate_directory_size, copy_entries, create_directory, create_file,
     format_entry_for_terminal, list_directory_entries, list_file_recoveries, move_entries,
@@ -37,6 +42,18 @@ use infrastructure::database::Persistence;
 pub fn specta_builder<R: Runtime>() -> Builder<R> {
     Builder::<R>::new()
         .commands(collect_commands![
+            list_ai_providers,
+            create_ai_provider,
+            update_ai_provider,
+            preview_delete_ai_provider,
+            delete_ai_provider,
+            fetch_ai_provider_models,
+            test_ai_provider,
+            list_ai_models,
+            create_ai_model,
+            update_ai_model,
+            delete_ai_model,
+            reorder_ai_models,
             list_terminal_profiles,
             restore_terminal_workspace,
             save_terminal_workspace,

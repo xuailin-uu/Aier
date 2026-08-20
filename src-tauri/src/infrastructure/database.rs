@@ -117,13 +117,18 @@ impl Persistence {
         self.pool.is_some()
     }
 
+    pub(crate) fn pool_handle(&self) -> Option<SqlitePool> {
+        self.pool.clone()
+    }
+
+    pub(crate) fn data_protector(&self) -> Arc<dyn DataProtector> {
+        self.protector.clone()
+    }
+
     fn pool(&self) -> AppResult<&SqlitePool> {
-        self.pool.as_ref().ok_or_else(|| {
-            AppErrorDto::new(
-                "storage.unavailable",
-                "终端历史存储不可用，当前会话将以临时模式运行",
-            )
-        })
+        self.pool
+            .as_ref()
+            .ok_or_else(|| AppErrorDto::new("storage.unavailable", "本地安全存储不可用"))
     }
 
     pub async fn save_workspace(&self, snapshot: &TerminalWorkspaceSnapshot) -> AppResult<()> {

@@ -41,7 +41,7 @@ function useApplyTheme(): void {
 export function AppShell() {
   const location = useLocation();
   const currentLabel = routeLabels.get(location.pathname) ?? "工作台";
-  const isSettingsRoute = location.pathname === "/settings";
+  const isSettingsRoute = location.pathname.startsWith("/settings");
   const sidebarCollapsed = useUiStore((state) => state.sidebarCollapsed);
   const setSidebarCollapsed = useUiStore((state) => state.setSidebarCollapsed);
   useApplyTheme();

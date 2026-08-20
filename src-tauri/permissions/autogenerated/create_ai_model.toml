@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-ai-model"
+description = "Enables the create_ai_model command without any pre-configured scope."
+commands.allow = ["create_ai_model"]
+
+[[permission]]
+identifier = "deny-create-ai-model"
+description = "Denies the create_ai_model command without any pre-configured scope."
+commands.deny = ["create_ai_model"]

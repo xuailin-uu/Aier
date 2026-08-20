@@ -1,6 +1,18 @@
 [default]
-description = "Allows the main window to use typed terminal and scoped file browser commands."
+description = "Allows the main window to use typed AI settings, terminal, and scoped file browser commands."
 permissions = [
+  "allow-list-ai-providers",
+  "allow-create-ai-provider",
+  "allow-update-ai-provider",
+  "allow-preview-delete-ai-provider",
+  "allow-delete-ai-provider",
+  "allow-fetch-ai-provider-models",
+  "allow-test-ai-provider",
+  "allow-list-ai-models",
+  "allow-create-ai-model",
+  "allow-update-ai-model",
+  "allow-delete-ai-model",
+  "allow-reorder-ai-models",
   "allow-list-terminal-profiles",
   "allow-restore-terminal-workspace",
   "allow-save-terminal-workspace",

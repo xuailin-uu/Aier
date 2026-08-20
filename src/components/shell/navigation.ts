@@ -68,4 +68,7 @@ export const routeLabels = new Map<string, string>([
     group.children.map((item): [string, string] => [item.path, item.label]),
   ),
   ["/settings", "设置"],
+  ["/settings/appearance", "外观设置"],
+  ["/settings/ai/providers", "模型供应商"],
+  ["/settings/ai/models", "模型池"],
 ]);

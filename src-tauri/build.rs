@@ -1,5 +1,17 @@
 fn main() {
     const COMMANDS: &[&str] = &[
+        "list_ai_providers",
+        "create_ai_provider",
+        "update_ai_provider",
+        "preview_delete_ai_provider",
+        "delete_ai_provider",
+        "fetch_ai_provider_models",
+        "test_ai_provider",
+        "list_ai_models",
+        "create_ai_model",
+        "update_ai_model",
+        "delete_ai_model",
+        "reorder_ai_models",
         "list_terminal_profiles",
         "restore_terminal_workspace",
         "save_terminal_workspace",

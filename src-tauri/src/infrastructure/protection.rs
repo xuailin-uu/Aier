@@ -41,7 +41,7 @@ impl DataProtector for UserDataProtector {
             )
             .map_err(|error| {
                 tracing::error!(%error, "DPAPI protect failed");
-                AppErrorDto::new("storage.protection_failed", "无法保护终端历史数据")
+                AppErrorDto::new("storage.protection_failed", "无法保护本地敏感数据")
             })?;
 
             let protected =
@@ -80,7 +80,7 @@ impl DataProtector for UserDataProtector {
             )
             .map_err(|error| {
                 tracing::error!(%error, "DPAPI unprotect failed");
-                AppErrorDto::new("storage.unprotect_failed", "无法读取终端历史数据")
+                AppErrorDto::new("storage.unprotect_failed", "无法读取本地敏感数据")
             })?;
 
             let plaintext =
@@ -100,14 +100,14 @@ impl DataProtector for UserDataProtector {
     fn protect(&self, _plaintext: &[u8]) -> AppResult<Vec<u8>> {
         Err(AppErrorDto::new(
             "platform.unsupported",
-            "终端历史保护仅支持 Windows",
+            "本地敏感数据保护仅支持 Windows",
         ))
     }
 
     fn unprotect(&self, _ciphertext: &[u8]) -> AppResult<Vec<u8>> {
         Err(AppErrorDto::new(
             "platform.unsupported",
-            "终端历史保护仅支持 Windows",
+            "本地敏感数据保护仅支持 Windows",
         ))
     }
 

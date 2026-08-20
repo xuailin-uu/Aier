@@ -1,0 +1,838 @@
+use std::sync::Arc;
+
+use chrono::Utc;
+use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use zeroize::Zeroizing;
+
+use crate::error::{AppErrorDto, AppResult, ResultExt};
+use crate::infrastructure::database::Persistence;
+use crate::infrastructure::protection::DataProtector;
+use crate::modules::ai::domain::{
+    AiApiFormat, AiModel, AiModelCategory, AiModelConfig, AiModelPurpose, AiProvider,
+    MAX_AI_MODELS, MAX_AI_PROVIDERS,
+};
+
+#[derive(Clone)]
+pub struct AiRepository {
+    pool: Option<SqlitePool>,
+    protector: Arc<dyn DataProtector>,
+}
+
+pub struct AiProviderCredentials {
+    pub provider: AiProvider,
+    pub api_key: Zeroizing<String>,
+}
+
+pub struct AiModelUpdate<'a> {
+    pub provider_id: &'a str,
+    pub model_id: &'a str,
+    pub display_name: &'a str,
+    pub category: AiModelCategory,
+    pub is_default: bool,
+    pub config: &'a AiModelConfig,
+}
+
+impl AiRepository {
+    pub fn from_persistence(persistence: &Persistence) -> Self {
+        Self {
+            pool: persistence.pool_handle(),
+            protector: persistence.data_protector(),
+        }
+    }
+
+    fn pool(&self) -> AppResult<&SqlitePool> {
+        self.pool
+            .as_ref()
+            .ok_or_else(|| AppErrorDto::new("storage.unavailable", "本地安全存储不可用"))
+    }
+
+    pub async fn list_providers(&self) -> AppResult<Vec<AiProvider>> {
+        let rows = sqlx::query(
+            "SELECT p.id, p.name, p.base_url, p.api_format, p.created_at, p.updated_at, \
+             COUNT(m.id) AS model_count, \
+             COALESCE(MAX(CASE WHEN m.category IN ('text', 'multimodal') THEN 1 ELSE 0 END), 0) \
+               AS has_testable_model \
+             FROM ai_providers p LEFT JOIN ai_models m ON m.provider_id = p.id \
+             GROUP BY p.id ORDER BY p.name COLLATE NOCASE ASC",
+        )
+        .fetch_all(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法读取模型供应商")?;
+        rows.iter().map(provider_from_row).collect()
+    }
+
+    pub async fn get_provider(&self, provider_id: &str) -> AppResult<AiProvider> {
+        let row = sqlx::query(
+            "SELECT p.id, p.name, p.base_url, p.api_format, p.created_at, p.updated_at, \
+             COUNT(m.id) AS model_count, \
+             COALESCE(MAX(CASE WHEN m.category IN ('text', 'multimodal') THEN 1 ELSE 0 END), 0) \
+               AS has_testable_model \
+             FROM ai_providers p LEFT JOIN ai_models m ON m.provider_id = p.id \
+             WHERE p.id = ? GROUP BY p.id",
+        )
+        .bind(provider_id)
+        .fetch_optional(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法读取模型供应商")?
+        .ok_or_else(|| AppErrorDto::new("ai.provider_not_found", "模型供应商不存在"))?;
+        provider_from_row(&row)
+    }
+
+    pub async fn create_provider(
+        &self,
+        name: &str,
+        base_url: &str,
+        api_format: AiApiFormat,
+        api_key: &str,
+    ) -> AppResult<AiProvider> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_providers")
+            .fetch_one(self.pool()?)
+            .await
+            .app_error("ai.storage_read_failed", "无法检查模型供应商数量")?;
+        if count >= MAX_AI_PROVIDERS {
+            return Err(AppErrorDto::new(
+                "ai.provider_limit",
+                "模型供应商数量已达到上限",
+            ));
+        }
+        self.ensure_provider_name_available(name, None).await?;
+        let now = Utc::now().to_rfc3339();
+        let id = uuid::Uuid::new_v4().to_string();
+        let protected_key = self.protector.protect(api_key.as_bytes())?;
+        sqlx::query(
+            "INSERT INTO ai_providers \
+             (id, name, base_url, api_format, protected_api_key, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(name)
+        .bind(base_url)
+        .bind(api_format.as_storage_key())
+        .bind(protected_key)
+        .bind(&now)
+        .bind(&now)
+        .execute(self.pool()?)
+        .await
+        .app_error("ai.storage_write_failed", "无法创建模型供应商")?;
+        self.get_provider(&id).await
+    }
+
+    pub async fn update_provider(
+        &self,
+        provider_id: &str,
+        name: &str,
+        base_url: &str,
+        api_format: AiApiFormat,
+        replacement_key: Option<&str>,
+    ) -> AppResult<AiProvider> {
+        self.get_provider(provider_id).await?;
+        self.ensure_provider_name_available(name, Some(provider_id))
+            .await?;
+        let now = Utc::now().to_rfc3339();
+        let result = if let Some(api_key) = replacement_key {
+            let protected_key = self.protector.protect(api_key.as_bytes())?;
+            sqlx::query(
+                "UPDATE ai_providers SET name = ?, base_url = ?, api_format = ?, \
+                 protected_api_key = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(name)
+            .bind(base_url)
+            .bind(api_format.as_storage_key())
+            .bind(protected_key)
+            .bind(&now)
+            .bind(provider_id)
+            .execute(self.pool()?)
+            .await
+        } else {
+            sqlx::query(
+                "UPDATE ai_providers SET name = ?, base_url = ?, api_format = ?, \
+                 updated_at = ? WHERE id = ?",
+            )
+            .bind(name)
+            .bind(base_url)
+            .bind(api_format.as_storage_key())
+            .bind(&now)
+            .bind(provider_id)
+            .execute(self.pool()?)
+            .await
+        };
+        result.app_error("ai.storage_write_failed", "无法更新模型供应商")?;
+        self.get_provider(provider_id).await
+    }
+
+    async fn ensure_provider_name_available(
+        &self,
+        name: &str,
+        excluding_id: Option<&str>,
+    ) -> AppResult<()> {
+        let existing: Option<String> = match excluding_id {
+            Some(id) => {
+                sqlx::query_scalar(
+                    "SELECT id FROM ai_providers WHERE name = ? COLLATE NOCASE AND id <> ?",
+                )
+                .bind(name)
+                .bind(id)
+                .fetch_optional(self.pool()?)
+                .await
+            }
+            None => {
+                sqlx::query_scalar("SELECT id FROM ai_providers WHERE name = ? COLLATE NOCASE")
+                    .bind(name)
+                    .fetch_optional(self.pool()?)
+                    .await
+            }
+        }
+        .app_error("ai.storage_read_failed", "无法检查供应商名称")?;
+        if existing.is_some() {
+            return Err(
+                AppErrorDto::new("ai.provider_name_conflict", "供应商名称已存在")
+                    .with_field("name"),
+            );
+        }
+        Ok(())
+    }
+
+    pub async fn provider_credentials(
+        &self,
+        provider_id: &str,
+    ) -> AppResult<AiProviderCredentials> {
+        let provider = self.get_provider(provider_id).await?;
+        let protected: Vec<u8> =
+            sqlx::query_scalar("SELECT protected_api_key FROM ai_providers WHERE id = ?")
+                .bind(provider_id)
+                .fetch_one(self.pool()?)
+                .await
+                .app_error("ai.storage_read_failed", "无法读取模型供应商凭据")?;
+        let plaintext = Zeroizing::new(self.protector.unprotect(&protected)?);
+        let api_key = Zeroizing::new(
+            String::from_utf8(plaintext.to_vec())
+                .map_err(|_| AppErrorDto::new("ai.invalid_stored_key", "模型供应商凭据无效"))?,
+        );
+        Ok(AiProviderCredentials { provider, api_key })
+    }
+
+    pub async fn provider_delete_impact(&self, provider_id: &str) -> AppResult<(String, u32)> {
+        let provider = self.get_provider(provider_id).await?;
+        Ok((provider.name, provider.model_count))
+    }
+
+    pub async fn delete_provider(&self, provider_id: &str) -> AppResult<()> {
+        let result = sqlx::query("DELETE FROM ai_providers WHERE id = ?")
+            .bind(provider_id)
+            .execute(self.pool()?)
+            .await
+            .app_error("ai.storage_write_failed", "无法删除模型供应商")?;
+        if result.rows_affected() == 0 {
+            return Err(AppErrorDto::new(
+                "ai.provider_not_found",
+                "模型供应商不存在",
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn list_models(&self) -> AppResult<Vec<AiModel>> {
+        let rows = sqlx::query(
+            "SELECT m.id, m.provider_id, p.name AS provider_name, m.model_id, m.display_name, \
+             m.category, m.default_scope, m.sort_order, m.is_default, m.config_json, \
+             m.created_at, m.updated_at FROM ai_models m \
+             JOIN ai_providers p ON p.id = m.provider_id \
+             ORDER BY m.default_scope ASC, m.sort_order ASC, m.created_at ASC",
+        )
+        .fetch_all(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法读取模型池")?;
+        rows.iter().map(model_from_row).collect()
+    }
+
+    pub async fn get_model(&self, id: &str) -> AppResult<AiModel> {
+        let row = sqlx::query(
+            "SELECT m.id, m.provider_id, p.name AS provider_name, m.model_id, m.display_name, \
+             m.category, m.default_scope, m.sort_order, m.is_default, m.config_json, \
+             m.created_at, m.updated_at FROM ai_models m \
+             JOIN ai_providers p ON p.id = m.provider_id WHERE m.id = ?",
+        )
+        .bind(id)
+        .fetch_optional(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法读取模型配置")?
+        .ok_or_else(|| AppErrorDto::new("ai.model_not_found", "模型配置不存在"))?;
+        model_from_row(&row)
+    }
+
+    pub async fn create_model(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        display_name: &str,
+        category: AiModelCategory,
+        is_default: bool,
+        config: &AiModelConfig,
+    ) -> AppResult<AiModel> {
+        self.get_provider(provider_id).await?;
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_models")
+            .fetch_one(self.pool()?)
+            .await
+            .app_error("ai.storage_read_failed", "无法检查模型数量")?;
+        if count >= MAX_AI_MODELS {
+            return Err(AppErrorDto::new("ai.model_limit", "模型池数量已达到上限"));
+        }
+        self.ensure_model_available(provider_id, model_id, None)
+            .await?;
+        let purpose = category.purpose();
+        let sort_order: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM ai_models WHERE default_scope = ?",
+        )
+        .bind(purpose.as_storage_key())
+        .fetch_one(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法计算模型排序")?;
+        let config_json =
+            serde_json::to_string(config).app_error("ai.invalid_config", "模型配置无法序列化")?;
+        let now = Utc::now().to_rfc3339();
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut transaction = self
+            .pool()?
+            .begin()
+            .await
+            .app_error("ai.storage_write_failed", "无法创建模型配置")?;
+        if is_default {
+            clear_default(&mut transaction, purpose).await?;
+        }
+        sqlx::query(
+            "INSERT INTO ai_models \
+             (id, provider_id, model_id, display_name, category, default_scope, sort_order, \
+              is_default, config_json, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(provider_id)
+        .bind(model_id)
+        .bind(display_name)
+        .bind(category.as_storage_key())
+        .bind(purpose.as_storage_key())
+        .bind(sort_order)
+        .bind(i64::from(is_default))
+        .bind(config_json)
+        .bind(&now)
+        .bind(&now)
+        .execute(&mut *transaction)
+        .await
+        .app_error("ai.storage_write_failed", "无法创建模型配置")?;
+        transaction
+            .commit()
+            .await
+            .app_error("ai.storage_write_failed", "无法创建模型配置")?;
+        self.get_model(&id).await
+    }
+
+    pub async fn update_model(&self, id: &str, update: AiModelUpdate<'_>) -> AppResult<AiModel> {
+        let existing = self.get_model(id).await?;
+        self.get_provider(update.provider_id).await?;
+        self.ensure_model_available(update.provider_id, update.model_id, Some(id))
+            .await?;
+        let purpose = update.category.purpose();
+        let sort_order = if purpose == existing.purpose {
+            i64::from(existing.sort_order)
+        } else {
+            sqlx::query_scalar(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM ai_models WHERE default_scope = ?",
+            )
+            .bind(purpose.as_storage_key())
+            .fetch_one(self.pool()?)
+            .await
+            .app_error("ai.storage_read_failed", "无法计算模型排序")?
+        };
+        let config_json = serde_json::to_string(update.config)
+            .app_error("ai.invalid_config", "模型配置无法序列化")?;
+        let now = Utc::now().to_rfc3339();
+        let mut transaction = self
+            .pool()?
+            .begin()
+            .await
+            .app_error("ai.storage_write_failed", "无法更新模型配置")?;
+        if update.is_default {
+            clear_default(&mut transaction, purpose).await?;
+        }
+        sqlx::query(
+            "UPDATE ai_models SET provider_id = ?, model_id = ?, display_name = ?, category = ?, \
+             default_scope = ?, sort_order = ?, is_default = ?, config_json = ?, updated_at = ? \
+             WHERE id = ?",
+        )
+        .bind(update.provider_id)
+        .bind(update.model_id)
+        .bind(update.display_name)
+        .bind(update.category.as_storage_key())
+        .bind(purpose.as_storage_key())
+        .bind(sort_order)
+        .bind(i64::from(update.is_default))
+        .bind(config_json)
+        .bind(&now)
+        .bind(id)
+        .execute(&mut *transaction)
+        .await
+        .app_error("ai.storage_write_failed", "无法更新模型配置")?;
+        transaction
+            .commit()
+            .await
+            .app_error("ai.storage_write_failed", "无法更新模型配置")?;
+        self.normalize_scope_order(existing.purpose).await?;
+        self.get_model(id).await
+    }
+
+    async fn ensure_model_available(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        excluding_id: Option<&str>,
+    ) -> AppResult<()> {
+        let existing: Option<String> =
+            match excluding_id {
+                Some(id) => sqlx::query_scalar(
+                    "SELECT id FROM ai_models WHERE provider_id = ? AND model_id = ? AND id <> ?",
+                )
+                .bind(provider_id)
+                .bind(model_id)
+                .bind(id)
+                .fetch_optional(self.pool()?)
+                .await,
+                None => {
+                    sqlx::query_scalar(
+                        "SELECT id FROM ai_models WHERE provider_id = ? AND model_id = ?",
+                    )
+                    .bind(provider_id)
+                    .bind(model_id)
+                    .fetch_optional(self.pool()?)
+                    .await
+                }
+            }
+            .app_error("ai.storage_read_failed", "无法检查模型配置")?;
+        if existing.is_some() {
+            return Err(
+                AppErrorDto::new("ai.model_conflict", "该供应商的模型 ID 已存在")
+                    .with_field("modelId"),
+            );
+        }
+        Ok(())
+    }
+
+    pub async fn delete_model(&self, id: &str) -> AppResult<()> {
+        let existing = self.get_model(id).await?;
+        sqlx::query("DELETE FROM ai_models WHERE id = ?")
+            .bind(id)
+            .execute(self.pool()?)
+            .await
+            .app_error("ai.storage_write_failed", "无法删除模型配置")?;
+        self.normalize_scope_order(existing.purpose).await
+    }
+
+    pub async fn reorder_models(
+        &self,
+        purpose: AiModelPurpose,
+        ordered_ids: &[String],
+    ) -> AppResult<()> {
+        let stored: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM ai_models WHERE default_scope = ? ORDER BY sort_order, created_at",
+        )
+        .bind(purpose.as_storage_key())
+        .fetch_all(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法读取模型排序")?;
+        let mut expected = stored.clone();
+        let mut supplied = ordered_ids.to_vec();
+        expected.sort();
+        supplied.sort();
+        supplied.dedup();
+        if expected != supplied {
+            return Err(AppErrorDto::new(
+                "ai.invalid_reorder",
+                "模型排序列表与当前场景不一致",
+            ));
+        }
+        let mut transaction = self
+            .pool()?
+            .begin()
+            .await
+            .app_error("ai.storage_write_failed", "无法更新模型排序")?;
+        for (index, id) in ordered_ids.iter().enumerate() {
+            let index = i64::try_from(index)
+                .map_err(|_| AppErrorDto::new("ai.invalid_reorder", "模型排序数量无效"))?;
+            sqlx::query("UPDATE ai_models SET sort_order = ?, updated_at = ? WHERE id = ?")
+                .bind(index)
+                .bind(Utc::now().to_rfc3339())
+                .bind(id)
+                .execute(&mut *transaction)
+                .await
+                .app_error("ai.storage_write_failed", "无法更新模型排序")?;
+        }
+        transaction
+            .commit()
+            .await
+            .app_error("ai.storage_write_failed", "无法更新模型排序")?;
+        Ok(())
+    }
+
+    async fn normalize_scope_order(&self, purpose: AiModelPurpose) -> AppResult<()> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM ai_models WHERE default_scope = ? ORDER BY sort_order, created_at",
+        )
+        .bind(purpose.as_storage_key())
+        .fetch_all(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法读取模型排序")?;
+        self.reorder_models(purpose, &ids).await
+    }
+
+    pub async fn test_model_for_provider(&self, provider_id: &str) -> AppResult<AiModel> {
+        let row = sqlx::query(
+            "SELECT m.id, m.provider_id, p.name AS provider_name, m.model_id, m.display_name, \
+             m.category, m.default_scope, m.sort_order, m.is_default, m.config_json, \
+             m.created_at, m.updated_at FROM ai_models m \
+             JOIN ai_providers p ON p.id = m.provider_id \
+             WHERE m.provider_id = ? AND m.category IN ('text', 'multimodal') \
+             ORDER BY m.is_default DESC, m.sort_order ASC, m.created_at ASC LIMIT 1",
+        )
+        .bind(provider_id)
+        .fetch_optional(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法读取可测试模型")?
+        .ok_or_else(|| {
+            AppErrorDto::new("ai.no_testable_model", "请先为供应商添加文本或多模态模型")
+        })?;
+        model_from_row(&row)
+    }
+
+    pub async fn resolve_model(
+        &self,
+        purpose: AiModelPurpose,
+        configured_model_id: Option<&str>,
+    ) -> AppResult<AiModel> {
+        if let Some(id) = configured_model_id {
+            let model = self.get_model(id).await?;
+            if model.purpose != purpose {
+                return Err(AppErrorDto::new(
+                    "ai.model_category_mismatch",
+                    "所选模型不能用于当前调用场景",
+                ));
+            }
+            return Ok(model);
+        }
+
+        let row = sqlx::query(
+            "SELECT m.id, m.provider_id, p.name AS provider_name, m.model_id, m.display_name, \
+             m.category, m.default_scope, m.sort_order, m.is_default, m.config_json, \
+             m.created_at, m.updated_at FROM ai_models m \
+             JOIN ai_providers p ON p.id = m.provider_id \
+             WHERE m.default_scope = ? \
+             ORDER BY m.is_default DESC, m.sort_order ASC, m.created_at ASC LIMIT 1",
+        )
+        .bind(purpose.as_storage_key())
+        .fetch_optional(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法解析场景默认模型")?
+        .ok_or_else(|| AppErrorDto::new("ai.no_model_for_purpose", "当前场景没有可用模型"))?;
+        model_from_row(&row)
+    }
+}
+
+async fn clear_default(
+    transaction: &mut Transaction<'_, Sqlite>,
+    purpose: AiModelPurpose,
+) -> AppResult<()> {
+    sqlx::query("UPDATE ai_models SET is_default = 0 WHERE default_scope = ?")
+        .bind(purpose.as_storage_key())
+        .execute(&mut **transaction)
+        .await
+        .app_error("ai.storage_write_failed", "无法更新默认模型")?;
+    Ok(())
+}
+
+fn provider_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiProvider> {
+    let api_format: String = row.try_get("api_format").map_err(invalid_row)?;
+    let model_count: i64 = row.try_get("model_count").map_err(invalid_row)?;
+    Ok(AiProvider {
+        id: row.try_get("id").map_err(invalid_row)?,
+        name: row.try_get("name").map_err(invalid_row)?,
+        base_url: row.try_get("base_url").map_err(invalid_row)?,
+        api_format: AiApiFormat::from_storage_key(&api_format)
+            .ok_or_else(|| AppErrorDto::new("ai.invalid_stored_provider", "模型供应商协议无效"))?,
+        has_api_key: true,
+        model_count: u32::try_from(model_count)
+            .map_err(|_| AppErrorDto::new("ai.invalid_stored_provider", "模型供应商统计无效"))?,
+        has_testable_model: row
+            .try_get::<i64, _>("has_testable_model")
+            .map_err(invalid_row)?
+            != 0,
+        created_at: row.try_get("created_at").map_err(invalid_row)?,
+        updated_at: row.try_get("updated_at").map_err(invalid_row)?,
+    })
+}
+
+fn model_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiModel> {
+    let category_key: String = row.try_get("category").map_err(invalid_row)?;
+    let category = AiModelCategory::from_storage_key(&category_key)
+        .ok_or_else(|| AppErrorDto::new("ai.invalid_stored_model", "模型分类无效"))?;
+    let stored_scope: String = row.try_get("default_scope").map_err(invalid_row)?;
+    if stored_scope != category.purpose().as_storage_key() {
+        return Err(AppErrorDto::new(
+            "ai.invalid_stored_model",
+            "模型使用场景无效",
+        ));
+    }
+    let config_json: String = row.try_get("config_json").map_err(invalid_row)?;
+    let config: AiModelConfig =
+        serde_json::from_str(&config_json).app_error("ai.invalid_stored_model", "模型配置无效")?;
+    let sort_order: i64 = row.try_get("sort_order").map_err(invalid_row)?;
+    Ok(AiModel {
+        id: row.try_get("id").map_err(invalid_row)?,
+        provider_id: row.try_get("provider_id").map_err(invalid_row)?,
+        provider_name: row.try_get("provider_name").map_err(invalid_row)?,
+        model_id: row.try_get("model_id").map_err(invalid_row)?,
+        display_name: row.try_get("display_name").map_err(invalid_row)?,
+        category,
+        purpose: category.purpose(),
+        sort_order: u32::try_from(sort_order)
+            .map_err(|_| AppErrorDto::new("ai.invalid_stored_model", "模型排序无效"))?,
+        is_default: row.try_get::<i64, _>("is_default").map_err(invalid_row)? != 0,
+        config,
+        created_at: row.try_get("created_at").map_err(invalid_row)?,
+        updated_at: row.try_get("updated_at").map_err(invalid_row)?,
+    })
+}
+
+fn invalid_row(error: sqlx::Error) -> AppErrorDto {
+    tracing::error!(%error, "invalid AI storage row");
+    AppErrorDto::new("ai.invalid_stored_data", "本地 AI 配置数据无效")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::infrastructure::database::Persistence;
+    use crate::infrastructure::protection::{DataProtector, TestDataProtector};
+
+    async fn repository() -> (TempDir, AiRepository) {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
+        let persistence =
+            Persistence::for_test(&directory.path().join("ai.sqlite"), protector).await;
+        let repository = AiRepository::from_persistence(&persistence);
+        (directory, repository)
+    }
+
+    #[tokio::test]
+    async fn provider_secret_is_protected_and_never_returned() {
+        let (_directory, repository) = repository().await;
+        let provider = repository
+            .create_provider(
+                "测试",
+                "https://example.com/v1",
+                AiApiFormat::Responses,
+                "secret-value",
+            )
+            .await
+            .expect("create provider");
+        assert!(provider.has_api_key);
+        let raw: Vec<u8> =
+            sqlx::query_scalar("SELECT protected_api_key FROM ai_providers WHERE id = ?")
+                .bind(&provider.id)
+                .fetch_one(repository.pool().expect("pool"))
+                .await
+                .expect("read protected key");
+        assert_ne!(raw, b"secret-value");
+        assert_eq!(
+            &*repository
+                .provider_credentials(&provider.id)
+                .await
+                .expect("credentials")
+                .api_key,
+            "secret-value"
+        );
+
+        let updated = repository
+            .update_provider(
+                &provider.id,
+                "测试更新",
+                "https://example.com/openai/v1",
+                AiApiFormat::ChatCompletions,
+                Some("replacement-secret"),
+            )
+            .await
+            .expect("update provider");
+        assert_eq!(updated.name, "测试更新");
+        assert_eq!(updated.api_format, AiApiFormat::ChatCompletions);
+        assert_eq!(
+            repository.list_providers().await.expect("providers").len(),
+            1
+        );
+        assert_eq!(
+            &*repository
+                .provider_credentials(&provider.id)
+                .await
+                .expect("updated credentials")
+                .api_key,
+            "replacement-secret"
+        );
+    }
+
+    #[tokio::test]
+    async fn defaults_are_unique_per_purpose_and_provider_delete_cascades() {
+        let (_directory, repository) = repository().await;
+        let first = repository
+            .create_provider("A", "https://a.example/v1", AiApiFormat::Responses, "key-a")
+            .await
+            .expect("provider A");
+        let second = repository
+            .create_provider(
+                "B",
+                "https://b.example/v1",
+                AiApiFormat::ChatCompletions,
+                "key-b",
+            )
+            .await
+            .expect("provider B");
+        let mut config = AiModelConfig::default();
+        let a = repository
+            .create_model(
+                &first.id,
+                "a-text",
+                "A Text",
+                AiModelCategory::Text,
+                true,
+                &config,
+            )
+            .await
+            .expect("model A");
+        config.capabilities.supports_vision = true;
+        let b = repository
+            .create_model(
+                &second.id,
+                "b-vision",
+                "B Vision",
+                AiModelCategory::Multimodal,
+                true,
+                &config,
+            )
+            .await
+            .expect("model B");
+        assert!(
+            !repository
+                .get_model(&a.id)
+                .await
+                .expect("model A refreshed")
+                .is_default
+        );
+        assert!(
+            repository
+                .get_model(&b.id)
+                .await
+                .expect("model B refreshed")
+                .is_default
+        );
+        repository
+            .delete_provider(&second.id)
+            .await
+            .expect("delete provider");
+        assert!(repository.get_model(&b.id).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn duplicate_provider_model_is_rejected_and_dimensions_are_normalized() {
+        let (_directory, repository) = repository().await;
+        let provider = repository
+            .create_provider("A", "https://a.example/v1", AiApiFormat::Responses, "key")
+            .await
+            .expect("provider");
+        let mut config = AiModelConfig {
+            embedding_dimensions: vec![1536, 768, 1536],
+            ..Default::default()
+        };
+        crate::modules::ai::domain::validate_model_input(
+            "embed",
+            "Embed",
+            AiModelCategory::Embedding,
+            &mut config,
+        )
+        .expect("valid config");
+        let model = repository
+            .create_model(
+                &provider.id,
+                "embed",
+                "Embed",
+                AiModelCategory::Embedding,
+                false,
+                &config,
+            )
+            .await
+            .expect("model");
+        assert_eq!(model.config.embedding_dimensions, vec![768, 1536]);
+        assert!(
+            repository
+                .create_model(
+                    &provider.id,
+                    "embed",
+                    "Again",
+                    AiModelCategory::Embedding,
+                    false,
+                    &config
+                )
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn reorder_is_scope_complete_and_default_fallback_uses_first_model() {
+        let (_directory, repository) = repository().await;
+        let provider = repository
+            .create_provider("A", "https://a.example/v1", AiApiFormat::Responses, "key")
+            .await
+            .expect("provider");
+        let config = AiModelConfig::default();
+        let first = repository
+            .create_model(
+                &provider.id,
+                "first",
+                "First",
+                AiModelCategory::Text,
+                false,
+                &config,
+            )
+            .await
+            .expect("first model");
+        let second = repository
+            .create_model(
+                &provider.id,
+                "second",
+                "Second",
+                AiModelCategory::Text,
+                false,
+                &config,
+            )
+            .await
+            .expect("second model");
+
+        assert!(
+            repository
+                .reorder_models(AiModelPurpose::Chat, std::slice::from_ref(&first.id))
+                .await
+                .is_err()
+        );
+        repository
+            .reorder_models(AiModelPurpose::Chat, &[second.id.clone(), first.id.clone()])
+            .await
+            .expect("reorder models");
+        assert_eq!(
+            repository
+                .resolve_model(AiModelPurpose::Chat, None)
+                .await
+                .expect("fallback model")
+                .id,
+            second.id
+        );
+    }
+}
