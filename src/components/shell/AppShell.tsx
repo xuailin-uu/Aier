@@ -10,6 +10,7 @@ import { NavLink, Outlet, useLocation } from "react-router-dom";
 
 import { useUiStore, type ThemePreference } from "../../stores/ui-store";
 import { navigationGroups, routeLabels, workbenchItem } from "./navigation";
+import { ThemeSwitcher } from "./ThemeSwitcher";
 
 type ResolvedTheme = Exclude<ThemePreference, "system">;
 
@@ -151,6 +152,7 @@ export function AppShell() {
               <Settings size={17} aria-hidden="true" />
               {!sidebarCollapsed && <span>设置</span>}
             </NavLink>
+            <ThemeSwitcher />
           </div>
           </aside>
         )}
