@@ -27,6 +27,10 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+::selection {
+  background: var(--selection);
+}
+
 button,
 a {
   font: inherit;
@@ -1366,15 +1370,15 @@ a:focus-visible {
 
 .terminal-tab.has-session-color {
   color: var(--foreground);
-  background: color-mix(in oklch, var(--session-accent) 18%, var(--card));
+  background: color-mix(in oklab, var(--session-accent) 18%, var(--card));
 }
 
 .terminal-tab.has-session-color:hover {
-  background: color-mix(in oklch, var(--session-accent) 25%, var(--card));
+  background: color-mix(in oklab, var(--session-accent) 25%, var(--card));
 }
 
 .terminal-tab.has-session-color.is-active {
-  background: color-mix(in oklch, var(--session-accent) 32%, var(--card));
+  background: color-mix(in oklab, var(--session-accent) 32%, var(--card));
 }
 
 .terminal-tab.is-active::after {
@@ -1477,8 +1481,8 @@ a:focus-visible {
 }
 
 .session-color-swatch:not(.terminal-tab--none) {
-  border-color: color-mix(in oklch, var(--session-accent) 70%, var(--border));
-  background: color-mix(in oklch, var(--session-accent) 42%, var(--card));
+  border-color: color-mix(in oklab, var(--session-accent) 70%, var(--border));
+  background: color-mix(in oklab, var(--session-accent) 42%, var(--card));
 }
 
 .terminal-toolbar {
@@ -1787,7 +1791,7 @@ a:focus-visible {
   border-radius: var(--radius-sm);
   color: var(--popover-foreground);
   background: var(--popover);
-  box-shadow: var(--shadow-popover, 0 8px 24px var(--overlay));
+  box-shadow: var(--shadow-popover);
 }
 
 .terminal-history-popover__heading {
@@ -1888,7 +1892,7 @@ a:focus-visible {
 }
 
 .terminal-pane__xterm .xterm .xterm-viewport::-webkit-scrollbar-thumb {
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-full);
   background: color-mix(in oklch, var(--muted-foreground) 55%, transparent);
 }
 
@@ -2270,7 +2274,7 @@ a:focus-visible {
   min-height: 2.25rem;
   flex: 0 0 auto;
   border-bottom: 1px solid var(--border);
-  background: var(--muted);
+  background: var(--table-header);
 }
 
 .file-table__sort {
@@ -2329,9 +2333,13 @@ a:focus-visible {
   background: color-mix(in oklch, var(--muted) 46%, var(--card));
 }
 
-.file-row:hover,
-.file-row.is-selected {
-  background: color-mix(in oklch, var(--accent) 84%, var(--card));
+.file-row:hover {
+  background: var(--table-row-hover);
+}
+
+.file-row.is-selected,
+.file-row.is-selected:hover {
+  background: var(--table-row-selected);
 }
 
 .file-row__name,
@@ -2493,7 +2501,7 @@ a:focus-visible {
   border-radius: var(--radius-sm);
   color: var(--popover-foreground);
   background: var(--popover);
-  box-shadow: var(--shadow-popover, 0 8px 24px var(--overlay));
+  box-shadow: var(--shadow-popover);
 }
 
 .context-menu__item {
@@ -2550,7 +2558,7 @@ a:focus-visible {
   border: 1px solid var(--border);
   color: var(--popover-foreground);
   background: var(--popover);
-  box-shadow: var(--shadow-dialog, 0 18px 48px var(--overlay));
+  box-shadow: var(--shadow-dialog);
 }
 
 .dialog-content {
@@ -2741,7 +2749,7 @@ a:focus-visible {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--card);
+  background: var(--code-background);
 }
 
 .text-editor__codemirror,

@@ -71,8 +71,8 @@ const MAX_OPEN_TEXT_FILES = 12;
 const editorTheme = EditorView.theme({
   "&": {
     height: "100%",
-    color: "var(--foreground)",
-    backgroundColor: "var(--card)",
+    color: "var(--code-foreground)",
+    backgroundColor: "var(--code-background)",
     fontSize: "13px",
   },
   ".cm-scroller": {
@@ -92,6 +92,9 @@ const editorTheme = EditorView.theme({
   },
   ".cm-activeLine, .cm-activeLineGutter": {
     backgroundColor: "var(--accent)",
+  },
+  ".cm-selectionBackground": {
+    backgroundColor: "var(--selection) !important",
   },
   "&.cm-focused": {
     outline: "none",
