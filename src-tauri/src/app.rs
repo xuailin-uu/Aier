@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +17,16 @@ use crate::tasks::TaskRegistry;
 
 const APP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_BLOCKING_OPERATIONS: usize = 4;
+
+fn block_on_with_timeout<F>(
+    timeout: Duration,
+    future: F,
+) -> Result<F::Output, tokio::time::error::Elapsed>
+where
+    F: Future,
+{
+    tauri::async_runtime::block_on(async move { tokio::time::timeout(timeout, future).await })
+}
 
 pub struct AppState {
     pub persistence: Persistence,
@@ -68,13 +79,25 @@ impl AppState {
         self.tasks.cancel_all();
         let remaining = deadline.saturating_duration_since(Instant::now());
         let close_result = (!remaining.is_zero()).then(|| {
-            tauri::async_runtime::block_on(tokio::time::timeout(remaining, async {
+            block_on_with_timeout(remaining, async {
                 self.ai_chat.wait_for_shutdown().await;
                 self.persistence.close().await;
-            }))
+            })
         });
         if close_result.is_none_or(|result| result.is_err()) {
             tracing::error!("chat tasks or database exceeded application shutdown deadline");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shutdown_timeout_is_created_inside_the_tauri_runtime() {
+        let result = block_on_with_timeout(Duration::from_secs(1), async { 42 });
+
+        assert_eq!(result.expect("immediate future should finish"), 42);
     }
 }
