@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-subscribe-ai-chat-task"
+description = "Enables the subscribe_ai_chat_task command without any pre-configured scope."
+commands.allow = ["subscribe_ai_chat_task"]
+
+[[permission]]
+identifier = "deny-subscribe-ai-chat-task"
+description = "Denies the subscribe_ai_chat_task command without any pre-configured scope."
+commands.deny = ["subscribe_ai_chat_task"]

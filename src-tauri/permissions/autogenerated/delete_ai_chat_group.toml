@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-ai-chat-group"
+description = "Enables the delete_ai_chat_group command without any pre-configured scope."
+commands.allow = ["delete_ai_chat_group"]
+
+[[permission]]
+identifier = "deny-delete-ai-chat-group"
+description = "Denies the delete_ai_chat_group command without any pre-configured scope."
+commands.deny = ["delete_ai_chat_group"]

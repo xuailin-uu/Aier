@@ -1,0 +1,210 @@
+use crate::app::AppState;
+use crate::contracts::EmptyResponse;
+use crate::error::AppResult;
+use crate::modules::ai::chat::*;
+use tauri::State;
+use tauri::ipc::Channel;
+#[tauri::command]
+#[specta::specta]
+pub async fn list_ai_chat_groups(state: State<'_, AppState>) -> AppResult<Vec<AiChatGroup>> {
+    state.ai_chat.groups().await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn create_ai_chat_group(
+    state: State<'_, AppState>,
+    request: CreateAiChatGroupRequest,
+) -> AppResult<AiChatGroup> {
+    state.ai_chat.create_group(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_ai_chat_group(
+    state: State<'_, AppState>,
+    request: RenameAiChatGroupRequest,
+) -> AppResult<AiChatGroup> {
+    state.ai_chat.rename_group(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_ai_chat_group(
+    state: State<'_, AppState>,
+    request: AiChatGroupIdRequest,
+) -> AppResult<EmptyResponse> {
+    state.ai_chat.delete_group(&request.group_id).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn list_ai_chat_conversations(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<AiChatConversation>> {
+    state.ai_chat.conversations().await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn create_ai_chat_conversation(
+    state: State<'_, AppState>,
+    request: CreateAiChatConversationRequest,
+) -> AppResult<AiChatConversation> {
+    if request.model_config_id.is_some() {
+        state
+            .ai
+            .resolve_chat_model(request.model_config_id.as_deref())
+            .await?;
+    }
+    state.ai_chat.create_conversation(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_ai_chat_conversation(
+    state: State<'_, AppState>,
+    request: RenameAiChatConversationRequest,
+) -> AppResult<AiChatConversation> {
+    state
+        .ai_chat
+        .update_conversation(
+            &request.conversation_id,
+            Some(request.title),
+            None,
+            None,
+            None,
+        )
+        .await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn move_ai_chat_conversation(
+    state: State<'_, AppState>,
+    request: MoveAiChatConversationRequest,
+) -> AppResult<AiChatConversation> {
+    state
+        .ai_chat
+        .update_conversation(
+            &request.conversation_id,
+            None,
+            Some(request.group_id),
+            None,
+            None,
+        )
+        .await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn set_ai_chat_conversation_pinned(
+    state: State<'_, AppState>,
+    request: SetAiChatConversationPinnedRequest,
+) -> AppResult<AiChatConversation> {
+    state
+        .ai_chat
+        .update_conversation(
+            &request.conversation_id,
+            None,
+            None,
+            Some(request.is_pinned),
+            None,
+        )
+        .await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn set_ai_chat_conversation_model(
+    state: State<'_, AppState>,
+    request: SetAiChatConversationModelRequest,
+) -> AppResult<AiChatConversation> {
+    if request.model_config_id.is_some() {
+        state
+            .ai
+            .resolve_chat_model(request.model_config_id.as_deref())
+            .await?;
+    }
+    state
+        .ai_chat
+        .update_conversation(
+            &request.conversation_id,
+            None,
+            None,
+            None,
+            Some(request.model_config_id),
+        )
+        .await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_ai_chat_conversation(
+    state: State<'_, AppState>,
+    request: AiChatConversationIdRequest,
+) -> AppResult<EmptyResponse> {
+    state
+        .ai_chat
+        .delete_conversation(&request.conversation_id)
+        .await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn list_ai_chat_messages(
+    state: State<'_, AppState>,
+    request: ListAiChatMessagesRequest,
+) -> AppResult<Vec<AiChatMessage>> {
+    state.ai_chat.messages(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn append_ai_chat_message(
+    state: State<'_, AppState>,
+    request: AppendAiChatMessageRequest,
+) -> AppResult<AiChatMessage> {
+    state.ai_chat.append_message(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn upload_ai_chat_attachment(
+    state: State<'_, AppState>,
+    request: UploadAiChatAttachmentRequest,
+) -> AppResult<AiChatAttachment> {
+    state.ai_chat.upload_attachment(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_ai_chat_attachment(
+    state: State<'_, AppState>,
+    request: RemoveAiChatAttachmentRequest,
+) -> AppResult<EmptyResponse> {
+    state
+        .ai_chat
+        .remove_attachment(&request.attachment_id)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_ai_chat_generation(
+    state: State<'_, AppState>,
+    request: StartAiChatGenerationRequest,
+    on_event: Channel<AiChatStreamEvent>,
+) -> AppResult<AiChatTask> {
+    state
+        .ai_chat
+        .start_generation(state.ai.clone(), request, on_event)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn subscribe_ai_chat_task(
+    state: State<'_, AppState>,
+    request: SubscribeAiChatTaskRequest,
+    on_event: Channel<AiChatStreamEvent>,
+) -> AppResult<AiChatTask> {
+    state.ai_chat.subscribe(request, on_event).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_ai_chat_task(
+    state: State<'_, AppState>,
+    request: CancelAiChatTaskRequest,
+) -> AppResult<AiChatTask> {
+    state.ai_chat.cancel_task(&request.task_id).await
+}

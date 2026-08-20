@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remove-ai-chat-attachment"
+description = "Enables the remove_ai_chat_attachment command without any pre-configured scope."
+commands.allow = ["remove_ai_chat_attachment"]
+
+[[permission]]
+identifier = "deny-remove-ai-chat-attachment"
+description = "Denies the remove_ai_chat_attachment command without any pre-configured scope."
+commands.deny = ["remove_ai_chat_attachment"]

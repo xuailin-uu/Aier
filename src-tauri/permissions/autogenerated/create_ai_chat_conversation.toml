@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-ai-chat-conversation"
+description = "Enables the create_ai_chat_conversation command without any pre-configured scope."
+commands.allow = ["create_ai_chat_conversation"]
+
+[[permission]]
+identifier = "deny-create-ai-chat-conversation"
+description = "Denies the create_ai_chat_conversation command without any pre-configured scope."
+commands.deny = ["create_ai_chat_conversation"]

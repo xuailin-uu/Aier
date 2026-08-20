@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rename-ai-chat-conversation"
+description = "Enables the rename_ai_chat_conversation command without any pre-configured scope."
+commands.allow = ["rename_ai_chat_conversation"]
+
+[[permission]]
+identifier = "deny-rename-ai-chat-conversation"
+description = "Denies the rename_ai_chat_conversation command without any pre-configured scope."
+commands.deny = ["rename_ai_chat_conversation"]

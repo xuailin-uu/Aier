@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-ai-chat-group"
+description = "Enables the create_ai_chat_group command without any pre-configured scope."
+commands.allow = ["create_ai_chat_group"]
+
+[[permission]]
+identifier = "deny-create-ai-chat-group"
+description = "Denies the create_ai_chat_group command without any pre-configured scope."
+commands.deny = ["create_ai_chat_group"]

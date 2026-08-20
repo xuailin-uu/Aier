@@ -16,6 +16,24 @@ export const commands = {
 	updateAiModel: (request: UpdateAiModelRequest) => typedError<AiModel, AppErrorDto>(__TAURI_INVOKE("update_ai_model", { request })),
 	deleteAiModel: (request: AiModelIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_model", { request })),
 	reorderAiModels: (request: ReorderAiModelsRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reorder_ai_models", { request })),
+	listAiChatGroups: () => typedError<AiChatGroup[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_groups")),
+	createAiChatGroup: (request: CreateAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_group", { request })),
+	renameAiChatGroup: (request: RenameAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_group", { request })),
+	deleteAiChatGroup: (request: AiChatGroupIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_group", { request })),
+	listAiChatConversations: () => typedError<AiChatConversation[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_conversations")),
+	createAiChatConversation: (request: CreateAiChatConversationRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_conversation", { request })),
+	renameAiChatConversation: (request: RenameAiChatConversationRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_conversation", { request })),
+	moveAiChatConversation: (request: MoveAiChatConversationRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("move_ai_chat_conversation", { request })),
+	setAiChatConversationPinned: (request: SetAiChatConversationPinnedRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_pinned", { request })),
+	setAiChatConversationModel: (request: SetAiChatConversationModelRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_model", { request })),
+	deleteAiChatConversation: (request: AiChatConversationIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_conversation", { request })),
+	listAiChatMessages: (request: ListAiChatMessagesRequest) => typedError<AiChatMessage[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_messages", { request })),
+	appendAiChatMessage: (request: AppendAiChatMessageRequest) => typedError<AiChatMessage, AppErrorDto>(__TAURI_INVOKE("append_ai_chat_message", { request })),
+	uploadAiChatAttachment: (request: UploadAiChatAttachmentRequest) => typedError<AiChatAttachment, AppErrorDto>(__TAURI_INVOKE("upload_ai_chat_attachment", { request })),
+	removeAiChatAttachment: (request: RemoveAiChatAttachmentRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("remove_ai_chat_attachment", { request })),
+	startAiChatGeneration: (request: StartAiChatGenerationRequest, onEvent: Channel<AiChatStreamEvent>) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("start_ai_chat_generation", { request, onEvent })),
+	subscribeAiChatTask: (request: SubscribeAiChatTaskRequest, onEvent: Channel<AiChatStreamEvent>) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("subscribe_ai_chat_task", { request, onEvent })),
+	cancelAiChatTask: (request: CancelAiChatTaskRequest) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("cancel_ai_chat_task", { request })),
 	listTerminalProfiles: () => typedError<ShellProfile[], AppErrorDto>(__TAURI_INVOKE("list_terminal_profiles")),
 	restoreTerminalWorkspace: () => typedError<{
 	schemaVersion: number,
@@ -54,6 +72,87 @@ export const commands = {
 
 /* Types */
 export type AiApiFormat = "chatCompletions" | "responses";
+
+export type AiChatAttachment = {
+	id: string,
+	messageId: string | null,
+	fileName: string,
+	mediaType: string,
+	byteSize: number,
+	kind: AiChatAttachmentKind,
+	createdAt: string,
+};
+
+export type AiChatAttachmentKind = "image" | "text";
+
+export type AiChatConversation = {
+	id: string,
+	groupId: string | null,
+	title: string,
+	modelConfigId: string | null,
+	isPinned: boolean,
+	messageCount: number,
+	createdAt: string,
+	updatedAt: string,
+};
+
+export type AiChatConversationIdRequest = {
+	conversationId: string,
+};
+
+export type AiChatGroup = {
+	id: string,
+	name: string,
+	sortOrder: number,
+	createdAt: string,
+	updatedAt: string,
+};
+
+export type AiChatGroupIdRequest = {
+	groupId: string,
+};
+
+export type AiChatMessage = {
+	id: string,
+	conversationId: string,
+	sequence: number,
+	role: AiChatRole,
+	status: AiChatMessageStatus,
+	content: string,
+	attachments: AiChatAttachment[],
+	usage: AiChatUsage,
+	createdAt: string,
+	updatedAt: string,
+};
+
+export type AiChatMessageStatus = "streaming" | "completed" | "cancelled" | "failed";
+
+export type AiChatRole = "user" | "assistant";
+
+export type AiChatStreamEvent = {
+	taskId: string,
+	conversationId: string,
+	payload: AiChatStreamPayload,
+};
+
+export type AiChatStreamPayload = { type: "started"; task: AiChatTask } | { type: "textDelta"; delta: string; snapshot: boolean } | { type: "contextTrimmed"; turns: number } | { type: "usage"; usage: AiChatUsage } | { type: "completed"; message: AiChatMessage } | { type: "cancelled"; message: AiChatMessage } | { type: "failed"; code: string; message: string; retryable: boolean } | { type: "titleUpdated"; title: string };
+
+export type AiChatTask = {
+	taskId: string,
+	conversationId: string,
+	userMessageId: string,
+	assistantMessageId: string,
+	status: AiChatTaskStatus,
+};
+
+export type AiChatTaskStatus = "running" | "cancelling" | "completed" | "cancelled" | "failed";
+
+export type AiChatUsage = {
+	inputTokens: number | null,
+	outputTokens: number | null,
+	contextLimit: number | null,
+	trimmedTurns: number,
+};
 
 export type AiModel = {
 	id: string,
@@ -131,10 +230,20 @@ export type AppErrorDto = {
 	field: string | null,
 };
 
+export type AppendAiChatMessageRequest = {
+	conversationId: string,
+	role: AiChatRole,
+	content: string,
+};
+
 export type BuiltInToolKind = "webSearch" | "webExtractor" | "codeInterpreter";
 
 export type CalculateDirectorySizeRequest = {
 	entryRef: string,
+};
+
+export type CancelAiChatTaskRequest = {
+	taskId: string,
 };
 
 export type ChangeTerminalDirectoryRequest = {
@@ -160,6 +269,15 @@ export type CommandBlock = {
 };
 
 export type CommandBlockState = "running" | "succeeded" | "failed" | "interrupted" | "completedUnknown";
+
+export type CreateAiChatConversationRequest = {
+	title: string | null,
+	modelConfigId: string | null,
+};
+
+export type CreateAiChatGroupRequest = {
+	name: string,
+};
 
 export type CreateAiModelRequest = {
 	providerId: string,
@@ -315,6 +433,12 @@ export type GenerationDefaults = {
 
 export type JsonValue = null | boolean | number | null | string | JsonValue[] | { [key in string]: JsonValue };
 
+export type ListAiChatMessagesRequest = {
+	conversationId: string,
+	beforeSequence: number | null,
+	limit: number,
+};
+
 export type ListDirectoryEntriesRequest = {
 	directoryRef: string,
 };
@@ -322,6 +446,11 @@ export type ListDirectoryEntriesRequest = {
 export type ListTerminalCommandBlocksRequest = {
 	paneId: string,
 	limit: number,
+};
+
+export type MoveAiChatConversationRequest = {
+	conversationId: string,
+	groupId: string | null,
 };
 
 export type OpenDirectoryScopeRequest = {
@@ -348,6 +477,20 @@ export type RecordTerminalCommandRequest = {
 
 export type RemoteAiModel = {
 	id: string,
+};
+
+export type RemoveAiChatAttachmentRequest = {
+	attachmentId: string,
+};
+
+export type RenameAiChatConversationRequest = {
+	conversationId: string,
+	title: string,
+};
+
+export type RenameAiChatGroupRequest = {
+	groupId: string,
+	name: string,
 };
 
 export type RenameEntryRequest = {
@@ -400,6 +543,16 @@ export type SemanticParameter = "thinkingEnabled" | "thinkingBudgetTokens" | "re
 
 export type SessionColor = "none" | "blue" | "cyan" | "green" | "amber" | "purple" | "rose";
 
+export type SetAiChatConversationModelRequest = {
+	conversationId: string,
+	modelConfigId: string | null,
+};
+
+export type SetAiChatConversationPinnedRequest = {
+	conversationId: string,
+	isPinned: boolean,
+};
+
 export type ShellCapabilities = {
 	commandBlocks: boolean,
 	cwdTracking: boolean,
@@ -419,6 +572,12 @@ export type ShellProfile = {
 	capabilities: ShellCapabilities,
 };
 
+export type StartAiChatGenerationRequest = {
+	conversationId: string,
+	content: string,
+	attachmentIds: string[],
+};
+
 export type StartTerminalSessionRequest = {
 	paneId: string,
 	shellKind: ShellKind,
@@ -432,6 +591,10 @@ export type StartTerminalSessionResponse = {
 	taskId: string,
 	initialCwd: string | null,
 	capabilities: ShellCapabilities,
+};
+
+export type SubscribeAiChatTaskRequest = {
+	conversationId: string,
 };
 
 export type TerminalPaneSnapshot = {
@@ -505,6 +668,13 @@ export type UpdateAiProviderRequest = {
 	baseUrl: string,
 	apiFormat: AiApiFormat,
 	apiKeyChange: ApiKeyChange,
+};
+
+export type UploadAiChatAttachmentRequest = {
+	conversationId: string,
+	fileName: string,
+	mediaType: string,
+	dataBase64: string,
 };
 
 export type WriteTerminalInputRequest = {

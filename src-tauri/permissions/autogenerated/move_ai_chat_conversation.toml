@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-move-ai-chat-conversation"
+description = "Enables the move_ai_chat_conversation command without any pre-configured scope."
+commands.allow = ["move_ai_chat_conversation"]
+
+[[permission]]
+identifier = "deny-move-ai-chat-conversation"
+description = "Denies the move_ai_chat_conversation command without any pre-configured scope."
+commands.deny = ["move_ai_chat_conversation"]

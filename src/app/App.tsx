@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 
 import { AppShell } from "../components/shell";
@@ -27,16 +27,31 @@ const AiModelsPage = lazy(() =>
   })),
 );
 
+const AiChatPage = lazy(() =>
+  import("../features/ai-chat").then((module) => ({ default: module.AiChatPage })),
+);
+
 function SettingsRouteFallback() {
   return <div className="route-loading">正在加载设置…</div>;
 }
 
 export function App() {
+  useEffect(() => {
+    const preventWebContextMenu = (event: MouseEvent) => {
+      event.preventDefault();
+    };
+
+    document.addEventListener("contextmenu", preventWebContextMenu, { capture: true });
+    return () => {
+      document.removeEventListener("contextmenu", preventWebContextMenu, { capture: true });
+    };
+  }, []);
+
   return (
     <Routes>
       <Route element={<AppShell />}>
         <Route path="/workbench" element={<WorkbenchPage />} />
-        <Route path="/ai/chat" element={<PlaceholderPage routeKey="ai-chat" />} />
+        <Route path="/ai/chat" element={<Suspense fallback={<div className="route-loading">正在加载 AI 对话…</div>}><AiChatPage /></Suspense>} />
         <Route path="/ai/image" element={<PlaceholderPage routeKey="ai-image" />} />
         <Route path="/ai/prompt" element={<PlaceholderPage routeKey="prompt" />} />
         <Route

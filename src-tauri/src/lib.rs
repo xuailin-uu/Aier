@@ -23,6 +23,14 @@ use commands::ai::{
     fetch_ai_provider_models, list_ai_models, list_ai_providers, preview_delete_ai_provider,
     reorder_ai_models, test_ai_provider, update_ai_model, update_ai_provider,
 };
+use commands::ai_chat::{
+    append_ai_chat_message, cancel_ai_chat_task, create_ai_chat_conversation, create_ai_chat_group,
+    delete_ai_chat_conversation, delete_ai_chat_group, list_ai_chat_conversations,
+    list_ai_chat_groups, list_ai_chat_messages, move_ai_chat_conversation,
+    remove_ai_chat_attachment, rename_ai_chat_conversation, rename_ai_chat_group,
+    set_ai_chat_conversation_model, set_ai_chat_conversation_pinned, start_ai_chat_generation,
+    subscribe_ai_chat_task, upload_ai_chat_attachment,
+};
 use commands::file_browser::{
     calculate_directory_size, copy_entries, create_directory, create_file,
     format_entry_for_terminal, list_directory_entries, list_file_recoveries, move_entries,
@@ -54,6 +62,24 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             update_ai_model,
             delete_ai_model,
             reorder_ai_models,
+            list_ai_chat_groups,
+            create_ai_chat_group,
+            rename_ai_chat_group,
+            delete_ai_chat_group,
+            list_ai_chat_conversations,
+            create_ai_chat_conversation,
+            rename_ai_chat_conversation,
+            move_ai_chat_conversation,
+            set_ai_chat_conversation_pinned,
+            set_ai_chat_conversation_model,
+            delete_ai_chat_conversation,
+            list_ai_chat_messages,
+            append_ai_chat_message,
+            upload_ai_chat_attachment,
+            remove_ai_chat_attachment,
+            start_ai_chat_generation,
+            subscribe_ai_chat_task,
+            cancel_ai_chat_task,
             list_terminal_profiles,
             restore_terminal_workspace,
             save_terminal_workspace,
@@ -110,7 +136,9 @@ pub fn run() -> tauri::Result<()> {
             let persistence = tauri::async_runtime::block_on(Persistence::initialize(
                 &app_data.join("tools-desktop.sqlite3"),
             ));
-            app.manage(AppState::new(persistence)?);
+            let state = AppState::new(persistence, &app_data)?;
+            tauri::async_runtime::block_on(state.ai_chat.recover_interrupted())?;
+            app.manage(state);
             Ok(())
         })
         .build(tauri::generate_context!())?;
