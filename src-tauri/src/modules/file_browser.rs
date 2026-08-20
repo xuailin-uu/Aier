@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 #[cfg(windows)]
 use std::process::Command;
@@ -14,16 +15,19 @@ use tokio_util::sync::CancellationToken;
 
 use crate::contracts::{
     DirectoryEntry, DirectoryListing, DirectoryLocation, DirectoryScope, DirectorySize,
-    FileConflictStrategy, FileMutationResult, FileProviderKind, FormattedTerminalPath, ShellKind,
+    FileConflictStrategy, FileMutationResult, FileProviderKind, FormattedTerminalPath,
+    SaveTextFileRequest, SaveTextFileResponse, ShellKind, TextFileContent, TextFileEncoding,
     TransferEntriesRequest,
 };
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::modules::terminal::TerminalService;
+use crate::modules::windows_path::{is_unc_path, normalize_wsl_unc_path};
 
 const MAX_DIRECTORY_ENTRIES: usize = 50_000;
 const MAX_ENTRY_HANDLES: usize = 65_536;
 const MAX_DIRECTORY_SIZE_ENTRIES: usize = 100_000;
 const DIRECTORY_SIZE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_TEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct FileBrowserService {
@@ -267,6 +271,134 @@ impl FileBrowserService {
             return Err(AppErrorDto::new("file.not_directory", "所选项目不是目录"));
         }
         calculate_directory_size_bounded(&scope, &directory)
+    }
+
+    pub fn read_text_file(&self, entry_ref: &str) -> AppResult<TextFileContent> {
+        let (handle, scope) = self.resolve(entry_ref)?;
+        let path = validate_in_scope(&scope, &handle.path, true)?;
+        let mut file = fs::File::open(&path).app_error("file.read_failed", "无法读取文本文件")?;
+        let before = file
+            .metadata()
+            .app_error("file.metadata_failed", "无法读取文件属性")?;
+        validate_text_file_metadata(&before)?;
+        let before_revision = text_file_metadata_revision(&before);
+        let mut bytes = Vec::with_capacity(
+            usize::try_from(before.len().min(MAX_TEXT_FILE_BYTES)).unwrap_or_default(),
+        );
+        (&mut file)
+            .take(MAX_TEXT_FILE_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .app_error("file.read_failed", "无法读取文本文件")?;
+        if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
+            return Err(AppErrorDto::new(
+                "file.text_too_large",
+                "文本编辑器仅支持不超过 4MB 的文件",
+            ));
+        }
+        let after = file
+            .metadata()
+            .app_error("file.metadata_failed", "无法读取文件属性")?;
+        if text_file_metadata_revision(&after) != before_revision {
+            return Err(AppErrorDto::new(
+                "file.changed_during_read",
+                "文件在读取过程中已被其他程序修改，请重新打开",
+            ));
+        }
+        let (encoding, content_bytes) = if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+            (TextFileEncoding::Utf8Bom, &bytes[3..])
+        } else {
+            (TextFileEncoding::Utf8, bytes.as_slice())
+        };
+        if content_bytes.contains(&0) {
+            return Err(AppErrorDto::new(
+                "file.binary_not_supported",
+                "该文件包含二进制内容，无法使用文本编辑器打开",
+            ));
+        }
+        let content = String::from_utf8(content_bytes.to_vec()).map_err(|_| {
+            AppErrorDto::new("file.encoding_not_supported", "当前仅支持 UTF-8 文本文件")
+        })?;
+        Ok(TextFileContent {
+            content,
+            encoding,
+            revision: text_file_revision(&after, &bytes),
+        })
+    }
+
+    pub fn save_text_file(&self, request: SaveTextFileRequest) -> AppResult<SaveTextFileResponse> {
+        let (handle, scope) = self.resolve(&request.entry_ref)?;
+        let path = validate_in_scope(&scope, &handle.path, true)?;
+        let mut bytes = Vec::with_capacity(request.content.len().saturating_add(3));
+        if request.encoding == TextFileEncoding::Utf8Bom {
+            bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
+        }
+        if request.content.contains('\0') {
+            return Err(AppErrorDto::new(
+                "file.binary_not_supported",
+                "文本内容不能包含二进制空字符",
+            ));
+        }
+        bytes.extend_from_slice(request.content.as_bytes());
+        if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
+            return Err(AppErrorDto::new(
+                "file.text_too_large",
+                "文本编辑器仅支持不超过 4MB 的文件",
+            ));
+        }
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .app_error("file.write_failed", "无法打开文本文件进行保存")?;
+        let current = file
+            .metadata()
+            .app_error("file.metadata_failed", "无法读取文件属性")?;
+        validate_text_file_metadata(&current)?;
+        let current_metadata_revision = text_file_metadata_revision(&current);
+        let mut current_bytes = Vec::with_capacity(
+            usize::try_from(current.len().min(MAX_TEXT_FILE_BYTES)).unwrap_or_default(),
+        );
+        (&mut file)
+            .take(MAX_TEXT_FILE_BYTES.saturating_add(1))
+            .read_to_end(&mut current_bytes)
+            .app_error("file.read_failed", "无法验证保存前的文件内容")?;
+        if current_bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
+            return Err(AppErrorDto::new(
+                "file.text_too_large",
+                "文本编辑器仅支持不超过 4MB 的文件",
+            ));
+        }
+        let current_after_read = file
+            .metadata()
+            .app_error("file.metadata_failed", "无法读取文件属性")?;
+        if text_file_metadata_revision(&current_after_read) != current_metadata_revision {
+            return Err(AppErrorDto::new(
+                "file.save_conflict",
+                "文件在保存前已被其他程序修改，请重新打开",
+            ));
+        }
+        if text_file_revision(&current_after_read, &current_bytes) != request.expected_revision {
+            return Err(AppErrorDto::new(
+                "file.save_conflict",
+                "文件已被其他程序修改，请重新打开后再保存",
+            ));
+        }
+        file.seek(SeekFrom::Start(0))
+            .app_error("file.write_failed", "无法定位文本文件写入位置")?;
+        file.set_len(0)
+            .app_error("file.write_failed", "无法清空原文件内容")?;
+        file.write_all(&bytes)
+            .app_error("file.write_failed", "无法写入文本文件")?;
+        file.sync_data()
+            .app_error("file.write_failed", "无法完成文本文件保存")?;
+        let saved = file
+            .metadata()
+            .app_error("file.metadata_failed", "无法读取保存后的文件属性")?;
+        Ok(SaveTextFileResponse {
+            revision: text_file_revision(&saved, &bytes),
+            modified_at: saved.modified().ok().map(system_time_to_string),
+            size_bytes: i64::try_from(saved.len()).unwrap_or(i64::MAX),
+        })
     }
 
     pub fn create_file(&self, parent_ref: &str, name: &str) -> AppResult<DirectoryEntry> {
@@ -677,8 +809,7 @@ impl FileBrowserService {
 }
 
 fn provider_for(path: &Path) -> FileProviderKind {
-    let raw = path.to_string_lossy().to_ascii_lowercase();
-    if raw.starts_with(r"\\wsl.localhost\") || raw.starts_with(r"\\wsl$\") {
+    if normalize_wsl_unc_path(path).is_some() {
         FileProviderKind::Wsl
     } else {
         FileProviderKind::Windows
@@ -688,7 +819,10 @@ fn provider_for(path: &Path) -> FileProviderKind {
 fn browser_scope_root(directory: &Path, provider: FileProviderKind) -> AppResult<PathBuf> {
     let candidate = match provider {
         FileProviderKind::Wsl => {
-            let normalized = directory.to_string_lossy().replace('\\', "/");
+            let normalized_path = normalize_wsl_unc_path(directory).ok_or_else(|| {
+                AppErrorDto::new("file.path_conversion_failed", "无法解析 WSL 根目录")
+            })?;
+            let normalized = normalized_path.to_string_lossy().replace('\\', "/");
             let mut parts = normalized.split('/').filter(|part| !part.is_empty());
             let host = parts.next().unwrap_or_default();
             let distribution = parts.next().unwrap_or_default();
@@ -736,7 +870,10 @@ fn resolve_user_directory_path(
 }
 
 fn wsl_absolute_path(scope_root: &Path, requested: &str) -> AppResult<PathBuf> {
-    let normalized_root = scope_root.to_string_lossy().replace('\\', "/");
+    let normalized_root = normalize_wsl_unc_path(scope_root)
+        .ok_or_else(|| AppErrorDto::new("file.path_conversion_failed", "无法解析 WSL 目录路径"))?
+        .to_string_lossy()
+        .replace('\\', "/");
     let mut parts = normalized_root.split('/').filter(|part| !part.is_empty());
     let host = parts.next().unwrap_or_default();
     let distribution = parts.next().unwrap_or_default();
@@ -845,9 +982,11 @@ fn calculate_directory_size_bounded(
 }
 
 fn validate_existing_directory(path: &Path) -> AppResult<PathBuf> {
-    reject_device_or_remote_path(path)?;
-    let canonical = dunce::canonicalize(path)
+    let candidate = normalize_wsl_unc_path(path).unwrap_or_else(|| path.to_path_buf());
+    reject_device_or_remote_path(&candidate)?;
+    let canonical = dunce::canonicalize(&candidate)
         .map_err(|_| AppErrorDto::new("file.directory_not_found", "目录不存在或无法访问"))?;
+    let canonical = normalize_wsl_unc_path(&canonical).unwrap_or(canonical);
     if !canonical.is_dir() {
         return Err(AppErrorDto::new("file.not_directory", "所选路径不是目录"));
     }
@@ -859,9 +998,10 @@ fn validate_in_scope(
     path: &Path,
     allow_scope_root: bool,
 ) -> AppResult<PathBuf> {
-    reject_device_or_remote_path(path)?;
+    let candidate = normalize_wsl_unc_path(path).unwrap_or_else(|| path.to_path_buf());
+    reject_device_or_remote_path(&candidate)?;
     let metadata =
-        fs::symlink_metadata(path).app_error("file.not_found", "项目不存在或无法访问")?;
+        fs::symlink_metadata(&candidate).app_error("file.not_found", "项目不存在或无法访问")?;
     if is_reparse_point(&metadata) {
         return Err(AppErrorDto::new(
             "file.reparse_point_denied",
@@ -869,7 +1009,8 @@ fn validate_in_scope(
         ));
     }
     let canonical =
-        dunce::canonicalize(path).app_error("file.not_found", "项目不存在或无法访问")?;
+        dunce::canonicalize(&candidate).app_error("file.not_found", "项目不存在或无法访问")?;
+    let canonical = normalize_wsl_unc_path(&canonical).unwrap_or(canonical);
     ensure_lexically_within(&scope.root, &canonical)?;
     ensure_not_recovery_area(scope, &canonical)?;
     if !allow_scope_root && canonical == scope.root {
@@ -901,10 +1042,7 @@ fn reject_device_or_remote_path(path: &Path) -> AppResult<()> {
     if raw.contains('\0') || lower.starts_with(r"\\.\") || lower.starts_with(r"\\?\globalroot") {
         return Err(AppErrorDto::new("file.path_invalid", "设备路径不受支持"));
     }
-    if lower.starts_with(r"\\")
-        && !lower.starts_with(r"\\wsl.localhost\")
-        && !lower.starts_with(r"\\wsl$\")
-    {
+    if is_unc_path(path) && normalize_wsl_unc_path(path).is_none() {
         return Err(AppErrorDto::new(
             "file.remote_unc_denied",
             "首版不支持远程 UNC 路径",
@@ -1095,7 +1233,9 @@ fn is_reparse_point(metadata: &fs::Metadata) -> bool {
 }
 
 fn to_wsl_path(path: &str) -> AppResult<String> {
-    let normalized = path.replace('\\', "/");
+    let normalized = normalize_wsl_unc_path(Path::new(path))
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| path.replace('\\', "/"));
     let lower = normalized.to_ascii_lowercase();
     if lower.starts_with("//wsl.localhost/") || lower.starts_with("//wsl$/") {
         let mut parts = normalized.split('/').filter(|part| !part.is_empty());
@@ -1118,6 +1258,38 @@ fn system_time_to_string(value: SystemTime) -> String {
     DateTime::<Utc>::from(value).to_rfc3339()
 }
 
+fn validate_text_file_metadata(metadata: &fs::Metadata) -> AppResult<()> {
+    if !metadata.is_file() {
+        return Err(AppErrorDto::new("file.not_file", "所选项目不是文件"));
+    }
+    if metadata.len() > MAX_TEXT_FILE_BYTES {
+        return Err(AppErrorDto::new(
+            "file.text_too_large",
+            "文本编辑器仅支持不超过 4MB 的文件",
+        ));
+    }
+    Ok(())
+}
+
+fn text_file_metadata_revision(metadata: &fs::Metadata) -> String {
+    let modified_nanos = metadata
+        .modified()
+        .ok()
+        .and_then(|value| value.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    format!("{}:{modified_nanos}", metadata.len())
+}
+
+fn text_file_revision(metadata: &fs::Metadata, bytes: &[u8]) -> String {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{}:{hash:016x}", text_file_metadata_revision(metadata))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -1127,11 +1299,14 @@ mod tests {
 
     use super::{
         DIRECTORY_SIZE_TIMEOUT, DirectoryScopeState, FileBrowserService, MAX_DIRECTORY_ENTRIES,
-        MAX_DIRECTORY_SIZE_ENTRIES, MAX_ENTRY_HANDLES, calculate_directory_size_bounded, copy_path,
-        move_verified, navigable_parent, resolve_conflict, to_wsl_path, validate_name,
+        MAX_DIRECTORY_SIZE_ENTRIES, MAX_ENTRY_HANDLES, MAX_TEXT_FILE_BYTES,
+        calculate_directory_size_bounded, copy_path, move_verified, navigable_parent,
+        reject_device_or_remote_path, resolve_conflict, to_wsl_path, validate_name,
         wsl_absolute_path,
     };
-    use crate::contracts::{FileConflictStrategy, FileProviderKind};
+    use crate::contracts::{
+        FileConflictStrategy, FileProviderKind, SaveTextFileRequest, TextFileEncoding,
+    };
     use crate::modules::terminal::TerminalService;
     use crate::tasks::TaskRegistry;
 
@@ -1193,6 +1368,54 @@ mod tests {
     }
 
     #[test]
+    fn text_file_read_save_preserves_bom_and_rejects_stale_revision() {
+        assert_eq!(MAX_TEXT_FILE_BYTES, 4 * 1024 * 1024);
+        let directory = tempdir().unwrap();
+        let root = dunce::canonicalize(directory.path()).unwrap();
+        let path = root.join("notes.txt");
+        std::fs::write(&path, b"\xef\xbb\xbfhello").unwrap();
+        let terminal = TerminalService::new(TaskRegistry::default()).expect("terminal service");
+        let service = FileBrowserService::new(terminal.clone());
+        service.scopes.write().insert(
+            "scope".to_string(),
+            DirectoryScopeState {
+                session_id: "session".to_string(),
+                root: root.clone(),
+                recovery_base: root,
+                provider: FileProviderKind::Windows,
+                cancellation: CancellationToken::new(),
+            },
+        );
+        let entry_ref = service.insert_entry("scope", path.clone()).unwrap();
+
+        let opened = service.read_text_file(&entry_ref).unwrap();
+        assert_eq!(opened.content, "hello");
+        assert_eq!(opened.encoding, TextFileEncoding::Utf8Bom);
+        let saved = service
+            .save_text_file(SaveTextFileRequest {
+                entry_ref: entry_ref.clone(),
+                content: "updated".to_string(),
+                encoding: opened.encoding,
+                expected_revision: opened.revision.clone(),
+            })
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"\xef\xbb\xbfupdated");
+        assert_ne!(saved.revision, opened.revision);
+
+        std::fs::write(&path, "external change").unwrap();
+        let error = service
+            .save_text_file(SaveTextFileRequest {
+                entry_ref,
+                content: "stale update".to_string(),
+                encoding: TextFileEncoding::Utf8,
+                expected_revision: saved.revision,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "file.save_conflict");
+        terminal.shutdown();
+    }
+
+    #[test]
     fn parent_is_reported_only_when_it_is_inside_the_browser_scope() {
         let directory = tempdir().unwrap();
         let child = directory.path().join("child");
@@ -1218,6 +1441,15 @@ mod tests {
             to_wsl_path(r"\\wsl.localhost\Ubuntu\home\user").unwrap(),
             "/home/user"
         );
+        assert_eq!(
+            to_wsl_path(r"\\?\UNC\wsl.localhost\Ubuntu\home\user").unwrap(),
+            "/home/user"
+        );
+        assert!(
+            reject_device_or_remote_path(Path::new(r"\\?\UNC\wsl.localhost\Ubuntu\home\user"))
+                .is_ok()
+        );
+        assert!(reject_device_or_remote_path(Path::new(r"\\server\share\folder")).is_err());
         let resolved =
             wsl_absolute_path(Path::new(r"\\wsl.localhost\Ubuntu\root"), "/root/project").unwrap();
         assert_eq!(

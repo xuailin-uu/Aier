@@ -1107,7 +1107,7 @@ a:focus-visible {
 
 .terminal-history-popover {
   z-index: 70;
-  width: min(30rem, calc(100vw - 2rem));
+  width: min(10rem, calc(33.333vw - 0.667rem));
   max-height: min(26rem, calc(100vh - 4rem));
   padding: var(--space-2);
   overflow: hidden;
@@ -1146,6 +1146,7 @@ a:focus-visible {
 
 .terminal-history-popover__list button {
   min-width: 0;
+  overflow: hidden;
   padding: var(--space-2);
   border: 0;
   border-radius: var(--radius-xs);
@@ -1162,17 +1163,28 @@ a:focus-visible {
 
 .terminal-history-popover__list code {
   display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   text-overflow: ellipsis;
-  white-space: pre;
+  white-space: nowrap;
+}
+
+.terminal-pane__surface {
+  grid-row: 2;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--terminal-background);
 }
 
 .terminal-pane__xterm {
-  grid-row: 2;
-  min-width: 0;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
   padding: var(--space-2);
   overflow: hidden;
   background: var(--terminal-background);
@@ -1180,6 +1192,72 @@ a:focus-visible {
 
 .terminal-pane__xterm .xterm {
   height: 100%;
+  background-color: var(--terminal-background);
+}
+
+.terminal-pane__xterm .xterm .xterm-viewport {
+  /* xterm only declares overflow-y. Fractional cell widths after font zoom can
+     otherwise make overflow-x compute to auto and render a bottom scrollbar. */
+  overflow-x: hidden;
+  overflow-y: auto;
+  background-color: var(--terminal-background);
+  scrollbar-color: color-mix(in oklch, var(--muted-foreground) 55%, transparent) transparent;
+  scrollbar-width: thin;
+}
+
+.terminal-pane__xterm .xterm .xterm-viewport::-webkit-scrollbar {
+  width: 6px;
+  height: 0;
+}
+
+.terminal-pane__xterm .xterm .xterm-viewport::-webkit-scrollbar-track,
+.terminal-pane__xterm .xterm .xterm-viewport::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.terminal-pane__xterm .xterm .xterm-viewport::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-pill);
+  background: color-mix(in oklch, var(--muted-foreground) 55%, transparent);
+}
+
+.terminal-screen-history {
+  position: absolute;
+  z-index: 2;
+  inset: var(--space-2);
+  overflow: hidden;
+  color: var(--terminal-foreground);
+  background: var(--terminal-background);
+  cursor: text;
+  user-select: text;
+}
+
+.terminal-screen-history:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: -1px;
+}
+
+.terminal-screen-history pre {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  white-space: pre;
+}
+
+.terminal-screen-history__status {
+  position: absolute;
+  right: var(--space-1);
+  bottom: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  color: var(--muted-foreground);
+  background: color-mix(in oklch, var(--terminal-background) 92%, transparent);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  line-height: 1;
+  cursor: pointer;
 }
 
 .panel-resizer {
@@ -1846,6 +1924,247 @@ a:focus-visible {
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-4);
+}
+
+.text-editor-dialog {
+  display: grid;
+  grid-template-rows: auto 2rem auto minmax(0, 1fr) auto;
+  left: 1rem;
+  width: min(64rem, calc(100vw - 25rem));
+  height: min(48rem, calc(100vh - 2rem));
+  max-height: calc(100vh - 2rem);
+  padding: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  background: var(--card);
+  transform: translateY(-50%);
+}
+
+.text-editor__heading {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.text-editor__heading > div:first-child {
+  min-width: 0;
+}
+
+.text-editor__heading [data-radix-dialog-description] {
+  overflow: hidden;
+  max-width: 54rem;
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.text-editor__actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.text-editor__tabs {
+  display: flex;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-bottom: 1px solid var(--border);
+  background: var(--muted);
+  scrollbar-width: thin;
+}
+
+.text-editor-tab {
+  display: flex;
+  min-width: 7rem;
+  max-width: 14rem;
+  flex: 0 0 auto;
+  align-items: center;
+  border-right: 1px solid var(--border);
+  color: var(--muted-foreground);
+  background: var(--muted);
+}
+
+.text-editor-tab.is-active {
+  color: var(--foreground);
+  background: var(--card);
+  box-shadow: inset 0 -2px 0 var(--primary);
+}
+
+.text-editor-tab__select {
+  display: flex;
+  min-width: 0;
+  height: 100%;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  border: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.text-editor-tab__select span {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.text-editor-tab__status {
+  width: 0.75rem;
+  height: 0.75rem;
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+}
+
+.text-editor-tab__status.is-saved { color: var(--success); }
+.text-editor-tab__status.is-dirty { color: var(--warning); fill: currentColor; }
+.text-editor-tab__status.is-saving { color: var(--primary); }
+.text-editor-tab__status.is-error { color: var(--destructive); }
+
+.text-editor-tab__close {
+  display: grid;
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: 0 0 auto;
+  place-items: center;
+  margin-right: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.text-editor-tab__close:hover,
+.text-editor-tab__close:focus-visible {
+  color: var(--foreground);
+  background: var(--accent);
+}
+
+.text-editor__message {
+  grid-row: 3;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  color: var(--warning-foreground);
+  background: color-mix(in oklch, var(--warning) 20%, var(--card));
+  font-size: var(--text-xs);
+}
+
+.text-editor__surface {
+  position: relative;
+  grid-row: 4;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--card);
+}
+
+.text-editor__codemirror,
+.text-editor__codemirror .cm-editor {
+  width: 100%;
+  height: 100%;
+}
+
+.text-editor__codemirror .cm-scroller {
+  overflow: auto;
+}
+
+.text-editor__codemirror .cm-panels {
+  color: var(--foreground);
+  background: var(--secondary);
+}
+
+.text-editor__codemirror .cm-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  font-family: var(--font-sans);
+}
+
+.text-editor__codemirror .cm-search input,
+.text-editor__codemirror .cm-search button {
+  min-height: 1.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  color: var(--foreground);
+  background: var(--card);
+  font: inherit;
+}
+
+.text-editor__codemirror .cm-search input {
+  padding: 0 var(--space-2);
+}
+
+.text-editor__codemirror .cm-search button {
+  padding: 0 var(--space-2);
+  cursor: pointer;
+}
+
+.text-editor__codemirror .cm-search button:hover {
+  background: var(--accent);
+}
+
+.text-editor__state {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: var(--space-2);
+  inset: 0;
+  color: var(--muted-foreground);
+  background: var(--card);
+  font-size: var(--text-sm);
+}
+
+.text-editor__state svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.text-editor__state.is-error svg,
+.text-editor__state.is-error strong {
+  color: var(--destructive);
+}
+
+.text-editor__state span {
+  max-width: 36rem;
+  text-align: center;
+}
+
+.text-editor__statusbar {
+  display: flex;
+  grid-row: 5;
+  min-width: 0;
+  min-height: 1.625rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 0 var(--space-3);
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  background: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.text-editor__statusbar span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .profile-list {

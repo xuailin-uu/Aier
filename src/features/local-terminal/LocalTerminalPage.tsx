@@ -1,7 +1,10 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -33,6 +36,7 @@ import type {
 import { FileTree } from "./FileTree";
 import { commandData, errorMessage } from "./ipc";
 import { ShellIcon } from "./ShellIcon";
+import type { TextEditorOpenRequest } from "./TextEditorDialog";
 import {
   NewSessionDialog,
   TextPromptDialog,
@@ -42,6 +46,10 @@ import { useTerminalWorkspaceStore } from "./terminal-store";
 import { shellLabel, type WorkspaceAction } from "./workspace-model";
 
 const sessionColors: SessionColor[] = ["none", "blue", "cyan", "green", "amber", "purple", "rose"];
+const TextEditorDialog = lazy(async () => {
+  const module = await import("./TextEditorDialog");
+  return { default: module.TextEditorDialog };
+});
 const sessionColorLabels: Record<SessionColor, string> = {
   none: "默认",
   blue: "蓝色",
@@ -78,6 +86,9 @@ export function LocalTerminalPage() {
   const [startedTabs, setStartedTabs] = useState<Set<string>>(() => new Set());
   const [sessions, setSessions] = useState<Map<string, PaneSessionState>>(() => new Map());
   const [cwdRevision, setCwdRevision] = useState<Map<string, number>>(() => new Map());
+  const [fileTreeRevision, setFileTreeRevision] = useState(0);
+  const [editorRequest, setEditorRequest] = useState<TextEditorOpenRequest | null>(null);
+  const editorRequestIdRef = useRef(0);
 
   const profiles = profilesQuery.data ?? [];
   const fallbackShell = useMemo(() => preferredShell(profiles), [profiles]);
@@ -170,6 +181,11 @@ export function LocalTerminalPage() {
       createTab(activePane.shellKind, entry.displayPath);
     }
   };
+
+  const openTextEditor = useCallback((entry: DirectoryEntry) => {
+    editorRequestIdRef.current += 1;
+    setEditorRequest({ id: editorRequestIdRef.current, entry });
+  }, []);
 
   if (profilesQuery.isPending || !hydrated) {
     return <div className="terminal-loading"><TerminalSquare size={22} />正在初始化本地终端…</div>;
@@ -361,8 +377,9 @@ export function LocalTerminalPage() {
                   key={scopeQuery.data.initialRef}
                   scope={scopeQuery.data}
                   sessionId={currentSession.sessionId}
-                  shellKind={activePane.shellKind}
                   capabilities={currentSession.capabilities}
+                  refreshRevision={fileTreeRevision}
+                  onOpenEditor={openTextEditor}
                   onOpenTerminal={openTerminalAt}
                   onTaskEvent={ignoreFileTaskEvent}
                 />
@@ -396,6 +413,14 @@ export function LocalTerminalPage() {
           if (tab) dispatch({ type: "renameTab", tabId: tab.id, title });
         }}
       />
+      {editorRequest && (
+        <Suspense fallback={null}>
+          <TextEditorDialog
+            request={editorRequest}
+            onSaved={() => setFileTreeRevision((current) => current + 1)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -12,7 +12,8 @@ use crate::contracts::{
     EntryRefsRequest, FileMutationResult, FileOperationEvent, FileOperationKind,
     FileOperationPayload, FileOperationResponse, FileRecoveryEntry, FormatEntryForTerminalRequest,
     FormattedTerminalPath, ListDirectoryEntriesRequest, OpenDirectoryScopeRequest,
-    RenameEntryRequest, ResolveDirectoryPathRequest, RestoreTrashedEntryRequest,
+    ReadTextFileRequest, RenameEntryRequest, ResolveDirectoryPathRequest,
+    RestoreTrashedEntryRequest, SaveTextFileRequest, SaveTextFileResponse, TextFileContent,
     TransferEntriesRequest,
 };
 use crate::error::{AppErrorDto, AppResult};
@@ -94,6 +95,36 @@ pub async fn calculate_directory_size(
         Arc::clone(&state.blocking_slots),
         "无法统计文件夹大小",
         move || service.calculate_directory_size(&request.entry_ref),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_text_file(
+    state: State<'_, AppState>,
+    request: ReadTextFileRequest,
+) -> AppResult<TextFileContent> {
+    let service = state.files.clone();
+    blocking(
+        Arc::clone(&state.blocking_slots),
+        "无法读取文本文件",
+        move || service.read_text_file(&request.entry_ref),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_text_file(
+    state: State<'_, AppState>,
+    request: SaveTextFileRequest,
+) -> AppResult<SaveTextFileResponse> {
+    let service = state.files.clone();
+    blocking(
+        Arc::clone(&state.blocking_slots),
+        "无法保存文本文件",
+        move || service.save_text_file(request),
     )
     .await
 }

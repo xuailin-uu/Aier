@@ -26,6 +26,8 @@ export const commands = {
 	listDirectoryEntries: (request: ListDirectoryEntriesRequest) => typedError<DirectoryListing, AppErrorDto>(__TAURI_INVOKE("list_directory_entries", { request })),
 	resolveDirectoryPath: (request: ResolveDirectoryPathRequest) => typedError<DirectoryLocation, AppErrorDto>(__TAURI_INVOKE("resolve_directory_path", { request })),
 	calculateDirectorySize: (request: CalculateDirectorySizeRequest) => typedError<DirectorySize, AppErrorDto>(__TAURI_INVOKE("calculate_directory_size", { request })),
+	readTextFile: (request: ReadTextFileRequest) => typedError<TextFileContent, AppErrorDto>(__TAURI_INVOKE("read_text_file", { request })),
+	saveTextFile: (request: SaveTextFileRequest) => typedError<SaveTextFileResponse, AppErrorDto>(__TAURI_INVOKE("save_text_file", { request })),
 	createFile: (request: CreateEntryRequest) => typedError<DirectoryEntry, AppErrorDto>(__TAURI_INVOKE("create_file", { request })),
 	createDirectory: (request: CreateEntryRequest) => typedError<DirectoryEntry, AppErrorDto>(__TAURI_INVOKE("create_directory", { request })),
 	renameEntry: (request: RenameEntryRequest) => typedError<DirectoryEntry, AppErrorDto>(__TAURI_INVOKE("rename_entry", { request })),
@@ -180,6 +182,10 @@ export type OpenDirectoryScopeRequest = {
 	sessionId: string,
 };
 
+export type ReadTextFileRequest = {
+	entryRef: string,
+};
+
 export type RecentTerminalCommand = {
 	id: string,
 	shellKind: ShellKind,
@@ -218,6 +224,19 @@ export type SaveTerminalCommandBlockRequest = {
 
 export type SaveTerminalWorkspaceRequest = {
 	snapshot: TerminalWorkspaceSnapshot,
+};
+
+export type SaveTextFileRequest = {
+	entryRef: string,
+	content: string,
+	encoding: TextFileEncoding,
+	expectedRevision: string,
+};
+
+export type SaveTextFileResponse = {
+	revision: string,
+	modifiedAt: string | null,
+	sizeBytes: number,
 };
 
 export type SessionColor = "none" | "blue" | "cyan" | "green" | "amber" | "purple" | "rose";
@@ -290,6 +309,14 @@ export type TerminalWorkspaceSnapshot = {
 	fileTreeWidth: number,
 	tabs: TerminalTabSnapshot[],
 };
+
+export type TextFileContent = {
+	content: string,
+	encoding: TextFileEncoding,
+	revision: string,
+};
+
+export type TextFileEncoding = "utf8" | "utf8Bom";
 
 export type TransferEntriesRequest = {
 	sourceRefs: string[],

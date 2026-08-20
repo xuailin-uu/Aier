@@ -40,7 +40,6 @@ import type {
   FileOperationEvent,
   FileRecoveryEntry,
   ShellCapabilities,
-  ShellKind,
 } from "../../lib/ipc/bindings";
 import {
   displayBrowserPath,
@@ -65,8 +64,9 @@ type CalculatedDirectorySize = { sizeBytes: number; skippedEntries: number };
 type FileTreeProps = {
   scope: DirectoryScope;
   sessionId: string;
-  shellKind: ShellKind;
   capabilities: ShellCapabilities;
+  refreshRevision: number;
+  onOpenEditor: (entry: DirectoryEntry) => void;
   onOpenTerminal: (entry: DirectoryEntry) => void;
   onTaskEvent: (event: FileOperationEvent) => void;
 };
@@ -77,8 +77,9 @@ const FILE_ROW_HEIGHT = 32;
 export function FileTree({
   scope,
   sessionId,
-  shellKind,
   capabilities,
+  refreshRevision,
+  onOpenEditor,
   onOpenTerminal,
   onTaskEvent,
 }: FileTreeProps) {
@@ -110,6 +111,7 @@ export function FileTree({
   const [sessionRecoveries, setSessionRecoveries] = useState<FileRecoveryEntry[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const requestSequenceRef = useRef(0);
+  const handledRefreshRevisionRef = useRef(refreshRevision);
   const queryClient = useQueryClient();
   const currentLocation = history[historyIndex] ?? initialLocation;
 
@@ -265,6 +267,12 @@ export function FileTree({
     [currentLocation, loadLocation],
   );
 
+  useEffect(() => {
+    if (handledRefreshRevisionRef.current === refreshRevision) return;
+    handledRefreshRevisionRef.current = refreshRevision;
+    void refreshCurrent();
+  }, [refreshCurrent, refreshRevision]);
+
   const mutate = useCallback(
     async (operation: () => Promise<unknown>) => {
       try {
@@ -358,7 +366,7 @@ export function FileTree({
             </MenuItem>
             <MenuItem
               icon={<LocateFixed size={14} />}
-              disabled={!scope.synchronized || !capabilities.cwdTracking || shellKind === "wslDefault"}
+              disabled={!scope.synchronized || !capabilities.cwdTracking}
               onSelect={() =>
                 void mutate(() =>
                   commandData(commands.changeTerminalDirectory({ entryRef: entry.entryRef, sessionId })),
@@ -651,7 +659,10 @@ export function FileTree({
                             event.stopPropagation();
                             setSelectedRef(entry.entryRef);
                           }}
-                          onDoubleClick={() => enterDirectory(entry)}
+                          onDoubleClick={() => {
+                            if (entry.isDirectory) enterDirectory(entry);
+                            else onOpenEditor(entry);
+                          }}
                           onDragStart={(event) => {
                             event.dataTransfer.effectAllowed = "copyMove";
                             event.dataTransfer.setData("application/x-tools-entry-ref", entry.entryRef);

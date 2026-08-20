@@ -304,6 +304,44 @@ pub struct CalculateDirectorySizeRequest {
     pub entry_ref: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TextFileEncoding {
+    Utf8,
+    Utf8Bom,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadTextFileRequest {
+    pub entry_ref: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TextFileContent {
+    pub content: String,
+    pub encoding: TextFileEncoding,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveTextFileRequest {
+    pub entry_ref: String,
+    pub content: String,
+    pub encoding: TextFileEncoding,
+    pub expected_revision: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveTextFileResponse {
+    pub revision: String,
+    pub modified_at: Option<String>,
+    pub size_bytes: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectorySize {

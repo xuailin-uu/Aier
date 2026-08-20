@@ -88,6 +88,9 @@ fn push_output(items: &mut Vec<ParsedTerminalItem>, bytes: Vec<u8>) {
 }
 
 fn parse_marker(payload: &str, nonce: &str) -> Option<TerminalStreamPayload> {
+    if payload.starts_with("W;") {
+        return parse_wsl_directory_marker(payload, nonce);
+    }
     let mut parts = payload.splitn(5, ';');
     let action = parts.next()?;
     if parts.next()? != nonce {
@@ -123,6 +126,42 @@ fn parse_marker(payload: &str, nonce: &str) -> Option<TerminalStreamPayload> {
         }
         _ => None,
     }
+}
+
+fn parse_wsl_directory_marker(payload: &str, nonce: &str) -> Option<TerminalStreamPayload> {
+    let mut parts = payload.splitn(4, ';');
+    if parts.next()? != "W" || parts.next()? != nonce {
+        return None;
+    }
+    let distribution = parts.next()?;
+    let linux_cwd = parts.next()?;
+    let cwd = wsl_unc_path(distribution, linux_cwd)?;
+    Some(TerminalStreamPayload::ShellState {
+        phase: ShellPhase::Prompt,
+        command: None,
+        cwd: Some(cwd),
+        exit_code: None,
+    })
+}
+
+fn wsl_unc_path(distribution: &str, linux_cwd: &str) -> Option<String> {
+    let distribution_valid = !distribution.is_empty()
+        && distribution.len() <= 128
+        && !distribution
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '/' | '\\' | ';'));
+    let cwd_valid = linux_cwd.starts_with('/')
+        && linux_cwd.len() <= 4096
+        && !linux_cwd
+            .chars()
+            .any(|character| character.is_control() || character == '\\');
+    if !distribution_valid || !cwd_valid {
+        return None;
+    }
+    Some(format!(
+        r"\\wsl.localhost\{distribution}{}",
+        linux_cwd.replace('/', r"\")
+    ))
 }
 
 fn decode_base64_string(value: &str) -> Option<String> {
@@ -195,6 +234,35 @@ mod tests {
             }) if cwd == "C:\\Users\\测试"
         ));
         assert_eq!(items[2], ParsedTerminalItem::Output("after".into()));
+    }
+
+    #[test]
+    fn parses_wsl_directory_as_scoped_unc_path() {
+        let mut parser = IntegrationParser::new("trusted".into());
+        let items = parser.push(b"\x1b]633;W;trusted;Ubuntu-24.04;/home/user/project;one\x07");
+        assert!(matches!(
+            &items[0],
+            ParsedTerminalItem::Payload(TerminalStreamPayload::ShellState {
+                phase: ShellPhase::Prompt,
+                cwd: Some(cwd),
+                ..
+            }) if cwd == r"\\wsl.localhost\Ubuntu-24.04\home\user\project;one"
+        ));
+    }
+
+    #[test]
+    fn rejects_unsafe_wsl_directory_markers() {
+        let mut parser = IntegrationParser::new("trusted".into());
+        let items = parser.push(
+            b"before\x1b]633;W;trusted;Ubuntu/unsafe;/home/user\x07after\x1b]633;W;trusted;Ubuntu;relative/path\x07",
+        );
+        assert_eq!(
+            items,
+            vec![
+                ParsedTerminalItem::Output("before".into()),
+                ParsedTerminalItem::Output("after".into())
+            ]
+        );
     }
 
     #[test]

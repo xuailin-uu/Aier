@@ -21,8 +21,8 @@ use app::AppState;
 use commands::file_browser::{
     calculate_directory_size, copy_entries, create_directory, create_file,
     format_entry_for_terminal, list_directory_entries, list_file_recoveries, move_entries,
-    open_directory_scope, rename_entry, resolve_directory_path, restore_trashed_entry,
-    reveal_entry, trash_entries,
+    open_directory_scope, read_text_file, rename_entry, resolve_directory_path,
+    restore_trashed_entry, reveal_entry, save_text_file, trash_entries,
 };
 use commands::terminal::{
     change_terminal_directory, close_terminal_session, interrupt_terminal_command,
@@ -54,6 +54,8 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             list_directory_entries,
             resolve_directory_path,
             calculate_directory_size,
+            read_text_file,
+            save_text_file,
             create_file,
             create_directory,
             rename_entry,

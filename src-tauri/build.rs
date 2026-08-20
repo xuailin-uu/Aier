@@ -17,6 +17,8 @@ fn main() {
         "list_directory_entries",
         "resolve_directory_path",
         "calculate_directory_size",
+        "read_text_file",
+        "save_text_file",
         "create_file",
         "create_directory",
         "rename_entry",

@@ -6,6 +6,7 @@ use portable_pty::CommandBuilder;
 
 use crate::contracts::{ShellCapabilities, ShellKind, ShellProfile};
 use crate::error::{AppErrorDto, AppResult};
+use crate::modules::windows_path::{is_unc_path, normalize_wsl_unc_path};
 
 pub struct ResolvedShell {
     pub command: CommandBuilder,
@@ -55,7 +56,7 @@ pub fn capabilities(kind: ShellKind) -> ShellCapabilities {
         },
         ShellKind::WslDefault => ShellCapabilities {
             command_blocks: false,
-            cwd_tracking: false,
+            cwd_tracking: true,
             exit_code: false,
             bracketed_paste: false,
         },
@@ -98,7 +99,22 @@ pub fn resolve_shell(kind: ShellKind, requested_cwd: Option<&str>) -> AppResult<
                 .as_ref()
                 .and_then(|path| path_for_wsl_argument(&path.to_string_lossy()).ok())
                 .unwrap_or_else(|| "~".to_string());
-            command.args(["--cd", &requested]);
+            let integration = wsl_bash_integration_script(&nonce);
+            let bootstrap = format!(
+                r#"__td_rc="${{TMPDIR:-/tmp}}/.tools-desktop-{nonce}-$$.bash"; trap 'rm -f -- "$__td_rc"' EXIT; umask 077; printf '%s' "$1" > "$__td_rc" || exit 1; exec /bin/bash --rcfile "$__td_rc" -i"#,
+            );
+            command.args([
+                "--cd",
+                &requested,
+                "--exec",
+                "/bin/bash",
+                "--noprofile",
+                "--norc",
+                "-c",
+                &bootstrap,
+                "tools-desktop",
+                &integration,
+            ]);
         }
     }
 
@@ -187,9 +203,8 @@ fn resolve_wsl_initial_cwd(
     {
         return Ok(Some(directory));
     }
-    // The raw WSL profile cannot synchronize its cwd with the Windows file tree.
-    // Starting a second `wsl.exe` only to discover $HOME doubles process churn and
-    // can hang application shutdown, so the interactive shell resolves `~` itself.
+    // The interactive Bash integration reports its first physical directory from
+    // the existing PTY. Avoid spawning a second `wsl.exe` solely to discover $HOME.
     Ok(None)
 }
 
@@ -201,8 +216,10 @@ fn resolve_wsl_initial_cwd(
     Ok(None)
 }
 
-fn path_for_wsl_argument(path: &str) -> AppResult<String> {
-    let normalized = path.replace('\\', "/");
+pub(crate) fn path_for_wsl_argument(path: &str) -> AppResult<String> {
+    let normalized = normalize_wsl_unc_path(Path::new(path))
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| path.replace('\\', "/"));
     let lower = normalized.to_ascii_lowercase();
     if lower.starts_with("//wsl.localhost/") || lower.starts_with("//wsl$/") {
         let mut parts = normalized.split('/').filter(|part| !part.is_empty());
@@ -225,21 +242,21 @@ fn path_for_wsl_argument(path: &str) -> AppResult<String> {
 }
 
 pub fn validate_terminal_directory(path: &Path) -> AppResult<PathBuf> {
-    let raw = path.to_string_lossy();
-    if raw.contains('\0') || raw.starts_with(r"\\.\") || raw.starts_with(r"\\?\GLOBALROOT") {
+    let candidate = normalize_wsl_unc_path(path).unwrap_or_else(|| path.to_path_buf());
+    let raw = candidate.to_string_lossy();
+    let lower = raw.to_ascii_lowercase();
+    if raw.contains('\0') || lower.starts_with(r"\\.\") || lower.starts_with(r"\\?\globalroot") {
         return Err(AppErrorDto::new("file.path_invalid", "终端工作目录无效"));
     }
-    if raw.starts_with(r"\\")
-        && !raw.starts_with(r"\\wsl.localhost\")
-        && !raw.starts_with(r"\\wsl$\")
-    {
+    if is_unc_path(&candidate) && normalize_wsl_unc_path(&candidate).is_none() {
         return Err(AppErrorDto::new(
             "file.remote_unc_denied",
             "首版不支持远程 UNC 工作目录",
         ));
     }
-    let canonical = dunce::canonicalize(path)
+    let canonical = dunce::canonicalize(&candidate)
         .map_err(|_| AppErrorDto::new("file.directory_not_found", "终端工作目录不存在"))?;
+    let canonical = normalize_wsl_unc_path(&canonical).unwrap_or(canonical);
     if !canonical.is_dir() {
         return Err(AppErrorDto::new(
             "file.not_directory",
@@ -285,9 +302,32 @@ function Global:prompt {{
     )
 }
 
+fn wsl_bash_integration_script(nonce: &str) -> String {
+    format!(
+        r#"
+rm -f -- "${{BASH_SOURCE[0]}}"
+if [[ -r "$HOME/.bashrc" ]]; then
+  source "$HOME/.bashrc"
+fi
+__tools_desktop_emit_cwd() {{
+  builtin printf '\033]633;W;{nonce};%s;%s\007' "${{WSL_DISTRO_NAME:-}}" "$PWD"
+}}
+if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
+  PROMPT_COMMAND+=(__tools_desktop_emit_cwd)
+else
+  PROMPT_COMMAND="${{PROMPT_COMMAND:+$PROMPT_COMMAND; }}__tools_desktop_emit_cwd"
+fi
+PS1="${{PS1-}}"'\[\033]633;B;{nonce}\007\]'
+"#,
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{capabilities, path_for_wsl_argument, powershell_integration_script};
+    use super::{
+        capabilities, path_for_wsl_argument, powershell_integration_script,
+        wsl_bash_integration_script,
+    };
     use crate::contracts::ShellKind;
 
     #[test]
@@ -300,6 +340,10 @@ mod tests {
             path_for_wsl_argument(r"\\wsl.localhost\Ubuntu\home\user").unwrap(),
             "/home/user"
         );
+        assert_eq!(
+            path_for_wsl_argument(r"\\?\UNC\wsl.localhost\Ubuntu\home\user").unwrap(),
+            "/home/user"
+        );
         assert_eq!(path_for_wsl_argument("/srv/app").unwrap(), "/srv/app");
     }
 
@@ -308,6 +352,7 @@ mod tests {
         assert!(capabilities(ShellKind::WindowsPowerShell).command_blocks);
         assert!(capabilities(ShellKind::Cmd).command_blocks);
         assert!(!capabilities(ShellKind::WslDefault).command_blocks);
+        assert!(capabilities(ShellKind::WslDefault).cwd_tracking);
         let script = powershell_integration_script("trusted");
         assert!(script.contains("633;D;"));
         assert!(script.contains("[char]27"));
@@ -315,5 +360,12 @@ mod tests {
         assert!(script.contains("__ToolsDesktopFirstPrompt"));
         assert!(script.contains("isBootstrap"));
         assert!(!script.contains("`e]633"));
+        let wsl_script = wsl_bash_integration_script("trusted");
+        assert!(wsl_script.contains("633;W;trusted"));
+        assert!(wsl_script.contains("PROMPT_COMMAND"));
+        assert!(wsl_script.contains("WSL_DISTRO_NAME"));
+        assert!(
+            wsl_script.find("rm -f").expect("cleanup") < wsl_script.find("source").expect("bashrc")
+        );
     }
 }

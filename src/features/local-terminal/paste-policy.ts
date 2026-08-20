@@ -39,7 +39,7 @@ export function decidePaste(
     requiresExecution: true,
     warning:
       shellKind === "wslDefault"
-        ? "WSL 原始模式无法保证安全的多行插入，内部换行会执行前序行。"
+        ? "WSL 多行插入中的内部换行会执行前序行，请确认后继续。"
         : "CMD 无法安全地只插入多行文本，内部换行会执行前序行。",
   };
 }

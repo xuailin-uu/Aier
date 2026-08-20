@@ -508,10 +508,8 @@ impl TerminalService {
             }
             ShellKind::Cmd => format!("cd /d \"{}\"\r", value.replace('"', "")),
             ShellKind::WslDefault => {
-                return Err(AppErrorDto::new(
-                    "terminal.cwd_tracking_unavailable",
-                    "WSL 原始交互模式不支持同步工作目录",
-                ));
+                let path = profiles::path_for_wsl_argument(&value)?;
+                format!("cd -- '{}'\r", path.replace('\'', "'\\''"))
             }
         };
         write_to_session(&session, command.as_bytes())?;
@@ -625,12 +623,19 @@ impl TerminalService {
     pub fn session_directory(&self, session_id: &str) -> AppResult<TerminalDirectory> {
         let session = self.session(session_id)?;
         ensure_session_open(&session)?;
-        let path = session
-            .cwd
-            .read()
-            .clone()
-            .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
-            .ok_or_else(|| AppErrorDto::new("file.directory_not_found", "终端目录不可用"))?;
+        let path = match session.cwd.read().clone() {
+            Some(path) => path,
+            None if session.shell_kind == ShellKind::WslDefault => {
+                return Err(AppErrorDto::new(
+                    "file.directory_not_ready",
+                    "正在等待 WSL 上报当前目录",
+                )
+                .retryable());
+            }
+            None => std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .ok_or_else(|| AppErrorDto::new("file.directory_not_found", "终端目录不可用"))?,
+        };
         Ok(TerminalDirectory {
             path,
             synchronized: session.capabilities.cwd_tracking,
