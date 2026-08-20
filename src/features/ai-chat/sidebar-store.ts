@@ -1,0 +1,229 @@
+import { create } from "zustand";
+
+import type { AiChatConversation, AiChatGroup, SessionColor } from "../../lib/ipc/bindings";
+import { conversationContainerId, ungroupedContainerId } from "./sidebar-model";
+
+const storageKey = "developer-toolbox.ai-chat-sidebar";
+const schemaVersion = 1;
+const groupColors: readonly SessionColor[] = [
+  "none",
+  "blue",
+  "cyan",
+  "green",
+  "amber",
+  "purple",
+  "rose",
+];
+
+export type AiChatSidebarSettings = {
+  version: 1;
+  collapsed: boolean;
+  lastActiveConversationId: string | null;
+  expandedGroups: Record<string, boolean>;
+  expandedDates: Record<string, boolean>;
+  groupColors: Record<string, SessionColor>;
+  pinnedGroups: Record<string, boolean>;
+  conversationOrders: Record<string, string[]>;
+};
+
+type AiChatSidebarState = AiChatSidebarSettings & {
+  setCollapsed: (collapsed: boolean) => void;
+  setLastActiveConversationId: (conversationId: string | null) => void;
+  setGroupExpanded: (groupId: string, expanded: boolean) => void;
+  setDateExpanded: (sectionId: string, expanded: boolean) => void;
+  setGroupColor: (groupId: string, color: SessionColor) => void;
+  setGroupPinned: (groupId: string, pinned: boolean) => void;
+  setConversationOrders: (orders: Record<string, string[]>) => void;
+  reconcile: (groups: readonly AiChatGroup[], conversations: readonly AiChatConversation[]) => void;
+  removeGroup: (groupId: string) => void;
+  removeConversation: (conversationId: string) => void;
+};
+
+export const defaultAiChatSidebarSettings: AiChatSidebarSettings = {
+  version: schemaVersion,
+  collapsed: false,
+  lastActiveConversationId: null,
+  expandedGroups: {},
+  expandedDates: {},
+  groupColors: {},
+  pinnedGroups: {},
+  conversationOrders: { [ungroupedContainerId]: [] },
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function booleanRecord(value: unknown): Record<string, boolean> {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"),
+  );
+}
+
+function colorRecord(value: unknown): Record<string, SessionColor> {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, SessionColor] =>
+        typeof entry[1] === "string" && groupColors.includes(entry[1] as SessionColor),
+    ),
+  );
+}
+
+function orderRecord(value: unknown): Record<string, string[]> {
+  if (!isRecord(value)) return { [ungroupedContainerId]: [] };
+  const entries = Object.entries(value).flatMap(([key, candidate]) => {
+    if (!Array.isArray(candidate)) return [];
+    const ids = candidate.filter((id): id is string => typeof id === "string");
+    return [[key, [...new Set(ids)]] as const];
+  });
+  return { [ungroupedContainerId]: [], ...Object.fromEntries(entries) };
+}
+
+export function parseAiChatSidebarSettings(value: unknown): AiChatSidebarSettings {
+  if (!isRecord(value) || value.version !== schemaVersion) return defaultAiChatSidebarSettings;
+  return {
+    version: schemaVersion,
+    collapsed: typeof value.collapsed === "boolean" ? value.collapsed : false,
+    lastActiveConversationId:
+      typeof value.lastActiveConversationId === "string" ? value.lastActiveConversationId : null,
+    expandedGroups: booleanRecord(value.expandedGroups),
+    expandedDates: booleanRecord(value.expandedDates),
+    groupColors: colorRecord(value.groupColors),
+    pinnedGroups: booleanRecord(value.pinnedGroups),
+    conversationOrders: orderRecord(value.conversationOrders),
+  };
+}
+
+function readSettings(): AiChatSidebarSettings {
+  if (typeof localStorage === "undefined") return defaultAiChatSidebarSettings;
+  try {
+    return parseAiChatSidebarSettings(JSON.parse(localStorage.getItem(storageKey) ?? "null") as unknown);
+  } catch {
+    return defaultAiChatSidebarSettings;
+  }
+}
+
+function persist(settings: AiChatSidebarSettings): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(settings));
+  } catch {
+    // 存储不可用时保留当前内存状态，不影响聊天功能。
+  }
+}
+
+function settingsFromState(state: AiChatSidebarState): AiChatSidebarSettings {
+  return {
+    version: schemaVersion,
+    collapsed: state.collapsed,
+    lastActiveConversationId: state.lastActiveConversationId,
+    expandedGroups: state.expandedGroups,
+    expandedDates: state.expandedDates,
+    groupColors: state.groupColors,
+    pinnedGroups: state.pinnedGroups,
+    conversationOrders: state.conversationOrders,
+  };
+}
+
+export function reconcileAiChatSidebarSettings(
+  settings: AiChatSidebarSettings,
+  groups: readonly AiChatGroup[],
+  conversations: readonly AiChatConversation[],
+): AiChatSidebarSettings {
+  const groupIds = new Set(groups.map((group) => group.id));
+  const conversationById = new Map(conversations.map((conversation) => [conversation.id, conversation]));
+  const filterGroupRecord = <T>(record: Record<string, T>): Record<string, T> =>
+    Object.fromEntries(Object.entries(record).filter(([id]) => groupIds.has(id)));
+  const conversationOrders = Object.fromEntries(
+    Object.entries(settings.conversationOrders).flatMap(([containerId, order]) => {
+      if (containerId !== ungroupedContainerId && !groupIds.has(containerId)) return [];
+      const filtered = order.filter((id) => {
+        const conversation = conversationById.get(id);
+        return conversation && conversationContainerId(conversation.groupId) === containerId;
+      });
+      return [[containerId, filtered]];
+    }),
+  );
+  if (!conversationOrders[ungroupedContainerId]) conversationOrders[ungroupedContainerId] = [];
+  return {
+    ...settings,
+    lastActiveConversationId:
+      settings.lastActiveConversationId && conversationById.has(settings.lastActiveConversationId)
+        ? settings.lastActiveConversationId
+        : null,
+    expandedGroups: filterGroupRecord(settings.expandedGroups),
+    groupColors: filterGroupRecord(settings.groupColors),
+    pinnedGroups: filterGroupRecord(settings.pinnedGroups),
+    conversationOrders,
+  };
+}
+
+const initialSettings = readSettings();
+
+export const useAiChatSidebarStore = create<AiChatSidebarState>((set) => {
+  const update = (recipe: (settings: AiChatSidebarSettings) => AiChatSidebarSettings) => {
+    set((state) => {
+      const next = recipe(settingsFromState(state));
+      persist(next);
+      return next;
+    });
+  };
+  return {
+    ...initialSettings,
+    setCollapsed: (collapsed) => update((settings) => ({ ...settings, collapsed })),
+    setLastActiveConversationId: (lastActiveConversationId) =>
+      update((settings) => ({ ...settings, lastActiveConversationId })),
+    setGroupExpanded: (groupId, expanded) =>
+      update((settings) => ({
+        ...settings,
+        expandedGroups: { ...settings.expandedGroups, [groupId]: expanded },
+      })),
+    setDateExpanded: (sectionId, expanded) =>
+      update((settings) => ({
+        ...settings,
+        expandedDates: { ...settings.expandedDates, [sectionId]: expanded },
+      })),
+    setGroupColor: (groupId, color) =>
+      update((settings) => ({
+        ...settings,
+        groupColors: { ...settings.groupColors, [groupId]: color },
+      })),
+    setGroupPinned: (groupId, pinned) =>
+      update((settings) => ({
+        ...settings,
+        pinnedGroups: { ...settings.pinnedGroups, [groupId]: pinned },
+      })),
+    setConversationOrders: (conversationOrders) =>
+      update((settings) => ({ ...settings, conversationOrders })),
+    reconcile: (groups, conversations) =>
+      update((settings) => reconcileAiChatSidebarSettings(settings, groups, conversations)),
+    removeGroup: (groupId) =>
+      update((settings) => {
+        const expandedGroups = { ...settings.expandedGroups };
+        const groupColors = { ...settings.groupColors };
+        const pinnedGroups = { ...settings.pinnedGroups };
+        const conversationOrders = { ...settings.conversationOrders };
+        delete expandedGroups[groupId];
+        delete groupColors[groupId];
+        delete pinnedGroups[groupId];
+        delete conversationOrders[groupId];
+        return { ...settings, expandedGroups, groupColors, pinnedGroups, conversationOrders };
+      }),
+    removeConversation: (conversationId) =>
+      update((settings) => ({
+        ...settings,
+        lastActiveConversationId:
+          settings.lastActiveConversationId === conversationId
+            ? null
+            : settings.lastActiveConversationId,
+        conversationOrders: Object.fromEntries(
+          Object.entries(settings.conversationOrders).map(([key, ids]) => [
+            key,
+            ids.filter((id) => id !== conversationId),
+          ]),
+        ),
+      })),
+  };
+});

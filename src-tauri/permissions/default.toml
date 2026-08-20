@@ -18,6 +18,7 @@ permissions = [
   "allow-rename-ai-chat-group",
   "allow-delete-ai-chat-group",
   "allow-list-ai-chat-conversations",
+  "allow-search-ai-chat-conversations",
   "allow-create-ai-chat-conversation",
   "allow-rename-ai-chat-conversation",
   "allow-move-ai-chat-conversation",

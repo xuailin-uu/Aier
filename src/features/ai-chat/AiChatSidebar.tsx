@@ -1,0 +1,829 @@
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  pointerWithin,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragStartEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { useQuery } from "@tanstack/react-query";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  Check,
+  ChevronRight,
+  Folder,
+  FolderMinus,
+  FolderPlus,
+  LoaderCircle,
+  MoreHorizontal,
+  Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Trash2,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+} from "react";
+import { AlertDialog, ContextMenu, Dialog, DropdownMenu } from "radix-ui";
+
+import {
+  commands,
+  type AiChatConversation,
+  type AiChatGroup,
+  type AiModel,
+  type SessionColor,
+} from "../../lib/ipc/bindings";
+import { commandData } from "../local-terminal/ipc";
+import {
+  conversationContainerId,
+  groupConversationDates,
+  localConversationMatches,
+  moveConversationInOrders,
+  orderConversations,
+  sortConversationGroups,
+  ungroupedContainerId,
+} from "./sidebar-model";
+import { useAiChatSidebarStore } from "./sidebar-store";
+
+const colorValues: readonly SessionColor[] = [
+  "none",
+  "blue",
+  "cyan",
+  "green",
+  "amber",
+  "purple",
+  "rose",
+];
+const colorLabels: Record<SessionColor, string> = {
+  none: "无颜色",
+  blue: "蓝色",
+  cyan: "青色",
+  green: "绿色",
+  amber: "琥珀色",
+  purple: "紫色",
+  rose: "玫红色",
+};
+
+type SidebarRow =
+  | { kind: "groupsHeading"; id: string }
+  | {
+      kind: "section";
+      id: string;
+      title: string;
+      count: number;
+      showCount: boolean;
+      expanded: boolean;
+      dateSectionId: string;
+      toggleable: boolean;
+      dropGroupId?: string | null;
+    }
+  | {
+      kind: "group";
+      id: string;
+      group: AiChatGroup;
+      expanded: boolean;
+      searchContext: boolean;
+    }
+  | {
+      kind: "conversation";
+      id: string;
+      conversation: AiChatConversation;
+      depth: 0 | 1;
+    }
+  | { kind: "ungroupedDrop"; id: string }
+  | { kind: "empty"; id: string; message: string };
+
+type MenuSpec =
+  | {
+      kind: "item";
+      id: string;
+      label: string;
+      icon?: LucideIcon;
+      checked?: boolean;
+      color?: SessionColor;
+      disabled?: boolean;
+      destructive?: boolean;
+      action: () => void;
+    }
+  | { kind: "separator"; id: string }
+  | { kind: "submenu"; id: string; label: string; icon?: LucideIcon; color?: SessionColor; children: MenuSpec[] };
+
+type RenameTarget =
+  | { kind: "conversation"; value: AiChatConversation }
+  | { kind: "group"; value: AiChatGroup };
+type DeleteTarget =
+  | { kind: "conversation"; value: AiChatConversation }
+  | { kind: "group"; value: AiChatGroup };
+
+export type AiChatSidebarProps = {
+  groups: AiChatGroup[];
+  conversations: AiChatConversation[];
+  models: AiModel[];
+  selectedId: string | null;
+  activeConversationIds: ReadonlySet<string>;
+  creatingConversation: boolean;
+  onSelect: (conversationId: string) => void;
+  onCreateConversation: (groupId: string | null) => Promise<AiChatConversation | null>;
+  onRenameConversation: (conversation: AiChatConversation, title: string) => Promise<void>;
+  onDeleteConversation: (conversation: AiChatConversation) => Promise<void>;
+  onSetConversationPinned: (
+    conversation: AiChatConversation,
+    pinned: boolean,
+  ) => Promise<AiChatConversation>;
+  onMoveConversation: (
+    conversation: AiChatConversation,
+    groupId: string | null,
+  ) => Promise<AiChatConversation>;
+  onCreateGroup: (name: string) => Promise<AiChatGroup>;
+  onRenameGroup: (group: AiChatGroup, name: string) => Promise<void>;
+  onDeleteGroup: (group: AiChatGroup) => Promise<void>;
+  onRefresh: () => Promise<void>;
+  onError: (error: unknown) => void;
+};
+
+function useDebouncedValue(value: string, delay: number): string {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setDebounced(value), delay);
+    return () => window.clearTimeout(timeout);
+  }, [delay, value]);
+  return debounced;
+}
+
+const sidebarCollisionDetection: CollisionDetection = (args) => {
+  const pointerCollisions = pointerWithin(args);
+  return pointerCollisions.length > 0 ? pointerCollisions : closestCenter(args);
+};
+
+function groupNameError(name: string, groups: readonly AiChatGroup[], excludedId?: string): string | null {
+  const trimmed = name.trim();
+  if (!trimmed) return "分组名称不能为空。";
+  if ([...trimmed].length > 80 || [...trimmed].some((character) => /\p{Cc}/u.test(character))) {
+    return "分组名称不能超过 80 个字符或包含控制字符。";
+  }
+  const duplicate = groups.some(
+    (group) =>
+      group.id !== excludedId && group.name.trim().toLocaleLowerCase() === trimmed.toLocaleLowerCase(),
+  );
+  return duplicate ? "已存在同名分组。" : null;
+}
+
+export function AiChatSidebar({
+  groups,
+  conversations,
+  models,
+  selectedId,
+  activeConversationIds,
+  creatingConversation,
+  onSelect,
+  onCreateConversation,
+  onRenameConversation,
+  onDeleteConversation,
+  onSetConversationPinned,
+  onMoveConversation,
+  onCreateGroup,
+  onRenameGroup,
+  onDeleteGroup,
+  onRefresh,
+  onError,
+}: AiChatSidebarProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const focusSearchOnExpandRef = useRef(false);
+  const expandedForSelectionRef = useRef<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dropBusy, setDropBusy] = useState(false);
+  const [groupDialog, setGroupDialog] = useState<{ mode: "create" } | { mode: "rename"; group: AiChatGroup } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [dialogError, setDialogError] = useState<string | null>(null);
+  const [dialogBusy, setDialogBusy] = useState(false);
+  const debouncedSearch = useDebouncedValue(search.trim(), 180);
+  const collapsed = useAiChatSidebarStore((state) => state.collapsed);
+  const setCollapsed = useAiChatSidebarStore((state) => state.setCollapsed);
+  useEffect(() => {
+    if (collapsed || !focusSearchOnExpandRef.current) return;
+    focusSearchOnExpandRef.current = false;
+    searchInputRef.current?.focus();
+  }, [collapsed]);
+  const expandedGroups = useAiChatSidebarStore((state) => state.expandedGroups);
+  const setGroupExpanded = useAiChatSidebarStore((state) => state.setGroupExpanded);
+  const expandedDates = useAiChatSidebarStore((state) => state.expandedDates);
+  const setDateExpanded = useAiChatSidebarStore((state) => state.setDateExpanded);
+  const groupColors = useAiChatSidebarStore((state) => state.groupColors);
+  const setGroupColor = useAiChatSidebarStore((state) => state.setGroupColor);
+  const pinnedGroups = useAiChatSidebarStore((state) => state.pinnedGroups);
+  const setGroupPinned = useAiChatSidebarStore((state) => state.setGroupPinned);
+  const conversationOrders = useAiChatSidebarStore((state) => state.conversationOrders);
+  const setConversationOrders = useAiChatSidebarStore((state) => state.setConversationOrders);
+  const removeGroupMetadata = useAiChatSidebarStore((state) => state.removeGroup);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const backendSearch = useQuery({
+    queryKey: ["ai", "chat", "search", debouncedSearch],
+    enabled: debouncedSearch.length >= 2,
+    queryFn: () =>
+      commandData(commands.searchAiChatConversations({ query: debouncedSearch, limit: 200 })),
+    staleTime: 0,
+  });
+  useEffect(() => {
+    if (backendSearch.error) onError(backendSearch.error);
+  }, [backendSearch.error, onError]);
+  const groupsById = useMemo(() => new Map(groups.map((group) => [group.id, group])), [groups]);
+  const modelsById = useMemo(() => new Map(models.map((model) => [model.id, model])), [models]);
+  const conversationsById = useMemo(
+    () => new Map(conversations.map((conversation) => [conversation.id, conversation])),
+    [conversations],
+  );
+  const selectedGroupId = selectedId
+    ? conversationsById.get(selectedId)?.groupId ?? null
+    : null;
+  const pinnedGroupIds = useMemo(
+    () => new Set(Object.entries(pinnedGroups).filter(([, pinned]) => pinned).map(([id]) => id)),
+    [pinnedGroups],
+  );
+  const sortedGroups = useMemo(
+    () => sortConversationGroups(groups, pinnedGroupIds),
+    [groups, pinnedGroupIds],
+  );
+  const normalizedSearch = search.trim();
+  const searchMode = normalizedSearch.length > 0;
+  const searchResults = useMemo(() => {
+    if (!searchMode) return conversations;
+    const local = conversations.filter((conversation) =>
+      localConversationMatches(conversation, normalizedSearch, groupsById, modelsById),
+    );
+    const backend = debouncedSearch === normalizedSearch ? (backendSearch.data ?? []) : [];
+    const orderedIds = [...backend.map((conversation) => conversation.id), ...local.map((conversation) => conversation.id)];
+    return [...new Set(orderedIds)].flatMap((id) => {
+      const conversation = conversationsById.get(id);
+      return conversation ? [conversation] : [];
+    });
+  }, [backendSearch.data, conversations, conversationsById, debouncedSearch, groupsById, modelsById, normalizedSearch, searchMode]);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    if (expandedForSelectionRef.current === selectedId) return;
+    expandedForSelectionRef.current = selectedId;
+    const selected = conversationsById.get(selectedId);
+    if (!selected || selected.isPinned) return;
+    if (selected.groupId) {
+      setGroupExpanded(selected.groupId, true);
+      return;
+    }
+    const section = groupConversationDates([selected], new Date())[0];
+    if (section) {
+      setDateExpanded(section.id, true);
+    }
+  }, [conversationsById, selectedId, setDateExpanded, setGroupExpanded]);
+
+  const rows = useMemo<SidebarRow[]>(() => {
+    const result: SidebarRow[] = [];
+    if (searchMode) {
+      const ungrouped = searchResults.filter((conversation) => !conversation.groupId);
+      result.push(...ungrouped.map((conversation) => ({ kind: "conversation" as const, id: `conversation:${conversation.id}`, conversation, depth: 0 as const })));
+      for (const group of sortedGroups) {
+        const values = searchResults.filter((conversation) => conversation.groupId === group.id);
+        if (!values.length) continue;
+        result.push({ kind: "group", id: `search-group:${group.id}`, group, expanded: true, searchContext: true });
+        result.push(...values.map((conversation) => ({ kind: "conversation" as const, id: `conversation:${conversation.id}`, conversation, depth: 1 as const })));
+      }
+      if (!result.length) result.push({ kind: "empty", id: "search-empty", message: backendSearch.isFetching ? "正在搜索会话…" : "没有匹配的会话" });
+      return result;
+    }
+
+    const ungrouped = orderConversations(
+      conversations.filter((conversation) => !conversation.isPinned && !conversation.groupId),
+      conversationOrders[ungroupedContainerId],
+    );
+    if (draggedId) result.push({ kind: "ungroupedDrop", id: "ungrouped-drop" });
+    for (const section of groupConversationDates(ungrouped, new Date())) {
+      const expanded = expandedDates[section.id] ?? section.defaultExpanded;
+      result.push({ kind: "section", id: section.id, title: section.label, count: section.sessions.length, showCount: false, expanded, dateSectionId: section.id, toggleable: true, dropGroupId: null });
+      if (expanded) result.push(...section.sessions.map((conversation) => ({ kind: "conversation" as const, id: `conversation:${conversation.id}`, conversation, depth: 0 as const })));
+    }
+    const pinned = conversations.filter((conversation) => conversation.isPinned).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+    if (pinned.length) {
+      const expanded = expandedDates.pinned ?? true;
+      result.push({ kind: "section", id: "section:pinned", title: "置顶", count: pinned.length, showCount: true, expanded, dateSectionId: "pinned", toggleable: true });
+      if (expanded) result.push(...pinned.map((conversation) => ({ kind: "conversation" as const, id: `conversation:${conversation.id}`, conversation, depth: 0 as const })));
+    }
+    result.push({ kind: "groupsHeading", id: "groups-heading" });
+    for (const group of sortedGroups) {
+      const values = orderConversations(
+        conversations.filter((conversation) => !conversation.isPinned && conversation.groupId === group.id),
+        conversationOrders[group.id],
+      );
+      const expanded = expandedGroups[group.id] ?? false;
+      result.push({ kind: "group", id: `group:${group.id}`, group, expanded, searchContext: false });
+      if (expanded) result.push(...values.map((conversation) => ({ kind: "conversation" as const, id: `conversation:${conversation.id}`, conversation, depth: 1 as const })));
+    }
+    if (!conversations.length) result.push({ kind: "empty", id: "conversation-empty", message: "还没有会话" });
+    return result;
+  }, [backendSearch.isFetching, conversationOrders, conversations, draggedId, expandedDates, expandedGroups, searchMode, searchResults, sortedGroups]);
+
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    getItemKey: (index) => rows[index]?.id ?? index,
+    estimateSize: (index) => rows[index]?.kind === "conversation" ? 34 : 32,
+    overscan: 10,
+  });
+  const sortableIds = useMemo(
+    () => rows.filter((row): row is Extract<SidebarRow, { kind: "conversation" }> => row.kind === "conversation").map((row) => row.id),
+    [rows],
+  );
+  const draggedConversation = draggedId ? conversationsById.get(draggedId) ?? null : null;
+
+  const closeMenuAndRun = (action: () => void | Promise<unknown>) => {
+    setOpenMenu(null);
+    void Promise.resolve(action()).catch(onError);
+  };
+
+  const updateOrdersAfterMove = (
+    conversation: AiChatConversation,
+    targetGroupId: string | null,
+    targetConversationId: string | null,
+    targetPosition: "before" | "after" = "before",
+  ) => {
+    const sourceContainer = conversationContainerId(conversation.groupId);
+    const targetContainer = conversationContainerId(targetGroupId);
+    const sourceValues = conversations.filter((item) => item.groupId === conversation.groupId);
+    const targetValues = conversations.filter((item) => item.groupId === targetGroupId);
+    setConversationOrders(
+      moveConversationInOrders(
+        conversationOrders,
+        conversation.id,
+        sourceContainer,
+        targetContainer,
+        targetConversationId,
+        sourceValues,
+        targetValues,
+        targetPosition,
+      ),
+    );
+  };
+
+  const moveFromMenu = async (conversation: AiChatConversation, groupId: string | null) => {
+    if (conversation.groupId === groupId) return;
+    await onMoveConversation(conversation, groupId);
+    updateOrdersAfterMove(conversation, groupId, null);
+  };
+
+  const conversationMenu = (conversation: AiChatConversation): MenuSpec[] => {
+    const items: MenuSpec[] = [
+      { kind: "item", id: "rename", label: "重命名", icon: Pencil, action: () => setRenameTarget({ kind: "conversation", value: conversation }) },
+      { kind: "item", id: "pin", label: conversation.isPinned ? "取消置顶" : "置顶", icon: conversation.isPinned ? PinOff : Pin, action: () => closeMenuAndRun(() => onSetConversationPinned(conversation, !conversation.isPinned)) },
+    ];
+    if (sortedGroups.length > 0) {
+      items.push({
+        kind: "submenu",
+        id: "move",
+        label: "移动至分组",
+        icon: Folder,
+        children: sortedGroups.map<MenuSpec>((group) => ({ kind: "item", id: group.id, label: group.name, checked: conversation.groupId === group.id, action: () => closeMenuAndRun(() => moveFromMenu(conversation, group.id)) })),
+      });
+    }
+    if (conversation.groupId) {
+      items.push({ kind: "item", id: "remove-group", label: "移出分组", icon: FolderMinus, action: () => closeMenuAndRun(() => moveFromMenu(conversation, null)) });
+    }
+    items.push(
+      { kind: "separator", id: "danger" },
+      { kind: "item", id: "delete", label: "删除会话", icon: Trash2, destructive: true, action: () => setDeleteTarget({ kind: "conversation", value: conversation }) },
+    );
+    return items;
+  };
+
+  const groupMenu = (group: AiChatGroup): MenuSpec[] => [
+    {
+      kind: "item",
+      id: "create-conversation",
+      label: "新建会话",
+      icon: Plus,
+      disabled: creatingConversation,
+      action: () => closeMenuAndRun(async () => {
+        const created = await onCreateConversation(group.id);
+        if (created) setGroupExpanded(group.id, true);
+      }),
+    },
+    { kind: "separator", id: "manage" },
+    { kind: "item", id: "rename", label: "重命名", icon: Pencil, action: () => setRenameTarget({ kind: "group", value: group }) },
+    {
+      kind: "submenu",
+      id: "color",
+      label: "修改颜色",
+      icon: Palette,
+      children: colorValues.map((color) => ({
+        kind: "item" as const,
+        id: color,
+        label: colorLabels[color],
+        checked: (groupColors[group.id] ?? "none") === color,
+        color,
+        action: () => {
+          setGroupColor(group.id, color);
+          setOpenMenu(null);
+        },
+      })),
+    },
+    { kind: "item", id: "pin", label: pinnedGroups[group.id] ? "取消置顶" : "置顶分组", icon: pinnedGroups[group.id] ? PinOff : Pin, action: () => { setGroupPinned(group.id, !pinnedGroups[group.id]); setOpenMenu(null); } },
+    { kind: "separator", id: "danger" },
+    { kind: "item", id: "delete", label: "解散分组", icon: Trash2, destructive: true, action: () => setDeleteTarget({ kind: "group", value: group }) },
+  ];
+
+  const handleDragStart = ({ active }: DragStartEvent) => {
+    const id = active.data.current?.conversationId;
+    if (typeof id === "string") {
+      setOpenMenu(null);
+      setDraggedId(id);
+    }
+  };
+
+  const handleDragEnd = async ({ active, over }: DragEndEvent) => {
+    setDraggedId(null);
+    if (!over || dropBusy) return;
+    const conversationId = active.data.current?.conversationId;
+    if (typeof conversationId !== "string") return;
+    const conversation = conversationsById.get(conversationId);
+    if (!conversation) return;
+    const overData = over.data.current;
+    let targetGroupId: string | null;
+    let targetConversationId: string | null = null;
+    let targetPosition: "before" | "after" = "before";
+    if (overData?.kind === "container") {
+      targetGroupId = typeof overData.groupId === "string" ? overData.groupId : null;
+    } else if (overData?.kind === "conversation") {
+      targetConversationId = typeof overData.conversationId === "string" ? overData.conversationId : null;
+      const target = targetConversationId ? conversationsById.get(targetConversationId) : null;
+      if (!target || target.id === conversation.id || target.isPinned) return;
+      targetGroupId = target.groupId;
+      const activeRect = active.rect.current.translated;
+      if (activeRect && activeRect.top + activeRect.height / 2 > over.rect.top + over.rect.height / 2) {
+        targetPosition = "after";
+      }
+    } else {
+      return;
+    }
+    setDropBusy(true);
+    const originalGroupId = conversation.groupId;
+    try {
+      let updated = conversation;
+      if (targetGroupId !== conversation.groupId) {
+        updated = await onMoveConversation(conversation, targetGroupId);
+      }
+      if (conversation.isPinned) {
+        try {
+          updated = await onSetConversationPinned(updated, false);
+        } catch (error) {
+          if (targetGroupId !== originalGroupId) {
+            try {
+              await onMoveConversation(updated, originalGroupId);
+            } catch {
+              await onRefresh();
+            }
+          }
+          throw error;
+        }
+      }
+      updateOrdersAfterMove(conversation, targetGroupId, targetConversationId, targetPosition);
+      if (targetGroupId) setGroupExpanded(targetGroupId, true);
+    } catch (error) {
+      onError(error);
+    } finally {
+      setDropBusy(false);
+    }
+  };
+
+  const submitGroup = async (name: string, color: SessionColor) => {
+    if (!groupDialog || dialogBusy) return;
+    const excludedId = groupDialog.mode === "rename" ? groupDialog.group.id : undefined;
+    const validation = groupNameError(name, groups, excludedId);
+    if (validation) {
+      setDialogError(validation);
+      return;
+    }
+    setDialogBusy(true);
+    try {
+      if (groupDialog.mode === "create") {
+        const created = await onCreateGroup(name.trim());
+        setGroupColor(created.id, color);
+        setGroupExpanded(created.id, true);
+      } else {
+        await onRenameGroup(groupDialog.group, name.trim());
+      }
+      setGroupDialog(null);
+      setDialogError(null);
+    } catch (error) {
+      onError(error);
+    } finally {
+      setDialogBusy(false);
+    }
+  };
+
+  const submitRename = async (title: string) => {
+    if (!renameTarget || !title.trim() || dialogBusy) return;
+    setDialogBusy(true);
+    try {
+      if (renameTarget.kind === "conversation") {
+        await onRenameConversation(renameTarget.value, title.trim());
+      } else {
+        const validation = groupNameError(title, groups, renameTarget.value.id);
+        if (validation) {
+          setDialogError(validation);
+          return;
+        }
+        await onRenameGroup(renameTarget.value, title.trim());
+      }
+      setRenameTarget(null);
+      setDialogError(null);
+    } catch (error) {
+      onError(error);
+    } finally {
+      setDialogBusy(false);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || dialogBusy) return;
+    setDialogBusy(true);
+    try {
+      if (deleteTarget.kind === "conversation") {
+        await onDeleteConversation(deleteTarget.value);
+      } else {
+        await onDeleteGroup(deleteTarget.value);
+        removeGroupMetadata(deleteTarget.value.id);
+      }
+      setDeleteTarget(null);
+    } catch (error) {
+      onError(error);
+    } finally {
+      setDialogBusy(false);
+    }
+  };
+
+  if (collapsed) {
+    return (
+      <aside className="ai-chat-sidebar ai-chat-sidebar--collapsed" aria-label="会话面板已折叠">
+        <div className="ai-chat-sidebar__collapsed-actions">
+          <button className="icon-button ai-chat-sidebar__expand" type="button" onClick={() => setCollapsed(false)} aria-label="展开会话面板" title="展开会话面板">
+            <PanelLeftOpen size={17} aria-hidden="true" />
+          </button>
+          <button className="icon-button" type="button" onClick={() => { focusSearchOnExpandRef.current = true; setCollapsed(false); }} aria-label="展开并搜索会话" title="搜索会话">
+            <Search size={16} aria-hidden="true" />
+          </button>
+          <button className="icon-button" type="button" onClick={() => void onCreateConversation(null)} disabled={creatingConversation} aria-label="新建会话" title="新建会话">
+            {creatingConversation ? <LoaderCircle className="is-spinning" size={16} aria-hidden="true" /> : <Plus size={17} aria-hidden="true" />}
+          </button>
+        </div>
+        <nav className="ai-chat-sidebar__collapsed-groups" aria-label="会话分组">
+          {sortedGroups.map((group) => (
+            <button
+              className={`icon-button ai-chat-sidebar__collapsed-group ai-chat-color--${groupColors[group.id] ?? "none"}${selectedGroupId === group.id ? " is-active" : ""}`}
+              type="button"
+              key={group.id}
+              onClick={() => {
+                setSearch("");
+                setGroupExpanded(group.id, true);
+                setCollapsed(false);
+              }}
+              aria-label={`展开“${group.name}”分组`}
+              title={group.name}
+            >
+              <Folder size={17} aria-hidden="true" />
+            </button>
+          ))}
+        </nav>
+      </aside>
+    );
+  }
+
+  return (
+    <aside className="ai-chat-sidebar" aria-label="会话列表">
+      <header className="ai-chat-sidebar__header">
+        <strong>会话</strong>
+        <button className="icon-button" type="button" onClick={() => setCollapsed(true)} aria-label="折叠会话面板" title="折叠会话面板">
+          <PanelLeftClose size={17} aria-hidden="true" />
+        </button>
+      </header>
+      <div className="ai-chat-sidebar__controls">
+        <label className="search-field ai-chat-search">
+          <Search size={14} aria-hidden="true" />
+          <input ref={searchInputRef} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索会话" aria-label="搜索会话标题、分组、模型和消息正文" />
+          {search && <button type="button" onClick={() => setSearch("")} aria-label="清空会话搜索"><X size={13} /></button>}
+          {backendSearch.isFetching && <LoaderCircle className="is-spinning" size={13} aria-label="正在搜索消息正文" />}
+        </label>
+        <button className="ai-chat-new" type="button" onClick={() => void onCreateConversation(null)} disabled={creatingConversation}>
+          {creatingConversation ? <LoaderCircle className="is-spinning" size={15} /> : <Plus size={15} />}
+          新建会话
+        </button>
+      </div>
+      <DndContext sensors={sensors} collisionDetection={sidebarCollisionDetection} onDragStart={handleDragStart} onDragCancel={() => setDraggedId(null)} onDragEnd={(event) => void handleDragEnd(event)}>
+        <div className="ai-chat-sidebar__scroll" ref={scrollRef}>
+          <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
+            <div className="ai-chat-sidebar__virtual" style={{ height: virtualizer.getTotalSize() }}>
+              {virtualizer.getVirtualItems().map((virtualRow) => {
+                const row = rows[virtualRow.index];
+                if (!row) return null;
+                return (
+                  <div
+                    className="ai-chat-sidebar__virtual-row"
+                    data-index={virtualRow.index}
+                    key={row.id}
+                    ref={virtualizer.measureElement}
+                    style={{ transform: `translateY(${virtualRow.start}px)` }}
+                  >
+                    {row.kind === "groupsHeading" ? (
+                      <div className="ai-chat-groups-heading"><span>分组</span><button className="icon-button" type="button" onClick={() => { setDialogError(null); setGroupDialog({ mode: "create" }); }} aria-label="创建会话分组" title="创建会话分组"><FolderPlus size={14} /></button></div>
+                    ) : row.kind === "section" ? (
+                      <SectionRow row={row} onToggle={() => setDateExpanded(row.dateSectionId, !row.expanded)} />
+                    ) : row.kind === "group" ? (
+                      <GroupRow row={row} color={groupColors[row.group.id] ?? "none"} pinned={Boolean(pinnedGroups[row.group.id])} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={groupMenu(row.group)} onToggle={() => !row.searchContext && setGroupExpanded(row.group.id, !row.expanded)} />
+                    ) : row.kind === "conversation" ? (
+                      <ConversationRow conversation={row.conversation} depth={row.depth} selected={row.conversation.id === selectedId} active={activeConversationIds.has(row.conversation.id)} disabled={dropBusy} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={conversationMenu(row.conversation)} onSelect={() => onSelect(row.conversation.id)} />
+                    ) : row.kind === "ungroupedDrop" ? (
+                      <UngroupedDropRow />
+                    ) : (
+                      <div className="ai-chat-sidebar__empty">{row.message}</div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </SortableContext>
+        </div>
+        <DragOverlay>{draggedConversation ? <div className="ai-chat-drag-overlay">{draggedConversation.title}</div> : null}</DragOverlay>
+      </DndContext>
+
+      <GroupDialog
+        key={groupDialog?.mode === "rename" ? groupDialog.group.id : "create-group"}
+        open={groupDialog !== null}
+        title={groupDialog?.mode === "rename" ? "重命名分组" : "创建会话分组"}
+        initialName={groupDialog?.mode === "rename" ? groupDialog.group.name : ""}
+        initialColor={groupDialog?.mode === "rename" ? groupColors[groupDialog.group.id] ?? "none" : "blue"}
+        showColor={groupDialog?.mode !== "rename"}
+        error={dialogError}
+        busy={dialogBusy}
+        onOpenChange={(open) => { if (!open && !dialogBusy) { setGroupDialog(null); setDialogError(null); } }}
+        onSubmit={submitGroup}
+      />
+      <RenameDialog
+        key={renameTarget ? `${renameTarget.kind}:${renameTarget.value.id}` : "rename"}
+        target={renameTarget}
+        error={dialogError}
+        busy={dialogBusy}
+        onOpenChange={(open) => { if (!open && !dialogBusy) { setRenameTarget(null); setDialogError(null); } }}
+        onSubmit={submitRename}
+      />
+      <AlertDialog.Root open={deleteTarget !== null} onOpenChange={(open) => !open && !dialogBusy && setDeleteTarget(null)}>
+        <AlertDialog.Portal>
+          <AlertDialog.Overlay className="dialog-overlay" />
+          <AlertDialog.Content className="dialog-content dialog-content--small">
+            <AlertDialog.Title>{deleteTarget?.kind === "group" ? "解散会话分组" : "删除会话"}</AlertDialog.Title>
+            <AlertDialog.Description>
+              {deleteTarget?.kind === "group"
+                ? `“${deleteTarget.value.name}”中的会话将安全回到日期区间，不会删除会话内容。`
+                : `将永久删除“${deleteTarget?.value.title ?? ""}”及其消息和附件。`}
+            </AlertDialog.Description>
+            <div className="dialog-actions">
+              <AlertDialog.Cancel className="button button--secondary" disabled={dialogBusy}>取消</AlertDialog.Cancel>
+              <AlertDialog.Action className="button button--destructive" disabled={dialogBusy} onClick={(event) => { event.preventDefault(); void confirmDelete(); }}>{dialogBusy ? "处理中…" : deleteTarget?.kind === "group" ? "确认解散" : "确认删除"}</AlertDialog.Action>
+            </div>
+          </AlertDialog.Content>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
+    </aside>
+  );
+}
+
+function SectionRow({ row, onToggle }: { row: Extract<SidebarRow, { kind: "section" }>; onToggle: () => void }) {
+  const droppable = useDroppable({ id: `container:${row.id}`, data: { kind: "container", groupId: row.dropGroupId }, disabled: row.dropGroupId === undefined });
+  return (
+    <div ref={droppable.setNodeRef} className={`ai-chat-section-row${droppable.isOver ? " is-drop-target" : ""}`}>
+      <button type="button" onClick={onToggle} aria-expanded={row.expanded} disabled={!row.toggleable}>
+        <span>{row.title}</span>{row.showCount && <small>{row.count}</small>}
+        {row.toggleable && <ChevronRight className={`ai-chat-expand-icon${row.expanded ? " is-expanded" : ""}`} size={13} aria-hidden="true" />}
+      </button>
+      {droppable.isOver && <span className="ai-chat-drop-label">按日期归档</span>}
+    </div>
+  );
+}
+
+function UngroupedDropRow() {
+  const droppable = useDroppable({ id: "container:ungrouped-drop", data: { kind: "container", groupId: null } });
+  return <div ref={droppable.setNodeRef} className={`ai-chat-ungrouped-drop${droppable.isOver ? " is-drop-target" : ""}`}>{droppable.isOver ? "释放以按日期归档" : "拖到这里移出分组"}</div>;
+}
+
+function GroupRow({ row, color, pinned, openMenu, setOpenMenu, specs, onToggle }: { row: Extract<SidebarRow, { kind: "group" }>; color: SessionColor; pinned: boolean; openMenu: string | null; setOpenMenu: (key: string | null) => void; specs: MenuSpec[]; onToggle: () => void }) {
+  const menuBase = `group:${row.group.id}`;
+  const droppable = useDroppable({ id: `container:group:${row.group.id}`, data: { kind: "container", groupId: row.group.id } });
+  return (
+    <ContextMenu.Root open={openMenu === `${menuBase}:context`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:context` : null)}>
+      <ContextMenu.Trigger asChild>
+        <div ref={droppable.setNodeRef} className={`ai-chat-group-row ai-chat-color--${color}${droppable.isOver ? " is-drop-target" : ""}`}>
+          <button className="ai-chat-group-row__toggle" type="button" onClick={onToggle} aria-expanded={row.expanded}>
+            <Folder className="ai-chat-group-folder" size={15} aria-hidden="true" />
+            <span title={row.group.name}>{row.group.name}</span>
+            {pinned && <Pin size={11} aria-label="置顶分组" />}
+            {!row.searchContext && <ChevronRight className={`ai-chat-expand-icon${row.expanded ? " is-expanded" : ""}`} size={13} aria-hidden="true" />}
+          </button>
+          <DropdownMenu.Root open={openMenu === `${menuBase}:more`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:more` : null)}>
+            <DropdownMenu.Trigger asChild><button className="ai-chat-row-more" type="button" onClick={(event) => event.stopPropagation()} aria-label={`${row.group.name} 分组操作`}><MoreHorizontal size={14} /></button></DropdownMenu.Trigger>
+            <DropdownSpecs specs={specs} />
+          </DropdownMenu.Root>
+          {droppable.isOver && <span className="ai-chat-drop-label">移到此分组</span>}
+        </div>
+      </ContextMenu.Trigger>
+      <ContextSpecs specs={specs} />
+    </ContextMenu.Root>
+  );
+}
+
+function ConversationRow({ conversation, depth, selected, active, disabled, openMenu, setOpenMenu, specs, onSelect }: { conversation: AiChatConversation; depth: 0 | 1; selected: boolean; active: boolean; disabled: boolean; openMenu: string | null; setOpenMenu: (key: string | null) => void; specs: MenuSpec[]; onSelect: () => void }) {
+  const menuBase = `conversation:${conversation.id}`;
+  const sortable = useSortable({ id: `conversation:${conversation.id}`, disabled, data: { kind: "conversation", conversationId: conversation.id } });
+  const style: CSSProperties = { transform: CSS.Transform.toString(sortable.transform), transition: sortable.transition, zIndex: sortable.isDragging ? 3 : undefined };
+  return (
+    <ContextMenu.Root open={openMenu === `${menuBase}:context`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:context` : null)}>
+      <ContextMenu.Trigger asChild>
+        <div ref={sortable.setNodeRef} style={style} className={`ai-chat-conversation-row ai-chat-conversation-row--depth-${depth}${selected ? " is-active" : ""}${sortable.isDragging ? " is-dragging" : ""}`}>
+          <button ref={sortable.setActivatorNodeRef} className="ai-chat-conversation-row__select" type="button" onClick={onSelect} title={conversation.title} aria-current={selected ? "page" : undefined} aria-label={`${conversation.title}，点击打开，拖动整理`} {...sortable.attributes} {...sortable.listeners}><span>{conversation.title}</span>{conversation.isPinned && <Pin size={11} aria-label="已置顶" />}</button>
+          <div className="ai-chat-conversation-row__status">{active && <LoaderCircle className="is-spinning" size={13} aria-label="会话正在生成" />}</div>
+          <DropdownMenu.Root open={openMenu === `${menuBase}:more`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:more` : null)}>
+            <DropdownMenu.Trigger asChild><button className="ai-chat-row-more" type="button" aria-label={`${conversation.title} 会话操作`}><MoreHorizontal size={14} /></button></DropdownMenu.Trigger>
+            <DropdownSpecs specs={specs} />
+          </DropdownMenu.Root>
+        </div>
+      </ContextMenu.Trigger>
+      <ContextSpecs specs={specs} />
+    </ContextMenu.Root>
+  );
+}
+
+function ContextSpecs({ specs, nested = false }: { specs: MenuSpec[]; nested?: boolean }) {
+  const content = specs.map((spec) => {
+    if (spec.kind === "separator") return <ContextMenu.Separator key={spec.id} />;
+    if (spec.kind === "submenu") return <ContextMenu.Sub key={spec.id}><ContextMenu.SubTrigger className="context-menu__item">{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span><ChevronRight className="context-menu__chevron" size={13} /></ContextMenu.SubTrigger><ContextMenu.Portal><ContextMenu.SubContent className="context-menu"><ContextSpecs specs={spec.children} nested /></ContextMenu.SubContent></ContextMenu.Portal></ContextMenu.Sub>;
+    return <ContextMenu.Item key={spec.id} className={`context-menu__item${spec.destructive ? " is-destructive" : ""}`} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}>{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span>{spec.checked && <Check className="context-menu__check" size={13} />}</ContextMenu.Item>;
+  });
+  if (nested) return <>{content}</>;
+  return <ContextMenu.Portal><ContextMenu.Content className="context-menu">{content}</ContextMenu.Content></ContextMenu.Portal>;
+}
+
+function DropdownSpecs({ specs, nested = false }: { specs: MenuSpec[]; nested?: boolean }) {
+  const content = specs.map((spec) => {
+    if (spec.kind === "separator") return <DropdownMenu.Separator key={spec.id} />;
+    if (spec.kind === "submenu") return <DropdownMenu.Sub key={spec.id}><DropdownMenu.SubTrigger className="context-menu__item">{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span><ChevronRight className="context-menu__chevron" size={13} /></DropdownMenu.SubTrigger><DropdownMenu.Portal><DropdownMenu.SubContent className="context-menu"><DropdownSpecs specs={spec.children} nested /></DropdownMenu.SubContent></DropdownMenu.Portal></DropdownMenu.Sub>;
+    return <DropdownMenu.Item key={spec.id} className={`context-menu__item${spec.destructive ? " is-destructive" : ""}`} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}>{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span>{spec.checked && <Check className="context-menu__check" size={13} />}</DropdownMenu.Item>;
+  });
+  if (nested) return <>{content}</>;
+  return <DropdownMenu.Portal><DropdownMenu.Content className="context-menu" align="end">{content}</DropdownMenu.Content></DropdownMenu.Portal>;
+}
+
+function GroupDialog({ open, title, initialName, initialColor, showColor, error, busy, onOpenChange, onSubmit }: { open: boolean; title: string; initialName: string; initialColor: SessionColor; showColor: boolean; error: string | null; busy: boolean; onOpenChange: (open: boolean) => void; onSubmit: (name: string, color: SessionColor) => Promise<void> }) {
+  const [name, setName] = useState(initialName);
+  const [color, setColor] = useState(initialColor);
+  useEffect(() => {
+    if (open) {
+      setName(initialName);
+      setColor(initialColor);
+    }
+  }, [initialColor, initialName, open]);
+  const submit = (event: FormEvent) => { event.preventDefault(); void onSubmit(name, color); };
+  return <Dialog.Root open={open} onOpenChange={onOpenChange}><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content dialog-content--small"><form onSubmit={submit}><Dialog.Title>{title}</Dialog.Title><Dialog.Description>分组用于整理本机 AI 会话。</Dialog.Description><label className="field-label">名称<input autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={80} aria-invalid={Boolean(error)} disabled={busy} /></label>{showColor && <fieldset className="ai-chat-color-picker" disabled={busy}><legend>颜色标签</legend>{colorValues.map((value) => <button className={`ai-chat-color-option ai-chat-color--${value}${color === value ? " is-selected" : ""}`} type="button" key={value} onClick={() => setColor(value)} aria-pressed={color === value}><span aria-hidden="true" />{colorLabels[value]}{color === value && <Check size={12} />}</button>)}</fieldset>}{error && <p className="field-error" role="alert">{error}</p>}<div className="dialog-actions"><Dialog.Close className="button button--secondary" disabled={busy}>取消</Dialog.Close><button className="button button--primary" type="submit" disabled={busy}>{busy ? "处理中…" : "确认"}</button></div></form></Dialog.Content></Dialog.Portal></Dialog.Root>;
+}
+
+function RenameDialog({ target, error, busy, onOpenChange, onSubmit }: { target: RenameTarget | null; error: string | null; busy: boolean; onOpenChange: (open: boolean) => void; onSubmit: (value: string) => Promise<void> }) {
+  const [value, setValue] = useState(
+    target ? (target.kind === "conversation" ? target.value.title : target.value.name) : "",
+  );
+  const submit = (event: FormEvent) => { event.preventDefault(); if (value.trim()) void onSubmit(value); };
+  return <Dialog.Root open={target !== null} onOpenChange={onOpenChange}><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content dialog-content--small"><form onSubmit={submit}><Dialog.Title>{target?.kind === "group" ? "重命名分组" : "重命名会话"}</Dialog.Title><Dialog.Description className="sr-only">输入新的名称并确认保存。</Dialog.Description><label className="field-label">名称<input autoFocus value={value} onChange={(event) => setValue(event.target.value)} maxLength={80} aria-invalid={Boolean(error)} disabled={busy} /></label>{error && <p className="field-error" role="alert">{error}</p>}<div className="dialog-actions"><Dialog.Close className="button button--secondary" disabled={busy}>取消</Dialog.Close><button className="button button--primary" type="submit" disabled={busy || !value.trim()}>{busy ? "处理中…" : "确认"}</button></div></form></Dialog.Content></Dialog.Portal></Dialog.Root>;
+}

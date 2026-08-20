@@ -17,6 +17,7 @@ fn main() {
         "rename_ai_chat_group",
         "delete_ai_chat_group",
         "list_ai_chat_conversations",
+        "search_ai_chat_conversations",
         "create_ai_chat_conversation",
         "rename_ai_chat_conversation",
         "move_ai_chat_conversation",

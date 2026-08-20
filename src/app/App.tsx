@@ -41,9 +41,10 @@ export function App() {
       event.preventDefault();
     };
 
-    document.addEventListener("contextmenu", preventWebContextMenu, { capture: true });
+    // 应用内 Radix 菜单先在 React 根节点处理右键事件，document 再兜底屏蔽原生网页菜单。
+    document.addEventListener("contextmenu", preventWebContextMenu);
     return () => {
-      document.removeEventListener("contextmenu", preventWebContextMenu, { capture: true });
+      document.removeEventListener("contextmenu", preventWebContextMenu);
     };
   }, []);
 

@@ -28,8 +28,8 @@ use commands::ai_chat::{
     delete_ai_chat_conversation, delete_ai_chat_group, list_ai_chat_conversations,
     list_ai_chat_groups, list_ai_chat_messages, move_ai_chat_conversation,
     remove_ai_chat_attachment, rename_ai_chat_conversation, rename_ai_chat_group,
-    set_ai_chat_conversation_model, set_ai_chat_conversation_pinned, start_ai_chat_generation,
-    subscribe_ai_chat_task, upload_ai_chat_attachment,
+    search_ai_chat_conversations, set_ai_chat_conversation_model, set_ai_chat_conversation_pinned,
+    start_ai_chat_generation, subscribe_ai_chat_task, upload_ai_chat_attachment,
 };
 use commands::file_browser::{
     calculate_directory_size, copy_entries, create_directory, create_file,
@@ -67,6 +67,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             rename_ai_chat_group,
             delete_ai_chat_group,
             list_ai_chat_conversations,
+            search_ai_chat_conversations,
             create_ai_chat_conversation,
             rename_ai_chat_conversation,
             move_ai_chat_conversation,

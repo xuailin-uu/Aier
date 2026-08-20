@@ -8,15 +8,10 @@ import {
   FileText,
   Globe2,
   LoaderCircle,
-  MoreHorizontal,
   Paperclip,
-  Pencil,
-  Pin,
-  Plus,
   SendHorizontal,
   Sparkles,
   Square,
-  Trash2,
   X,
 } from "lucide-react";
 import {
@@ -31,6 +26,9 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 
+import { AiChatSidebar } from "./AiChatSidebar";
+import { restoreConversationId } from "./sidebar-model";
+import { useAiChatSidebarStore } from "./sidebar-store";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import {
   commands,
@@ -118,6 +116,7 @@ export function AiChatPage() {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [activeTasks, setActiveTasks] = useState<Record<string, AiChatTask>>({});
+  const [creatingSession, setCreatingSession] = useState(false);
   const [startingConversationId, setStartingConversationId] = useState<string | null>(null);
   const [usageReset, setUsageReset] = useState<Set<string>>(() => new Set());
   const [notice, setNotice] = useState<string | null>(null);
@@ -129,7 +128,14 @@ export function AiChatPage() {
   const activeTasksRef = useRef<Record<string, AiChatTask>>({});
   const selectedIdRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
+  const creatingSessionRef = useRef(false);
   const discardedDraftsRef = useRef<Set<string>>(new Set());
+  const sidebarCollapsed = useAiChatSidebarStore((state) => state.collapsed);
+  const setLastActiveConversationId = useAiChatSidebarStore(
+    (state) => state.setLastActiveConversationId,
+  );
+  const reconcileSidebar = useAiChatSidebarStore((state) => state.reconcile);
+  const removeConversationMetadata = useAiChatSidebarStore((state) => state.removeConversation);
 
   const modelsQuery = useQuery({
     queryKey: ["ai", "models"],
@@ -375,14 +381,20 @@ export function AiChatPage() {
       .then(([nextGroups, nextSessions]) => {
         setGroups(nextGroups);
         setSessions(nextSessions.map((session) => backendSession(session)));
-        setSelectedId((current) =>
-          current && nextSessions.some((session) => session.id === current)
-            ? current
-            : (nextSessions[0]?.id ?? null),
-        );
+        reconcileSidebar(nextGroups, nextSessions);
+        const current = selectedIdRef.current;
+        const restored = current && nextSessions.some((session) => session.id === current)
+          ? current
+          : restoreConversationId(
+              nextSessions,
+              useAiChatSidebarStore.getState().lastActiveConversationId,
+            );
+        selectedIdRef.current = restored;
+        setSelectedId(restored);
+        setLastActiveConversationId(restored);
       })
       .catch((error) => setNotice(errorMessage(error)));
-  }, []);
+  }, [reconcileSidebar, setLastActiveConversationId]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -426,13 +438,17 @@ export function AiChatPage() {
     setAttachments([]);
   }, []);
 
-  const createSession = useCallback(async (): Promise<ChatSession | null> => {
+  const createSession = useCallback(async (groupId: string | null): Promise<ChatSession | null> => {
+    if (creatingSessionRef.current) return null;
+    creatingSessionRef.current = true;
+    setCreatingSession(true);
     clearDraftAttachments(true);
     setNotice(null);
     try {
       const created = await commandData(
         commands.createAiChatConversation({
           title: null,
+          groupId,
           modelConfigId:
             chatModels.find((candidate) => candidate.isDefault)?.id ?? chatModels[0]?.id ?? null,
         }),
@@ -441,108 +457,92 @@ export function AiChatPage() {
       setSessions((current) => [session, ...current]);
       selectedIdRef.current = session.id;
       setSelectedId(session.id);
+      setLastActiveConversationId(session.id);
       setInput("");
       return session;
     } catch (error) {
       setNotice(errorMessage(error));
       return null;
+    } finally {
+      creatingSessionRef.current = false;
+      setCreatingSession(false);
     }
-  }, [chatModels, clearDraftAttachments]);
+  }, [chatModels, clearDraftAttachments, setLastActiveConversationId]);
 
   const selectSession = (conversationId: string) => {
     if (conversationId === selectedId) return;
     clearDraftAttachments(true);
     selectedIdRef.current = conversationId;
     setSelectedId(conversationId);
+    setLastActiveConversationId(conversationId);
     setNotice(null);
   };
 
-  const renameSession = async (session: ChatSession) => {
-    const title = window.prompt("会话名称", session.title)?.trim();
-    if (!title) return;
-    try {
-      replaceConversation(
-        await commandData(commands.renameAiChatConversation({ conversationId: session.id, title })),
-      );
-    } catch (error) {
-      setNotice(errorMessage(error));
+  const renameSession = async (session: AiChatConversation, title: string) => {
+    replaceConversation(
+      await commandData(commands.renameAiChatConversation({ conversationId: session.id, title })),
+    );
+  };
+
+  const deleteSession = async (session: AiChatConversation) => {
+    await commandData(commands.deleteAiChatConversation({ conversationId: session.id }));
+    removeConversationMetadata(session.id);
+    const remaining = sessions.filter((item) => item.id !== session.id);
+    setSessions((current) => current.filter((item) => item.id !== session.id));
+    if (selectedIdRef.current === session.id) {
+      const fallback = restoreConversationId(remaining, null);
+      selectedIdRef.current = fallback;
+      setSelectedId(fallback);
+      setLastActiveConversationId(fallback);
     }
   };
 
-  const deleteSession = async (session: ChatSession) => {
-    if (!window.confirm(`永久删除“${session.title}”及其消息和附件？`)) return;
-    try {
-      await commandData(commands.deleteAiChatConversation({ conversationId: session.id }));
-      setSessions((current) => current.filter((item) => item.id !== session.id));
-      if (selectedId === session.id) setSelectedId(null);
-    } catch (error) {
-      setNotice(errorMessage(error));
-    }
+  const createGroup = async (name: string): Promise<AiChatGroup> => {
+    const created = await commandData(commands.createAiChatGroup({ name }));
+    setGroups((current) => [...current, created]);
+    return created;
   };
 
-  const createGroup = async () => {
-    const name = window.prompt("分组名称")?.trim();
-    if (!name) return;
-    try {
-      const created = await commandData(commands.createAiChatGroup({ name }));
-      setGroups((current) => [...current, created]);
-    } catch (error) {
-      setNotice(errorMessage(error));
-    }
-  };
-
-  const renameGroup = async (group: AiChatGroup) => {
-    const name = window.prompt("分组名称", group.name)?.trim();
-    if (!name) return;
-    try {
-      const updated = await commandData(commands.renameAiChatGroup({ groupId: group.id, name }));
-      setGroups((current) => current.map((item) => (item.id === updated.id ? updated : item)));
-    } catch (error) {
-      setNotice(errorMessage(error));
-    }
+  const renameGroup = async (group: AiChatGroup, name: string) => {
+    const updated = await commandData(commands.renameAiChatGroup({ groupId: group.id, name }));
+    setGroups((current) => current.map((item) => (item.id === updated.id ? updated : item)));
   };
 
   const deleteGroup = async (group: AiChatGroup) => {
-    if (!window.confirm(`删除分组“${group.name}”？其中会话将移到未分组。`)) return;
-    try {
-      await commandData(commands.deleteAiChatGroup({ groupId: group.id }));
-      setGroups((current) => current.filter((item) => item.id !== group.id));
-      setSessions((current) =>
-        current.map((session) =>
-          session.groupId === group.id ? { ...session, groupId: null } : session,
-        ),
-      );
-    } catch (error) {
-      setNotice(errorMessage(error));
-    }
+    await commandData(commands.deleteAiChatGroup({ groupId: group.id }));
+    setGroups((current) => current.filter((item) => item.id !== group.id));
+    setSessions((current) =>
+      current.map((session) =>
+        session.groupId === group.id ? { ...session, groupId: null } : session,
+      ),
+    );
   };
 
-  const setPinned = async (session: ChatSession) => {
-    try {
-      replaceConversation(
-        await commandData(
-          commands.setAiChatConversationPinned({
-            conversationId: session.id,
-            isPinned: !session.isPinned,
-          }),
-        ),
-      );
-    } catch (error) {
-      setNotice(errorMessage(error));
-    }
+  const setPinned = async (
+    session: AiChatConversation,
+    isPinned: boolean,
+  ): Promise<AiChatConversation> => {
+    const updated = await commandData(
+      commands.setAiChatConversationPinned({ conversationId: session.id, isPinned }),
+    );
+    replaceConversation(updated);
+    return updated;
   };
 
-  const moveSession = async (session: ChatSession, groupId: string | null) => {
-    try {
-      replaceConversation(
-        await commandData(
-          commands.moveAiChatConversation({ conversationId: session.id, groupId }),
-        ),
-      );
-    } catch (error) {
-      setNotice(errorMessage(error));
-    }
+  const moveSession = async (
+    session: AiChatConversation,
+    groupId: string | null,
+  ): Promise<AiChatConversation> => {
+    const updated = await commandData(
+      commands.moveAiChatConversation({ conversationId: session.id, groupId }),
+    );
+    replaceConversation(updated);
+    return updated;
   };
+
+  const reportSidebarError = useCallback((error: unknown) => {
+    setNotice(errorMessage(error));
+  }, []);
 
   const selectModel = async (modelId: string) => {
     if (!selected) return;
@@ -566,7 +566,7 @@ export function AiChatPage() {
   const uploadFiles = async (files: File[]) => {
     if (isGenerating || isUploading) return;
     let target = selected;
-    if (!target) target = await createSession();
+    if (!target) target = await createSession(null);
     if (!target) return;
     let count = attachmentsRef.current.length;
     let total = attachmentsRef.current.reduce((sum, item) => sum + item.file.size, 0);
@@ -651,7 +651,7 @@ export function AiChatPage() {
   const send = async (event: FormEvent) => {
     event.preventDefault();
     if (!selected || isGenerating || isUploading) {
-      if (!selected) void createSession();
+      if (!selected) void createSession(null);
       return;
     }
     if (!model) {
@@ -701,9 +701,6 @@ export function AiChatPage() {
     }
   };
 
-  const ordered = [...sessions].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-  const pinned = ordered.filter((session) => session.isPinned);
-  const ungrouped = ordered.filter((session) => !session.isPinned && !session.groupId);
   const usageMessage = selected && !usageReset.has(selected.id)
     ? [...selected.messages].reverse().find((message) =>
         message.role === "assistant" && message.usage.inputTokens !== null,
@@ -716,45 +713,29 @@ export function AiChatPage() {
   const firstSequence = selected?.messages[0]?.sequence ?? 0;
 
   return (
-    <div className="ai-chat-workspace">
-      <aside className="ai-chat-sidebar" aria-label="会话列表">
-        <div className="ai-chat-sidebar__header">
-          <strong>AI 对话</strong>
-          <button className="icon-button" type="button" onClick={() => void createSession()} aria-label="新建会话">
-            <Plus size={17} />
-          </button>
-        </div>
-        <button className="ai-chat-new" type="button" onClick={() => void createSession()}>
-          <Plus size={16} />新建会话
-        </button>
-        <div className="ai-chat-sidebar__scroll">
-          {pinned.length > 0 && (
-            <SessionSection title="置顶" sessions={pinned} selectedId={selectedId} groups={groups} onSelect={selectSession} onRename={renameSession} onDelete={deleteSession} onPin={setPinned} onMove={moveSession} />
-          )}
-          {ungrouped.length > 0 && (
-            <SessionSection title="未分组" sessions={ungrouped} selectedId={selectedId} groups={groups} onSelect={selectSession} onRename={renameSession} onDelete={deleteSession} onPin={setPinned} onMove={moveSession} />
-          )}
-          {groups.map((group) => (
-            <SessionSection
-              key={group.id}
-              title={group.name}
-              sessions={ordered.filter((session) => !session.isPinned && session.groupId === group.id)}
-              selectedId={selectedId}
-              groups={groups}
-              onSelect={selectSession}
-              onRename={renameSession}
-              onDelete={deleteSession}
-              onPin={setPinned}
-              onMove={moveSession}
-              onRenameGroup={() => void renameGroup(group)}
-              onDeleteGroup={() => void deleteGroup(group)}
-            />
-          ))}
-        </div>
-        <button className="ai-chat-group-button" type="button" onClick={() => void createGroup()}>
-          <Plus size={14} />创建会话分组
-        </button>
-      </aside>
+    <div className={`ai-chat-workspace${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}>
+      <AiChatSidebar
+        groups={groups}
+        conversations={sessions}
+        models={chatModels}
+        selectedId={selectedId}
+        activeConversationIds={new Set([
+          ...Object.keys(activeTasks),
+          ...(startingConversationId ? [startingConversationId] : []),
+        ])}
+        creatingConversation={creatingSession}
+        onSelect={selectSession}
+        onCreateConversation={createSession}
+        onRenameConversation={renameSession}
+        onDeleteConversation={deleteSession}
+        onSetConversationPinned={setPinned}
+        onMoveConversation={moveSession}
+        onCreateGroup={createGroup}
+        onRenameGroup={renameGroup}
+        onDeleteGroup={deleteGroup}
+        onRefresh={refreshConversations}
+        onError={reportSidebarError}
+      />
       <main className="ai-chat-main">
         <header className="ai-chat-main__header">
           <div>
@@ -773,7 +754,7 @@ export function AiChatPage() {
             </button>
           )}
           {!selected ? (
-            <div className="ai-chat-empty"><Sparkles size={28} /><h2>开始一个新对话</h2><p>创建会话后，选择模型并输入你的问题。</p><button type="button" onClick={() => void createSession()}>新建会话</button></div>
+            <div className="ai-chat-empty"><Sparkles size={28} /><h2>开始一个新对话</h2><p>请从左侧会话面板新建或选择会话。</p></div>
           ) : selected.messages.length === 0 ? (
             <div className="ai-chat-empty"><Bot size={28} /><h2>有什么可以帮你？</h2><p>可上传图片、文本或代码文件，模型工具会按配置自动启用。</p></div>
           ) : (
@@ -812,23 +793,4 @@ export function AiChatPage() {
       </main>
     </div>
   );
-}
-
-type SessionSectionProps = {
-  title: string;
-  sessions: ChatSession[];
-  selectedId: string | null;
-  groups: AiChatGroup[];
-  onSelect: (id: string) => void;
-  onRename: (session: ChatSession) => Promise<void>;
-  onDelete: (session: ChatSession) => Promise<void>;
-  onPin: (session: ChatSession) => Promise<void>;
-  onMove: (session: ChatSession, groupId: string | null) => Promise<void>;
-  onRenameGroup?: () => void;
-  onDeleteGroup?: () => void;
-};
-
-function SessionSection({ title, sessions, selectedId, groups, onSelect, onRename, onDelete, onPin, onMove, onRenameGroup, onDeleteGroup }: SessionSectionProps) {
-  if (!sessions.length && !onDeleteGroup) return null;
-  return <section className="ai-chat-session-section"><header><span>{title}</span>{onDeleteGroup && <span><button type="button" onClick={onRenameGroup} title="重命名分组"><Pencil size={12} /></button><button type="button" onClick={onDeleteGroup} title="删除分组"><Trash2 size={12} /></button></span>}</header>{sessions.map((session) => <div className={session.id === selectedId ? "ai-chat-session is-active" : "ai-chat-session"} key={session.id}><button type="button" onClick={() => onSelect(session.id)}><span>{session.isPinned && <Pin size={12} />} {session.title}</span><small>{dateLabel(session.updatedAt)}</small></button><details><summary aria-label="会话操作"><MoreHorizontal size={15} /></summary><div><button type="button" onClick={() => void onRename(session)}><Pencil size={13} />重命名</button><button type="button" onClick={() => void onPin(session)}><Pin size={13} />{session.isPinned ? "取消置顶" : "置顶"}</button>{groups.map((group) => <button type="button" key={group.id} onClick={() => void onMove(session, group.id)}>移至 {group.name}</button>)}<button type="button" onClick={() => void onMove(session, null)}>移至未分组</button><button className="is-danger" type="button" onClick={() => void onDelete(session)}><Trash2 size={13} />删除</button></div></details></div>)}</section>;
 }

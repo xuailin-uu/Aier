@@ -42,6 +42,14 @@ pub async fn list_ai_chat_conversations(
 }
 #[tauri::command]
 #[specta::specta]
+pub async fn search_ai_chat_conversations(
+    state: State<'_, AppState>,
+    request: SearchAiChatConversationsRequest,
+) -> AppResult<Vec<AiChatConversation>> {
+    state.ai_chat.search_conversations(request).await
+}
+#[tauri::command]
+#[specta::specta]
 pub async fn create_ai_chat_conversation(
     state: State<'_, AppState>,
     request: CreateAiChatConversationRequest,

@@ -27,6 +27,8 @@ const MAX_CONVERSATIONS: i64 = 2_000;
 const MAX_MESSAGES_PER_CONVERSATION: i64 = 2_000;
 const MAX_TITLE_CHARS: usize = 80;
 const MAX_AUTO_TITLE_CHARS: usize = 20;
+const MAX_SEARCH_QUERY_CHARS: usize = 200;
+const MAX_SEARCH_RESULTS: u16 = 200;
 const MAX_USER_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_ASSISTANT_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ATTACHMENTS_PER_MESSAGE: i64 = 8;
@@ -261,6 +263,7 @@ pub struct AiChatGroupIdRequest {
 #[serde(rename_all = "camelCase")]
 pub struct CreateAiChatConversationRequest {
     pub title: Option<String>,
+    pub group_id: Option<String>,
     pub model_config_id: Option<String>,
 }
 
@@ -268,6 +271,13 @@ pub struct CreateAiChatConversationRequest {
 #[serde(rename_all = "camelCase")]
 pub struct AiChatConversationIdRequest {
     pub conversation_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchAiChatConversationsRequest {
+    pub query: String,
+    pub limit: u16,
 }
 
 #[derive(Debug, Clone, Deserialize, Type)]
@@ -557,6 +567,64 @@ impl AiChatService {
         rows.iter().map(conversation_from_row).collect()
     }
 
+    pub async fn search_conversations(
+        &self,
+        request: SearchAiChatConversationsRequest,
+    ) -> AppResult<Vec<AiChatConversation>> {
+        let query = valid_search_query(&request.query)?;
+        let limit = request.limit.clamp(1, MAX_SEARCH_RESULTS);
+        let ids: Vec<String> = if query.chars().count() >= 3 {
+            let phrase = format!("\"{}\"", query.replace('"', "\"\""));
+            sqlx::query_scalar(
+                "SELECT conversation_id FROM ai_chat_search_documents \
+                 WHERE ai_chat_search_documents MATCH ? \
+                 GROUP BY conversation_id \
+                 ORDER BY rank, \
+                   (SELECT updated_at FROM ai_chat_conversations \
+                    WHERE id = ai_chat_search_documents.conversation_id) DESC, \
+                   conversation_id \
+                 LIMIT ?",
+            )
+            .bind(phrase)
+            .bind(i64::from(limit))
+            .fetch_all(self.pool()?)
+            .await
+            .app_error("ai.chat_search_failed", "无法搜索会话")?
+        } else {
+            let pattern = format!("%{}%", escape_like_pattern(&query));
+            sqlx::query_scalar(
+                "SELECT conversation_id FROM ai_chat_search_documents \
+                 WHERE title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' \
+                 GROUP BY conversation_id \
+                 ORDER BY CASE WHEN title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, \
+                   (SELECT updated_at FROM ai_chat_conversations \
+                    WHERE id = ai_chat_search_documents.conversation_id) DESC, \
+                   conversation_id \
+                 LIMIT ?",
+            )
+            .bind(&pattern)
+            .bind(&pattern)
+            .bind(&pattern)
+            .bind(i64::from(limit))
+            .fetch_all(self.pool()?)
+            .await
+            .app_error("ai.chat_search_failed", "无法搜索会话")?
+        };
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut conversations: HashMap<_, _> = self
+            .conversations()
+            .await?
+            .into_iter()
+            .map(|conversation| (conversation.id.clone(), conversation))
+            .collect();
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| conversations.remove(&id))
+            .collect())
+    }
+
     pub async fn create_conversation(
         &self,
         request: CreateAiChatConversationRequest,
@@ -571,6 +639,9 @@ impl AiChatService {
                 "会话数量已达到上限",
             ));
         }
+        if let Some(group_id) = request.group_id.as_deref() {
+            self.group(group_id).await?;
+        }
         let title = request
             .title
             .as_deref()
@@ -584,8 +655,8 @@ impl AiChatService {
         };
         let now = Utc::now().to_rfc3339();
         let id = uuid::Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO ai_chat_conversations(id,title,title_source,model_config_id,created_at,updated_at) VALUES(?,?,?,?,?,?)")
-            .bind(&id).bind(title).bind(source).bind(request.model_config_id).bind(&now).bind(&now)
+        sqlx::query("INSERT INTO ai_chat_conversations(id,group_id,title,title_source,model_config_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?)")
+            .bind(&id).bind(request.group_id).bind(title).bind(source).bind(request.model_config_id).bind(&now).bind(&now)
             .execute(self.pool()?).await.app_error("ai.chat_write_failed", "无法创建会话")?;
         self.conversation(&id).await
     }
@@ -1801,6 +1872,27 @@ fn valid_name(value: &str) -> AppResult<String> {
     Ok(value.to_string())
 }
 
+fn valid_search_query(value: &str) -> AppResult<String> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.chars().count() > MAX_SEARCH_QUERY_CHARS
+        || value.chars().any(char::is_control)
+    {
+        return Err(AppErrorDto::new(
+            "ai.chat_invalid_search",
+            "搜索内容格式无效",
+        ));
+    }
+    Ok(value.to_string())
+}
+
+fn escape_like_pattern(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 fn valid_file_name(value: &str) -> AppResult<String> {
     let value = value.trim();
     if value.is_empty()
@@ -2011,6 +2103,67 @@ mod tests {
         assert_eq!(messages[0].token_estimate, 20);
     }
 
+    #[tokio::test]
+    async fn search_migration_backfills_existing_conversations_and_bounded_messages() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("connect sqlite");
+        sqlx::raw_sql(include_str!("../../../migrations/0003_ai_chat.sql"))
+            .execute(&pool)
+            .await
+            .expect("create pre-search schema");
+        sqlx::query(
+            "INSERT INTO ai_chat_conversations(\
+             id,title,title_source,is_pinned,created_at,updated_at\
+             ) VALUES('conversation-1','迁移前标题','manual',0,'2026-01-01','2026-01-01')",
+        )
+        .execute(&pool)
+        .await
+        .expect("insert conversation");
+        let content = format!("迁移前消息{}范围外标记", "a".repeat(32_768));
+        sqlx::query(
+            "INSERT INTO ai_chat_messages(\
+             id,conversation_id,sequence,role,status,content,created_at,updated_at\
+             ) VALUES('message-1','conversation-1',0,'user','completed',?,'2026-01-01','2026-01-01')",
+        )
+        .bind(content)
+        .execute(&pool)
+        .await
+        .expect("insert message");
+
+        sqlx::raw_sql(include_str!("../../../migrations/0004_ai_chat_search.sql"))
+            .execute(&pool)
+            .await
+            .expect("apply search migration");
+        let title_hits: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ai_chat_search_documents \
+             WHERE ai_chat_search_documents MATCH '\"迁移前\"' \
+             AND document_id = 'conversation:conversation-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("search backfilled title");
+        let outside_hits: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ai_chat_search_documents \
+             WHERE ai_chat_search_documents MATCH '\"范围外标\"'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("search beyond bounded prefix");
+        let indexed_message_bytes: i64 = sqlx::query_scalar(
+            "SELECT length(CAST(content AS BLOB)) FROM ai_chat_search_documents \
+             WHERE document_id = 'message:message-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("read indexed prefix size");
+        assert_eq!(title_hits, 1);
+        assert_eq!(outside_hits, 0);
+        assert_eq!(indexed_message_bytes, 32_768);
+    }
+
     #[test]
     fn context_trimming_rejects_an_oversized_current_message() {
         let mut messages = vec![RequestHistoryMessage {
@@ -2045,9 +2198,28 @@ mod tests {
             })
             .await
             .expect("create group");
+        let grouped_conversation = service
+            .create_conversation(CreateAiChatConversationRequest {
+                title: None,
+                group_id: Some(group.id.clone()),
+                model_config_id: None,
+            })
+            .await
+            .expect("create grouped conversation");
+        assert_eq!(grouped_conversation.group_id, Some(group.id.clone()));
+        let invalid_group = service
+            .create_conversation(CreateAiChatConversationRequest {
+                title: None,
+                group_id: Some("missing-group".into()),
+                model_config_id: None,
+            })
+            .await
+            .expect_err("reject missing group");
+        assert_eq!(invalid_group.code, "ai.chat_group_not_found");
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
                 title: None,
+                group_id: None,
                 model_config_id: None,
             })
             .await
@@ -2123,5 +2295,126 @@ mod tests {
             .await
             .expect("attachment directory");
         assert!(files.next_entry().await.expect("read directory").is_none());
+    }
+
+    #[tokio::test]
+    async fn conversation_search_tracks_titles_messages_and_deletes() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
+        let persistence =
+            Persistence::for_test(&directory.path().join("search.sqlite"), protector).await;
+        let service = AiChatService::new(
+            &persistence,
+            directory.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+        );
+        let conversation = service
+            .create_conversation(CreateAiChatConversationRequest {
+                title: Some("Rust 搜索会话".into()),
+                group_id: None,
+                model_config_id: None,
+            })
+            .await
+            .expect("create conversation");
+        service
+            .append_message(AppendAiChatMessageRequest {
+                conversation_id: conversation.id.clone(),
+                role: AiChatRole::User,
+                content: "讨论中文异步任务以及流式通道".into(),
+            })
+            .await
+            .expect("append message");
+
+        let chinese = service
+            .search_conversations(SearchAiChatConversationsRequest {
+                query: "中文异".into(),
+                limit: 200,
+            })
+            .await
+            .expect("search trigram");
+        assert_eq!(chinese[0].id, conversation.id);
+        let short = service
+            .search_conversations(SearchAiChatConversationsRequest {
+                query: "异步".into(),
+                limit: 200,
+            })
+            .await
+            .expect("search short query");
+        assert_eq!(short[0].id, conversation.id);
+
+        service
+            .update_conversation(
+                &conversation.id,
+                Some("百分比%_标题".into()),
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("rename conversation");
+        let escaped = service
+            .search_conversations(SearchAiChatConversationsRequest {
+                query: "%_".into(),
+                limit: 200,
+            })
+            .await
+            .expect("search escaped like pattern");
+        assert_eq!(escaped[0].id, conversation.id);
+
+        let assistant = service
+            .insert_message(&conversation.id, AiChatRole::Assistant, "", "streaming")
+            .await
+            .expect("insert assistant");
+        service
+            .checkpoint_assistant(&assistant.id, "检查点更新可被搜索")
+            .await
+            .expect("checkpoint assistant");
+        assert_eq!(
+            service
+                .search_conversations(SearchAiChatConversationsRequest {
+                    query: "检查点".into(),
+                    limit: 200,
+                })
+                .await
+                .expect("search checkpoint")[0]
+                .id,
+            conversation.id
+        );
+
+        let long = format!("{}索引范围外标记", "a".repeat(32_768));
+        service
+            .append_message(AppendAiChatMessageRequest {
+                conversation_id: conversation.id.clone(),
+                role: AiChatRole::User,
+                content: long,
+            })
+            .await
+            .expect("append long message");
+        assert!(
+            service
+                .search_conversations(SearchAiChatConversationsRequest {
+                    query: "范围外标".into(),
+                    limit: 200,
+                })
+                .await
+                .expect("search beyond prefix")
+                .is_empty()
+        );
+
+        service
+            .delete_conversation(&conversation.id)
+            .await
+            .expect("delete conversation");
+        assert!(
+            service
+                .search_conversations(SearchAiChatConversationsRequest {
+                    query: "中文异".into(),
+                    limit: 200,
+                })
+                .await
+                .expect("search after delete")
+                .is_empty()
+        );
     }
 }

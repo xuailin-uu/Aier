@@ -21,6 +21,7 @@ export const commands = {
 	renameAiChatGroup: (request: RenameAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_group", { request })),
 	deleteAiChatGroup: (request: AiChatGroupIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_group", { request })),
 	listAiChatConversations: () => typedError<AiChatConversation[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_conversations")),
+	searchAiChatConversations: (request: SearchAiChatConversationsRequest) => typedError<AiChatConversation[], AppErrorDto>(__TAURI_INVOKE("search_ai_chat_conversations", { request })),
 	createAiChatConversation: (request: CreateAiChatConversationRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_conversation", { request })),
 	renameAiChatConversation: (request: RenameAiChatConversationRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_conversation", { request })),
 	moveAiChatConversation: (request: MoveAiChatConversationRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("move_ai_chat_conversation", { request })),
@@ -272,6 +273,7 @@ export type CommandBlockState = "running" | "succeeded" | "failed" | "interrupte
 
 export type CreateAiChatConversationRequest = {
 	title: string | null,
+	groupId: string | null,
 	modelConfigId: string | null,
 };
 
@@ -537,6 +539,11 @@ export type SaveTextFileResponse = {
 	revision: string,
 	modifiedAt: string | null,
 	sizeBytes: number,
+};
+
+export type SearchAiChatConversationsRequest = {
+	query: string,
+	limit: number,
 };
 
 export type SemanticParameter = "thinkingEnabled" | "thinkingBudgetTokens" | "reasoningEffort" | "webSearchEnabled" | "webExtractorEnabled" | "codeInterpreterEnabled";
