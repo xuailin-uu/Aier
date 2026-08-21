@@ -6,7 +6,7 @@ fn main() {
         "preview_delete_ai_provider",
         "delete_ai_provider",
         "fetch_ai_provider_models",
-        "test_ai_provider",
+        "test_ai_model",
         "list_ai_models",
         "create_ai_model",
         "update_ai_model",

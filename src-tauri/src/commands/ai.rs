@@ -63,11 +63,11 @@ pub async fn fetch_ai_provider_models(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn test_ai_provider(
+pub async fn test_ai_model(
     state: State<'_, AppState>,
-    request: AiProviderIdRequest,
+    request: AiModelIdRequest,
 ) -> AppResult<AiProviderTestResult> {
-    state.ai.test_provider(request).await
+    state.ai.test_model(request).await
 }
 
 #[tauri::command]

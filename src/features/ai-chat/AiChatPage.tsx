@@ -11,6 +11,7 @@ import {
   LoaderCircle,
   MessageSquareText,
   Paperclip,
+  RotateCcw,
   ScanEye,
   SendHorizontal,
   Sparkles,
@@ -78,6 +79,7 @@ import {
   type AttachmentData,
 } from "../../components/ai-elements";
 import { AiChatSidebar } from "./AiChatSidebar";
+import { AiEntityIcon, AiIconName } from "../ai-settings";
 import { CurrentResponseToc, UserMessageLineNav } from "./ConversationNavigation";
 import { inferAttachmentMediaType } from "./attachment-media-type";
 import { messageAnchorId } from "./chat-navigation";
@@ -1074,6 +1076,40 @@ export function AiChatPage() {
     }
   };
 
+  const regenerateMessage = async (message: AiChatMessage) => {
+    if (!selected || !model || isGenerating || message.role !== "assistant") return;
+    const original = message;
+    const channel = new Channel<AiChatStreamEvent>();
+    channel.onmessage = handleStreamEvent;
+    setStartingConversationId(selected.id);
+    setNotice(null);
+    setSessions((current) => current.map((session) => session.id === selected.id
+      ? {
+          ...session,
+          messages: session.messages.map((candidate) => candidate.id === message.id
+            ? { ...candidate, content: "", status: "streaming", usage: emptyUsage() }
+            : candidate),
+        }
+      : session));
+    try {
+      const task = await commandData(commands.startAiChatGeneration({
+        conversationId: selected.id,
+        content: "",
+        attachmentIds: [],
+        regenerateAssistantMessageId: message.id,
+        extraBodySelections: buildExtraBodySelections(extraBodyControls, extraBodySelectionState),
+      }, channel));
+      activeTasksRef.current = { ...activeTasksRef.current, [selected.id]: task };
+      setActiveTasks((current) => ({ ...current, [selected.id]: task }));
+    } catch (error) {
+      setStartingConversationId(null);
+      setSessions((current) => current.map((session) => session.id === selected.id
+        ? { ...session, messages: session.messages.map((candidate) => candidate.id === original.id ? original : candidate) }
+        : session));
+      setNotice(errorMessage(error));
+    }
+  };
+
   const send = async (event: FormEvent) => {
     event.preventDefault();
     if (!selected || isGenerating || isUploading) {
@@ -1113,6 +1149,7 @@ export function AiChatPage() {
             conversationId: selected.id,
             content,
             attachmentIds: remoteAttachments.map((attachment) => attachment.id),
+            regenerateAssistantMessageId: null,
             extraBodySelections,
           },
           channel,
@@ -1161,6 +1198,9 @@ export function AiChatPage() {
   const contextLimit = model?.config.contextWindow ?? usageMessage?.usage.contextLimit ?? null;
   const firstSequence = selected?.messages[0]?.sequence ?? 0;
   const selectedMessages = selected?.messages ?? emptyMessages;
+  const latestAssistantMessageId = selected
+    ? [...selected.messages].reverse().find((message) => message.role === "assistant")?.id ?? null
+    : null;
   const conversationViewport = conversationStage?.querySelector<HTMLElement>(
     ".ai-element-conversation__viewport",
   ) ?? null;
@@ -1192,7 +1232,13 @@ export function AiChatPage() {
         <header className="ai-chat-main__header">
           <div>
             <h1>{selected?.title ?? "选择或新建会话"}</h1>
-            <span>{model ? `${model.providerName} · ${model.displayName}` : "尚未选择模型"}</span>
+            {model ? (
+              <span className="ai-chat-main__model-name">
+                <AiIconName icon={model.providerIcon} kind="provider">{model.providerName}</AiIconName>
+                <span aria-hidden="true">·</span>
+                <AiIconName icon={model.icon ?? model.providerIcon} kind="model">{model.displayName}</AiIconName>
+              </span>
+            ) : <span>尚未选择模型</span>}
           </div>
           <div className="chat-mode-switch" aria-label="对话模式">
             <button className="is-active" type="button">普通</button>
@@ -1261,6 +1307,16 @@ export function AiChatPage() {
                           >
                             {copiedMessageId === message.id ? <Check size={14} /> : <Copy size={14} />}
                           </MessageAction>
+                          {message.role === "assistant" && message.id === latestAssistantMessageId && (
+                            <MessageAction
+                              disabled={isGenerating || !message.content}
+                              label="重新生成消息"
+                              onClick={() => void regenerateMessage(message)}
+                              tooltip="重新生成"
+                            >
+                              <RotateCcw size={14} />
+                            </MessageAction>
+                          )}
                         </MessageActions>
                         <div className="ai-chat-message__meta">
                           {message.status === "failed" && <small className="ai-chat-message__status">生成失败</small>}
@@ -1354,7 +1410,7 @@ export function AiChatPage() {
                 <ModelSelector open={modelMenuOpen} onOpenChange={setModelMenuOpen}>
                   <ModelSelectorTrigger asChild>
                     <button type="button" disabled={isGenerating || !selected}>
-                      <Sparkles size={15} />
+                      {model ? <AiEntityIcon icon={model.icon ?? model.providerIcon} kind="model" size={15} /> : <Sparkles size={15} />}
                       {model?.displayName ?? "选择模型"}
                       <ChevronDown size={14} />
                     </button>
@@ -1372,7 +1428,7 @@ export function AiChatPage() {
                         )}
                       </ModelSelectorEmpty>
                       {groupedModels.map(([provider, candidates]) => (
-                        <ModelSelectorGroup heading={provider} key={provider}>
+                        <ModelSelectorGroup heading={<AiIconName icon={candidates[0]?.providerIcon} kind="provider">{provider}</AiIconName>} key={provider}>
                           {candidates.map((candidate) => (
                             <ModelSelectorItem
                               key={candidate.id}
@@ -1384,6 +1440,7 @@ export function AiChatPage() {
                               onSelect={() => void selectModel(candidate.id)}
                               value={candidate.id}
                             >
+                              <AiEntityIcon icon={candidate.icon ?? candidate.providerIcon} kind="model" size={18} />
                               <ModelSelectorName>{candidate.displayName}</ModelSelectorName>
                               <span className="ai-element-model-selector__capabilities">
                                 {modelCapabilityKinds(candidate.config.capabilities).map((kind) => (

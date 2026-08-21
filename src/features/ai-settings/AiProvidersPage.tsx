@@ -1,18 +1,14 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  CheckCircle2,
   Download,
   KeyRound,
   LoaderCircle,
   Pencil,
   Plus,
-  Search,
   ServerCog,
   Trash2,
   X,
-  Zap,
 } from "lucide-react";
 import { AlertDialog, Dialog } from "radix-ui";
 import { useNavigate } from "react-router-dom";
@@ -28,16 +24,16 @@ import {
   commands,
   type AiApiFormat,
   type AiProvider,
-  type AiProviderTestResult,
+  type AiModel,
+  type AiIcon,
   type DeleteAiProviderPreview,
   type RemoteAiModel,
 } from "../../lib/ipc/bindings";
+import { AiIconField, AiIconName } from "./AiEntityIcon";
 import { commandData, errorMessage } from "./ipc";
-import {
-  configuredRemoteModelIds,
-  createRemoteModelRequest,
-} from "./model-config";
+import { createRemoteModelRequest } from "./model-config";
 import { providerFormInitialValue, type ProviderFormValue } from "./provider-form";
+import { RemoteModelDialog } from "./RemoteModelDialog";
 import {
   aiModelQueryKey,
   aiProviderQueryKey,
@@ -61,7 +57,6 @@ export function AiProvidersPage() {
   const [catalog, setCatalog] = useState<{ provider: AiProvider; models: RemoteAiModel[]; truncated: boolean } | null>(null);
   const [catalogLoading, setCatalogLoading] = useState<AiProvider | null>(null);
   const [deletePreview, setDeletePreview] = useState<DeleteAiProviderPreview | null>(null);
-  const [testResult, setTestResult] = useState<AiProviderTestResult | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const providers = providersQuery.data ?? [];
@@ -81,13 +76,15 @@ export function AiProvidersPage() {
 
   const saveProvider = async (value: ProviderFormValue) => {
     if (editingProvider === null) return;
+    let created: AiProvider | null = null;
     if (editingProvider === "new") {
-      await commandData(commands.createAiProvider(value));
+      created = await commandData(commands.createAiProvider(value));
     } else {
       await commandData(
         commands.updateAiProvider({
           id: editingProvider.id,
           name: value.name,
+          icon: value.icon,
           baseUrl: value.baseUrl,
           apiFormat: value.apiFormat,
           apiKeyChange: value.apiKey
@@ -99,6 +96,7 @@ export function AiProvidersPage() {
     value.apiKey = "";
     setEditingProvider(null);
     await invalidateAiProviders(queryClient);
+    if (created) await fetchModels(created);
   };
 
   const fetchModels = (provider: AiProvider) =>
@@ -112,12 +110,6 @@ export function AiProvidersPage() {
       } finally {
         setCatalogLoading(null);
       }
-    });
-
-  const testProvider = (provider: AiProvider) =>
-    withProviderBusy(provider.id, async () => {
-      const result = await commandData(commands.testAiProvider({ providerId: provider.id }));
-      setTestResult(result);
     });
 
   const previewDelete = (provider: AiProvider) =>
@@ -144,8 +136,14 @@ export function AiProvidersPage() {
     }
   };
 
-  const addRemoteModel = async (providerId: string, modelId: string) => {
-    await commandData(commands.createAiModel(createRemoteModelRequest(providerId, modelId)));
+  const addRemoteModel = async (providerId: string, modelId: string): Promise<AiModel> => {
+    const created = await commandData(commands.createAiModel(createRemoteModelRequest(providerId, modelId)));
+    await invalidateAiModelsAndProviders(queryClient);
+    return created;
+  };
+
+  const removeRemoteModel = async (modelId: string) => {
+    await commandData(commands.deleteAiModel({ modelId }));
     await invalidateAiModelsAndProviders(queryClient);
   };
 
@@ -202,7 +200,9 @@ export function AiProvidersPage() {
                 return (
                   <tr key={provider.id}>
                     <td>
-                      <strong>{provider.name}</strong>
+                      <button className="settings-entity-link" type="button" onClick={() => navigate(`/settings/ai/models?provider=${encodeURIComponent(provider.id)}`)}>
+                        <AiIconName icon={provider.icon} kind="provider">{provider.name}</AiIconName>
+                      </button>
                       <small title={provider.baseUrl}>{provider.baseUrl}</small>
                     </td>
                     <td>{provider.apiFormat === "responses" ? "Responses" : "Chat Completions"}</td>
@@ -215,9 +215,6 @@ export function AiProvidersPage() {
                         <button className="button button--quiet" type="button" disabled={busy} onClick={() => void fetchModels(provider)}>
                           {busy && catalogLoading?.id === provider.id ? <LoaderCircle className="is-spinning" size={14} /> : <Download size={14} />}
                           获取模型
-                        </button>
-                        <button className="button button--quiet" type="button" disabled={busy || !provider.hasTestableModel} title={provider.hasTestableModel ? "发送简短测试请求" : "请先加入文本或多模态模型"} onClick={() => void testProvider(provider)}>
-                          <Zap size={14} />测试
                         </button>
                         <button className="icon-button" type="button" aria-label={`编辑 ${provider.name}`} disabled={busy} onClick={() => setEditingProvider(provider)}>
                           <Pencil size={14} />
@@ -243,27 +240,33 @@ export function AiProvidersPage() {
       {catalog && (
         <RemoteModelDialog
           catalog={catalog}
-          configuredModelIds={configuredRemoteModelIds(
-            modelsQuery.data ?? [],
-            catalog.provider.id,
-          )}
+          configuredModels={modelsQuery.data ?? []}
           onOpenChange={(open) => !open && setCatalog(null)}
           onAdd={addRemoteModel}
+          onRemove={removeRemoteModel}
           onGoToPool={() => {
             setCatalog(null);
             navigate("/settings/ai/models");
           }}
         />
       )}
-      <TestResultDialog result={testResult} onOpenChange={(open) => !open && setTestResult(null)} />
       <AlertDialog.Root open={deletePreview !== null} onOpenChange={(open) => !open && setDeletePreview(null)}>
         <AlertDialog.Portal>
           <AlertDialog.Overlay className="dialog-overlay" />
-          <AlertDialog.Content className="dialog-content dialog-content--small">
-            <AlertDialog.Title>删除模型供应商</AlertDialog.Title>
-            <AlertDialog.Description>
-              将删除“{deletePreview?.providerName}”及其 {deletePreview?.modelCount ?? 0} 个模型配置。此操作无法撤销。
-            </AlertDialog.Description>
+            <AlertDialog.Content className="dialog-content dialog-content--small">
+              <AlertDialog.Title>删除模型供应商</AlertDialog.Title>
+              <AlertDialog.Description>
+              将删除
+              {deletePreview && (
+                <AiIconName
+                  icon={providers.find((provider) => provider.id === deletePreview.providerId)?.icon}
+                  kind="provider"
+                >
+                  “{deletePreview.providerName}”
+                </AiIconName>
+              )}
+              及其 {deletePreview?.modelCount ?? 0} 个模型配置。此操作无法撤销。
+              </AlertDialog.Description>
             <div className="dialog-actions">
               <AlertDialog.Cancel className="button button--secondary">取消</AlertDialog.Cancel>
               <AlertDialog.Action className="button button--destructive" onClick={() => void confirmDelete()}>
@@ -288,6 +291,7 @@ function ProviderDialog({
 }) {
   const existing = provider && provider !== "new" ? provider : null;
   const [name, setName] = useState("");
+  const [icon, setIcon] = useState<AiIcon | null>(null);
   const [baseUrl, setBaseUrl] = useState("");
   const [apiFormat, setApiFormat] = useState<AiApiFormat>("chatCompletions");
   const [apiKey, setApiKey] = useState("");
@@ -297,6 +301,7 @@ function ProviderDialog({
   useEffect(() => {
     const initialValue = providerFormInitialValue(provider);
     setName(initialValue.name);
+    setIcon(initialValue.icon);
     setBaseUrl(initialValue.baseUrl);
     setApiFormat(initialValue.apiFormat);
     setApiKey(initialValue.apiKey);
@@ -317,7 +322,7 @@ function ProviderDialog({
     setSubmitting(true);
     setError(null);
     try {
-      await onSave({ name: name.trim(), baseUrl: baseUrl.trim(), apiFormat, apiKey });
+      await onSave({ name: name.trim(), icon, baseUrl: baseUrl.trim(), apiFormat, apiKey });
       setApiKey("");
     } catch (submitError) {
       setApiKey("");
@@ -344,6 +349,7 @@ function ProviderDialog({
               <label className="field-label">供应商名称<span className="field-required">必填</span>
                 <input autoFocus maxLength={80} value={name} onChange={(event) => setName(event.target.value)} />
               </label>
+              <AiIconField label="供应商图标" value={icon} onChange={setIcon} />
               <label className="field-label settings-form-grid__wide">API 根地址<span className="field-required">必填</span>
                 <input type="url" maxLength={2048} placeholder="https://api.example.com/v1" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
                 <small>仅允许 HTTPS；localhost/回环地址可使用 HTTP。</small>
@@ -370,148 +376,6 @@ function ProviderDialog({
               </button>
             </div>
           </form>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
-  );
-}
-
-function RemoteModelDialog({
-  catalog,
-  configuredModelIds,
-  onOpenChange,
-  onAdd,
-  onGoToPool,
-}: {
-  catalog: { provider: AiProvider; models: RemoteAiModel[]; truncated: boolean };
-  configuredModelIds: ReadonlySet<string>;
-  onOpenChange: (open: boolean) => void;
-  onAdd: (providerId: string, modelId: string) => Promise<void>;
-  onGoToPool: () => void;
-}) {
-  const [search, setSearch] = useState("");
-  const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
-  const [addingModelId, setAddingModelId] = useState<string | null>(null);
-  const [addedModelIds, setAddedModelIds] = useState<Set<string>>(() => new Set());
-  const [addError, setAddError] = useState<string | null>(null);
-  const filtered = catalog.models.filter((model) =>
-    model.id.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()),
-  );
-  const virtualizer = useVirtualizer({
-    count: filtered.length,
-    getScrollElement: () => scrollElement,
-    estimateSize: () => 42,
-    overscan: 8,
-  });
-
-  const addModel = async (modelId: string) => {
-    if (addingModelId || configuredModelIds.has(modelId) || addedModelIds.has(modelId)) return;
-    setAddingModelId(modelId);
-    setAddError(null);
-    try {
-      await onAdd(catalog.provider.id, modelId);
-      setAddedModelIds((current) => new Set(current).add(modelId));
-    } catch (error) {
-      setAddError(errorMessage(error));
-    } finally {
-      setAddingModelId(null);
-    }
-  };
-
-  return (
-    <Dialog.Root
-      open
-      onOpenChange={(open) => {
-        if (!open) setSearch("");
-        onOpenChange(open);
-      }}
-    >
-      <Dialog.Portal>
-        <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content remote-model-dialog">
-          <div className="dialog-heading">
-            <div>
-              <Dialog.Title>{catalog.provider.name} 的远端模型</Dialog.Title>
-              <Dialog.Description>
-                共 {catalog.models.length} 个模型，仅在本弹窗临时展示。
-                {catalog.truncated ? " 结果已按上限截断。" : ""}
-                添加时先按文本模型进入模型池，分类和参数可随后统一配置。
-              </Dialog.Description>
-            </div>
-            <Dialog.Close className="icon-button" aria-label="关闭"><X size={16} /></Dialog.Close>
-          </div>
-          <label className="search-field">
-            <Search size={15} aria-hidden="true" />
-            <input aria-label="搜索远端模型" placeholder="搜索模型 ID" value={search} onChange={(event) => setSearch(event.target.value)} />
-          </label>
-          {addError && (
-            <div className="settings-notice settings-notice--error remote-model-dialog__notice" role="alert">
-              <span>{addError}</span>
-              <button className="icon-button" type="button" aria-label="关闭提示" onClick={() => setAddError(null)}><X size={14} /></button>
-            </div>
-          )}
-          <div className="remote-model-list" ref={setScrollElement}>
-            <div className="remote-model-list__canvas" style={{ height: virtualizer.getTotalSize() }}>
-              {virtualizer.getVirtualItems().map((item) => {
-                const model = filtered[item.index];
-                if (!model) return null;
-                const isAdded = configuredModelIds.has(model.id) || addedModelIds.has(model.id);
-                const isAdding = addingModelId === model.id;
-                return (
-                  <div className="remote-model-row" key={model.id} style={{ transform: `translateY(${item.start}px)` }}>
-                    <code title={model.id}>{model.id}</code>
-                    <button
-                      className="button button--quiet"
-                      type="button"
-                      disabled={addingModelId !== null || isAdded}
-                      onClick={() => void addModel(model.id)}
-                    >
-                      {isAdding ? (
-                        <LoaderCircle className="is-spinning" size={14} />
-                      ) : isAdded ? (
-                        <CheckCircle2 size={14} />
-                      ) : (
-                        <Plus size={14} />
-                      )}
-                      {isAdding ? "添加中" : isAdded ? "已添加" : "添加模型"}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-          <div className="dialog-actions">
-            <Dialog.Close className="button button--secondary">关闭</Dialog.Close>
-            <button className="button button--primary" type="button" onClick={onGoToPool}>前往模型池</button>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
-  );
-}
-
-function TestResultDialog({ result, onOpenChange }: { result: AiProviderTestResult | null; onOpenChange: (open: boolean) => void }) {
-  return (
-    <Dialog.Root open={result !== null} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content dialog-content--small">
-          <div className="dialog-heading">
-            <div>
-              <Dialog.Title>模型测试成功</Dialog.Title>
-              <Dialog.Description>HTTP 请求成功并返回了非空文本。</Dialog.Description>
-            </div>
-            <Dialog.Close className="icon-button" aria-label="关闭"><X size={16} /></Dialog.Close>
-          </div>
-          <div className="test-result">
-            <CheckCircle2 size={22} aria-hidden="true" />
-            <dl>
-              <div><dt>模型</dt><dd>{result?.modelId}</dd></div>
-              <div><dt>耗时</dt><dd>{result?.latencyMs} ms</dd></div>
-              <div><dt>响应</dt><dd>{result?.responseExcerpt}</dd></div>
-            </dl>
-          </div>
-          <div className="dialog-actions"><Dialog.Close className="button button--primary">完成</Dialog.Close></div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

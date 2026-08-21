@@ -11,15 +11,15 @@ use zeroize::Zeroizing;
 
 use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult};
-use crate::infrastructure::ai_repository::{AiModelUpdate, AiProviderCredentials, AiRepository};
+use crate::infrastructure::ai_repository::{AiModelInput, AiProviderCredentials, AiRepository};
 use crate::modules::ai::domain::{
-    AiApiFormat, AiModel, AiModelConfig, AiModelPurpose, AiProvider, AiProviderIdRequest,
-    AiProviderTestResult, ApiKeyChange, CreateAiModelRequest, CreateAiProviderRequest,
-    DeleteAiProviderPreview, DeleteAiProviderRequest, ExtraBodySelection, FetchAiModelsResponse,
-    RemoteAiModel, ReorderAiModelsRequest, SemanticAiOptions, TextInvocationOptions,
-    UpdateAiModelRequest, UpdateAiProviderRequest, apply_extra_body_with_selections,
-    build_text_request_body, normalize_provider_input, resolve_semantic_options,
-    validate_model_input,
+    AiApiFormat, AiModel, AiModelConfig, AiModelIdRequest, AiModelPurpose, AiProvider,
+    AiProviderIdRequest, AiProviderTestResult, ApiKeyChange, CreateAiModelRequest,
+    CreateAiProviderRequest, DeleteAiProviderPreview, DeleteAiProviderRequest, ExtraBodySelection,
+    FetchAiModelsResponse, RemoteAiModel, ReorderAiModelsRequest, SemanticAiOptions,
+    TextInvocationOptions, UpdateAiModelRequest, UpdateAiProviderRequest,
+    apply_extra_body_with_selections, build_text_request_body, normalize_icon,
+    normalize_provider_input, resolve_semantic_options, validate_model_input,
 };
 
 const MAX_CONCURRENT_AI_REQUESTS: usize = 4;
@@ -126,14 +126,22 @@ impl AiInvocationService {
 
     pub async fn create_provider(&self, request: CreateAiProviderRequest) -> AppResult<AiProvider> {
         let api_key = Zeroizing::new(request.api_key);
+        let icon = normalize_icon(request.icon)?;
         let (name, base_url) =
             normalize_provider_input(&request.name, &request.base_url, Some(api_key.as_str()))?;
         self.repository
-            .create_provider(&name, &base_url, request.api_format, api_key.as_str())
+            .create_provider(
+                &name,
+                icon.as_ref(),
+                &base_url,
+                request.api_format,
+                api_key.as_str(),
+            )
             .await
     }
 
     pub async fn update_provider(&self, request: UpdateAiProviderRequest) -> AppResult<AiProvider> {
+        let icon = normalize_icon(request.icon)?;
         let replacement = match request.api_key_change {
             ApiKeyChange::Unchanged => None,
             ApiKeyChange::Replace { value } => Some(Zeroizing::new(value)),
@@ -147,6 +155,7 @@ impl AiInvocationService {
             .update_provider(
                 &request.id,
                 &name,
+                icon.as_ref(),
                 &base_url,
                 request.api_format,
                 replacement.as_ref().map(|value| value.as_str()),
@@ -241,49 +250,35 @@ impl AiInvocationService {
         parse_model_list(&body)
     }
 
-    pub async fn test_provider(
-        &self,
-        request: AiProviderIdRequest,
-    ) -> AppResult<AiProviderTestResult> {
-        let model = self
-            .repository
-            .test_model_for_provider(&request.provider_id)
-            .await?;
-        let credentials = self
-            .repository
-            .provider_credentials(&request.provider_id)
-            .await?;
-        let request_body = build_text_request_body(
-            credentials.provider.api_format,
-            &model.model_id,
-            "请仅回复：OK",
-            &model.config,
-            &TextInvocationOptions::default(),
-        )?;
-        let endpoint = match credentials.provider.api_format {
-            AiApiFormat::ChatCompletions => "chat/completions",
-            AiApiFormat::Responses => "responses",
-        };
-        let url = format!("{}/{}", credentials.provider.base_url, endpoint);
-        let started = Instant::now();
-        let response = self
-            .request_json(
-                Method::POST,
-                &url,
-                &credentials,
-                Some(request_body),
-                MAX_TEST_RESPONSE_BYTES,
+    pub async fn test_model(&self, request: AiModelIdRequest) -> AppResult<AiProviderTestResult> {
+        let model = self.repository.get_model(&request.model_id).await?;
+        if !model.category.supports_text_test() {
+            return Err(AppErrorDto::new(
+                "ai.model_not_testable",
+                "仅文本或多模态模型支持对话测试",
+            ));
+        }
+        let result = self
+            .invoke_text(
+                Some(&model.id),
+                "请仅回复：OK",
+                &TextInvocationOptions {
+                    generation: crate::modules::ai::domain::GenerationDefaults {
+                        max_tokens: Some(8),
+                        ..crate::modules::ai::domain::GenerationDefaults::default()
+                    },
+                    ..TextInvocationOptions::default()
+                },
             )
             .await?;
-        let text = extract_test_text(credentials.provider.api_format, &response)?;
-        let response_excerpt: String = text.trim().chars().take(256).collect();
+        let response_excerpt: String = result.text.trim().chars().take(256).collect();
         if response_excerpt.is_empty() {
             return Err(AppErrorDto::new("ai.empty_response", "模型未返回文本内容"));
         }
         Ok(AiProviderTestResult {
-            provider_id: request.provider_id,
-            model_id: model.model_id,
-            latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            provider_id: model.provider_id,
+            model_id: result.model_id,
+            latency_ms: result.latency_ms,
             response_excerpt,
         })
     }
@@ -512,6 +507,7 @@ impl AiInvocationService {
     }
 
     pub async fn create_model(&self, mut request: CreateAiModelRequest) -> AppResult<AiModel> {
+        let icon = normalize_icon(request.icon.take())?;
         let (model_id, display_name) = validate_model_input(
             &request.model_id,
             &request.display_name,
@@ -519,18 +515,20 @@ impl AiInvocationService {
             &mut request.config,
         )?;
         self.repository
-            .create_model(
-                &request.provider_id,
-                &model_id,
-                &display_name,
-                request.category,
-                request.is_default,
-                &request.config,
-            )
+            .create_model(AiModelInput {
+                provider_id: &request.provider_id,
+                model_id: &model_id,
+                display_name: &display_name,
+                icon: icon.as_ref(),
+                category: request.category,
+                is_default: request.is_default,
+                config: &request.config,
+            })
             .await
     }
 
     pub async fn update_model(&self, mut request: UpdateAiModelRequest) -> AppResult<AiModel> {
+        let icon = normalize_icon(request.icon.take())?;
         let (model_id, display_name) = validate_model_input(
             &request.model_id,
             &request.display_name,
@@ -540,10 +538,11 @@ impl AiInvocationService {
         self.repository
             .update_model(
                 &request.id,
-                AiModelUpdate {
+                AiModelInput {
                     provider_id: &request.provider_id,
                     model_id: &model_id,
                     display_name: &display_name,
+                    icon: icon.as_ref(),
                     category: request.category,
                     is_default: request.is_default,
                     config: &request.config,
@@ -1202,7 +1201,7 @@ mod tests {
             Persistence::for_test(&directory.path().join("ai-http.sqlite"), protector).await;
         let repository = AiRepository::from_persistence(&persistence);
         let provider = repository
-            .create_provider("Mock", base_url, format, "mock-secret")
+            .create_provider("Mock", None, base_url, format, "mock-secret")
             .await
             .expect("create mock provider");
         let category = if config.capabilities.supports_vision {
@@ -1211,14 +1210,15 @@ mod tests {
             AiModelCategory::Text
         };
         let model = repository
-            .create_model(
-                &provider.id,
-                "mock-model",
-                "Mock model",
+            .create_model(AiModelInput {
+                provider_id: &provider.id,
+                model_id: "mock-model",
+                display_name: "Mock model",
+                icon: None,
                 category,
-                true,
-                &config,
-            )
+                is_default: true,
+                config: &config,
+            })
             .await
             .expect("create mock model");
         let service = AiInvocationService::new(repository).expect("AI service");
@@ -1319,13 +1319,11 @@ mod tests {
                 false_value: None,
             },
         });
-        let (_directory, service, provider, _) =
+        let (_directory, service, _provider, model) =
             test_service(&base_url, AiApiFormat::ChatCompletions, config).await;
 
         service
-            .test_provider(AiProviderIdRequest {
-                provider_id: provider.id,
-            })
+            .test_model(AiModelIdRequest { model_id: model.id })
             .await
             .expect("test chat provider");
         let request = request.await.expect("mock request");
@@ -1348,13 +1346,11 @@ mod tests {
             delay: Duration::ZERO,
         })
         .await;
-        let (_directory, service, provider, _) =
+        let (_directory, service, _provider, model) =
             test_service(&base_url, AiApiFormat::Responses, AiModelConfig::default()).await;
 
         let result = service
-            .test_provider(AiProviderIdRequest {
-                provider_id: provider.id,
-            })
+            .test_model(AiModelIdRequest { model_id: model.id })
             .await
             .expect("test responses provider");
         let request = request.await.expect("mock request");

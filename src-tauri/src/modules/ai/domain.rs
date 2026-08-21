@@ -548,11 +548,27 @@ pub struct SemanticAiOptions {
     pub built_in_tools: Vec<BuiltInToolKind>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AiIconSource {
+    Url,
+    Svg,
+    Lobe,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AiIcon {
+    pub source: AiIconSource,
+    pub value: String,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiProvider {
     pub id: String,
     pub name: String,
+    pub icon: Option<AiIcon>,
     pub base_url: String,
     pub api_format: AiApiFormat,
     pub has_api_key: bool,
@@ -566,6 +582,7 @@ pub struct AiProvider {
 #[serde(rename_all = "camelCase")]
 pub struct CreateAiProviderRequest {
     pub name: String,
+    pub icon: Option<AiIcon>,
     pub base_url: String,
     pub api_format: AiApiFormat,
     pub api_key: String,
@@ -587,6 +604,7 @@ pub enum ApiKeyChange {
 pub struct UpdateAiProviderRequest {
     pub id: String,
     pub name: String,
+    pub icon: Option<AiIcon>,
     pub base_url: String,
     pub api_format: AiApiFormat,
     pub api_key_change: ApiKeyChange,
@@ -642,8 +660,10 @@ pub struct AiModel {
     pub id: String,
     pub provider_id: String,
     pub provider_name: String,
+    pub provider_icon: Option<AiIcon>,
     pub model_id: String,
     pub display_name: String,
+    pub icon: Option<AiIcon>,
     pub category: AiModelCategory,
     pub purpose: AiModelPurpose,
     pub sort_order: u32,
@@ -659,6 +679,7 @@ pub struct CreateAiModelRequest {
     pub provider_id: String,
     pub model_id: String,
     pub display_name: String,
+    pub icon: Option<AiIcon>,
     pub category: AiModelCategory,
     pub is_default: bool,
     pub config: AiModelConfig,
@@ -671,6 +692,7 @@ pub struct UpdateAiModelRequest {
     pub provider_id: String,
     pub model_id: String,
     pub display_name: String,
+    pub icon: Option<AiIcon>,
     pub category: AiModelCategory,
     pub is_default: bool,
     pub config: AiModelConfig,
@@ -719,6 +741,74 @@ pub fn normalize_provider_input(
         ));
     }
     Ok((name.to_string(), normalize_base_url(base_url)?))
+}
+
+pub fn normalize_icon(icon: Option<AiIcon>) -> AppResult<Option<AiIcon>> {
+    let Some(mut icon) = icon else {
+        return Ok(None);
+    };
+    icon.value = icon.value.trim().to_string();
+    if icon.value.is_empty() {
+        return Ok(None);
+    }
+    match icon.source {
+        AiIconSource::Url => {
+            if icon.value.len() > 2_048 {
+                return Err(field_error("ai.invalid_icon", "图标地址过长", "icon"));
+            }
+            let url = reqwest::Url::parse(&icon.value)
+                .map_err(|_| field_error("ai.invalid_icon", "图标地址格式无效", "icon"))?;
+            if url.scheme() != "https"
+                || url.host_str().is_none()
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return Err(field_error(
+                    "ai.invalid_icon",
+                    "网络图标仅支持 HTTPS",
+                    "icon",
+                ));
+            }
+        }
+        AiIconSource::Svg => {
+            let lower = icon.value.to_ascii_lowercase();
+            if icon.value.len() > 32 * 1024
+                || !lower.starts_with("<svg")
+                || !lower.ends_with("</svg>")
+                || [
+                    "<script",
+                    "javascript:",
+                    "<foreignobject",
+                    "onload=",
+                    "onerror=",
+                    "xlink:href=",
+                ]
+                .iter()
+                .any(|needle| lower.contains(needle))
+            {
+                return Err(field_error(
+                    "ai.invalid_icon",
+                    "SVG 图标格式无效或包含不安全内容",
+                    "icon",
+                ));
+            }
+        }
+        AiIconSource::Lobe => {
+            if icon.value.len() > 80
+                || !icon
+                    .value
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric())
+            {
+                return Err(field_error(
+                    "ai.invalid_icon",
+                    "LobeHub 图标名称无效",
+                    "icon",
+                ));
+            }
+        }
+    }
+    Ok(Some(icon))
 }
 
 pub fn normalize_base_url(raw: &str) -> AppResult<String> {
@@ -1924,6 +2014,42 @@ mod tests {
             description: format!("{key} 参数"),
             value,
         }
+    }
+
+    #[test]
+    fn icon_validation_accepts_supported_sources_and_rejects_unsafe_values() {
+        assert_eq!(
+            normalize_icon(Some(AiIcon {
+                source: AiIconSource::Url,
+                value: " https://cdn.example.com/icon.png ".into(),
+            }))
+            .expect("accept https icon"),
+            Some(AiIcon {
+                source: AiIconSource::Url,
+                value: "https://cdn.example.com/icon.png".into(),
+            })
+        );
+        assert!(
+            normalize_icon(Some(AiIcon {
+                source: AiIconSource::Url,
+                value: "http://127.0.0.1/icon.png".into(),
+            }))
+            .is_err()
+        );
+        assert!(
+            normalize_icon(Some(AiIcon {
+                source: AiIconSource::Svg,
+                value: "<svg onload=\"alert(1)\"></svg>".into(),
+            }))
+            .is_err()
+        );
+        assert!(
+            normalize_icon(Some(AiIcon {
+                source: AiIconSource::Lobe,
+                value: "OpenAI/../../".into(),
+            }))
+            .is_err()
+        );
     }
 
     #[test]

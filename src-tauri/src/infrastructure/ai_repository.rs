@@ -8,7 +8,7 @@ use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::infrastructure::database::Persistence;
 use crate::infrastructure::protection::DataProtector;
 use crate::modules::ai::domain::{
-    AiApiFormat, AiModel, AiModelCategory, AiModelConfig, AiModelPurpose, AiProvider,
+    AiApiFormat, AiIcon, AiModel, AiModelCategory, AiModelConfig, AiModelPurpose, AiProvider,
     MAX_AI_MODELS, MAX_AI_PROVIDERS,
 };
 
@@ -23,10 +23,11 @@ pub struct AiProviderCredentials {
     pub api_key: Zeroizing<String>,
 }
 
-pub struct AiModelUpdate<'a> {
+pub struct AiModelInput<'a> {
     pub provider_id: &'a str,
     pub model_id: &'a str,
     pub display_name: &'a str,
+    pub icon: Option<&'a AiIcon>,
     pub category: AiModelCategory,
     pub is_default: bool,
     pub config: &'a AiModelConfig,
@@ -48,7 +49,7 @@ impl AiRepository {
 
     pub async fn list_providers(&self) -> AppResult<Vec<AiProvider>> {
         let rows = sqlx::query(
-            "SELECT p.id, p.name, p.base_url, p.api_format, p.created_at, p.updated_at, \
+            "SELECT p.id, p.name, p.icon_json, p.base_url, p.api_format, p.created_at, p.updated_at, \
              COUNT(m.id) AS model_count, \
              COALESCE(MAX(CASE WHEN m.category IN ('text', 'multimodal') THEN 1 ELSE 0 END), 0) \
                AS has_testable_model \
@@ -63,7 +64,7 @@ impl AiRepository {
 
     pub async fn get_provider(&self, provider_id: &str) -> AppResult<AiProvider> {
         let row = sqlx::query(
-            "SELECT p.id, p.name, p.base_url, p.api_format, p.created_at, p.updated_at, \
+            "SELECT p.id, p.name, p.icon_json, p.base_url, p.api_format, p.created_at, p.updated_at, \
              COUNT(m.id) AS model_count, \
              COALESCE(MAX(CASE WHEN m.category IN ('text', 'multimodal') THEN 1 ELSE 0 END), 0) \
                AS has_testable_model \
@@ -81,6 +82,7 @@ impl AiRepository {
     pub async fn create_provider(
         &self,
         name: &str,
+        icon: Option<&AiIcon>,
         base_url: &str,
         api_format: AiApiFormat,
         api_key: &str,
@@ -101,11 +103,12 @@ impl AiRepository {
         let protected_key = self.protector.protect(api_key.as_bytes())?;
         sqlx::query(
             "INSERT INTO ai_providers \
-             (id, name, base_url, api_format, protected_api_key, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+             (id, name, icon_json, base_url, api_format, protected_api_key, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(name)
+        .bind(serialize_icon(icon)?)
         .bind(base_url)
         .bind(api_format.as_storage_key())
         .bind(protected_key)
@@ -121,6 +124,7 @@ impl AiRepository {
         &self,
         provider_id: &str,
         name: &str,
+        icon: Option<&AiIcon>,
         base_url: &str,
         api_format: AiApiFormat,
         replacement_key: Option<&str>,
@@ -132,10 +136,11 @@ impl AiRepository {
         let result = if let Some(api_key) = replacement_key {
             let protected_key = self.protector.protect(api_key.as_bytes())?;
             sqlx::query(
-                "UPDATE ai_providers SET name = ?, base_url = ?, api_format = ?, \
+                "UPDATE ai_providers SET name = ?, icon_json = ?, base_url = ?, api_format = ?, \
                  protected_api_key = ?, updated_at = ? WHERE id = ?",
             )
             .bind(name)
+            .bind(serialize_icon(icon)?)
             .bind(base_url)
             .bind(api_format.as_storage_key())
             .bind(protected_key)
@@ -145,10 +150,11 @@ impl AiRepository {
             .await
         } else {
             sqlx::query(
-                "UPDATE ai_providers SET name = ?, base_url = ?, api_format = ?, \
+                "UPDATE ai_providers SET name = ?, icon_json = ?, base_url = ?, api_format = ?, \
                  updated_at = ? WHERE id = ?",
             )
             .bind(name)
+            .bind(serialize_icon(icon)?)
             .bind(base_url)
             .bind(api_format.as_storage_key())
             .bind(&now)
@@ -233,7 +239,8 @@ impl AiRepository {
 
     pub async fn list_models(&self) -> AppResult<Vec<AiModel>> {
         let rows = sqlx::query(
-            "SELECT m.id, m.provider_id, p.name AS provider_name, m.model_id, m.display_name, \
+            "SELECT m.id, m.provider_id, p.name AS provider_name, p.icon_json AS provider_icon_json, \
+             m.model_id, m.display_name, m.icon_json, \
              m.category, m.default_scope, m.sort_order, m.is_default, m.config_json, \
              m.created_at, m.updated_at FROM ai_models m \
              JOIN ai_providers p ON p.id = m.provider_id \
@@ -247,7 +254,8 @@ impl AiRepository {
 
     pub async fn get_model(&self, id: &str) -> AppResult<AiModel> {
         let row = sqlx::query(
-            "SELECT m.id, m.provider_id, p.name AS provider_name, m.model_id, m.display_name, \
+            "SELECT m.id, m.provider_id, p.name AS provider_name, p.icon_json AS provider_icon_json, \
+             m.model_id, m.display_name, m.icon_json, \
              m.category, m.default_scope, m.sort_order, m.is_default, m.config_json, \
              m.created_at, m.updated_at FROM ai_models m \
              JOIN ai_providers p ON p.id = m.provider_id WHERE m.id = ?",
@@ -260,16 +268,8 @@ impl AiRepository {
         model_from_row(&row)
     }
 
-    pub async fn create_model(
-        &self,
-        provider_id: &str,
-        model_id: &str,
-        display_name: &str,
-        category: AiModelCategory,
-        is_default: bool,
-        config: &AiModelConfig,
-    ) -> AppResult<AiModel> {
-        self.get_provider(provider_id).await?;
+    pub async fn create_model(&self, input: AiModelInput<'_>) -> AppResult<AiModel> {
+        self.get_provider(input.provider_id).await?;
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_models")
             .fetch_one(self.pool()?)
             .await
@@ -277,9 +277,9 @@ impl AiRepository {
         if count >= MAX_AI_MODELS {
             return Err(AppErrorDto::new("ai.model_limit", "模型池数量已达到上限"));
         }
-        self.ensure_model_available(provider_id, model_id, None)
+        self.ensure_model_available(input.provider_id, input.model_id, None)
             .await?;
-        let purpose = category.purpose();
+        let purpose = input.category.purpose();
         let sort_order: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM ai_models WHERE default_scope = ?",
         )
@@ -287,8 +287,8 @@ impl AiRepository {
         .fetch_one(self.pool()?)
         .await
         .app_error("ai.storage_read_failed", "无法计算模型排序")?;
-        let config_json =
-            serde_json::to_string(config).app_error("ai.invalid_config", "模型配置无法序列化")?;
+        let config_json = serde_json::to_string(input.config)
+            .app_error("ai.invalid_config", "模型配置无法序列化")?;
         let now = Utc::now().to_rfc3339();
         let id = uuid::Uuid::new_v4().to_string();
         let mut transaction = self
@@ -296,23 +296,24 @@ impl AiRepository {
             .begin()
             .await
             .app_error("ai.storage_write_failed", "无法创建模型配置")?;
-        if is_default {
+        if input.is_default {
             clear_default(&mut transaction, purpose).await?;
         }
         sqlx::query(
             "INSERT INTO ai_models \
-             (id, provider_id, model_id, display_name, category, default_scope, sort_order, \
+             (id, provider_id, model_id, display_name, icon_json, category, default_scope, sort_order, \
               is_default, config_json, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
-        .bind(provider_id)
-        .bind(model_id)
-        .bind(display_name)
-        .bind(category.as_storage_key())
+        .bind(input.provider_id)
+        .bind(input.model_id)
+        .bind(input.display_name)
+        .bind(serialize_icon(input.icon)?)
+        .bind(input.category.as_storage_key())
         .bind(purpose.as_storage_key())
         .bind(sort_order)
-        .bind(i64::from(is_default))
+        .bind(i64::from(input.is_default))
         .bind(config_json)
         .bind(&now)
         .bind(&now)
@@ -326,7 +327,7 @@ impl AiRepository {
         self.get_model(&id).await
     }
 
-    pub async fn update_model(&self, id: &str, update: AiModelUpdate<'_>) -> AppResult<AiModel> {
+    pub async fn update_model(&self, id: &str, update: AiModelInput<'_>) -> AppResult<AiModel> {
         let existing = self.get_model(id).await?;
         self.get_provider(update.provider_id).await?;
         self.ensure_model_available(update.provider_id, update.model_id, Some(id))
@@ -355,13 +356,14 @@ impl AiRepository {
             clear_default(&mut transaction, purpose).await?;
         }
         sqlx::query(
-            "UPDATE ai_models SET provider_id = ?, model_id = ?, display_name = ?, category = ?, \
+            "UPDATE ai_models SET provider_id = ?, model_id = ?, display_name = ?, icon_json = ?, category = ?, \
              default_scope = ?, sort_order = ?, is_default = ?, config_json = ?, updated_at = ? \
              WHERE id = ?",
         )
         .bind(update.provider_id)
         .bind(update.model_id)
         .bind(update.display_name)
+        .bind(serialize_icon(update.icon)?)
         .bind(update.category.as_storage_key())
         .bind(purpose.as_storage_key())
         .bind(sort_order)
@@ -483,25 +485,6 @@ impl AiRepository {
         self.reorder_models(purpose, &ids).await
     }
 
-    pub async fn test_model_for_provider(&self, provider_id: &str) -> AppResult<AiModel> {
-        let row = sqlx::query(
-            "SELECT m.id, m.provider_id, p.name AS provider_name, m.model_id, m.display_name, \
-             m.category, m.default_scope, m.sort_order, m.is_default, m.config_json, \
-             m.created_at, m.updated_at FROM ai_models m \
-             JOIN ai_providers p ON p.id = m.provider_id \
-             WHERE m.provider_id = ? AND m.category IN ('text', 'multimodal') \
-             ORDER BY m.is_default DESC, m.sort_order ASC, m.created_at ASC LIMIT 1",
-        )
-        .bind(provider_id)
-        .fetch_optional(self.pool()?)
-        .await
-        .app_error("ai.storage_read_failed", "无法读取可测试模型")?
-        .ok_or_else(|| {
-            AppErrorDto::new("ai.no_testable_model", "请先为供应商添加文本或多模态模型")
-        })?;
-        model_from_row(&row)
-    }
-
     pub async fn resolve_model(
         &self,
         purpose: AiModelPurpose,
@@ -519,7 +502,8 @@ impl AiRepository {
         }
 
         let row = sqlx::query(
-            "SELECT m.id, m.provider_id, p.name AS provider_name, m.model_id, m.display_name, \
+            "SELECT m.id, m.provider_id, p.name AS provider_name, p.icon_json AS provider_icon_json, \
+             m.model_id, m.display_name, m.icon_json, \
              m.category, m.default_scope, m.sort_order, m.is_default, m.config_json, \
              m.created_at, m.updated_at FROM ai_models m \
              JOIN ai_providers p ON p.id = m.provider_id \
@@ -553,6 +537,7 @@ fn provider_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiProvider> {
     Ok(AiProvider {
         id: row.try_get("id").map_err(invalid_row)?,
         name: row.try_get("name").map_err(invalid_row)?,
+        icon: icon_from_row(row, "icon_json")?,
         base_url: row.try_get("base_url").map_err(invalid_row)?,
         api_format: AiApiFormat::from_storage_key(&api_format)
             .ok_or_else(|| AppErrorDto::new("ai.invalid_stored_provider", "模型供应商协议无效"))?,
@@ -587,8 +572,10 @@ fn model_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiModel> {
         id: row.try_get("id").map_err(invalid_row)?,
         provider_id: row.try_get("provider_id").map_err(invalid_row)?,
         provider_name: row.try_get("provider_name").map_err(invalid_row)?,
+        provider_icon: icon_from_row(row, "provider_icon_json")?,
         model_id: row.try_get("model_id").map_err(invalid_row)?,
         display_name: row.try_get("display_name").map_err(invalid_row)?,
+        icon: icon_from_row(row, "icon_json")?,
         category,
         purpose: category.purpose(),
         sort_order: u32::try_from(sort_order)
@@ -598,6 +585,20 @@ fn model_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiModel> {
         created_at: row.try_get("created_at").map_err(invalid_row)?,
         updated_at: row.try_get("updated_at").map_err(invalid_row)?,
     })
+}
+
+fn serialize_icon(icon: Option<&AiIcon>) -> AppResult<Option<String>> {
+    icon.map(serde_json::to_string)
+        .transpose()
+        .app_error("ai.invalid_icon", "图标配置无法序列化")
+}
+
+fn icon_from_row(row: &sqlx::sqlite::SqliteRow, column: &str) -> AppResult<Option<AiIcon>> {
+    let encoded: Option<String> = row.try_get(column).map_err(invalid_row)?;
+    encoded
+        .map(|value| serde_json::from_str(&value))
+        .transpose()
+        .app_error("ai.invalid_stored_icon", "图标配置无效")
 }
 
 fn invalid_row(error: sqlx::Error) -> AppErrorDto {
@@ -630,6 +631,7 @@ mod tests {
         let provider = repository
             .create_provider(
                 "测试",
+                None,
                 "https://example.com/v1",
                 AiApiFormat::Responses,
                 "secret-value",
@@ -657,6 +659,7 @@ mod tests {
             .update_provider(
                 &provider.id,
                 "测试更新",
+                None,
                 "https://example.com/openai/v1",
                 AiApiFormat::ChatCompletions,
                 Some("replacement-secret"),
@@ -680,15 +683,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn provider_and_model_icons_round_trip_together() {
+        let (_directory, repository) = repository().await;
+        let provider_icon = AiIcon {
+            source: crate::modules::ai::domain::AiIconSource::Lobe,
+            value: "OpenAI".into(),
+        };
+        let model_icon = AiIcon {
+            source: crate::modules::ai::domain::AiIconSource::Svg,
+            value: "<svg></svg>".into(),
+        };
+        let provider = repository
+            .create_provider(
+                "图标供应商",
+                Some(&provider_icon),
+                "https://example.com/v1",
+                AiApiFormat::Responses,
+                "secret-value",
+            )
+            .await
+            .expect("create provider with icon");
+        let model = repository
+            .create_model(AiModelInput {
+                provider_id: &provider.id,
+                model_id: "icon-model",
+                display_name: "Icon Model",
+                icon: Some(&model_icon),
+                category: AiModelCategory::Text,
+                is_default: false,
+                config: &AiModelConfig::default(),
+            })
+            .await
+            .expect("create model with icon");
+
+        assert_eq!(provider.icon, Some(provider_icon.clone()));
+        assert_eq!(model.provider_icon, Some(provider_icon));
+        assert_eq!(model.icon, Some(model_icon));
+    }
+
+    #[tokio::test]
     async fn defaults_are_unique_per_purpose_and_provider_delete_cascades() {
         let (_directory, repository) = repository().await;
         let first = repository
-            .create_provider("A", "https://a.example/v1", AiApiFormat::Responses, "key-a")
+            .create_provider(
+                "A",
+                None,
+                "https://a.example/v1",
+                AiApiFormat::Responses,
+                "key-a",
+            )
             .await
             .expect("provider A");
         let second = repository
             .create_provider(
                 "B",
+                None,
                 "https://b.example/v1",
                 AiApiFormat::ChatCompletions,
                 "key-b",
@@ -697,26 +746,28 @@ mod tests {
             .expect("provider B");
         let mut config = AiModelConfig::default();
         let a = repository
-            .create_model(
-                &first.id,
-                "a-text",
-                "A Text",
-                AiModelCategory::Text,
-                true,
-                &config,
-            )
+            .create_model(AiModelInput {
+                provider_id: &first.id,
+                model_id: "a-text",
+                display_name: "A Text",
+                icon: None,
+                category: AiModelCategory::Text,
+                is_default: true,
+                config: &config,
+            })
             .await
             .expect("model A");
         config.capabilities.supports_vision = true;
         let b = repository
-            .create_model(
-                &second.id,
-                "b-vision",
-                "B Vision",
-                AiModelCategory::Multimodal,
-                true,
-                &config,
-            )
+            .create_model(AiModelInput {
+                provider_id: &second.id,
+                model_id: "b-vision",
+                display_name: "B Vision",
+                icon: None,
+                category: AiModelCategory::Multimodal,
+                is_default: true,
+                config: &config,
+            })
             .await
             .expect("model B");
         assert!(
@@ -744,7 +795,13 @@ mod tests {
     async fn duplicate_provider_model_is_rejected_and_dimensions_are_normalized() {
         let (_directory, repository) = repository().await;
         let provider = repository
-            .create_provider("A", "https://a.example/v1", AiApiFormat::Responses, "key")
+            .create_provider(
+                "A",
+                None,
+                "https://a.example/v1",
+                AiApiFormat::Responses,
+                "key",
+            )
             .await
             .expect("provider");
         let mut config = AiModelConfig {
@@ -759,27 +816,29 @@ mod tests {
         )
         .expect("valid config");
         let model = repository
-            .create_model(
-                &provider.id,
-                "embed",
-                "Embed",
-                AiModelCategory::Embedding,
-                false,
-                &config,
-            )
+            .create_model(AiModelInput {
+                provider_id: &provider.id,
+                model_id: "embed",
+                display_name: "Embed",
+                icon: None,
+                category: AiModelCategory::Embedding,
+                is_default: false,
+                config: &config,
+            })
             .await
             .expect("model");
         assert_eq!(model.config.embedding_dimensions, vec![768, 1536]);
         assert!(
             repository
-                .create_model(
-                    &provider.id,
-                    "embed",
-                    "Again",
-                    AiModelCategory::Embedding,
-                    false,
-                    &config
-                )
+                .create_model(AiModelInput {
+                    provider_id: &provider.id,
+                    model_id: "embed",
+                    display_name: "Again",
+                    icon: None,
+                    category: AiModelCategory::Embedding,
+                    is_default: false,
+                    config: &config,
+                })
                 .await
                 .is_err()
         );
@@ -789,30 +848,38 @@ mod tests {
     async fn reorder_is_scope_complete_and_default_fallback_uses_first_model() {
         let (_directory, repository) = repository().await;
         let provider = repository
-            .create_provider("A", "https://a.example/v1", AiApiFormat::Responses, "key")
+            .create_provider(
+                "A",
+                None,
+                "https://a.example/v1",
+                AiApiFormat::Responses,
+                "key",
+            )
             .await
             .expect("provider");
         let config = AiModelConfig::default();
         let first = repository
-            .create_model(
-                &provider.id,
-                "first",
-                "First",
-                AiModelCategory::Text,
-                false,
-                &config,
-            )
+            .create_model(AiModelInput {
+                provider_id: &provider.id,
+                model_id: "first",
+                display_name: "First",
+                icon: None,
+                category: AiModelCategory::Text,
+                is_default: false,
+                config: &config,
+            })
             .await
             .expect("first model");
         let second = repository
-            .create_model(
-                &provider.id,
-                "second",
-                "Second",
-                AiModelCategory::Text,
-                false,
-                &config,
-            )
+            .create_model(AiModelInput {
+                provider_id: &provider.id,
+                model_id: "second",
+                display_name: "Second",
+                icon: None,
+                category: AiModelCategory::Text,
+                is_default: false,
+                config: &config,
+            })
             .await
             .expect("second model");
 

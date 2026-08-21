@@ -7,7 +7,7 @@ permissions = [
   "allow-preview-delete-ai-provider",
   "allow-delete-ai-provider",
   "allow-fetch-ai-provider-models",
-  "allow-test-ai-provider",
+  "allow-test-ai-model",
   "allow-list-ai-models",
   "allow-create-ai-model",
   "allow-update-ai-model",

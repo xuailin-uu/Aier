@@ -1,0 +1,165 @@
+import { useMemo, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { CheckCircle2, LoaderCircle, Plus, Search, X } from "lucide-react";
+import { Dialog } from "radix-ui";
+
+import type { AiModel, AiProvider, RemoteAiModel } from "../../lib/ipc/bindings";
+import { AiIconName } from "./AiEntityIcon";
+import { errorMessage } from "./ipc";
+
+export function RemoteModelDialog({
+  catalog,
+  configuredModels,
+  onOpenChange,
+  onAdd,
+  onRemove,
+  onGoToPool,
+}: {
+  catalog: { provider: AiProvider; models: RemoteAiModel[]; truncated: boolean };
+  configuredModels: readonly AiModel[];
+  onOpenChange: (open: boolean) => void;
+  onAdd: (providerId: string, modelId: string) => Promise<AiModel>;
+  onRemove: (modelId: string) => Promise<void>;
+  onGoToPool?: () => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
+  const [pendingModelId, setPendingModelId] = useState<string | null>(null);
+  const [optimisticAdded, setOptimisticAdded] = useState<Map<string, AiModel>>(() => new Map());
+  const [optimisticRemoved, setOptimisticRemoved] = useState<Set<string>>(() => new Set());
+  const [actionError, setActionError] = useState<string | null>(null);
+  const configuredByRemoteId = useMemo(() => {
+    const result = new Map(
+      configuredModels
+        .filter((model) => model.providerId === catalog.provider.id)
+        .map((model) => [model.modelId, model] as const),
+    );
+    for (const [modelId, model] of optimisticAdded) result.set(modelId, model);
+    for (const modelId of optimisticRemoved) result.delete(modelId);
+    return result;
+  }, [catalog.provider.id, configuredModels, optimisticAdded, optimisticRemoved]);
+  const filtered = catalog.models.filter((model) =>
+    model.id.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()),
+  );
+  const virtualizer = useVirtualizer({
+    count: filtered.length,
+    getScrollElement: () => scrollElement,
+    estimateSize: () => 42,
+    overscan: 8,
+  });
+
+  const addModel = async (modelId: string) => {
+    if (pendingModelId || configuredByRemoteId.has(modelId)) return;
+    setPendingModelId(modelId);
+    setActionError(null);
+    try {
+      const created = await onAdd(catalog.provider.id, modelId);
+      setOptimisticRemoved((current) => {
+        const next = new Set(current);
+        next.delete(modelId);
+        return next;
+      });
+      setOptimisticAdded((current) => new Map(current).set(modelId, created));
+    } catch (error) {
+      setActionError(errorMessage(error));
+    } finally {
+      setPendingModelId(null);
+    }
+  };
+
+  const removeModel = async (model: AiModel) => {
+    if (pendingModelId) return;
+    setPendingModelId(model.modelId);
+    setActionError(null);
+    try {
+      await onRemove(model.id);
+      setOptimisticAdded((current) => {
+        const next = new Map(current);
+        next.delete(model.modelId);
+        return next;
+      });
+      setOptimisticRemoved((current) => new Set(current).add(model.modelId));
+    } catch (error) {
+      setActionError(errorMessage(error));
+    } finally {
+      setPendingModelId(null);
+    }
+  };
+
+  return (
+    <Dialog.Root open onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="dialog-overlay" />
+        <Dialog.Content className="dialog-content remote-model-dialog">
+          <div className="dialog-heading">
+            <div>
+              <Dialog.Title>
+                <AiIconName icon={catalog.provider.icon} kind="provider">
+                  {catalog.provider.name} 的远端模型
+                </AiIconName>
+              </Dialog.Title>
+              <Dialog.Description>
+                共 {catalog.models.length} 个模型，仅在本窗口临时展示。
+                {catalog.truncated ? " 结果已按上限截断。" : ""}
+                添加时先按文本模型进入模型池，可在模型池继续配置与测试。
+              </Dialog.Description>
+            </div>
+            <Dialog.Close className="icon-button" aria-label="关闭"><X size={16} /></Dialog.Close>
+          </div>
+          <label className="search-field">
+            <Search size={15} aria-hidden="true" />
+            <input aria-label="搜索远端模型" placeholder="搜索模型 ID" value={search} onChange={(event) => setSearch(event.target.value)} />
+          </label>
+          {actionError && (
+            <div className="settings-notice settings-notice--error remote-model-dialog__notice" role="alert">
+              <span>{actionError}</span>
+              <button className="icon-button" type="button" aria-label="关闭提示" onClick={() => setActionError(null)}><X size={14} /></button>
+            </div>
+          )}
+          <div className="remote-model-list" ref={setScrollElement}>
+            {filtered.length === 0 ? (
+              <div className="settings-state">没有匹配的远端模型。</div>
+            ) : (
+              <div className="remote-model-list__canvas" style={{ height: virtualizer.getTotalSize() }}>
+                {virtualizer.getVirtualItems().map((item) => {
+                  const remote = filtered[item.index];
+                  if (!remote) return null;
+                  const configured = configuredByRemoteId.get(remote.id);
+                  const isPending = pendingModelId === remote.id;
+                  return (
+                    <div className="remote-model-row" key={remote.id} style={{ transform: `translateY(${item.start}px)` }}>
+                      <AiIconName icon={configured?.icon ?? catalog.provider.icon} kind="model">
+                        <code title={remote.id}>{remote.id}</code>
+                      </AiIconName>
+                      {configured ? (
+                        <button
+                          className="button button--quiet remote-model-row__added"
+                          type="button"
+                          disabled={pendingModelId !== null}
+                          title="从模型池移除"
+                          onClick={() => void removeModel(configured)}
+                        >
+                          {isPending ? <LoaderCircle className="is-spinning" size={14} /> : <CheckCircle2 size={14} />}
+                          {isPending ? "移除中" : "已添加 · 点击移除"}
+                        </button>
+                      ) : (
+                        <button className="button button--quiet" type="button" disabled={pendingModelId !== null} onClick={() => void addModel(remote.id)}>
+                          {isPending ? <LoaderCircle className="is-spinning" size={14} /> : <Plus size={14} />}
+                          {isPending ? "添加中" : "添加模型"}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          <div className="dialog-actions">
+            <Dialog.Close className="button button--secondary">关闭</Dialog.Close>
+            {onGoToPool && <button className="button button--primary" type="button" onClick={onGoToPool}>前往模型池</button>}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}

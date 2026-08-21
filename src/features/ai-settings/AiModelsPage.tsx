@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   closestCenter,
@@ -21,6 +21,7 @@ import {
   ChevronDown,
   ChevronRight,
   Cpu,
+  Download,
   GitBranchPlus,
   GripVertical,
   LoaderCircle,
@@ -31,8 +32,10 @@ import {
   Star,
   Trash2,
   X,
+  Zap,
 } from "lucide-react";
 import { AlertDialog, Dialog } from "radix-ui";
+import { useSearchParams } from "react-router-dom";
 
 import {
   DropdownMenu,
@@ -53,7 +56,9 @@ import {
   type AiModel,
   type AiModelCategory,
   type AiModelConfig,
+  type AiIcon,
   type AiProvider,
+  type AiProviderTestResult,
   type ExtraBodyValueType,
 } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "./ipc";
@@ -63,6 +68,7 @@ import {
   changeExtraBodyValueType,
   categoryLabels,
   categoryPurpose,
+  contextWindowInput,
   createExtraBodyJsonPreview,
   createDefaultModelConfig,
   extraBodyArrayBehavior,
@@ -79,13 +85,17 @@ import {
   newExtraBodyParameterDraft,
   modelOrderAfterDrop,
   optionalNumber,
+  parseContextWindow,
   parseDimensions,
   purposeLabels,
   type ExtraBodyArrayItemType,
   type ExtraBodyArrayBehavior,
   type ExtraBodyParameterDraft,
   type ExtraBodyValueDraft,
+  type ContextWindowUnit,
 } from "./model-config";
+import { AiIconField, AiIconName } from "./AiEntityIcon";
+import { RemoteModelDialog } from "./RemoteModelDialog";
 import {
   aiModelQueryKey,
   aiProviderQueryKey,
@@ -99,6 +109,7 @@ type EditorState =
 
 export function AiModelsPage() {
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
   const modelsQuery = useQuery({
     queryKey: aiModelQueryKey,
     queryFn: () => commandData(commands.listAiModels()),
@@ -107,17 +118,33 @@ export function AiModelsPage() {
     queryKey: aiProviderQueryKey,
     queryFn: () => commandData(commands.listAiProviders()),
   });
-  const [providerFilter, setProviderFilter] = useState("all");
+  const [providerFilter, setProviderFilterState] = useState(searchParams.get("provider") ?? "all");
   const [categoryFilter, setCategoryFilter] = useState<AiModelCategory | "all">("all");
   const [search, setSearch] = useState("");
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [deleteModel, setDeleteModel] = useState<AiModel | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState<{ provider: AiProvider; models: { id: string }[]; truncated: boolean } | null>(null);
+  const [fetchingProviderId, setFetchingProviderId] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<AiProviderTestResult | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
   const models = modelsQuery.data ?? [];
   const providers = providersQuery.data ?? [];
+
+  useEffect(() => {
+    const requested = searchParams.get("provider") ?? "all";
+    setProviderFilterState(requested);
+  }, [searchParams]);
+
+  const setProviderFilter = (providerId: string) => {
+    setProviderFilterState(providerId);
+    const next = new URLSearchParams(searchParams);
+    if (providerId === "all") next.delete("provider");
+    else next.set("provider", providerId);
+    setSearchParams(next, { replace: true });
+  };
   const filteredModels = models.filter((model) => {
     const term = search.trim().toLocaleLowerCase();
     return (
@@ -151,6 +178,7 @@ export function AiModelsPage() {
     providerId: string;
     modelId: string;
     displayName: string;
+    icon: AiIcon | null;
     category: AiModelCategory;
     isDefault: boolean;
     config: AiModelConfig;
@@ -187,6 +215,7 @@ export function AiModelsPage() {
           providerId: model.providerId,
           modelId: model.modelId,
           displayName: model.displayName,
+          icon: model.icon,
           category: model.category,
           isDefault: true,
           config: model.config,
@@ -204,6 +233,44 @@ export function AiModelsPage() {
     });
   };
 
+  const fetchModels = async (provider: AiProvider) => {
+    if (fetchingProviderId) return;
+    setFetchingProviderId(provider.id);
+    setNotice(null);
+    try {
+      const result = await commandData(commands.fetchAiProviderModels({ providerId: provider.id }));
+      setCatalog({ provider, models: result.models, truncated: result.truncated });
+    } catch (error) {
+      setNotice(errorMessage(error));
+    } finally {
+      setFetchingProviderId(null);
+    }
+  };
+
+  const addRemoteModel = async (providerId: string, modelId: string): Promise<AiModel> => {
+    const created = await commandData(commands.createAiModel({
+      providerId,
+      modelId,
+      displayName: modelId,
+      icon: null,
+      category: "text",
+      isDefault: false,
+      config: createDefaultModelConfig(),
+    }));
+    await invalidateModels();
+    return created;
+  };
+
+  const removeRemoteModel = async (modelId: string) => {
+    await commandData(commands.deleteAiModel({ modelId }));
+    await invalidateModels();
+  };
+
+  const testModel = (model: AiModel) => runAction(async () => {
+    const result = await commandData(commands.testAiModel({ modelId: model.id }));
+    setTestResult(result);
+  });
+
   return (
     <section className="ai-settings" aria-labelledby="models-heading">
       <header className="settings-section-heading">
@@ -211,9 +278,24 @@ export function AiModelsPage() {
           <h2 id="models-heading">模型池</h2>
           <p>配置前台可选模型、场景默认项、能力及厂商扩展参数。</p>
         </div>
-        <button className="button button--primary" type="button" disabled={providers.length === 0} title={providers.length ? undefined : "请先添加模型供应商"} onClick={() => setEditor({ kind: "new", providerId: providers[0]?.id ?? "", modelId: "" })}>
-          <Plus size={15} aria-hidden="true" />新增模型
-        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button className="button button--primary" type="button" disabled={providers.length === 0} title={providers.length ? undefined : "请先添加模型供应商"}>
+              <Plus size={15} aria-hidden="true" />新增模型<ChevronDown size={14} aria-hidden="true" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" sideOffset={6} collisionPadding={8}>
+            {providers.map((provider) => (
+              <DropdownMenuItem key={provider.id} onSelect={() => void fetchModels(provider)}>
+                <Download size={14} aria-hidden="true" />
+                <AiIconName icon={provider.icon} kind="provider">从 {provider.name} 获取</AiIconName>
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuItem onSelect={() => setEditor({ kind: "new", providerId: providers[0]?.id ?? "", modelId: "" })}>
+              <Pencil size={14} aria-hidden="true" />手动添加模型
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </header>
 
       {notice && (
@@ -232,7 +314,7 @@ export function AiModelsPage() {
           <SelectTrigger aria-label="供应商筛选"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">全部供应商</SelectItem>
-            {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}>{provider.name}</SelectItem>)}
+            {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}><AiIconName icon={provider.icon} kind="provider">{provider.name}</AiIconName></SelectItem>)}
           </SelectContent>
         </Select>
         <Select value={categoryFilter} onValueChange={(value) => setCategoryFilter(value as AiModelCategory | "all")}>
@@ -263,7 +345,7 @@ export function AiModelsPage() {
               <thead><tr><th className="model-sort-column">序号</th><th>模型</th><th>分类 / 场景</th><th>供应商</th><th>更新时间</th><th><span className="sr-only">操作</span></th></tr></thead>
               <SortableContext items={filteredModels.map((model) => model.id)} strategy={verticalListSortingStrategy}>
                 <tbody>
-                  {filteredModels.map((model) => <SortableModelRow key={model.id} model={model} disabled={busy} onMakeDefault={() => void makeDefault(model)} onEdit={() => setEditor({ kind: "edit", model })} onDelete={() => setDeleteModel(model)} />)}
+                  {filteredModels.map((model) => <SortableModelRow key={model.id} model={model} disabled={busy} onTest={() => void testModel(model)} onMakeDefault={() => void makeDefault(model)} onEdit={() => setEditor({ kind: "edit", model })} onDelete={() => setDeleteModel(model)} />)}
                 </tbody>
               </SortableContext>
             </table>
@@ -283,12 +365,32 @@ export function AiModelsPage() {
         />
       )}
 
+      {catalog && (
+        <RemoteModelDialog
+          catalog={catalog}
+          configuredModels={models}
+          onOpenChange={(open) => !open && setCatalog(null)}
+          onAdd={addRemoteModel}
+          onRemove={removeRemoteModel}
+        />
+      )}
+
+      <TestResultDialog result={testResult} models={models} onOpenChange={(open) => !open && setTestResult(null)} />
+
       <AlertDialog.Root open={deleteModel !== null} onOpenChange={(open) => !open && setDeleteModel(null)}>
-        <AlertDialog.Portal>
-          <AlertDialog.Overlay className="dialog-overlay" />
-          <AlertDialog.Content className="dialog-content dialog-content--small">
-            <AlertDialog.Title>删除模型配置</AlertDialog.Title>
-            <AlertDialog.Description>将从模型池删除“{deleteModel?.displayName}”，不会删除供应商或远端模型。</AlertDialog.Description>
+          <AlertDialog.Portal>
+            <AlertDialog.Overlay className="dialog-overlay" />
+            <AlertDialog.Content className="dialog-content dialog-content--small">
+              <AlertDialog.Title>删除模型配置</AlertDialog.Title>
+            <AlertDialog.Description>
+              将从模型池删除
+              {deleteModel && (
+                <AiIconName icon={deleteModel.icon ?? deleteModel.providerIcon} kind="model">
+                  “{deleteModel.displayName}”
+                </AiIconName>
+              )}
+              ，不会删除供应商或远端模型。
+            </AlertDialog.Description>
             <div className="dialog-actions">
               <AlertDialog.Cancel className="button button--secondary">取消</AlertDialog.Cancel>
               <AlertDialog.Action className="button button--destructive" onClick={() => void confirmDelete()}>确认删除</AlertDialog.Action>
@@ -313,7 +415,7 @@ const samePurposeCollisionDetection: CollisionDetection = (args) => {
 const restrictToVerticalAxis: Modifier = ({ transform }) => ({ ...transform, x: 0 });
 const verticalDragModifiers = [restrictToVerticalAxis];
 
-function SortableModelRow({ model, disabled, onMakeDefault, onEdit, onDelete }: { model: AiModel; disabled: boolean; onMakeDefault: () => void; onEdit: () => void; onDelete: () => void }) {
+function SortableModelRow({ model, disabled, onTest, onMakeDefault, onEdit, onDelete }: { model: AiModel; disabled: boolean; onTest: () => void; onMakeDefault: () => void; onEdit: () => void; onDelete: () => void }) {
   const {
     attributes,
     listeners,
@@ -350,17 +452,18 @@ function SortableModelRow({ model, disabled, onMakeDefault, onEdit, onDelete }: 
           <span>{model.sortOrder + 1}</span>
         </button>
       </td>
-      <td className="model-name-cell"><strong>{model.displayName}</strong><small title={model.modelId}>{model.modelId}</small></td>
+      <td className="model-name-cell"><strong><AiIconName icon={model.icon ?? model.providerIcon} kind="model">{model.displayName}</AiIconName></strong><small title={model.modelId}>{model.modelId}</small></td>
       <td>
         <div className="model-badges">
           <span className="status-chip">{categoryLabels[model.category]}</span>
           {model.isDefault && <span className="status-chip status-chip--primary"><Star size={11} />{purposeLabels[model.purpose]}默认</span>}
         </div>
       </td>
-      <td>{model.providerName}</td>
+      <td><AiIconName icon={model.providerIcon} kind="provider">{model.providerName}</AiIconName></td>
       <td><time className="settings-table__timestamp" dateTime={model.updatedAt} title={model.updatedAt}>{formatUpdatedAt(model.updatedAt)}</time></td>
       <td>
         <div className="row-actions">
+          {model.purpose === "chat" && <button className="button button--quiet" type="button" disabled={disabled} onClick={onTest}><Zap size={14} />测试</button>}
           <button className="button button--quiet" type="button" disabled={disabled || model.isDefault} onClick={onMakeDefault}><Star size={14} />设为默认</button>
           <button className="icon-button" type="button" aria-label={`编辑 ${model.displayName}`} disabled={disabled} onClick={onEdit}><Pencil size={14} /></button>
           <button className="icon-button icon-button--destructive" type="button" aria-label={`删除 ${model.displayName}`} disabled={disabled} onClick={onDelete}><Trash2 size={14} /></button>
@@ -370,20 +473,23 @@ function SortableModelRow({ model, disabled, onMakeDefault, onEdit, onDelete }: 
   );
 }
 
-function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorState; providers: AiProvider[]; onClose: () => void; onSave: (value: { providerId: string; modelId: string; displayName: string; category: AiModelCategory; isDefault: boolean; config: AiModelConfig }) => Promise<void> }) {
+function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorState; providers: AiProvider[]; onClose: () => void; onSave: (value: { providerId: string; modelId: string; displayName: string; icon: AiIcon | null; category: AiModelCategory; isDefault: boolean; config: AiModelConfig }) => Promise<void> }) {
   const existing = editor.kind === "edit" ? editor.model : null;
   const initialConfig = existing?.config ?? createDefaultModelConfig();
   const initialProviderId = editor.kind === "edit" ? editor.model.providerId : editor.providerId;
   const initialModelId = editor.kind === "edit" ? editor.model.modelId : editor.modelId;
+  const initialContextWindow = contextWindowInput(initialConfig.contextWindow);
   const [providerId, setProviderId] = useState(initialProviderId || providers[0]?.id || "");
   const [modelId, setModelId] = useState(initialModelId);
   const [displayName, setDisplayName] = useState(existing?.displayName ?? initialModelId);
+  const [icon, setIcon] = useState<AiIcon | null>(existing?.icon ?? null);
   const [category, setCategory] = useState<AiModelCategory>(existing?.category ?? "text");
   const [isDefault, setIsDefault] = useState(existing?.isDefault ?? false);
   const [supportsVision, setSupportsVision] = useState(initialConfig.capabilities.supportsVision);
   const [supportsStructuredOutput, setSupportsStructuredOutput] = useState(initialConfig.capabilities.supportsStructuredOutput);
   const [supportsFunctionCalling, setSupportsFunctionCalling] = useState(initialConfig.capabilities.supportsFunctionCalling);
-  const [contextWindow, setContextWindow] = useState(initialConfig.contextWindow?.toString() ?? "");
+  const [contextWindow, setContextWindow] = useState(initialContextWindow.amount);
+  const [contextWindowUnit, setContextWindowUnit] = useState<ContextWindowUnit>(initialContextWindow.unit);
   const [maxTokens, setMaxTokens] = useState(initialConfig.generation.maxTokens?.toString() ?? "");
   const [temperature, setTemperature] = useState(initialConfig.generation.temperature?.toString() ?? "");
   const [topP, setTopP] = useState(initialConfig.generation.topP?.toString() ?? "");
@@ -415,7 +521,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
       if (!providerId || !modelId.trim() || !displayName.trim()) throw new Error("请填写供应商、模型 ID 和显示名称");
       const baseConfig = createDefaultModelConfig();
       const parameters = isTextLike ? extraBodyDraftsToParameters(extraBodyParameters) : [];
-      const parsedContextWindow = isTextLike ? integerOrNull(contextWindow, "上下文窗口") : null;
+      const parsedContextWindow = isTextLike ? parseContextWindow(contextWindow, contextWindowUnit) : null;
       const parsedMaxTokens = isTextLike ? integerOrNull(maxTokens, "最大输出 Token") : null;
       if (parsedContextWindow !== null && parsedMaxTokens !== null && parsedMaxTokens > parsedContextWindow) {
         throw new Error("最大输出 Token 不能超过上下文窗口");
@@ -437,7 +543,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
         embeddingDimensions: category === "embedding" ? parseDimensions(dimensions) : [],
       };
       setSubmitting(true);
-      await onSave({ providerId, modelId: modelId.trim(), displayName: displayName.trim(), category, isDefault, config });
+      await onSave({ providerId, modelId: modelId.trim(), displayName: displayName.trim(), icon, category, isDefault, config });
     } catch (submitError) {
       setError(errorMessage(submitError));
     } finally {
@@ -462,7 +568,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                   <Select value={providerId} onValueChange={setProviderId}>
                     <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}>{provider.name}</SelectItem>)}
+                      {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}><AiIconName icon={provider.icon} kind="provider">{provider.name}</AiIconName></SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
@@ -476,6 +582,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                 </div>
                 <label className="field-label">真实模型 ID<input maxLength={256} value={modelId} onChange={(event) => { setModelId(event.target.value); if (!displayName) setDisplayName(event.target.value); }} /></label>
                 <label className="field-label">显示名称<input maxLength={120} value={displayName} onChange={(event) => setDisplayName(event.target.value)} /></label>
+                <AiIconField label="模型图标" value={icon} onChange={setIcon} />
                 <label className="checkbox-field settings-form-grid__wide"><input type="checkbox" checked={isDefault} onChange={(event) => setIsDefault(event.target.checked)} /><span>设为“{purposeLabels[categoryPurpose(category)]}”场景默认模型</span></label>
               </div>
             </section>
@@ -496,12 +603,12 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                   <h3>标准生成参数</h3>
                   <p>这些字段用于生成基础请求；同名 extra_body 参数会在发送前覆盖它们。</p>
                   <div className="settings-form-grid settings-form-grid--numbers">
-                    <NumberField label="上下文窗口" value={contextWindow} onChange={setContextWindow} min="1" />
-                    <NumberField label="最大输出 Token" value={maxTokens} onChange={setMaxTokens} min="1" />
-                    <NumberField label="温度" value={temperature} onChange={setTemperature} min="0" max="2" step="0.1" />
-                    <NumberField label="top_p" value={topP} onChange={setTopP} min="0" max="1" step="0.05" />
-                    <NumberField label="频率惩罚" value={frequencyPenalty} onChange={setFrequencyPenalty} min="-2" max="2" step="0.1" />
-                    <NumberField label="存在惩罚" value={presencePenalty} onChange={setPresencePenalty} min="-2" max="2" step="0.1" />
+                    <ContextWindowField value={contextWindow} unit={contextWindowUnit} onChange={setContextWindow} onUnitChange={setContextWindowUnit} />
+                    <NumberField label="最大输出 Token" value={maxTokens} onChange={setMaxTokens} min="1" max="1000000" placeholder="供应商默认" hint="范围 1–1,000,000" />
+                    <NumberField label="温度" value={temperature} onChange={setTemperature} min="0" max="2" step="0.1" placeholder="默认 1" hint="范围 0–2" />
+                    <NumberField label="top_p" value={topP} onChange={setTopP} min="0" max="1" step="0.05" placeholder="默认 1" hint="范围 0–1" />
+                    <NumberField label="频率惩罚" value={frequencyPenalty} onChange={setFrequencyPenalty} min="-2" max="2" step="0.1" placeholder="默认 0" hint="范围 -2–2" />
+                    <NumberField label="存在惩罚" value={presencePenalty} onChange={setPresencePenalty} min="-2" max="2" step="0.1" placeholder="默认 0" hint="范围 -2–2" />
                   </div>
                 </section>
                 <section className="model-form-section model-form-section--extra-body">
@@ -552,8 +659,58 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
   );
 }
 
-function NumberField({ label, value, onChange, min, max, step }: { label: string; value: string; onChange: (value: string) => void; min?: string; max?: string; step?: string }) {
-  return <label className="field-label">{label}<input type="number" min={min} max={max} step={step} value={value} onChange={(event) => onChange(event.target.value)} /></label>;
+function NumberField({ label, value, onChange, min, max, step, placeholder, hint }: { label: string; value: string; onChange: (value: string) => void; min?: string; max?: string; step?: string; placeholder?: string; hint?: string }) {
+  return <label className="field-label">{label}<input type="number" min={min} max={max} step={step} placeholder={placeholder} value={value} onChange={(event) => onChange(event.target.value)} />{hint && <small>{hint}；留空使用供应商默认值。</small>}</label>;
+}
+
+function ContextWindowField({ value, unit, onChange, onUnitChange }: { value: string; unit: ContextWindowUnit; onChange: (value: string) => void; onUnitChange: (value: ContextWindowUnit) => void }) {
+  return (
+    <div className="field-label">
+      <span>上下文窗口</span>
+      <div className="number-with-unit">
+        <input aria-label="上下文窗口数值" min="0.001" step="any" placeholder="例如 128" type="number" value={value} onChange={(event) => onChange(event.target.value)} />
+        <Select value={unit} onValueChange={(nextUnit) => onUnitChange(nextUnit as ContextWindowUnit)}>
+          <SelectTrigger aria-label="上下文窗口单位"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="k">K · 千</SelectItem>
+            <SelectItem value="m">M · 百万</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <small>K = 1,000；M = 1,000,000。</small>
+    </div>
+  );
+}
+
+function TestResultDialog({ result, models, onOpenChange }: { result: AiProviderTestResult | null; models: readonly AiModel[]; onOpenChange: (open: boolean) => void }) {
+  const testedModel = result
+    ? models.find((model) => model.providerId === result.providerId && model.modelId === result.modelId)
+    : null;
+  return (
+    <Dialog.Root open={result !== null} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="dialog-overlay" />
+        <Dialog.Content className="dialog-content dialog-content--small">
+          <div className="dialog-heading">
+            <div>
+              <Dialog.Title>模型测试成功</Dialog.Title>
+              <Dialog.Description>HTTP 请求成功并返回了非空文本。</Dialog.Description>
+            </div>
+            <Dialog.Close className="icon-button" aria-label="关闭"><X size={16} /></Dialog.Close>
+          </div>
+          <div className="test-result">
+            <Check size={22} aria-hidden="true" />
+            <dl>
+              <div><dt>模型</dt><dd><AiIconName icon={testedModel?.icon ?? testedModel?.providerIcon} kind="model">{testedModel?.displayName ?? result?.modelId}</AiIconName></dd></div>
+              <div><dt>耗时</dt><dd>{result?.latencyMs} ms</dd></div>
+              <div><dt>响应</dt><dd>{result?.responseExcerpt}</dd></div>
+            </dl>
+          </div>
+          <div className="dialog-actions"><Dialog.Close className="button button--primary">完成</Dialog.Close></div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
 }
 
 function integerOrNull(value: string, label: string): number | null {

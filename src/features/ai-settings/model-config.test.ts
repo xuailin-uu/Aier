@@ -7,6 +7,7 @@ import {
   changeExtraBodyArraySelectionMode,
   changeExtraBodyValueType,
   configuredRemoteModelIds,
+  contextWindowInput,
   createExtraBodyJsonPreview,
   createDefaultModelConfig,
   createRemoteModelRequest,
@@ -19,6 +20,7 @@ import {
   newExtraBodyParameterDraft,
   newExtraBodyValueDraft,
   parseDimensions,
+  parseContextWindow,
 } from "./model-config";
 
 describe("AI 模型配置", () => {
@@ -31,6 +33,14 @@ describe("AI 模型配置", () => {
   it("解析并排序去重向量维度", () => {
     expect(parseDimensions("1536, 768，1536 1024")).toEqual([768, 1024, 1536]);
     expect(() => parseDimensions("0, 768")).toThrow("正整数");
+  });
+
+  it("按 K/M 换算上下文窗口", () => {
+    expect(contextWindowInput(128_000)).toEqual({ amount: "128", unit: "k" });
+    expect(contextWindowInput(2_000_000)).toEqual({ amount: "2", unit: "m" });
+    expect(parseContextWindow("128", "k")).toBe(128_000);
+    expect(parseContextWindow("1.5", "m")).toBe(1_500_000);
+    expect(() => parseContextWindow("0", "k")).toThrow("正整数");
   });
 
   it("按六种类型生成 extra_body 参数值", () => {
@@ -229,6 +239,7 @@ describe("AI 模型配置", () => {
       providerId: "provider-1",
       modelId: "qwen-plus",
       displayName: "qwen-plus",
+      icon: null,
       category: "text",
       isDefault: false,
       config: createDefaultModelConfig(),

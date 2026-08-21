@@ -363,6 +363,7 @@ pub struct StartAiChatGenerationRequest {
     pub conversation_id: String,
     pub content: String,
     pub attachment_ids: Vec<String>,
+    pub regenerate_assistant_message_id: Option<String>,
     #[serde(default)]
     pub extra_body_selections: Vec<ExtraBodySelection>,
 }
@@ -985,7 +986,16 @@ impl AiChatService {
         request: StartAiChatGenerationRequest,
         channel: Channel<AiChatStreamEvent>,
     ) -> AppResult<AiChatTask> {
-        validate_message_or_attachments(&request.content, &request.attachment_ids)?;
+        if request.regenerate_assistant_message_id.is_some() {
+            if !request.content.trim().is_empty() || !request.attachment_ids.is_empty() {
+                return Err(AppErrorDto::new(
+                    "ai.chat_invalid_regeneration",
+                    "重新生成不能同时提交新消息或附件",
+                ));
+            }
+        } else {
+            validate_message_or_attachments(&request.content, &request.attachment_ids)?;
+        }
         let reservation = self.reserve_start(&request.conversation_id)?;
         let conversation = self.conversation(&request.conversation_id).await?;
         let model = match ai
@@ -1007,7 +1017,11 @@ impl AiChatService {
             }
             Err(error) => return Err(error),
         };
-        let attachments = self.validate_staged_selection(&request).await?;
+        let attachments = if request.regenerate_assistant_message_id.is_some() {
+            Vec::new()
+        } else {
+            self.validate_staged_selection(&request).await?
+        };
         render_extra_body_with_selections(
             &model.config,
             &SemanticAiOptions::default(),
@@ -1023,9 +1037,14 @@ impl AiChatService {
                 "当前模型不支持图片附件",
             ));
         }
-        let (user, assistant) = self
-            .create_generation_messages(&request, &attachments)
-            .await?;
+        let (user, assistant) =
+            if let Some(assistant_id) = request.regenerate_assistant_message_id.as_deref() {
+                self.prepare_regeneration_message(&request.conversation_id, assistant_id)
+                    .await?
+            } else {
+                self.create_generation_messages(&request, &attachments)
+                    .await?
+            };
         let registration = self
             .inner
             .tasks
@@ -1541,6 +1560,65 @@ impl AiChatService {
         Ok((
             self.message(&user_id).await?,
             self.message(&assistant_id).await?,
+        ))
+    }
+
+    async fn prepare_regeneration_message(
+        &self,
+        conversation_id: &str,
+        assistant_id: &str,
+    ) -> AppResult<(AiChatMessage, AiChatMessage)> {
+        let mut transaction = self
+            .pool()?
+            .begin()
+            .await
+            .app_error("ai.chat_write_failed", "无法开始重新生成")?;
+        let row = sqlx::query(
+            "SELECT u.id AS user_id FROM ai_chat_messages a \
+             JOIN ai_chat_messages u ON u.conversation_id = a.conversation_id \
+               AND u.sequence = a.sequence - 1 AND u.role = 'user' \
+             WHERE a.id = ? AND a.conversation_id = ? AND a.role = 'assistant' \
+               AND a.sequence = (SELECT MAX(sequence) FROM ai_chat_messages WHERE conversation_id = ?)",
+        )
+        .bind(assistant_id)
+        .bind(conversation_id)
+        .bind(conversation_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取待重新生成的消息")?
+        .ok_or_else(|| {
+            AppErrorDto::new(
+                "ai.chat_regeneration_not_latest",
+                "只能重新生成会话中的最后一条模型回复",
+            )
+        })?;
+        let user_id: String = row
+            .try_get("user_id")
+            .app_error("ai.chat_invalid_data", "聊天记录无效")?;
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            "UPDATE ai_chat_messages SET status = 'streaming', content = '', model_snapshot = NULL, \
+             input_tokens = NULL, output_tokens = NULL, context_limit = NULL, trimmed_turns = 0, \
+             updated_at = ? WHERE id = ?",
+        )
+        .bind(&now)
+        .bind(assistant_id)
+        .execute(&mut *transaction)
+        .await
+        .app_error("ai.chat_write_failed", "无法重置模型回复")?;
+        sqlx::query("UPDATE ai_chat_conversations SET updated_at = ? WHERE id = ?")
+            .bind(&now)
+            .bind(conversation_id)
+            .execute(&mut *transaction)
+            .await
+            .app_error("ai.chat_write_failed", "无法更新会话")?;
+        transaction
+            .commit()
+            .await
+            .app_error("ai.chat_write_failed", "无法提交重新生成任务")?;
+        Ok((
+            self.message(&user_id).await?,
+            self.message(assistant_id).await?,
         ))
     }
 
@@ -2479,6 +2557,7 @@ mod tests {
                 conversation_id: conversation.id.clone(),
                 content: "read it".into(),
                 attachment_ids: vec![attachment.id.clone()],
+                regenerate_assistant_message_id: None,
                 extra_body_selections: Vec::new(),
             })
             .await
@@ -2489,6 +2568,7 @@ mod tests {
                     conversation_id: conversation.id.clone(),
                     content: "read it".into(),
                     attachment_ids: vec![attachment.id],
+                    regenerate_assistant_message_id: None,
                     extra_body_selections: Vec::new(),
                 },
                 &selected,
@@ -2560,6 +2640,7 @@ mod tests {
             conversation_id: conversation.id,
             content: "describe it".into(),
             attachment_ids: vec![attachment.id.clone()],
+            regenerate_assistant_message_id: None,
             extra_body_selections: Vec::new(),
         };
         let selected = service
@@ -2584,6 +2665,68 @@ mod tests {
                 .expect("decode preview"),
             image_bytes
         );
+    }
+
+    #[tokio::test]
+    async fn regeneration_reuses_latest_assistant_message_without_duplicating_user_message() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
+        let persistence =
+            Persistence::for_test(&directory.path().join("regeneration.sqlite"), protector).await;
+        let service = AiChatService::new(
+            &persistence,
+            directory.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+        );
+        let conversation = service
+            .create_conversation(CreateAiChatConversationRequest {
+                title: None,
+                group_id: None,
+                model_config_id: None,
+            })
+            .await
+            .expect("create conversation");
+        let user = service
+            .insert_message(
+                &conversation.id,
+                AiChatRole::User,
+                "请再回答一次",
+                "completed",
+            )
+            .await
+            .expect("insert user");
+        let assistant = service
+            .insert_message(
+                &conversation.id,
+                AiChatRole::Assistant,
+                "旧回复",
+                "completed",
+            )
+            .await
+            .expect("insert assistant");
+
+        let (regeneration_user, regeneration_assistant) = service
+            .prepare_regeneration_message(&conversation.id, &assistant.id)
+            .await
+            .expect("prepare regeneration");
+        let messages = service
+            .messages(ListAiChatMessagesRequest {
+                conversation_id: conversation.id,
+                before_sequence: None,
+                limit: 100,
+            })
+            .await
+            .expect("list messages");
+
+        assert_eq!(messages.len(), 2);
+        assert_eq!(regeneration_user.id, user.id);
+        assert_eq!(regeneration_assistant.id, assistant.id);
+        assert_eq!(regeneration_assistant.content, "");
+        assert!(matches!(
+            regeneration_assistant.status,
+            AiChatMessageStatus::Streaming
+        ));
     }
 
     #[tokio::test]

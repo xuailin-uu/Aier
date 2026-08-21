@@ -157,10 +157,30 @@ export function createRemoteModelRequest(
     providerId,
     modelId,
     displayName: modelId,
+    icon: null,
     category: "text",
     isDefault: false,
     config: createDefaultModelConfig(),
   };
+}
+
+export type ContextWindowUnit = "k" | "m";
+
+export function contextWindowInput(value: number | null): { amount: string; unit: ContextWindowUnit } {
+  if (value === null) return { amount: "", unit: "k" };
+  const unit: ContextWindowUnit = value >= 1_000_000 && value % 1_000_000 === 0 ? "m" : "k";
+  const divisor = unit === "m" ? 1_000_000 : 1_000;
+  return { amount: String(value / divisor), unit };
+}
+
+export function parseContextWindow(amount: string, unit: ContextWindowUnit): number | null {
+  const parsed = optionalNumber(amount);
+  if (parsed === null) return null;
+  const value = parsed * (unit === "m" ? 1_000_000 : 1_000);
+  if (!Number.isSafeInteger(value) || value <= 0 || value > 4_294_967_295) {
+    throw new Error("上下文窗口换算后必须是有效的正整数");
+  }
+  return value;
 }
 
 export function configuredRemoteModelIds(

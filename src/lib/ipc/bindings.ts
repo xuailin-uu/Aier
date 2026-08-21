@@ -10,7 +10,7 @@ export const commands = {
 	previewDeleteAiProvider: (request: AiProviderIdRequest) => typedError<DeleteAiProviderPreview, AppErrorDto>(__TAURI_INVOKE("preview_delete_ai_provider", { request })),
 	deleteAiProvider: (request: DeleteAiProviderRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_provider", { request })),
 	fetchAiProviderModels: (request: AiProviderIdRequest) => typedError<FetchAiModelsResponse, AppErrorDto>(__TAURI_INVOKE("fetch_ai_provider_models", { request })),
-	testAiProvider: (request: AiProviderIdRequest) => typedError<AiProviderTestResult, AppErrorDto>(__TAURI_INVOKE("test_ai_provider", { request })),
+	testAiModel: (request: AiModelIdRequest) => typedError<AiProviderTestResult, AppErrorDto>(__TAURI_INVOKE("test_ai_model", { request })),
 	listAiModels: () => typedError<AiModel_Serialize[], AppErrorDto>(__TAURI_INVOKE("list_ai_models")),
 	createAiModel: (request: CreateAiModelRequest_Deserialize) => typedError<AiModel_Serialize, AppErrorDto>(__TAURI_INVOKE("create_ai_model", { request })),
 	updateAiModel: (request: UpdateAiModelRequest_Deserialize) => typedError<AiModel_Serialize, AppErrorDto>(__TAURI_INVOKE("update_ai_model", { request })),
@@ -180,6 +180,13 @@ export type AiChatUsage = {
 	trimmedTurns: number,
 };
 
+export type AiIcon = {
+	source: AiIconSource,
+	value: string,
+};
+
+export type AiIconSource = "url" | "svg" | "lobe";
+
 export type AiModel = AiModel_Serialize | AiModel_Deserialize;
 
 export type AiModelCapabilities = {
@@ -230,8 +237,10 @@ export type AiModel_Deserialize = {
 	id: string,
 	providerId: string,
 	providerName: string,
+	providerIcon: AiIcon | null,
 	modelId: string,
 	displayName: string,
+	icon: AiIcon | null,
 	category: AiModelCategory,
 	purpose: AiModelPurpose,
 	sortOrder: number,
@@ -245,8 +254,10 @@ export type AiModel_Serialize = {
 	id: string,
 	providerId: string,
 	providerName: string,
+	providerIcon: AiIcon | null,
 	modelId: string,
 	displayName: string,
+	icon: AiIcon | null,
 	category: AiModelCategory,
 	purpose: AiModelPurpose,
 	sortOrder: number,
@@ -259,6 +270,7 @@ export type AiModel_Serialize = {
 export type AiProvider = {
 	id: string,
 	name: string,
+	icon: AiIcon | null,
 	baseUrl: string,
 	apiFormat: AiApiFormat,
 	hasApiKey: boolean,
@@ -353,6 +365,7 @@ export type CreateAiModelRequest_Deserialize = {
 	providerId: string,
 	modelId: string,
 	displayName: string,
+	icon: AiIcon | null,
 	category: AiModelCategory,
 	isDefault: boolean,
 	config: AiModelConfig_Deserialize,
@@ -362,6 +375,7 @@ export type CreateAiModelRequest_Serialize = {
 	providerId: string,
 	modelId: string,
 	displayName: string,
+	icon: AiIcon | null,
 	category: AiModelCategory,
 	isDefault: boolean,
 	config: AiModelConfig_Serialize,
@@ -369,6 +383,7 @@ export type CreateAiModelRequest_Serialize = {
 
 export type CreateAiProviderRequest = {
 	name: string,
+	icon: AiIcon | null,
 	baseUrl: string,
 	apiFormat: AiApiFormat,
 	apiKey: string,
@@ -904,6 +919,7 @@ export type StartAiChatGenerationRequest = {
 	conversationId: string,
 	content: string,
 	attachmentIds: string[],
+	regenerateAssistantMessageId: string | null,
 	extraBodySelections?: ExtraBodySelection[],
 };
 
@@ -1000,6 +1016,7 @@ export type UpdateAiModelRequest_Deserialize = {
 	providerId: string,
 	modelId: string,
 	displayName: string,
+	icon: AiIcon | null,
 	category: AiModelCategory,
 	isDefault: boolean,
 	config: AiModelConfig_Deserialize,
@@ -1010,6 +1027,7 @@ export type UpdateAiModelRequest_Serialize = {
 	providerId: string,
 	modelId: string,
 	displayName: string,
+	icon: AiIcon | null,
 	category: AiModelCategory,
 	isDefault: boolean,
 	config: AiModelConfig_Serialize,
@@ -1018,6 +1036,7 @@ export type UpdateAiModelRequest_Serialize = {
 export type UpdateAiProviderRequest = {
 	id: string,
 	name: string,
+	icon: AiIcon | null,
 	baseUrl: string,
 	apiFormat: AiApiFormat,
 	apiKeyChange: ApiKeyChange,
