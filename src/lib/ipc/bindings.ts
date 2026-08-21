@@ -82,6 +82,11 @@ export const commands = {
 	createPromptTag: (request: CreatePromptTagRequest) => typedError<PromptTag, AppErrorDto>(__TAURI_INVOKE("create_prompt_tag", { request })),
 	updatePromptTag: (request: UpdatePromptTagRequest) => typedError<PromptTag, AppErrorDto>(__TAURI_INVOKE("update_prompt_tag", { request })),
 	deletePromptTag: (request: PromptTagIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_prompt_tag", { request })),
+	listPortProcesses: (request: ListPortProcessesRequest) => typedError<PortProcessSnapshot, AppErrorDto>(__TAURI_INVOKE("list_port_processes", { request })),
+	setPortDevelopmentMarker: (request: SetPortDevelopmentMarkerRequest) => typedError<PortProcessSnapshot, AppErrorDto>(__TAURI_INVOKE("set_port_development_marker", { request })),
+	previewProcessStop: (request: ProcessStopPreviewRequest) => typedError<ProcessStopPreview, AppErrorDto>(__TAURI_INVOKE("preview_process_stop", { request })),
+	stopProcess: (request: StopProcessRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("stop_process", { request })),
+	openLocalService: (request: OpenLocalServiceRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("open_local_service", { request })),
 };
 
 /* Types */
@@ -323,6 +328,14 @@ export type CommandBlock = {
 };
 
 export type CommandBlockState = "running" | "succeeded" | "failed" | "interrupted" | "completedUnknown";
+
+export type ConflictOwner = {
+	rowId: string,
+	processName: string,
+	pid: number | null,
+	sourceLabel: string,
+	projectPath: string | null,
+};
 
 export type CreateAiChatConversationRequest = {
 	title: string | null,
@@ -589,6 +602,10 @@ export type ListDirectoryEntriesRequest = {
 	directoryRef: string,
 };
 
+export type ListPortProcessesRequest = {
+	forceRefresh: boolean,
+};
+
 export type ListTerminalCommandBlocksRequest = {
 	paneId: string,
 	limit: number,
@@ -601,6 +618,90 @@ export type MoveAiChatConversationRequest = {
 
 export type OpenDirectoryScopeRequest = {
 	sessionId: string,
+};
+
+export type OpenLocalServiceRequest = {
+	rowId: string,
+};
+
+export type PortConflict = {
+	groupId: string,
+	reason: string,
+	owners: ConflictOwner[],
+};
+
+export type PortProcessRow = {
+	rowId: string,
+	sourceKind: SystemSourceKind,
+	sourceLabel: string,
+	processFingerprint: string,
+	pid: number | null,
+	parentPid: number | null,
+	containerId: string | null,
+	processName: string,
+	command: string | null,
+	executablePath: string | null,
+	projectPath: string | null,
+	projectPathSource: string | null,
+	accessLimited: boolean,
+	isDevelopment: boolean,
+	developmentMarked: boolean,
+	developmentEvidence: string[],
+	port: number | null,
+	protocol: TransportProtocol | null,
+	bindAddresses: string[],
+	relatedPorts: number[],
+	serviceCategory: ServiceCategory,
+	serviceName: string | null,
+	serviceInferred: boolean,
+	localUrl: string | null,
+	probe: ServiceProbe,
+	conflict: PortConflict | null,
+	actions: ProcessActions,
+};
+
+export type PortProcessSnapshot = {
+	revision: number,
+	capturedAt: string,
+	sources: SourceHealth[],
+	summary: PortProcessSummary,
+	truncated: boolean,
+	rows: PortProcessRow[],
+};
+
+export type PortProcessSummary = {
+	listeningPorts: number,
+	developmentProcesses: number,
+	reachableServices: number,
+	suspectedConflicts: number,
+};
+
+export type ProbeState = "notApplicable" | "pending" | "reachable" | "unreachable";
+
+export type ProcessActions = {
+	gracefulSupported: boolean,
+	forceSupported: boolean,
+	forceTreeSupported: boolean,
+	gracefulUnavailableReason: string | null,
+	forceUnavailableReason: string | null,
+};
+
+export type ProcessStopPreview = {
+	rowId: string,
+	processFingerprint: string,
+	mode: StopMode,
+	processName: string,
+	sourceLabel: string,
+	projectPath: string | null,
+	affectedPorts: number[],
+	descendantCount: number,
+	strategy: string,
+	warning: string,
+};
+
+export type ProcessStopPreviewRequest = {
+	rowId: string,
+	mode: StopMode,
 };
 
 export type PromptCategory = {
@@ -742,6 +843,17 @@ export type SearchAiChatConversationsRequest = {
 
 export type SemanticParameter = "thinkingEnabled" | "thinkingBudgetTokens" | "reasoningEffort" | "webSearchEnabled" | "webExtractorEnabled" | "codeInterpreterEnabled";
 
+export type ServiceCategory = "web" | "database" | "other";
+
+export type ServiceProbe = {
+	state: ProbeState,
+	statusCode: number | null,
+	latencyMs: number | null,
+	contentType: string | null,
+	certificateUntrusted: boolean,
+	message: string | null,
+};
+
 export type SessionColor = "none" | "blue" | "cyan" | "green" | "amber" | "purple" | "rose";
 
 export type SetAiChatConversationModelRequest = {
@@ -752,6 +864,11 @@ export type SetAiChatConversationModelRequest = {
 export type SetAiChatConversationPinnedRequest = {
 	conversationId: string,
 	isPinned: boolean,
+};
+
+export type SetPortDevelopmentMarkerRequest = {
+	port: number,
+	marked: boolean,
 };
 
 export type ShellCapabilities = {
@@ -772,6 +889,16 @@ export type ShellProfile = {
 	available: boolean,
 	capabilities: ShellCapabilities,
 };
+
+export type SourceHealth = {
+	kind: SystemSourceKind,
+	label: string,
+	state: SourceHealthState,
+	capturedAt: string | null,
+	message: string | null,
+};
+
+export type SourceHealthState = "available" | "stale" | "unavailable";
 
 export type StartAiChatGenerationRequest = {
 	conversationId: string,
@@ -795,9 +922,19 @@ export type StartTerminalSessionResponse = {
 	capabilities: ShellCapabilities,
 };
 
+export type StopMode = "graceful" | "force" | "forceTree";
+
+export type StopProcessRequest = {
+	rowId: string,
+	processFingerprint: string,
+	mode: StopMode,
+};
+
 export type SubscribeAiChatTaskRequest = {
 	conversationId: string,
 };
+
+export type SystemSourceKind = "windows" | "wsl" | "docker";
 
 export type TerminalPaneSnapshot = {
 	id: string,
@@ -853,6 +990,8 @@ export type TransferEntriesRequest = {
 	targetDirectoryRef: string,
 	conflictStrategy: FileConflictStrategy,
 };
+
+export type TransportProtocol = "tcp" | "udp";
 
 export type UpdateAiModelRequest = UpdateAiModelRequest_Serialize | UpdateAiModelRequest_Deserialize;
 

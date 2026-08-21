@@ -17,6 +17,12 @@ const PromptLibraryPage = lazy(() =>
   import("../features/prompts").then((module) => ({ default: module.PromptLibraryPage })),
 );
 
+const PortProcessesPage = lazy(() =>
+  import("../features/port-processes").then((module) => ({
+    default: module.PortProcessesPage,
+  })),
+);
+
 type WorkspaceRouteViewProps = {
   path: string;
 };
@@ -48,9 +54,11 @@ export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: Wor
     case "/terminal/ssh":
       return <PlaceholderPage routeKey="ssh" />;
     case "/system/ports":
-      return <PlaceholderPage routeKey="ports" />;
-    case "/system/processes":
-      return <PlaceholderPage routeKey="processes" />;
+      return (
+        <Suspense fallback={<div className="route-loading">正在加载端口与进程…</div>}>
+          <PortProcessesPage />
+        </Suspense>
+      );
     case workspaceEmptyPath:
       return <WorkspaceEmptyPage />;
     default:

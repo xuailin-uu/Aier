@@ -37,6 +37,10 @@ use commands::file_browser::{
     open_directory_scope, read_text_file, rename_entry, resolve_directory_path,
     restore_trashed_entry, reveal_entry, save_text_file, trash_entries,
 };
+use commands::port_processes::{
+    list_port_processes, open_local_service, preview_process_stop, set_port_development_marker,
+    stop_process,
+};
 use commands::prompts::{
     clone_prompt, create_prompt, create_prompt_category, create_prompt_tag, delete_prompt,
     delete_prompt_category, delete_prompt_tag, list_prompt_library, reorder_prompts, update_prompt,
@@ -128,6 +132,11 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             create_prompt_tag,
             update_prompt_tag,
             delete_prompt_tag,
+            list_port_processes,
+            set_port_development_marker,
+            preview_process_stop,
+            stop_process,
+            open_local_service,
         ])
         // Durations and file sizes are bounded well below JavaScript's safe integer range.
         .dangerously_cast_bigints_to_number()

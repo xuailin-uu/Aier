@@ -9,10 +9,12 @@ use tokio::sync::Semaphore;
 use crate::error::AppResult;
 use crate::infrastructure::ai_repository::AiRepository;
 use crate::infrastructure::database::Persistence;
+use crate::infrastructure::port_marker_repository::PortMarkerRepository;
 use crate::infrastructure::prompt_repository::PromptRepository;
 use crate::modules::ai::AiService;
 use crate::modules::ai::chat::AiChatService;
 use crate::modules::file_browser::FileBrowserService;
+use crate::modules::port_processes::PortProcessService;
 use crate::modules::prompts::PromptService;
 use crate::modules::terminal::TerminalService;
 use crate::tasks::TaskRegistry;
@@ -37,6 +39,7 @@ pub struct AppState {
     pub terminal: TerminalService,
     pub files: FileBrowserService,
     pub prompts: PromptService,
+    pub port_processes: PortProcessService,
     pub tasks: TaskRegistry,
     pub blocking_slots: Arc<Semaphore>,
     shutdown_started: AtomicBool,
@@ -45,9 +48,14 @@ pub struct AppState {
 impl AppState {
     pub fn new(persistence: Persistence, app_data: &Path) -> AppResult<Self> {
         let tasks = TaskRegistry::default();
+        let blocking_slots = Arc::new(Semaphore::new(MAX_BLOCKING_OPERATIONS));
         let terminal = TerminalService::new(tasks.clone())?;
         let files = FileBrowserService::new(terminal.clone());
-        let blocking_slots = Arc::new(Semaphore::new(MAX_BLOCKING_OPERATIONS));
+        let port_processes = PortProcessService::new(
+            terminal.clone(),
+            blocking_slots.clone(),
+            PortMarkerRepository::open(app_data),
+        )?;
         let ai = Arc::new(AiService::new(AiRepository::from_persistence(
             &persistence,
         ))?);
@@ -65,6 +73,7 @@ impl AppState {
             terminal,
             files,
             prompts,
+            port_processes,
             tasks,
             blocking_slots,
             shutdown_started: AtomicBool::new(false),
@@ -77,6 +86,7 @@ impl AppState {
         }
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
         self.blocking_slots.close();
+        self.port_processes.shutdown();
         self.files.shutdown();
         self.ai_chat.shutdown();
         self.ai.shutdown();
@@ -85,12 +95,15 @@ impl AppState {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let close_result = (!remaining.is_zero()).then(|| {
             block_on_with_timeout(remaining, async {
+                self.port_processes.wait_for_shutdown().await;
                 self.ai_chat.wait_for_shutdown().await;
                 self.persistence.close().await;
             })
         });
         if close_result.is_none_or(|result| result.is_err()) {
-            tracing::error!("chat tasks or database exceeded application shutdown deadline");
+            tracing::error!(
+                "background tasks, port/process collectors, or database exceeded application shutdown deadline"
+            );
         }
     }
 }

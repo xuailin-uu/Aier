@@ -72,6 +72,11 @@ fn main() {
         "create_prompt_tag",
         "update_prompt_tag",
         "delete_prompt_tag",
+        "list_port_processes",
+        "set_port_development_marker",
+        "preview_process_stop",
+        "stop_process",
+        "open_local_service",
     ];
 
     let attributes = tauri_build::Attributes::new()

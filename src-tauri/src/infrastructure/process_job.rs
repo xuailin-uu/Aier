@@ -4,9 +4,9 @@ use crate::error::{AppErrorDto, AppResult};
 mod platform {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, TerminateJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
     };
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
@@ -94,6 +94,21 @@ mod platform {
                 tracing::warn!(%error, "failed to terminate terminal job object");
             }
         }
+
+        pub fn contains(&self, process_id: u32) -> bool {
+            // SAFETY: the access mask is query-only and the temporary process handle is closed.
+            let Ok(process) =
+                (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) })
+            else {
+                return false;
+            };
+            let mut result = windows::core::BOOL::default();
+            // SAFETY: both handles are valid and result points to writable memory.
+            let query = unsafe { IsProcessInJob(process, Some(self.0), &mut result) };
+            // SAFETY: process is the temporary handle opened above.
+            let _ = unsafe { CloseHandle(process) };
+            query.is_ok() && result.as_bool()
+        }
     }
 
     impl Drop for ProcessJob {
@@ -119,6 +134,10 @@ mod platform {
         }
 
         pub fn terminate(&self) {}
+
+        pub fn contains(&self, _process_id: u32) -> bool {
+            false
+        }
     }
 }
 

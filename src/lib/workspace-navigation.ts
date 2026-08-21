@@ -1,6 +1,5 @@
 import type { LucideIcon } from "lucide-react";
 import {
-  Activity,
   Cable,
   Cpu,
   FileText,
@@ -56,8 +55,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
     label: "系统",
     icon: Cpu,
     children: [
-      { label: "端口", path: "/system/ports", icon: Cable },
-      { label: "进程", path: "/system/processes", icon: Activity },
+      { label: "端口与进程", path: "/system/ports", icon: Cable },
     ],
   },
 ];
@@ -80,4 +78,5 @@ export const routeLabels = new Map<string, string>([
   ["/settings/appearance", "外观设置"],
   ["/settings/ai/providers", "模型供应商"],
   ["/settings/ai/models", "模型池"],
+  ["/system/processes", "端口与进程"],
 ]);

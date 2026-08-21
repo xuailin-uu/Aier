@@ -4916,6 +4916,744 @@ textarea[aria-invalid="true"]:focus {
   text-align: center;
 }
 
+/* Port and process workspace */
+.port-process-page {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--background);
+}
+
+.port-process-header {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--content-padding);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.port-process-heading,
+.port-process-refresh,
+.port-process-filterbar,
+.port-process-filtergroup,
+.port-process-search,
+.port-process-source-health,
+.port-process-source,
+.port-process-inspector__quick-actions,
+.port-process-local-service > div,
+.port-process-inline-notice {
+  display: flex;
+  align-items: center;
+}
+
+.port-process-heading {
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.port-process-heading h1 {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+}
+
+.port-process-heading p {
+  margin: var(--space-1) 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+
+.port-process-refresh {
+  gap: var(--space-2);
+}
+
+.port-process-refresh__status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.port-process-refresh__status svg {
+  color: var(--success);
+}
+
+.port-process-search {
+  height: var(--control-height);
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--input);
+  border-radius: var(--radius-sm);
+  color: var(--muted-foreground);
+  background: var(--card);
+}
+
+.port-process-search:focus-within {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 var(--focus-ring-width) color-mix(in oklab, var(--ring) 34%, transparent);
+}
+
+.port-process-search input {
+  min-width: 0;
+  height: 100%;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  color: var(--foreground);
+  background: transparent;
+}
+
+.port-process-search input::placeholder {
+  color: var(--muted-foreground);
+}
+
+.port-process-search button {
+  display: grid;
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-xs);
+  color: var(--muted-foreground);
+  background: transparent;
+  cursor: pointer;
+}
+
+.port-process-search button:hover,
+.port-process-search button:focus-visible {
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.port-process-summary {
+  display: flex;
+  align-items: stretch;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--card);
+}
+
+.port-process-summary > div {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: baseline;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.port-process-summary > div:last-child {
+  border-right: 0;
+}
+
+.port-process-summary dt {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.port-process-summary dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-base);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-semibold);
+}
+
+.port-process-summary .has-warning dd {
+  color: var(--warning-foreground);
+}
+
+.port-process-filterbar {
+  min-width: 0;
+  gap: var(--space-2);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.port-process-filtergroup {
+  flex: 0 0 auto;
+  gap: var(--space-1);
+}
+
+.port-process-filtergroup button,
+.port-process-listening-filter,
+.port-process-conflict-filter {
+  display: inline-flex;
+  height: var(--control-height-sm);
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  background: transparent;
+  cursor: pointer;
+}
+
+.port-process-filtergroup button:hover,
+.port-process-filtergroup button:focus-visible,
+.port-process-listening-filter:hover,
+.port-process-listening-filter:focus-visible,
+.port-process-conflict-filter:hover,
+.port-process-conflict-filter:focus-visible {
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.port-process-filtergroup button.is-active,
+.port-process-listening-filter.is-active,
+.port-process-conflict-filter.is-active {
+  border-color: var(--border);
+  color: var(--accent-foreground);
+  background: var(--accent);
+}
+
+.port-process-conflict-filter.is-active {
+  color: var(--warning-foreground);
+  background: color-mix(in oklab, var(--warning) 22%, var(--card));
+}
+
+.port-process-filter-divider {
+  width: 1px;
+  height: 1.25rem;
+  flex: 0 0 auto;
+  background: var(--border);
+}
+
+.port-process-conflict-filter {
+  margin-left: auto;
+}
+
+.port-process-source-health {
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid color-mix(in oklab, var(--warning) 52%, var(--border));
+  border-radius: var(--radius-sm);
+  color: var(--warning-foreground);
+  background: color-mix(in oklab, var(--warning) 14%, var(--background));
+  font-size: var(--text-xs);
+}
+
+.port-process-source-health svg {
+  flex: 0 0 auto;
+}
+
+.port-process-content {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.port-process-content.has-inspector {
+  grid-template-columns: minmax(0, 1fr) minmax(20rem, 25rem);
+}
+
+.port-process-table {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--background);
+}
+
+.port-process-table--empty,
+.port-process-state {
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-8);
+  color: var(--muted-foreground);
+  text-align: center;
+}
+
+.port-process-state {
+  display: flex;
+  width: 100%;
+  min-height: 100%;
+  flex-direction: column;
+}
+
+.port-process-state h1,
+.port-process-table--empty h2 {
+  margin: var(--space-2) 0 0;
+  color: var(--foreground);
+  font-size: var(--text-lg);
+}
+
+.port-process-state p,
+.port-process-table--empty p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.port-process-table__header,
+.port-process-row {
+  display: grid;
+  grid-template-columns: 5rem 4.5rem minmax(12rem, 1.4fr) minmax(7rem, 0.75fr) minmax(11rem, 1fr) 7.5rem;
+  align-items: center;
+}
+
+.port-process-table__header {
+  height: var(--table-row-height);
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
+  background: var(--table-header);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.port-process-table__header > span,
+.port-process-cell {
+  min-width: 0;
+  padding: 0 var(--space-3);
+}
+
+.port-process-table__scroll {
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.port-process-table__virtual {
+  position: relative;
+  min-width: 48rem;
+}
+
+.port-process-row {
+  position: absolute;
+  inset: 0 0 auto;
+  border-bottom: 1px solid var(--border-subtle);
+  outline: 0;
+  color: var(--foreground);
+  background: var(--background);
+  font-size: var(--text-sm);
+  cursor: default;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.port-process-row:hover {
+  background: var(--table-row-hover);
+}
+
+.port-process-row.is-selected {
+  background: var(--table-row-selected);
+}
+
+.port-process-row:focus-visible {
+  z-index: 1;
+  box-shadow: inset 0 0 0 var(--focus-ring-width) var(--ring);
+}
+
+.port-process-row.has-conflict {
+  box-shadow: inset var(--focus-ring-width) 0 0 var(--warning);
+}
+
+.port-process-cell {
+  display: flex;
+  min-height: 100%;
+  align-items: center;
+  gap: var(--space-1);
+  overflow: hidden;
+}
+
+.port-process-cell code,
+.port-process-inspector code,
+.port-process-stop-dialog code {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.port-process-cell--port svg {
+  flex: 0 0 auto;
+  color: var(--warning-foreground);
+}
+
+.port-process-cell--port .port-process-development-marker {
+  color: var(--success);
+}
+
+.port-process-cell--process,
+.port-process-cell--service {
+  align-items: flex-start;
+  justify-content: center;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.port-process-cell--process strong,
+.port-process-cell--process small,
+.port-process-cell--service strong,
+.port-process-cell--service small {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.port-process-cell--process strong,
+.port-process-cell--service strong {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.port-process-cell--process small,
+.port-process-cell--service small {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.port-process-cell--actions {
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.port-process-cell--actions button {
+  padding: 0;
+  border: 0;
+  color: var(--primary);
+  background: transparent;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.port-process-cell--actions button:hover,
+.port-process-cell--actions button:focus-visible {
+  color: var(--primary-hover);
+  text-decoration: underline;
+}
+
+.port-process-cell--actions button:disabled {
+  opacity: var(--control-disabled-opacity);
+  cursor: not-allowed;
+  text-decoration: none;
+}
+
+.port-process-source {
+  max-width: 100%;
+  gap: var(--space-1);
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.port-process-source span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.port-process-source--windows svg {
+  color: var(--info);
+}
+
+.port-process-source--wsl svg {
+  color: var(--success);
+}
+
+.port-process-source--docker svg {
+  color: var(--decorative-cyan);
+}
+
+.probe-state--reachable {
+  color: var(--success);
+}
+
+.probe-state--unreachable {
+  color: var(--destructive);
+}
+
+.probe-state--pending {
+  color: var(--info);
+}
+
+.port-process-inspector {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--card);
+  animation: fade-in var(--duration-normal) var(--ease-standard);
+}
+
+.port-process-inspector-backdrop {
+  display: none;
+}
+
+.port-process-inspector__heading {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.port-process-inspector__eyebrow {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.port-process-inspector__heading h2 {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+}
+
+.port-process-inspector__heading p {
+  margin: var(--space-1) 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.port-process-inspector__stale,
+.port-process-inline-notice {
+  gap: var(--space-2);
+  color: var(--warning-foreground);
+  background: color-mix(in oklab, var(--warning) 14%, var(--card));
+  font-size: var(--text-xs);
+}
+
+.port-process-inspector__stale {
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid color-mix(in oklab, var(--warning) 42%, var(--border));
+}
+
+.port-process-inspector__quick-actions {
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.port-process-inspector__quick-actions .button {
+  flex: 1;
+}
+
+.port-process-inspector__scroll {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.port-process-inspector__section {
+  padding: var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.port-process-inspector__section h3 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.port-process-inspector__section > p {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.port-process-inspector__section.is-warning {
+  background: color-mix(in oklab, var(--warning) 8%, var(--card));
+}
+
+.port-process-inspector__section.is-danger {
+  border-top: 1px solid color-mix(in oklab, var(--destructive) 36%, var(--border));
+}
+
+.port-process-inspector__field {
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 1fr);
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.port-process-inspector__field:last-child {
+  margin-bottom: 0;
+}
+
+.port-process-inspector__field > span {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.port-process-inspector__field > div {
+  min-width: 0;
+}
+
+.port-process-inspector__field code {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.port-process-inspector__field > div > span:not(.port-process-source) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.port-process-command {
+  max-height: 7rem;
+  padding: var(--space-2);
+  overflow: auto;
+  border-radius: var(--radius-xs);
+  background: var(--code-background);
+  white-space: pre-wrap;
+}
+
+.port-process-inline-notice {
+  padding: var(--space-2);
+  border-radius: var(--radius-xs);
+}
+
+.port-process-local-service {
+  margin-bottom: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+}
+
+.port-process-local-service a {
+  display: block;
+  margin-bottom: var(--space-2);
+  overflow: hidden;
+  color: var(--primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.port-process-local-service > div {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.port-process-local-service .button {
+  height: var(--control-height-sm);
+}
+
+.port-process-evidence,
+.port-process-conflict-owners {
+  margin: 0;
+  padding-left: var(--space-4);
+  font-size: var(--text-xs);
+}
+
+.port-process-evidence li,
+.port-process-conflict-owners li {
+  margin-bottom: var(--space-2);
+}
+
+.port-process-conflict-owners li {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.port-process-conflict-owners span,
+.port-process-inspector .muted-text {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.port-process-stop-dialog dl {
+  margin: var(--space-4) 0 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.port-process-stop-dialog dl > div {
+  display: grid;
+  grid-template-columns: 5rem minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
+}
+
+.port-process-stop-dialog dl > div:last-child {
+  border-bottom: 0;
+}
+
+.port-process-stop-dialog dt {
+  color: var(--muted-foreground);
+}
+
+.port-process-stop-dialog dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 68.75rem) {
+  .port-process-content.has-inspector {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .port-process-inspector {
+    position: absolute;
+    z-index: 5;
+    inset: 0 0 0 auto;
+    width: min(25rem, 72vw);
+    border-left: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-dialog);
+  }
+
+  .port-process-inspector-backdrop {
+    position: absolute;
+    z-index: 4;
+    display: block;
+    inset: 0;
+    padding: 0;
+    border: 0;
+    background: var(--overlay);
+    cursor: default;
+  }
+}
+
+@media (max-width: 60rem) {
+  .port-process-summary > div {
+    padding-inline: var(--space-2);
+  }
+
+  .port-process-filterbar {
+    padding-bottom: var(--space-1);
+  }
+
+  .port-process-conflict-filter {
+    margin-left: 0;
+  }
+}
+
 .is-spinning {
   animation: spin 800ms linear infinite;
 }

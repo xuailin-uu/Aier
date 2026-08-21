@@ -482,6 +482,41 @@ impl TerminalService {
         Ok(EmptyResponse { ok: true })
     }
 
+    pub fn owns_process(&self, process_id: u32) -> bool {
+        let sessions = self
+            .inner
+            .registry
+            .lock()
+            .sessions
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        sessions
+            .iter()
+            .any(|session| session.job.contains(process_id))
+    }
+
+    pub fn interrupt_process(&self, process_id: u32) -> AppResult<bool> {
+        let sessions = self
+            .inner
+            .registry
+            .lock()
+            .sessions
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        let Some(session) = sessions
+            .into_iter()
+            .find(|session| session.job.contains(process_id))
+        else {
+            return Ok(false);
+        };
+        ensure_session_open(&session)?;
+        *session.input_buffer.lock() = CapturedInput::default();
+        write_to_session(&session, &[0x03])?;
+        Ok(true)
+    }
+
     pub fn change_directory(&self, session_id: &str, directory: &Path) -> AppResult<EmptyResponse> {
         let session = self.session(session_id)?;
         ensure_session_open(&session)?;

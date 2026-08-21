@@ -1,6 +1,4 @@
 import {
-  Activity,
-  Cable,
   FileText,
   Image,
   MessageSquare,
@@ -15,9 +13,7 @@ type RouteKey =
   | "ai-image"
   | "prompt"
   | "local-terminal"
-  | "ssh"
-  | "ports"
-  | "processes";
+  | "ssh";
 
 type PlaceholderPageProps = {
   routeKey: RouteKey;
@@ -48,14 +44,6 @@ const pageMeta: Record<RouteKey, PageMeta> = {
   ssh: {
     title: "SSH",
     icon: Server,
-  },
-  ports: {
-    title: "端口",
-    icon: Cable,
-  },
-  processes: {
-    title: "进程",
-    icon: Activity,
   },
 };
 

@@ -1,5 +1,5 @@
 [default]
-description = "Allows the main window to use typed AI, prompt library, terminal, and scoped file browser commands."
+description = "Allows the main window to use typed AI, prompt library, terminal, scoped file browser, and local port/process commands."
 permissions = [
   "allow-list-ai-providers",
   "allow-create-ai-provider",
@@ -70,4 +70,9 @@ permissions = [
   "allow-create-prompt-tag",
   "allow-update-prompt-tag",
   "allow-delete-prompt-tag",
+  "allow-list-port-processes",
+  "allow-set-port-development-marker",
+  "allow-preview-process-stop",
+  "allow-stop-process",
+  "allow-open-local-service",
 ]
