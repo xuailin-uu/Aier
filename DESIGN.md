@@ -4,7 +4,7 @@
 > 适用范围：Tauri 桌面应用全部 React UI  
 > 平台：Windows-first  
 > 主题：Light / Dark / System  
-> 最后更新：2026-08-19
+> 最后更新：2026-08-21
 
 ## 1. 设计定位
 
@@ -13,8 +13,8 @@
 参考方向：
 
 - 主要借鉴 Linear 的紧凑信息组织、表面层级、细边框和克制强调色。
-- 辅助借鉴 Raycast 的命令面板、键帽提示、快速操作和高密度控件。
-- 两套参考原本都偏暗色；本项目只吸收其设计方法，重新建立自己的明暗双主题。
+- 辅助借鉴 Raycast 的命令面板、键帽提示与快速操作，以及 GitHub/Primer 的中性表面、系统字体、细分边框和高密度开发者工具质感。
+- 参考系统的主题与产品语境各不相同；本项目只吸收其设计方法，重新建立自己的明暗双主题。
 - 不使用参考品牌的名称、标志、专有字体、文案、红色条纹或其他识别性资产。
 
 设计原则：
@@ -57,36 +57,39 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  --background: oklch(0.982 0.004 264);
-  --foreground: oklch(0.215 0.015 264);
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.254 0.011 254);
 
   --card: oklch(1 0 0);
   --card-foreground: var(--foreground);
   --popover: oklch(1 0 0);
   --popover-foreground: var(--foreground);
-  --popover-border: oklch(0.91 0.006 264);
+  --popover-border: var(--border);
 
-  --primary: oklch(0.56 0.17 264);
-  --primary-foreground: oklch(0.985 0.002 264);
-  --secondary: oklch(0.95 0.008 264);
-  --secondary-foreground: oklch(0.285 0.02 264);
+  --primary: oklch(0.5399 0.1906 257.48); /* GitHub Primer #0969da */
+  --primary-hover: oklch(0.4509 0.1641 258.18); /* GitHub Primer #0550ae */
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.978 0.003 248);
+  --secondary-foreground: var(--foreground);
 
-  --muted: oklch(0.955 0.006 264);
-  --muted-foreground: oklch(0.49 0.018 264);
-  --accent: oklch(0.925 0.027 264);
-  --accent-foreground: oklch(0.31 0.08 264);
+  --muted: oklch(0.965 0.005 248);
+  --muted-foreground: oklch(0.531 0.017 251);
+  --accent: oklch(0.954 0.028 228);
+  --accent-foreground: oklch(0.451 0.164 258);
 
-  --border: oklch(0.89 0.009 264);
-  --input: oklch(0.89 0.009 264);
-  --ring: oklch(0.62 0.15 264);
+  --border: oklch(0.876 0.012 248);
+  --border-subtle: oklch(0.947 0.007 248);
+  --border-strong: color-mix(in oklab, var(--border) 72%, var(--foreground));
+  --input: var(--border);
+  --ring: var(--primary);
 
-  --destructive: oklch(0.57 0.21 27);
+  --destructive: oklch(0.552 0.205 24.5);
   --destructive-foreground: oklch(0.985 0 0);
-  --success: oklch(0.56 0.14 151);
+  --success: oklch(0.524 0.14 148);
   --success-foreground: oklch(0.99 0 0);
-  --warning: oklch(0.75 0.15 78);
-  --warning-foreground: oklch(0.28 0.06 60);
-  --info: oklch(0.60 0.14 235);
+  --warning: oklch(0.75 0.14 80);
+  --warning-foreground: oklch(0.25 0.06 70);
+  --info: oklch(0.62 0.14 245);
   --info-foreground: oklch(0.99 0 0);
 
   --decorative-blue: oklch(0.61 0.16 264);
@@ -97,25 +100,25 @@
   --decorative-rose: oklch(0.65 0.18 12);
 
   --overlay: oklch(0.16 0.01 264 / 0.42);
-  --selection: oklch(0.86 0.06 264);
+  --selection: oklch(0.9 0.04 235);
 
-  --sidebar: oklch(0.965 0.006 264);
-  --sidebar-foreground: oklch(0.30 0.018 264);
-  --sidebar-muted: oklch(0.52 0.016 264);
-  --sidebar-active: oklch(0.91 0.035 264);
-  --sidebar-active-foreground: oklch(0.30 0.09 264);
+  --sidebar: var(--secondary);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-muted: var(--muted-foreground);
+  --sidebar-active: var(--accent);
+  --sidebar-active-foreground: var(--accent-foreground);
 
-  --table-header: oklch(0.965 0.005 264);
-  --table-row-hover: oklch(0.95 0.014 264);
-  --table-row-selected: oklch(0.91 0.035 264);
+  --table-header: var(--secondary);
+  --table-row-hover: var(--muted);
+  --table-row-selected: var(--accent);
 
-  --terminal-background: oklch(0.965 0.005 264);
-  --terminal-foreground: oklch(0.22 0.014 264);
-  --terminal-selection: oklch(0.82 0.075 264);
+  --terminal-background: var(--secondary);
+  --terminal-foreground: var(--foreground);
+  --terminal-selection: oklch(0.86 0.075 250);
   --terminal-cursor: var(--primary);
 
-  --code-background: oklch(0.945 0.008 264);
-  --code-foreground: oklch(0.25 0.02 264);
+  --code-background: var(--border-subtle);
+  --code-foreground: var(--foreground);
 }
 ```
 
@@ -125,37 +128,40 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --background: oklch(0.16 0.012 264);
-  --foreground: oklch(0.94 0.006 264);
+  --background: oklch(0.176 0.014 258);
+  --foreground: oklch(0.943 0.011 244);
 
-  --card: oklch(0.195 0.014 264);
+  --card: oklch(0.22 0.016 257);
   --card-foreground: var(--foreground);
-  --popover: oklch(0.215 0.015 264);
+  --popover: var(--card);
   --popover-foreground: var(--foreground);
-  --popover-border: oklch(0.38 0.012 264);
+  --popover-border: var(--border);
 
-  --primary: oklch(0.69 0.15 264);
-  --primary-foreground: oklch(0.16 0.02 264);
-  --secondary: oklch(0.25 0.018 264);
-  --secondary-foreground: oklch(0.91 0.006 264);
+  --primary: oklch(0.565 0.202 260);
+  --primary-hover: oklch(0.52 0.19 260);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.267 0.015 257);
+  --secondary-foreground: var(--foreground);
 
-  --muted: oklch(0.235 0.014 264);
-  --muted-foreground: oklch(0.67 0.014 264);
-  --accent: oklch(0.28 0.05 264);
-  --accent-foreground: oklch(0.93 0.015 264);
+  --muted: oklch(0.267 0.015 257);
+  --muted-foreground: oklch(0.666 0.018 251);
+  --accent: oklch(0.3 0.05 255);
+  --accent-foreground: var(--foreground);
 
-  --border: oklch(0.30 0.015 264);
-  --input: oklch(0.30 0.015 264);
-  --ring: oklch(0.70 0.14 264);
+  --border: oklch(0.33 0.015 252);
+  --border-subtle: oklch(0.267 0.015 257);
+  --border-strong: color-mix(in oklab, var(--border) 72%, var(--foreground));
+  --input: var(--border);
+  --ring: oklch(0.715 0.152 253);
 
-  --destructive: oklch(0.66 0.19 27);
-  --destructive-foreground: oklch(0.985 0 0);
-  --success: oklch(0.72 0.14 151);
-  --success-foreground: oklch(0.16 0.03 151);
-  --warning: oklch(0.78 0.13 78);
-  --warning-foreground: oklch(0.20 0.04 60);
-  --info: oklch(0.74 0.12 235);
-  --info-foreground: oklch(0.17 0.025 235);
+  --destructive: oklch(0.665 0.205 27);
+  --destructive-foreground: var(--background);
+  --success: oklch(0.622 0.166 146);
+  --success-foreground: oklch(0.16 0.03 146);
+  --warning: oklch(0.72 0.14 80);
+  --warning-foreground: oklch(0.18 0.04 70);
+  --info: oklch(0.715 0.152 253);
+  --info-foreground: oklch(0.17 0.025 253);
 
   --decorative-blue: oklch(0.69 0.15 264);
   --decorative-cyan: oklch(0.74 0.12 215);
@@ -167,23 +173,23 @@
   --overlay: oklch(0.06 0.01 264 / 0.66);
   --selection: oklch(0.38 0.09 264);
 
-  --sidebar: oklch(0.145 0.011 264);
-  --sidebar-foreground: oklch(0.88 0.008 264);
-  --sidebar-muted: oklch(0.62 0.012 264);
-  --sidebar-active: oklch(0.265 0.045 264);
-  --sidebar-active-foreground: oklch(0.93 0.02 264);
+  --sidebar: var(--card);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-muted: var(--muted-foreground);
+  --sidebar-active: var(--accent);
+  --sidebar-active-foreground: var(--accent-foreground);
 
-  --table-header: oklch(0.185 0.012 264);
-  --table-row-hover: oklch(0.225 0.02 264);
-  --table-row-selected: oklch(0.27 0.05 264);
+  --table-header: var(--card);
+  --table-row-hover: var(--muted);
+  --table-row-selected: var(--accent);
 
   --terminal-background: oklch(0.125 0.01 264);
   --terminal-foreground: oklch(0.88 0.008 264);
   --terminal-selection: oklch(0.36 0.09 264);
   --terminal-cursor: var(--primary);
 
-  --code-background: oklch(0.22 0.014 264);
-  --code-foreground: oklch(0.88 0.008 264);
+  --code-background: var(--secondary);
+  --code-foreground: var(--foreground);
 }
 ```
 
@@ -198,11 +204,11 @@
 
 ## 4. 字体令牌
 
-应用统一使用随包自托管的 JetBrains Mono Variable；中文字符回退到 Windows UI 字体，避免缺字：
+应用 Chrome 和普通正文使用 Windows-first 的系统无衬线字体；命令、代码和结构化数据继续使用随包自托管的 JetBrains Mono Variable：
 
 ```css
 :root {
-  --font-sans: "JetBrains Mono Variable", "Microsoft YaHei UI", ui-monospace, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "Noto Sans", Helvetica, Arial, sans-serif;
   --font-mono: "JetBrains Mono Variable", "Microsoft YaHei UI", ui-monospace, monospace;
 
   --text-xs: 0.75rem;    /* 12px：说明、Badge */
@@ -227,7 +233,8 @@
 - 按钮、导航和表头使用 500；主要页面标题使用 600。
 - PID、端口、路径、命令、哈希、代码和时间戳使用等宽字体。
 - 中文、英文和数字混排不手动增加字间距。
-- JetBrains Mono Variable 由 `@fontsource-variable/jetbrains-mono` 自托管，不依赖系统预装或外部字体网络；中文缺字使用 `Microsoft YaHei UI` 回退。
+- 普通 UI 优先使用 `Segoe UI` 与 `Microsoft YaHei UI`，不下载或伪装第三方品牌字体。
+- JetBrains Mono Variable 只服务于命令、代码、路径和数据，由 `@fontsource-variable/jetbrains-mono` 自托管，不依赖系统预装或外部字体网络。
 
 ## 5. 间距、尺寸与圆角
 
@@ -255,7 +262,12 @@
   --terminal-tab-height: 1.6875rem; /* 27px：终端标签栏 */
   --content-padding: 1rem; /* 16px */
   --control-height: 2.25rem; /* 36px */
+  --control-height-sm: 2rem; /* 32px：工具栏与小号控件 */
+  --control-disabled-opacity: 0.5;
   --table-row-height: 2.25rem; /* 36px */
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --focus-ring-inset-offset: -2px;
 }
 
 [data-density="compact"] {
@@ -270,6 +282,8 @@
 - 默认圆角集中在 6–8px；大面板最多 12px。
 - Pill 只用于 Badge、状态和明确的分段筛选，不用于所有按钮。
 - 卡片内边距通常 12–16px；复杂 Inspector 可用 20–24px。
+- 标准按钮、输入框和 Select 使用 `--control-height`；工具栏与显式小号控件使用 `--control-height-sm`，不得通过组件内固定高度绕过密度切换。
+- 普通交互控件的 Disabled 透明度使用 `--control-disabled-opacity`；预览按钮、树展开控制等语义特殊的禁用态可以保留明确例外。
 - 禁止随意使用不在令牌中的 5px、10px、18px 等间距。
 
 ## 6. 层级与阴影
@@ -286,7 +300,7 @@ background
 - 普通 Card、Panel、Table 使用表面色 + 1px `--border`，不使用阴影。
 - Dropdown、Popover 使用低对比的 1px `--popover-border` 浅灰外框，并可使用一层柔和阴影；禁止边框继承前景色而呈现鲜明黑色或白色。
 - Dialog 使用 Overlay、边框和中等阴影。
-- 禁止多层彩色阴影、发光边框和玻璃拟态。
+- 禁止多层彩色阴影、持续发光边框和玻璃拟态。提示词卡片允许使用指针驱动的局部双色发光，且必须遵守 7.12 的颜色、范围、性能和 Reduced Motion 约束。
 - Hover 通过表面色变化表达；不要让组件位移或放大。
 
 建议阴影仅保留：
@@ -295,6 +309,9 @@ background
 :root {
   --shadow-popover: 0 8px 24px oklch(0.08 0.01 264 / 0.18);
   --shadow-dialog: 0 18px 48px oklch(0.08 0.01 264 / 0.28);
+  --z-dialog-overlay: 80;
+  --z-dialog: 81;
+  --z-popover: 100;
 }
 ```
 
@@ -321,7 +338,7 @@ background
 
 | Variant | 背景 | 前景 | 用途 |
 |---|---|---|---|
-| Primary | `--primary` | `--primary-foreground` | 页面唯一主要动作 |
+| Primary | `--primary`，Hover 使用 `--primary-hover` | `--primary-foreground` | 页面唯一主要动作 |
 | Secondary | `--secondary` | `--secondary-foreground` | 普通次要动作 |
 | Outline | transparent + `--border` | `--foreground` | 工具栏和并列动作 |
 | Ghost | transparent | `--foreground` | 行内、图标和低强调动作 |
@@ -330,20 +347,21 @@ background
 - 舒适模式高度 36px，紧凑模式 32px。
 - 图标按钮为正方形，必须提供可访问名称和 Tooltip。
 - 同一区域只保留一个 Primary。
-- Disabled 降低对比度但仍可辨认；不能只移除 Hover。
+- Primary 保持蓝色；绿色只用于 Success 和明确的成功结果，不把通用“新建、保存、确认”改成绿色。
+- Disabled 使用 `--control-disabled-opacity` 降低对比度但仍可辨认；不能只移除 Hover。
 
 ### 7.3 Input / Select / Search
 
 - 使用 `--card` 或透明背景，边框为 `--input`。
-- Focus 使用 2px `--ring`；不能只改变边框颜色。
+- Focus 使用 `--focus-ring-width` 与 `--ring`；外侧焦点环使用 `--focus-ring-offset`，易被裁切的紧凑控件使用 `--focus-ring-inset-offset`，不能只改变边框颜色。
 - Placeholder 使用 `--muted-foreground`。
-- 错误状态使用 Destructive 边框和文字，并显示具体原因。
+- `aria-invalid="true"` 的错误状态统一使用 `--destructive` 边框和焦点环，并显示具体原因。
 - 命令面板搜索框可以无外边框，但必须与结果区有分隔线。
 - 标准高度跟随 `--control-height`。
 
 ### 7.4 DataGrid / Table
 
-- 表头使用 `--table-header`，行通过 1px 分隔线组织。
+- 表头使用 `--table-header`，面板外框使用 `--border`，内部行分隔优先使用 `--border-subtle`。
 - Hover 使用 `--table-row-hover`，Selected 使用 `--table-row-selected`。
 - Hover 与 Selected 必须能同时区分。
 - 数字右对齐；名称和路径左对齐；状态列保持固定宽度。
@@ -440,7 +458,7 @@ background
 - 卡片头部使用“分类占剩余空间、更新时间固定宽度”的两列布局；分类与标签徽标禁止参与压缩而塌成圆点，常规文本完整显示，超长文本在可用宽度内省略，多个标签自然换行。
 - 卡片 Hover/Focus 使用指针位置驱动的局部双色发光背景与 1px 发光边框。基于提示词 ID 从 Aurora、Lagoon、Citrus、Sunset、Nebula、Orchid 六种方案中稳定分配颜色、扩散半径与光源偏移；禁止用 `Math.random()` 导致切页或重渲染后跳色。
 - 指针坐标直接通过 `requestAnimationFrame` 写入当前卡片 CSS 变量，不进入 React State、不监听整个 Document，也不遍历其他卡片；克隆记录因 ID 不同自动获得新的视觉方案。
-- 发光效果只使用 `decorative-*` 语义色与 `color-mix()`，同时支持 Light/Dark；关闭 Hover 后不得残留高亮，`prefers-reduced-motion` 下不执行卡片位移。
+- 发光效果只使用 `decorative-*` 语义色与 `color-mix()`，同时支持 Light/Dark；关闭 Hover 后不得残留高亮，卡片本体不得因 Hover/Focus 位移或缩放，`prefers-reduced-motion` 下关闭非必要过渡。
 - 提示词正文以 Markdown 源文保存，编辑弹窗使用 Radix Tabs 切换源码编辑与渲染预览；标题、内容、分类和标签必须同批保存。
 - 提示词卡片双击打开只读 Markdown 预览；左上角拖动柄用于 Grid 排序，排序按提示词 ID 全量持久化且只移动卡片容器，正文渲染组件不得跟随指针重复渲染。分页每页最多 24 条，翻页后继续使用同一全局顺序。
 - 分类与标签使用独立快捷管理 Dialog，支持读取、新增、就地重命名和删除，并显示引用数量；删除元数据不删除提示词，只解除对应关联。
@@ -454,13 +472,13 @@ background
 
 ```css
 :root {
-  --duration-fast: 120ms;
+  --duration-fast: 100ms;
   --duration-normal: 180ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 }
 ```
 
-- Hover、颜色和边框使用 120ms。
+- Hover、颜色和边框使用 100ms。
 - Popover、Dialog、折叠使用 180ms。
 - 工作页面切换使用 180ms 透明度淡出/淡入，不移动内容。
 - 禁止弹性回弹、持续漂浮、页面级大位移动画。
@@ -508,7 +526,7 @@ background
 - 不复制 Linear、Raycast 或其他品牌的标志性资产。
 - 不在业务组件硬编码 `text-slate-*`、`bg-zinc-*`、HEX 或 RGB。
 - 不混用多套圆角、阴影和间距系统。
-- 不使用大面积渐变、玻璃拟态、霓虹发光和营销式 Hero。
+- 不使用大面积渐变、玻璃拟态、持续霓虹发光和营销式 Hero；提示词卡片的局部 Hover/Focus 发光是唯一受控例外。
 - 不把每一块内容都做成悬浮 Card。
 - 不在一个视图放置多个同等权重的 Primary Button。
 - 不用颜色替代文字状态。
@@ -536,4 +554,4 @@ pnpm build
 
 ## 13. 参考来源
 
-本规范由项目自身需求制定，视觉方法参考 `awesome-design-md` 中的 Linear 与 Raycast 资料，并已去除品牌专属元素。参考文件只作为灵感来源，不是项目运行依赖。
+本规范由项目自身需求制定，视觉方法参考 `awesome-design-md` 中的 Linear、Raycast 与 GitHub/Primer 资料，并已去除品牌专属元素、仓库业务语义和专用图标要求。参考文件只作为灵感来源，不是项目运行依赖。

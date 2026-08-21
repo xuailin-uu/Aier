@@ -57,7 +57,7 @@ export function NavigationMenuTrigger({
   return (
     <NavigationMenuPrimitive.Trigger
       className={cn(
-        "group inline-flex h-9 w-max items-center justify-center rounded-md bg-transparent px-4 py-2 text-sm font-medium outline-hidden transition-[color,box-shadow] hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent/50 data-[state=open]:text-accent-foreground",
+        "group inline-flex h-[var(--control-height)] w-max items-center justify-center rounded-md bg-transparent px-4 py-2 text-sm font-medium outline-hidden transition-[color,box-shadow] hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground disabled:pointer-events-none disabled:opacity-[var(--control-disabled-opacity)] data-[state=open]:bg-accent/50 data-[state=open]:text-accent-foreground",
         className,
       )}
       data-slot="navigation-menu-trigger"
@@ -79,7 +79,7 @@ export function NavigationMenuContent({
   return (
     <NavigationMenuPrimitive.Content
       className={cn(
-        "top-full left-0 w-full rounded-md border border-popover-border bg-popover p-2 text-popover-foreground shadow-md md:absolute md:w-auto",
+        "top-full left-0 z-[var(--z-popover)] w-full rounded-md border border-popover-border bg-popover p-2 text-popover-foreground [box-shadow:var(--shadow-popover)] md:absolute md:w-auto",
         className,
       )}
       data-slot="navigation-menu-content"
@@ -95,7 +95,7 @@ export function NavigationMenuLink({
   return (
     <NavigationMenuPrimitive.Link
       className={cn(
-        "flex rounded-sm p-2 text-sm outline-hidden transition-colors hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50",
+        "flex rounded-sm p-2 text-sm outline-hidden transition-colors hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground",
         className,
       )}
       data-slot="navigation-menu-link"
@@ -109,10 +109,10 @@ function NavigationMenuViewport({
   ...props
 }: ComponentProps<typeof NavigationMenuPrimitive.Viewport>) {
   return (
-    <div className="absolute top-full left-0 isolate z-50 flex justify-center">
+    <div className="absolute top-full left-0 isolate z-[var(--z-popover)] flex justify-center">
       <NavigationMenuPrimitive.Viewport
         className={cn(
-          "relative mt-1.5 h-[var(--radix-navigation-menu-viewport-height)] w-full overflow-hidden rounded-md border border-popover-border bg-popover text-popover-foreground shadow-md md:w-[var(--radix-navigation-menu-viewport-width)]",
+          "relative mt-1.5 h-[var(--radix-navigation-menu-viewport-height)] w-full overflow-hidden rounded-md border border-popover-border bg-popover text-popover-foreground [box-shadow:var(--shadow-popover)] md:w-[var(--radix-navigation-menu-viewport-width)]",
           className,
         )}
         data-slot="navigation-menu-viewport"
