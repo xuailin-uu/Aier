@@ -122,8 +122,8 @@
   --foreground: oklch(0.943 0.011 244);
   --card: oklch(0.22 0.016 257);
   --card-foreground: var(--foreground);
-  --primary: oklch(0.565 0.202 260);
-  --primary-hover: oklch(0.52 0.19 260);
+  --primary: oklch(0.5399 0.1906 257.48);
+  --primary-hover: oklch(0.4509 0.1641 258.18);
   --primary-foreground: oklch(0.985 0 0);
   --secondary: oklch(0.267 0.015 257);
   --secondary-foreground: var(--foreground);
@@ -134,7 +134,7 @@
   --border: oklch(0.33 0.015 252);
   --border-subtle: oklch(0.267 0.015 257);
   --border-strong: color-mix(in oklab, var(--border) 72%, var(--foreground));
-  --ring: oklch(0.715 0.152 253);
+  --ring: var(--primary);
   --input: var(--border);
   --popover: var(--card);
   --popover-foreground: var(--foreground);

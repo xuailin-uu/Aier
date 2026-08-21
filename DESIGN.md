@@ -137,8 +137,8 @@
   --popover-foreground: var(--foreground);
   --popover-border: var(--border);
 
-  --primary: oklch(0.565 0.202 260);
-  --primary-hover: oklch(0.52 0.19 260);
+  --primary: oklch(0.5399 0.1906 257.48); /* GitHub Primer #0969da */
+  --primary-hover: oklch(0.4509 0.1641 258.18); /* GitHub Primer #0550ae */
   --primary-foreground: oklch(0.985 0 0);
   --secondary: oklch(0.267 0.015 257);
   --secondary-foreground: var(--foreground);
@@ -152,7 +152,7 @@
   --border-subtle: oklch(0.267 0.015 257);
   --border-strong: color-mix(in oklab, var(--border) 72%, var(--foreground));
   --input: var(--border);
-  --ring: oklch(0.715 0.152 253);
+  --ring: var(--primary);
 
   --destructive: oklch(0.665 0.205 27);
   --destructive-foreground: var(--background);
