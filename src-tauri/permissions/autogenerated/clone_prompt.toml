@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-clone-prompt"
+description = "Enables the clone_prompt command without any pre-configured scope."
+commands.allow = ["clone_prompt"]
+
+[[permission]]
+identifier = "deny-clone-prompt"
+description = "Denies the clone_prompt command without any pre-configured scope."
+commands.deny = ["clone_prompt"]

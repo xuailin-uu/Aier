@@ -60,6 +60,18 @@ fn main() {
         "list_file_recoveries",
         "reveal_entry",
         "format_entry_for_terminal",
+        "list_prompt_library",
+        "create_prompt",
+        "update_prompt",
+        "clone_prompt",
+        "delete_prompt",
+        "reorder_prompts",
+        "create_prompt_category",
+        "update_prompt_category",
+        "delete_prompt_category",
+        "create_prompt_tag",
+        "update_prompt_tag",
+        "delete_prompt_tag",
     ];
 
     let attributes = tauri_build::Attributes::new()

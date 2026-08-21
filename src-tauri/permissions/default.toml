@@ -1,5 +1,5 @@
 [default]
-description = "Allows the main window to use typed AI settings, terminal, and scoped file browser commands."
+description = "Allows the main window to use typed AI, prompt library, terminal, and scoped file browser commands."
 permissions = [
   "allow-list-ai-providers",
   "allow-create-ai-provider",
@@ -58,4 +58,16 @@ permissions = [
   "allow-list-file-recoveries",
   "allow-reveal-entry",
   "allow-format-entry-for-terminal",
+  "allow-list-prompt-library",
+  "allow-create-prompt",
+  "allow-update-prompt",
+  "allow-clone-prompt",
+  "allow-delete-prompt",
+  "allow-reorder-prompts",
+  "allow-create-prompt-category",
+  "allow-update-prompt-category",
+  "allow-delete-prompt-category",
+  "allow-create-prompt-tag",
+  "allow-update-prompt-tag",
+  "allow-delete-prompt-tag",
 ]

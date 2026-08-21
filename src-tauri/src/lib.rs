@@ -37,6 +37,11 @@ use commands::file_browser::{
     open_directory_scope, read_text_file, rename_entry, resolve_directory_path,
     restore_trashed_entry, reveal_entry, save_text_file, trash_entries,
 };
+use commands::prompts::{
+    clone_prompt, create_prompt, create_prompt_category, create_prompt_tag, delete_prompt,
+    delete_prompt_category, delete_prompt_tag, list_prompt_library, reorder_prompts, update_prompt,
+    update_prompt_category, update_prompt_tag,
+};
 use commands::terminal::{
     change_terminal_directory, close_terminal_session, interrupt_terminal_command,
     list_recent_terminal_commands, list_terminal_command_blocks, list_terminal_profiles,
@@ -111,6 +116,18 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             list_file_recoveries,
             reveal_entry,
             format_entry_for_terminal,
+            list_prompt_library,
+            create_prompt,
+            update_prompt,
+            clone_prompt,
+            delete_prompt,
+            reorder_prompts,
+            create_prompt_category,
+            update_prompt_category,
+            delete_prompt_category,
+            create_prompt_tag,
+            update_prompt_tag,
+            delete_prompt_tag,
         ])
         // Durations and file sizes are bounded well below JavaScript's safe integer range.
         .dangerously_cast_bigints_to_number()

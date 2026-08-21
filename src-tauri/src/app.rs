@@ -9,9 +9,11 @@ use tokio::sync::Semaphore;
 use crate::error::AppResult;
 use crate::infrastructure::ai_repository::AiRepository;
 use crate::infrastructure::database::Persistence;
+use crate::infrastructure::prompt_repository::PromptRepository;
 use crate::modules::ai::AiService;
 use crate::modules::ai::chat::AiChatService;
 use crate::modules::file_browser::FileBrowserService;
+use crate::modules::prompts::PromptService;
 use crate::modules::terminal::TerminalService;
 use crate::tasks::TaskRegistry;
 
@@ -34,6 +36,7 @@ pub struct AppState {
     pub ai_chat: AiChatService,
     pub terminal: TerminalService,
     pub files: FileBrowserService,
+    pub prompts: PromptService,
     pub tasks: TaskRegistry,
     pub blocking_slots: Arc<Semaphore>,
     shutdown_started: AtomicBool,
@@ -54,12 +57,14 @@ impl AppState {
             tasks.clone(),
             blocking_slots.clone(),
         );
+        let prompts = PromptService::new(PromptRepository::from_persistence(&persistence));
         Ok(Self {
             persistence,
             ai,
             ai_chat,
             terminal,
             files,
+            prompts,
             tasks,
             blocking_slots,
             shutdown_started: AtomicBool::new(false),

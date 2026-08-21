@@ -70,6 +70,18 @@ export const commands = {
 	listFileRecoveries: () => typedError<FileRecoveryEntry[], AppErrorDto>(__TAURI_INVOKE("list_file_recoveries")),
 	revealEntry: (request: EntryRefRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reveal_entry", { request })),
 	formatEntryForTerminal: (request: FormatEntryForTerminalRequest) => typedError<FormattedTerminalPath, AppErrorDto>(__TAURI_INVOKE("format_entry_for_terminal", { request })),
+	listPromptLibrary: () => typedError<PromptLibrary, AppErrorDto>(__TAURI_INVOKE("list_prompt_library")),
+	createPrompt: (request: CreatePromptRequest) => typedError<PromptEntry, AppErrorDto>(__TAURI_INVOKE("create_prompt", { request })),
+	updatePrompt: (request: UpdatePromptRequest) => typedError<PromptEntry, AppErrorDto>(__TAURI_INVOKE("update_prompt", { request })),
+	clonePrompt: (request: PromptIdRequest) => typedError<PromptEntry, AppErrorDto>(__TAURI_INVOKE("clone_prompt", { request })),
+	deletePrompt: (request: PromptIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_prompt", { request })),
+	reorderPrompts: (request: ReorderPromptsRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reorder_prompts", { request })),
+	createPromptCategory: (request: CreatePromptCategoryRequest) => typedError<PromptCategory, AppErrorDto>(__TAURI_INVOKE("create_prompt_category", { request })),
+	updatePromptCategory: (request: UpdatePromptCategoryRequest) => typedError<PromptCategory, AppErrorDto>(__TAURI_INVOKE("update_prompt_category", { request })),
+	deletePromptCategory: (request: PromptCategoryIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_prompt_category", { request })),
+	createPromptTag: (request: CreatePromptTagRequest) => typedError<PromptTag, AppErrorDto>(__TAURI_INVOKE("create_prompt_tag", { request })),
+	updatePromptTag: (request: UpdatePromptTagRequest) => typedError<PromptTag, AppErrorDto>(__TAURI_INVOKE("update_prompt_tag", { request })),
+	deletePromptTag: (request: PromptTagIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_prompt_tag", { request })),
 };
 
 /* Types */
@@ -354,6 +366,21 @@ export type CreateEntryRequest = {
 	name: string,
 };
 
+export type CreatePromptCategoryRequest = {
+	name: string,
+};
+
+export type CreatePromptRequest = {
+	title: string,
+	content: string,
+	categoryId: string | null,
+	tagIds?: string[],
+};
+
+export type CreatePromptTagRequest = {
+	name: string,
+};
+
 export type DeleteAiProviderPreview = {
 	providerId: string,
 	providerName: string,
@@ -576,6 +603,48 @@ export type OpenDirectoryScopeRequest = {
 	sessionId: string,
 };
 
+export type PromptCategory = {
+	id: string,
+	name: string,
+	createdAt: string,
+	updatedAt: string,
+};
+
+export type PromptCategoryIdRequest = {
+	categoryId: string,
+};
+
+export type PromptEntry = {
+	id: string,
+	title: string,
+	content: string,
+	category: PromptCategory | null,
+	tags: PromptTag[],
+	createdAt: string,
+	updatedAt: string,
+};
+
+export type PromptIdRequest = {
+	promptId: string,
+};
+
+export type PromptLibrary = {
+	prompts: PromptEntry[],
+	categories: PromptCategory[],
+	tags: PromptTag[],
+};
+
+export type PromptTag = {
+	id: string,
+	name: string,
+	createdAt: string,
+	updatedAt: string,
+};
+
+export type PromptTagIdRequest = {
+	tagId: string,
+};
+
 export type ReadAiChatAttachmentRequest = {
 	attachmentId: string,
 };
@@ -624,6 +693,10 @@ export type RenameEntryRequest = {
 export type ReorderAiModelsRequest = {
 	purpose: AiModelPurpose,
 	orderedModelIds: string[],
+};
+
+export type ReorderPromptsRequest = {
+	promptIds: string[],
 };
 
 export type ResizeTerminalSessionRequest = {
@@ -809,6 +882,24 @@ export type UpdateAiProviderRequest = {
 	baseUrl: string,
 	apiFormat: AiApiFormat,
 	apiKeyChange: ApiKeyChange,
+};
+
+export type UpdatePromptCategoryRequest = {
+	categoryId: string,
+	name: string,
+};
+
+export type UpdatePromptRequest = {
+	promptId: string,
+	title: string,
+	content: string,
+	categoryId: string | null,
+	tagIds?: string[],
+};
+
+export type UpdatePromptTagRequest = {
+	tagId: string,
+	name: string,
 };
 
 export type UploadAiChatAttachmentRequest = {
