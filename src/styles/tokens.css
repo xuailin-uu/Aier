@@ -19,6 +19,7 @@
   --input: var(--border);
   --popover: oklch(1 0 0);
   --popover-foreground: var(--foreground);
+  --popover-border: oklch(0.91 0.006 264);
   --destructive: oklch(0.57 0.21 27);
   --destructive-foreground: oklch(0.985 0 0);
   --success: oklch(0.56 0.14 151);
@@ -27,6 +28,12 @@
   --warning-foreground: oklch(0.28 0.06 60);
   --info: oklch(0.6 0.14 235);
   --info-foreground: oklch(0.99 0 0);
+  --decorative-blue: oklch(0.61 0.16 264);
+  --decorative-cyan: oklch(0.68 0.12 215);
+  --decorative-green: oklch(0.65 0.14 151);
+  --decorative-amber: oklch(0.76 0.15 78);
+  --decorative-purple: oklch(0.63 0.16 305);
+  --decorative-rose: oklch(0.65 0.18 12);
   --overlay: oklch(0.16 0.01 264 / 0.42);
   --selection: oklch(0.86 0.06 264);
   --sidebar: oklch(0.965 0.006 264);
@@ -51,12 +58,12 @@
   --terminal-magenta: oklch(0.58 0.14 315);
   --terminal-cyan: oklch(0.56 0.11 215);
   --terminal-white: oklch(0.88 0.008 264);
-  --session-blue: oklch(0.61 0.16 264);
-  --session-cyan: oklch(0.68 0.12 215);
-  --session-green: oklch(0.65 0.14 151);
-  --session-amber: oklch(0.76 0.15 78);
-  --session-purple: oklch(0.63 0.16 305);
-  --session-rose: oklch(0.65 0.18 12);
+  --session-blue: var(--decorative-blue);
+  --session-cyan: var(--decorative-cyan);
+  --session-green: var(--decorative-green);
+  --session-amber: var(--decorative-amber);
+  --session-purple: var(--decorative-purple);
+  --session-rose: var(--decorative-rose);
 
   --font-sans: "JetBrains Mono Variable", "Microsoft YaHei UI", ui-monospace, monospace;
   --font-mono: "JetBrains Mono Variable", "Microsoft YaHei UI", ui-monospace, monospace;
@@ -91,6 +98,9 @@
   --table-row-height: 2.25rem;
   --shadow-popover: 0 8px 24px oklch(0.08 0.01 264 / 0.18);
   --shadow-dialog: 0 18px 48px oklch(0.08 0.01 264 / 0.28);
+  --z-dialog-overlay: 80;
+  --z-dialog: 81;
+  --z-popover: 100;
   --duration-fast: 120ms;
   --duration-normal: 180ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -116,6 +126,7 @@
   --input: var(--border);
   --popover: oklch(0.215 0.015 264);
   --popover-foreground: var(--foreground);
+  --popover-border: oklch(0.38 0.012 264);
   --destructive: oklch(0.66 0.19 27);
   --destructive-foreground: oklch(0.985 0 0);
   --success: oklch(0.72 0.14 151);
@@ -124,6 +135,12 @@
   --warning-foreground: oklch(0.2 0.04 60);
   --info: oklch(0.74 0.12 235);
   --info-foreground: oklch(0.17 0.025 235);
+  --decorative-blue: oklch(0.69 0.15 264);
+  --decorative-cyan: oklch(0.74 0.12 215);
+  --decorative-green: oklch(0.72 0.14 151);
+  --decorative-amber: oklch(0.78 0.13 78);
+  --decorative-purple: oklch(0.72 0.14 305);
+  --decorative-rose: oklch(0.72 0.17 12);
   --overlay: oklch(0.06 0.01 264 / 0.66);
   --selection: oklch(0.38 0.09 264);
   --sidebar: oklch(0.145 0.011 264);
@@ -148,12 +165,12 @@
   --terminal-magenta: oklch(0.72 0.14 315);
   --terminal-cyan: oklch(0.74 0.11 215);
   --terminal-white: oklch(0.9 0.006 264);
-  --session-blue: oklch(0.69 0.15 264);
-  --session-cyan: oklch(0.74 0.12 215);
-  --session-green: oklch(0.72 0.14 151);
-  --session-amber: oklch(0.78 0.13 78);
-  --session-purple: oklch(0.72 0.14 305);
-  --session-rose: oklch(0.72 0.17 12);
+  --session-blue: var(--decorative-blue);
+  --session-cyan: var(--decorative-cyan);
+  --session-green: var(--decorative-green);
+  --session-amber: var(--decorative-amber);
+  --session-purple: var(--decorative-purple);
+  --session-rose: var(--decorative-rose);
 }
 
 [data-density="compact"] {

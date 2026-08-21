@@ -32,8 +32,22 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { AlertDialog, Dialog, DropdownMenu } from "radix-ui";
+import { AlertDialog, Dialog } from "radix-ui";
 
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../../components/ui";
 import {
   commands,
   type AiModel,
@@ -214,18 +228,20 @@ export function AiModelsPage() {
           <Search size={15} aria-hidden="true" />
           <input aria-label="搜索模型" placeholder="搜索模型 ID、名称或供应商" value={search} onChange={(event) => setSearch(event.target.value)} />
         </label>
-        <label><span className="sr-only">供应商筛选</span>
-          <select value={providerFilter} onChange={(event) => setProviderFilter(event.target.value)}>
-            <option value="all">全部供应商</option>
-            {providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
-          </select>
-        </label>
-        <label><span className="sr-only">模型分类筛选</span>
-          <select value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value as AiModelCategory | "all")}>
-            <option value="all">全部分类</option>
-            {categories.map((category) => <option key={category} value={category}>{categoryLabels[category]}</option>)}
-          </select>
-        </label>
+        <Select value={providerFilter} onValueChange={setProviderFilter}>
+          <SelectTrigger aria-label="供应商筛选"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部供应商</SelectItem>
+            {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}>{provider.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={categoryFilter} onValueChange={(value) => setCategoryFilter(value as AiModelCategory | "all")}>
+          <SelectTrigger aria-label="模型分类筛选"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部分类</SelectItem>
+            {categories.map((category) => <SelectItem key={category} value={category}>{categoryLabels[category]}</SelectItem>)}
+          </SelectContent>
+        </Select>
       </div>
 
       {modelsQuery.isLoading || providersQuery.isLoading ? (
@@ -442,8 +458,22 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
             <section className="model-form-section">
               <h3>基础信息</h3>
               <div className="settings-form-grid">
-                <label className="field-label">供应商<select value={providerId} onChange={(event) => setProviderId(event.target.value)}>{providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label>
-                <label className="field-label">模型分类<select value={category} onChange={(event) => setCategory(event.target.value as AiModelCategory)}>{categories.map((entry) => <option key={entry} value={entry}>{categoryLabels[entry]}</option>)}</select></label>
+                <div className="field-label"><span>供应商</span>
+                  <Select value={providerId} onValueChange={setProviderId}>
+                    <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}>{provider.name}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="field-label"><span>模型分类</span>
+                  <Select value={category} onValueChange={(value) => setCategory(value as AiModelCategory)}>
+                    <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {categories.map((entry) => <SelectItem key={entry} value={entry}>{categoryLabels[entry]}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
                 <label className="field-label">真实模型 ID<input maxLength={256} value={modelId} onChange={(event) => { setModelId(event.target.value); if (!displayName) setDisplayName(event.target.value); }} /></label>
                 <label className="field-label">显示名称<input maxLength={120} value={displayName} onChange={(event) => setDisplayName(event.target.value)} /></label>
                 <label className="checkbox-field settings-form-grid__wide"><input type="checkbox" checked={isDefault} onChange={(event) => setIsDefault(event.target.checked)} /><span>设为“{purposeLabels[categoryPurpose(category)]}”场景默认模型</span></label>
@@ -617,8 +647,8 @@ function ExtraBodyTypeSelect({ value, editable, label, onChange }: { value: Extr
   };
 
   return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger asChild>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
         <button className="extra-body-type extra-body-type--trigger" type="button" aria-label={`设置 ${label} 的类型`}>
           <ExtraBodyTypeLabel
             valueType={value.valueType}
@@ -626,29 +656,26 @@ function ExtraBodyTypeSelect({ value, editable, label, onChange }: { value: Extr
           />
           <ChevronDown className="extra-body-type__chevron" size={15} aria-hidden="true" />
         </button>
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content className="extra-body-type-menu" align="start" sideOffset={4} collisionPadding={8}>
+      </DropdownMenuTrigger>
+        <DropdownMenuContent className="extra-body-type-menu" align="start" sideOffset={4} collisionPadding={8}>
           {extraBodyValueTypes.filter((valueType) => valueType !== "array").map((valueType) => (
-            <DropdownMenu.Item
+            <DropdownMenuItem
               className="extra-body-type-menu__item"
               key={valueType}
               onSelect={() => onChange(changeExtraBodyValueType(value, valueType))}
             >
               <ExtraBodyTypeLabel valueType={valueType} />
               {value.valueType === valueType && <Check className="extra-body-type-menu__check" size={14} aria-hidden="true" />}
-            </DropdownMenu.Item>
+            </DropdownMenuItem>
           ))}
-          <DropdownMenu.Sub>
-            <DropdownMenu.SubTrigger className="extra-body-type-menu__item">
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger className="extra-body-type-menu__item">
               <ExtraBodyTypeLabel valueType="array" />
               {value.valueType === "array" && <Check className="extra-body-type-menu__check" size={14} aria-hidden="true" />}
-              <ChevronRight className="extra-body-type-menu__submenu" size={15} aria-hidden="true" />
-            </DropdownMenu.SubTrigger>
-            <DropdownMenu.Portal>
-              <DropdownMenu.SubContent className="extra-body-type-menu" sideOffset={6} alignOffset={-4} collisionPadding={8}>
+            </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="extra-body-type-menu" sideOffset={6} alignOffset={-4} collisionPadding={8}>
                 {extraBodyArrayItemTypes.map((itemType) => (
-                  <DropdownMenu.Item
+                  <DropdownMenuItem
                     className="extra-body-type-menu__item"
                     key={itemType}
                     onSelect={() => selectArrayType(itemType)}
@@ -657,14 +684,12 @@ function ExtraBodyTypeSelect({ value, editable, label, onChange }: { value: Extr
                     {value.valueType === "array" && value.arrayItemType === itemType && (
                       <Check className="extra-body-type-menu__check" size={14} aria-hidden="true" />
                     )}
-                  </DropdownMenu.Item>
+                  </DropdownMenuItem>
                 ))}
-              </DropdownMenu.SubContent>
-            </DropdownMenu.Portal>
-          </DropdownMenu.Sub>
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
+              </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -756,24 +781,29 @@ function ExtraBodyValueEditor({ depth, descriptionControl, label, nameControl, v
         return <input aria-label={`${label} 的 Number 值`} type="number" step="any" placeholder="输入数值" value={value.numberText} onChange={(event) => onChange({ ...value, numberText: event.target.value })} />;
       case "boolean":
         return (
-          <select aria-label={`${label} 的 Boolean 值`} value={String(value.booleanValue)} onChange={(event) => onChange({ ...value, booleanValue: event.target.value === "true" })}>
-            <option value="true">true</option>
-            <option value="false">false</option>
-          </select>
+          <Select value={String(value.booleanValue)} onValueChange={(selected) => onChange({ ...value, booleanValue: selected === "true" })}>
+            <SelectTrigger className="w-full" aria-label={`${label} 的 Boolean 值`}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="true">true</SelectItem>
+              <SelectItem value="false">false</SelectItem>
+            </SelectContent>
+          </Select>
         );
       case "object":
         return <span className="extra-body-tree__collection-summary">{itemCount} 个子项</span>;
       case "array":
         return (
-          <select
-            aria-label={`${label} 的数组选择方式`}
+          <Select
             value={extraBodyArrayBehavior(value)}
-            onChange={(event) => onChange(changeExtraBodyArrayBehavior(value, event.target.value as ExtraBodyArrayBehavior))}
+            onValueChange={(selected) => onChange(changeExtraBodyArrayBehavior(value, selected as ExtraBodyArrayBehavior))}
           >
+            <SelectTrigger className="w-full" aria-label={`${label} 的数组选择方式`}><SelectValue /></SelectTrigger>
+            <SelectContent>
             {(Object.entries(extraBodyArrayBehaviorLabels) as [ExtraBodyArrayBehavior, string][]).map(([behavior, behaviorLabel]) => (
-              <option key={behavior} value={behavior}>{behaviorLabel} · {itemCount} 项</option>
+              <SelectItem key={behavior} value={behavior}>{behaviorLabel} · {itemCount} 项</SelectItem>
             ))}
-          </select>
+            </SelectContent>
+          </Select>
         );
     }
   })();

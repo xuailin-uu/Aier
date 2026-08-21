@@ -18,6 +18,13 @@ import { AlertDialog, Dialog } from "radix-ui";
 import { useNavigate } from "react-router-dom";
 
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../../components/ui";
+import {
   commands,
   type AiApiFormat,
   type AiProvider,
@@ -344,12 +351,15 @@ function ProviderDialog({
               <label className="field-label settings-form-grid__wide">API Key<span className="field-required">{existing ? "留空保持不变" : "必填"}</span>
                 <input type="password" autoComplete="off" maxLength={16384} value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
               </label>
-              <label className="field-label settings-form-grid__wide">API 格式
-                <select value={apiFormat} onChange={(event) => setApiFormat(event.target.value as AiApiFormat)}>
-                  <option value="chatCompletions">OpenAI Chat Completions</option>
-                  <option value="responses">OpenAI Responses API</option>
-                </select>
-              </label>
+              <div className="field-label settings-form-grid__wide"><span>API 格式</span>
+                <Select value={apiFormat} onValueChange={(value) => setApiFormat(value as AiApiFormat)}>
+                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="chatCompletions">OpenAI Chat Completions</SelectItem>
+                    <SelectItem value="responses">OpenAI Responses API</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
             {error && <p className="form-error" role="alert">{error}</p>}
             <div className="dialog-actions">

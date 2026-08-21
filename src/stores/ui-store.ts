@@ -1,13 +1,17 @@
 import { create } from "zustand";
 
 export type ThemePreference = "system" | "light" | "dark";
+export type NavigationLayout = "vertical" | "horizontal";
 
 type PersistedUiSettings = {
+  version: 1;
+  navigationLayout: NavigationLayout;
   sidebarCollapsed: boolean;
   theme: ThemePreference;
 };
 
 type UiState = PersistedUiSettings & {
+  setNavigationLayout: (layout: NavigationLayout) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   setTheme: (theme: ThemePreference) => void;
 };
@@ -15,6 +19,8 @@ type UiState = PersistedUiSettings & {
 const storageKey = "developer-toolbox.ui";
 
 const defaultSettings: PersistedUiSettings = {
+  version: 1,
+  navigationLayout: "vertical",
   sidebarCollapsed: false,
   theme: "system",
 };
@@ -23,23 +29,33 @@ function isThemePreference(value: unknown): value is ThemePreference {
   return value === "system" || value === "light" || value === "dark";
 }
 
+function isNavigationLayout(value: unknown): value is NavigationLayout {
+  return value === "vertical" || value === "horizontal";
+}
+
+export function parseUiSettings(value: unknown): PersistedUiSettings {
+  if (typeof value !== "object" || value === null) {
+    return defaultSettings;
+  }
+
+  const settings = value as Record<string, unknown>;
+  return {
+    version: 1,
+    navigationLayout: isNavigationLayout(settings.navigationLayout)
+      ? settings.navigationLayout
+      : defaultSettings.navigationLayout,
+    sidebarCollapsed:
+      typeof settings.sidebarCollapsed === "boolean"
+        ? settings.sidebarCollapsed
+        : defaultSettings.sidebarCollapsed,
+    theme: isThemePreference(settings.theme) ? settings.theme : defaultSettings.theme,
+  };
+}
+
 function readSettings(): PersistedUiSettings {
   try {
     const storedValue: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "null");
-
-    if (typeof storedValue !== "object" || storedValue === null) {
-      return defaultSettings;
-    }
-
-    const settings = storedValue as Record<string, unknown>;
-
-    return {
-      sidebarCollapsed:
-        typeof settings.sidebarCollapsed === "boolean"
-          ? settings.sidebarCollapsed
-          : defaultSettings.sidebarCollapsed,
-      theme: isThemePreference(settings.theme) ? settings.theme : defaultSettings.theme,
-    };
+    return parseUiSettings(storedValue);
   } catch {
     return defaultSettings;
   }
@@ -57,16 +73,38 @@ const initialSettings = readSettings();
 
 export const useUiStore = create<UiState>((set) => ({
   ...initialSettings,
+  setNavigationLayout: (navigationLayout) => {
+    set((state) => {
+      const nextSettings: PersistedUiSettings = {
+        version: 1,
+        navigationLayout,
+        sidebarCollapsed: state.sidebarCollapsed,
+        theme: state.theme,
+      };
+      persistSettings(nextSettings);
+      return nextSettings;
+    });
+  },
   setSidebarCollapsed: (sidebarCollapsed) => {
     set((state) => {
-      const nextSettings = { theme: state.theme, sidebarCollapsed };
+      const nextSettings: PersistedUiSettings = {
+        version: 1,
+        navigationLayout: state.navigationLayout,
+        sidebarCollapsed,
+        theme: state.theme,
+      };
       persistSettings(nextSettings);
       return nextSettings;
     });
   },
   setTheme: (theme) => {
     set((state) => {
-      const nextSettings = { sidebarCollapsed: state.sidebarCollapsed, theme };
+      const nextSettings: PersistedUiSettings = {
+        version: 1,
+        navigationLayout: state.navigationLayout,
+        sidebarCollapsed: state.sidebarCollapsed,
+        theme,
+      };
       persistSettings(nextSettings);
       return nextSettings;
     });

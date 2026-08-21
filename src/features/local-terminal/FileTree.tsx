@@ -30,8 +30,17 @@ import {
   TerminalSquare,
   Trash2,
 } from "lucide-react";
-import { ContextMenu, DropdownMenu } from "radix-ui";
-
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "../../components/ui";
 import { commands } from "../../lib/ipc/bindings";
 import type {
   DirectoryEntry,
@@ -354,8 +363,7 @@ export function FileTree({
   };
 
   const contextContent = (entry: DirectoryEntry) => (
-    <ContextMenu.Portal>
-      <ContextMenu.Content className="context-menu">
+      <ContextMenuContent>
         {entry.isDirectory && (
           <>
             <MenuItem icon={<FolderOpen size={14} />} onSelect={() => enterDirectory(entry)}>
@@ -375,7 +383,7 @@ export function FileTree({
             >
               设为当前目录
             </MenuItem>
-            <ContextMenu.Separator />
+            <ContextMenuSeparator />
             <MenuItem
               icon={<FilePlus2 size={14} />}
               onSelect={() => setPrompt({ type: "createFile", parentRef: entry.entryRef })}
@@ -390,7 +398,7 @@ export function FileTree({
             </MenuItem>
           </>
         )}
-        <ContextMenu.Separator />
+        <ContextMenuSeparator />
         <MenuItem onSelect={() => setPrompt({ type: "rename", entry })}>重命名</MenuItem>
         <MenuItem
           icon={<Copy size={14} />}
@@ -421,7 +429,7 @@ export function FileTree({
             </MenuItem>
           </>
         )}
-        <ContextMenu.Separator />
+        <ContextMenuSeparator />
         <MenuItem onSelect={() => copyPath(entry.displayPath)}>复制路径</MenuItem>
         <MenuItem
           icon={<FolderOpen size={14} />}
@@ -432,8 +440,7 @@ export function FileTree({
         <MenuItem destructive icon={<Trash2 size={14} />} onSelect={() => setDeleteEntry(entry)}>
           移到回收站
         </MenuItem>
-      </ContextMenu.Content>
-    </ContextMenu.Portal>
+      </ContextMenuContent>
   );
 
   return (
@@ -479,14 +486,13 @@ export function FileTree({
             <Search size={17} />
           </button>
         </form>
-        <DropdownMenu.Root>
-          <DropdownMenu.Trigger asChild>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
             <button className="icon-button" type="button" title="路径历史" aria-label="路径历史">
               <Clock3 size={17} />
             </button>
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content className="context-menu file-tree__history-menu" align="end">
+          </DropdownMenuTrigger>
+            <DropdownMenuContent className="file-tree__history-menu" align="end">
               {[...history].reverse().map((location, reverseIndex) => {
                 const index = history.length - reverseIndex - 1;
                 return (
@@ -499,17 +505,15 @@ export function FileTree({
                   </DropdownItem>
                 );
               })}
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
-        <DropdownMenu.Root>
-          <DropdownMenu.Trigger asChild>
+            </DropdownMenuContent>
+        </DropdownMenu>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
             <button className="icon-button" type="button" title="更多操作" aria-label="更多操作">
               <MoreVertical size={18} />
             </button>
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content className="context-menu" align="end">
+          </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
               <DropdownItem icon={<RefreshCw size={14} />} onSelect={() => void refreshCurrent()}>
                 刷新
               </DropdownItem>
@@ -528,9 +532,8 @@ export function FileTree({
               <DropdownItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry, "keepBoth")}>
                 粘贴到当前目录
               </DropdownItem>
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
+            </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       <div className="file-tree__summary" aria-live="polite">
@@ -586,8 +589,8 @@ export function FileTree({
             end
           />
         </div>
-        <ContextMenu.Root>
-          <ContextMenu.Trigger asChild>
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
             <div
               className="file-tree__scroll"
               ref={scrollRef}
@@ -647,8 +650,8 @@ export function FileTree({
                     ? `重新统计文件夹大小：${formatFileSize(calculatedSize.sizeBytes)}${calculatedSize.skippedEntries > 0 ? `，已跳过 ${calculatedSize.skippedEntries} 项` : ""}`
                     : "统计文件夹大小";
                   return (
-                    <ContextMenu.Root key={entry.entryRef}>
-                      <ContextMenu.Trigger asChild>
+                    <ContextMenu key={entry.entryRef}>
+                      <ContextMenuTrigger asChild>
                         <div
                           className={classNames}
                           role="row"
@@ -727,9 +730,9 @@ export function FileTree({
                             )}
                           </div>
                         </div>
-                      </ContextMenu.Trigger>
+                      </ContextMenuTrigger>
                       {contextContent(entry)}
-                    </ContextMenu.Root>
+                    </ContextMenu>
                   );
                 })}
                 {!loading && visibleEntries.length === 0 && (
@@ -737,9 +740,8 @@ export function FileTree({
                 )}
               </div>
             </div>
-          </ContextMenu.Trigger>
-          <ContextMenu.Portal>
-            <ContextMenu.Content className="context-menu">
+          </ContextMenuTrigger>
+            <ContextMenuContent>
               <MenuItem icon={<RefreshCw size={14} />} onSelect={() => void refreshCurrent()}>
                 刷新
               </MenuItem>
@@ -758,11 +760,10 @@ export function FileTree({
               <MenuItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry, "keepBoth")}>
                 粘贴到当前目录
               </MenuItem>
-              <ContextMenu.Separator />
+              <ContextMenuSeparator />
               <MenuItem onSelect={() => copyPath(currentLocation.displayPath)}>复制当前路径</MenuItem>
-            </ContextMenu.Content>
-          </ContextMenu.Portal>
-        </ContextMenu.Root>
+            </ContextMenuContent>
+        </ContextMenu>
       </div>
 
       <TextPromptDialog
@@ -899,13 +900,13 @@ function MenuItem({
   onSelect: () => void;
 }) {
   return (
-    <ContextMenu.Item
-      className={destructive ? "context-menu__item is-destructive" : "context-menu__item"}
+    <ContextMenuItem
+      variant={destructive ? "destructive" : "default"}
       disabled={disabled}
       onSelect={onSelect}
     >
       {icon}<span>{children}</span>
-    </ContextMenu.Item>
+    </ContextMenuItem>
   );
 }
 
@@ -921,8 +922,8 @@ function DropdownItem({
   onSelect: () => void;
 }) {
   return (
-    <DropdownMenu.Item className="context-menu__item" disabled={disabled} onSelect={onSelect}>
+    <DropdownMenuItem disabled={disabled} onSelect={onSelect}>
       {icon}<span>{children}</span>
-    </DropdownMenu.Item>
+    </DropdownMenuItem>
   );
 }

@@ -39,7 +39,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
     children: [
       { label: "AI 对话", path: "/ai/chat", icon: MessageSquare },
       { label: "AI 生图", path: "/ai/image", icon: Image },
-      { label: "Prompt", path: "/ai/prompt", icon: FileText },
+      { label: "提示词", path: "/ai/prompt", icon: FileText },
     ],
   },
   {
@@ -62,11 +62,20 @@ export const navigationGroups: readonly NavigationGroup[] = [
   },
 ];
 
+export const workspaceEmptyPath = "/workspace/empty";
+
+export const workspaceNavigationItems: readonly NavigationItem[] = [
+  workbenchItem,
+  ...navigationGroups.flatMap((group) => group.children),
+];
+
+export function workspaceNavigationItem(path: string): NavigationItem | undefined {
+  return workspaceNavigationItems.find((item) => item.path === path);
+}
+
 export const routeLabels = new Map<string, string>([
-  [workbenchItem.path, workbenchItem.label],
-  ...navigationGroups.flatMap((group) =>
-    group.children.map((item): [string, string] => [item.path, item.label]),
-  ),
+  ...workspaceNavigationItems.map((item): [string, string] => [item.path, item.label]),
+  [workspaceEmptyPath, "空工作区"],
   ["/settings", "设置"],
   ["/settings/appearance", "外观设置"],
   ["/settings/ai/providers", "模型供应商"],

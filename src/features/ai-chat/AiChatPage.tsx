@@ -29,7 +29,16 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-import { DropdownMenu } from "radix-ui";
+
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "../../components/ui";
 
 import {
   Attachment,
@@ -181,28 +190,26 @@ function ExtraBodyControlMenu({
 }) {
   const selected = new Set(selectedItemIds);
   return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger asChild>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
         <button className="ai-chat-extra-body-control" type="button" title={control.label}>
           <span>{control.label}</span>
           <small>{extraBodyControlSummary(control, selectedItemIds)}</small>
           <ChevronDown size={13} aria-hidden="true" />
         </button>
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content className="ai-chat-extra-body-menu" align="start" sideOffset={6} collisionPadding={8}>
-          <DropdownMenu.Label className="ai-chat-extra-body-menu__label">{control.label}</DropdownMenu.Label>
+      </DropdownMenuTrigger>
+        <DropdownMenuContent className="ai-chat-extra-body-menu" align="start" sideOffset={6} collisionPadding={8}>
+          <DropdownMenuLabel className="ai-chat-extra-body-menu__label">{control.label}</DropdownMenuLabel>
           {control.mode === "single" ? (
-            <DropdownMenu.RadioGroup value={selectedItemIds[0] ?? ""} onValueChange={(itemId) => onChange([itemId])}>
+            <DropdownMenuRadioGroup value={selectedItemIds[0] ?? ""} onValueChange={(itemId) => onChange([itemId])}>
               {control.options.map((option) => (
-                <DropdownMenu.RadioItem className="ai-chat-extra-body-menu__item" key={option.id} value={option.id}>
-                  <DropdownMenu.ItemIndicator className="ai-chat-extra-body-menu__indicator"><Check size={13} /></DropdownMenu.ItemIndicator>
+                <DropdownMenuRadioItem className="ai-chat-extra-body-menu__item" key={option.id} value={option.id}>
                   <span><strong>{option.label}</strong></span>
-                </DropdownMenu.RadioItem>
+                </DropdownMenuRadioItem>
               ))}
-            </DropdownMenu.RadioGroup>
+            </DropdownMenuRadioGroup>
           ) : control.options.map((option) => (
-            <DropdownMenu.CheckboxItem
+            <DropdownMenuCheckboxItem
               checked={selected.has(option.id)}
               className="ai-chat-extra-body-menu__item"
               key={option.id}
@@ -211,13 +218,11 @@ function ExtraBodyControlMenu({
                 : selectedItemIds.filter((itemId) => itemId !== option.id))}
               onSelect={(event) => event.preventDefault()}
             >
-              <DropdownMenu.ItemIndicator className="ai-chat-extra-body-menu__indicator"><Check size={13} /></DropdownMenu.ItemIndicator>
               <span><strong>{option.label}</strong></span>
-            </DropdownMenu.CheckboxItem>
+            </DropdownMenuCheckboxItem>
           ))}
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
+        </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

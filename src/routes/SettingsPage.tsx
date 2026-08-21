@@ -6,13 +6,21 @@ import {
   Monitor,
   Moon,
   Paintbrush,
+  PanelLeft,
+  PanelTop,
   ServerCog,
   Sun,
   type LucideIcon,
 } from "lucide-react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 
-import { useUiStore, type ThemePreference } from "../stores/ui-store";
+import { routeLabels } from "../lib/workspace-navigation";
+import {
+  useUiStore,
+  type NavigationLayout,
+  type ThemePreference,
+} from "../stores/ui-store";
+import { useWorkspaceTabsStore } from "../stores/workspace-tabs-store";
 
 type ThemeOption = {
   description: string;
@@ -42,6 +50,28 @@ const themeOptions: readonly ThemeOption[] = [
   },
 ];
 
+type NavigationLayoutOption = {
+  description: string;
+  icon: LucideIcon;
+  label: string;
+  value: NavigationLayout;
+};
+
+const navigationLayoutOptions: readonly NavigationLayoutOption[] = [
+  {
+    value: "vertical",
+    label: "垂直功能区",
+    description: "在窗口左侧展开功能分组，可折叠为图标栏。",
+    icon: PanelLeft,
+  },
+  {
+    value: "horizontal",
+    label: "水平功能区",
+    description: "在窗口顶部排列一级功能，移入后展开对应工具菜单。",
+    icon: PanelTop,
+  },
+];
+
 function settingsLinkClass({ isActive }: { isActive: boolean }): string {
   return isActive ? "settings-navigation__item is-active" : "settings-navigation__item";
 }
@@ -49,6 +79,8 @@ function settingsLinkClass({ isActive }: { isActive: boolean }): string {
 export function SettingsPage() {
   const location = useLocation();
   const aiExpanded = location.pathname.startsWith("/settings/ai/");
+  const lastWorkPath = useWorkspaceTabsStore((state) => state.lastWorkPath);
+  const returnLabel = routeLabels.get(lastWorkPath) ?? "上一工作页面";
 
   return (
     <div className="settings-page">
@@ -57,9 +89,9 @@ export function SettingsPage() {
           <header className="settings-navigation__header">
             <Link
               className="settings-navigation__back"
-              to="/workbench"
-              aria-label="返回工作台"
-              title="返回工作台"
+              to={lastWorkPath}
+              aria-label={`返回${returnLabel}`}
+              title={`返回${returnLabel}`}
             >
               <ArrowLeft size={16} aria-hidden="true" />
             </Link>
@@ -108,39 +140,80 @@ export function SettingsPage() {
 export function AppearanceSettingsPage() {
   const theme = useUiStore((state) => state.theme);
   const setTheme = useUiStore((state) => state.setTheme);
+  const navigationLayout = useUiStore((state) => state.navigationLayout);
+  const setNavigationLayout = useUiStore((state) => state.setNavigationLayout);
 
   return (
     <section className="appearance-section" aria-labelledby="appearance-heading">
       <div className="setting-description">
         <h2 id="appearance-heading">外观</h2>
-        <p>主题更改会立即应用，并在下次启动时继续使用。</p>
+        <p>主题与功能区布局会立即应用，并在下次启动时继续使用。</p>
       </div>
 
-      <div className="theme-options" role="group" aria-label="界面主题">
-        {themeOptions.map((option) => {
-          const isSelected = theme === option.value;
+      <div className="appearance-setting-group" aria-labelledby="theme-setting-heading">
+        <div className="appearance-setting-group__heading">
+          <h3 id="theme-setting-heading">界面主题</h3>
+          <p>选择跟随系统，或固定使用浅色、深色模式。</p>
+        </div>
+        <div className="theme-options" role="group" aria-label="界面主题">
+          {themeOptions.map((option) => {
+            const isSelected = theme === option.value;
 
-          return (
-            <button
-              className={isSelected ? "theme-option is-selected" : "theme-option"}
-              type="button"
-              aria-pressed={isSelected}
-              onClick={() => setTheme(option.value)}
-              key={option.value}
-            >
-              <span className="theme-option__icon" aria-hidden="true">
-                <option.icon size={18} />
-              </span>
-              <span className="theme-option__content">
-                <strong>{option.label}</strong>
-                <span>{option.description}</span>
-              </span>
-              {isSelected && (
-                <Check className="theme-option__check" size={16} aria-hidden="true" />
-              )}
-            </button>
-          );
-        })}
+            return (
+              <button
+                className={isSelected ? "theme-option is-selected" : "theme-option"}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => setTheme(option.value)}
+                key={option.value}
+              >
+                <span className="theme-option__icon" aria-hidden="true">
+                  <option.icon size={18} />
+                </span>
+                <span className="theme-option__content">
+                  <strong>{option.label}</strong>
+                  <span>{option.description}</span>
+                </span>
+                {isSelected && (
+                  <Check className="theme-option__check" size={16} aria-hidden="true" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="appearance-setting-group" aria-labelledby="navigation-layout-heading">
+        <div className="appearance-setting-group__heading">
+          <h3 id="navigation-layout-heading">功能区布局</h3>
+          <p>垂直与水平布局使用同一组功能入口和已打开标签页。</p>
+        </div>
+        <div className="layout-options" role="group" aria-label="功能区布局">
+          {navigationLayoutOptions.map((option) => {
+            const isSelected = navigationLayout === option.value;
+
+            return (
+              <button
+                className={isSelected ? "theme-option is-selected" : "theme-option"}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => setNavigationLayout(option.value)}
+                key={option.value}
+              >
+                <span className="theme-option__icon" aria-hidden="true">
+                  <option.icon size={18} />
+                </span>
+                <span className="theme-option__content">
+                  <strong>{option.label}</strong>
+                  <span>{option.description}</span>
+                </span>
+                {isSelected && (
+                  <Check className="theme-option__check" size={16} aria-hidden="true" />
+                )}
+              </button>
+            );
+          })}
+        </div>
       </div>
     </section>
   );

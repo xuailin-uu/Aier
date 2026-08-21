@@ -43,14 +43,33 @@ import {
 } from "lucide-react";
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
   type FormEvent,
 } from "react";
-import { AlertDialog, ContextMenu, Dialog, DropdownMenu } from "radix-ui";
+import { AlertDialog, Dialog } from "radix-ui";
 
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "../../components/ui";
 import {
   commands,
   type AiChatConversation,
@@ -225,6 +244,7 @@ export function AiChatSidebar({
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
+  const [listVisible, setListVisible] = useState(false);
   const debouncedSearch = useDebouncedValue(search.trim(), 180);
   const collapsed = useAiChatSidebarStore((state) => state.collapsed);
   const setCollapsed = useAiChatSidebarStore((state) => state.setCollapsed);
@@ -351,13 +371,40 @@ export function AiChatSidebar({
     return result;
   }, [backendSearch.isFetching, conversationOrders, conversations, draggedId, expandedDates, expandedGroups, searchMode, searchResults, sortedGroups]);
 
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element || collapsed) {
+      setListVisible(false);
+      return;
+    }
+    const updateVisibility = () => {
+      const visible = element.clientWidth > 0 && element.clientHeight > 0;
+      setListVisible((current) => current === visible ? current : visible);
+    };
+    updateVisibility();
+    const observer = new ResizeObserver(updateVisibility);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [collapsed]);
+
   const virtualizer = useVirtualizer({
+    enabled: listVisible && !collapsed,
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     getItemKey: (index) => rows[index]?.id ?? index,
     estimateSize: (index) => rows[index]?.kind === "conversation" ? 34 : 32,
     overscan: 10,
   });
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!listVisible || !element) return;
+    const frame = window.requestAnimationFrame(() => {
+      const maximumScrollTop = Math.max(0, virtualizer.getTotalSize() - element.clientHeight);
+      if (element.scrollTop > maximumScrollTop) element.scrollTop = maximumScrollTop;
+      virtualizer.measure();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [listVisible, rows.length, virtualizer]);
   const sortableIds = useMemo(
     () => rows.filter((row): row is Extract<SidebarRow, { kind: "conversation" }> => row.kind === "conversation").map((row) => row.id),
     [rows],
@@ -745,8 +792,8 @@ function GroupRow({ row, color, pinned, openMenu, setOpenMenu, specs, onToggle }
   const menuBase = `group:${row.group.id}`;
   const droppable = useDroppable({ id: `container:group:${row.group.id}`, data: { kind: "container", groupId: row.group.id } });
   return (
-    <ContextMenu.Root open={openMenu === `${menuBase}:context`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:context` : null)}>
-      <ContextMenu.Trigger asChild>
+    <ContextMenu open={openMenu === `${menuBase}:context`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:context` : null)}>
+      <ContextMenuTrigger asChild>
         <div ref={droppable.setNodeRef} className={`ai-chat-group-row ai-chat-color--${color}${droppable.isOver ? " is-drop-target" : ""}`}>
           <button className="ai-chat-group-row__toggle" type="button" onClick={onToggle} aria-expanded={row.expanded}>
             <Folder className="ai-chat-group-folder" size={15} aria-hidden="true" />
@@ -754,15 +801,15 @@ function GroupRow({ row, color, pinned, openMenu, setOpenMenu, specs, onToggle }
             {pinned && <Pin size={11} aria-label="置顶分组" />}
             {!row.searchContext && <ChevronRight className={`ai-chat-expand-icon${row.expanded ? " is-expanded" : ""}`} size={13} aria-hidden="true" />}
           </button>
-          <DropdownMenu.Root open={openMenu === `${menuBase}:more`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:more` : null)}>
-            <DropdownMenu.Trigger asChild><button className="ai-chat-row-more" type="button" onClick={(event) => event.stopPropagation()} aria-label={`${row.group.name} 分组操作`}><MoreHorizontal size={14} /></button></DropdownMenu.Trigger>
+          <DropdownMenu open={openMenu === `${menuBase}:more`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:more` : null)}>
+            <DropdownMenuTrigger asChild><button className="ai-chat-row-more" type="button" onClick={(event) => event.stopPropagation()} aria-label={`${row.group.name} 分组操作`}><MoreHorizontal size={14} /></button></DropdownMenuTrigger>
             <DropdownSpecs specs={specs} />
-          </DropdownMenu.Root>
+          </DropdownMenu>
           {droppable.isOver && <span className="ai-chat-drop-label">移到此分组</span>}
         </div>
-      </ContextMenu.Trigger>
+      </ContextMenuTrigger>
       <ContextSpecs specs={specs} />
-    </ContextMenu.Root>
+    </ContextMenu>
   );
 }
 
@@ -771,40 +818,40 @@ function ConversationRow({ conversation, depth, selected, active, disabled, open
   const sortable = useSortable({ id: `conversation:${conversation.id}`, disabled, data: { kind: "conversation", conversationId: conversation.id } });
   const style: CSSProperties = { transform: CSS.Transform.toString(sortable.transform), transition: sortable.transition, zIndex: sortable.isDragging ? 3 : undefined };
   return (
-    <ContextMenu.Root open={openMenu === `${menuBase}:context`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:context` : null)}>
-      <ContextMenu.Trigger asChild>
+    <ContextMenu open={openMenu === `${menuBase}:context`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:context` : null)}>
+      <ContextMenuTrigger asChild>
         <div ref={sortable.setNodeRef} style={style} className={`ai-chat-conversation-row ai-chat-conversation-row--depth-${depth}${selected ? " is-active" : ""}${sortable.isDragging ? " is-dragging" : ""}`}>
           <button ref={sortable.setActivatorNodeRef} className="ai-chat-conversation-row__select" type="button" onClick={onSelect} title={conversation.title} aria-current={selected ? "page" : undefined} aria-label={`${conversation.title}，点击打开，拖动整理`} {...sortable.attributes} {...sortable.listeners}><span>{conversation.title}</span>{conversation.isPinned && <Pin size={11} aria-label="已置顶" />}</button>
           <div className="ai-chat-conversation-row__status">{active && <LoaderCircle className="is-spinning" size={13} aria-label="会话正在生成" />}</div>
-          <DropdownMenu.Root open={openMenu === `${menuBase}:more`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:more` : null)}>
-            <DropdownMenu.Trigger asChild><button className="ai-chat-row-more" type="button" aria-label={`${conversation.title} 会话操作`}><MoreHorizontal size={14} /></button></DropdownMenu.Trigger>
+          <DropdownMenu open={openMenu === `${menuBase}:more`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:more` : null)}>
+            <DropdownMenuTrigger asChild><button className="ai-chat-row-more" type="button" aria-label={`${conversation.title} 会话操作`}><MoreHorizontal size={14} /></button></DropdownMenuTrigger>
             <DropdownSpecs specs={specs} />
-          </DropdownMenu.Root>
+          </DropdownMenu>
         </div>
-      </ContextMenu.Trigger>
+      </ContextMenuTrigger>
       <ContextSpecs specs={specs} />
-    </ContextMenu.Root>
+    </ContextMenu>
   );
 }
 
 function ContextSpecs({ specs, nested = false }: { specs: MenuSpec[]; nested?: boolean }) {
   const content = specs.map((spec) => {
-    if (spec.kind === "separator") return <ContextMenu.Separator key={spec.id} />;
-    if (spec.kind === "submenu") return <ContextMenu.Sub key={spec.id}><ContextMenu.SubTrigger className="context-menu__item">{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span><ChevronRight className="context-menu__chevron" size={13} /></ContextMenu.SubTrigger><ContextMenu.Portal><ContextMenu.SubContent className="context-menu"><ContextSpecs specs={spec.children} nested /></ContextMenu.SubContent></ContextMenu.Portal></ContextMenu.Sub>;
-    return <ContextMenu.Item key={spec.id} className={`context-menu__item${spec.destructive ? " is-destructive" : ""}`} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}>{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span>{spec.checked && <Check className="context-menu__check" size={13} />}</ContextMenu.Item>;
+    if (spec.kind === "separator") return <ContextMenuSeparator key={spec.id} />;
+    if (spec.kind === "submenu") return <ContextMenuSub key={spec.id}><ContextMenuSubTrigger>{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span></ContextMenuSubTrigger><ContextMenuSubContent><ContextSpecs specs={spec.children} nested /></ContextMenuSubContent></ContextMenuSub>;
+    return <ContextMenuItem key={spec.id} variant={spec.destructive ? "destructive" : "default"} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}>{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span>{spec.checked && <Check className="ml-auto" size={13} />}</ContextMenuItem>;
   });
   if (nested) return <>{content}</>;
-  return <ContextMenu.Portal><ContextMenu.Content className="context-menu">{content}</ContextMenu.Content></ContextMenu.Portal>;
+  return <ContextMenuContent>{content}</ContextMenuContent>;
 }
 
 function DropdownSpecs({ specs, nested = false }: { specs: MenuSpec[]; nested?: boolean }) {
   const content = specs.map((spec) => {
-    if (spec.kind === "separator") return <DropdownMenu.Separator key={spec.id} />;
-    if (spec.kind === "submenu") return <DropdownMenu.Sub key={spec.id}><DropdownMenu.SubTrigger className="context-menu__item">{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span><ChevronRight className="context-menu__chevron" size={13} /></DropdownMenu.SubTrigger><DropdownMenu.Portal><DropdownMenu.SubContent className="context-menu"><DropdownSpecs specs={spec.children} nested /></DropdownMenu.SubContent></DropdownMenu.Portal></DropdownMenu.Sub>;
-    return <DropdownMenu.Item key={spec.id} className={`context-menu__item${spec.destructive ? " is-destructive" : ""}`} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}>{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span>{spec.checked && <Check className="context-menu__check" size={13} />}</DropdownMenu.Item>;
+    if (spec.kind === "separator") return <DropdownMenuSeparator key={spec.id} />;
+    if (spec.kind === "submenu") return <DropdownMenuSub key={spec.id}><DropdownMenuSubTrigger>{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span></DropdownMenuSubTrigger><DropdownMenuSubContent><DropdownSpecs specs={spec.children} nested /></DropdownMenuSubContent></DropdownMenuSub>;
+    return <DropdownMenuItem key={spec.id} variant={spec.destructive ? "destructive" : "default"} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}>{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span>{spec.checked && <Check className="ml-auto" size={13} />}</DropdownMenuItem>;
   });
   if (nested) return <>{content}</>;
-  return <DropdownMenu.Portal><DropdownMenu.Content className="context-menu" align="end">{content}</DropdownMenu.Content></DropdownMenu.Portal>;
+  return <DropdownMenuContent align="end">{content}</DropdownMenuContent>;
 }
 
 function GroupDialog({ open, title, initialName, initialColor, showColor, error, busy, onOpenChange, onSubmit }: { open: boolean; title: string; initialName: string; initialColor: SessionColor; showColor: boolean; error: string | null; busy: boolean; onOpenChange: (open: boolean) => void; onSubmit: (name: string, color: SessionColor) => Promise<void> }) {

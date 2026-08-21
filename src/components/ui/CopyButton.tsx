@@ -1,0 +1,108 @@
+import { AnimatePresence, motion } from "motion/react";
+import { Check, CircleX, Copy } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentPropsWithoutRef,
+} from "react";
+
+import { cn } from "../../lib/cn";
+
+export type CopyState = "idle" | "done" | "error";
+
+type CopyButtonProps = Omit<ComponentPropsWithoutRef<"button">, "children"> & {
+  text: string | (() => string);
+  idleLabel?: string;
+  doneLabel?: string;
+  errorLabel?: string;
+  resetDelay?: number;
+  onCopySuccess?: (text: string) => void;
+  onCopyError?: (error: Error) => void;
+};
+
+const iconMotion = {
+  hidden: { opacity: 0, scale: 0.25, filter: "blur(4px)" },
+  visible: { opacity: 1, scale: 1, filter: "blur(0px)" },
+};
+
+export function CopyButton({
+  text,
+  idleLabel = "复制",
+  doneLabel = "已复制",
+  errorLabel = "重试",
+  resetDelay = 1_500,
+  onCopySuccess,
+  onCopyError,
+  className,
+  disabled,
+  onClick,
+  type = "button",
+  ...buttonProps
+}: CopyButtonProps) {
+  const [state, setState] = useState<CopyState>("idle");
+  const resetTimerRef = useRef<number | null>(null);
+
+  const clearResetTimer = useCallback(() => {
+    if (resetTimerRef.current === null) return;
+    window.clearTimeout(resetTimerRef.current);
+    resetTimerRef.current = null;
+  }, []);
+
+  useEffect(() => clearResetTimer, [clearResetTimer]);
+
+  const scheduleReset = useCallback(() => {
+    clearResetTimer();
+    resetTimerRef.current = window.setTimeout(() => {
+      setState("idle");
+      resetTimerRef.current = null;
+    }, resetDelay);
+  }, [clearResetTimer, resetDelay]);
+
+  const copyToClipboard = useCallback(async () => {
+    const value = typeof text === "function" ? text() : text;
+    try {
+      await navigator.clipboard.writeText(value);
+      setState("done");
+      onCopySuccess?.(value);
+    } catch (reason) {
+      const error = reason instanceof Error ? reason : new Error("Clipboard write failed");
+      setState("error");
+      onCopyError?.(error);
+    } finally {
+      scheduleReset();
+    }
+  }, [onCopyError, onCopySuccess, scheduleReset, text]);
+
+  const label = state === "done" ? doneLabel : state === "error" ? errorLabel : idleLabel;
+
+  return (
+    <button
+      {...buttonProps}
+      className={cn("button button--secondary copy-button", className)}
+      data-copy-state={state}
+      disabled={disabled}
+      type={type}
+      onClick={(event) => {
+        onClick?.(event);
+        if (!event.defaultPrevented) void copyToClipboard();
+      }}
+    >
+      <span className="copy-button__icon" aria-hidden="true">
+        <AnimatePresence mode="popLayout" initial={false}>
+          <motion.span
+            key={state}
+            initial={iconMotion.hidden}
+            animate={iconMotion.visible}
+            exit={iconMotion.hidden}
+            transition={{ type: "spring", duration: 0.3, bounce: 0 }}
+          >
+            {state === "done" ? <Check size={14} /> : state === "error" ? <CircleX size={14} /> : <Copy size={14} />}
+          </motion.span>
+        </AnimatePresence>
+      </span>
+      <span className="copy-button__label" aria-live="polite">{label}</span>
+    </button>
+  );
+}

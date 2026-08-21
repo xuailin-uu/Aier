@@ -64,6 +64,7 @@
   --card-foreground: var(--foreground);
   --popover: oklch(1 0 0);
   --popover-foreground: var(--foreground);
+  --popover-border: oklch(0.91 0.006 264);
 
   --primary: oklch(0.56 0.17 264);
   --primary-foreground: oklch(0.985 0.002 264);
@@ -87,6 +88,13 @@
   --warning-foreground: oklch(0.28 0.06 60);
   --info: oklch(0.60 0.14 235);
   --info-foreground: oklch(0.99 0 0);
+
+  --decorative-blue: oklch(0.61 0.16 264);
+  --decorative-cyan: oklch(0.68 0.12 215);
+  --decorative-green: oklch(0.65 0.14 151);
+  --decorative-amber: oklch(0.76 0.15 78);
+  --decorative-purple: oklch(0.63 0.16 305);
+  --decorative-rose: oklch(0.65 0.18 12);
 
   --overlay: oklch(0.16 0.01 264 / 0.42);
   --selection: oklch(0.86 0.06 264);
@@ -124,6 +132,7 @@
   --card-foreground: var(--foreground);
   --popover: oklch(0.215 0.015 264);
   --popover-foreground: var(--foreground);
+  --popover-border: oklch(0.38 0.012 264);
 
   --primary: oklch(0.69 0.15 264);
   --primary-foreground: oklch(0.16 0.02 264);
@@ -147,6 +156,13 @@
   --warning-foreground: oklch(0.20 0.04 60);
   --info: oklch(0.74 0.12 235);
   --info-foreground: oklch(0.17 0.025 235);
+
+  --decorative-blue: oklch(0.69 0.15 264);
+  --decorative-cyan: oklch(0.74 0.12 215);
+  --decorative-green: oklch(0.72 0.14 151);
+  --decorative-amber: oklch(0.78 0.13 78);
+  --decorative-purple: oklch(0.72 0.14 305);
+  --decorative-rose: oklch(0.72 0.17 12);
 
   --overlay: oklch(0.06 0.01 264 / 0.66);
   --selection: oklch(0.38 0.09 264);
@@ -268,7 +284,7 @@ background
 ```
 
 - 普通 Card、Panel、Table 使用表面色 + 1px `--border`，不使用阴影。
-- Dropdown、Popover 可使用一层柔和阴影。
+- Dropdown、Popover 使用低对比的 1px `--popover-border` 浅灰外框，并可使用一层柔和阴影；禁止边框继承前景色而呈现鲜明黑色或白色。
 - Dialog 使用 Overlay、边框和中等阴影。
 - 禁止多层彩色阴影、发光边框和玻璃拟态。
 - Hover 通过表面色变化表达；不要让组件位移或放大。
@@ -284,14 +300,22 @@ background
 
 ## 7. 组件规范
 
+- Select、Dropdown Menu、Context Menu、Navigation Menu 统一从 `src/components/ui/` 使用项目内的 shadcn/ui 组件；业务页面不得直接拼装原生 `<select>` 或重复实现 Portal、选中标记、子菜单箭头和通用弹层样式。
+- shadcn/ui 组件负责可访问性语义、键盘交互、弹层定位与基础状态；业务样式只补充宽度、密度和具体布局，不覆盖其通用交互状态。
+- Dropdown Menu 与 Context Menu 的语义项统一使用组件 `variant`：删除、覆盖等危险操作使用红色 `destructive`，警告操作使用黄色 `warning`，成功或确认完成态使用绿色 `success`；文字与图标必须继承同一语义颜色，Hover/Focus 使用对应颜色的低透明背景。
+
 ### 7.1 AppShell
 
-- 不显示自定义顶部栏；Sidebar 248px、折叠态 45px，底部 StatusBar 28px。
+- 不显示自定义窗口标题栏；功能区支持左侧垂直与顶部水平两种布局，用户可在外观设置中持久化切换。垂直 Sidebar 248px、折叠态 45px，水平功能区使用一级入口 + 悬停或键盘聚焦展开的下拉菜单；每个菜单锚定在对应入口下方，子菜单不重复父级名称，底部 StatusBar 28px。
 - 主内容滚动与 Sidebar 滚动相互独立。
 - Sidebar 使用 `--sidebar-*`，不直接复用 Card 背景硬凑层级。
 - 当前导航使用背景 + 前景变化，不依赖左侧彩色粗条。
 - 一级功能可折叠；小工具不全部平铺。
+- 水平功能区右侧先放主题分段切换器，再放无文本的设置 SVG 图标按钮；图标按钮必须保留可访问名称与 Tooltip。
 - 设置路由替换整个主内容容器，使用独立设置导航，不继承主 Sidebar。
+- 主内容区顶部使用单例页面标签；导航到已打开页面时激活原标签，关闭活动标签后选择相邻标签，关闭全部后保留零标签空工作区。标签支持拖动排序与右键菜单，可将一个标签拆分到右侧或下方的单个辅助窗格；分屏比例通过中间分隔条在 25%–75% 范围内调整，替换或关闭分屏时必须同步释放对应页面资源。
+- 设置页不占用工作标签；退出设置时恢复进入设置前的工作页面或零标签空工作区。
+- 已打开工作标签的页面实例持续挂载，标签切换、分屏位置变化以及进入或退出设置时只切换可见性，不重新初始化页面；仅关闭对应标签或关闭全部时卸载并释放页面资源。
 
 ### 7.2 Button
 
@@ -354,6 +378,7 @@ background
 ### 7.8 Tabs / Badge / Status
 
 - Tabs 用底边或表面色表达选中，不同时使用多个强调方式。
+- 页面 Tabs 位于功能区与内容页之间，采用轻量浏览器式布局：未选中项透明并以短竖线分隔，活动项使用圆角 `--accent` 表面，图标、名称与关闭按钮保持单行；单个关闭按钮不增加独立 Hover 表面。支持键盘方向键切换、拖动排序、单个关闭及右键上下文操作，并在最右侧固定提供带可访问名称的简约 SVG“关闭全部”图标按钮。拖动标签不得激活目标标签，拖动过程的高频状态只能影响标签栏，不得触发工作页面树重渲染。
 - Badge 高度 20–24px，字号 12px，圆角 4px 或 Pill。
 - Success、Warning、Destructive、Info 分别使用对应语义令牌。
 - 状态不能只靠颜色；必须配合文字或图标。
@@ -405,6 +430,25 @@ background
 - `extra_body` 使用紧凑的参数卡片编辑键、描述、类型和默认值；默认值控件随文本、数字、布尔、JSON、单选、多选类型切换，单选和多选的候选项按行录入。
 - 默认模型必须同时用文字和 Star 图标标识；模型使用专用手柄在同一使用场景内进行可排序拖拽，拖动时整行跟随指针、相邻行实时让位，松开后持久化最终顺序。
 - JSON 与候选项编辑区使用代码字体和语义表面色；空状态说明参数按需添加，参数达到上限时明确禁用添加动作。
+- Select、DropdownMenu、ContextMenu 等 Portal 浮层统一使用 `--z-popover`，必须高于 `--z-dialog` 与 `--z-dialog-overlay`；禁止让弹窗内的供应商、模型分类或参数类型菜单落到遮罩层下方。
+
+### 7.12 提示词库
+
+- 提示词标题、搜索、分类/标签筛选、元数据管理图标按钮与“新建提示词”保持在同一水平线；工具组整体右对齐，不再使用独立带边框筛选面板。结果区采用自适应卡片 Grid，每页最多渲染 24 张卡片。
+- 卡片展示分类、标题、Markdown 源内容摘要、标签和更新时间，并固定提供复制、克隆、编辑、删除动作；复制是主复用动作，删除必须二次确认。
+- 复制提示词使用可复用的 Copy Button 提供原位反馈：图标按 `Copy → Check → Copy` 动画切换，成功态使用绿色且约 1.5 秒后复位，不再弹出成功 Toast；失败态显示红色 `CircleX` 并继续使用 Sonner Toast 说明剪贴板权限问题。
+- 卡片头部使用“分类占剩余空间、更新时间固定宽度”的两列布局；分类与标签徽标禁止参与压缩而塌成圆点，常规文本完整显示，超长文本在可用宽度内省略，多个标签自然换行。
+- 卡片 Hover/Focus 使用指针位置驱动的局部双色发光背景与 1px 发光边框。基于提示词 ID 从 Aurora、Lagoon、Citrus、Sunset、Nebula、Orchid 六种方案中稳定分配颜色、扩散半径与光源偏移；禁止用 `Math.random()` 导致切页或重渲染后跳色。
+- 指针坐标直接通过 `requestAnimationFrame` 写入当前卡片 CSS 变量，不进入 React State、不监听整个 Document，也不遍历其他卡片；克隆记录因 ID 不同自动获得新的视觉方案。
+- 发光效果只使用 `decorative-*` 语义色与 `color-mix()`，同时支持 Light/Dark；关闭 Hover 后不得残留高亮，`prefers-reduced-motion` 下不执行卡片位移。
+- 提示词正文以 Markdown 源文保存，编辑弹窗使用 Radix Tabs 切换源码编辑与渲染预览；标题、内容、分类和标签必须同批保存。
+- 提示词卡片双击打开只读 Markdown 预览；左上角拖动柄用于 Grid 排序，排序按提示词 ID 全量持久化且只移动卡片容器，正文渲染组件不得跟随指针重复渲染。分页每页最多 24 条，翻页后继续使用同一全局顺序。
+- 分类与标签使用独立快捷管理 Dialog，支持读取、新增、就地重命名和删除，并显示引用数量；删除元数据不删除提示词，只解除对应关联。
+
+### 7.13 AI 对话
+
+- 会话 Sidebar 使用有界虚拟列表；工作区标签页隐藏时同步停用测量，重新显示后按实际容器尺寸恢复并校正最大滚动偏移，禁止复用隐藏状态下的旧偏移造成列表顶部留白。
+- 模型参数选择菜单的标题与所有选项文字使用同一左边界；Radio/Checkbox 选中标记固定在右侧独立列，不得通过左侧缩进破坏文本对齐。
 
 ## 8. 交互与动效
 
@@ -418,9 +462,10 @@ background
 
 - Hover、颜色和边框使用 120ms。
 - Popover、Dialog、折叠使用 180ms。
+- 工作页面切换使用 180ms 透明度淡出/淡入，不移动内容。
 - 禁止弹性回弹、持续漂浮、页面级大位移动画。
 - 进度动画不得影响读取数据。
-- `prefers-reduced-motion: reduce` 下关闭非必要位移和缩放。
+- `prefers-reduced-motion: reduce` 下关闭非必要位移、缩放和页面淡入淡出。
 
 ## 9. 窗口与布局适配
 
@@ -430,6 +475,7 @@ background
 - 最小支持窗口：960×640。
 - 1100px 以下，Inspector 可以变为抽屉或覆盖面板。
 - Sidebar 可折叠为图标栏，但不使用移动端 Hamburger 导航。
+- 水平功能区在最小支持窗口下保持单行，工具项通过有界下拉菜单展示；菜单图标与名称使用固定图标列保持水平对齐，条目之间保留清晰间隔并提供整行 Hover/Focus 高亮。
 - 表格列不足时优先隐藏低优先级列或提供横向滚动。
 - Terminal、日志和 Diff 面板必须支持可调整分栏。
 - 不要求浏览器、多移动断点或触摸页面验收。
@@ -439,7 +485,7 @@ background
 - 所有交互元素必须可通过键盘到达。
 - Focus Ring 必须可见，禁止全局 `outline: none`。
 - 图标按钮提供 `aria-label`，纯装饰图标隐藏于辅助技术。
-- Dialog、Popover、Menu 使用 Radix 的焦点和键盘语义。
+- Dialog、Popover 使用 Radix 的焦点和键盘语义；Select 与各类 Menu 使用项目内 shadcn/ui 公共组件提供相同能力。
 - 文本、图标和状态保持足够对比度。
 - 状态不只依靠颜色。
 - 快捷键展示与实际命令注册保持一致。

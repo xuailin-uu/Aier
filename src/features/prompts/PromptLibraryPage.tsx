@@ -1,0 +1,603 @@
+import {
+  DndContext,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  arrayMove,
+  rectSortingStrategy,
+  useSortable,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import {
+  memo,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+} from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import {
+  ChevronLeft,
+  ChevronRight,
+  CopyPlus,
+  FolderCog,
+  GripVertical,
+  LoaderCircle,
+  Pencil,
+  Plus,
+  Search,
+  Tags,
+  Trash2,
+} from "lucide-react";
+import { AlertDialog } from "radix-ui";
+
+import {
+  CopyButton,
+  GlowCard,
+  GlowCardGrid,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../../components/ui";
+import {
+  commands,
+  type PromptEntry,
+  type PromptLibrary,
+} from "../../lib/ipc/bindings";
+import { commandData, promptErrorMessage } from "./ipc";
+import { PromptEditorDialog, type PromptEditorValue } from "./PromptEditorDialog";
+import { PromptMetadataDialog } from "./PromptMetadataDialog";
+import { PromptPreviewDialog } from "./PromptPreviewDialog";
+import {
+  filterPrompts,
+  promptContentExcerpt,
+  promptPaginationItems,
+} from "./prompt-library";
+
+const promptLibraryQueryKey = ["prompts", "library"] as const;
+const promptPageSize = 24;
+
+type Notice = {
+  kind: "error" | "success";
+  text: string;
+};
+
+export function PromptLibraryPage() {
+  const queryClient = useQueryClient();
+  const libraryQuery = useQuery({
+    queryKey: promptLibraryQueryKey,
+    queryFn: () => commandData(commands.listPromptLibrary()),
+  });
+  const library = libraryQuery.data ?? emptyLibrary;
+  const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
+  const [categoryId, setCategoryId] = useState("");
+  const [tagId, setTagId] = useState("");
+  const [page, setPage] = useState(0);
+  const [editor, setEditor] = useState<PromptEntry | "new" | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<PromptEntry | null>(null);
+  const [metadataKind, setMetadataKind] = useState<"category" | "tag" | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<PromptEntry | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [reordering, setReordering] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+  );
+
+  useEffect(
+    () => () => {
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    },
+    [],
+  );
+
+  useEffect(() => setPage(0), [deferredQuery, categoryId, tagId]);
+
+  const filteredPrompts = useMemo(
+    () => filterPrompts(library.prompts, { query: deferredQuery, categoryId, tagId }),
+    [categoryId, deferredQuery, library.prompts, tagId],
+  );
+  const pageCount = Math.max(1, Math.ceil(filteredPrompts.length / promptPageSize));
+  const safePage = Math.min(page, pageCount - 1);
+  const visiblePrompts = filteredPrompts.slice(
+    safePage * promptPageSize,
+    (safePage + 1) * promptPageSize,
+  );
+  const categoryCounts = useMemo(
+    () => countPromptMetadata(library.prompts, "category"),
+    [library.prompts],
+  );
+  const tagCounts = useMemo(
+    () => countPromptMetadata(library.prompts, "tag"),
+    [library.prompts],
+  );
+  const visiblePromptIds = useMemo(
+    () => visiblePrompts.map((prompt) => prompt.id),
+    [visiblePrompts],
+  );
+  const paginationItems = useMemo(
+    () => promptPaginationItems(safePage, pageCount),
+    [pageCount, safePage],
+  );
+
+  const showNotice = (nextNotice: Notice) => {
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    setNotice(nextNotice);
+    noticeTimerRef.current = window.setTimeout(() => {
+      noticeTimerRef.current = null;
+      setNotice(null);
+    }, 2_600);
+  };
+
+  const refreshLibrary = async () => {
+    await queryClient.invalidateQueries({ queryKey: promptLibraryQueryKey });
+  };
+
+  const savePrompt = async (value: PromptEditorValue) => {
+    const current = editor;
+    if (current === null) return;
+    setBusyAction("editor");
+    try {
+      if (current === "new") {
+        await commandData(commands.createPrompt(value));
+      } else {
+        await commandData(commands.updatePrompt({ promptId: current.id, ...value }));
+      }
+      await refreshLibrary();
+      setEditor(null);
+      showNotice({ kind: "success", text: current === "new" ? "提示词已创建" : "提示词已更新" });
+    } catch (error) {
+      throw new Error(promptErrorMessage(error));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const clonePrompt = async (prompt: PromptEntry) => {
+    if (busyAction) return;
+    setBusyAction(`clone:${prompt.id}`);
+    try {
+      await commandData(commands.clonePrompt({ promptId: prompt.id }));
+      await refreshLibrary();
+      showNotice({ kind: "success", text: `已克隆“${prompt.title}”` });
+    } catch (error) {
+      showNotice({ kind: "error", text: promptErrorMessage(error) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const deletePrompt = async () => {
+    if (!deleteTarget || busyAction) return;
+    setBusyAction(`delete:${deleteTarget.id}`);
+    try {
+      await commandData(commands.deletePrompt({ promptId: deleteTarget.id }));
+      const title = deleteTarget.title;
+      setDeleteTarget(null);
+      await refreshLibrary();
+      showNotice({ kind: "success", text: `已删除“${title}”` });
+    } catch (error) {
+      showNotice({ kind: "error", text: promptErrorMessage(error) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const reorderPrompts = async ({ active, over }: DragEndEvent) => {
+    if (!over || active.id === over.id || reordering) return;
+    const previous = queryClient.getQueryData<PromptLibrary>(promptLibraryQueryKey);
+    if (!previous) return;
+    const fromIndex = previous.prompts.findIndex((prompt) => prompt.id === active.id);
+    const toIndex = previous.prompts.findIndex((prompt) => prompt.id === over.id);
+    if (fromIndex < 0 || toIndex < 0) return;
+
+    const reorderedPrompts = arrayMove(previous.prompts, fromIndex, toIndex);
+    queryClient.setQueryData<PromptLibrary>(promptLibraryQueryKey, {
+      ...previous,
+      prompts: reorderedPrompts,
+    });
+    setReordering(true);
+    try {
+      await commandData(commands.reorderPrompts({
+        promptIds: reorderedPrompts.map((prompt) => prompt.id),
+      }));
+    } catch (error) {
+      queryClient.setQueryData(promptLibraryQueryKey, previous);
+      showNotice({ kind: "error", text: promptErrorMessage(error) });
+    } finally {
+      setReordering(false);
+    }
+  };
+
+  const metadataCallbacks = metadataKind === "category"
+    ? {
+        onCreate: async (name: string) => {
+          await commandData(commands.createPromptCategory({ name }));
+          await refreshLibrary();
+        },
+        onUpdate: async (id: string, name: string) => {
+          await commandData(commands.updatePromptCategory({ categoryId: id, name }));
+          await refreshLibrary();
+        },
+        onDelete: async (id: string) => {
+          await commandData(commands.deletePromptCategory({ categoryId: id }));
+          if (categoryId === id) setCategoryId("");
+          await refreshLibrary();
+        },
+      }
+    : {
+        onCreate: async (name: string) => {
+          await commandData(commands.createPromptTag({ name }));
+          await refreshLibrary();
+        },
+        onUpdate: async (id: string, name: string) => {
+          await commandData(commands.updatePromptTag({ tagId: id, name }));
+          await refreshLibrary();
+        },
+        onDelete: async (id: string) => {
+          await commandData(commands.deletePromptTag({ tagId: id }));
+          if (tagId === id) setTagId("");
+          await refreshLibrary();
+        },
+      };
+
+  return (
+    <section className="prompt-library-page" aria-labelledby="prompt-library-title">
+      <header className="prompt-library-heading">
+        <h1 id="prompt-library-title">提示词</h1>
+        <div className="prompt-library-toolbar" aria-label="搜索与筛选提示词">
+          <label className="prompt-search-field">
+            <span className="sr-only">搜索提示词</span>
+            <Search size={16} aria-hidden="true" />
+            <input
+              type="search"
+              placeholder="搜索提示词"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </label>
+          <Select value={categoryId || "all"} onValueChange={(value) => setCategoryId(value === "all" ? "" : value)}>
+            <SelectTrigger className="prompt-library-filter" aria-label="按分类筛选">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部分类</SelectItem>
+            {library.categories.map((category) => (
+              <SelectItem value={category.id} key={category.id}>
+                {category.name}（{categoryCounts.get(category.id) ?? 0}）
+              </SelectItem>
+            ))}
+            </SelectContent>
+          </Select>
+          <Select value={tagId || "all"} onValueChange={(value) => setTagId(value === "all" ? "" : value)}>
+            <SelectTrigger className="prompt-library-filter" aria-label="按标签筛选">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部标签</SelectItem>
+            {library.tags.map((tag) => (
+              <SelectItem value={tag.id} key={tag.id}>
+                {tag.name}（{tagCounts.get(tag.id) ?? 0}）
+              </SelectItem>
+            ))}
+            </SelectContent>
+          </Select>
+          <button className="icon-button" type="button" aria-label="管理分类" title="管理分类" onClick={() => setMetadataKind("category")}>
+            <FolderCog size={15} aria-hidden="true" />
+          </button>
+          <button className="icon-button" type="button" aria-label="管理标签" title="管理标签" onClick={() => setMetadataKind("tag")}>
+            <Tags size={15} aria-hidden="true" />
+          </button>
+          <button className="button button--primary prompt-library-create" type="button" aria-label="新建提示词" title="新建提示词" onClick={() => setEditor("new")}>
+            <Plus size={15} aria-hidden="true" />
+            <span>新建提示词</span>
+          </button>
+        </div>
+      </header>
+
+      <div className="prompt-library-summary" aria-live="polite">
+        <span>共 {library.prompts.length} 条</span>
+        {(query || categoryId || tagId) && <span>筛选结果 {filteredPrompts.length} 条</span>}
+      </div>
+
+      {notice && (
+        <div
+          className={`prompt-library-notice prompt-library-notice--${notice.kind}`}
+          role={notice.kind === "error" ? "alert" : "status"}
+        >
+          {notice.text}
+        </div>
+      )}
+
+      {libraryQuery.isLoading ? (
+        <div className="prompt-library-state">
+          <LoaderCircle className="is-spinning" size={20} aria-hidden="true" />
+          正在读取提示词…
+        </div>
+      ) : libraryQuery.isError ? (
+        <div className="prompt-library-state prompt-library-state--error">
+          <p>{promptErrorMessage(libraryQuery.error)}</p>
+          <button className="button button--secondary" type="button" onClick={() => void libraryQuery.refetch()}>
+            重新加载
+          </button>
+        </div>
+      ) : visiblePrompts.length > 0 ? (
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragEnd={(event) => void reorderPrompts(event)}
+        >
+          <SortableContext items={visiblePromptIds} strategy={rectSortingStrategy}>
+            <GlowCardGrid className="prompt-card-grid">
+              {visiblePrompts.map((prompt) => (
+                <SortablePromptCard
+                  busy={busyAction !== null || reordering}
+                  prompt={prompt}
+                  key={prompt.id}
+                  onClone={() => void clonePrompt(prompt)}
+                  onDelete={() => setDeleteTarget(prompt)}
+                  onEdit={() => setEditor(prompt)}
+                  onPreview={() => setPreviewTarget(prompt)}
+                />
+              ))}
+            </GlowCardGrid>
+          </SortableContext>
+        </DndContext>
+      ) : (
+        <div className="prompt-library-state">
+          <Search size={22} aria-hidden="true" />
+          <strong>{library.prompts.length === 0 ? "还没有提示词" : "没有匹配的提示词"}</strong>
+          <p>{library.prompts.length === 0 ? "创建第一条 Markdown 提示词开始整理。" : "尝试调整关键词、分类或标签。"}</p>
+        </div>
+      )}
+
+      {filteredPrompts.length > promptPageSize && (
+        <nav className="prompt-pagination" aria-label="提示词分页">
+          <button
+            className="icon-button"
+            type="button"
+            aria-label="上一页"
+            disabled={safePage === 0}
+            onClick={() => setPage((current) => Math.max(0, current - 1))}
+          >
+            <ChevronLeft size={16} aria-hidden="true" />
+          </button>
+          <span className="prompt-pagination__summary">
+            第 {safePage + 1} / {pageCount} 页 · {safePage * promptPageSize + 1}–{Math.min((safePage + 1) * promptPageSize, filteredPrompts.length)} 条
+          </span>
+          <div className="prompt-pagination__pages" aria-label="选择页码">
+            {paginationItems.map((item) => typeof item === "number" ? (
+              <button
+                className={`prompt-pagination__page${item === safePage ? " is-active" : ""}`}
+                type="button"
+                aria-current={item === safePage ? "page" : undefined}
+                aria-label={`第 ${item + 1} 页`}
+                key={item}
+                onClick={() => setPage(item)}
+              >
+                {item + 1}
+              </button>
+            ) : (
+              <span className="prompt-pagination__ellipsis" aria-hidden="true" key={item}>…</span>
+            ))}
+          </div>
+          <button
+            className="icon-button"
+            type="button"
+            aria-label="下一页"
+            disabled={safePage >= pageCount - 1}
+            onClick={() => setPage((current) => Math.min(pageCount - 1, current + 1))}
+          >
+            <ChevronRight size={16} aria-hidden="true" />
+          </button>
+        </nav>
+      )}
+
+      <PromptEditorDialog
+        busy={busyAction === "editor"}
+        categories={library.categories}
+        open={editor !== null}
+        prompt={editor === "new" ? null : editor}
+        tags={library.tags}
+        onOpenChange={(open) => {
+          if (!open && busyAction !== "editor") setEditor(null);
+        }}
+        onSubmit={savePrompt}
+      />
+
+      <PromptPreviewDialog
+        open={previewTarget !== null}
+        prompt={previewTarget}
+        onOpenChange={(open) => {
+          if (!open) setPreviewTarget(null);
+        }}
+      />
+
+      {metadataKind && (
+        <PromptMetadataDialog
+          counts={metadataKind === "category" ? categoryCounts : tagCounts}
+          items={metadataKind === "category" ? library.categories : library.tags}
+          kind={metadataKind}
+          open
+          onOpenChange={(open) => {
+            if (!open) setMetadataKind(null);
+          }}
+          {...metadataCallbacks}
+        />
+      )}
+
+      <AlertDialog.Root
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !busyAction?.startsWith("delete:")) setDeleteTarget(null);
+        }}
+      >
+        <AlertDialog.Portal>
+          <AlertDialog.Overlay className="dialog-overlay" />
+          <AlertDialog.Content className="dialog-content dialog-content--small">
+            <AlertDialog.Title>删除提示词</AlertDialog.Title>
+            <AlertDialog.Description>
+              确定删除“{deleteTarget?.title}”吗？此操作不会影响分类和标签。
+            </AlertDialog.Description>
+            <div className="dialog-actions">
+              <AlertDialog.Cancel className="button button--secondary" disabled={busyAction !== null}>
+                取消
+              </AlertDialog.Cancel>
+              <AlertDialog.Action
+                className="button button--destructive"
+                disabled={busyAction !== null}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void deletePrompt();
+                }}
+              >
+                删除
+              </AlertDialog.Action>
+            </div>
+          </AlertDialog.Content>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
+    </section>
+  );
+}
+
+type PromptCardProps = {
+  busy: boolean;
+  onClone: () => void;
+  onDelete: () => void;
+  onEdit: () => void;
+  onPreview: () => void;
+  prompt: PromptEntry;
+};
+
+function SortablePromptCard(props: PromptCardProps) {
+  const {
+    attributes,
+    isDragging,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+  } = useSortable({ id: props.prompt.id, disabled: props.busy });
+  const style: CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    zIndex: isDragging ? 3 : undefined,
+  };
+
+  return (
+    <div
+      className={`prompt-card-sortable${isDragging ? " is-dragging" : ""}`}
+      ref={setNodeRef}
+      style={style}
+    >
+      <button
+        className="prompt-card__drag-handle"
+        type="button"
+        disabled={props.busy}
+        aria-label={`拖动“${props.prompt.title}”调整排序`}
+        title="拖动排序"
+        {...attributes}
+        {...listeners}
+      >
+        <GripVertical size={15} aria-hidden="true" />
+      </button>
+      <PromptCard {...props} />
+    </div>
+  );
+}
+
+const PromptCard = memo(function PromptCard({
+  busy,
+  onClone,
+  onDelete,
+  onEdit,
+  onPreview,
+  prompt,
+}: PromptCardProps) {
+  const visibleTags = prompt.tags.slice(0, 4);
+  const handleDoubleClick = (event: MouseEvent<HTMLElement>) => {
+    if (event.target instanceof Element && event.target.closest("button")) return;
+    onPreview();
+  };
+  return (
+    <GlowCard
+      className="prompt-card"
+      glowSeed={prompt.id}
+      title="双击预览提示词"
+      onDoubleClick={handleDoubleClick}
+    >
+      <div className="prompt-card__glow" aria-hidden="true" />
+      <header className="prompt-card__header">
+        <div className="prompt-card__category-wrap">
+          <span className="prompt-card__category">{prompt.category?.name ?? "未分类"}</span>
+        </div>
+        <span className="prompt-card__date">{formatUpdatedAt(prompt.updatedAt)}</span>
+      </header>
+      <div className="prompt-card__body">
+        <h2 title={prompt.title}>{prompt.title}</h2>
+        <pre>{promptContentExcerpt(prompt.content)}</pre>
+      </div>
+      <div className="prompt-card__tags" aria-label="提示词标签">
+        {visibleTags.map((tag) => <span key={tag.id}>#{tag.name}</span>)}
+        {prompt.tags.length > visibleTags.length && <span>+{prompt.tags.length - visibleTags.length}</span>}
+      </div>
+      <footer className="prompt-card__actions">
+        <CopyButton
+          className="prompt-card__copy"
+          disabled={busy}
+          text={prompt.content}
+          onCopyError={() => {
+            toast.error("复制失败", {
+              description: "无法写入剪贴板，请检查系统权限",
+            });
+          }}
+        />
+        <button className="icon-button" type="button" aria-label={`克隆${prompt.title}`} title="克隆" disabled={busy} onClick={onClone}>
+          <CopyPlus size={15} aria-hidden="true" />
+        </button>
+        <button className="icon-button" type="button" aria-label={`编辑${prompt.title}`} title="编辑" disabled={busy} onClick={onEdit}>
+          <Pencil size={15} aria-hidden="true" />
+        </button>
+        <button className="icon-button" type="button" aria-label={`删除${prompt.title}`} title="删除" disabled={busy} onClick={onDelete}>
+          <Trash2 size={15} aria-hidden="true" />
+        </button>
+      </footer>
+    </GlowCard>
+  );
+});
+
+function countPromptMetadata(
+  prompts: readonly PromptEntry[],
+  kind: "category" | "tag",
+): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  for (const prompt of prompts) {
+    const ids = kind === "category"
+      ? prompt.category ? [prompt.category.id] : []
+      : prompt.tags.map((tag) => tag.id);
+    for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function formatUpdatedAt(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "刚刚更新";
+  return new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" }).format(date);
+}
+
+const emptyLibrary: PromptLibrary = { prompts: [], categories: [], tags: [] };

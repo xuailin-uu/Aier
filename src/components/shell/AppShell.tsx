@@ -1,18 +1,17 @@
-import { useLayoutEffect, useState } from "react";
-import {
-  CheckCircle2,
-  ChevronRight,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Settings,
-} from "lucide-react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { useLayoutEffect, type ReactNode } from "react";
+import { CheckCircle2, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Outlet, useLocation } from "react-router-dom";
 
 import { useUiStore, type ThemePreference } from "../../stores/ui-store";
-import { navigationGroups, routeLabels, workbenchItem } from "./navigation";
-import { ThemeSwitcher } from "./ThemeSwitcher";
+import { routeLabels } from "../../lib/workspace-navigation";
+import { PrimaryNavigation } from "./PrimaryNavigation";
+import { WorkspaceTabs } from "./WorkspaceTabs";
 
 type ResolvedTheme = Exclude<ThemePreference, "system">;
+
+type AppShellProps = {
+  renderWorkspaceRoute: (path: string) => ReactNode;
+};
 
 function resolveTheme(theme: ThemePreference, media: MediaQueryList): ResolvedTheme {
   if (theme === "system") {
@@ -39,134 +38,47 @@ function useApplyTheme(): void {
   }, [theme]);
 }
 
-export function AppShell() {
+export function AppShell({ renderWorkspaceRoute }: AppShellProps) {
   const location = useLocation();
   const currentLabel = routeLabels.get(location.pathname) ?? "工作台";
   const isSettingsRoute = location.pathname.startsWith("/settings");
+  const navigationLayout = useUiStore((state) => state.navigationLayout);
   const sidebarCollapsed = useUiStore((state) => state.sidebarCollapsed);
   const setSidebarCollapsed = useUiStore((state) => state.setSidebarCollapsed);
   useApplyTheme();
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
-    ai: true,
-    terminal: true,
-    system: true,
-  });
 
-  const toggleGroup = (groupId: string) => {
-    if (sidebarCollapsed) {
-      setSidebarCollapsed(false);
-      setExpandedGroups((current) => ({ ...current, [groupId]: true }));
-      return;
-    }
-
-    setExpandedGroups((current) => ({
-      ...current,
-      [groupId]: !current[groupId],
-    }));
-  };
+  const bodyClassName = isSettingsRoute
+    ? "app-body app-body--settings"
+    : navigationLayout === "horizontal"
+      ? "app-body app-body--horizontal"
+      : "app-body";
 
   return (
     <div className="app-shell">
-      <div className={isSettingsRoute ? "app-body app-body--settings" : "app-body"}>
-        {!isSettingsRoute && (
-          <aside className={sidebarCollapsed ? "sidebar sidebar--collapsed" : "sidebar"}>
-          <nav className="sidebar__navigation" aria-label="主功能">
-            <NavLink
-              className={({ isActive }) =>
-                isActive
-                  ? "navigation-item navigation-item--workbench is-active"
-                  : "navigation-item navigation-item--workbench"
-              }
-              to={workbenchItem.path}
-              title={sidebarCollapsed ? workbenchItem.label : undefined}
+      <div className={bodyClassName}>
+        {!isSettingsRoute && <PrimaryNavigation layout={navigationLayout} />}
+
+        <WorkspaceTabs
+          key="workspace"
+          hidden={isSettingsRoute}
+          renderWorkspaceRoute={renderWorkspaceRoute}
+        />
+
+        {isSettingsRoute && (
+          <div className="workspace-shell workspace-shell--settings">
+            <main
+              className="content-area content-area--settings"
+              id="workspace-content"
+              tabIndex={-1}
             >
-              <workbenchItem.icon size={17} aria-hidden="true" />
-              {!sidebarCollapsed && <span>{workbenchItem.label}</span>}
-            </NavLink>
-
-            {navigationGroups.map((group) => {
-              const isExpanded = Boolean(expandedGroups[group.id]);
-              const containsActiveRoute = group.children.some(
-                (item) => item.path === location.pathname,
-              );
-
-              return (
-                <div className="navigation-group" key={group.id}>
-                  <button
-                    className={
-                      containsActiveRoute
-                        ? "navigation-item navigation-group__trigger has-active-child"
-                        : "navigation-item navigation-group__trigger"
-                    }
-                    type="button"
-                    aria-expanded={!sidebarCollapsed && isExpanded}
-                    aria-controls={`navigation-group-${group.id}`}
-                    title={sidebarCollapsed ? group.label : undefined}
-                    onClick={() => toggleGroup(group.id)}
-                  >
-                    <group.icon size={17} aria-hidden="true" />
-                    {!sidebarCollapsed && (
-                      <>
-                        <span>{group.label}</span>
-                        <ChevronRight
-                          className={isExpanded ? "chevron is-expanded" : "chevron"}
-                          size={15}
-                          aria-hidden="true"
-                        />
-                      </>
-                    )}
-                  </button>
-
-                  {!sidebarCollapsed && isExpanded && (
-                    <div className="navigation-group__children" id={`navigation-group-${group.id}`}>
-                      {group.children.map((item) => (
-                        <NavLink
-                          className={({ isActive }) =>
-                            isActive
-                              ? "navigation-item navigation-item--child is-active"
-                              : "navigation-item navigation-item--child"
-                          }
-                          to={item.path}
-                          key={item.path}
-                        >
-                          <item.icon size={15} aria-hidden="true" />
-                          <span>{item.label}</span>
-                        </NavLink>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </nav>
-
-          <div className="sidebar__footer">
-            <NavLink
-              className={({ isActive }) =>
-                isActive ? "sidebar-action is-active" : "sidebar-action"
-              }
-              to="/settings"
-              aria-label="打开系统自定义设置"
-              title={sidebarCollapsed ? "设置" : undefined}
-            >
-              <Settings size={17} aria-hidden="true" />
-              {!sidebarCollapsed && <span>设置</span>}
-            </NavLink>
-            <ThemeSwitcher />
+              <Outlet />
+            </main>
           </div>
-          </aside>
         )}
-
-        <main
-          className={isSettingsRoute ? "content-area content-area--settings" : "content-area"}
-          tabIndex={-1}
-        >
-          <Outlet />
-        </main>
       </div>
 
       <footer className="bottom-status-bar" aria-label="应用状态栏">
-        {!isSettingsRoute && (
+        {!isSettingsRoute && navigationLayout === "vertical" && (
           <button
             className="icon-button bottom-status-bar__toggle"
             type="button"

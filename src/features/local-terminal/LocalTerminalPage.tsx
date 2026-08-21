@@ -11,7 +11,6 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import {
   Check,
-  ChevronRight,
   Files,
   LayoutGrid,
   PanelRightClose,
@@ -21,8 +20,17 @@ import {
   TerminalSquare,
   X,
 } from "lucide-react";
-import { ContextMenu } from "radix-ui";
 
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger,
+} from "../../components/ui";
 import { commands } from "../../lib/ipc/bindings";
 import type {
   DirectoryEntry,
@@ -228,8 +236,8 @@ export function LocalTerminalPage() {
               !overviewOpen && tab.id === workspace.activeTabId ? "is-active" : "",
             ].filter(Boolean).join(" ");
             return (
-              <ContextMenu.Root key={tab.id}>
-                <ContextMenu.Trigger asChild>
+              <ContextMenu key={tab.id}>
+                <ContextMenuTrigger asChild>
                   <div
                     className={tabClasses}
                     onContextMenu={() => dispatch({ type: "activateTab", tabId: tab.id })}
@@ -256,11 +264,9 @@ export function LocalTerminalPage() {
                       <X size={14} />
                     </button>
                   </div>
-                </ContextMenu.Trigger>
-                <ContextMenu.Portal>
-                  <ContextMenu.Content className="context-menu">
-                    <ContextMenu.Item
-                      className="context-menu__item"
+                </ContextMenuTrigger>
+                  <ContextMenuContent>
+                    <ContextMenuItem
                       disabled={tab.panes.length >= 2 || !tabPane}
                       onSelect={() =>
                         tabPane && dispatch({
@@ -272,49 +278,42 @@ export function LocalTerminalPage() {
                       }
                     >
                       <SplitSquareHorizontal size={14} />分屏
-                    </ContextMenu.Item>
+                    </ContextMenuItem>
                     {tab.panes.length > 1 && tabPane && (
-                      <ContextMenu.Item
-                        className="context-menu__item"
+                      <ContextMenuItem
                         onSelect={() => dispatch({ type: "closePane", tabId: tab.id, paneId: tabPane.id })}
                       >
                         <X size={14} />关闭当前分屏
-                      </ContextMenu.Item>
+                      </ContextMenuItem>
                     )}
-                    <ContextMenu.Separator />
-                    <ContextMenu.Item className="context-menu__item" onSelect={() => setRenameTab(tab)}>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem onSelect={() => setRenameTab(tab)}>
                       重命名
-                    </ContextMenu.Item>
-                    <ContextMenu.Sub>
-                      <ContextMenu.SubTrigger className="context-menu__item">
-                        标签颜色 <ChevronRight className="context-menu__chevron" size={13} />
-                      </ContextMenu.SubTrigger>
-                      <ContextMenu.Portal>
-                        <ContextMenu.SubContent className="context-menu context-menu--colors">
+                    </ContextMenuItem>
+                    <ContextMenuSub>
+                      <ContextMenuSubTrigger>标签颜色</ContextMenuSubTrigger>
+                        <ContextMenuSubContent className="terminal-color-menu">
                           {sessionColors.map((color) => (
-                            <ContextMenu.Item
-                              className="context-menu__item"
+                            <ContextMenuItem
                               key={color}
                               onSelect={() => dispatch({ type: "setTabColor", tabId: tab.id, color })}
                             >
                               <span className={`session-color-swatch terminal-tab--${color}`} aria-hidden="true" />
                               {sessionColorLabels[color]}
-                              {tab.color === color && <Check className="context-menu__check" size={13} />}
-                            </ContextMenu.Item>
+                              {tab.color === color && <Check className="ml-auto" size={13} />}
+                            </ContextMenuItem>
                           ))}
-                        </ContextMenu.SubContent>
-                      </ContextMenu.Portal>
-                    </ContextMenu.Sub>
-                    <ContextMenu.Separator />
-                    <ContextMenu.Item
-                      className="context-menu__item is-destructive"
+                        </ContextMenuSubContent>
+                    </ContextMenuSub>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem
+                      variant="destructive"
                       onSelect={() => dispatch({ type: "closeTab", tabId: tab.id })}
                     >
                       关闭标签
-                    </ContextMenu.Item>
-                  </ContextMenu.Content>
-                </ContextMenu.Portal>
-              </ContextMenu.Root>
+                    </ContextMenuItem>
+                  </ContextMenuContent>
+              </ContextMenu>
             );
           })}
           <button className="terminal-tabs__new" type="button" title="新建标签" onClick={() => setNewSessionOpen(true)}>

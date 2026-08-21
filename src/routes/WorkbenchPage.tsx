@@ -3,7 +3,7 @@ import { Clock3, Command, ShieldCheck, Wrench } from "lucide-react";
 const overviewItems = [
   {
     title: "常用工具",
-    description: "从左侧功能区进入 AI、终端与系统工具。",
+    description: "从功能区进入 AI、终端与系统工具。",
     icon: Wrench,
   },
   {
