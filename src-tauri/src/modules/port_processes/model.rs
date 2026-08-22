@@ -14,6 +14,7 @@ pub struct ProcessRecord {
     pub name: String,
     pub command: Option<String>,
     pub executable_path: Option<String>,
+    pub application_icon_key: Option<String>,
     pub project_path: Option<String>,
     pub project_path_source: Option<String>,
     pub access_limited: bool,
@@ -33,6 +34,7 @@ pub struct ListenerRecord {
 pub struct SourceCollection {
     pub processes: Vec<ProcessRecord>,
     pub listeners: Vec<ListenerRecord>,
+    pub application_icons: std::collections::HashMap<String, String>,
     pub truncated: bool,
 }
 

@@ -10,8 +10,13 @@ mod implementation {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
 
+    use base64::Engine as _;
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind};
     use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WAIT_TIMEOUT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, HGDIOBJ, SelectObject,
+    };
     use windows::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP_STATE_LISTEN, MIB_TCP6ROW_OWNER_PID,
         MIB_TCPROW_OWNER_PID, MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
@@ -27,9 +32,10 @@ mod implementation {
         PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
         WaitForSingleObject,
     };
-    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::Shell::{ExtractIconExW, ShellExecuteW};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, PostMessageW, SW_SHOWNORMAL, WM_CLOSE,
+        DI_NORMAL, DestroyIcon, DrawIconEx, EnumWindows, GetWindowThreadProcessId, HICON,
+        PostMessageW, SW_SHOWNORMAL, WM_CLOSE,
     };
     use windows::core::{BOOL, PCWSTR, PWSTR};
 
@@ -40,9 +46,35 @@ mod implementation {
     const MAX_PROCESSES: usize = 16_384;
     const MAX_LISTENERS: usize = 4_096;
     const MAX_COMMAND_BYTES: usize = 8 * 1024;
+    const MAX_APPLICATION_ICONS: usize = 128;
+    const APPLICATION_ICON_SIZE: i32 = 32;
     const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
-    pub fn collect_windows() -> AppResult<SourceCollection> {
+    #[derive(Default)]
+    pub struct ApplicationIconCache {
+        entries: HashMap<String, Option<String>>,
+    }
+
+    impl ApplicationIconCache {
+        pub fn clear(&mut self) {
+            self.entries.clear();
+        }
+
+        fn resolve(&mut self, path: &str) -> Option<(String, String)> {
+            let key = path.replace('/', "\\").to_lowercase();
+            if let Some(data_url) = self.entries.get(&key) {
+                return data_url.clone().map(|data_url| (key, data_url));
+            }
+            if self.entries.len() >= MAX_APPLICATION_ICONS {
+                return None;
+            }
+            let data_url = extract_application_icon(path);
+            self.entries.insert(key.clone(), data_url.clone());
+            data_url.map(|data_url| (key, data_url))
+        }
+    }
+
+    pub fn collect_windows(icon_cache: &mut ApplicationIconCache) -> AppResult<SourceCollection> {
         let refresh = ProcessRefreshKind::nothing()
             .with_cmd(UpdateKind::Always)
             .with_cwd(UpdateKind::Always)
@@ -85,6 +117,7 @@ mod implementation {
                 name: process.name().to_string_lossy().into_owned(),
                 command: (!command.is_empty()).then_some(command),
                 executable_path,
+                application_icon_key: None,
                 project_path,
                 project_path_source,
                 access_limited,
@@ -101,10 +134,12 @@ mod implementation {
             listeners.truncate(MAX_LISTENERS);
             truncated = true;
         }
+        let application_icons = populate_application_icons(&mut processes, &listeners, icon_cache);
 
         Ok(SourceCollection {
             processes,
             listeners,
+            application_icons,
             truncated,
         })
     }
@@ -337,6 +372,187 @@ mod implementation {
         path.to_string_lossy().into_owned()
     }
 
+    fn populate_application_icons(
+        processes: &mut [ProcessRecord],
+        listeners: &[ListenerRecord],
+        cache: &mut ApplicationIconCache,
+    ) -> HashMap<String, String> {
+        let listener_owners = listeners
+            .iter()
+            .map(|listener| listener.owner_key.as_str())
+            .collect::<HashSet<_>>();
+        let mut icons = HashMap::new();
+        for process in processes {
+            if !listener_owners.contains(process.key.as_str()) {
+                continue;
+            }
+            let Some(path) = process.executable_path.as_deref() else {
+                continue;
+            };
+            let Some((key, data_url)) = cache.resolve(path) else {
+                continue;
+            };
+            process.application_icon_key = Some(key.clone());
+            icons.entry(key).or_insert(data_url);
+        }
+        icons
+    }
+
+    fn extract_application_icon(path: &str) -> Option<String> {
+        let wide = std::ffi::OsStr::new(path)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>();
+        let mut icon = HICON::default();
+        // SAFETY: the executable path is NUL terminated and `icon` remains writable for the call.
+        let extracted =
+            unsafe { ExtractIconExW(PCWSTR(wide.as_ptr()), 0, None, Some(&mut icon), 1) };
+        if extracted == 0 || icon.is_invalid() {
+            return None;
+        }
+        let result = encode_icon_as_bmp_data_url(icon);
+        // SAFETY: ExtractIconExW returned ownership of this icon handle.
+        if let Err(error) = unsafe { DestroyIcon(icon) } {
+            tracing::debug!(%error, "failed to release extracted process icon");
+        }
+        result
+    }
+
+    fn encode_icon_as_bmp_data_url(icon: HICON) -> Option<String> {
+        let black = render_icon(icon, 0)?;
+        let white = render_icon(icon, 255)?;
+        let mut pixels = Vec::with_capacity(black.len());
+        for (black, white) in black.chunks_exact(4).zip(white.chunks_exact(4)) {
+            let background_delta = (0..3)
+                .map(|index| white[index].saturating_sub(black[index]))
+                .max()
+                .unwrap_or(255);
+            let alpha = 255u8.saturating_sub(background_delta);
+            for channel in black.iter().take(3) {
+                let value = if alpha == 0 {
+                    0
+                } else {
+                    ((u16::from(*channel) * 255 + u16::from(alpha) / 2) / u16::from(alpha)).min(255)
+                        as u8
+                };
+                pixels.push(value);
+            }
+            pixels.push(alpha);
+        }
+
+        let dib_header_size = 108u32;
+        let pixel_offset = 14u32 + dib_header_size;
+        let file_size = pixel_offset.saturating_add(pixels.len() as u32);
+        let mut bmp = Vec::with_capacity(file_size as usize);
+        bmp.extend_from_slice(b"BM");
+        push_u32(&mut bmp, file_size);
+        push_u16(&mut bmp, 0);
+        push_u16(&mut bmp, 0);
+        push_u32(&mut bmp, pixel_offset);
+        push_u32(&mut bmp, dib_header_size);
+        push_i32(&mut bmp, APPLICATION_ICON_SIZE);
+        push_i32(&mut bmp, -APPLICATION_ICON_SIZE);
+        push_u16(&mut bmp, 1);
+        push_u16(&mut bmp, 32);
+        push_u32(&mut bmp, 3); // BI_BITFIELDS
+        push_u32(&mut bmp, pixels.len() as u32);
+        push_i32(&mut bmp, 0);
+        push_i32(&mut bmp, 0);
+        push_u32(&mut bmp, 0);
+        push_u32(&mut bmp, 0);
+        push_u32(&mut bmp, 0x00ff_0000);
+        push_u32(&mut bmp, 0x0000_ff00);
+        push_u32(&mut bmp, 0x0000_00ff);
+        push_u32(&mut bmp, 0xff00_0000);
+        push_u32(&mut bmp, 0x7352_4742); // LCS_sRGB
+        bmp.resize(pixel_offset as usize, 0);
+        bmp.extend_from_slice(&pixels);
+        Some(format!(
+            "data:image/bmp;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bmp)
+        ))
+    }
+
+    fn render_icon(icon: HICON, background: u8) -> Option<Vec<u8>> {
+        // SAFETY: the created DC and bitmap are released before returning from this function.
+        let dc = unsafe { CreateCompatibleDC(None) };
+        if dc.is_invalid() {
+            return None;
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: APPLICATION_ICON_SIZE,
+                biHeight: -APPLICATION_ICON_SIZE,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                biSizeImage: (APPLICATION_ICON_SIZE * APPLICATION_ICON_SIZE * 4) as u32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut::<c_void>();
+        // SAFETY: `info` is initialized and `bits` is a valid output pointer.
+        let bitmap = match unsafe {
+            CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+        } {
+            Ok(bitmap) => bitmap,
+            Err(error) => {
+                tracing::debug!(%error, "failed to allocate process icon bitmap");
+                // SAFETY: `dc` is owned by this function.
+                let _ = unsafe { DeleteDC(dc) };
+                return None;
+            }
+        };
+        // SAFETY: the bitmap is compatible with `dc` and both handles remain live.
+        let previous = unsafe { SelectObject(dc, HGDIOBJ::from(bitmap)) };
+        let byte_len = (APPLICATION_ICON_SIZE * APPLICATION_ICON_SIZE * 4) as usize;
+        if bits.is_null() || previous.is_invalid() {
+            // SAFETY: these handles are owned by this function.
+            let _ = unsafe { DeleteObject(HGDIOBJ::from(bitmap)) };
+            let _ = unsafe { DeleteDC(dc) };
+            return None;
+        }
+        // SAFETY: CreateDIBSection allocated `byte_len` writable bytes for a 32-bit bitmap.
+        let buffer = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u8>(), byte_len) };
+        for pixel in buffer.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[background, background, background, 255]);
+        }
+        // SAFETY: all handles are live, dimensions match the DIB, and no pointers are retained.
+        let drawn = unsafe {
+            DrawIconEx(
+                dc,
+                0,
+                0,
+                icon,
+                APPLICATION_ICON_SIZE,
+                APPLICATION_ICON_SIZE,
+                0,
+                None,
+                DI_NORMAL,
+            )
+        };
+        let output = drawn.ok().map(|_| buffer.to_vec());
+        // SAFETY: restore the previous object before releasing the selected bitmap and DC.
+        let _ = unsafe { SelectObject(dc, previous) };
+        let _ = unsafe { DeleteObject(HGDIOBJ::from(bitmap)) };
+        let _ = unsafe { DeleteDC(dc) };
+        output
+    }
+
+    fn push_u16(output: &mut Vec<u8>, value: u16) {
+        output.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn push_u32(output: &mut Vec<u8>, value: u32) {
+        output.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn push_i32(output: &mut Vec<u8>, value: i32) {
+        output.extend_from_slice(&value.to_le_bytes());
+    }
+
     fn limited_executable_path(pid: u32) -> Option<String> {
         // PROCESS_QUERY_LIMITED_INFORMATION is intentionally used so elevated-but-not-protected
         // processes can still expose their image path to a standard-user application.
@@ -540,7 +756,16 @@ mod implementation {
 pub use implementation::*;
 
 #[cfg(not(windows))]
-pub fn collect_windows() -> AppResult<SourceCollection> {
+#[derive(Default)]
+pub struct ApplicationIconCache;
+
+#[cfg(not(windows))]
+impl ApplicationIconCache {
+    pub fn clear(&mut self) {}
+}
+
+#[cfg(not(windows))]
+pub fn collect_windows(_icon_cache: &mut ApplicationIconCache) -> AppResult<SourceCollection> {
     Err(AppErrorDto::new(
         "platform.windows_required",
         "端口与进程功能仅支持 Windows",

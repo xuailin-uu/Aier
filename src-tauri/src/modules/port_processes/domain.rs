@@ -78,6 +78,7 @@ pub struct PortProcessSummary {
 #[serde(rename_all = "camelCase")]
 pub struct ServiceProbe {
     pub state: ProbeState,
+    pub resolved_url: Option<String>,
     pub status_code: Option<u16>,
     pub latency_ms: Option<u32>,
     pub content_type: Option<String>,
@@ -89,6 +90,7 @@ impl ServiceProbe {
     pub fn not_applicable() -> Self {
         Self {
             state: ProbeState::NotApplicable,
+            resolved_url: None,
             status_code: None,
             latency_ms: None,
             content_type: None,
@@ -100,6 +102,7 @@ impl ServiceProbe {
     pub fn pending() -> Self {
         Self {
             state: ProbeState::Pending,
+            resolved_url: None,
             status_code: None,
             latency_ms: None,
             content_type: None,
@@ -137,6 +140,14 @@ pub struct ProcessActions {
     pub force_unavailable_reason: Option<String>,
 }
 
+/// A deduplicated, display-only application icon referenced by process rows.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationIcon {
+    pub key: String,
+    pub data_url: String,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PortProcessRow {
@@ -150,6 +161,7 @@ pub struct PortProcessRow {
     pub process_name: String,
     pub command: Option<String>,
     pub executable_path: Option<String>,
+    pub application_icon_key: Option<String>,
     pub project_path: Option<String>,
     pub project_path_source: Option<String>,
     pub access_limited: bool,
@@ -177,6 +189,7 @@ pub struct PortProcessSnapshot {
     pub sources: Vec<SourceHealth>,
     pub summary: PortProcessSummary,
     pub truncated: bool,
+    pub application_icons: Vec<ApplicationIcon>,
     pub rows: Vec<PortProcessRow>,
 }
 

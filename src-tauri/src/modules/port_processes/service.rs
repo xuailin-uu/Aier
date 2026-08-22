@@ -12,10 +12,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::classifier::{classify_process, is_http_candidate, preferred_scheme};
 use super::domain::{
-    ConflictOwner, ListPortProcessesRequest, OpenLocalServiceRequest, PortConflict, PortProcessRow,
-    PortProcessSnapshot, PortProcessSummary, ProbeState, ProcessActions, ProcessStopPreview,
-    ProcessStopPreviewRequest, ServiceProbe, SetPortDevelopmentMarkerRequest, SourceHealth,
-    SourceHealthState, StopMode, StopProcessRequest, SystemSourceKind, TransportProtocol,
+    ApplicationIcon, ConflictOwner, ListPortProcessesRequest, OpenLocalServiceRequest,
+    PortConflict, PortProcessRow, PortProcessSnapshot, PortProcessSummary, ProbeState,
+    ProcessActions, ProcessStopPreview, ProcessStopPreviewRequest, ServiceProbe,
+    SetPortDevelopmentMarkerRequest, SourceHealth, SourceHealthState, StopMode, StopProcessRequest,
+    SystemSourceKind, TransportProtocol,
 };
 use super::model::{CachedSource, ListenerRecord, ProcessRecord, SourceCollection};
 use crate::contracts::EmptyResponse;
@@ -31,10 +32,12 @@ const STALE_SOURCE_RETENTION: Duration = Duration::from_secs(30);
 const EXTERNAL_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 const EXTERNAL_SOURCE_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
-const PROBE_CACHE_TTL: Duration = Duration::from_secs(5);
+const PROBE_TARGET_TIMEOUT: Duration = Duration::from_secs(2);
+const PROBE_SUCCESS_CACHE_TTL: Duration = Duration::from_secs(5);
+const PROBE_FAILURE_CACHE_TTL: Duration = Duration::from_secs(30);
 const PROBE_QUEUE_CAPACITY: usize = 64;
 const PROBE_CONCURRENCY: usize = 4;
-const MAX_PROBE_CACHE_ENTRIES: usize = 128;
+const MAX_PROBE_CACHE_ENTRIES: usize = MAX_ROWS;
 const MAX_CACHED_PROCESSES: usize = 16_384;
 const MAX_ROWS: usize = 4_096;
 #[cfg(windows)]
@@ -55,6 +58,7 @@ pub struct PortProcessService {
 
 struct PortProcessServiceInner {
     cache: Mutex<ServiceCache>,
+    application_icon_cache: Mutex<windows_platform::ApplicationIconCache>,
     refresh_lock: tokio::sync::Mutex<()>,
     terminal: TerminalService,
     markers: PortMarkerRepository,
@@ -98,6 +102,9 @@ impl PortProcessService {
         Ok(Self {
             inner: Arc::new(PortProcessServiceInner {
                 cache: Mutex::new(ServiceCache::default()),
+                application_icon_cache: Mutex::new(
+                    windows_platform::ApplicationIconCache::default(),
+                ),
                 refresh_lock: tokio::sync::Mutex::new(()),
                 terminal,
                 markers,
@@ -304,6 +311,9 @@ impl PortProcessService {
         self.inner.cancellation.cancel();
         self.inner.external_slots.close();
         self.inner.probes.shutdown();
+        if let Some(mut cache) = self.inner.application_icon_cache.try_lock() {
+            cache.clear();
+        }
     }
 
     pub async fn wait_for_shutdown(&self) {
@@ -342,10 +352,11 @@ impl PortProcessService {
 
         if refresh_windows {
             let permit = self.inner.blocking_slots.clone().acquire_owned().await;
+            let inner = self.inner.clone();
             let result = match permit {
                 Ok(permit) => tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    windows_platform::collect_windows()
+                    windows_platform::collect_windows(&mut inner.application_icon_cache.lock())
                 })
                 .await
                 .unwrap_or_else(|error| {
@@ -440,7 +451,7 @@ impl PortProcessService {
 
     fn build_snapshot(&self) -> PortProcessSnapshot {
         let marked_ports = self.inner.markers.marked_ports();
-        let (sources, mut processes, mut listeners, truncated) = {
+        let (sources, mut processes, mut listeners, application_icons, truncated) = {
             let cache = self.inner.cache.lock();
             let sources = [&cache.windows, &cache.wsl, &cache.docker]
                 .into_iter()
@@ -460,10 +471,19 @@ impl PortProcessService {
                 .into_iter()
                 .flat_map(|source| source.collection.listeners.iter().cloned())
                 .collect::<Vec<_>>();
+            let mut application_icons = [&cache.windows, &cache.wsl, &cache.docker]
+                .into_iter()
+                .flat_map(|source| source.collection.application_icons.iter())
+                .map(|(key, data_url)| ApplicationIcon {
+                    key: key.clone(),
+                    data_url: data_url.clone(),
+                })
+                .collect::<Vec<_>>();
+            application_icons.sort_by(|left, right| left.key.cmp(&right.key));
             let truncated = [&cache.windows, &cache.wsl, &cache.docker]
                 .into_iter()
                 .any(|source| source.collection.truncated);
-            (sources, processes, listeners, truncated)
+            (sources, processes, listeners, application_icons, truncated)
         };
 
         suppress_forwarding_aliases(&processes, &mut listeners);
@@ -489,7 +509,15 @@ impl PortProcessService {
 
         let mut rows = Vec::new();
         let mut owners_with_listener = HashSet::new();
-        for (key, items) in grouped_listeners {
+        let mut listener_groups = grouped_listeners.into_iter().collect::<Vec<_>>();
+        listener_groups.sort_by_key(|(key, _)| {
+            (
+                !marked_ports.contains(&key.port),
+                !matches!(key.protocol, TransportProtocol::Tcp),
+                key.port,
+            )
+        });
+        for (key, items) in listener_groups {
             let process = process_map
                 .get(&key.owner_key)
                 .cloned()
@@ -555,6 +583,7 @@ impl PortProcessService {
             sources,
             summary,
             truncated: was_truncated,
+            application_icons,
             rows,
         }
     }
@@ -569,18 +598,21 @@ impl PortProcessService {
         classification: super::classifier::Classification,
     ) -> PortProcessRow {
         let row_id = row_id(process, port, protocol);
-        let local_url = match (port, protocol) {
-            (Some(port), Some(TransportProtocol::Tcp))
-                if is_http_candidate(&classification, port) =>
-            {
-                local_url(preferred_scheme(port), port, &bind_addresses)
-            }
-            _ => None,
+        let probe_urls = match (port, protocol) {
+            (Some(port), Some(TransportProtocol::Tcp)) => local_probe_urls(port, &bind_addresses),
+            _ => Vec::new(),
         };
-        let probe = local_url
-            .as_deref()
-            .map(|url| self.inner.probes.get_or_schedule(url))
-            .unwrap_or_else(ServiceProbe::not_applicable);
+        let probe = if probe_urls.is_empty() {
+            ServiceProbe::not_applicable()
+        } else {
+            self.inner.probes.get_or_schedule(&probe_urls)
+        };
+        let local_url = probe.resolved_url.clone().or_else(|| {
+            let port = port?;
+            (classification.development_marked || is_http_candidate(&classification, port))
+                .then(|| probe_urls.first().cloned())
+                .flatten()
+        });
         PortProcessRow {
             row_id,
             source_kind: process.source_kind,
@@ -592,6 +624,7 @@ impl PortProcessService {
             process_name: process.name.clone(),
             command: process.command.clone(),
             executable_path: process.executable_path.clone(),
+            application_icon_key: process.application_icon_key.clone(),
             project_path: process.project_path.clone(),
             project_path_source: process.project_path_source.clone(),
             access_limited: process.access_limited,
@@ -1181,6 +1214,7 @@ fn unknown_process(owner_key: &str) -> ProcessRecord {
         name: "未知进程".to_string(),
         command: None,
         executable_path: None,
+        application_icon_key: None,
         project_path: None,
         project_path_source: None,
         access_limited: true,
@@ -1327,6 +1361,19 @@ fn local_url(scheme: &str, port: u16, addresses: &[String]) -> Option<String> {
     Some(format!("{scheme}://{host}:{port}/"))
 }
 
+fn local_probe_urls(port: u16, addresses: &[String]) -> Vec<String> {
+    let preferred = preferred_scheme(port);
+    let fallback = if preferred == "https" {
+        "http"
+    } else {
+        "https"
+    };
+    [preferred, fallback]
+        .into_iter()
+        .filter_map(|scheme| local_url(scheme, port, addresses))
+        .collect()
+}
+
 fn validate_cached_local_url(value: &str) -> AppResult<()> {
     let url = reqwest::Url::parse(value)
         .map_err(|_| AppErrorDto::new("system.url_invalid", "本地地址无效"))?;
@@ -1334,7 +1381,7 @@ fn validate_cached_local_url(value: &str) -> AppResult<()> {
     {
         return Err(AppErrorDto::new(
             "system.url_invalid",
-            "只允许打开本地 HTTP 地址",
+            "只允许打开本地 HTTP/HTTPS 地址",
         ));
     }
     let host = url
@@ -1514,7 +1561,8 @@ fn stop_warning(row: &PortProcessRow, mode: StopMode, descendant_count: u32) -> 
 }
 
 struct ProbeRequest {
-    url: String,
+    key: String,
+    urls: Vec<String>,
 }
 
 struct ProbeCacheEntry {
@@ -1559,8 +1607,27 @@ impl ProbeCoordinator {
                         let strict = strict.clone();
                         let insecure = insecure.clone();
                         tasks.spawn(async move {
-                            let probe = probe_url(&strict, &insecure, &request.url).await;
-                            (request.url, probe)
+                            let probe = match tokio::time::timeout(
+                                PROBE_TARGET_TIMEOUT,
+                                probe_urls(&strict, &insecure, &request.urls),
+                            )
+                            .await
+                            {
+                                Ok(probe) => probe,
+                                Err(_) => ServiceProbe {
+                                    state: ProbeState::Unreachable,
+                                    resolved_url: None,
+                                    status_code: None,
+                                    latency_ms: Some(
+                                        PROBE_TARGET_TIMEOUT.as_millis().min(u128::from(u32::MAX))
+                                            as u32,
+                                    ),
+                                    content_type: None,
+                                    certificate_untrusted: false,
+                                    message: Some("HTTP/HTTPS 探测超时".to_string()),
+                                },
+                            };
+                            (request.key, probe)
                         });
                     }
                     result = tasks.join_next(), if !tasks.is_empty() => {
@@ -1594,23 +1661,32 @@ impl ProbeCoordinator {
         })
     }
 
-    fn get_or_schedule(&self, url: &str) -> ServiceProbe {
+    fn get_or_schedule(&self, urls: &[String]) -> ServiceProbe {
+        let Some(key) = urls.first() else {
+            return ServiceProbe::not_applicable();
+        };
         let mut state = self.state.lock();
-        if let Some(entry) = state.entries.get(url)
-            && entry.completed_at.elapsed() < PROBE_CACHE_TTL
+        if let Some(entry) = state.entries.get(key)
+            && entry.completed_at.elapsed()
+                < if entry.probe.state == ProbeState::Reachable {
+                    PROBE_SUCCESS_CACHE_TTL
+                } else {
+                    PROBE_FAILURE_CACHE_TTL
+                }
         {
             return entry.probe.clone();
         }
-        if state.in_flight.contains(url) {
+        if state.in_flight.contains(key) {
             return ServiceProbe::pending();
         }
-        state.in_flight.insert(url.to_string());
+        state.in_flight.insert(key.clone());
         match self.sender.try_send(ProbeRequest {
-            url: url.to_string(),
+            key: key.clone(),
+            urls: urls.to_vec(),
         }) {
             Ok(()) => ServiceProbe::pending(),
             Err(_) => {
-                state.in_flight.remove(url);
+                state.in_flight.remove(key);
                 ServiceProbe {
                     message: Some("探测队列繁忙，稍后重试".to_string()),
                     ..ServiceProbe::pending()
@@ -1633,6 +1709,7 @@ impl ProbeCoordinator {
 
 fn probe_client(accept_invalid_certificates: bool) -> AppResult<reqwest::Client> {
     reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .danger_accept_invalid_certs(accept_invalid_certificates)
         .connect_timeout(PROBE_TIMEOUT)
@@ -1666,6 +1743,7 @@ async fn probe_url(
     match response {
         Ok(response) => ServiceProbe {
             state: ProbeState::Reachable,
+            resolved_url: Some(url.to_string()),
             status_code: Some(response.status().as_u16()),
             latency_ms: Some(started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32),
             content_type: response
@@ -1678,6 +1756,7 @@ async fn probe_url(
         },
         Err(error) => ServiceProbe {
             state: ProbeState::Unreachable,
+            resolved_url: None,
             status_code: None,
             latency_ms: Some(started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32),
             content_type: None,
@@ -1689,6 +1768,22 @@ async fn probe_url(
             }),
         },
     }
+}
+
+async fn probe_urls(
+    strict: &reqwest::Client,
+    insecure: &reqwest::Client,
+    urls: &[String],
+) -> ServiceProbe {
+    let mut last_result = ServiceProbe::not_applicable();
+    for url in urls {
+        let probe = probe_url(strict, insecure, url).await;
+        if probe.state == ProbeState::Reachable {
+            return probe;
+        }
+        last_result = probe;
+    }
+    last_result
 }
 
 #[cfg(windows)]
@@ -1865,6 +1960,7 @@ fn parse_wsl_snapshot(distro: &str, bytes: &[u8]) -> SourceCollection {
             .to_string(),
             command: (!command.is_empty()).then_some(command),
             executable_path: None,
+            application_icon_key: None,
             project_path: (!cwd.is_empty()).then(|| cwd.to_string()),
             project_path_source: (!cwd.is_empty()).then(|| "WSL /proc 进程工作目录".to_string()),
             access_limited: fields[5].trim().is_empty() && cwd.is_empty(),
@@ -1905,6 +2001,7 @@ fn parse_wsl_snapshot(distro: &str, bytes: &[u8]) -> SourceCollection {
                 name: "受限 WSL 进程".to_string(),
                 command: None,
                 executable_path: None,
+                application_icon_key: None,
                 project_path: None,
                 project_path_source: None,
                 access_limited: true,
@@ -2002,6 +2099,7 @@ fn parse_docker_snapshot(bytes: &[u8]) -> SourceCollection {
                 MAX_COMMAND_BYTES,
             )),
             executable_path: None,
+            application_icon_key: None,
             project_path,
             project_path_source,
             access_limited: false,
@@ -2212,6 +2310,24 @@ mod tests {
         assert_eq!(
             local_url("http", 8000, &["::".into()]).as_deref(),
             Some("http://[::1]:8000/")
+        );
+    }
+
+    #[test]
+    fn local_probe_urls_try_both_schemes_in_port_appropriate_order() {
+        assert_eq!(
+            local_probe_urls(5173, &["0.0.0.0".into()]),
+            [
+                "http://127.0.0.1:5173/".to_string(),
+                "https://127.0.0.1:5173/".to_string(),
+            ]
+        );
+        assert_eq!(
+            local_probe_urls(8443, &["::".into()]),
+            [
+                "https://[::1]:8443/".to_string(),
+                "http://[::1]:8443/".to_string(),
+            ]
         );
     }
 }

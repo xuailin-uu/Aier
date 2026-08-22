@@ -49,19 +49,24 @@ export function toggleSourceFilter(
   return next;
 }
 
+export function sourcesWithPortProcessRows(
+  rows: readonly PortProcessRow[],
+): ReadonlySet<SystemSourceKind> {
+  return new Set(rows.map((row) => row.sourceKind));
+}
+
 export function serviceStatusLabel(row: PortProcessRow): string {
   if (row.port === null) return "未监听端口";
-  if (!row.localUrl) return row.serviceName ?? "端口正在监听";
   switch (row.probe.state) {
     case "pending":
-      return "网站探测中";
+      return "HTTP/HTTPS 探测中";
     case "reachable": {
       const status = row.probe.statusCode === null ? "HTTP" : `HTTP ${row.probe.statusCode}`;
       const latency = row.probe.latencyMs === null ? "" : ` · ${row.probe.latencyMs} ms`;
       return `${status}${latency}`;
     }
     case "unreachable":
-      return "网站不可访问";
+      return row.developmentMarked ? "未探测到网站 · 可手动打开" : "未检测到 HTTP 服务";
     case "notApplicable":
       return row.serviceName ?? "端口正在监听";
   }
@@ -69,8 +74,16 @@ export function serviceStatusLabel(row: PortProcessRow): string {
 
 export function serviceStatusDetail(row: PortProcessRow): string | null {
   if (row.port === null || row.protocol === null) return null;
-  if (row.localUrl) return "端口监听 · 网站探测";
-  return row.serviceName ? "端口正在监听" : null;
+  switch (row.probe.state) {
+    case "pending":
+      return "端口监听 · 正在识别 Web 服务";
+    case "reachable":
+      return "端口监听 · 已识别 Web 服务";
+    case "unreachable":
+      return row.developmentMarked ? "端口监听 · 手动标记" : "端口正在监听";
+    case "notApplicable":
+      return row.serviceName ? "端口正在监听" : null;
+  }
 }
 
 function searchableText(row: PortProcessRow): string {

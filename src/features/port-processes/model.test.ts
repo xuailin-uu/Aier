@@ -6,6 +6,7 @@ import {
   isPortProcessPageVisible,
   serviceStatusDetail,
   serviceStatusLabel,
+  sourcesWithPortProcessRows,
   toggleSourceFilter,
 } from "./model";
 
@@ -20,6 +21,7 @@ const row: PortProcessRow = {
   processName: "node.exe",
   command: "pnpm vite --host 0.0.0.0",
   executablePath: "C:\\Program Files\\nodejs\\node.exe",
+  applicationIconKey: "c:\\program files\\nodejs\\node.exe",
   projectPath: "E:\\projects\\front_test",
   projectPathSource: "进程工作目录",
   accessLimited: false,
@@ -36,6 +38,7 @@ const row: PortProcessRow = {
   localUrl: "http://127.0.0.1:5173/",
   probe: {
     state: "reachable",
+    resolvedUrl: "http://127.0.0.1:5173/",
     statusCode: 200,
     latencyMs: 42,
     contentType: "text/html",
@@ -89,6 +92,11 @@ describe("port process filters", () => {
     expect(toggleSourceFilter(selected, "wsl").size).toBe(0);
   });
 
+  it("only exposes source filters that returned rows", () => {
+    expect([...sourcesWithPortProcessRows([row])]).toEqual(["windows"]);
+    expect(sourcesWithPortProcessRows([]).size).toBe(0);
+  });
+
   it("can hide rows whose port or protocol is unavailable", () => {
     const withoutListener = { ...row, port: null, protocol: null };
     expect(filterPortProcessRows([withoutListener], {
@@ -109,10 +117,36 @@ describe("port process filters", () => {
 
   it("keeps listener and website state separate", () => {
     expect(serviceStatusLabel(row)).toBe("HTTP 200 · 42 ms");
-    expect(serviceStatusDetail(row)).toBe("端口监听 · 网站探测");
-    expect(serviceStatusLabel({ ...row, localUrl: null })).toBe("Vite 开发服务器");
-    expect(serviceStatusDetail({ ...row, localUrl: null })).toBe("端口正在监听");
-    expect(serviceStatusDetail({ ...row, localUrl: null, serviceName: null })).toBeNull();
+    expect(serviceStatusDetail(row)).toBe("端口监听 · 已识别 Web 服务");
+    expect(serviceStatusLabel({
+      ...row,
+      localUrl: null,
+      probe: { ...row.probe, state: "pending", resolvedUrl: null },
+    })).toBe("HTTP/HTTPS 探测中");
+    expect(serviceStatusDetail({
+      ...row,
+      localUrl: null,
+      probe: { ...row.probe, state: "pending", resolvedUrl: null },
+    })).toBe("端口监听 · 正在识别 Web 服务");
+    expect(serviceStatusLabel({
+      ...row,
+      localUrl: null,
+      serviceName: null,
+      serviceCategory: "other",
+      probe: { ...row.probe, state: "unreachable", resolvedUrl: null, statusCode: null },
+    })).toBe("未检测到 HTTP 服务");
+    expect(serviceStatusDetail({
+      ...row,
+      localUrl: null,
+      serviceName: null,
+      serviceCategory: "other",
+      probe: { ...row.probe, state: "unreachable", resolvedUrl: null, statusCode: null },
+    })).toBe("端口正在监听");
+    expect(serviceStatusLabel({
+      ...row,
+      developmentMarked: true,
+      probe: { ...row.probe, state: "unreachable", resolvedUrl: null, statusCode: null },
+    })).toBe("未探测到网站 · 可手动打开");
     expect(serviceStatusLabel({ ...row, port: null, protocol: null })).toBe("未监听端口");
   });
 

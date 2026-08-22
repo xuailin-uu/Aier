@@ -13,6 +13,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertTriangle,
+  AppWindow,
   BookmarkCheck,
   BookmarkMinus,
   BookmarkPlus,
@@ -46,7 +47,6 @@ import type {
   PortProcessRow,
   PortProcessSnapshot,
   ProcessStopPreview,
-  SourceHealth,
   StopMode,
   SystemSourceKind,
 } from "../../lib/ipc/bindings";
@@ -57,12 +57,13 @@ import {
   isPortProcessPageVisible,
   serviceStatusDetail,
   serviceStatusLabel,
+  sourcesWithPortProcessRows,
   toggleSourceFilter,
   type PortProcessCategoryFilter,
 } from "./model";
 
 const queryKey = ["port-processes"] as const;
-const rowHeight = 50;
+const rowHeight = 56;
 
 const categoryFilters: Array<{ id: PortProcessCategoryFilter; label: string }> = [
   { id: "all", label: "全部" },
@@ -112,6 +113,18 @@ export function PortProcessesPage() {
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
 
   const snapshot = query.data;
+  const sourcesWithRows = useMemo(
+    () => sourcesWithPortProcessRows(snapshot?.rows ?? []),
+    [snapshot?.rows],
+  );
+  const visibleSourceFilters = useMemo(
+    () => sourceFilters.filter((filter) => sourcesWithRows.has(filter.id)),
+    [sourcesWithRows],
+  );
+  const applicationIcons = useMemo(
+    () => new Map(snapshot?.applicationIcons.map((icon) => [icon.key, icon.dataUrl]) ?? []),
+    [snapshot?.applicationIcons],
+  );
   const rows = useMemo(
     () => filterPortProcessRows(snapshot?.rows ?? [], {
       category,
@@ -147,6 +160,14 @@ export function PortProcessesPage() {
       setSelectedStale(true);
     }
   }, [selectedId, selectedSnapshot, snapshot]);
+
+  useEffect(() => {
+    const visible = new Set(visibleSourceFilters.map((filter) => filter.id));
+    setSources((current) => {
+      const next = new Set([...current].filter((source) => visible.has(source)));
+      return next.size === current.size ? current : next;
+    });
+  }, [visibleSourceFilters]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -324,21 +345,25 @@ export function PortProcessesPage() {
               </button>
             ))}
           </div>
-          <span className="port-process-filter-divider" aria-hidden="true" />
-          <div className="port-process-filtergroup" aria-label="环境筛选">
-            {sourceFilters.map((filter) => (
-              <button
-                type="button"
-                aria-pressed={sources.has(filter.id)}
-                className={sources.has(filter.id) ? "is-active" : undefined}
-                key={filter.id}
-                onClick={() => setSources((current) => toggleSourceFilter(current, filter.id))}
-              >
-                <SourceIcon kind={filter.id} />
-                {filter.label}
-              </button>
-            ))}
-          </div>
+          {visibleSourceFilters.length > 0 && (
+            <>
+              <span className="port-process-filter-divider" aria-hidden="true" />
+              <div className="port-process-filtergroup" aria-label="环境筛选">
+                {visibleSourceFilters.map((filter) => (
+                  <button
+                    type="button"
+                    aria-pressed={sources.has(filter.id)}
+                    className={sources.has(filter.id) ? "is-active" : undefined}
+                    key={filter.id}
+                    onClick={() => setSources((current) => toggleSourceFilter(current, filter.id))}
+                  >
+                    <SourceIcon kind={filter.id} />
+                    {filter.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
           <button
             className={listeningOnly ? "port-process-listening-filter is-active" : "port-process-listening-filter"}
             type="button"
@@ -359,7 +384,7 @@ export function PortProcessesPage() {
           </button>
         </div>
 
-        <SourceHealthBar sources={snapshot?.sources ?? []} truncated={snapshot?.truncated ?? false} />
+        <ResultLimitNotice truncated={snapshot?.truncated ?? false} />
       </header>
 
       <div className={selectedSnapshot ? "port-process-content has-inspector" : "port-process-content"}>
@@ -369,6 +394,7 @@ export function PortProcessesPage() {
           rowRefs={rowRefs}
           onOpen={openInspector}
           onOpenService={openService}
+          applicationIcons={applicationIcons}
           markingPorts={markingPorts}
           onToggleDevelopmentMarker={toggleDevelopmentMarker}
         />
@@ -386,6 +412,9 @@ export function PortProcessesPage() {
               previewingMode={previewingMode}
               onClose={closeInspector}
               onOpenService={openService}
+              applicationIconDataUrl={selectedSnapshot.applicationIconKey
+                ? applicationIcons.get(selectedSnapshot.applicationIconKey)
+                : undefined}
               onStop={previewStop}
             />
           </>
@@ -414,7 +443,7 @@ function SummaryStrip({ snapshot }: { snapshot: PortProcessSnapshot | undefined 
   return (
     <dl className="port-process-summary">
       {items.map(([label, value]) => (
-        <div key={label} className={label === "疑似冲突" && value > 0 ? "has-warning" : undefined}>
+        <div key={label} className={label === "疑似冲突" && value > 0 ? "has-conflict" : undefined}>
           <dt>{label}</dt>
           <dd>{value}</dd>
         </div>
@@ -423,16 +452,11 @@ function SummaryStrip({ snapshot }: { snapshot: PortProcessSnapshot | undefined 
   );
 }
 
-function SourceHealthBar({ sources, truncated }: { sources: SourceHealth[]; truncated: boolean }) {
-  const issues = sources.filter((source) => source.state !== "available" || source.message);
-  if (issues.length === 0 && !truncated) return null;
+function ResultLimitNotice({ truncated }: { truncated: boolean }) {
+  if (!truncated) return null;
   return (
     <div className="port-process-source-health" role="status">
-      <AlertTriangle size={14} aria-hidden="true" />
-      <span>
-        {issues.map((source) => `${source.label}：${source.message ?? (source.state === "stale" ? "显示缓存数据" : "不可用")}`).join("；")}
-        {truncated && `${issues.length > 0 ? "；" : ""}结果已达到资源上限，仅显示部分数据`}
-      </span>
+      <span>结果已达到资源上限，仅显示部分数据</span>
     </div>
   );
 }
@@ -443,6 +467,7 @@ type PortProcessTableProps = {
   rowRefs: MutableRefObject<Map<string, HTMLDivElement>>;
   onOpen: (row: PortProcessRow) => void;
   onOpenService: (row: PortProcessRow) => void;
+  applicationIcons: ReadonlyMap<string, string>;
   markingPorts: ReadonlySet<number>;
   onToggleDevelopmentMarker: (row: PortProcessRow) => void;
 };
@@ -453,10 +478,12 @@ function PortProcessTable({
   rowRefs,
   onOpen,
   onOpenService,
+  applicationIcons,
   markingPorts,
   onToggleDevelopmentMarker,
 }: PortProcessTableProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
@@ -477,21 +504,37 @@ function PortProcessTable({
 
   return (
     <section className="port-process-table" role="table" aria-label="端口与进程列表" aria-rowcount={rows.length}>
-      <div className="port-process-table__header" role="row">
-        <span role="columnheader">端口</span>
-        <span role="columnheader">协议</span>
-        <span role="columnheader">进程 / PID</span>
-        <span role="columnheader">环境</span>
-        <span role="columnheader">服务状态</span>
-        <span role="columnheader">操作</span>
+      <div className="port-process-table__header-viewport">
+        <div className="port-process-table__header" role="row" ref={headerRef}>
+          <span role="columnheader">端口</span>
+          <span role="columnheader">协议</span>
+          <span role="columnheader">应用 / 进程</span>
+          <span role="columnheader">绑定地址</span>
+          <span role="columnheader">项目 / 命令</span>
+          <span role="columnheader">环境</span>
+          <span role="columnheader">服务</span>
+          <span role="columnheader">状态</span>
+          <span role="columnheader">操作</span>
+        </div>
       </div>
-      <div className="port-process-table__scroll" ref={scrollRef}>
+      <div
+        className="port-process-table__scroll"
+        ref={scrollRef}
+        onScroll={(event) => {
+          if (headerRef.current) {
+            headerRef.current.style.transform = `translateX(${-event.currentTarget.scrollLeft}px)`;
+          }
+        }}
+      >
         <div className="port-process-table__virtual" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((virtualRow) => {
             const row = rows[virtualRow.index];
             if (!row) return null;
             const selected = row.rowId === selectedId;
             const statusDetail = serviceStatusDetail(row);
+            const applicationIconDataUrl = row.applicationIconKey
+              ? applicationIcons.get(row.applicationIconKey)
+              : undefined;
             return (
               <ContextMenu key={row.rowId}>
                 <ContextMenuTrigger asChild>
@@ -523,13 +566,30 @@ function PortProcessTable({
                       <code>{row.protocol?.toUpperCase() ?? "—"}</code>
                     </span>
                     <span className="port-process-cell port-process-cell--process" role="cell">
-                      <strong title={row.processName}>{row.processName}</strong>
-                      <small>
-                        {row.pid === null ? row.containerId?.slice(0, 12) ?? "无 PID" : `PID ${row.pid}`}
-                      </small>
+                      <ApplicationIcon row={row} dataUrl={applicationIconDataUrl} />
+                      <span className="port-process-cell__stack">
+                        <strong title={row.processName}>{row.processName}</strong>
+                        <small>
+                          {row.pid === null ? row.containerId?.slice(0, 12) ?? "无 PID" : `PID ${row.pid}`}
+                        </small>
+                      </span>
+                    </span>
+                    <span className="port-process-cell port-process-cell--binding" role="cell">
+                      <code title={row.bindAddresses.join("、")}>{row.bindAddresses[0] ?? "—"}</code>
+                      {row.bindAddresses.length > 1 && <small>+{row.bindAddresses.length - 1}</small>}
+                    </span>
+                    <span className="port-process-cell port-process-cell--project" role="cell">
+                      <code title={row.projectPath ?? row.executablePath ?? undefined}>
+                        {row.projectPath ?? row.executablePath ?? "—"}
+                      </code>
+                      <small title={row.command ?? undefined}>{row.command ?? "命令不可用"}</small>
                     </span>
                     <span className="port-process-cell" role="cell">
                       <SourceBadge row={row} />
+                    </span>
+                    <span className="port-process-cell port-process-cell--service-name" role="cell">
+                      <strong title={row.serviceName ?? undefined}>{row.serviceName ?? "未识别服务"}</strong>
+                      <small>{serviceCategoryText(row.serviceCategory)}{row.serviceInferred ? " · 推断" : ""}</small>
                     </span>
                     <span className="port-process-cell port-process-cell--service" role="cell">
                       <strong className={`probe-state probe-state--${row.probe.state}`}>
@@ -591,6 +651,7 @@ function PortProcessInspector({
   previewingMode,
   onClose,
   onOpenService,
+  applicationIconDataUrl,
   onStop,
 }: {
   row: PortProcessRow;
@@ -598,6 +659,7 @@ function PortProcessInspector({
   previewingMode: StopMode | null;
   onClose: () => void;
   onOpenService: (row: PortProcessRow) => void;
+  applicationIconDataUrl: string | undefined;
   onStop: (mode: StopMode) => void;
 }) {
   const identifier = row.pid === null
@@ -610,7 +672,10 @@ function PortProcessInspector({
           <span className="port-process-inspector__eyebrow">
             {row.port ?? "进程"} {row.protocol ? `· ${row.protocol.toUpperCase()} · 正在监听` : "· 未监听端口"}
           </span>
-          <h2>{row.processName}</h2>
+          <div className="port-process-inspector__title">
+            <ApplicationIcon row={row} dataUrl={applicationIconDataUrl} />
+            <h2>{row.processName}</h2>
+          </div>
           <p>
             {identifier} · {row.sourceLabel}
             {row.developmentMarked ? " · 手动标记" : row.isDevelopment ? " · 开发进程" : ""}
@@ -857,6 +922,24 @@ function SourceBadge({ row }: { row: PortProcessRow }) {
   );
 }
 
+function ApplicationIcon({ row, dataUrl }: { row: PortProcessRow; dataUrl: string | undefined }) {
+  if (dataUrl) {
+    return (
+      <img
+        className="port-process-application-icon"
+        src={dataUrl}
+        alt=""
+        draggable={false}
+      />
+    );
+  }
+  return (
+    <span className={`port-process-application-icon port-process-application-icon--${row.sourceKind}`} aria-hidden="true">
+      {row.sourceKind === "windows" ? <AppWindow size={16} /> : <SourceIcon kind={row.sourceKind} />}
+    </span>
+  );
+}
+
 function SourceIcon({ kind }: { kind: SystemSourceKind }) {
   switch (kind) {
     case "windows":
@@ -876,6 +959,17 @@ function serviceCategoryLabel(category: PortProcessRow["serviceCategory"]): Reac
       return <><Database size={13} aria-hidden="true" /> 数据库</>;
     case "other":
       return <><Server size={13} aria-hidden="true" /> 其他服务</>;
+  }
+}
+
+function serviceCategoryText(category: PortProcessRow["serviceCategory"]): string {
+  switch (category) {
+    case "web":
+      return "Web";
+    case "database":
+      return "数据库";
+    case "other":
+      return "其他";
   }
 }
 

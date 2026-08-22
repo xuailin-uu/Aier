@@ -307,6 +307,12 @@ export type AppendAiChatMessageRequest = {
 	content: string,
 };
 
+/**  A deduplicated, display-only application icon referenced by process rows. */
+export type ApplicationIcon = {
+	key: string,
+	dataUrl: string,
+};
+
 export type BuiltInToolKind = "webSearch" | "webExtractor" | "codeInterpreter";
 
 export type CalculateDirectorySizeRequest = {
@@ -656,6 +662,7 @@ export type PortProcessRow = {
 	processName: string,
 	command: string | null,
 	executablePath: string | null,
+	applicationIconKey: string | null,
 	projectPath: string | null,
 	projectPathSource: string | null,
 	accessLimited: boolean,
@@ -681,6 +688,7 @@ export type PortProcessSnapshot = {
 	sources: SourceHealth[],
 	summary: PortProcessSummary,
 	truncated: boolean,
+	applicationIcons: ApplicationIcon[],
 	rows: PortProcessRow[],
 };
 
@@ -862,6 +870,7 @@ export type ServiceCategory = "web" | "database" | "other";
 
 export type ServiceProbe = {
 	state: ProbeState,
+	resolvedUrl: string | null,
 	statusCode: number | null,
 	latencyMs: number | null,
 	contentType: string | null,

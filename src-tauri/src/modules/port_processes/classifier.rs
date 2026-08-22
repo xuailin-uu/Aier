@@ -105,6 +105,7 @@ mod tests {
             name: name.to_string(),
             command: Some(command.to_string()),
             executable_path: None,
+            application_icon_key: None,
             project_path: project_path.map(str::to_string),
             project_path_source: project_path.map(|_| "进程工作目录".to_string()),
             access_limited: false,

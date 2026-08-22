@@ -5248,8 +5248,8 @@ textarea[aria-invalid="true"]:focus {
   font-weight: var(--weight-semibold);
 }
 
-.port-process-summary .has-warning dd {
-  color: var(--warning-foreground);
+.port-process-summary .has-conflict dd {
+  color: var(--destructive);
 }
 
 .port-process-filterbar {
@@ -5301,8 +5301,9 @@ textarea[aria-invalid="true"]:focus {
 }
 
 .port-process-conflict-filter.is-active {
-  color: var(--warning-foreground);
-  background: color-mix(in oklab, var(--warning) 22%, var(--card));
+  border-color: color-mix(in oklab, var(--destructive) 48%, var(--border));
+  color: var(--destructive);
+  background: color-mix(in oklab, var(--destructive) 12%, var(--card));
 }
 
 .port-process-filter-divider {
@@ -5317,12 +5318,11 @@ textarea[aria-invalid="true"]:focus {
 }
 
 .port-process-source-health {
-  gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
-  border: 1px solid color-mix(in oklab, var(--warning) 52%, var(--border));
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  color: var(--warning-foreground);
-  background: color-mix(in oklab, var(--warning) 14%, var(--background));
+  color: var(--muted-foreground);
+  background: var(--secondary);
   font-size: var(--text-xs);
 }
 
@@ -5386,18 +5386,27 @@ textarea[aria-invalid="true"]:focus {
 .port-process-table__header,
 .port-process-row {
   display: grid;
-  grid-template-columns: 5rem 4.5rem minmax(12rem, 1.4fr) minmax(7rem, 0.75fr) minmax(11rem, 1fr) 7.5rem;
+  grid-template-columns: 4.75rem 4rem minmax(13rem, 1.15fr) minmax(8rem, 0.7fr) minmax(14rem, 1.25fr) minmax(7rem, 0.6fr) minmax(10rem, 0.85fr) minmax(9rem, 0.8fr) 6.5rem;
   align-items: center;
 }
 
 .port-process-table__header {
   height: var(--table-row-height);
-  flex: 0 0 auto;
-  border-bottom: 1px solid var(--border);
+  width: 100%;
+  min-width: 88rem;
   color: var(--muted-foreground);
   background: var(--table-header);
   font-size: var(--text-xs);
   font-weight: var(--weight-medium);
+  will-change: transform;
+}
+
+.port-process-table__header-viewport {
+  min-width: 0;
+  height: var(--table-row-height);
+  flex: 0 0 auto;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
 }
 
 .port-process-table__header > span,
@@ -5416,7 +5425,7 @@ textarea[aria-invalid="true"]:focus {
 
 .port-process-table__virtual {
   position: relative;
-  min-width: 48rem;
+  min-width: 88rem;
 }
 
 .port-process-row {
@@ -5445,7 +5454,7 @@ textarea[aria-invalid="true"]:focus {
 }
 
 .port-process-row.has-conflict {
-  box-shadow: inset var(--focus-ring-width) 0 0 var(--warning);
+  box-shadow: inset var(--focus-ring-width) 0 0 var(--destructive);
 }
 
 .port-process-cell {
@@ -5466,23 +5475,38 @@ textarea[aria-invalid="true"]:focus {
 
 .port-process-cell--port svg {
   flex: 0 0 auto;
-  color: var(--warning-foreground);
+  color: var(--destructive);
 }
 
 .port-process-cell--port .port-process-development-marker {
   color: var(--success);
 }
 
-.port-process-cell--process,
+.port-process-cell__stack,
+.port-process-cell--binding,
+.port-process-cell--project,
+.port-process-cell--service-name,
 .port-process-cell--service {
+  min-width: 0;
   align-items: flex-start;
   justify-content: center;
   flex-direction: column;
   line-height: 1.25;
 }
 
+.port-process-cell__stack {
+  display: flex;
+  overflow: hidden;
+}
+
 .port-process-cell--process strong,
 .port-process-cell--process small,
+.port-process-cell--binding code,
+.port-process-cell--binding small,
+.port-process-cell--project code,
+.port-process-cell--project small,
+.port-process-cell--service-name strong,
+.port-process-cell--service-name small,
 .port-process-cell--service strong,
 .port-process-cell--service small {
   max-width: 100%;
@@ -5492,15 +5516,51 @@ textarea[aria-invalid="true"]:focus {
 }
 
 .port-process-cell--process strong,
+.port-process-cell--service-name strong,
 .port-process-cell--service strong {
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
 }
 
 .port-process-cell--process small,
+.port-process-cell--binding small,
+.port-process-cell--project small,
+.port-process-cell--service-name small,
 .port-process-cell--service small {
   color: var(--muted-foreground);
   font-size: var(--text-xs);
+}
+
+.port-process-cell--binding code,
+.port-process-cell--project code {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.port-process-application-icon {
+  display: grid;
+  width: 1.75rem;
+  height: 1.75rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: var(--radius-xs);
+  object-fit: contain;
+}
+
+span.port-process-application-icon {
+  border: 1px solid var(--border-subtle);
+  color: var(--muted-foreground);
+  background: var(--secondary);
+}
+
+.port-process-application-icon--wsl {
+  color: var(--success);
+}
+
+.port-process-application-icon--docker {
+  color: var(--decorative-cyan);
 }
 
 .port-process-cell--actions {
@@ -5559,7 +5619,7 @@ textarea[aria-invalid="true"]:focus {
 }
 
 .probe-state--unreachable {
-  color: var(--destructive);
+  color: var(--muted-foreground);
 }
 
 .probe-state--pending {
@@ -5597,9 +5657,23 @@ textarea[aria-invalid="true"]:focus {
 }
 
 .port-process-inspector__heading h2 {
-  margin: var(--space-1) 0 0;
+  margin: 0;
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
+}
+
+.port-process-inspector__title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.port-process-inspector__title h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .port-process-inspector__heading p {
@@ -5611,14 +5685,14 @@ textarea[aria-invalid="true"]:focus {
 .port-process-inspector__stale,
 .port-process-inline-notice {
   gap: var(--space-2);
-  color: var(--warning-foreground);
-  background: color-mix(in oklab, var(--warning) 14%, var(--card));
+  color: var(--foreground);
+  background: var(--secondary);
   font-size: var(--text-xs);
 }
 
 .port-process-inspector__stale {
   padding: var(--space-2) var(--space-4);
-  border-bottom: 1px solid color-mix(in oklab, var(--warning) 42%, var(--border));
+  border-bottom: 1px solid var(--border);
 }
 
 .port-process-inspector__quick-actions {
@@ -5655,7 +5729,8 @@ textarea[aria-invalid="true"]:focus {
 }
 
 .port-process-inspector__section.is-warning {
-  background: color-mix(in oklab, var(--warning) 8%, var(--card));
+  border-left: var(--focus-ring-width) solid var(--destructive);
+  background: color-mix(in oklab, var(--destructive) 7%, var(--card));
 }
 
 .port-process-inspector__section.is-danger {
