@@ -99,7 +99,7 @@ import {
 } from "./model-options";
 import { restoreConversationId } from "./sidebar-model";
 import { useAiChatSidebarStore } from "./sidebar-store";
-import { commandData, errorMessage } from "../local-terminal/ipc";
+import { AppCommandError, commandData, errorMessage } from "../local-terminal/ipc";
 import {
   commands,
   type AiChatAttachment,
@@ -120,6 +120,11 @@ type DraftAttachment = {
   uploading: boolean;
 };
 type PendingMessage = { content: string; attachments: AiChatAttachment[] };
+type PendingTextUpdate = {
+  assistantMessageId: string;
+  content: string;
+  snapshot: boolean;
+};
 type AttachmentPreviewState = {
   data: AttachmentData;
   error: string | null;
@@ -444,6 +449,10 @@ function usedMessageTokens(message: AiChatMessage): number | null {
   return (inputTokens ?? 0) + (outputTokens ?? 0);
 }
 
+function isCancellationError(error: unknown): boolean {
+  return error instanceof AppCommandError && error.detail.code === "ai.cancelled";
+}
+
 export function AiChatPage() {
   const [groups, setGroups] = useState<AiChatGroup[]>([]);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -463,7 +472,12 @@ export function AiChatPage() {
   const attachmentsRef = useRef<DraftAttachment[]>([]);
   const pendingRef = useRef<Record<string, PendingMessage>>({});
   const pendingStopConversationIdsRef = useRef<Set<string>>(new Set());
+  const stoppedTaskIdsRef = useRef<Set<string>>(new Set());
   const activeTasksRef = useRef<Record<string, AiChatTask>>({});
+  const loadedConversationIdsRef = useRef<Set<string>>(new Set());
+  const conversationLoadPromisesRef = useRef<Map<string, Promise<void>>>(new Map());
+  const pendingTextUpdatesRef = useRef<Map<string, PendingTextUpdate>>(new Map());
+  const streamRenderFrameRef = useRef<number | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const creatingSessionRef = useRef(false);
@@ -514,7 +528,12 @@ export function AiChatPage() {
     ) &&
     !model?.config.capabilities.supportsVision;
   const activeTask = selected ? activeTasks[selected.id] : undefined;
-  const isGenerating = Boolean(activeTask) || startingConversationId === selectedId;
+  const hasStreamingReply = selected?.messages.some(
+    (message) => message.role === "assistant" && message.status === "streaming",
+  ) ?? false;
+  const isGenerating = Boolean(activeTask)
+    || startingConversationId === selectedId
+    || hasStreamingReply;
 
   useEffect(() => {
     attachmentsRef.current = attachments;
@@ -529,6 +548,11 @@ export function AiChatPage() {
     return () => {
       mountedRef.current = false;
       previewRequestRef.current += 1;
+      if (streamRenderFrameRef.current !== null) {
+        window.cancelAnimationFrame(streamRenderFrameRef.current);
+        streamRenderFrameRef.current = null;
+      }
+      pendingTextUpdatesRef.current.clear();
       if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
       for (const attachment of attachmentsRef.current) {
         discardedDraftsRef.current.add(attachment.localId);
@@ -550,25 +574,39 @@ export function AiChatPage() {
     );
   }, []);
 
-  const loadMessages = useCallback(async (conversationId: string, beforeSequence?: number) => {
-    const messages = await commandData(
-      commands.listAiChatMessages({
-        conversationId,
-        beforeSequence: beforeSequence ?? null,
-        limit: 100,
-      }),
-    );
-    setSessions((current) =>
-      current.map((session) => {
-        if (session.id !== conversationId) return session;
-        if (beforeSequence === undefined) return { ...session, messages };
-        const known = new Set(session.messages.map((message) => message.id));
-        return {
-          ...session,
-          messages: [...messages.filter((message) => !known.has(message.id)), ...session.messages],
-        };
-      }),
-    );
+  const loadMessages = useCallback((conversationId: string, beforeSequence?: number) => {
+    const load = async () => {
+      const messages = await commandData(
+        commands.listAiChatMessages({
+          conversationId,
+          beforeSequence: beforeSequence ?? null,
+          limit: 100,
+        }),
+      );
+      if (beforeSequence === undefined) {
+        loadedConversationIdsRef.current.add(conversationId);
+      }
+      setSessions((current) =>
+        current.map((session) => {
+          if (session.id !== conversationId) return session;
+          if (beforeSequence === undefined) return { ...session, messages };
+          const known = new Set(session.messages.map((message) => message.id));
+          return {
+            ...session,
+            messages: [...messages.filter((message) => !known.has(message.id)), ...session.messages],
+          };
+        }),
+      );
+    };
+    if (beforeSequence !== undefined) return load();
+    if (loadedConversationIdsRef.current.has(conversationId)) return Promise.resolve();
+    const existing = conversationLoadPromisesRef.current.get(conversationId);
+    if (existing) return existing;
+    const request = load().finally(() => {
+      conversationLoadPromisesRef.current.delete(conversationId);
+    });
+    conversationLoadPromisesRef.current.set(conversationId, request);
+    return request;
   }, []);
 
   const refreshConversations = useCallback(async () => {
@@ -579,9 +617,103 @@ export function AiChatPage() {
     });
   }, []);
 
+  const releaseActiveTask = useCallback((conversationId: string) => {
+    setActiveTasks((current) => {
+      if (!(conversationId in current)) return current;
+      const next = { ...current };
+      delete next[conversationId];
+      return next;
+    });
+    delete activeTasksRef.current[conversationId];
+    setStartingConversationId((current) => (current === conversationId ? null : current));
+  }, []);
+
+  const settleCancelledTask = useCallback((
+    conversationId: string,
+    taskId?: string,
+    _assistantMessageId?: string,
+  ) => {
+    if (taskId) {
+      stoppedTaskIdsRef.current.add(taskId);
+      if (stoppedTaskIdsRef.current.size > 64) {
+        const oldest = stoppedTaskIdsRef.current.values().next().value;
+        if (oldest) stoppedTaskIdsRef.current.delete(oldest);
+      }
+    }
+    pendingTextUpdatesRef.current.delete(conversationId);
+    delete pendingRef.current[conversationId];
+    const updatedAt = new Date().toISOString();
+    setSessions((current) =>
+      current.map((session) =>
+        session.id === conversationId
+          ? {
+              ...session,
+              messages: session.messages.map((message) =>
+                message.role === "assistant" && message.status === "streaming"
+                  ? { ...message, status: "cancelled", updatedAt }
+                  : message,
+              ),
+              updatedAt,
+            }
+          : session,
+      ),
+    );
+    releaseActiveTask(conversationId);
+  }, [releaseActiveTask]);
+
+  const flushPendingTextUpdates = useCallback(() => {
+    if (streamRenderFrameRef.current !== null) {
+      window.cancelAnimationFrame(streamRenderFrameRef.current);
+      streamRenderFrameRef.current = null;
+    }
+    const updates = pendingTextUpdatesRef.current;
+    if (updates.size === 0) return;
+    pendingTextUpdatesRef.current = new Map();
+    setSessions((current) =>
+      current.map((session) => {
+        const update = updates.get(session.id);
+        if (!update) return session;
+        return {
+          ...session,
+          messages: session.messages.map((message) =>
+            message.id === update.assistantMessageId
+              ? {
+                  ...message,
+                  content: update.snapshot
+                    ? update.content
+                    : message.content + update.content,
+                  status: "streaming",
+                }
+              : message,
+          ),
+        };
+      }),
+    );
+  }, []);
+
+  const scheduleTextUpdate = useCallback((
+    conversationId: string,
+    assistantMessageId: string,
+    delta: string,
+    snapshot: boolean,
+  ) => {
+    const pending = pendingTextUpdatesRef.current.get(conversationId);
+    pendingTextUpdatesRef.current.set(conversationId, snapshot
+      ? { assistantMessageId, content: delta, snapshot: true }
+      : {
+          assistantMessageId,
+          content: `${pending?.content ?? ""}${delta}`,
+          snapshot: pending?.snapshot ?? false,
+        });
+    if (streamRenderFrameRef.current === null) {
+      streamRenderFrameRef.current = window.requestAnimationFrame(flushPendingTextUpdates);
+    }
+  }, [flushPendingTextUpdates]);
+
   const handleStreamEvent = useCallback((event: AiChatStreamEvent) => {
     const { conversationId, payload } = event;
     if (payload.type === "started") {
+      if (stoppedTaskIdsRef.current.has(payload.task.taskId)) return;
       activeTasksRef.current = {
         ...activeTasksRef.current,
         [conversationId]: payload.task,
@@ -589,11 +721,19 @@ export function AiChatPage() {
       setActiveTasks((current) => ({ ...current, [conversationId]: payload.task }));
       setStartingConversationId((current) => (current === conversationId ? null : current));
       if (pendingStopConversationIdsRef.current.delete(conversationId)) {
-        void commandData(commands.cancelAiChatTask({ taskId: payload.task.taskId })).catch(
-          (error) => {
+        void commandData(commands.cancelAiChatTask({ conversationId }))
+          .then(() => {
+            if (mountedRef.current) {
+              settleCancelledTask(
+                conversationId,
+                payload.task.taskId,
+                payload.task.assistantMessageId,
+              );
+            }
+          })
+          .catch((error) => {
             if (mountedRef.current) setNotice(errorMessage(error));
-          },
-        );
+          });
       }
       const pending = pendingRef.current[conversationId];
       setSessions((current) =>
@@ -635,34 +775,23 @@ export function AiChatPage() {
       return;
     }
     if (payload.type === "textDelta") {
-      setSessions((current) =>
-        current.map((session) => {
-          if (session.id !== conversationId) return session;
-          const task = activeTasksRef.current[conversationId];
-          const assistantId = task?.assistantMessageId;
-          if (!assistantId) return session;
-          return {
-            ...session,
-            messages: session.messages.map((message) =>
-              message.id === assistantId
-                ? {
-                    ...message,
-                    content: payload.snapshot ? payload.delta : message.content + payload.delta,
-                    status: "streaming",
-                  }
-                : message,
-            ),
-          };
-        }),
-      );
+      const task = activeTasksRef.current[conversationId];
+      if (!task || task.taskId !== event.taskId) return;
+      const assistantId = task.assistantMessageId;
+      if (assistantId) {
+        scheduleTextUpdate(conversationId, assistantId, payload.delta, payload.snapshot);
+      }
       return;
     }
     if (payload.type === "contextTrimmed") {
+      if (activeTasksRef.current[conversationId]?.taskId !== event.taskId) return;
       setNotice(`本次请求为适配上下文窗口，已裁剪较早的 ${payload.turns} 轮对话。`);
       return;
     }
     if (payload.type === "usage") {
-      const assistantId = activeTasksRef.current[conversationId]?.assistantMessageId;
+      const task = activeTasksRef.current[conversationId];
+      if (!task || task.taskId !== event.taskId) return;
+      const assistantId = task.assistantMessageId;
       if (!assistantId) return;
       setSessions((current) =>
         current.map((session) =>
@@ -679,6 +808,8 @@ export function AiChatPage() {
       return;
     }
     if (payload.type === "completed" || payload.type === "cancelled") {
+      if (activeTasksRef.current[conversationId]?.taskId !== event.taskId) return;
+      pendingTextUpdatesRef.current.delete(conversationId);
       pendingStopConversationIdsRef.current.delete(conversationId);
       setSessions((current) =>
         current.map((session) =>
@@ -695,16 +826,13 @@ export function AiChatPage() {
             : session,
         ),
       );
-      setActiveTasks((current) => {
-        const next = { ...current };
-        delete next[conversationId];
-        return next;
-      });
-      delete activeTasksRef.current[conversationId];
       delete pendingRef.current[conversationId];
+      releaseActiveTask(conversationId);
       return;
     }
     if (payload.type === "failed") {
+      if (activeTasksRef.current[conversationId]?.taskId !== event.taskId) return;
+      flushPendingTextUpdates();
       pendingStopConversationIdsRef.current.delete(conversationId);
       setNotice(payload.message);
       const failedAssistantId = activeTasksRef.current[conversationId]?.assistantMessageId;
@@ -719,14 +847,8 @@ export function AiChatPage() {
           };
         }),
       );
-      setActiveTasks((current) => {
-        const next = { ...current };
-        delete next[conversationId];
-        return next;
-      });
-      delete activeTasksRef.current[conversationId];
-      setStartingConversationId((current) => (current === conversationId ? null : current));
       delete pendingRef.current[conversationId];
+      releaseActiveTask(conversationId);
       return;
     }
     if (payload.type === "titleUpdated") {
@@ -736,7 +858,7 @@ export function AiChatPage() {
         ),
       );
     }
-  }, []);
+  }, [flushPendingTextUpdates, releaseActiveTask, scheduleTextUpdate, settleCancelledTask]);
 
   useEffect(() => {
     void Promise.all([
@@ -772,7 +894,6 @@ export function AiChatPage() {
       try {
         await loadMessages(selectedId);
         if (cancelled) return;
-        await refreshConversations();
       } catch (error) {
         if (!cancelled) setNotice(errorMessage(error));
         return;
@@ -786,7 +907,7 @@ export function AiChatPage() {
       cancelled = true;
       channel.onmessage = () => undefined;
     };
-  }, [handleStreamEvent, loadMessages, refreshConversations, selectedId]);
+  }, [handleStreamEvent, loadMessages, selectedId]);
 
   const clearDraftAttachments = useCallback((removeRemote: boolean) => {
     previewRequestRef.current += 1;
@@ -821,6 +942,7 @@ export function AiChatPage() {
         }),
       );
       const session = backendSession(created);
+      loadedConversationIdsRef.current.add(session.id);
       setSessions((current) => [session, ...current]);
       selectedIdRef.current = session.id;
       setSelectedId(session.id);
@@ -853,6 +975,7 @@ export function AiChatPage() {
 
   const deleteSession = async (session: AiChatConversation) => {
     await commandData(commands.deleteAiChatConversation({ conversationId: session.id }));
+    loadedConversationIdsRef.current.delete(session.id);
     removeConversationMetadata(session.id);
     const remaining = sessions.filter((item) => item.id !== session.id);
     setSessions((current) => current.filter((item) => item.id !== session.id));
@@ -1099,14 +1222,32 @@ export function AiChatPage() {
         regenerateAssistantMessageId: message.id,
         extraBodySelections: buildExtraBodySelections(extraBodyControls, extraBodySelectionState),
       }, channel));
-      activeTasksRef.current = { ...activeTasksRef.current, [selected.id]: task };
-      setActiveTasks((current) => ({ ...current, [selected.id]: task }));
+      if (!stoppedTaskIdsRef.current.has(task.taskId)) {
+        activeTasksRef.current = { ...activeTasksRef.current, [selected.id]: task };
+        setActiveTasks((current) => ({ ...current, [selected.id]: task }));
+      }
+      if (pendingStopConversationIdsRef.current.delete(selected.id)) {
+        void commandData(commands.cancelAiChatTask({ conversationId: selected.id }))
+          .then(() => {
+            if (mountedRef.current) {
+              settleCancelledTask(selected.id, task.taskId, task.assistantMessageId);
+            }
+          })
+          .catch((error) => {
+            if (mountedRef.current) setNotice(errorMessage(error));
+          });
+      }
     } catch (error) {
       setStartingConversationId(null);
-      setSessions((current) => current.map((session) => session.id === selected.id
-        ? { ...session, messages: session.messages.map((candidate) => candidate.id === original.id ? original : candidate) }
-        : session));
-      setNotice(errorMessage(error));
+      pendingStopConversationIdsRef.current.delete(selected.id);
+      if (isCancellationError(error)) {
+        settleCancelledTask(selected.id, undefined, original.id);
+      } else {
+        setSessions((current) => current.map((session) => session.id === selected.id
+          ? { ...session, messages: session.messages.map((candidate) => candidate.id === original.id ? original : candidate) }
+          : session));
+        setNotice(errorMessage(error));
+      }
     }
   };
 
@@ -1160,15 +1301,21 @@ export function AiChatPage() {
         setActiveTasks((current) => ({ ...current, [selected.id]: task }));
       }
       if (pendingStopConversationIdsRef.current.delete(selected.id)) {
-        void commandData(commands.cancelAiChatTask({ taskId: task.taskId })).catch((error) => {
-          if (mountedRef.current) setNotice(errorMessage(error));
-        });
+        void commandData(commands.cancelAiChatTask({ conversationId: selected.id }))
+          .then(() => {
+            if (mountedRef.current) {
+              settleCancelledTask(selected.id, task.taskId, task.assistantMessageId);
+            }
+          })
+          .catch((error) => {
+            if (mountedRef.current) setNotice(errorMessage(error));
+          });
       }
     } catch (error) {
       delete pendingRef.current[selected.id];
       pendingStopConversationIdsRef.current.delete(selected.id);
       setStartingConversationId(null);
-      setNotice(errorMessage(error));
+      if (!isCancellationError(error)) setNotice(errorMessage(error));
     }
   };
 
@@ -1176,14 +1323,17 @@ export function AiChatPage() {
     const conversationId = selectedIdRef.current;
     if (!conversationId) return;
     const task = activeTasksRef.current[conversationId];
-    if (!task) {
-      if (startingConversationId === conversationId) {
-        pendingStopConversationIdsRef.current.add(conversationId);
-      }
-      return;
+    if (!task && startingConversationId === conversationId) {
+      pendingStopConversationIdsRef.current.add(conversationId);
     }
     try {
-      await commandData(commands.cancelAiChatTask({ taskId: task.taskId }));
+      await commandData(commands.cancelAiChatTask({ conversationId }));
+      const settledTask = activeTasksRef.current[conversationId] ?? task;
+      settleCancelledTask(
+        conversationId,
+        settledTask?.taskId,
+        settledTask?.assistantMessageId,
+      );
     } catch (error) {
       setNotice(errorMessage(error));
     }

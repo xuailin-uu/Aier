@@ -5,6 +5,18 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	/**
+	 *  Marks the first React commit.  The command is intentionally idempotent:
+	 *  route remounts, hot reloads, and duplicate page-load notifications must not
+	 *  start a second index worker or recovery pass.
+	 */
+	frontendReady: () => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("frontend_ready")),
+	/**
+	 *  Collects bounded, read-only evidence for the Windows host and each already
+	 *  running WSL distribution. The command never installs software, changes a
+	 *  profile/PATH, starts a distribution, or requests elevation.
+	 */
+	inspectDevelopmentEnvironments: () => typedError<DevelopmentEnvironmentSnapshot, AppErrorDto>(__TAURI_INVOKE("inspect_development_environments")),
 	listAiProviders: () => typedError<AiProvider[], AppErrorDto>(__TAURI_INVOKE("list_ai_providers")),
 	createAiProvider: (request: CreateAiProviderRequest) => typedError<AiProvider, AppErrorDto>(__TAURI_INVOKE("create_ai_provider", { request })),
 	updateAiProvider: (request: UpdateAiProviderRequest) => typedError<AiProvider, AppErrorDto>(__TAURI_INVOKE("update_ai_provider", { request })),
@@ -36,7 +48,7 @@ export const commands = {
 	readAiChatAttachment: (request: ReadAiChatAttachmentRequest) => typedError<AiChatAttachmentPreview, AppErrorDto>(__TAURI_INVOKE("read_ai_chat_attachment", { request })),
 	startAiChatGeneration: (request: StartAiChatGenerationRequest, onEvent: Channel<AiChatStreamEvent>) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("start_ai_chat_generation", { request, onEvent })),
 	subscribeAiChatTask: (request: SubscribeAiChatTaskRequest, onEvent: Channel<AiChatStreamEvent>) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("subscribe_ai_chat_task", { request, onEvent })),
-	cancelAiChatTask: (request: CancelAiChatTaskRequest) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("cancel_ai_chat_task", { request })),
+	cancelAiChatTask: (request: CancelAiChatTaskRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("cancel_ai_chat_task", { request })),
 	listTerminalProfiles: () => typedError<ShellProfile[], AppErrorDto>(__TAURI_INVOKE("list_terminal_profiles")),
 	restoreTerminalWorkspace: () => typedError<{
 	schemaVersion: number,
@@ -90,11 +102,32 @@ export const commands = {
 	createPromptTag: (request: CreatePromptTagRequest) => typedError<PromptTag, AppErrorDto>(__TAURI_INVOKE("create_prompt_tag", { request })),
 	updatePromptTag: (request: UpdatePromptTagRequest) => typedError<PromptTag, AppErrorDto>(__TAURI_INVOKE("update_prompt_tag", { request })),
 	deletePromptTag: (request: PromptTagIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_prompt_tag", { request })),
+	listQuickDrafts: () => typedError<QuickDraftLibrary, AppErrorDto>(__TAURI_INVOKE("list_quick_drafts")),
+	getQuickDraft: (request: QuickDraftIdRequest) => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("get_quick_draft", { request })),
+	createQuickDraft: (request: CreateQuickDraftRequest) => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("create_quick_draft", { request })),
+	updateQuickDraft: (request: UpdateQuickDraftRequest) => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("update_quick_draft", { request })),
+	deleteQuickDraft: (request: QuickDraftIdRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("delete_quick_draft", { request })),
+	saveQuickDraftToFile: (request: SaveQuickDraftToFileRequest) => typedError<{
+	id: string,
+	title: string,
+	content: string,
+	editorKind: DraftEditorKind,
+	createdAt: string,
+	updatedAt: string,
+	exportedPath: string | null,
+} | null, AppErrorDto>(__TAURI_INVOKE("save_quick_draft_to_file", { request })),
 	listPortProcesses: (request: ListPortProcessesRequest) => typedError<PortProcessSnapshot, AppErrorDto>(__TAURI_INVOKE("list_port_processes", { request })),
 	setPortDevelopmentMarker: (request: SetPortDevelopmentMarkerRequest) => typedError<PortProcessSnapshot, AppErrorDto>(__TAURI_INVOKE("set_port_development_marker", { request })),
 	previewProcessStop: (request: ProcessStopPreviewRequest) => typedError<ProcessStopPreview, AppErrorDto>(__TAURI_INVOKE("preview_process_stop", { request })),
 	stopProcess: (request: StopProcessRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("stop_process", { request })),
 	openLocalService: (request: OpenLocalServiceRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("open_local_service", { request })),
+	listWindowsServices: () => typedError<WindowsServiceSnapshot, AppErrorDto>(__TAURI_INVOKE("list_windows_services")),
+	listEnvironmentVariables: () => typedError<EnvironmentVariableSnapshot, AppErrorDto>(__TAURI_INVOKE("list_environment_variables")),
+	saveEnvironmentVariable: (request: SaveEnvironmentVariableRequest) => typedError<EnvironmentVariableSnapshot, AppErrorDto>(__TAURI_INVOKE("save_environment_variable", { request })),
+	deleteEnvironmentVariable: (request: DeleteEnvironmentVariableRequest) => typedError<EnvironmentVariableSnapshot, AppErrorDto>(__TAURI_INVOKE("delete_environment_variable", { request })),
+	openEnvironmentDirectory: (request: OpenEnvironmentDirectoryRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("open_environment_directory", { request })),
+	openEnvironmentSettings: () => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("open_environment_settings")),
+	restoreEnvironmentVariableChange: () => typedError<EnvironmentVariableSnapshot, AppErrorDto>(__TAURI_INVOKE("restore_environment_variable_change")),
 	getNetworkSnapshot: () => typedError<NetworkTrafficSnapshot, AppErrorDto>(__TAURI_INVOKE("get_network_snapshot")),
 	getNetworkDetails: () => typedError<NetworkDetailsSnapshot, AppErrorDto>(__TAURI_INVOKE("get_network_details")),
 	listNetworkSpeedSites: () => typedError<SpeedTestSite[], AppErrorDto>(__TAURI_INVOKE("list_network_speed_sites")),
@@ -345,7 +378,7 @@ export type CalculateDirectorySizeRequest = {
 };
 
 export type CancelAiChatTaskRequest = {
-	taskId: string,
+	conversationId: string,
 };
 
 export type ChangeTerminalDirectoryRequest = {
@@ -440,6 +473,10 @@ export type CreatePromptTagRequest = {
 	name: string,
 };
 
+export type CreateQuickDraftRequest = {
+	editorKind: DraftEditorKind,
+};
+
 export type DeleteAiProviderPreview = {
 	providerId: string,
 	providerName: string,
@@ -452,6 +489,13 @@ export type DeleteAiProviderRequest = {
 	confirmationToken: string,
 };
 
+export type DeleteEnvironmentVariableRequest = {
+	scope: EnvironmentScope,
+	distribution: string | null,
+	name: string,
+	expectedValue: string,
+};
+
 export type DeleteNetworkLatencySiteRequest = {
 	id: string,
 };
@@ -459,6 +503,82 @@ export type DeleteNetworkLatencySiteRequest = {
 export type DeleteSpeedTestSiteRequest = {
 	id: string,
 };
+
+export type DevelopmentActionKind = "install" | "repair" | "verify";
+
+export type DevelopmentCommandEvidence = {
+	command: string,
+	actualPath: string | null,
+	alternativePaths: string[],
+	version: string | null,
+	pathPriority: number | null,
+	source: DevelopmentInstallationSource | null,
+	state: DevelopmentToolState,
+	evidence: string[],
+	risks: string[],
+};
+
+export type DevelopmentEnvironmentHost = {
+	id: string,
+	label: string,
+	kind: DevelopmentEnvironmentKind,
+	distribution: string | null,
+	state: DevelopmentEnvironmentHostState,
+	message: string | null,
+	user: string | null,
+	shell: string | null,
+	shellPath: string | null,
+	pathEntries: string[],
+	environmentVariables: DevelopmentEnvironmentVariable[],
+	tools: DevelopmentToolReport[],
+};
+
+export type DevelopmentEnvironmentHostState = "available" | "awaitingStart" | "unavailable";
+
+export type DevelopmentEnvironmentKind = "windows" | "wsl";
+
+export type DevelopmentEnvironmentSnapshot = {
+	capturedAt: string,
+	truncated: boolean,
+	summary: DevelopmentEnvironmentSummary,
+	hosts: DevelopmentEnvironmentHost[],
+};
+
+export type DevelopmentEnvironmentSummary = {
+	ready: number,
+	pendingConfirmation: number,
+	missing: number,
+	conflict: number,
+};
+
+export type DevelopmentEnvironmentVariable = {
+	name: string,
+	value: string,
+	redacted: boolean,
+};
+
+export type DevelopmentInstallationSource = {
+	label: string,
+	confidence: SourceConfidence,
+};
+
+export type DevelopmentSuggestedAction = {
+	kind: DevelopmentActionKind,
+	command: string,
+	description: string,
+	warning: string | null,
+};
+
+export type DevelopmentToolReport = {
+	id: string,
+	label: string,
+	state: DevelopmentToolState,
+	evidence: DevelopmentCommandEvidence[],
+	risks: string[],
+	actions: DevelopmentSuggestedAction[],
+};
+
+export type DevelopmentToolState = "ready" | "pendingConfirmation" | "missing" | "conflict";
 
 export type DirectoryEntry = {
 	entryRef: string,
@@ -489,7 +609,67 @@ export type DirectoryScope = {
 	synchronized: boolean,
 };
 
+export type DirectorySize = {
+	sizeBytes: number,
+	skippedEntries: number,
+};
+
+export type DraftEditorKind = "text" | "markdown";
+
+export type DraftFileEncoding = "utf8" | "utf8Bom" | "utf16Le" | "utf16Be" | "gbk";
+
+export type EmptyResponse = {
+	ok: boolean,
+};
+
+export type EntryRefRequest = {
+	entryRef: string,
+};
+
+export type EntryRefsRequest = {
+	entryRefs: string[],
+};
+
+export type EnvironmentScope = "windowsUser" | "windowsSystem" | "wsl";
+
+export type EnvironmentSource = {
+	scope: EnvironmentScope,
+	label: string,
+	distribution: string | null,
+	state: EnvironmentSourceState,
+	message: string | null,
+	editable: boolean,
+};
+
+export type EnvironmentSourceState = "available" | "unavailable";
+
+export type EnvironmentValueKind = "string" | "expandableString";
+
+export type EnvironmentVariableRow = {
+	rowId: string,
+	scope: EnvironmentScope,
+	sourceLabel: string,
+	distribution: string | null,
+	name: string,
+	value: string,
+	valueKind: EnvironmentValueKind,
+	isPath: boolean,
+	redacted: boolean,
+	editable: boolean,
+};
+
+export type EnvironmentVariableSnapshot = {
+	capturedAt: string,
+	truncated: boolean,
+	restoreAvailable: boolean,
+	restoreLabel: string | null,
+	sources: EnvironmentSource[],
+	rows: EnvironmentVariableRow[],
+};
+
 export type EverythingAvailability = "checking" | "notInstalled" | "clientStopped" | "starting" | "databaseLoading" | "ready" | "unsupportedVersion" | "unsupportedEdition" | "untrustedInstallation" | "failed";
+
+export type EverythingFileType = "document" | "image" | "audio" | "video" | "code" | "archive" | "executable";
 
 export type EverythingServiceState = "notInstalled" | "stopped" | "running" | "unknown";
 
@@ -510,23 +690,6 @@ export type EverythingStatusChanged = {
 };
 
 export type EverythingTransport = "none" | "sdk2" | "sdk3";
-
-export type DirectorySize = {
-	sizeBytes: number,
-	skippedEntries: number,
-};
-
-export type EmptyResponse = {
-	ok: boolean,
-};
-
-export type EntryRefRequest = {
-	entryRef: string,
-};
-
-export type EntryRefsRequest = {
-	entryRefs: string[],
-};
 
 export type ExtraBodyArraySelectionMode = "fixed" | "single" | "multiple";
 
@@ -817,6 +980,13 @@ export type OpenDirectoryScopeRequest = {
 	sessionId: string,
 };
 
+export type OpenEnvironmentDirectoryRequest = {
+	scope: EnvironmentScope,
+	distribution: string | null,
+	variableName: string,
+	path: string,
+};
+
 export type OpenFileManagerScopeRequest = {
 	driveId: string,
 };
@@ -949,6 +1119,33 @@ export type PromptTagIdRequest = {
 	tagId: string,
 };
 
+export type QuickDraft = {
+	id: string,
+	title: string,
+	content: string,
+	editorKind: DraftEditorKind,
+	createdAt: string,
+	updatedAt: string,
+	exportedPath: string | null,
+};
+
+export type QuickDraftIdRequest = {
+	draftId: string,
+};
+
+export type QuickDraftLibrary = {
+	drafts: QuickDraftSummary[],
+};
+
+export type QuickDraftSummary = {
+	id: string,
+	title: string,
+	editorKind: DraftEditorKind,
+	createdAt: string,
+	updatedAt: string,
+	exportedPath: string | null,
+};
+
 export type ReadAiChatAttachmentRequest = {
 	attachmentId: string,
 };
@@ -1031,12 +1228,28 @@ export type RunSpeedTestsRequest = {
 	concurrency: number,
 };
 
+export type SaveEnvironmentVariableRequest = {
+	scope: EnvironmentScope,
+	distribution: string | null,
+	originalName: string | null,
+	expectedValue: string | null,
+	name: string,
+	value: string,
+	valueKind: EnvironmentValueKind,
+	pathEntries: string[] | null,
+};
+
 export type SaveNetworkLatencySiteRequest = {
 	id: string | null,
 	name: string,
 	url: string,
 	iconUrl?: string | null,
 	iconName: string,
+};
+
+export type SaveQuickDraftToFileRequest = {
+	draftId: string,
+	encoding: DraftFileEncoding,
 };
 
 export type SaveSpeedTestSiteRequest = {
@@ -1082,6 +1295,9 @@ export type SearchAiChatConversationsRequest = {
 export type SearchEverythingFilesRequest = {
 	query: string,
 	driveIds: string[],
+	regex?: boolean,
+	matchCase?: boolean,
+	fileType?: EverythingFileType | null,
 	limit: number,
 	offset?: number,
 };
@@ -1140,6 +1356,8 @@ export type ShowWifiPasswordRequest = {
 	profileId: string,
 	acknowledged: boolean,
 };
+
+export type SourceConfidence = "high" | "medium" | "low";
 
 export type SourceHealth = {
 	kind: SystemSourceKind,
@@ -1317,12 +1535,34 @@ export type UpdatePromptTagRequest = {
 	name: string,
 };
 
+export type UpdateQuickDraftRequest = {
+	draftId: string,
+	title: string,
+	content: string,
+	editorKind: DraftEditorKind,
+};
+
 export type UploadAiChatAttachmentRequest = {
 	conversationId: string,
 	fileName: string,
 	mediaType: string,
 	dataBase64: string,
 };
+
+export type WindowsServiceRow = {
+	name: string,
+	displayName: string,
+	state: WindowsServiceState,
+	processId: number | null,
+};
+
+export type WindowsServiceSnapshot = {
+	capturedAt: string,
+	truncated: boolean,
+	services: WindowsServiceRow[],
+};
+
+export type WindowsServiceState = "running" | "stopped" | "starting" | "stopping" | "pausing" | "paused" | "unknown";
 
 export type WriteTerminalInputRequest = {
 	sessionId: string,
