@@ -29,6 +29,12 @@ const PortProcessesPage = lazy(() =>
   })),
 );
 
+const NetworkPage = lazy(() =>
+  import("../features/network").then((module) => ({
+    default: module.NetworkPage,
+  })),
+);
+
 type WorkspaceRouteViewProps = {
   path: string;
 };
@@ -69,6 +75,12 @@ export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: Wor
       return (
         <Suspense fallback={<div className="route-loading">正在加载端口与进程…</div>}>
           <PortProcessesPage />
+        </Suspense>
+      );
+    case "/system/network":
+      return (
+        <Suspense fallback={<div className="route-loading">正在加载网络工具…</div>}>
+          <NetworkPage />
         </Suspense>
       );
     case workspaceEmptyPath:

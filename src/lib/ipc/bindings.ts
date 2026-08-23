@@ -95,6 +95,18 @@ export const commands = {
 	previewProcessStop: (request: ProcessStopPreviewRequest) => typedError<ProcessStopPreview, AppErrorDto>(__TAURI_INVOKE("preview_process_stop", { request })),
 	stopProcess: (request: StopProcessRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("stop_process", { request })),
 	openLocalService: (request: OpenLocalServiceRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("open_local_service", { request })),
+	getNetworkSnapshot: () => typedError<NetworkTrafficSnapshot, AppErrorDto>(__TAURI_INVOKE("get_network_snapshot")),
+	getNetworkDetails: () => typedError<NetworkDetailsSnapshot, AppErrorDto>(__TAURI_INVOKE("get_network_details")),
+	listNetworkSpeedSites: () => typedError<SpeedTestSite[], AppErrorDto>(__TAURI_INVOKE("list_network_speed_sites")),
+	saveNetworkSpeedSite: (request: SaveSpeedTestSiteRequest) => typedError<SpeedTestSite[], AppErrorDto>(__TAURI_INVOKE("save_network_speed_site", { request })),
+	deleteNetworkSpeedSite: (request: DeleteSpeedTestSiteRequest) => typedError<SpeedTestSite[], AppErrorDto>(__TAURI_INVOKE("delete_network_speed_site", { request })),
+	runNetworkSpeedTests: (request: RunSpeedTestsRequest) => typedError<SpeedTestResult[], AppErrorDto>(__TAURI_INVOKE("run_network_speed_tests", { request })),
+	runNetworkLatencyTests: (request: RunNetworkLatencyTestsRequest) => typedError<NetworkLatencyResult[], AppErrorDto>(__TAURI_INVOKE("run_network_latency_tests", { request })),
+	listNetworkLatencySites: () => typedError<NetworkLatencySite[], AppErrorDto>(__TAURI_INVOKE("list_network_latency_sites")),
+	saveNetworkLatencySite: (request: SaveNetworkLatencySiteRequest) => typedError<NetworkLatencySite[], AppErrorDto>(__TAURI_INVOKE("save_network_latency_site", { request })),
+	deleteNetworkLatencySite: (request: DeleteNetworkLatencySiteRequest) => typedError<NetworkLatencySite[], AppErrorDto>(__TAURI_INVOKE("delete_network_latency_site", { request })),
+	listSavedWifiProfiles: () => typedError<SavedWifiProfile[], AppErrorDto>(__TAURI_INVOKE("list_saved_wifi_profiles")),
+	showSavedWifiPassword: (request: ShowWifiPasswordRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("show_saved_wifi_password", { request })),
 };
 
 /** Events */
@@ -440,6 +452,14 @@ export type DeleteAiProviderRequest = {
 	confirmationToken: string,
 };
 
+export type DeleteNetworkLatencySiteRequest = {
+	id: string,
+};
+
+export type DeleteSpeedTestSiteRequest = {
+	id: string,
+};
+
 export type DirectoryEntry = {
 	entryRef: string,
 	name: string,
@@ -708,6 +728,91 @@ export type MoveAiChatConversationRequest = {
 	groupId: string | null,
 };
 
+export type NetworkAdapterKind = "ethernet" | "wifi" | "virtual" | "tunnel" | "other";
+
+export type NetworkAdapterSnapshot = {
+	id: string,
+	name: string,
+	description: string,
+	kind: NetworkAdapterKind,
+	status: NetworkAdapterStatus,
+	isPrimary: boolean,
+	addresses: string[],
+	gateways: string[],
+	macAddress: string | null,
+	mtu: number,
+	receiveLinkSpeedBps: number | null,
+	transmitLinkSpeedBps: number | null,
+	dhcpEnabled: boolean | null,
+	uploadBytesPerSecond: number,
+	downloadBytesPerSecond: number,
+	uploadedBytes: number,
+	downloadedBytes: number,
+};
+
+export type NetworkAdapterStatus = "up" | "down" | "dormant" | "unknown";
+
+export type NetworkDetailsSnapshot = {
+	egress: NetworkEgressSnapshot | null,
+	egressMessage: string | null,
+	proxy: NetworkProxySnapshot,
+};
+
+export type NetworkEgressSnapshot = {
+	address: string,
+	asn: number | null,
+	organization: string | null,
+	country: string | null,
+	countryCode: string | null,
+	region: string | null,
+	city: string | null,
+	timezone: string | null,
+	latitude: string | null,
+	longitude: string | null,
+	riskScore: number | null,
+	isResidential: boolean | null,
+	isBroadcast: boolean | null,
+	source: string,
+};
+
+export type NetworkLatencyResult = {
+	id: string,
+	name: string,
+	testedAt: string,
+	success: boolean,
+	latencyMs: number | null,
+	message: string | null,
+};
+
+export type NetworkLatencySite = {
+	id: string,
+	name: string,
+	url: string,
+	/**  Official HTTPS SVG served by the target organization's own domain or CDN. */
+	iconUrl?: string | null,
+	/**  Legacy fallback label for configurations saved before official SVG URLs. */
+	iconName: string,
+	builtIn: boolean,
+};
+
+export type NetworkProxySnapshot = {
+	enabled: boolean,
+	source: string,
+	server: string | null,
+	autoConfigUrl: string | null,
+	bypass: string | null,
+};
+
+export type NetworkTrafficSnapshot = {
+	sampledAt: string,
+	uploadBytesPerSecond: number,
+	downloadBytesPerSecond: number,
+	activeConnections: number,
+	uploadedBytes: number,
+	downloadedBytes: number,
+	adapters: NetworkAdapterSnapshot[],
+};
+
 export type OpenDirectoryScopeRequest = {
 	sessionId: string,
 };
@@ -917,6 +1022,31 @@ export type RestoreTrashedEntryRequest = {
 	recoveryId: string,
 };
 
+export type RunNetworkLatencyTestsRequest = {
+	siteId?: string | null,
+};
+
+export type RunSpeedTestsRequest = {
+	siteIds: string[],
+	concurrency: number,
+};
+
+export type SaveNetworkLatencySiteRequest = {
+	id: string | null,
+	name: string,
+	url: string,
+	iconUrl?: string | null,
+	iconName: string,
+};
+
+export type SaveSpeedTestSiteRequest = {
+	id: string | null,
+	name: string,
+	url: string,
+	iconUrl?: string | null,
+	svgPath: string,
+};
+
 export type SaveTerminalCommandBlockRequest = {
 	block: CommandBlock,
 };
@@ -936,6 +1066,12 @@ export type SaveTextFileResponse = {
 	revision: string,
 	modifiedAt: string | null,
 	sizeBytes: number,
+};
+
+export type SavedWifiProfile = {
+	profileId: string,
+	name: string,
+	adapterName: string,
 };
 
 export type SearchAiChatConversationsRequest = {
@@ -1000,6 +1136,11 @@ export type ShellProfile = {
 	capabilities: ShellCapabilities,
 };
 
+export type ShowWifiPasswordRequest = {
+	profileId: string,
+	acknowledged: boolean,
+};
+
 export type SourceHealth = {
 	kind: SystemSourceKind,
 	label: string,
@@ -1009,6 +1150,27 @@ export type SourceHealth = {
 };
 
 export type SourceHealthState = "available" | "stale" | "unavailable";
+
+export type SpeedTestResult = {
+	siteId: string,
+	testedAt: string,
+	success: boolean,
+	latencyMs: number | null,
+	downloadMbps: number | null,
+	bytesReceived: number,
+	message: string | null,
+};
+
+export type SpeedTestSite = {
+	id: string,
+	name: string,
+	url: string,
+	/**  Official HTTPS SVG served by the target organization's own domain or CDN. */
+	iconUrl?: string | null,
+	/**  Legacy path retained only to read existing custom site configurations. */
+	svgPath?: string,
+	builtIn: boolean,
+};
 
 export type StartAiChatGenerationRequest = {
 	conversationId: string,

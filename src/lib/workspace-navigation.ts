@@ -7,6 +7,7 @@ import {
   Image,
   LayoutDashboard,
   MessageSquare,
+  Network,
   Server,
   Sparkles,
   Terminal,
@@ -65,6 +66,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
     icon: Cpu,
     children: [
       { label: "端口与进程", path: "/system/ports", icon: Cable },
+      { label: "网络", path: "/system/network", icon: Network },
     ],
   },
 ];
@@ -88,4 +90,5 @@ export const routeLabels = new Map<string, string>([
   ["/settings/ai/providers", "模型供应商"],
   ["/settings/ai/models", "模型池"],
   ["/system/processes", "端口与进程"],
+  ["/system/network", "网络"],
 ]);
