@@ -42,6 +42,12 @@ use commands::file_manager::{
     open_file_manager_scope, read_file_preview, retry_everything_connection,
     search_everything_files,
 };
+use commands::network::{
+    delete_network_latency_site, delete_network_speed_site, get_network_details,
+    get_network_snapshot, list_network_latency_sites, list_network_speed_sites,
+    list_saved_wifi_profiles, run_network_latency_tests, run_network_speed_tests,
+    save_network_latency_site, save_network_speed_site, show_saved_wifi_password,
+};
 use commands::port_processes::{
     list_port_processes, open_local_service, preview_process_stop, set_port_development_marker,
     stop_process,
@@ -151,6 +157,18 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             preview_process_stop,
             stop_process,
             open_local_service,
+            get_network_snapshot,
+            get_network_details,
+            list_network_speed_sites,
+            save_network_speed_site,
+            delete_network_speed_site,
+            run_network_speed_tests,
+            run_network_latency_tests,
+            list_network_latency_sites,
+            save_network_latency_site,
+            delete_network_latency_site,
+            list_saved_wifi_profiles,
+            show_saved_wifi_password,
         ])
         // Durations and file sizes are bounded well below JavaScript's safe integer range.
         .dangerously_cast_bigints_to_number()

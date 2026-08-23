@@ -84,6 +84,18 @@ fn main() {
         "preview_process_stop",
         "stop_process",
         "open_local_service",
+        "get_network_snapshot",
+        "get_network_details",
+        "list_network_speed_sites",
+        "save_network_speed_site",
+        "delete_network_speed_site",
+        "run_network_speed_tests",
+        "run_network_latency_tests",
+        "list_network_latency_sites",
+        "save_network_latency_site",
+        "delete_network_latency_site",
+        "list_saved_wifi_profiles",
+        "show_saved_wifi_password",
     ];
 
     let attributes = tauri_build::Attributes::new()
