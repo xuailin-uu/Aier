@@ -370,6 +370,134 @@ pub struct DirectoryListing {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct FileDrive {
+    pub id: String,
+    pub label: String,
+    pub display_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct EverythingStatusChanged {
+    pub sequence: u64,
+    pub status: EverythingStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EverythingAvailability {
+    Checking,
+    NotInstalled,
+    ClientStopped,
+    Starting,
+    DatabaseLoading,
+    Ready,
+    UnsupportedVersion,
+    UnsupportedEdition,
+    UntrustedInstallation,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EverythingServiceState {
+    NotInstalled,
+    Stopped,
+    Running,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EverythingTransport {
+    None,
+    Sdk2,
+    Sdk3,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EverythingStatus {
+    pub availability: EverythingAvailability,
+    pub service_state: EverythingServiceState,
+    pub transport: EverythingTransport,
+    pub version: Option<String>,
+    pub can_search: bool,
+    pub can_retry: bool,
+    pub cleanup_warning: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenFileManagerScopeRequest {
+    pub drive_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchEverythingFilesRequest {
+    pub query: String,
+    pub drive_ids: Vec<String>,
+    pub limit: u16,
+    #[serde(default)]
+    pub offset: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSearchResult {
+    pub drive_id: String,
+    pub name: String,
+    pub display_path: String,
+    pub parent_path: String,
+    pub is_directory: bool,
+    pub is_symlink: bool,
+    pub size_bytes: Option<i64>,
+    pub modified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSearchResponse {
+    pub request_id: String,
+    pub items: Vec<FileSearchResult>,
+    pub total_count: u64,
+    pub offset: u64,
+    pub has_more: bool,
+    pub elapsed_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum FilePreviewKind {
+    Directory,
+    Text,
+    Image,
+    Pdf,
+    Audio,
+    Video,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadFilePreviewRequest {
+    pub entry_ref: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FilePreview {
+    pub kind: FilePreviewKind,
+    pub mime_type: Option<String>,
+    pub text: Option<String>,
+    pub data_url: Option<String>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateEntryRequest {
     pub parent_ref: String,
     pub name: String,

@@ -3,6 +3,7 @@ import {
   Cable,
   Cpu,
   FileText,
+  FolderSearch2,
   Image,
   LayoutDashboard,
   MessageSquare,
@@ -20,7 +21,7 @@ export type NavigationItem = {
 export type NavigationGroup = {
   children: readonly NavigationItem[];
   icon: LucideIcon;
-  id: "ai" | "terminal" | "system";
+  id: "ai" | "files" | "terminal" | "system";
   label: string;
 };
 
@@ -39,6 +40,14 @@ export const navigationGroups: readonly NavigationGroup[] = [
       { label: "AI 对话", path: "/ai/chat", icon: MessageSquare },
       { label: "AI 生图", path: "/ai/image", icon: Image },
       { label: "提示词", path: "/ai/prompt", icon: FileText },
+    ],
+  },
+  {
+    id: "files",
+    label: "文件",
+    icon: FolderSearch2,
+    children: [
+      { label: "文件管理", path: "/files/explorer", icon: FolderSearch2 },
     ],
   },
   {

@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod everything;
 pub mod file_browser;
 pub mod port_processes;
 pub mod prompts;

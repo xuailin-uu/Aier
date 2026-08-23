@@ -17,6 +17,12 @@ const PromptLibraryPage = lazy(() =>
   import("../features/prompts").then((module) => ({ default: module.PromptLibraryPage })),
 );
 
+const FileManagerPage = lazy(() =>
+  import("../features/file-manager").then((module) => ({
+    default: module.FileManagerPage,
+  })),
+);
+
 const PortProcessesPage = lazy(() =>
   import("../features/port-processes").then((module) => ({
     default: module.PortProcessesPage,
@@ -49,6 +55,12 @@ export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: Wor
       return (
         <Suspense fallback={<div className="route-loading">正在加载本地终端…</div>}>
           <LocalTerminalPage />
+        </Suspense>
+      );
+    case "/files/explorer":
+      return (
+        <Suspense fallback={<div className="route-loading">正在加载文件管理…</div>}>
+          <FileManagerPage />
         </Suspense>
       );
     case "/terminal/ssh":

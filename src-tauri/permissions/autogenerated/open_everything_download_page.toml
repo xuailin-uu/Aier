@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-everything-download-page"
+description = "Enables the open_everything_download_page command without any pre-configured scope."
+commands.allow = ["open_everything_download_page"]
+
+[[permission]]
+identifier = "deny-open-everything-download-page"
+description = "Denies the open_everything_download_page command without any pre-configured scope."
+commands.deny = ["open_everything_download_page"]

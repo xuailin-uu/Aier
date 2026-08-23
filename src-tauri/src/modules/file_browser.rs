@@ -8,6 +8,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use base64::Engine;
 use chrono::{DateTime, Utc};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -15,9 +16,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::contracts::{
     DirectoryEntry, DirectoryListing, DirectoryLocation, DirectoryScope, DirectorySize,
-    FileConflictStrategy, FileMutationResult, FileProviderKind, FormattedTerminalPath,
-    SaveTextFileRequest, SaveTextFileResponse, ShellKind, TextFileContent, TextFileEncoding,
-    TransferEntriesRequest,
+    FileConflictStrategy, FileDrive, FileMutationResult, FilePreview, FilePreviewKind,
+    FileProviderKind, FormattedTerminalPath, SaveTextFileRequest, SaveTextFileResponse, ShellKind,
+    TextFileContent, TextFileEncoding, TransferEntriesRequest,
 };
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::modules::terminal::TerminalService;
@@ -28,6 +29,15 @@ const MAX_ENTRY_HANDLES: usize = 65_536;
 const MAX_DIRECTORY_SIZE_ENTRIES: usize = 100_000;
 const DIRECTORY_SIZE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_TEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_TEXT_PREVIEW_BYTES: u64 = 1024 * 1024;
+const MAX_BINARY_PREVIEW_BYTES: u64 = 24 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub(crate) struct ComputerDrive {
+    pub id: String,
+    pub label: String,
+    pub root: PathBuf,
+}
 
 #[derive(Clone)]
 pub struct FileBrowserService {
@@ -87,16 +97,63 @@ impl FileBrowserService {
     }
 
     pub fn open_scope(&self, session_id: &str) -> AppResult<DirectoryScope> {
-        let _lifecycle = self.scope_lifecycle.lock();
         let directory = self.terminal.session_directory(session_id)?;
         let initial = validate_existing_directory(&directory.path)?;
         let provider = provider_for(&initial);
         let root = browser_scope_root(&initial, provider)?;
+        self.open_rooted_scope(
+            session_id,
+            initial.clone(),
+            root,
+            initial,
+            provider,
+            directory.synchronized,
+        )
+    }
+
+    pub(crate) fn list_computer_drives(&self) -> Vec<ComputerDrive> {
+        available_computer_drives()
+    }
+
+    pub fn list_file_drives(&self) -> Vec<FileDrive> {
+        self.list_computer_drives()
+            .into_iter()
+            .map(|drive| FileDrive {
+                id: drive.id,
+                label: drive.label,
+                display_path: drive.root.to_string_lossy().into_owned(),
+            })
+            .collect()
+    }
+
+    pub fn open_computer_scope(&self, drive_id: &str) -> AppResult<DirectoryScope> {
+        let drive = computer_drive(drive_id)?;
+        let root = validate_existing_directory(&drive.root)?;
+        self.open_rooted_scope(
+            &format!("file-manager:{}", drive.id),
+            root.clone(),
+            root.clone(),
+            root,
+            FileProviderKind::Windows,
+            false,
+        )
+    }
+
+    fn open_rooted_scope(
+        &self,
+        owner_id: &str,
+        initial: PathBuf,
+        root: PathBuf,
+        recovery_base: PathBuf,
+        provider: FileProviderKind,
+        synchronized: bool,
+    ) -> AppResult<DirectoryScope> {
+        let _lifecycle = self.scope_lifecycle.lock();
         let (scope_id, root_changed) = {
             let mut scopes = self.scopes.write();
             let existing = scopes
                 .iter()
-                .find(|(_, scope)| scope.session_id == session_id)
+                .find(|(_, scope)| scope.session_id == owner_id)
                 .map(|(scope_id, scope)| (scope_id.clone(), scope.clone()));
             let scope_id = existing
                 .as_ref()
@@ -114,14 +171,14 @@ impl FileBrowserService {
                 .as_ref()
                 .filter(|_| !root_changed)
                 .map(|(_, scope)| scope.recovery_base.clone())
-                .unwrap_or_else(|| initial.clone());
+                .unwrap_or(recovery_base);
             if root_changed && let Some((_, scope)) = &existing {
                 scope.cancellation.cancel();
             }
             scopes.insert(
                 scope_id.clone(),
                 DirectoryScopeState {
-                    session_id: session_id.to_string(),
+                    session_id: owner_id.to_string(),
                     root: root.clone(),
                     recovery_base,
                     provider,
@@ -141,7 +198,7 @@ impl FileBrowserService {
             initial_ref,
             display_path: initial.to_string_lossy().into_owned(),
             provider_kind: provider,
-            synchronized: directory.synchronized,
+            synchronized,
         })
     }
 
@@ -322,6 +379,88 @@ impl FileBrowserService {
             content,
             encoding,
             revision: text_file_revision(&after, &bytes),
+        })
+    }
+
+    pub fn read_preview(&self, entry_ref: &str) -> AppResult<FilePreview> {
+        let (handle, scope) = self.resolve(entry_ref)?;
+        let path = validate_in_scope(&scope, &handle.path, true)?;
+        let metadata = fs::metadata(&path).app_error("file.metadata_failed", "无法读取文件属性")?;
+        if metadata.is_dir() {
+            return Ok(FilePreview {
+                kind: FilePreviewKind::Directory,
+                mime_type: None,
+                text: None,
+                data_url: None,
+                truncated: false,
+            });
+        }
+
+        let extension = path
+            .extension()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let (kind, mime_type) = preview_format(&extension);
+        if kind == FilePreviewKind::Text
+            || (kind == FilePreviewKind::Unsupported && metadata.len() <= MAX_TEXT_PREVIEW_BYTES)
+        {
+            let mut bytes = Vec::with_capacity(
+                usize::try_from(metadata.len().min(MAX_TEXT_PREVIEW_BYTES)).unwrap_or_default(),
+            );
+            fs::File::open(&path)
+                .app_error("file.preview_failed", "无法打开文件预览")?
+                .take(MAX_TEXT_PREVIEW_BYTES.saturating_add(1))
+                .read_to_end(&mut bytes)
+                .app_error("file.preview_failed", "无法读取文件预览")?;
+            let truncated = bytes.len() as u64 > MAX_TEXT_PREVIEW_BYTES;
+            bytes.truncate(usize::try_from(MAX_TEXT_PREVIEW_BYTES).unwrap_or(usize::MAX));
+            let content = bytes
+                .strip_prefix(&[0xef, 0xbb, 0xbf])
+                .unwrap_or(bytes.as_slice());
+            if !content.contains(&0)
+                && let Ok(text) = String::from_utf8(content.to_vec())
+            {
+                return Ok(FilePreview {
+                    kind: FilePreviewKind::Text,
+                    mime_type: Some("text/plain; charset=utf-8".to_string()),
+                    text: Some(text),
+                    data_url: None,
+                    truncated,
+                });
+            }
+            if kind == FilePreviewKind::Text {
+                return Err(AppErrorDto::new(
+                    "file.preview_encoding_unsupported",
+                    "该文本预览不是有效的 UTF-8 编码",
+                ));
+            }
+        }
+
+        if kind == FilePreviewKind::Unsupported {
+            return Ok(FilePreview {
+                kind,
+                mime_type: None,
+                text: None,
+                data_url: None,
+                truncated: false,
+            });
+        }
+        if metadata.len() > MAX_BINARY_PREVIEW_BYTES {
+            return Err(AppErrorDto::new(
+                "file.preview_too_large",
+                "内置预览仅支持不超过 24MB 的媒体文件",
+            ));
+        }
+        let bytes = fs::read(&path).app_error("file.preview_failed", "无法读取文件预览")?;
+        let mime_type = mime_type.unwrap_or("application/octet-stream");
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Ok(FilePreview {
+            kind,
+            mime_type: Some(mime_type.to_string()),
+            text: None,
+            data_url: Some(format!("data:{mime_type};base64,{encoded}")),
+            truncated: false,
         })
     }
 
@@ -816,6 +955,84 @@ fn provider_for(path: &Path) -> FileProviderKind {
     }
 }
 
+fn available_computer_drives() -> Vec<ComputerDrive> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+        use windows::core::PCWSTR;
+
+        // SAFETY: GetLogicalDrives has no pointer parameters and only reads the process drive map.
+        let drive_mask = unsafe { GetLogicalDrives() };
+        (0u8..26)
+            .filter(|index| drive_mask & (1u32 << index) != 0)
+            .filter_map(|index| {
+                let letter = char::from(b'A' + index);
+                let root_value = format!(r"{letter}:\");
+                let root_wide = root_value.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+                // SAFETY: root_wide is a NUL-terminated drive root that lives for the call.
+                let drive_type = unsafe { GetDriveTypeW(PCWSTR(root_wide.as_ptr())) };
+                if !is_supported_computer_drive_type(drive_type) {
+                    return None;
+                }
+                Some(ComputerDrive {
+                    id: letter.to_string(),
+                    label: format!("磁盘 ({letter}:)"),
+                    root: PathBuf::from(root_value),
+                })
+            })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        vec![ComputerDrive {
+            id: "root".to_string(),
+            label: "文件系统".to_string(),
+            root: PathBuf::from("/"),
+        }]
+    }
+}
+
+#[cfg(any(windows, test))]
+fn is_supported_computer_drive_type(drive_type: u32) -> bool {
+    // Win32 DRIVE_REMOVABLE (2) and DRIVE_FIXED (3). Remote, optical and virtual network
+    // mappings must not enter the local file browser or automatic full-disk index.
+    matches!(drive_type, 2 | 3)
+}
+
+fn computer_drive(drive_id: &str) -> AppResult<ComputerDrive> {
+    available_computer_drives()
+        .into_iter()
+        .find(|drive| drive.id.eq_ignore_ascii_case(drive_id))
+        .ok_or_else(|| AppErrorDto::new("file.drive_invalid", "所选盘符不存在或当前不可用"))
+}
+
+fn preview_format(extension: &str) -> (FilePreviewKind, Option<&'static str>) {
+    match extension {
+        "txt" | "md" | "markdown" | "json" | "jsonc" | "toml" | "yaml" | "yml" | "xml" | "csv"
+        | "log" | "ini" | "conf" | "config" | "rs" | "ts" | "tsx" | "js" | "jsx" | "css"
+        | "scss" | "html" | "htm" | "sql" | "py" | "go" | "java" | "c" | "h" | "cpp" | "hpp"
+        | "cs" | "ps1" | "bat" | "cmd" | "sh" | "env" | "gitignore" => {
+            (FilePreviewKind::Text, Some("text/plain; charset=utf-8"))
+        }
+        "png" => (FilePreviewKind::Image, Some("image/png")),
+        "jpg" | "jpeg" => (FilePreviewKind::Image, Some("image/jpeg")),
+        "gif" => (FilePreviewKind::Image, Some("image/gif")),
+        "webp" => (FilePreviewKind::Image, Some("image/webp")),
+        "bmp" => (FilePreviewKind::Image, Some("image/bmp")),
+        "svg" => (FilePreviewKind::Image, Some("image/svg+xml")),
+        "pdf" => (FilePreviewKind::Pdf, Some("application/pdf")),
+        "mp3" => (FilePreviewKind::Audio, Some("audio/mpeg")),
+        "wav" => (FilePreviewKind::Audio, Some("audio/wav")),
+        "ogg" | "oga" => (FilePreviewKind::Audio, Some("audio/ogg")),
+        "m4a" => (FilePreviewKind::Audio, Some("audio/mp4")),
+        "flac" => (FilePreviewKind::Audio, Some("audio/flac")),
+        "mp4" | "m4v" => (FilePreviewKind::Video, Some("video/mp4")),
+        "webm" => (FilePreviewKind::Video, Some("video/webm")),
+        "mov" => (FilePreviewKind::Video, Some("video/quicktime")),
+        _ => (FilePreviewKind::Unsupported, None),
+    }
+}
+
 fn browser_scope_root(directory: &Path, provider: FileProviderKind) -> AppResult<PathBuf> {
     let candidate = match provider {
         FileProviderKind::Wsl => {
@@ -1300,9 +1517,9 @@ mod tests {
     use super::{
         DIRECTORY_SIZE_TIMEOUT, DirectoryScopeState, FileBrowserService, MAX_DIRECTORY_ENTRIES,
         MAX_DIRECTORY_SIZE_ENTRIES, MAX_ENTRY_HANDLES, MAX_TEXT_FILE_BYTES,
-        calculate_directory_size_bounded, copy_path, move_verified, navigable_parent,
-        reject_device_or_remote_path, resolve_conflict, to_wsl_path, validate_name,
-        wsl_absolute_path,
+        calculate_directory_size_bounded, copy_path, is_supported_computer_drive_type,
+        move_verified, navigable_parent, reject_device_or_remote_path, resolve_conflict,
+        to_wsl_path, validate_name, wsl_absolute_path,
     };
     use crate::contracts::{
         FileConflictStrategy, FileProviderKind, SaveTextFileRequest, TextFileEncoding,
@@ -1426,6 +1643,15 @@ mod tests {
             Some(directory.path()),
         );
         assert_eq!(navigable_parent(directory.path(), directory.path()), None);
+    }
+
+    #[test]
+    fn computer_drive_list_rejects_remote_and_optical_mappings() {
+        assert!(is_supported_computer_drive_type(2));
+        assert!(is_supported_computer_drive_type(3));
+        assert!(!is_supported_computer_drive_type(4));
+        assert!(!is_supported_computer_drive_type(5));
+        assert!(!is_supported_computer_drive_type(6));
     }
 
     #[test]

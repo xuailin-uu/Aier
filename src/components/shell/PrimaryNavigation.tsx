@@ -38,6 +38,7 @@ function VerticalNavigation() {
   const setSidebarCollapsed = useUiStore((state) => state.setSidebarCollapsed);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
     ai: true,
+    files: true,
     terminal: true,
     system: true,
   });

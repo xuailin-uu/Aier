@@ -13,6 +13,7 @@ use crate::infrastructure::port_marker_repository::PortMarkerRepository;
 use crate::infrastructure::prompt_repository::PromptRepository;
 use crate::modules::ai::AiService;
 use crate::modules::ai::chat::AiChatService;
+use crate::modules::everything::EverythingSearchService;
 use crate::modules::file_browser::FileBrowserService;
 use crate::modules::port_processes::PortProcessService;
 use crate::modules::prompts::PromptService;
@@ -38,11 +39,13 @@ pub struct AppState {
     pub ai_chat: AiChatService,
     pub terminal: TerminalService,
     pub files: FileBrowserService,
+    pub everything: EverythingSearchService,
     pub prompts: PromptService,
     pub port_processes: PortProcessService,
     pub tasks: TaskRegistry,
     pub blocking_slots: Arc<Semaphore>,
     shutdown_started: AtomicBool,
+    frontend_ready: AtomicBool,
 }
 
 impl AppState {
@@ -51,6 +54,7 @@ impl AppState {
         let blocking_slots = Arc::new(Semaphore::new(MAX_BLOCKING_OPERATIONS));
         let terminal = TerminalService::new(tasks.clone())?;
         let files = FileBrowserService::new(terminal.clone());
+        let everything = EverythingSearchService::new(app_data)?;
         let port_processes = PortProcessService::new(
             terminal.clone(),
             blocking_slots.clone(),
@@ -72,12 +76,21 @@ impl AppState {
             ai_chat,
             terminal,
             files,
+            everything,
             prompts,
             port_processes,
             tasks,
             blocking_slots,
             shutdown_started: AtomicBool::new(false),
+            frontend_ready: AtomicBool::new(false),
         })
+    }
+
+    pub fn mark_frontend_ready(&self) {
+        if self.frontend_ready.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.everything.start_initialization();
     }
 
     pub fn shutdown(&self) {
@@ -87,6 +100,7 @@ impl AppState {
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
         self.blocking_slots.close();
         self.port_processes.shutdown();
+        self.everything.shutdown();
         self.files.shutdown();
         self.ai_chat.shutdown();
         self.ai.shutdown();
@@ -96,6 +110,7 @@ impl AppState {
         let close_result = (!remaining.is_zero()).then(|| {
             block_on_with_timeout(remaining, async {
                 self.port_processes.wait_for_shutdown().await;
+                self.everything.wait_for_shutdown().await;
                 self.ai_chat.wait_for_shutdown().await;
                 self.persistence.close().await;
             })

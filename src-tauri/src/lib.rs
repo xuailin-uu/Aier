@@ -14,7 +14,7 @@ use specta_typescript::Typescript;
 #[cfg(feature = "desktop")]
 use tauri::Manager;
 use tauri::Runtime;
-use tauri_specta::{Builder, collect_commands};
+use tauri_specta::{Builder, collect_commands, collect_events};
 
 #[cfg(feature = "desktop")]
 use app::AppState;
@@ -37,6 +37,11 @@ use commands::file_browser::{
     open_directory_scope, read_text_file, rename_entry, resolve_directory_path,
     restore_trashed_entry, reveal_entry, save_text_file, trash_entries,
 };
+use commands::file_manager::{
+    get_everything_status, list_file_drives, open_everything_download_page,
+    open_file_manager_scope, read_file_preview, retry_everything_connection,
+    search_everything_files,
+};
 use commands::port_processes::{
     list_port_processes, open_local_service, preview_process_stop, set_port_development_marker,
     stop_process,
@@ -53,11 +58,13 @@ use commands::terminal::{
     save_terminal_command_blocks, save_terminal_workspace, start_terminal_session,
     write_terminal_input,
 };
+use contracts::EverythingStatusChanged;
 #[cfg(feature = "desktop")]
 use infrastructure::database::Persistence;
 
 pub fn specta_builder<R: Runtime>() -> Builder<R> {
     Builder::<R>::new()
+        .events(collect_events![EverythingStatusChanged])
         .commands(collect_commands![
             list_ai_providers,
             create_ai_provider,
@@ -120,6 +127,13 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             list_file_recoveries,
             reveal_entry,
             format_entry_for_terminal,
+            list_file_drives,
+            open_file_manager_scope,
+            get_everything_status,
+            retry_everything_connection,
+            open_everything_download_page,
+            search_everything_files,
+            read_file_preview,
             list_prompt_library,
             create_prompt,
             update_prompt,
@@ -166,6 +180,7 @@ pub fn run() -> tauri::Result<()> {
                 &app_data.join("tools-desktop.sqlite3"),
             ));
             let state = AppState::new(persistence, &app_data)?;
+            state.everything.set_app_handle(app.handle().clone());
             tauri::async_runtime::block_on(state.ai_chat.recover_interrupted())?;
             app.manage(state);
             Ok(())
