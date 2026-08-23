@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use sqlx::{Row, SqlitePool};
 use tauri::ipc::Channel;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Notify, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::contracts::EmptyResponse;
@@ -41,9 +42,11 @@ const MAX_STAGED_ATTACHMENT_BYTES: i64 = 256 * 1024 * 1024;
 const MAX_PERSISTENT_ATTACHMENT_BYTES: i64 = 2 * 1024 * 1024 * 1024;
 const STAGED_ATTACHMENT_TTL: Duration = Duration::from_secs(30 * 60);
 const CHECKPOINT_INTERVAL: Duration = Duration::from_millis(500);
-const CHECKPOINT_BYTES: usize = 16 * 1024;
 const EVENT_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
-const EVENT_FLUSH_BYTES: usize = 8 * 1024;
+const STREAM_WORKER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const CHAT_CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+const SLOW_CHECKPOINT_THRESHOLD: Duration = Duration::from_millis(100);
+const SLOW_IPC_SEND_THRESHOLD: Duration = Duration::from_millis(16);
 
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -377,7 +380,7 @@ pub struct SubscribeAiChatTaskRequest {
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CancelAiChatTaskRequest {
-    pub task_id: String,
+    pub conversation_id: String,
 }
 
 #[derive(Clone)]
@@ -390,7 +393,7 @@ struct AiChatInner {
     attachment_root: PathBuf,
     tasks: TaskRegistry,
     active: Mutex<HashMap<String, ActiveChatTask>>,
-    starting: Mutex<HashSet<String>>,
+    starting: Mutex<HashMap<String, StartingChatTask>>,
     finished: Mutex<HashMap<String, AiChatTask>>,
     attachment_lock: tokio::sync::Mutex<()>,
     blocking_slots: Arc<Semaphore>,
@@ -403,20 +406,33 @@ struct ActiveChatTask {
     status: watch::Sender<AiChatTaskStatus>,
     channel: Arc<Mutex<Option<Channel<AiChatStreamEvent>>>>,
     text: Arc<Mutex<String>>,
+    text_updates: Arc<Notify>,
     delivered_bytes: Arc<AtomicUsize>,
     event_lock: Arc<Mutex<()>>,
     extra_body_selections: Arc<Vec<ExtraBodySelection>>,
 }
 
+#[derive(Clone)]
+struct StartingChatTask {
+    cancellation: CancellationToken,
+    finished: CancellationToken,
+}
+
 struct StartReservation {
     inner: Arc<AiChatInner>,
     conversation_id: String,
+    task: StartingChatTask,
     committed: bool,
 }
 
 impl StartReservation {
+    fn cancellation(&self) -> CancellationToken {
+        self.task.cancellation.clone()
+    }
+
     fn commit(mut self) {
         self.inner.starting.lock().remove(&self.conversation_id);
+        self.task.finished.cancel();
         self.committed = true;
     }
 }
@@ -425,6 +441,7 @@ impl Drop for StartReservation {
     fn drop(&mut self) {
         if !self.committed {
             self.inner.starting.lock().remove(&self.conversation_id);
+            self.task.finished.cancel();
         }
     }
 }
@@ -442,7 +459,7 @@ impl AiChatService {
                 attachment_root: app_data.join("ai-chat-attachments"),
                 tasks,
                 active: Mutex::new(HashMap::new()),
-                starting: Mutex::new(HashSet::new()),
+                starting: Mutex::new(HashMap::new()),
                 finished: Mutex::new(HashMap::new()),
                 attachment_lock: tokio::sync::Mutex::new(()),
                 blocking_slots,
@@ -458,12 +475,25 @@ impl AiChatService {
     }
 
     pub fn shutdown(&self) {
+        for starting in self.inner.starting.lock().values() {
+            starting.cancellation.cancel();
+        }
         for active in self.inner.active.lock().values() {
             active.cancellation.cancel();
         }
     }
 
     pub async fn wait_for_shutdown(&self) {
+        let starting: Vec<_> = self
+            .inner
+            .starting
+            .lock()
+            .values()
+            .map(|task| task.finished.clone())
+            .collect();
+        for finished in starting {
+            finished.cancelled().await;
+        }
         let mut receivers: Vec<_> = self
             .inner
             .active
@@ -997,54 +1027,68 @@ impl AiChatService {
             validate_message_or_attachments(&request.content, &request.attachment_ids)?;
         }
         let reservation = self.reserve_start(&request.conversation_id)?;
-        let conversation = self.conversation(&request.conversation_id).await?;
-        let model = match ai
-            .resolve_chat_model(conversation.model_config_id.as_deref())
-            .await
-        {
-            Ok(model) => model,
-            Err(error) if error.code == "ai.model_not_found" => {
-                let fallback = ai.resolve_chat_model(None).await?;
-                self.update_conversation(
-                    &conversation.id,
-                    None,
-                    None,
-                    None,
-                    Some(Some(fallback.id.clone())),
-                )
-                .await?;
-                fallback
+        let startup_cancellation = reservation.cancellation();
+        let (model, attachments) = cancellable_chat_start(&startup_cancellation, async {
+            let conversation = self.conversation(&request.conversation_id).await?;
+            let model = match ai
+                .resolve_chat_model(conversation.model_config_id.as_deref())
+                .await
+            {
+                Ok(model) => model,
+                Err(error) if error.code == "ai.model_not_found" => {
+                    let fallback = ai.resolve_chat_model(None).await?;
+                    self.update_conversation(
+                        &conversation.id,
+                        None,
+                        None,
+                        None,
+                        Some(Some(fallback.id.clone())),
+                    )
+                    .await?;
+                    fallback
+                }
+                Err(error) => return Err(error),
+            };
+            let attachments = if request.regenerate_assistant_message_id.is_some() {
+                Vec::new()
+            } else {
+                self.validate_staged_selection(&request).await?
+            };
+            render_extra_body_with_selections(
+                &model.config,
+                &SemanticAiOptions::default(),
+                &request.extra_body_selections,
+            )?;
+            if attachments
+                .iter()
+                .any(|item| item.public.kind == AiChatAttachmentKind::Image)
+                && !model.config.capabilities.supports_vision
+            {
+                return Err(AppErrorDto::new(
+                    "ai.model_no_vision",
+                    "当前模型不支持图片附件",
+                ));
             }
-            Err(error) => return Err(error),
-        };
-        let attachments = if request.regenerate_assistant_message_id.is_some() {
-            Vec::new()
-        } else {
-            self.validate_staged_selection(&request).await?
-        };
-        render_extra_body_with_selections(
-            &model.config,
-            &SemanticAiOptions::default(),
-            &request.extra_body_selections,
-        )?;
-        if attachments
-            .iter()
-            .any(|item| item.public.kind == AiChatAttachmentKind::Image)
-            && !model.config.capabilities.supports_vision
-        {
-            return Err(AppErrorDto::new(
-                "ai.model_no_vision",
-                "当前模型不支持图片附件",
-            ));
-        }
-        let (user, assistant) =
+            Ok((model, attachments))
+        })
+        .await?;
+        let (user, assistant) = cancellable_chat_start(&startup_cancellation, async {
             if let Some(assistant_id) = request.regenerate_assistant_message_id.as_deref() {
                 self.prepare_regeneration_message(&request.conversation_id, assistant_id)
-                    .await?
+                    .await
             } else {
                 self.create_generation_messages(&request, &attachments)
-                    .await?
-            };
+                    .await
+            }
+        })
+        .await?;
+        if startup_cancellation.is_cancelled() {
+            drop(reservation);
+            let _ = self
+                .cancel_streaming_messages(&request.conversation_id)
+                .await;
+            return Err(chat_cancelled_error());
+        }
         let registration = self
             .inner
             .tasks
@@ -1066,6 +1110,7 @@ impl AiChatService {
             status,
             channel: Arc::new(Mutex::new(Some(channel))),
             text: Arc::new(Mutex::new(String::new())),
+            text_updates: Arc::new(Notify::new()),
             delivered_bytes: Arc::new(AtomicUsize::new(0)),
             event_lock: Arc::new(Mutex::new(())),
             extra_body_selections: Arc::new(request.extra_body_selections.clone()),
@@ -1074,6 +1119,9 @@ impl AiChatService {
             .active
             .lock()
             .insert(request.conversation_id.clone(), active.clone());
+        if startup_cancellation.is_cancelled() {
+            active.cancellation.cancel();
+        }
         reservation.commit();
         send_active(&active, AiChatStreamPayload::Started { task: task.clone() });
         let service = self.clone();
@@ -1139,7 +1187,7 @@ impl AiChatService {
         self.inner.tasks.cancel(task_id);
         active.cancellation.cancel();
         let mut receiver = active.status.subscribe();
-        let terminal = tokio::time::timeout(Duration::from_secs(5), async {
+        let terminal = tokio::time::timeout(CHAT_CANCEL_TIMEOUT, async {
             loop {
                 let status = *receiver.borrow_and_update();
                 if status.is_terminal() {
@@ -1157,7 +1205,31 @@ impl AiChatService {
         Ok(task)
     }
 
-    async fn cancel_conversation(&self, conversation_id: &str) -> AppResult<()> {
+    pub async fn cancel_conversation(&self, conversation_id: &str) -> AppResult<()> {
+        let starting = self.inner.starting.lock().get(conversation_id).cloned();
+        if let Some(starting) = &starting {
+            starting.cancellation.cancel();
+        }
+
+        self.cancel_active_conversation(conversation_id).await?;
+
+        if let Some(starting) = starting {
+            tokio::time::timeout(CHAT_CANCEL_TIMEOUT, starting.finished.cancelled())
+                .await
+                .map_err(|_| {
+                    AppErrorDto::new("ai.chat_cancel_timeout", "生成任务启动阶段未能及时停止")
+                })?;
+            // The task can transition from the startup reservation to the active map while
+            // cancellation is in flight. Check again after the reservation has reached its
+            // terminal state so that transition cannot escape cancellation.
+            self.cancel_active_conversation(conversation_id).await?;
+        }
+
+        self.cancel_streaming_messages(conversation_id).await?;
+        Ok(())
+    }
+
+    async fn cancel_active_conversation(&self, conversation_id: &str) -> AppResult<()> {
         let task_id = self
             .inner
             .active
@@ -1165,84 +1237,185 @@ impl AiChatService {
             .get(conversation_id)
             .map(|active| active.task.task_id.clone());
         if let Some(task_id) = task_id {
-            let _ = self.cancel_task(&task_id).await?;
+            match self.cancel_task(&task_id).await {
+                Ok(_) => {}
+                Err(error) if error.code == "ai.chat_task_not_found" => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }
 
+    async fn cancel_streaming_messages(&self, conversation_id: &str) -> AppResult<()> {
+        sqlx::query(
+            "UPDATE ai_chat_messages SET status='cancelled',updated_at=? \
+             WHERE conversation_id=? AND status='streaming'",
+        )
+        .bind(Utc::now().to_rfc3339())
+        .bind(conversation_id)
+        .execute(self.pool()?)
+        .await
+        .app_error("ai.chat_write_failed", "无法保存已停止的回复")?;
+        Ok(())
+    }
+
     async fn run_generation(&self, ai: Arc<AiService>, active: ActiveChatTask, model_id: String) {
-        let outcome = self.execute_generation(&ai, &active, &model_id).await;
+        let worker_stop = CancellationToken::new();
+        let delivery_active = active.clone();
+        let delivery_stop = worker_stop.clone();
+        let mut delivery_worker = tauri::async_runtime::spawn(async move {
+            deliver_text_updates(delivery_active, delivery_stop).await;
+        });
+        let checkpoint_service = self.clone();
+        let checkpoint_active = active.clone();
+        let checkpoint_stop = worker_stop.clone();
+        let mut checkpoint_worker = tauri::async_runtime::spawn(async move {
+            checkpoint_service
+                .run_checkpoint_worker(checkpoint_active, checkpoint_stop)
+                .await;
+        });
+        // Dropping the generation future also drops its in-flight HTTP stream.  This outer
+        // cancellation boundary covers preparation and persistence work as well, so an old
+        // task cannot keep its conversation reservation after the user has stopped it.
+        let outcome = tokio::select! {
+            result = self.execute_generation(&ai, &active, &model_id) => result,
+            _ = active.cancellation.cancelled() => Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
+        };
+        worker_stop.cancel();
+        if active.cancellation.is_cancelled() {
+            // The UI task is already cancelled. Do not wait for a slow WebView IPC callback
+            // before releasing the conversation reservation; late events are task-scoped and
+            // ignored by the frontend.
+            delivery_worker.abort();
+            checkpoint_worker.abort();
+        } else if tokio::time::timeout(STREAM_WORKER_SHUTDOWN_TIMEOUT, async {
+            let _ = (&mut delivery_worker).await;
+            let _ = (&mut checkpoint_worker).await;
+        })
+        .await
+        .is_err()
+        {
+            delivery_worker.abort();
+            checkpoint_worker.abort();
+        }
         match outcome {
             Ok(result) => {
+                let trimmed_turns = tokio::select! {
+                    biased;
+                    _ = active.cancellation.cancelled() => {
+                        self.finish_cancelled_generation(&active).await;
+                        return;
+                    }
+                    result = self.trimmed_turns(&active.task.assistant_message_id) => {
+                        result.unwrap_or(0)
+                    }
+                };
                 let usage = AiChatUsage {
                     input_tokens: result.usage.input_tokens,
                     output_tokens: result.usage.output_tokens,
                     context_limit: result.model.config.context_window,
-                    trimmed_turns: self
-                        .trimmed_turns(&active.task.assistant_message_id)
-                        .await
-                        .unwrap_or(0),
+                    trimmed_turns,
                 };
-                let _ = self
-                    .complete_assistant(
-                        &active.task.assistant_message_id,
-                        &result.text,
-                        &usage,
-                        &result,
-                    )
-                    .await;
-                if let Ok(message) = self.message(&active.task.assistant_message_id).await {
-                    send_active(&active, AiChatStreamPayload::Usage { usage });
-                    send_active(&active, AiChatStreamPayload::Completed { message });
+                let completion = self.complete_assistant(
+                    &active.task.assistant_message_id,
+                    &result.text,
+                    &usage,
+                    &result,
+                );
+                let completion_result = tokio::select! {
+                    biased;
+                    _ = active.cancellation.cancelled() => {
+                        self.finish_cancelled_generation(&active).await;
+                        return;
+                    }
+                    result = completion => result,
+                };
+                if let Err(error) = completion_result {
+                    self.finish_failed_generation(&active, error).await;
+                } else {
+                    // Update the task state before sending a WebView event.  IPC delivery can
+                    // be slow or fail after a navigation, but a cancellation request must not
+                    // be held hostage by that notification.
+                    self.inner
+                        .tasks
+                        .set_state(&active.task.task_id, TaskState::Completed);
+                    self.finish_task(&active, AiChatTaskStatus::Completed);
+                    match self.message(&active.task.assistant_message_id).await {
+                        Ok(message) => {
+                            send_active(&active, AiChatStreamPayload::Usage { usage });
+                            send_active(&active, AiChatStreamPayload::Completed { message });
+                        }
+                        Err(error) => self.send_terminal_read_failure(&active, error),
+                    }
+                    let service = self.clone();
+                    let title_ai = ai.clone();
+                    let title_active = active.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = service
+                            .maybe_generate_title(&title_ai, &title_active, &model_id)
+                            .await;
+                    });
                 }
-                let _ = active.status.send(AiChatTaskStatus::Completed);
-                self.inner
-                    .tasks
-                    .set_state(&active.task.task_id, TaskState::Completed);
-                let service = self.clone();
-                let title_ai = ai.clone();
-                let title_active = active.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = service
-                        .maybe_generate_title(&title_ai, &title_active, &model_id)
-                        .await;
-                });
             }
             Err(error) if error.code == "ai.cancelled" => {
-                let text = active.text.lock().clone();
-                let _ = self
-                    .finish_assistant(&active.task.assistant_message_id, &text, "cancelled")
-                    .await;
-                if let Ok(message) = self.message(&active.task.assistant_message_id).await {
-                    send_active(&active, AiChatStreamPayload::Cancelled { message });
-                }
-                let _ = active.status.send(AiChatTaskStatus::Cancelled);
-                self.inner
-                    .tasks
-                    .set_state(&active.task.task_id, TaskState::Cancelled);
+                self.finish_cancelled_generation(&active).await;
             }
             Err(error) => {
-                let text = active.text.lock().clone();
-                let _ = self
-                    .finish_assistant(&active.task.assistant_message_id, &text, "failed")
-                    .await;
-                send_active(
-                    &active,
-                    AiChatStreamPayload::Failed {
-                        code: error.code,
-                        message: error.message,
-                        retryable: error.retryable,
-                    },
-                );
-                let _ = active.status.send(AiChatTaskStatus::Failed);
-                self.inner
-                    .tasks
-                    .set_state(&active.task.task_id, TaskState::Failed);
+                self.finish_failed_generation(&active, error).await;
             }
         }
-        let terminal = *active.status.borrow();
+    }
+
+    async fn finish_cancelled_generation(&self, active: &ActiveChatTask) {
+        let text = active.text.lock().clone();
+        // Release the task and notify cancellation waiters before touching SQLite or WebView
+        // IPC. The provider future has already been dropped, so this is the true generation
+        // terminal point; persistence below is best-effort state convergence.
+        self.inner
+            .tasks
+            .set_state(&active.task.task_id, TaskState::Cancelled);
+        self.finish_task(active, AiChatTaskStatus::Cancelled);
+        if let Err(error) = self
+            .finish_assistant(&active.task.assistant_message_id, &text, "cancelled")
+            .await
+        {
+            self.send_terminal_read_failure(active, error);
+            return;
+        }
+        match self.message(&active.task.assistant_message_id).await {
+            Ok(message) => {
+                send_active(active, AiChatStreamPayload::Cancelled { message });
+            }
+            Err(error) => self.send_terminal_read_failure(active, error),
+        }
+    }
+
+    async fn finish_failed_generation(&self, active: &ActiveChatTask, error: AppErrorDto) {
+        let text = active.text.lock().clone();
+        let persistence = self.finish_assistant(&active.task.assistant_message_id, &text, "failed");
+        tokio::select! {
+            biased;
+            _ = active.cancellation.cancelled() => {
+                self.finish_cancelled_generation(active).await;
+                return;
+            }
+            _ = persistence => {}
+        }
+        let payload = AiChatStreamPayload::Failed {
+            code: error.code,
+            message: error.message,
+            retryable: error.retryable,
+        };
+        self.inner
+            .tasks
+            .set_state(&active.task.task_id, TaskState::Failed);
+        self.finish_task(active, AiChatTaskStatus::Failed);
+        send_active(active, payload);
+    }
+
+    fn finish_task(&self, active: &ActiveChatTask, status: AiChatTaskStatus) {
         let mut completed = active.task.clone();
-        completed.status = terminal;
+        completed.status = status;
         let mut finished = self.inner.finished.lock();
         if finished.len() >= 64
             && let Some(oldest) = finished.keys().next().cloned()
@@ -1251,11 +1424,34 @@ impl AiChatService {
         }
         finished.insert(completed.task_id.clone(), completed);
         drop(finished);
-        self.inner
-            .active
-            .lock()
-            .remove(&active.task.conversation_id);
+
+        let mut running = self.inner.active.lock();
+        if running
+            .get(&active.task.conversation_id)
+            .is_some_and(|current| current.task.task_id == active.task.task_id)
+        {
+            running.remove(&active.task.conversation_id);
+        }
+        drop(running);
         self.inner.tasks.remove(&active.task.task_id);
+        let _ = active.status.send(status);
+    }
+
+    fn send_terminal_read_failure(&self, active: &ActiveChatTask, error: AppErrorDto) {
+        tracing::error!(
+            task_id = %active.task.task_id,
+            message_id = %active.task.assistant_message_id,
+            code = %error.code,
+            "AI chat task reached a terminal state but its final message could not be read"
+        );
+        send_active(
+            active,
+            AiChatStreamPayload::Failed {
+                code: error.code,
+                message: error.message,
+                retryable: error.retryable,
+            },
+        );
     }
 
     fn reserve_start(&self, conversation_id: &str) -> AppResult<StartReservation> {
@@ -1266,15 +1462,21 @@ impl AiChatService {
             ));
         }
         let mut starting = self.inner.starting.lock();
-        if !starting.insert(conversation_id.to_string()) {
+        if starting.contains_key(conversation_id) {
             return Err(AppErrorDto::new(
                 "ai.chat_task_active",
                 "该会话正在启动生成任务",
             ));
         }
+        let task = StartingChatTask {
+            cancellation: CancellationToken::new(),
+            finished: CancellationToken::new(),
+        };
+        starting.insert(conversation_id.to_string(), task.clone());
         Ok(StartReservation {
             inner: self.inner.clone(),
             conversation_id: conversation_id.to_string(),
+            task,
             committed: false,
         })
     }
@@ -1301,12 +1503,6 @@ impl AiChatService {
             let request_messages: Vec<AiChatRequestMessage> =
                 messages.iter().map(|value| value.request.clone()).collect();
             let active_for_delta = active.clone();
-            let service = self.clone();
-            let assistant_id = active.task.assistant_message_id.clone();
-            let checkpoint = Arc::new(Mutex::new((Instant::now(), 0_usize)));
-            let checkpoint_ref = checkpoint.clone();
-            let event_batch = Arc::new(Mutex::new((Instant::now(), 0_usize)));
-            let event_batch_ref = event_batch.clone();
             let result = ai
                 .stream_chat(
                     Some(model_id),
@@ -1324,38 +1520,11 @@ impl AiChatService {
                                 ));
                             }
                         }
-                        let should_flush = {
-                            let mut batch = event_batch_ref.lock();
-                            batch.1 = batch.1.saturating_add(delta.len());
-                            let flush = batch.0.elapsed() >= EVENT_FLUSH_INTERVAL
-                                || batch.1 >= EVENT_FLUSH_BYTES;
-                            if flush {
-                                batch.0 = Instant::now();
-                                batch.1 = 0;
-                            }
-                            flush
-                        };
-                        if should_flush {
-                            send_unsent_text(&active_for_delta);
-                        }
-                        let mut state = checkpoint_ref.lock();
-                        state.1 = state.1.saturating_add(delta.len());
-                        if state.0.elapsed() >= CHECKPOINT_INTERVAL || state.1 >= CHECKPOINT_BYTES {
-                            state.0 = Instant::now();
-                            state.1 = 0;
-                            let snapshot = active_for_delta.text.lock().clone();
-                            let service = service.clone();
-                            let assistant_id = assistant_id.clone();
-                            tauri::async_runtime::spawn(async move {
-                                let _ =
-                                    service.checkpoint_assistant(&assistant_id, &snapshot).await;
-                            });
-                        }
+                        active_for_delta.text_updates.notify_one();
                         Ok(())
                     },
                 )
                 .await;
-            send_unsent_text(active);
             match result {
                 Err(error)
                     if error.code == "ai.context_length_exceeded"
@@ -1380,6 +1549,33 @@ impl AiChatService {
                     return Ok(result);
                 }
                 Err(error) => return Err(error),
+            }
+        }
+    }
+
+    async fn run_checkpoint_worker(&self, active: ActiveChatTask, stop: CancellationToken) {
+        let mut saved_bytes = 0_usize;
+        let mut interval = tokio::time::interval(CHECKPOINT_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = interval.tick() => {}
+            }
+            let snapshot = {
+                let text = active.text.lock();
+                (text.len() != saved_bytes).then(|| text.clone())
+            };
+            let Some(snapshot) = snapshot else { continue };
+            let checkpoint =
+                self.checkpoint_assistant(&active.task.assistant_message_id, &snapshot);
+            let saved = tokio::select! {
+                _ = stop.cancelled() => false,
+                result = checkpoint => result.is_ok(),
+            };
+            if saved {
+                saved_bytes = snapshot.len();
             }
         }
     }
@@ -1428,7 +1624,10 @@ impl AiChatService {
             auto_title(&content)
         };
         let prompt = format!(
-            "请为下面的对话生成不超过20个中文字符的简洁标题。只输出标题，不要引号和解释：\n{}",
+            "请根据下面的对话内容生成一个不超过20个字符的简洁中文标题。\n\
+             无论是否进行思考，最终答案必须且只能使用格式：<title>标题</title>。\n\
+             不要在 <title> 标签内输出引号、解释、换行或其他内容。\n\
+             <conversation>\n{}\n</conversation>",
             content
         );
         let generated = ai
@@ -1768,7 +1967,8 @@ impl AiChatService {
     }
 
     async fn checkpoint_assistant(&self, id: &str, content: &str) -> AppResult<()> {
-        sqlx::query(
+        let started = Instant::now();
+        let result = sqlx::query(
             "UPDATE ai_chat_messages SET content=?,updated_at=? WHERE id=? AND status='streaming'",
         )
         .bind(content)
@@ -1776,7 +1976,16 @@ impl AiChatService {
         .bind(id)
         .execute(self.pool()?)
         .await
-        .app_error("ai.chat_write_failed", "无法保存流式回复检查点")?;
+        .app_error("ai.chat_write_failed", "无法保存流式回复检查点");
+        if started.elapsed() >= SLOW_CHECKPOINT_THRESHOLD {
+            tracing::warn!(
+                message_id = id,
+                content_bytes = content.len(),
+                elapsed_ms = started.elapsed().as_millis(),
+                "AI chat checkpoint write was slow"
+            );
+        }
+        result?;
         Ok(())
     }
 
@@ -1913,6 +2122,21 @@ struct RequestHistoryMessage {
     is_user: bool,
 }
 
+async fn cancellable_chat_start<T, F>(cancellation: &CancellationToken, future: F) -> AppResult<T>
+where
+    F: Future<Output = AppResult<T>>,
+{
+    tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => Err(chat_cancelled_error()),
+        result = future => result,
+    }
+}
+
+fn chat_cancelled_error() -> AppErrorDto {
+    AppErrorDto::new("ai.cancelled", "AI 请求已取消")
+}
+
 fn send_active(active: &ActiveChatTask, payload: AiChatStreamPayload) {
     let _event_guard = active.event_lock.lock();
     send_active_unlocked(active, payload);
@@ -1924,16 +2148,51 @@ fn send_active_unlocked(active: &ActiveChatTask, payload: AiChatStreamPayload) {
         conversation_id: active.task.conversation_id.clone(),
         payload,
     };
+    let started = Instant::now();
     let mut channel = active.channel.lock();
-    if channel
+    let failed = channel
         .as_ref()
-        .is_some_and(|value| value.send(event).is_err())
-    {
+        .is_some_and(|value| value.send(event).is_err());
+    if failed {
         *channel = None;
+    }
+    drop(channel);
+    if started.elapsed() >= SLOW_IPC_SEND_THRESHOLD {
+        tracing::warn!(
+            task_id = %active.task.task_id,
+            conversation_id = %active.task.conversation_id,
+            elapsed_ms = started.elapsed().as_millis(),
+            disconnected = failed,
+            "AI chat IPC send was slow"
+        );
+    }
+}
+
+async fn deliver_text_updates(active: ActiveChatTask, stop: CancellationToken) {
+    loop {
+        tokio::select! {
+            _ = stop.cancelled() => {
+                send_unsent_text(&active);
+                break;
+            }
+            _ = active.text_updates.notified() => {}
+        }
+        tokio::select! {
+            _ = stop.cancelled() => {
+                send_unsent_text(&active);
+                break;
+            }
+            _ = tokio::time::sleep(EVENT_FLUSH_INTERVAL) => {
+                send_unsent_text(&active);
+            }
+        }
     }
 }
 
 fn send_unsent_text(active: &ActiveChatTask) {
+    if active.cancellation.is_cancelled() {
+        return;
+    }
     let _event_guard = active.event_lock.lock();
     let text = active.text.lock();
     let start = active
@@ -2200,11 +2459,44 @@ fn auto_title(value: &str) -> String {
 }
 
 fn sanitize_auto_title(value: &str) -> Option<String> {
-    let value = value.trim().trim_matches(['"', '\'', '“', '”']);
-    if value.is_empty() || value.chars().any(char::is_control) {
+    let value = value.trim();
+    let has_title_tag = value.contains("<title>") || value.contains("</title>");
+    let candidate = if has_title_tag {
+        let start = value.rfind("<title>")? + "<title>".len();
+        let tail = &value[start..];
+        let end = tail.find("</title>")?;
+        &tail[..end]
+    } else {
+        strip_leading_reasoning_blocks(value)?
+    };
+    let candidate = candidate.trim().trim_matches(['"', '\'', '“', '”']).trim();
+    if candidate.is_empty()
+        || candidate.chars().any(char::is_control)
+        || candidate.chars().count() > MAX_AUTO_TITLE_CHARS
+    {
         return None;
     }
-    Some(value.chars().take(MAX_AUTO_TITLE_CHARS).collect())
+    Some(candidate.to_string())
+}
+
+fn strip_leading_reasoning_blocks(mut value: &str) -> Option<&str> {
+    const REASONING_TAGS: [(&str, &str); 2] =
+        [("<think>", "</think>"), ("<analysis>", "</analysis>")];
+    loop {
+        value = value.trim_start();
+        let Some((open, close)) = REASONING_TAGS
+            .iter()
+            .copied()
+            .find(|(open, _)| value.starts_with(open))
+        else {
+            return Some(value);
+        };
+        let end = value.find(close)?;
+        value = &value[end + close.len()..];
+        if end < open.len() {
+            return None;
+        }
+    }
 }
 
 fn bounded_u32(value: i64) -> AppResult<u32> {
@@ -2305,6 +2597,25 @@ fn stored_attachment_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<Stored
 mod tests {
     use super::*;
     use crate::infrastructure::protection::{DataProtector, TestDataProtector};
+
+    #[test]
+    fn auto_title_accepts_only_complete_bounded_final_output() {
+        assert_eq!(
+            sanitize_auto_title("<think>先分析需求</think>\n<title>DeepSeek 标题修复</title>"),
+            Some("DeepSeek 标题修复".into())
+        );
+        assert_eq!(
+            sanitize_auto_title("兼容纯文本标题"),
+            Some("兼容纯文本标题".into())
+        );
+        assert_eq!(
+            sanitize_auto_title("我们只需要一个简洁标题，不超过20个中文字符，然后再给出结果"),
+            None
+        );
+        assert_eq!(sanitize_auto_title("<think>尚未结束的思考"), None);
+        assert_eq!(sanitize_auto_title("<title>包含\n换行</title>"), None);
+        assert_eq!(sanitize_auto_title("<title>缺少结束标签"), None);
+    }
 
     #[test]
     fn validates_real_image_signatures_and_utf8() {
@@ -2848,5 +3159,370 @@ mod tests {
                 .expect("search after delete")
                 .is_empty()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_generation_releases_the_conversation_before_ipc_delivery() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
+        let persistence =
+            Persistence::for_test(&directory.path().join("failure-release.sqlite"), protector)
+                .await;
+        let service = AiChatService::new(
+            &persistence,
+            directory.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+        );
+        let conversation = service
+            .create_conversation(CreateAiChatConversationRequest {
+                title: None,
+                group_id: None,
+                model_config_id: None,
+            })
+            .await
+            .expect("create conversation");
+        let assistant = service
+            .insert_message(&conversation.id, AiChatRole::Assistant, "", "streaming")
+            .await
+            .expect("insert streaming assistant");
+        let registration = service
+            .inner
+            .tasks
+            .register(conversation.id.clone(), "ai-chat");
+        service
+            .inner
+            .tasks
+            .set_state(&registration.id, TaskState::Running);
+        let (status, receiver) = watch::channel(AiChatTaskStatus::Running);
+        let task = AiChatTask {
+            task_id: registration.id.clone(),
+            conversation_id: conversation.id.clone(),
+            user_message_id: "user-message".into(),
+            assistant_message_id: assistant.id,
+            status: AiChatTaskStatus::Running,
+        };
+        let active = ActiveChatTask {
+            task: task.clone(),
+            cancellation: registration.cancellation,
+            status,
+            channel: Arc::new(Mutex::new(Some(Channel::new(|_event| {
+                std::thread::sleep(Duration::from_secs(1));
+                Ok(())
+            })))),
+            text: Arc::new(Mutex::new(String::new())),
+            text_updates: Arc::new(Notify::new()),
+            delivered_bytes: Arc::new(AtomicUsize::new(0)),
+            event_lock: Arc::new(Mutex::new(())),
+            extra_body_selections: Arc::new(Vec::new()),
+        };
+        service
+            .inner
+            .active
+            .lock()
+            .insert(conversation.id.clone(), active.clone());
+
+        let worker_service = service.clone();
+        let worker = tokio::spawn(async move {
+            worker_service
+                .finish_failed_generation(
+                    &active,
+                    AppErrorDto::new("ai.provider_error", "模型请求失败"),
+                )
+                .await;
+        });
+
+        tokio::time::timeout(Duration::from_millis(300), async {
+            while service.inner.active.lock().contains_key(&conversation.id) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("failed task must release the conversation before a slow IPC callback returns");
+        assert_eq!(*receiver.borrow(), AiChatTaskStatus::Failed);
+        assert_eq!(
+            service
+                .inner
+                .finished
+                .lock()
+                .get(&task.task_id)
+                .expect("finished task")
+                .status,
+            AiChatTaskStatus::Failed
+        );
+        worker.await.expect("failure worker");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancel_stops_generation_when_provider_error_body_stalls() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let base_url = format!(
+            "http://127.0.0.1:{}",
+            listener.local_addr().expect("addr").port()
+        );
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut buffer = vec![0_u8; 8192];
+            let _ = stream.read(&mut buffer).await;
+            let headers = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nConnection: keep-alive\r\n\r\n";
+            stream.write_all(headers.as_bytes()).await.expect("headers");
+            stream.flush().await.expect("flush");
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
+        let ai_persistence = Persistence::for_test(
+            &directory.path().join("cancel-ai.sqlite"),
+            protector.clone(),
+        )
+        .await;
+        let repository =
+            crate::infrastructure::ai_repository::AiRepository::from_persistence(&ai_persistence);
+        let provider = repository
+            .create_provider(
+                "Mock",
+                None,
+                &base_url,
+                crate::modules::ai::domain::AiApiFormat::ChatCompletions,
+                "mock-secret",
+            )
+            .await
+            .expect("create provider");
+        repository
+            .create_model(crate::infrastructure::ai_repository::AiModelInput {
+                provider_id: &provider.id,
+                model_id: "mock-model",
+                display_name: "Mock model",
+                icon: None,
+                category: crate::modules::ai::domain::AiModelCategory::Text,
+                is_default: true,
+                config: &crate::modules::ai::domain::AiModelConfig::default(),
+            })
+            .await
+            .expect("create model");
+        let ai = Arc::new(AiService::new(repository).expect("ai service"));
+
+        let persistence =
+            Persistence::for_test(&directory.path().join("cancel.sqlite"), protector).await;
+        let service = AiChatService::new(
+            &persistence,
+            directory.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+        );
+        let conversation = service
+            .create_conversation(CreateAiChatConversationRequest {
+                title: None,
+                group_id: None,
+                model_config_id: None,
+            })
+            .await
+            .expect("create conversation");
+        let channel = Channel::new(|_body| Ok(()));
+        let task = service
+            .start_generation(
+                ai,
+                StartAiChatGenerationRequest {
+                    conversation_id: conversation.id.clone(),
+                    content: "你好".into(),
+                    attachment_ids: Vec::new(),
+                    regenerate_assistant_message_id: None,
+                    extra_body_selections: Vec::new(),
+                },
+                channel,
+            )
+            .await
+            .expect("start generation");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let started = Instant::now();
+        service
+            .cancel_conversation(&conversation.id)
+            .await
+            .expect("conversation cancel must succeed");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "cancel took too long: {:?}",
+            started.elapsed()
+        );
+        assert!(matches!(
+            service
+                .inner
+                .finished
+                .lock()
+                .get(&task.task_id)
+                .expect("finished task")
+                .status,
+            AiChatTaskStatus::Cancelled
+        ));
+        assert!(matches!(
+            service
+                .message(&task.assistant_message_id)
+                .await
+                .expect("cancelled assistant")
+                .status,
+            AiChatMessageStatus::Cancelled
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn cancel_completes_promptly_when_ipc_send_is_slow() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let base_url = format!(
+            "http://127.0.0.1:{}",
+            listener.local_addr().expect("addr").port()
+        );
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut buffer = vec![0_u8; 8192];
+            let _ = stream.read(&mut buffer).await;
+            let headers =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            stream.write_all(headers.as_bytes()).await.expect("headers");
+            stream
+                .write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+                .await
+                .expect("delta");
+            stream.flush().await.expect("flush");
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
+        let ai_persistence = Persistence::for_test(
+            &directory.path().join("cancel-slow-ai.sqlite"),
+            protector.clone(),
+        )
+        .await;
+        let repository =
+            crate::infrastructure::ai_repository::AiRepository::from_persistence(&ai_persistence);
+        let provider = repository
+            .create_provider(
+                "Mock",
+                None,
+                &base_url,
+                crate::modules::ai::domain::AiApiFormat::ChatCompletions,
+                "mock-secret",
+            )
+            .await
+            .expect("create provider");
+        repository
+            .create_model(crate::infrastructure::ai_repository::AiModelInput {
+                provider_id: &provider.id,
+                model_id: "mock-model",
+                display_name: "Mock model",
+                icon: None,
+                category: crate::modules::ai::domain::AiModelCategory::Text,
+                is_default: true,
+                config: &crate::modules::ai::domain::AiModelConfig::default(),
+            })
+            .await
+            .expect("create model");
+        let ai = Arc::new(AiService::new(repository).expect("ai service"));
+
+        let persistence =
+            Persistence::for_test(&directory.path().join("cancel-slow.sqlite"), protector).await;
+        let service = AiChatService::new(
+            &persistence,
+            directory.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+        );
+        let conversation = service
+            .create_conversation(CreateAiChatConversationRequest {
+                title: None,
+                group_id: None,
+                model_config_id: None,
+            })
+            .await
+            .expect("create conversation");
+        let channel = Channel::new(|_body| {
+            std::thread::sleep(Duration::from_secs(1));
+            Ok(())
+        });
+        let task = service
+            .start_generation(
+                ai,
+                StartAiChatGenerationRequest {
+                    conversation_id: conversation.id.clone(),
+                    content: "你好".into(),
+                    attachment_ids: Vec::new(),
+                    regenerate_assistant_message_id: None,
+                    extra_body_selections: Vec::new(),
+                },
+                channel,
+            )
+            .await
+            .expect("start generation");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let started = Instant::now();
+        let cancelled = service
+            .cancel_task(&task.task_id)
+            .await
+            .expect("cancel must succeed even when IPC sends are slow");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "cancel took too long: {:?}",
+            started.elapsed()
+        );
+        assert!(matches!(cancelled.status, AiChatTaskStatus::Cancelled));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn conversation_cancel_stops_startup_without_a_task_id_and_settles_streaming_messages() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
+        let persistence =
+            Persistence::for_test(&directory.path().join("cancel-startup.sqlite"), protector).await;
+        let service = AiChatService::new(
+            &persistence,
+            directory.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+        );
+        let conversation = service
+            .create_conversation(CreateAiChatConversationRequest {
+                title: None,
+                group_id: None,
+                model_config_id: None,
+            })
+            .await
+            .expect("create conversation");
+        let assistant = service
+            .insert_message(&conversation.id, AiChatRole::Assistant, "", "streaming")
+            .await
+            .expect("insert streaming assistant");
+        let reservation = service
+            .reserve_start(&conversation.id)
+            .expect("reserve generation startup");
+        let startup_cancellation = reservation.cancellation();
+
+        let cancel_service = service.clone();
+        let conversation_id = conversation.id.clone();
+        let cancel =
+            tokio::spawn(async move { cancel_service.cancel_conversation(&conversation_id).await });
+        tokio::time::timeout(Duration::from_millis(300), startup_cancellation.cancelled())
+            .await
+            .expect("startup cancellation must be signalled without a task id");
+        drop(reservation);
+        cancel
+            .await
+            .expect("cancel worker")
+            .expect("conversation cancellation");
+
+        assert!(matches!(
+            service
+                .message(&assistant.id)
+                .await
+                .expect("cancelled assistant")
+                .status,
+            AiChatMessageStatus::Cancelled
+        ));
     }
 }

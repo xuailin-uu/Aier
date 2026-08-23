@@ -225,6 +225,10 @@ pub async fn subscribe_ai_chat_task(
 pub async fn cancel_ai_chat_task(
     state: State<'_, AppState>,
     request: CancelAiChatTaskRequest,
-) -> AppResult<AiChatTask> {
-    state.ai_chat.cancel_task(&request.task_id).await
+) -> AppResult<EmptyResponse> {
+    state
+        .ai_chat
+        .cancel_conversation(&request.conversation_id)
+        .await?;
+    Ok(EmptyResponse { ok: true })
 }
