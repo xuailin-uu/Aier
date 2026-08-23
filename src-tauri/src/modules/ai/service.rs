@@ -27,6 +27,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const STREAM_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(60);
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const TITLE_STREAM_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_STREAM_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const DELETE_CONFIRMATION_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_MODEL_LIST_BYTES: usize = 2 * 1024 * 1024;
@@ -46,6 +47,7 @@ pub struct AiInvocationService {
     repository: AiRepository,
     client: Client,
     request_slots: Arc<Semaphore>,
+    background_slots: Arc<Semaphore>,
     shutdown: CancellationToken,
     delete_confirmations: Mutex<HashMap<String, DeleteConfirmation>>,
 }
@@ -58,6 +60,12 @@ struct PreparedTextInvocation {
     body: Value,
     format: AiApiFormat,
     model: AiModel,
+}
+
+#[derive(Clone, Copy)]
+enum StreamSlotPolicy {
+    Foreground,
+    Background,
 }
 
 #[derive(Debug, Clone)]
@@ -91,13 +99,13 @@ pub struct AiStreamResult {
     pub model: AiModel,
     pub text: String,
     pub usage: AiStreamUsage,
+    pub finish_reason: Option<String>,
 }
 
 impl AiInvocationService {
     pub fn new(repository: AiRepository) -> AppResult<Self> {
         let client = Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .user_agent("tools-desktop/0.1")
             .build()
@@ -109,6 +117,7 @@ impl AiInvocationService {
             repository,
             client,
             request_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_AI_REQUESTS)),
+            background_slots: Arc::new(Semaphore::new(1)),
             shutdown: CancellationToken::new(),
             delete_confirmations: Mutex::new(HashMap::new()),
         })
@@ -116,6 +125,7 @@ impl AiInvocationService {
 
     pub fn shutdown(&self) {
         self.request_slots.close();
+        self.background_slots.close();
         self.shutdown.cancel();
         self.delete_confirmations.lock().clear();
     }
@@ -337,27 +347,25 @@ impl AiInvocationService {
         prompt: &str,
         options: &TextInvocationOptions,
     ) -> AppResult<AiTextInvocationResult> {
-        let prepared = self
+        let mut prepared = self
             .prepare_text_invocation(configured_model_id, prompt, options)
             .await?;
+        configure_text_stream_body(&mut prepared.body, prepared.format)?;
         let started = Instant::now();
-        let response = self
-            .request_json(
-                Method::POST,
-                &prepared.endpoint,
-                &prepared.credentials,
-                Some(prepared.body),
-                MAX_TEST_RESPONSE_BYTES,
+        let cancellation = CancellationToken::new();
+        let result = self
+            .stream_prepared(
+                prepared,
+                &cancellation,
+                StreamSlotPolicy::Foreground,
+                "stream_text",
+                |_| Ok(()),
             )
             .await?;
-        let text = extract_test_text(prepared.format, &response)?;
-        if text.trim().is_empty() {
-            return Err(AppErrorDto::new("ai.empty_response", "模型未返回文本内容"));
-        }
         Ok(AiTextInvocationResult {
-            model_config_id: prepared.model.id,
-            model_id: prepared.model.model_id,
-            text,
+            model_config_id: result.model.id,
+            model_id: result.model.model_id,
+            text: result.text,
             latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         })
     }
@@ -367,20 +375,54 @@ impl AiInvocationService {
         configured_model_id: &str,
         prompt: &str,
     ) -> AppResult<AiTextInvocationResult> {
-        self.invoke_text(
-            Some(configured_model_id),
-            prompt,
-            &TextInvocationOptions {
-                generation: crate::modules::ai::domain::GenerationDefaults {
-                    max_tokens: Some(32),
-                    ..crate::modules::ai::domain::GenerationDefaults::default()
-                },
-                use_model_generation_defaults: false,
-                use_model_semantic_defaults: false,
-                ..TextInvocationOptions::default()
+        let options = TextInvocationOptions {
+            generation: crate::modules::ai::domain::GenerationDefaults {
+                max_tokens: Some(128),
+                ..crate::modules::ai::domain::GenerationDefaults::default()
             },
+            semantic: SemanticAiOptions {
+                thinking_enabled: Some(false),
+                ..SemanticAiOptions::default()
+            },
+            use_model_generation_defaults: false,
+            use_model_semantic_defaults: false,
+            ..TextInvocationOptions::default()
+        };
+        let mut prepared = self
+            .prepare_text_invocation(Some(configured_model_id), prompt, &options)
+            .await?;
+        configure_text_stream_body(&mut prepared.body, prepared.format)?;
+        let started = Instant::now();
+        let cancellation = CancellationToken::new();
+        let result = tokio::time::timeout(
+            TITLE_STREAM_TIMEOUT,
+            self.stream_prepared(
+                prepared,
+                &cancellation,
+                StreamSlotPolicy::Background,
+                "stream_title",
+                |_| Ok(()),
+            ),
         )
         .await
+        .map_err(|_| AppErrorDto::new("ai.title_timeout", "会话标题生成超时"))??;
+        if let Some(reason) = result
+            .finish_reason
+            .as_deref()
+            .filter(|reason| *reason != "stop")
+        {
+            tracing::warn!(finish_reason = reason, "AI title response was incomplete");
+            return Err(AppErrorDto::new(
+                "ai.title_incomplete",
+                "模型未完整生成会话标题",
+            ));
+        }
+        Ok(AiTextInvocationResult {
+            model_config_id: result.model.id,
+            model_id: result.model.model_id,
+            text: result.text,
+            latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        })
     }
 
     pub async fn stream_chat<F>(
@@ -425,40 +467,144 @@ impl AiInvocationService {
             &options,
             extra_body_selections,
         )?;
+        self.stream_prepared(
+            PreparedTextInvocation {
+                credentials,
+                endpoint,
+                body,
+                format,
+                model,
+            },
+            cancellation,
+            StreamSlotPolicy::Foreground,
+            "stream_chat",
+            &mut on_delta,
+        )
+        .await
+    }
 
-        let permit = self
-            .request_slots
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| AppErrorDto::new("app.shutting_down", "应用正在退出"))?;
-        let request_id = log_chat_request_body(&model, format, &body);
+    async fn stream_prepared<F>(
+        &self,
+        prepared: PreparedTextInvocation,
+        cancellation: &CancellationToken,
+        slot_policy: StreamSlotPolicy,
+        action: &'static str,
+        mut on_delta: F,
+    ) -> AppResult<AiStreamResult>
+    where
+        F: FnMut(&str) -> AppResult<()> + Send,
+    {
+        let queued_at = Instant::now();
+        let _background_permit = match slot_policy {
+            StreamSlotPolicy::Foreground => None,
+            StreamSlotPolicy::Background => Some(
+                self.background_slots
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| background_request_deferred())?,
+            ),
+        };
+        let permit = match slot_policy {
+            StreamSlotPolicy::Foreground => tokio::select! {
+                _ = self.shutdown.cancelled() => return Err(cancelled_error()),
+                _ = cancellation.cancelled() => return Err(cancelled_error()),
+                result = self.request_slots.clone().acquire_owned() => {
+                    result.map_err(|_| AppErrorDto::new("app.shutting_down", "应用正在退出"))?
+                }
+            },
+            StreamSlotPolicy::Background => {
+                if self.request_slots.available_permits() <= 1 {
+                    return Err(background_request_deferred());
+                }
+                let permit = self
+                    .request_slots
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| background_request_deferred())?;
+                if self.request_slots.available_permits() == 0 {
+                    drop(permit);
+                    return Err(background_request_deferred());
+                }
+                permit
+            }
+        };
+        let slot_wait_ms = elapsed_millis(queued_at);
+        let request_id = log_stream_request_body(
+            &prepared.model,
+            prepared.format,
+            &prepared.body,
+            action,
+            slot_wait_ms,
+        );
+        let request_started = Instant::now();
         let request = self
             .client
-            .post(&endpoint)
-            .bearer_auth(credentials.api_key.as_str())
-            .json(&body);
+            .post(&prepared.endpoint)
+            .bearer_auth(prepared.credentials.api_key.as_str())
+            .json(&prepared.body);
         let mut response = tokio::select! {
-            _ = self.shutdown.cancelled() => return Err(cancelled_error()),
-            _ = cancellation.cancelled() => return Err(cancelled_error()),
-            result = request.send() => result.map_err(network_error)?,
+            _ = self.shutdown.cancelled() => {
+                return Err(with_request_id(cancelled_error(), &request_id));
+            }
+            _ = cancellation.cancelled() => {
+                return Err(with_request_id(cancelled_error(), &request_id));
+            }
+            result = tokio::time::timeout(STREAM_FIRST_TOKEN_TIMEOUT, request.send()) => {
+                result
+                    .map_err(|_| with_request_id(
+                        AppErrorDto::new("ai.stream_timeout", "等待模型流式响应超时").retryable(),
+                        &request_id,
+                    ))?
+                    .map_err(|error| with_request_id(network_error(error), &request_id))?
+            },
         };
+        tracing::info!(
+            target: "ai::request",
+            request_id = %request_id,
+            action,
+            slot_wait_ms,
+            headers_ms = elapsed_millis(request_started),
+            "AI streaming response headers received"
+        );
         if !response.status().is_success() {
-            let error =
-                stream_status_error(response, &request_id, credentials.api_key.as_str()).await;
+            let status = response.status();
+            let error = tokio::time::timeout(
+                STREAM_IDLE_TIMEOUT,
+                stream_status_error(response, &request_id, prepared.credentials.api_key.as_str()),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                let mut error = status_error(status);
+                error.request_id = request_id.clone();
+                error
+            });
             drop(permit);
             return Err(error);
         }
-
         let is_sse = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
+        if !is_sse {
+            drop(permit);
+            tracing::warn!(
+                target: "ai::request",
+                request_id = %request_id,
+                action,
+                "AI provider returned a non-streaming success response"
+            );
+            let mut error = AppErrorDto::new("ai.streaming_unsupported", "模型供应商未返回 SSE 流");
+            error.request_id = request_id;
+            return Err(error);
+        }
+
         let mut raw = Vec::new();
         let mut output = String::new();
         let mut usage = AiStreamUsage::default();
+        let mut finish_reason = None;
         let mut first = true;
+        let mut first_delta_logged = false;
         loop {
             let timeout = if first {
                 STREAM_FIRST_TOKEN_TIMEOUT
@@ -466,43 +612,80 @@ impl AiInvocationService {
                 STREAM_IDLE_TIMEOUT
             };
             let chunk = tokio::select! {
-                _ = self.shutdown.cancelled() => return Err(cancelled_error()),
-                _ = cancellation.cancelled() => return Err(cancelled_error()),
+                _ = self.shutdown.cancelled() => {
+                    return Err(with_request_id(cancelled_error(), &request_id));
+                }
+                _ = cancellation.cancelled() => {
+                    return Err(with_request_id(cancelled_error(), &request_id));
+                }
                 result = tokio::time::timeout(timeout, response.chunk()) => {
-                    result.map_err(|_| AppErrorDto::new("ai.stream_timeout", "模型流式响应超时").retryable())?
-                        .map_err(network_error)?
+                    result
+                        .map_err(|_| with_request_id(
+                            AppErrorDto::new("ai.stream_timeout", "模型流式响应超时").retryable(),
+                            &request_id,
+                        ))?
+                        .map_err(|error| with_request_id(network_error(error), &request_id))?
                 }
             };
             let Some(chunk) = chunk else { break };
             first = false;
             if raw.len().saturating_add(chunk.len()) > MAX_STREAM_RESPONSE_BYTES {
-                return Err(AppErrorDto::new(
-                    "ai.response_too_large",
-                    "模型回复超过 2MB 上限",
+                return Err(with_request_id(
+                    AppErrorDto::new("ai.response_too_large", "模型回复超过 2MB 上限"),
+                    &request_id,
                 ));
             }
             raw.extend_from_slice(&chunk);
-            if is_sse {
-                drain_sse_events(format, &mut raw, &mut output, &mut usage, &mut on_delta)?;
+            let previous_output_bytes = output.len();
+            drain_sse_events(
+                prepared.format,
+                &mut raw,
+                &mut output,
+                &mut usage,
+                &mut finish_reason,
+                &mut on_delta,
+            )
+            .map_err(|error| with_request_id(error, &request_id))?;
+            if !first_delta_logged && output.len() > previous_output_bytes {
+                first_delta_logged = true;
+                tracing::info!(
+                    target: "ai::request",
+                    request_id = %request_id,
+                    action,
+                    first_delta_ms = elapsed_millis(request_started),
+                    "AI streaming first text delta received"
+                );
             }
         }
-        if is_sse {
-            drain_sse_tail(format, &mut raw, &mut output, &mut usage, &mut on_delta)?;
-        } else {
-            let value: Value = serde_json::from_slice(&raw)
-                .map_err(|_| AppErrorDto::new("ai.invalid_response", "供应商返回了无效 JSON"))?;
-            output = extract_test_text(format, &value)?;
-            on_delta(&output)?;
-            usage = usage_from_json(format, &value);
-        }
+        drain_sse_tail(
+            prepared.format,
+            &mut raw,
+            &mut output,
+            &mut usage,
+            &mut finish_reason,
+            &mut on_delta,
+        )
+        .map_err(|error| with_request_id(error, &request_id))?;
         drop(permit);
         if output.trim().is_empty() {
-            return Err(AppErrorDto::new("ai.empty_response", "模型未返回文本内容"));
+            return Err(with_request_id(
+                AppErrorDto::new("ai.empty_response", "模型未返回文本内容"),
+                &request_id,
+            ));
         }
+        tracing::info!(
+            target: "ai::request",
+            request_id = %request_id,
+            action,
+            output_bytes = output.len(),
+            total_ms = elapsed_millis(request_started),
+            "AI streaming response completed"
+        );
         Ok(AiStreamResult {
-            model,
+            model: prepared.model,
             text: output,
             usage,
+            finish_reason,
         })
     }
 
@@ -574,12 +757,19 @@ impl AiInvocationService {
         body: Option<Value>,
         max_bytes: usize,
     ) -> AppResult<Value> {
-        let permit = self
-            .request_slots
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| AppErrorDto::new("app.shutting_down", "应用正在退出"))?;
+        let deadline = tokio::time::sleep(REQUEST_TIMEOUT);
+        tokio::pin!(deadline);
+        let permit = tokio::select! {
+            _ = self.shutdown.cancelled() => {
+                return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
+            }
+            _ = &mut deadline => {
+                return Err(AppErrorDto::new("ai.timeout", "等待 AI 请求槽超时").retryable());
+            }
+            result = self.request_slots.clone().acquire_owned() => {
+                result.map_err(|_| AppErrorDto::new("app.shutting_down", "应用正在退出"))?
+            }
+        };
         let mut request = self
             .client
             .request(method, url)
@@ -590,6 +780,9 @@ impl AiInvocationService {
         let response = tokio::select! {
             _ = self.shutdown.cancelled() => {
                 return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
+            }
+            _ = &mut deadline => {
+                return Err(AppErrorDto::new("ai.timeout", "供应商请求超时").retryable());
             }
             result = request.send() => result.map_err(network_error)?,
         };
@@ -613,6 +806,9 @@ impl AiInvocationService {
             let chunk = tokio::select! {
                 _ = self.shutdown.cancelled() => {
                     return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
+                }
+                _ = &mut deadline => {
+                    return Err(AppErrorDto::new("ai.timeout", "供应商请求超时").retryable());
                 }
                 result = response.chunk() => result.map_err(network_error)?,
             };
@@ -639,31 +835,41 @@ fn configure_chat_stream_body(
     options: &TextInvocationOptions,
     extra_body_selections: &[ExtraBodySelection],
 ) -> AppResult<()> {
-    {
-        let object = body
-            .as_object_mut()
-            .ok_or_else(|| AppErrorDto::new("ai.invalid_request", "无法构造模型请求"))?;
-        object.insert("stream".into(), Value::Bool(true));
-        let rendered: Vec<Value> = messages
-            .iter()
-            .map(|message| render_chat_request_message(format, message))
-            .collect();
-        match format {
-            AiApiFormat::ChatCompletions => {
-                object.insert("messages".into(), Value::Array(rendered));
-                object.insert("stream_options".into(), json!({"include_usage": true}));
-            }
-            AiApiFormat::Responses => {
-                object.insert("input".into(), Value::Array(rendered));
-            }
-        }
-    }
     let semantic = resolve_semantic_options(
         &config.thinking,
         &options.semantic,
         options.use_model_semantic_defaults,
     );
-    apply_extra_body_with_selections(body, config, &semantic, extra_body_selections)
+    apply_extra_body_with_selections(body, config, &semantic, extra_body_selections)?;
+    let object = body
+        .as_object_mut()
+        .ok_or_else(|| AppErrorDto::new("ai.invalid_request", "无法构造模型请求"))?;
+    let rendered: Vec<Value> = messages
+        .iter()
+        .map(|message| render_chat_request_message(format, message))
+        .collect();
+    object.insert("stream".into(), Value::Bool(true));
+    match format {
+        AiApiFormat::ChatCompletions => {
+            object.insert("messages".into(), Value::Array(rendered));
+            object.insert("stream_options".into(), json!({"include_usage": true}));
+        }
+        AiApiFormat::Responses => {
+            object.insert("input".into(), Value::Array(rendered));
+        }
+    }
+    Ok(())
+}
+
+fn configure_text_stream_body(body: &mut Value, format: AiApiFormat) -> AppResult<()> {
+    let object = body
+        .as_object_mut()
+        .ok_or_else(|| AppErrorDto::new("ai.invalid_request", "无法构造模型请求"))?;
+    object.insert("stream".into(), Value::Bool(true));
+    if matches!(format, AiApiFormat::ChatCompletions) {
+        object.insert("stream_options".into(), json!({"include_usage": true}));
+    }
+    Ok(())
 }
 
 fn render_chat_request_message(format: AiApiFormat, message: &AiChatRequestMessage) -> Value {
@@ -709,20 +915,43 @@ fn cancelled_error() -> AppErrorDto {
     AppErrorDto::new("ai.cancelled", "AI 请求已取消")
 }
 
-fn log_chat_request_body(model: &AiModel, format: AiApiFormat, body: &Value) -> String {
+fn background_request_deferred() -> AppErrorDto {
+    AppErrorDto::new(
+        "ai.background_request_deferred",
+        "前台请求繁忙，已跳过后台标题生成",
+    )
+}
+
+fn with_request_id(mut error: AppErrorDto, request_id: &str) -> AppErrorDto {
+    error.request_id = request_id.to_string();
+    error
+}
+
+fn log_stream_request_body(
+    model: &AiModel,
+    format: AiApiFormat,
+    body: &Value,
+    action: &'static str,
+    slot_wait_ms: u64,
+) -> String {
     let request_id = uuid::Uuid::new_v4().to_string();
     let request_body = request_body_for_log(body);
     tracing::info!(
         target: "ai::request",
         request_id = %request_id,
-        action = "stream_chat",
+        action,
+        slot_wait_ms,
         model_config_id = %model.id,
         model_id = %model.model_id,
         api_format = ?format,
         request_body = %request_body,
-        "sending AI chat request"
+        "sending AI streaming request"
     );
     request_id
+}
+
+fn elapsed_millis(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 fn request_body_for_log(body: &Value) -> String {
@@ -878,6 +1107,7 @@ fn drain_sse_events<F>(
     raw: &mut Vec<u8>,
     output: &mut String,
     usage: &mut AiStreamUsage,
+    finish_reason: &mut Option<String>,
     on_delta: &mut F,
 ) -> AppResult<()>
 where
@@ -887,7 +1117,7 @@ where
         let event = raw.drain(..end).collect::<Vec<_>>();
         let boundary = if raw.starts_with(b"\r\n\r\n") { 4 } else { 2 };
         raw.drain(..boundary.min(raw.len()));
-        parse_sse_event(format, &event, output, usage, on_delta)?;
+        parse_sse_event(format, &event, output, usage, finish_reason, on_delta)?;
     }
     Ok(())
 }
@@ -897,6 +1127,7 @@ fn drain_sse_tail<F>(
     raw: &mut Vec<u8>,
     output: &mut String,
     usage: &mut AiStreamUsage,
+    finish_reason: &mut Option<String>,
     on_delta: &mut F,
 ) -> AppResult<()>
 where
@@ -907,7 +1138,7 @@ where
         return Ok(());
     }
     let tail = std::mem::take(raw);
-    parse_sse_event(format, &tail, output, usage, on_delta)
+    parse_sse_event(format, &tail, output, usage, finish_reason, on_delta)
 }
 
 fn find_sse_boundary(bytes: &[u8]) -> Option<usize> {
@@ -922,6 +1153,7 @@ fn parse_sse_event<F>(
     event: &[u8],
     output: &mut String,
     usage: &mut AiStreamUsage,
+    finish_reason: &mut Option<String>,
     on_delta: &mut F,
 ) -> AppResult<()>
 where
@@ -940,6 +1172,27 @@ where
     }
     let value: Value = serde_json::from_str(&data)
         .map_err(|_| AppErrorDto::new("ai.invalid_response", "供应商返回了无效 SSE 数据"))?;
+    let current_finish_reason = match format {
+        AiApiFormat::ChatCompletions => value
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        AiApiFormat::Responses => match value.get("type").and_then(Value::as_str) {
+            Some("response.completed") => Some("stop".to_string()),
+            Some("response.incomplete") => value
+                .pointer("/response/incomplete_details/reason")
+                .and_then(Value::as_str)
+                .map_or_else(
+                    || Some("incomplete".to_string()),
+                    |reason| Some(reason.to_string()),
+                ),
+            Some("response.failed") => Some("failed".to_string()),
+            _ => None,
+        },
+    };
+    if current_finish_reason.is_some() {
+        *finish_reason = current_finish_reason;
+    }
     let delta = match format {
         AiApiFormat::ChatCompletions => value
             .pointer("/choices/0/delta/content")
@@ -1020,6 +1273,7 @@ fn parse_model_list(value: &Value) -> AppResult<FetchAiModelsResponse> {
     })
 }
 
+#[cfg(test)]
 fn extract_test_text(format: AiApiFormat, value: &Value) -> AppResult<String> {
     let text = match format {
         AiApiFormat::ChatCompletions => value
@@ -1272,7 +1526,7 @@ mod tests {
             delay: Duration::ZERO,
         })
         .await;
-        let (_directory, service, provider, _) =
+        let (_directory, service, provider, _model) =
             test_service(&base_url, AiApiFormat::Responses, AiModelConfig::default()).await;
 
         let response = service
@@ -1303,8 +1557,12 @@ mod tests {
     async fn chat_test_uses_standard_body_and_omits_optional_thinking() {
         let (base_url, request) = spawn_mock(MockResponse {
             status: 200,
-            body: json!({"choices":[{"message":{"content":"OK"}}]}).to_string(),
-            headers: Vec::new(),
+            body: [
+                "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n",
+                "data: [DONE]\n\n",
+            ]
+            .concat(),
+            headers: vec![("Content-Type".into(), "text/event-stream".into())],
             delay: Duration::ZERO,
         })
         .await;
@@ -1333,16 +1591,97 @@ mod tests {
         assert!(request.starts_with("POST /v1/chat/completions HTTP/1.1"));
         assert_eq!(body["model"], "mock-model");
         assert_eq!(body["messages"][0]["content"], "请仅回复：OK");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["stream_options"]["include_usage"], true);
         assert!(body.get("enable_thinking").is_none());
         assert!(body.get("tools").is_none());
+    }
+
+    #[tokio::test]
+    async fn title_request_disables_adapted_thinking_and_ignores_reasoning_content() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: [
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先分析用户意图\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"<title>\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"正确标题</title>\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n",
+            ]
+            .concat(),
+            headers: vec![("Content-Type".into(), "text/event-stream".into())],
+            delay: Duration::ZERO,
+        })
+        .await;
+        let mut config = AiModelConfig::default();
+        config.thinking.enabled = Some(true);
+        config.extra_body_rules.push(ExtraBodyRule {
+            id: "thinking".into(),
+            source: SemanticParameter::ThinkingEnabled,
+            target_path: vec!["thinking".into(), "type".into()],
+            transform: ExtraBodyTransform::BooleanMap {
+                true_value: json!("enabled"),
+                false_value: Some(json!("disabled")),
+            },
+        });
+        let (_directory, service, _provider, model) =
+            test_service(&base_url, AiApiFormat::ChatCompletions, config).await;
+
+        let result = service
+            .invoke_title_text(&model.id, "生成标题")
+            .await
+            .expect("generate title");
+        let request = request.await.expect("mock request");
+        let body: Value =
+            serde_json::from_str(request.split("\r\n\r\n").nth(1).expect("request body"))
+                .expect("JSON request body");
+
+        assert_eq!(result.text, "<title>正确标题</title>");
+        assert_eq!(body["max_tokens"], 128);
+        assert_eq!(body["thinking"]["type"], "disabled");
+        assert!(!result.text.contains("先分析用户意图"));
+    }
+
+    #[tokio::test]
+    async fn title_request_rejects_length_truncated_output() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: [
+                "data: {\"choices\":[{\"delta\":{\"content\":\"<title>未完成标题\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+                "data: [DONE]\n\n",
+            ]
+            .concat(),
+            headers: vec![("Content-Type".into(), "text/event-stream".into())],
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_directory, service, _provider, model) = test_service(
+            &base_url,
+            AiApiFormat::ChatCompletions,
+            AiModelConfig::default(),
+        )
+        .await;
+
+        let error = service
+            .invoke_title_text(&model.id, "生成标题")
+            .await
+            .expect_err("truncated title must fail");
+
+        assert_eq!(error.code, "ai.title_incomplete");
+        request.await.expect("mock request");
     }
 
     #[tokio::test]
     async fn responses_test_uses_input_and_parses_output_text() {
         let (base_url, request) = spawn_mock(MockResponse {
             status: 200,
-            body: json!({"output_text":"OK from responses"}).to_string(),
-            headers: Vec::new(),
+            body: [
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK from responses\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":4,\"output_tokens\":3}}}\n\n",
+            ]
+            .concat(),
+            headers: vec![("Content-Type".into(), "text/event-stream".into())],
             delay: Duration::ZERO,
         })
         .await;
@@ -1360,11 +1699,12 @@ mod tests {
 
         assert!(request.starts_with("POST /v1/responses HTTP/1.1"));
         assert_eq!(body["input"], "请仅回复：OK");
+        assert_eq!(body["stream"], true);
         assert_eq!(result.response_excerpt, "OK from responses");
     }
 
     #[test]
-    fn chat_stream_extra_body_overrides_dynamic_standard_fields() {
+    fn chat_stream_protects_stream_and_history_from_extra_body() {
         let config = AiModelConfig {
             static_extra_body: json!({
                 "stream": false,
@@ -1390,14 +1730,48 @@ mod tests {
         )
         .expect("configure stream request");
 
-        assert_eq!(body["stream"], false);
+        assert_eq!(body["stream"], true);
         assert_eq!(
             body["messages"],
             json!([{
-                "role": "system",
-                "content": "vendor payload"
+                "role": "user",
+                "content": "dynamic message"
             }])
         );
+    }
+
+    #[tokio::test]
+    async fn chat_stream_rejects_non_sse_success_responses() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: json!({"choices":[{"message":{"content":"同步回复"}}]}).to_string(),
+            headers: Vec::new(),
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_directory, service, _provider, model) = test_service(
+            &base_url,
+            AiApiFormat::ChatCompletions,
+            AiModelConfig::default(),
+        )
+        .await;
+        let error = service
+            .stream_chat(
+                Some(&model.id),
+                &[AiChatRequestMessage {
+                    role: "user",
+                    parts: vec![AiChatRequestPart::Text("必须流式".into())],
+                }],
+                &[],
+                &CancellationToken::new(),
+                |_| Ok(()),
+            )
+            .await
+            .expect_err("non-SSE response must be rejected");
+
+        assert_eq!(error.code, "ai.streaming_unsupported");
+        assert!(!error.request_id.is_empty());
+        request.await.expect("mock request");
     }
 
     #[test]
@@ -1613,12 +1987,14 @@ mod tests {
     fn responses_sse_delta_and_usage_are_parsed() {
         let mut output = String::new();
         let mut usage = AiStreamUsage::default();
+        let mut finish_reason = None;
         let mut received = String::new();
         parse_sse_event(
             AiApiFormat::Responses,
             b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}",
             &mut output,
             &mut usage,
+            &mut finish_reason,
             &mut |delta| {
                 received.push_str(delta);
                 Ok(())
@@ -1630,6 +2006,7 @@ mod tests {
             b"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":9,\"output_tokens\":1}}}",
             &mut output,
             &mut usage,
+            &mut finish_reason,
             &mut |_| Ok(()),
         )
         .expect("response usage");
@@ -1637,6 +2014,7 @@ mod tests {
         assert_eq!(received, "OK");
         assert_eq!(usage.input_tokens, Some(9));
         assert_eq!(usage.output_tokens, Some(1));
+        assert_eq!(finish_reason.as_deref(), Some("stop"));
     }
 
     #[tokio::test]
@@ -1680,6 +2058,90 @@ mod tests {
             .expect_err("stream must be cancelled");
         assert_eq!(error.code, "ai.cancelled");
         request.await.expect("mock request");
+    }
+
+    #[tokio::test]
+    async fn queued_stream_request_is_cancelled_before_a_slot_is_available() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: "data: [DONE]\n\n".into(),
+            headers: vec![("Content-Type".into(), "text/event-stream".into())],
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_directory, service, _provider, model) = test_service(
+            &base_url,
+            AiApiFormat::ChatCompletions,
+            AiModelConfig::default(),
+        )
+        .await;
+        let service = Arc::new(service);
+        let permits = service
+            .request_slots
+            .clone()
+            .acquire_many_owned(MAX_CONCURRENT_AI_REQUESTS as u32)
+            .await
+            .expect("reserve request slots");
+        let cancellation = CancellationToken::new();
+        let worker_service = service.clone();
+        let worker_cancellation = cancellation.clone();
+        let worker = tokio::spawn(async move {
+            worker_service
+                .stream_chat(
+                    Some(&model.id),
+                    &[AiChatRequestMessage {
+                        role: "user",
+                        parts: vec![AiChatRequestPart::Text("queued".into())],
+                    }],
+                    &[],
+                    &worker_cancellation,
+                    |_| Ok(()),
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+        cancellation.cancel();
+        let error = tokio::time::timeout(Duration::from_millis(200), worker)
+            .await
+            .expect("queued cancellation must not wait for a request slot")
+            .expect("stream worker")
+            .expect_err("queued stream must be cancelled");
+
+        assert_eq!(error.code, "ai.cancelled");
+        drop(permits);
+        request.abort();
+    }
+
+    #[tokio::test]
+    async fn background_title_does_not_consume_the_last_foreground_slot() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: "data: [DONE]\n\n".into(),
+            headers: vec![("Content-Type".into(), "text/event-stream".into())],
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_directory, service, _provider, model) = test_service(
+            &base_url,
+            AiApiFormat::ChatCompletions,
+            AiModelConfig::default(),
+        )
+        .await;
+        let permits = service
+            .request_slots
+            .clone()
+            .acquire_many_owned((MAX_CONCURRENT_AI_REQUESTS - 1) as u32)
+            .await
+            .expect("reserve foreground slots");
+        let error = service
+            .invoke_title_text(&model.id, "title")
+            .await
+            .expect_err("background request must preserve foreground capacity");
+
+        assert_eq!(error.code, "ai.background_request_deferred");
+        assert_eq!(service.request_slots.available_permits(), 1);
+        drop(permits);
+        request.abort();
     }
 
     #[tokio::test]
