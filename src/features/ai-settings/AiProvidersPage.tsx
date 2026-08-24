@@ -152,7 +152,7 @@ export function AiProvidersPage() {
       <header className="settings-section-heading">
         <div>
           <h2 id="providers-heading">模型供应商</h2>
-          <p>管理 OpenAI 兼容接口。API Key 使用当前 Windows 用户安全保护。</p>
+          <p>管理 OpenAI 或 Anthropic 接口。API Key 使用当前 Windows 用户安全保护。</p>
         </div>
         <button className="button button--primary" type="button" onClick={() => setEditingProvider("new")}>
           <Plus size={15} aria-hidden="true" />
@@ -205,7 +205,7 @@ export function AiProvidersPage() {
                       </button>
                       <small title={provider.baseUrl}>{provider.baseUrl}</small>
                     </td>
-                    <td>{provider.apiFormat === "responses" ? "Responses" : "Chat Completions"}</td>
+                    <td>{provider.apiFormat === "responses" ? "Responses" : provider.apiFormat === "anthropicMessages" ? "Anthropic Messages" : "Chat Completions"}</td>
                     <td>{provider.modelCount}</td>
                     <td>
                       <span className="status-chip status-chip--success"><KeyRound size={12} />已保存</span>
@@ -341,7 +341,7 @@ function ProviderDialog({
             <div className="dialog-heading">
               <div>
                 <Dialog.Title>{existing ? "编辑供应商" : "新增供应商"}</Dialog.Title>
-                <Dialog.Description>系统按根地址固定拼接 OpenAI 兼容端点。</Dialog.Description>
+                <Dialog.Description>系统按根地址和所选协议固定拼接模型列表与生成端点。</Dialog.Description>
               </div>
               <Dialog.Close className="icon-button" aria-label="关闭"><X size={16} /></Dialog.Close>
             </div>
@@ -352,7 +352,7 @@ function ProviderDialog({
               <AiIconField label="供应商图标" value={icon} onChange={setIcon} />
               <label className="field-label settings-form-grid__wide">API 根地址<span className="field-required">必填</span>
                 <input type="url" maxLength={2048} placeholder="https://api.example.com/v1" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
-                <small>仅允许 HTTPS；localhost/回环地址可使用 HTTP。</small>
+                <small>{apiFormat === "anthropicMessages" ? "Anthropic 根地址须包含版本；DeepSeek 请填 https://api.deepseek.com/anthropic/v1。" : "仅允许 HTTPS；localhost/回环地址可使用 HTTP。"}</small>
               </label>
               <label className="field-label settings-form-grid__wide">API Key<span className="field-required">{existing ? "留空保持不变" : "必填"}</span>
                 <input type="password" autoComplete="off" maxLength={16384} value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
@@ -363,6 +363,7 @@ function ProviderDialog({
                   <SelectContent>
                     <SelectItem value="chatCompletions">OpenAI Chat Completions</SelectItem>
                     <SelectItem value="responses">OpenAI Responses API</SelectItem>
+                    <SelectItem value="anthropicMessages">Anthropic Messages API</SelectItem>
                   </SelectContent>
                 </Select>
               </div>

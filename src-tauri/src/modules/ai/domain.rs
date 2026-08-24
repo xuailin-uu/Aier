@@ -36,6 +36,7 @@ pub enum JsonValue {
 pub enum AiApiFormat {
     ChatCompletions,
     Responses,
+    AnthropicMessages,
 }
 
 impl AiApiFormat {
@@ -43,6 +44,7 @@ impl AiApiFormat {
         match self {
             Self::ChatCompletions => "chatCompletions",
             Self::Responses => "responses",
+            Self::AnthropicMessages => "anthropicMessages",
         }
     }
 
@@ -50,6 +52,7 @@ impl AiApiFormat {
         match value {
             "chatCompletions" => Some(Self::ChatCompletions),
             "responses" => Some(Self::Responses),
+            "anthropicMessages" => Some(Self::AnthropicMessages),
             _ => None,
         }
     }
@@ -645,11 +648,20 @@ pub struct FetchAiModelsResponse {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AiProviderTestEvidence {
+    Text,
+    Reasoning,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiProviderTestResult {
     pub provider_id: String,
     pub model_id: String,
+    pub api_format: AiApiFormat,
+    pub evidence: AiProviderTestEvidence,
     pub latency_ms: u64,
     pub response_excerpt: String,
 }
@@ -1904,7 +1916,20 @@ pub fn build_text_request_body(
             "input": prompt,
             "stream": false
         }),
+        AiApiFormat::AnthropicMessages => json!({
+            "model": model_id,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": false
+        }),
     };
+    let mut generation = generation;
+    if format == AiApiFormat::AnthropicMessages && generation.max_tokens.is_none() {
+        generation.max_tokens = Some(
+            config
+                .context_window
+                .map_or(4_096, |window| window.min(4_096)),
+        );
+    }
     let object = body
         .as_object_mut()
         .ok_or_else(|| AppErrorDto::new("ai.request_build_failed", "无法构造模型请求"))?;
@@ -1954,7 +1979,7 @@ fn insert_generation_fields(
 ) {
     if let Some(value) = generation.max_tokens {
         let key = match format {
-            AiApiFormat::ChatCompletions => "max_tokens",
+            AiApiFormat::ChatCompletions | AiApiFormat::AnthropicMessages => "max_tokens",
             AiApiFormat::Responses => "max_output_tokens",
         };
         object.insert(key.into(), json!(value));
@@ -1962,11 +1987,19 @@ fn insert_generation_fields(
     for (key, value) in [
         ("temperature", generation.temperature),
         ("top_p", generation.top_p),
-        ("frequency_penalty", generation.frequency_penalty),
-        ("presence_penalty", generation.presence_penalty),
     ] {
         if let Some(value) = value {
             object.insert(key.into(), json!(value));
+        }
+    }
+    if format != AiApiFormat::AnthropicMessages {
+        for (key, value) in [
+            ("frequency_penalty", generation.frequency_penalty),
+            ("presence_penalty", generation.presence_penalty),
+        ] {
+            if let Some(value) = value {
+                object.insert(key.into(), json!(value));
+            }
         }
     }
 }

@@ -124,9 +124,10 @@ export function AiModelsPage() {
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [deleteModel, setDeleteModel] = useState<AiModel | null>(null);
   const [busy, setBusy] = useState(false);
+  const [testingModelIds, setTestingModelIds] = useState<Set<string>>(() => new Set());
   const [notice, setNotice] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<{ provider: AiProvider; models: { id: string }[]; truncated: boolean } | null>(null);
-  const [fetchingProviderId, setFetchingProviderId] = useState<string | null>(null);
+  const [fetchingProviderIds, setFetchingProviderIds] = useState<Set<string>>(() => new Set());
   const [testResult, setTestResult] = useState<AiProviderTestResult | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
@@ -234,8 +235,8 @@ export function AiModelsPage() {
   };
 
   const fetchModels = async (provider: AiProvider) => {
-    if (fetchingProviderId) return;
-    setFetchingProviderId(provider.id);
+    if (fetchingProviderIds.has(provider.id)) return;
+    setFetchingProviderIds((current) => new Set(current).add(provider.id));
     setNotice(null);
     try {
       const result = await commandData(commands.fetchAiProviderModels({ providerId: provider.id }));
@@ -243,7 +244,11 @@ export function AiModelsPage() {
     } catch (error) {
       setNotice(errorMessage(error));
     } finally {
-      setFetchingProviderId(null);
+      setFetchingProviderIds((current) => {
+        const next = new Set(current);
+        next.delete(provider.id);
+        return next;
+      });
     }
   };
 
@@ -266,10 +271,23 @@ export function AiModelsPage() {
     await invalidateModels();
   };
 
-  const testModel = (model: AiModel) => runAction(async () => {
-    const result = await commandData(commands.testAiModel({ modelId: model.id }));
-    setTestResult(result);
-  });
+  const testModel = async (model: AiModel) => {
+    if (testingModelIds.has(model.id)) return;
+    setTestingModelIds((current) => new Set(current).add(model.id));
+    setNotice(null);
+    try {
+      const result = await commandData(commands.testAiModel({ modelId: model.id }));
+      setTestResult(result);
+    } catch (error) {
+      setNotice(errorMessage(error));
+    } finally {
+      setTestingModelIds((current) => {
+        const next = new Set(current);
+        next.delete(model.id);
+        return next;
+      });
+    }
+  };
 
   return (
     <section className="ai-settings" aria-labelledby="models-heading">
@@ -345,7 +363,7 @@ export function AiModelsPage() {
               <thead><tr><th className="model-sort-column">序号</th><th>模型</th><th>分类 / 场景</th><th>供应商</th><th>更新时间</th><th><span className="sr-only">操作</span></th></tr></thead>
               <SortableContext items={filteredModels.map((model) => model.id)} strategy={verticalListSortingStrategy}>
                 <tbody>
-                  {filteredModels.map((model) => <SortableModelRow key={model.id} model={model} disabled={busy} onTest={() => void testModel(model)} onMakeDefault={() => void makeDefault(model)} onEdit={() => setEditor({ kind: "edit", model })} onDelete={() => setDeleteModel(model)} />)}
+                  {filteredModels.map((model) => <SortableModelRow key={model.id} model={model} disabled={busy || testingModelIds.has(model.id)} testing={testingModelIds.has(model.id)} onTest={() => void testModel(model)} onMakeDefault={() => void makeDefault(model)} onEdit={() => setEditor({ kind: "edit", model })} onDelete={() => setDeleteModel(model)} />)}
                 </tbody>
               </SortableContext>
             </table>
@@ -415,7 +433,7 @@ const samePurposeCollisionDetection: CollisionDetection = (args) => {
 const restrictToVerticalAxis: Modifier = ({ transform }) => ({ ...transform, x: 0 });
 const verticalDragModifiers = [restrictToVerticalAxis];
 
-function SortableModelRow({ model, disabled, onTest, onMakeDefault, onEdit, onDelete }: { model: AiModel; disabled: boolean; onTest: () => void; onMakeDefault: () => void; onEdit: () => void; onDelete: () => void }) {
+function SortableModelRow({ model, disabled, testing, onTest, onMakeDefault, onEdit, onDelete }: { model: AiModel; disabled: boolean; testing: boolean; onTest: () => void; onMakeDefault: () => void; onEdit: () => void; onDelete: () => void }) {
   const {
     attributes,
     listeners,
@@ -463,7 +481,7 @@ function SortableModelRow({ model, disabled, onTest, onMakeDefault, onEdit, onDe
       <td><time className="settings-table__timestamp" dateTime={model.updatedAt} title={model.updatedAt}>{formatUpdatedAt(model.updatedAt)}</time></td>
       <td>
         <div className="row-actions">
-          {model.purpose === "chat" && <button className="button button--quiet" type="button" disabled={disabled} onClick={onTest}><Zap size={14} />测试</button>}
+          {model.purpose === "chat" && <button className="button button--quiet" type="button" disabled={disabled} onClick={onTest}>{testing ? <LoaderCircle className="is-spinning" size={14} /> : <Zap size={14} />}{testing ? "测试中…" : "测试"}</button>}
           <button className="button button--quiet" type="button" disabled={disabled || model.isDefault} onClick={onMakeDefault}><Star size={14} />设为默认</button>
           <button className="icon-button" type="button" aria-label={`编辑 ${model.displayName}`} disabled={disabled} onClick={onEdit}><Pencil size={14} /></button>
           <button className="icon-button icon-button--destructive" type="button" aria-label={`删除 ${model.displayName}`} disabled={disabled} onClick={onDelete}><Trash2 size={14} /></button>
@@ -615,7 +633,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                   <div className="extra-body-parameters-heading">
                     <div>
                       <h3>extra_body 参数</h3>
-                      <p>当前协议：{selectedProtocol === "responses" ? "Responses" : "Chat Completions"}。支持类型化 Object/Array 与最多 4 层嵌套，配置值会直接加入请求并覆盖同名标准字段。</p>
+                      <p>当前协议：{selectedProtocol === "responses" ? "Responses" : selectedProtocol === "anthropicMessages" ? "Anthropic Messages" : "Chat Completions"}。支持类型化 Object/Array 与最多 4 层嵌套，配置值会直接加入请求并覆盖同名标准字段。</p>
                     </div>
                     <button className="button button--quiet" type="button" disabled={extraBodyParameters.length >= 32} onClick={() => setExtraBodyParameters((current) => [...current, newExtraBodyParameterDraft()])}><Plus size={14} />添加参数</button>
                   </div>
@@ -694,7 +712,7 @@ function TestResultDialog({ result, models, onOpenChange }: { result: AiProvider
           <div className="dialog-heading">
             <div>
               <Dialog.Title>模型测试成功</Dialog.Title>
-              <Dialog.Description>HTTP 请求成功并返回了非空文本。</Dialog.Description>
+              <Dialog.Description>协议请求成功并收到了可用的流式增量。</Dialog.Description>
             </div>
             <Dialog.Close className="icon-button" aria-label="关闭"><X size={16} /></Dialog.Close>
           </div>
@@ -703,6 +721,8 @@ function TestResultDialog({ result, models, onOpenChange }: { result: AiProvider
             <dl>
               <div><dt>模型</dt><dd><AiIconName icon={testedModel?.icon ?? testedModel?.providerIcon} kind="model">{testedModel?.displayName ?? result?.modelId}</AiIconName></dd></div>
               <div><dt>耗时</dt><dd>{result?.latencyMs} ms</dd></div>
+              <div><dt>协议</dt><dd>{result?.apiFormat === "responses" ? "Responses" : result?.apiFormat === "anthropicMessages" ? "Anthropic Messages" : "Chat Completions"}</dd></div>
+              <div><dt>依据</dt><dd>{result?.evidence === "reasoning" ? "推理增量" : "文本增量"}</dd></div>
               <div><dt>响应</dt><dd>{result?.responseExcerpt}</dd></div>
             </dl>
           </div>

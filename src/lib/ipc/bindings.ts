@@ -148,7 +148,7 @@ export const events = {
 };
 
 /* Types */
-export type AiApiFormat = "chatCompletions" | "responses";
+export type AiApiFormat = "chatCompletions" | "responses" | "anthropicMessages";
 
 export type AiChatAttachment = {
 	id: string,
@@ -342,9 +342,13 @@ export type AiProviderIdRequest = {
 	providerId: string,
 };
 
+export type AiProviderTestEvidence = "text" | "reasoning";
+
 export type AiProviderTestResult = {
 	providerId: string,
 	modelId: string,
+	apiFormat: AiApiFormat,
+	evidence: AiProviderTestEvidence,
 	latencyMs: number,
 	responseExcerpt: string,
 };

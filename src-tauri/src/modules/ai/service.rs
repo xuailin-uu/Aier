@@ -14,28 +14,32 @@ use crate::error::{AppErrorDto, AppResult};
 use crate::infrastructure::ai_repository::{AiModelInput, AiProviderCredentials, AiRepository};
 use crate::modules::ai::domain::{
     AiApiFormat, AiModel, AiModelConfig, AiModelIdRequest, AiModelPurpose, AiProvider,
-    AiProviderIdRequest, AiProviderTestResult, ApiKeyChange, CreateAiModelRequest,
-    CreateAiProviderRequest, DeleteAiProviderPreview, DeleteAiProviderRequest, ExtraBodySelection,
-    FetchAiModelsResponse, RemoteAiModel, ReorderAiModelsRequest, SemanticAiOptions,
-    TextInvocationOptions, UpdateAiModelRequest, UpdateAiProviderRequest,
-    apply_extra_body_with_selections, build_text_request_body, normalize_icon,
-    normalize_provider_input, resolve_semantic_options, validate_model_input,
+    AiProviderIdRequest, AiProviderTestEvidence, AiProviderTestResult, ApiKeyChange,
+    CreateAiModelRequest, CreateAiProviderRequest, DeleteAiProviderPreview,
+    DeleteAiProviderRequest, ExtraBodySelection, FetchAiModelsResponse, RemoteAiModel,
+    ReorderAiModelsRequest, SemanticAiOptions, TextInvocationOptions, UpdateAiModelRequest,
+    UpdateAiProviderRequest, apply_extra_body_with_selections, build_text_request_body,
+    normalize_icon, normalize_provider_input, resolve_semantic_options, validate_model_input,
 };
 
 const MAX_CONCURRENT_AI_REQUESTS: usize = 4;
+const MAX_CONCURRENT_MODEL_TESTS: usize = 2;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(15);
+const MODEL_TEST_TIMEOUT: Duration = Duration::from_secs(4);
 const STREAM_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(60);
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const TITLE_STREAM_TIMEOUT: Duration = Duration::from_secs(20);
+const ERROR_BODY_LOG_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_STREAM_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const DELETE_CONFIRMATION_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_MODEL_LIST_BYTES: usize = 2 * 1024 * 1024;
-const MAX_TEST_RESPONSE_BYTES: usize = 256 * 1024;
 const MAX_REMOTE_MODELS: usize = 2_000;
 const MAX_DELETE_CONFIRMATIONS: usize = 256;
 const MAX_AI_REQUEST_LOG_BYTES: usize = 64 * 1024;
 const MAX_AI_ERROR_LOG_BYTES: usize = 16 * 1024;
+const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 struct DeleteConfirmation {
     provider_id: String,
@@ -47,6 +51,7 @@ pub struct AiInvocationService {
     repository: AiRepository,
     client: Client,
     request_slots: Arc<Semaphore>,
+    model_test_slots: Arc<Semaphore>,
     background_slots: Arc<Semaphore>,
     shutdown: CancellationToken,
     delete_confirmations: Mutex<HashMap<String, DeleteConfirmation>>,
@@ -62,10 +67,53 @@ struct PreparedTextInvocation {
     model: AiModel,
 }
 
+struct JsonRequestSpec<'a> {
+    method: Method,
+    url: &'a str,
+    body: Option<Value>,
+    max_bytes: usize,
+    action: &'static str,
+    auth_strategy: HttpAuthStrategy,
+}
+
+struct HttpRequestLog<'a> {
+    request_id: &'a str,
+    action: &'static str,
+    method: &'a str,
+    endpoint: &'static str,
+    url: &'a str,
+    provider_id: &'a str,
+    format: AiApiFormat,
+    auth_scheme: &'static str,
+    slot_wait_ms: u64,
+}
+
 #[derive(Clone, Copy)]
 enum StreamSlotPolicy {
     Foreground,
+    ModelTest,
     Background,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamCompletionPolicy {
+    CompleteText,
+    FirstEvidence,
+}
+
+#[derive(Clone, Copy)]
+enum HttpAuthStrategy {
+    ProviderDefault,
+    BearerOnly,
+}
+
+impl HttpAuthStrategy {
+    fn label(self, format: AiApiFormat) -> &'static str {
+        match self {
+            Self::ProviderDefault => http_auth_scheme(format),
+            Self::BearerOnly => "bearer",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +146,7 @@ pub struct AiStreamUsage {
 pub struct AiStreamResult {
     pub model: AiModel,
     pub text: String,
+    pub evidence: Option<AiProviderTestEvidence>,
     pub usage: AiStreamUsage,
     pub finish_reason: Option<String>,
 }
@@ -117,6 +166,7 @@ impl AiInvocationService {
             repository,
             client,
             request_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_AI_REQUESTS)),
+            model_test_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_MODEL_TESTS)),
             background_slots: Arc::new(Semaphore::new(1)),
             shutdown: CancellationToken::new(),
             delete_confirmations: Mutex::new(HashMap::new()),
@@ -125,6 +175,7 @@ impl AiInvocationService {
 
     pub fn shutdown(&self) {
         self.request_slots.close();
+        self.model_test_slots.close();
         self.background_slots.close();
         self.shutdown.cancel();
         self.delete_confirmations.lock().clear();
@@ -249,18 +300,91 @@ impl AiInvocationService {
         &self,
         request: AiProviderIdRequest,
     ) -> AppResult<FetchAiModelsResponse> {
+        tokio::time::timeout(
+            MODEL_LIST_TIMEOUT,
+            self.fetch_provider_models_inner(request),
+        )
+        .await
+        .map_err(|_| {
+            AppErrorDto::new("ai.model_list_timeout", "获取供应商模型列表超时").retryable()
+        })?
+    }
+
+    async fn fetch_provider_models_inner(
+        &self,
+        request: AiProviderIdRequest,
+    ) -> AppResult<FetchAiModelsResponse> {
         let credentials = self
             .repository
             .provider_credentials(&request.provider_id)
             .await?;
         let url = format!("{}/models", credentials.provider.base_url);
-        let body = self
-            .request_json(Method::GET, &url, &credentials, None, MAX_MODEL_LIST_BYTES)
-            .await?;
+        let body = match self
+            .request_json(
+                &credentials,
+                JsonRequestSpec {
+                    method: Method::GET,
+                    url: &url,
+                    body: None,
+                    max_bytes: MAX_MODEL_LIST_BYTES,
+                    action: "fetch_provider_models",
+                    auth_strategy: HttpAuthStrategy::ProviderDefault,
+                },
+            )
+            .await
+        {
+            Ok(body) => body,
+            Err(error)
+                if should_retry_anthropic_model_catalog(
+                    credentials.provider.api_format,
+                    error.code.as_str(),
+                ) =>
+            {
+                let fallback_url =
+                    anthropic_compat_model_catalog_url(&credentials.provider.base_url)
+                        .unwrap_or_else(|| url.clone());
+                tracing::warn!(
+                    target: "ai::http",
+                    previous_request_id = %error.request_id,
+                    action = "fetch_provider_models",
+                    fallback_http_origin = %http_origin_for_log(&fallback_url),
+                    endpoint = "/models",
+                    "Retrying Anthropic-compatible model catalog with Bearer authentication"
+                );
+                self.request_json(
+                    &credentials,
+                    JsonRequestSpec {
+                        method: Method::GET,
+                        url: &fallback_url,
+                        body: None,
+                        max_bytes: MAX_MODEL_LIST_BYTES,
+                        action: "fetch_provider_models_fallback",
+                        auth_strategy: HttpAuthStrategy::BearerOnly,
+                    },
+                )
+                .await?
+            }
+            Err(error) => return Err(error),
+        };
         parse_model_list(&body)
     }
 
     pub async fn test_model(&self, request: AiModelIdRequest) -> AppResult<AiProviderTestResult> {
+        tokio::time::timeout(MODEL_TEST_TIMEOUT, self.test_model_inner(request))
+            .await
+            .map_err(|_| {
+                tracing::warn!(
+                    target: "ai::http",
+                    timeout_ms = MODEL_TEST_TIMEOUT.as_millis(),
+                    "AI model protocol test exceeded its hard deadline"
+                );
+                AppErrorDto::new("ai.model_test_timeout", "模型测试超过 4 秒，已强制结束")
+                    .retryable()
+            })?
+    }
+
+    async fn test_model_inner(&self, request: AiModelIdRequest) -> AppResult<AiProviderTestResult> {
+        let started = Instant::now();
         let model = self.repository.get_model(&request.model_id).await?;
         if !model.category.supports_text_test() {
             return Err(AppErrorDto::new(
@@ -268,27 +392,72 @@ impl AiInvocationService {
                 "仅文本或多模态模型支持对话测试",
             ));
         }
+        let credentials = self
+            .repository
+            .provider_credentials(&model.provider_id)
+            .await?;
+        let format = credentials.provider.api_format;
+        let endpoint = match format {
+            AiApiFormat::ChatCompletions => {
+                format!("{}/chat/completions", credentials.provider.base_url)
+            }
+            AiApiFormat::Responses => format!("{}/responses", credentials.provider.base_url),
+            AiApiFormat::AnthropicMessages => {
+                format!("{}/messages", credentials.provider.base_url)
+            }
+        };
+        // The protocol probe deliberately ignores model defaults, tools and extra_body.
+        // A configured vendor extension must not make the connectivity test less compatible
+        // than the selected wire protocol itself.
+        let body = match format {
+            AiApiFormat::ChatCompletions => json!({
+                "model": model.model_id,
+                "messages": [{"role": "user", "content": "请仅回复：OK"}],
+                "max_tokens": 16,
+                "stream": true
+            }),
+            AiApiFormat::Responses => json!({
+                "model": model.model_id,
+                "input": "请仅回复：OK",
+                "max_output_tokens": 16,
+                "stream": true
+            }),
+            AiApiFormat::AnthropicMessages => json!({
+                "model": model.model_id,
+                "messages": [{"role": "user", "content": "请仅回复：OK"}],
+                "max_tokens": 16,
+                "stream": true
+            }),
+        };
         let result = self
-            .invoke_text(
-                Some(&model.id),
-                "请仅回复：OK",
-                &TextInvocationOptions {
-                    generation: crate::modules::ai::domain::GenerationDefaults {
-                        max_tokens: Some(8),
-                        ..crate::modules::ai::domain::GenerationDefaults::default()
-                    },
-                    ..TextInvocationOptions::default()
+            .stream_prepared(
+                PreparedTextInvocation {
+                    credentials,
+                    endpoint,
+                    body,
+                    format,
+                    model: model.clone(),
                 },
+                &CancellationToken::new(),
+                StreamSlotPolicy::ModelTest,
+                StreamCompletionPolicy::FirstEvidence,
+                "test_model",
+                |_| Ok(()),
             )
             .await?;
-        let response_excerpt: String = result.text.trim().chars().take(256).collect();
-        if response_excerpt.is_empty() {
-            return Err(AppErrorDto::new("ai.empty_response", "模型未返回文本内容"));
-        }
+        let evidence = result
+            .evidence
+            .ok_or_else(|| AppErrorDto::new("ai.empty_response", "模型未返回文本或推理内容"))?;
+        let response_excerpt = match evidence {
+            AiProviderTestEvidence::Text => result.text.trim().chars().take(256).collect(),
+            AiProviderTestEvidence::Reasoning => "已收到推理增量".to_string(),
+        };
         Ok(AiProviderTestResult {
             provider_id: model.provider_id,
-            model_id: result.model_id,
-            latency_ms: result.latency_ms,
+            model_id: model.model_id,
+            api_format: format,
+            evidence,
+            latency_ms: elapsed_millis(started),
             response_excerpt,
         })
     }
@@ -306,7 +475,7 @@ impl AiInvocationService {
             .await
     }
 
-    /// Resolves the model-pool record first, then builds one of the two supported
+    /// Resolves the model-pool record first, then builds one of the supported
     /// standard protocol requests. Future chat callers use this entry instead of
     /// addressing providers or vendor-specific endpoints directly.
     async fn prepare_text_invocation(
@@ -329,6 +498,9 @@ impl AiInvocationService {
                 format!("{}/chat/completions", credentials.provider.base_url)
             }
             AiApiFormat::Responses => format!("{}/responses", credentials.provider.base_url),
+            AiApiFormat::AnthropicMessages => {
+                format!("{}/messages", credentials.provider.base_url)
+            }
         };
         let body =
             build_text_request_body(format, &model.model_id, prompt, &model.config, options)?;
@@ -358,6 +530,7 @@ impl AiInvocationService {
                 prepared,
                 &cancellation,
                 StreamSlotPolicy::Foreground,
+                StreamCompletionPolicy::CompleteText,
                 "stream_text",
                 |_| Ok(()),
             )
@@ -400,6 +573,7 @@ impl AiInvocationService {
                 prepared,
                 &cancellation,
                 StreamSlotPolicy::Background,
+                StreamCompletionPolicy::CompleteText,
                 "stream_title",
                 |_| Ok(()),
             ),
@@ -447,6 +621,9 @@ impl AiInvocationService {
                 format!("{}/chat/completions", credentials.provider.base_url)
             }
             AiApiFormat::Responses => format!("{}/responses", credentials.provider.base_url),
+            AiApiFormat::AnthropicMessages => {
+                format!("{}/messages", credentials.provider.base_url)
+            }
         };
         let options = TextInvocationOptions {
             semantic: SemanticAiOptions {
@@ -477,6 +654,7 @@ impl AiInvocationService {
             },
             cancellation,
             StreamSlotPolicy::Foreground,
+            StreamCompletionPolicy::CompleteText,
             "stream_chat",
             &mut on_delta,
         )
@@ -488,6 +666,7 @@ impl AiInvocationService {
         prepared: PreparedTextInvocation,
         cancellation: &CancellationToken,
         slot_policy: StreamSlotPolicy,
+        completion_policy: StreamCompletionPolicy,
         action: &'static str,
         mut on_delta: F,
     ) -> AppResult<AiStreamResult>
@@ -495,8 +674,12 @@ impl AiInvocationService {
         F: FnMut(&str) -> AppResult<()> + Send,
     {
         let queued_at = Instant::now();
+        // Emit the request before any semaphore wait so a saturated or stalled queue is
+        // observable immediately from the parent CMD log.
+        let request_id =
+            log_stream_request_body(&prepared.model, prepared.format, &prepared.body, action);
         let _background_permit = match slot_policy {
-            StreamSlotPolicy::Foreground => None,
+            StreamSlotPolicy::Foreground | StreamSlotPolicy::ModelTest => None,
             StreamSlotPolicy::Background => Some(
                 self.background_slots
                     .clone()
@@ -504,12 +687,28 @@ impl AiInvocationService {
                     .map_err(|_| background_request_deferred())?,
             ),
         };
+        let _model_test_permit = match slot_policy {
+            StreamSlotPolicy::ModelTest => Some(tokio::select! {
+                _ = self.shutdown.cancelled() => return Err(with_request_id(cancelled_error(), &request_id)),
+                _ = cancellation.cancelled() => return Err(with_request_id(cancelled_error(), &request_id)),
+                result = self.model_test_slots.clone().acquire_owned() => {
+                    result.map_err(|_| with_request_id(
+                        AppErrorDto::new("app.shutting_down", "应用正在退出"),
+                        &request_id,
+                    ))?
+                }
+            }),
+            StreamSlotPolicy::Foreground | StreamSlotPolicy::Background => None,
+        };
         let permit = match slot_policy {
-            StreamSlotPolicy::Foreground => tokio::select! {
-                _ = self.shutdown.cancelled() => return Err(cancelled_error()),
-                _ = cancellation.cancelled() => return Err(cancelled_error()),
+            StreamSlotPolicy::Foreground | StreamSlotPolicy::ModelTest => tokio::select! {
+                _ = self.shutdown.cancelled() => return Err(with_request_id(cancelled_error(), &request_id)),
+                _ = cancellation.cancelled() => return Err(with_request_id(cancelled_error(), &request_id)),
                 result = self.request_slots.clone().acquire_owned() => {
-                    result.map_err(|_| AppErrorDto::new("app.shutting_down", "应用正在退出"))?
+                    result.map_err(|_| with_request_id(
+                        AppErrorDto::new("app.shutting_down", "应用正在退出"),
+                        &request_id,
+                    ))?
                 }
             },
             StreamSlotPolicy::Background => {
@@ -529,19 +728,24 @@ impl AiInvocationService {
             }
         };
         let slot_wait_ms = elapsed_millis(queued_at);
-        let request_id = log_stream_request_body(
-            &prepared.model,
-            prepared.format,
-            &prepared.body,
-            action,
-            slot_wait_ms,
-        );
         let request_started = Instant::now();
-        let request = self
-            .client
-            .post(&prepared.endpoint)
-            .bearer_auth(prepared.credentials.api_key.as_str())
-            .json(&prepared.body);
+        log_http_request_started(HttpRequestLog {
+            request_id: &request_id,
+            action,
+            method: "POST",
+            endpoint: stream_endpoint_name(prepared.format),
+            url: &prepared.endpoint,
+            provider_id: &prepared.credentials.provider.id,
+            format: prepared.format,
+            auth_scheme: http_auth_scheme(prepared.format),
+            slot_wait_ms,
+        });
+        let request = with_provider_auth(
+            self.client.post(&prepared.endpoint),
+            prepared.format,
+            prepared.credentials.api_key.as_str(),
+        )
+        .json(&prepared.body);
         let mut response = tokio::select! {
             _ = self.shutdown.cancelled() => {
                 return Err(with_request_id(cancelled_error(), &request_id));
@@ -551,33 +755,41 @@ impl AiInvocationService {
             }
             result = tokio::time::timeout(STREAM_FIRST_TOKEN_TIMEOUT, request.send()) => {
                 result
-                    .map_err(|_| with_request_id(
-                        AppErrorDto::new("ai.stream_timeout", "等待模型流式响应超时").retryable(),
-                        &request_id,
-                    ))?
-                    .map_err(|error| with_request_id(network_error(error), &request_id))?
+                    .map_err(|_| {
+                        log_http_timeout(&request_id, action, request_started, "response_headers");
+                        with_request_id(
+                            AppErrorDto::new("ai.stream_timeout", "等待模型流式响应超时").retryable(),
+                            &request_id,
+                        )
+                    })?
+                    .map_err(|error| {
+                        log_http_transport_failure(&request_id, action, request_started, &error);
+                        with_request_id(network_error(error), &request_id)
+                    })?
             },
         };
-        tracing::info!(
-            target: "ai::request",
-            request_id = %request_id,
-            action,
-            slot_wait_ms,
-            headers_ms = elapsed_millis(request_started),
-            "AI streaming response headers received"
-        );
+        log_http_response_headers(&request_id, action, request_started, &response);
         if !response.status().is_success() {
             let status = response.status();
-            let error = tokio::time::timeout(
-                STREAM_IDLE_TIMEOUT,
-                stream_status_error(response, &request_id, prepared.credentials.api_key.as_str()),
-            )
-            .await
-            .unwrap_or_else(|_| {
-                let mut error = status_error(status);
-                error.request_id = request_id.clone();
-                error
-            });
+            log_http_status_failure(&request_id, action, status, request_started);
+            let error = tokio::select! {
+                _ = self.shutdown.cancelled() => with_request_id(cancelled_error(), &request_id),
+                _ = cancellation.cancelled() => with_request_id(cancelled_error(), &request_id),
+                result = tokio::time::timeout(
+                    ERROR_BODY_LOG_TIMEOUT,
+                    provider_status_error(
+                        response,
+                        &request_id,
+                        prepared.credentials.api_key.as_str(),
+                        action,
+                    ),
+                ) => result.unwrap_or_else(|_| {
+                    log_http_timeout(&request_id, action, request_started, "error_response_body");
+                    let mut error = status_error(status);
+                    error.request_id = request_id.clone();
+                    error
+                }),
+            };
             drop(permit);
             return Err(error);
         }
@@ -589,7 +801,7 @@ impl AiInvocationService {
         if !is_sse {
             drop(permit);
             tracing::warn!(
-                target: "ai::request",
+                target: "ai::http",
                 request_id = %request_id,
                 action,
                 "AI provider returned a non-streaming success response"
@@ -603,14 +815,10 @@ impl AiInvocationService {
         let mut output = String::new();
         let mut usage = AiStreamUsage::default();
         let mut finish_reason = None;
-        let mut first = true;
-        let mut first_delta_logged = false;
+        let mut first_evidence = None;
+        let mut first_evidence_logged = false;
+        let mut activity_deadline = tokio::time::Instant::now() + STREAM_FIRST_TOKEN_TIMEOUT;
         loop {
-            let timeout = if first {
-                STREAM_FIRST_TOKEN_TIMEOUT
-            } else {
-                STREAM_IDLE_TIMEOUT
-            };
             let chunk = tokio::select! {
                 _ = self.shutdown.cancelled() => {
                     return Err(with_request_id(cancelled_error(), &request_id));
@@ -618,17 +826,22 @@ impl AiInvocationService {
                 _ = cancellation.cancelled() => {
                     return Err(with_request_id(cancelled_error(), &request_id));
                 }
-                result = tokio::time::timeout(timeout, response.chunk()) => {
+                result = tokio::time::timeout_at(activity_deadline, response.chunk()) => {
                     result
-                        .map_err(|_| with_request_id(
-                            AppErrorDto::new("ai.stream_timeout", "模型流式响应超时").retryable(),
-                            &request_id,
-                        ))?
-                        .map_err(|error| with_request_id(network_error(error), &request_id))?
+                        .map_err(|_| {
+                            log_http_timeout(&request_id, action, request_started, "stream_event");
+                            with_request_id(
+                                AppErrorDto::new("ai.stream_timeout", "等待模型有效流事件超时").retryable(),
+                                &request_id,
+                            )
+                        })?
+                        .map_err(|error| {
+                            log_http_transport_failure(&request_id, action, request_started, &error);
+                            with_request_id(network_error(error), &request_id)
+                    })?
                 }
             };
             let Some(chunk) = chunk else { break };
-            first = false;
             if raw.len().saturating_add(chunk.len()) > MAX_STREAM_RESPONSE_BYTES {
                 return Err(with_request_id(
                     AppErrorDto::new("ai.response_too_large", "模型回复超过 2MB 上限"),
@@ -636,8 +849,7 @@ impl AiInvocationService {
                 ));
             }
             raw.extend_from_slice(&chunk);
-            let previous_output_bytes = output.len();
-            drain_sse_events(
+            let progress = drain_sse_events(
                 prepared.format,
                 &mut raw,
                 &mut output,
@@ -646,44 +858,70 @@ impl AiInvocationService {
                 &mut on_delta,
             )
             .map_err(|error| with_request_id(error, &request_id))?;
-            if !first_delta_logged && output.len() > previous_output_bytes {
-                first_delta_logged = true;
+            if progress.activity {
+                activity_deadline = tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT;
+            }
+            if first_evidence.is_none() {
+                first_evidence = progress.evidence;
+            }
+            if !first_evidence_logged && let Some(evidence) = first_evidence {
+                first_evidence_logged = true;
                 tracing::info!(
-                    target: "ai::request",
+                    target: "ai::http",
                     request_id = %request_id,
                     action,
-                    first_delta_ms = elapsed_millis(request_started),
-                    "AI streaming first text delta received"
+                    evidence = ?evidence,
+                    first_event_ms = elapsed_millis(request_started),
+                    "AI streaming first usable event received"
                 );
             }
+            if progress.terminal
+                || (completion_policy == StreamCompletionPolicy::FirstEvidence
+                    && first_evidence.is_some())
+            {
+                break;
+            }
         }
-        drain_sse_tail(
-            prepared.format,
-            &mut raw,
-            &mut output,
-            &mut usage,
-            &mut finish_reason,
-            &mut on_delta,
-        )
-        .map_err(|error| with_request_id(error, &request_id))?;
+        if completion_policy == StreamCompletionPolicy::CompleteText || first_evidence.is_none() {
+            let progress = drain_sse_tail(
+                prepared.format,
+                &mut raw,
+                &mut output,
+                &mut usage,
+                &mut finish_reason,
+                &mut on_delta,
+            )
+            .map_err(|error| with_request_id(error, &request_id))?;
+            if first_evidence.is_none() {
+                first_evidence = progress.evidence;
+            }
+        }
         drop(permit);
-        if output.trim().is_empty() {
+        if completion_policy == StreamCompletionPolicy::CompleteText && output.trim().is_empty() {
             return Err(with_request_id(
                 AppErrorDto::new("ai.empty_response", "模型未返回文本内容"),
                 &request_id,
             ));
         }
+        if completion_policy == StreamCompletionPolicy::FirstEvidence && first_evidence.is_none() {
+            return Err(with_request_id(
+                AppErrorDto::new("ai.empty_response", "模型未返回文本或推理内容"),
+                &request_id,
+            ));
+        }
         tracing::info!(
-            target: "ai::request",
+            target: "ai::http",
             request_id = %request_id,
             action,
             output_bytes = output.len(),
+            evidence = ?first_evidence,
             total_ms = elapsed_millis(request_started),
             "AI streaming response completed"
         );
         Ok(AiStreamResult {
             model: prepared.model,
             text: output,
+            evidence: first_evidence,
             usage,
             finish_reason,
         })
@@ -751,53 +989,115 @@ impl AiInvocationService {
 
     async fn request_json(
         &self,
-        method: Method,
-        url: &str,
         credentials: &AiProviderCredentials,
-        body: Option<Value>,
-        max_bytes: usize,
+        spec: JsonRequestSpec<'_>,
     ) -> AppResult<Value> {
+        let JsonRequestSpec {
+            method,
+            url,
+            body,
+            max_bytes,
+            action,
+            auth_strategy,
+        } = spec;
+        let queued_at = Instant::now();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        tracing::info!(
+            target: "ai::request",
+            request_id = %request_id,
+            action,
+            state = "queued",
+            http_method = method.as_str(),
+            http_origin = %http_origin_for_log(url),
+            provider_id = %credentials.provider.id,
+            api_format = ?credentials.provider.api_format,
+            "AI JSON request accepted"
+        );
         let deadline = tokio::time::sleep(REQUEST_TIMEOUT);
         tokio::pin!(deadline);
         let permit = tokio::select! {
             _ = self.shutdown.cancelled() => {
-                return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
+                return Err(with_request_id(cancelled_error(), &request_id));
             }
             _ = &mut deadline => {
-                return Err(AppErrorDto::new("ai.timeout", "等待 AI 请求槽超时").retryable());
+                return Err(with_request_id(
+                    AppErrorDto::new("ai.timeout", "等待 AI 请求槽超时").retryable(),
+                    &request_id,
+                ));
             }
             result = self.request_slots.clone().acquire_owned() => {
                 result.map_err(|_| AppErrorDto::new("app.shutting_down", "应用正在退出"))?
             }
         };
-        let mut request = self
-            .client
-            .request(method, url)
-            .bearer_auth(credentials.api_key.as_str());
+        let request_started = Instant::now();
+        let method_name = method.as_str().to_string();
+        log_http_request_started(HttpRequestLog {
+            request_id: &request_id,
+            action,
+            method: &method_name,
+            endpoint: "/models",
+            url,
+            provider_id: &credentials.provider.id,
+            format: credentials.provider.api_format,
+            auth_scheme: auth_strategy.label(credentials.provider.api_format),
+            slot_wait_ms: elapsed_millis(queued_at),
+        });
+        let mut request = match auth_strategy {
+            HttpAuthStrategy::ProviderDefault => with_provider_auth(
+                self.client.request(method, url),
+                credentials.provider.api_format,
+                credentials.api_key.as_str(),
+            ),
+            HttpAuthStrategy::BearerOnly => self
+                .client
+                .request(method, url)
+                .bearer_auth(credentials.api_key.as_str()),
+        }
+        .header(reqwest::header::ACCEPT, "application/json");
         if let Some(body) = body {
             request = request.json(&body);
         }
         let response = tokio::select! {
             _ = self.shutdown.cancelled() => {
-                return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
+                return Err(with_request_id(cancelled_error(), &request_id));
             }
             _ = &mut deadline => {
-                return Err(AppErrorDto::new("ai.timeout", "供应商请求超时").retryable());
+                log_http_timeout(&request_id, action, request_started, "response_headers");
+                return Err(with_request_id(
+                    AppErrorDto::new("ai.timeout", "供应商请求超时").retryable(),
+                    &request_id,
+                ));
             }
-            result = request.send() => result.map_err(network_error)?,
+            result = request.send() => result.map_err(|error| {
+                log_http_transport_failure(&request_id, action, request_started, &error);
+                with_request_id(network_error(error), &request_id)
+            })?,
         };
+        log_http_response_headers(&request_id, action, request_started, &response);
         let status = response.status();
         if !status.is_success() {
+            log_http_status_failure(&request_id, action, status, request_started);
+            let error = tokio::time::timeout(
+                ERROR_BODY_LOG_TIMEOUT,
+                provider_status_error(response, &request_id, credentials.api_key.as_str(), action),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                log_http_timeout(&request_id, action, request_started, "error_response_body");
+                let mut error = status_error(status);
+                error.request_id = request_id.clone();
+                error
+            });
             drop(permit);
-            return Err(status_error(status));
+            return Err(error);
         }
         if response
             .content_length()
             .is_some_and(|length| length > max_bytes as u64)
         {
-            return Err(AppErrorDto::new(
-                "ai.response_too_large",
-                "供应商响应超过大小限制",
+            return Err(with_request_id(
+                AppErrorDto::new("ai.response_too_large", "供应商响应超过大小限制"),
+                &request_id,
             ));
         }
         let mut response = response;
@@ -805,25 +1105,45 @@ impl AiInvocationService {
         loop {
             let chunk = tokio::select! {
                 _ = self.shutdown.cancelled() => {
-                    return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
+                    return Err(with_request_id(cancelled_error(), &request_id));
                 }
                 _ = &mut deadline => {
-                    return Err(AppErrorDto::new("ai.timeout", "供应商请求超时").retryable());
+                    log_http_timeout(&request_id, action, request_started, "response_body");
+                    return Err(with_request_id(
+                        AppErrorDto::new("ai.timeout", "供应商请求超时").retryable(),
+                        &request_id,
+                    ));
                 }
-                result = response.chunk() => result.map_err(network_error)?,
+                result = response.chunk() => result.map_err(|error| {
+                    log_http_transport_failure(&request_id, action, request_started, &error);
+                    with_request_id(network_error(error), &request_id)
+                })?,
             };
             let Some(chunk) = chunk else { break };
             if bytes.len().saturating_add(chunk.len()) > max_bytes {
-                return Err(AppErrorDto::new(
-                    "ai.response_too_large",
-                    "供应商响应超过大小限制",
+                return Err(with_request_id(
+                    AppErrorDto::new("ai.response_too_large", "供应商响应超过大小限制"),
+                    &request_id,
                 ));
             }
             bytes.extend_from_slice(&chunk);
         }
         drop(permit);
-        serde_json::from_slice(&bytes)
-            .map_err(|_| AppErrorDto::new("ai.invalid_response", "供应商返回了无效 JSON"))
+        let value = serde_json::from_slice(&bytes).map_err(|_| {
+            with_request_id(
+                AppErrorDto::new("ai.invalid_response", "供应商返回了无效 JSON"),
+                &request_id,
+            )
+        })?;
+        tracing::info!(
+            target: "ai::http",
+            request_id = %request_id,
+            action,
+            response_bytes = bytes.len(),
+            total_ms = elapsed_millis(request_started),
+            "AI HTTP JSON response completed"
+        );
+        Ok(value)
     }
 }
 
@@ -847,7 +1167,7 @@ fn configure_chat_stream_body(
     let rendered: Vec<Value> = messages
         .iter()
         .map(|message| render_chat_request_message(format, message))
-        .collect();
+        .collect::<AppResult<_>>()?;
     object.insert("stream".into(), Value::Bool(true));
     match format {
         AiApiFormat::ChatCompletions => {
@@ -856,6 +1176,9 @@ fn configure_chat_stream_body(
         }
         AiApiFormat::Responses => {
             object.insert("input".into(), Value::Array(rendered));
+        }
+        AiApiFormat::AnthropicMessages => {
+            object.insert("messages".into(), Value::Array(rendered));
         }
     }
     Ok(())
@@ -872,7 +1195,10 @@ fn configure_text_stream_body(body: &mut Value, format: AiApiFormat) -> AppResul
     Ok(())
 }
 
-fn render_chat_request_message(format: AiApiFormat, message: &AiChatRequestMessage) -> Value {
+fn render_chat_request_message(
+    format: AiApiFormat,
+    message: &AiChatRequestMessage,
+) -> AppResult<Value> {
     if message
         .parts
         .iter()
@@ -887,7 +1213,7 @@ fn render_chat_request_message(format: AiApiFormat, message: &AiChatRequestMessa
             })
             .collect::<Vec<_>>()
             .join("\n");
-        return json!({"role": message.role, "content": content});
+        return Ok(json!({"role": message.role, "content": content}));
     }
 
     let content: Vec<Value> = message
@@ -895,20 +1221,68 @@ fn render_chat_request_message(format: AiApiFormat, message: &AiChatRequestMessa
         .iter()
         .map(|part| match (format, part) {
             (AiApiFormat::ChatCompletions, AiChatRequestPart::Text(text)) => {
-                json!({"type": "text", "text": text})
+                Ok(json!({"type": "text", "text": text}))
             }
             (AiApiFormat::ChatCompletions, AiChatRequestPart::ImageDataUrl(url)) => {
-                json!({"type": "image_url", "image_url": {"url": url}})
+                Ok(json!({"type": "image_url", "image_url": {"url": url}}))
             }
             (AiApiFormat::Responses, AiChatRequestPart::Text(text)) => {
-                json!({"type": "input_text", "text": text})
+                Ok(json!({"type": "input_text", "text": text}))
             }
             (AiApiFormat::Responses, AiChatRequestPart::ImageDataUrl(url)) => {
-                json!({"type": "input_image", "image_url": url})
+                Ok(json!({"type": "input_image", "image_url": url}))
+            }
+            (AiApiFormat::AnthropicMessages, AiChatRequestPart::Text(text)) => {
+                Ok(json!({"type": "text", "text": text}))
+            }
+            (AiApiFormat::AnthropicMessages, AiChatRequestPart::ImageDataUrl(url)) => {
+                let (media_type, data) = parse_base64_data_url(url)?;
+                Ok(json!({
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": media_type, "data": data}
+                }))
             }
         })
-        .collect();
-    json!({"role": message.role, "content": content})
+        .collect::<AppResult<_>>()?;
+    Ok(json!({"role": message.role, "content": content}))
+}
+
+fn parse_base64_data_url(url: &str) -> AppResult<(&str, &str)> {
+    let rest = url
+        .strip_prefix("data:")
+        .ok_or_else(|| AppErrorDto::new("ai.invalid_attachment", "图片附件格式无效"))?;
+    let (metadata, data) = rest
+        .split_once(',')
+        .ok_or_else(|| AppErrorDto::new("ai.invalid_attachment", "图片附件格式无效"))?;
+    let mut metadata_parts = metadata.split(';');
+    let media_type = metadata_parts
+        .next()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppErrorDto::new("ai.invalid_attachment", "图片附件格式无效"))?;
+    if !metadata_parts.any(|part| part.eq_ignore_ascii_case("base64")) || data.is_empty() {
+        return Err(AppErrorDto::new(
+            "ai.invalid_attachment",
+            "图片附件格式无效",
+        ));
+    }
+    Ok((media_type, data))
+}
+
+fn with_provider_auth(
+    request: reqwest::RequestBuilder,
+    format: AiApiFormat,
+    api_key: &str,
+) -> reqwest::RequestBuilder {
+    match format {
+        AiApiFormat::AnthropicMessages => request
+            .header("x-api-key", api_key)
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            // Retain the conventional credential for Anthropic-compatible
+            // gateways. Native Anthropic uses `x-api-key`; compatible
+            // providers commonly require `Authorization: Bearer` instead.
+            .bearer_auth(api_key),
+        AiApiFormat::ChatCompletions | AiApiFormat::Responses => request.bearer_auth(api_key),
+    }
 }
 
 fn cancelled_error() -> AppErrorDto {
@@ -932,7 +1306,6 @@ fn log_stream_request_body(
     format: AiApiFormat,
     body: &Value,
     action: &'static str,
-    slot_wait_ms: u64,
 ) -> String {
     let request_id = uuid::Uuid::new_v4().to_string();
     let request_body = request_body_for_log(body);
@@ -940,14 +1313,148 @@ fn log_stream_request_body(
         target: "ai::request",
         request_id = %request_id,
         action,
-        slot_wait_ms,
+        state = "queued",
         model_config_id = %model.id,
         model_id = %model.model_id,
         api_format = ?format,
         request_body = %request_body,
-        "sending AI streaming request"
+        "AI streaming request accepted"
     );
     request_id
+}
+
+fn stream_endpoint_name(format: AiApiFormat) -> &'static str {
+    match format {
+        AiApiFormat::ChatCompletions => "/chat/completions",
+        AiApiFormat::Responses => "/responses",
+        AiApiFormat::AnthropicMessages => "/messages",
+    }
+}
+
+fn should_retry_anthropic_model_catalog(format: AiApiFormat, error_code: &str) -> bool {
+    format == AiApiFormat::AnthropicMessages
+        && matches!(
+            error_code,
+            "ai.request_rejected" | "ai.authentication_failed"
+        )
+}
+
+fn anthropic_compat_model_catalog_url(base_url: &str) -> Option<String> {
+    let gateway_root = base_url.strip_suffix("/v1").unwrap_or(base_url);
+    let gateway_root = gateway_root.strip_suffix("/anthropic")?;
+    Some(format!("{gateway_root}/models"))
+}
+
+fn http_auth_scheme(format: AiApiFormat) -> &'static str {
+    match format {
+        AiApiFormat::ChatCompletions | AiApiFormat::Responses => "bearer",
+        AiApiFormat::AnthropicMessages => "x-api-key+anthropic-version+bearer",
+    }
+}
+
+fn http_origin_for_log(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .map(|parsed| parsed.origin().ascii_serialization())
+        .unwrap_or_else(|_| "[invalid URL]".to_string())
+}
+
+fn log_http_request_started(context: HttpRequestLog<'_>) {
+    let HttpRequestLog {
+        request_id,
+        action,
+        method,
+        endpoint,
+        url,
+        provider_id,
+        format,
+        auth_scheme,
+        slot_wait_ms,
+    } = context;
+    let http_origin = http_origin_for_log(url);
+    tracing::info!(
+        target: "ai::http",
+        request_id,
+        action,
+        http_method = method,
+        http_origin,
+        endpoint,
+        provider_id,
+        api_format = ?format,
+        auth_scheme,
+        slot_wait_ms,
+        "AI HTTP request dispatched"
+    );
+}
+
+fn log_http_response_headers(
+    request_id: &str,
+    action: &'static str,
+    request_started: Instant,
+    response: &reqwest::Response,
+) {
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("[missing or invalid]");
+    tracing::info!(
+        target: "ai::http",
+        request_id,
+        action,
+        http_status = response.status().as_u16(),
+        response_content_type = content_type,
+        response_content_length = ?response.content_length(),
+        headers_ms = elapsed_millis(request_started),
+        "AI HTTP response headers received"
+    );
+}
+
+fn log_http_status_failure(
+    request_id: &str,
+    action: &'static str,
+    status: StatusCode,
+    request_started: Instant,
+) {
+    tracing::error!(
+        target: "ai::http",
+        request_id,
+        action,
+        http_status = status.as_u16(),
+        headers_ms = elapsed_millis(request_started),
+        "AI HTTP request was rejected by provider; reading a bounded error body"
+    );
+}
+
+fn log_http_transport_failure(
+    request_id: &str,
+    action: &'static str,
+    request_started: Instant,
+    error: &reqwest::Error,
+) {
+    tracing::warn!(
+        target: "ai::http",
+        request_id,
+        action,
+        error_kind = if error.is_timeout() { "timeout" } else { "transport" },
+        elapsed_ms = elapsed_millis(request_started),
+        "AI HTTP request failed before response headers"
+    );
+}
+
+fn log_http_timeout(
+    request_id: &str,
+    action: &'static str,
+    request_started: Instant,
+    stage: &'static str,
+) {
+    tracing::warn!(
+        target: "ai::http",
+        request_id,
+        action,
+        stage,
+        elapsed_ms = elapsed_millis(request_started),
+        "AI HTTP request timed out"
+    );
 }
 
 fn elapsed_millis(started: Instant) -> u64 {
@@ -1064,28 +1571,30 @@ fn data_url_log_summary(value: &str) -> Option<String> {
     ))
 }
 
-async fn stream_status_error(
+async fn provider_status_error(
     mut response: reqwest::Response,
     request_id: &str,
     api_key: &str,
+    action: &'static str,
 ) -> AppErrorDto {
     let status = response.status();
     let mut bytes = Vec::new();
-    while bytes.len() < MAX_TEST_RESPONSE_BYTES {
+    while bytes.len() < MAX_AI_ERROR_LOG_BYTES {
         let Ok(chunk) = response.chunk().await else {
             break;
         };
         let Some(chunk) = chunk else { break };
-        let remaining = MAX_TEST_RESPONSE_BYTES.saturating_sub(bytes.len());
+        let remaining = MAX_AI_ERROR_LOG_BYTES.saturating_sub(bytes.len());
         bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
     }
     let response_body = provider_error_body_for_log(&bytes, api_key);
     tracing::error!(
-        target: "ai::request",
+        target: "ai::http",
         request_id = %request_id,
+        action,
         http_status = status.as_u16(),
         response_body = %response_body,
-        "AI provider rejected chat request"
+        "AI HTTP request was rejected by provider"
     );
     let body = String::from_utf8_lossy(&bytes);
     let normalized = body.to_ascii_lowercase();
@@ -1102,6 +1611,23 @@ async fn stream_status_error(
     error
 }
 
+#[derive(Default)]
+struct SseEventProgress {
+    activity: bool,
+    terminal: bool,
+    evidence: Option<AiProviderTestEvidence>,
+}
+
+impl SseEventProgress {
+    fn merge(&mut self, next: Self) {
+        self.activity |= next.activity;
+        self.terminal |= next.terminal;
+        if self.evidence.is_none() {
+            self.evidence = next.evidence;
+        }
+    }
+}
+
 fn drain_sse_events<F>(
     format: AiApiFormat,
     raw: &mut Vec<u8>,
@@ -1109,17 +1635,28 @@ fn drain_sse_events<F>(
     usage: &mut AiStreamUsage,
     finish_reason: &mut Option<String>,
     on_delta: &mut F,
-) -> AppResult<()>
+) -> AppResult<SseEventProgress>
 where
     F: FnMut(&str) -> AppResult<()>,
 {
+    let mut progress = SseEventProgress::default();
     while let Some(end) = find_sse_boundary(raw) {
         let event = raw.drain(..end).collect::<Vec<_>>();
         let boundary = if raw.starts_with(b"\r\n\r\n") { 4 } else { 2 };
         raw.drain(..boundary.min(raw.len()));
-        parse_sse_event(format, &event, output, usage, finish_reason, on_delta)?;
+        progress.merge(parse_sse_event(
+            format,
+            &event,
+            output,
+            usage,
+            finish_reason,
+            on_delta,
+        )?);
+        if progress.terminal {
+            break;
+        }
     }
-    Ok(())
+    Ok(progress)
 }
 
 fn drain_sse_tail<F>(
@@ -1129,13 +1666,13 @@ fn drain_sse_tail<F>(
     usage: &mut AiStreamUsage,
     finish_reason: &mut Option<String>,
     on_delta: &mut F,
-) -> AppResult<()>
+) -> AppResult<SseEventProgress>
 where
     F: FnMut(&str) -> AppResult<()>,
 {
     if raw.iter().all(u8::is_ascii_whitespace) {
         raw.clear();
-        return Ok(());
+        return Ok(SseEventProgress::default());
     }
     let tail = std::mem::take(raw);
     parse_sse_event(format, &tail, output, usage, finish_reason, on_delta)
@@ -1155,7 +1692,7 @@ fn parse_sse_event<F>(
     usage: &mut AiStreamUsage,
     finish_reason: &mut Option<String>,
     on_delta: &mut F,
-) -> AppResult<()>
+) -> AppResult<SseEventProgress>
 where
     F: FnMut(&str) -> AppResult<()>,
 {
@@ -1167,28 +1704,60 @@ where
         .map(str::trim_start)
         .collect::<Vec<_>>()
         .join("\n");
-    if data.is_empty() || data == "[DONE]" {
-        return Ok(());
+    if data.is_empty() {
+        return Ok(SseEventProgress::default());
+    }
+    if data == "[DONE]" {
+        return Ok(SseEventProgress {
+            activity: true,
+            terminal: true,
+            evidence: None,
+        });
     }
     let value: Value = serde_json::from_str(&data)
         .map_err(|_| AppErrorDto::new("ai.invalid_response", "供应商返回了无效 SSE 数据"))?;
+    let event_type = value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let provider_failed =
+        value.get("error").is_some() || matches!(event_type, "error" | "response.failed");
+    if provider_failed {
+        return Err(AppErrorDto::new(
+            "ai.provider_stream_failed",
+            "模型供应商在流式响应中返回错误",
+        ));
+    }
     let current_finish_reason = match format {
         AiApiFormat::ChatCompletions => value
             .pointer("/choices/0/finish_reason")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
-        AiApiFormat::Responses => match value.get("type").and_then(Value::as_str) {
-            Some("response.completed") => Some("stop".to_string()),
-            Some("response.incomplete") => value
+        AiApiFormat::Responses => match event_type {
+            "response.completed" => Some("stop".to_string()),
+            "response.incomplete" => value
                 .pointer("/response/incomplete_details/reason")
                 .and_then(Value::as_str)
                 .map_or_else(
                     || Some("incomplete".to_string()),
                     |reason| Some(reason.to_string()),
                 ),
-            Some("response.failed") => Some("failed".to_string()),
+            "response.failed" => Some("failed".to_string()),
             _ => None,
         },
+        AiApiFormat::AnthropicMessages => {
+            if event_type != "message_delta" {
+                None
+            } else {
+                value
+                    .pointer("/delta/stop_reason")
+                    .and_then(Value::as_str)
+                    .map(|reason| match reason {
+                        "end_turn" | "stop_sequence" => "stop".to_string(),
+                        other => other.to_string(),
+                    })
+            }
+        }
     };
     if current_finish_reason.is_some() {
         *finish_reason = current_finish_reason;
@@ -1198,11 +1767,7 @@ where
             .pointer("/choices/0/delta/content")
             .and_then(text_from_content),
         AiApiFormat::Responses => {
-            let kind = value
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if kind == "response.output_text.delta" {
+            if event_type == "response.output_text.delta" {
                 value
                     .get("delta")
                     .and_then(Value::as_str)
@@ -1211,7 +1776,44 @@ where
                 None
             }
         }
+        AiApiFormat::AnthropicMessages => {
+            let kind = value
+                .pointer("/delta/type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if event_type == "content_block_delta" && kind == "text_delta" {
+                value
+                    .pointer("/delta/text")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+            } else {
+                None
+            }
+        }
     };
+    let reasoning_delta = match format {
+        AiApiFormat::ChatCompletions => value
+            .pointer("/choices/0/delta/reasoning_content")
+            .or_else(|| value.pointer("/choices/0/delta/reasoning"))
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty()),
+        AiApiFormat::Responses => event_type
+            .contains("reasoning")
+            .then(|| {
+                value
+                    .get("delta")
+                    .and_then(Value::as_str)
+                    .or_else(|| value.pointer("/delta/text").and_then(Value::as_str))
+            })
+            .flatten()
+            .filter(|value| !value.is_empty()),
+        AiApiFormat::AnthropicMessages => (event_type == "content_block_delta"
+            && value.pointer("/delta/type").and_then(Value::as_str) == Some("thinking_delta"))
+        .then(|| value.pointer("/delta/thinking").and_then(Value::as_str))
+        .flatten()
+        .filter(|value| !value.is_empty()),
+    };
+    let mut evidence = reasoning_delta.map(|_| AiProviderTestEvidence::Reasoning);
     if let Some(delta) = delta.filter(|value| !value.is_empty()) {
         if output.len().saturating_add(delta.len()) > MAX_STREAM_RESPONSE_BYTES {
             return Err(AppErrorDto::new(
@@ -1221,11 +1823,44 @@ where
         }
         output.push_str(&delta);
         on_delta(&delta)?;
+        evidence = Some(AiProviderTestEvidence::Text);
     }
     let current = usage_from_json(format, &value);
+    let has_usage = current.input_tokens.is_some() || current.output_tokens.is_some();
     usage.input_tokens = current.input_tokens.or(usage.input_tokens);
     usage.output_tokens = current.output_tokens.or(usage.output_tokens);
-    Ok(())
+    let terminal = match format {
+        AiApiFormat::ChatCompletions => value
+            .pointer("/choices/0/finish_reason")
+            .is_some_and(|reason| !reason.is_null()),
+        AiApiFormat::Responses => {
+            matches!(event_type, "response.completed" | "response.incomplete")
+        }
+        AiApiFormat::AnthropicMessages => event_type == "message_stop",
+    };
+    let activity = match format {
+        AiApiFormat::ChatCompletions => {
+            value.pointer("/choices/0/delta").is_some()
+                || value.pointer("/choices/0/finish_reason").is_some()
+                || has_usage
+        }
+        AiApiFormat::Responses => event_type.starts_with("response."),
+        AiApiFormat::AnthropicMessages => matches!(
+            event_type,
+            "message_start"
+                | "content_block_start"
+                | "content_block_delta"
+                | "content_block_stop"
+                | "message_delta"
+                | "message_stop"
+                | "ping"
+        ),
+    };
+    Ok(SseEventProgress {
+        activity,
+        terminal,
+        evidence,
+    })
 }
 
 fn usage_from_json(format: AiApiFormat, value: &Value) -> AiStreamUsage {
@@ -1234,6 +1869,11 @@ fn usage_from_json(format: AiApiFormat, value: &Value) -> AiStreamUsage {
         AiApiFormat::Responses => value
             .get("usage")
             .or_else(|| value.pointer("/response/usage")),
+        AiApiFormat::AnthropicMessages => match value.get("type").and_then(Value::as_str) {
+            Some("message_start") => value.pointer("/message/usage"),
+            Some("message_delta") => value.get("usage"),
+            _ => None,
+        },
     };
     let number = |keys: &[&str]| {
         let usage = usage?;
@@ -1248,20 +1888,29 @@ fn usage_from_json(format: AiApiFormat, value: &Value) -> AiStreamUsage {
 }
 
 fn parse_model_list(value: &Value) -> AppResult<FetchAiModelsResponse> {
+    // OpenAI and Anthropic both use `data`, while a number of otherwise
+    // compatible gateways return either a top-level array or `models`. Keep
+    // the transport contract strict, but accept these equivalent catalog
+    // envelopes so model discovery does not depend on a vendor-only wrapper.
     let data = value
         .get("data")
+        .or_else(|| value.get("models"))
         .and_then(Value::as_array)
+        .or_else(|| value.as_array())
         .ok_or_else(|| AppErrorDto::new("ai.invalid_model_list", "供应商模型列表格式无效"))?;
     let mut ids = BTreeSet::new();
     let mut truncated = false;
     for item in data {
-        let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim) else {
-            continue;
-        };
+        let id = item
+            .as_str()
+            .or_else(|| item.get("id").and_then(Value::as_str))
+            .or_else(|| item.get("name").and_then(Value::as_str))
+            .map(str::trim);
+        let Some(id) = id else { continue };
         if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
             continue;
         }
-        if ids.len() == MAX_REMOTE_MODELS {
+        if ids.len() >= MAX_REMOTE_MODELS {
             truncated = true;
             break;
         }
@@ -1297,6 +1946,14 @@ fn extract_test_text(format: AiApiFormat, value: &Value) -> AppResult<String> {
                     .find_map(|item| item.get("text").and_then(Value::as_str))
                     .map(ToOwned::to_owned)
             }),
+        AiApiFormat::AnthropicMessages => value
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|item| item.get("type").and_then(Value::as_str) == Some("text"))
+            .find_map(|item| item.get("text").and_then(Value::as_str))
+            .map(ToOwned::to_owned),
     };
     text.ok_or_else(|| AppErrorDto::new("ai.empty_response", "模型未返回文本内容"))
 }
@@ -1497,6 +2154,45 @@ mod tests {
     }
 
     #[test]
+    fn parses_gateway_model_list_envelopes() {
+        for response in [
+            json!([{"name": "bare-model"}, "string-model"]),
+            json!({"models": [{"id": "models-field"}]}),
+        ] {
+            let parsed = parse_model_list(&response).expect("gateway model list");
+            assert!(!parsed.models.is_empty());
+        }
+    }
+
+    #[test]
+    fn retries_anthropic_compatible_model_catalog_at_gateway_root() {
+        assert!(should_retry_anthropic_model_catalog(
+            AiApiFormat::AnthropicMessages,
+            "ai.request_rejected"
+        ));
+        assert!(!should_retry_anthropic_model_catalog(
+            AiApiFormat::Responses,
+            "ai.request_rejected"
+        ));
+        assert_eq!(
+            anthropic_compat_model_catalog_url("https://api.example.com/anthropic/v1"),
+            Some("https://api.example.com/models".to_string())
+        );
+        assert_eq!(
+            anthropic_compat_model_catalog_url("https://api.example.com/anthropic"),
+            Some("https://api.example.com/models".to_string())
+        );
+        assert_eq!(
+            anthropic_compat_model_catalog_url("https://api.example.com/v1"),
+            None
+        );
+        assert_eq!(
+            HttpAuthStrategy::BearerOnly.label(AiApiFormat::AnthropicMessages),
+            "bearer"
+        );
+    }
+
+    #[test]
     fn parses_chat_and_responses_text_without_exposing_other_fields() {
         assert_eq!(
             extract_test_text(
@@ -1554,6 +2250,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fetches_anthropic_models_with_native_auth_headers() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: json!({"data":[{"id":"claude-sonnet-4-5"}]}).to_string(),
+            headers: Vec::new(),
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_directory, service, provider, _model) = test_service(
+            &base_url,
+            AiApiFormat::AnthropicMessages,
+            AiModelConfig::default(),
+        )
+        .await;
+
+        let response = service
+            .fetch_provider_models(AiProviderIdRequest {
+                provider_id: provider.id,
+            })
+            .await
+            .expect("fetch Anthropic models");
+        let request = request.await.expect("mock request");
+        let lower_request = request.to_ascii_lowercase();
+
+        assert_eq!(response.models[0].id, "claude-sonnet-4-5");
+        assert!(request.starts_with("GET /v1/models HTTP/1.1"));
+        assert!(lower_request.contains("x-api-key: mock-secret"));
+        assert!(lower_request.contains("anthropic-version: 2023-06-01"));
+        assert!(lower_request.contains("authorization: bearer mock-secret"));
+    }
+
+    #[tokio::test]
     async fn chat_test_uses_standard_body_and_omits_optional_thinking() {
         let (base_url, request) = spawn_mock(MockResponse {
             status: 200,
@@ -1591,10 +2319,63 @@ mod tests {
         assert!(request.starts_with("POST /v1/chat/completions HTTP/1.1"));
         assert_eq!(body["model"], "mock-model");
         assert_eq!(body["messages"][0]["content"], "请仅回复：OK");
+        assert_eq!(body["max_tokens"], 16);
         assert_eq!(body["stream"], true);
-        assert_eq!(body["stream_options"]["include_usage"], true);
+        assert!(body.get("stream_options").is_none());
         assert!(body.get("enable_thinking").is_none());
         assert!(body.get("tools").is_none());
+    }
+
+    #[tokio::test]
+    async fn anthropic_messages_test_uses_native_body_headers_and_parses_stream() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: [
+                "event: message_start\n",
+                "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\n\n",
+                "event: content_block_delta\n",
+                "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"OK from Anthropic\"}}\n\n",
+                "event: message_delta\n",
+                "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\n",
+                "event: message_stop\n",
+                "data: {\"type\":\"message_stop\"}\n\n",
+            ]
+            .concat(),
+            headers: vec![("Content-Type".into(), "text/event-stream".into())],
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_directory, service, _provider, model) = test_service(
+            &base_url,
+            AiApiFormat::AnthropicMessages,
+            AiModelConfig::default(),
+        )
+        .await;
+
+        let result = service
+            .test_model(AiModelIdRequest { model_id: model.id })
+            .await
+            .expect("test Anthropic provider");
+        let request = request.await.expect("mock request");
+        let body: Value =
+            serde_json::from_str(request.split("\r\n\r\n").nth(1).expect("request body"))
+                .expect("JSON request body");
+        let lower_request = request.to_ascii_lowercase();
+
+        assert!(request.starts_with("POST /v1/messages HTTP/1.1"));
+        assert!(lower_request.contains("x-api-key: mock-secret"));
+        assert!(lower_request.contains("anthropic-version: 2023-06-01"));
+        assert!(lower_request.contains("authorization: bearer mock-secret"));
+        assert_eq!(body["model"], "mock-model");
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][0]["content"], "请仅回复：OK");
+        assert_eq!(body["max_tokens"], 16);
+        assert_eq!(body["stream"], true);
+        assert!(body.get("stream_options").is_none());
+        assert!(body.get("frequency_penalty").is_none());
+        assert_eq!(result.response_excerpt, "OK from Anthropic");
+        assert_eq!(result.evidence, AiProviderTestEvidence::Text);
+        assert_eq!(result.api_format, AiApiFormat::AnthropicMessages);
     }
 
     #[tokio::test]
@@ -1699,8 +2480,45 @@ mod tests {
 
         assert!(request.starts_with("POST /v1/responses HTTP/1.1"));
         assert_eq!(body["input"], "请仅回复：OK");
+        assert_eq!(body["max_output_tokens"], 16);
         assert_eq!(body["stream"], true);
         assert_eq!(result.response_excerpt, "OK from responses");
+        assert_eq!(result.evidence, AiProviderTestEvidence::Text);
+    }
+
+    #[tokio::test]
+    async fn chat_test_accepts_reasoning_delta_as_protocol_evidence() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: [
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"正在推理\"}}]}\n\n",
+                "data: [DONE]\n\n",
+            ]
+            .concat(),
+            headers: vec![("Content-Type".into(), "text/event-stream".into())],
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_directory, service, _provider, model) = test_service(
+            &base_url,
+            AiApiFormat::ChatCompletions,
+            AiModelConfig::default(),
+        )
+        .await;
+
+        let result = service
+            .test_model(AiModelIdRequest { model_id: model.id })
+            .await
+            .expect("reasoning delta is valid protocol evidence");
+
+        assert_eq!(result.evidence, AiProviderTestEvidence::Reasoning);
+        assert_eq!(result.response_excerpt, "已收到推理增量");
+        request.await.expect("mock request");
+    }
+
+    #[test]
+    fn model_test_hard_deadline_is_four_seconds() {
+        assert_eq!(MODEL_TEST_TIMEOUT, Duration::from_secs(4));
     }
 
     #[test]
@@ -1823,7 +2641,8 @@ mod tests {
                     AiChatRequestPart::ImageDataUrl("data:image/png;base64,AA==".into()),
                 ],
             },
-        );
+        )
+        .expect("render responses multimodal message");
 
         assert_eq!(
             rendered,
@@ -1989,7 +2808,7 @@ mod tests {
         let mut usage = AiStreamUsage::default();
         let mut finish_reason = None;
         let mut received = String::new();
-        parse_sse_event(
+        let delta = parse_sse_event(
             AiApiFormat::Responses,
             b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}",
             &mut output,
@@ -2001,7 +2820,7 @@ mod tests {
             },
         )
         .expect("response delta");
-        parse_sse_event(
+        let completed = parse_sse_event(
             AiApiFormat::Responses,
             b"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":9,\"output_tokens\":1}}}",
             &mut output,
@@ -2015,6 +2834,43 @@ mod tests {
         assert_eq!(usage.input_tokens, Some(9));
         assert_eq!(usage.output_tokens, Some(1));
         assert_eq!(finish_reason.as_deref(), Some("stop"));
+        assert!(delta.activity);
+        assert_eq!(delta.evidence, Some(AiProviderTestEvidence::Text));
+        assert!(completed.terminal);
+    }
+
+    #[test]
+    fn reasoning_events_are_normalized_for_supported_protocols() {
+        for (format, event) in [
+            (
+                AiApiFormat::ChatCompletions,
+                b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"analysis\"}}]}".as_slice(),
+            ),
+            (
+                AiApiFormat::Responses,
+                b"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"analysis\"}".as_slice(),
+            ),
+            (
+                AiApiFormat::AnthropicMessages,
+                b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"analysis\"}}".as_slice(),
+            ),
+        ] {
+            let mut output = String::new();
+            let mut usage = AiStreamUsage::default();
+            let mut finish_reason = None;
+            let progress = parse_sse_event(
+                format,
+                event,
+                &mut output,
+                &mut usage,
+                &mut finish_reason,
+                &mut |_| Ok(()),
+            )
+            .expect("reasoning event");
+            assert!(progress.activity);
+            assert_eq!(progress.evidence, Some(AiProviderTestEvidence::Reasoning));
+            assert!(output.is_empty());
+        }
     }
 
     #[tokio::test]

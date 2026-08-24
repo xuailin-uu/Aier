@@ -18,6 +18,15 @@ describe("供应商表单初始化", () => {
     });
   });
 
+  it("保留 Anthropic Messages 协议", () => {
+    expect(providerFormInitialValue({
+      name: "Anthropic",
+      icon: null,
+      baseUrl: "https://api.anthropic.com/v1",
+      apiFormat: "anthropicMessages",
+    }).apiFormat).toBe("anthropicMessages");
+  });
+
   it("新增时使用空白默认值", () => {
     expect(providerFormInitialValue("new")).toEqual({
       name: "",

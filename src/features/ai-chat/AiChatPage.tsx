@@ -528,12 +528,8 @@ export function AiChatPage() {
     ) &&
     !model?.config.capabilities.supportsVision;
   const activeTask = selected ? activeTasks[selected.id] : undefined;
-  const hasStreamingReply = selected?.messages.some(
-    (message) => message.role === "assistant" && message.status === "streaming",
-  ) ?? false;
   const isGenerating = Boolean(activeTask)
-    || startingConversationId === selectedId
-    || hasStreamingReply;
+    || startingConversationId === selectedId;
 
   useEffect(() => {
     attachmentsRef.current = attachments;
@@ -899,15 +895,28 @@ export function AiChatPage() {
         return;
       }
       if (cancelled) return;
-      await commandData(
-        commands.subscribeAiChatTask({ conversationId: selectedId }, channel),
-      ).catch(() => undefined);
+      try {
+        const task = await commandData(
+          commands.subscribeAiChatTask({ conversationId: selectedId }, channel),
+        );
+        if (cancelled) return;
+        activeTasksRef.current = { ...activeTasksRef.current, [selectedId]: task };
+        setActiveTasks((current) => ({ ...current, [selectedId]: task }));
+      } catch {
+        // A task may finish while navigation replaces its Channel.  In that race no terminal
+        // event can reach this page, so the backend's authoritative "not active" response must
+        // release the local task and refresh any final message state.
+        if (cancelled) return;
+        releaseActiveTask(selectedId);
+        loadedConversationIdsRef.current.delete(selectedId);
+        await loadMessages(selectedId).catch(() => undefined);
+      }
     })();
     return () => {
       cancelled = true;
       channel.onmessage = () => undefined;
     };
-  }, [handleStreamEvent, loadMessages, selectedId]);
+  }, [handleStreamEvent, loadMessages, releaseActiveTask, selectedId]);
 
   const clearDraftAttachments = useCallback((removeRemote: boolean) => {
     previewRequestRef.current += 1;
@@ -1335,6 +1344,12 @@ export function AiChatPage() {
         settledTask?.assistantMessageId,
       );
     } catch (error) {
+      const settledTask = activeTasksRef.current[conversationId] ?? task;
+      settleCancelledTask(
+        conversationId,
+        settledTask?.taskId,
+        settledTask?.assistantMessageId,
+      );
       setNotice(errorMessage(error));
     }
   };

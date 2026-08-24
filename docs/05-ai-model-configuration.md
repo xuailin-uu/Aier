@@ -3,8 +3,11 @@
 ## 1. 调用边界
 
 - 模型池记录是 AI 调用的唯一解析入口。调用方可指定模型池记录 ID；未指定时按使用场景选择默认模型，没有默认项则回退到排序首项。
-- 仅存在 `chatCompletions` 和 `responses` 两种协议序列化器。供应商根地址固定拼接 `/models`、`/chat/completions` 或 `/responses`。
-- `model`、`messages` / `input`、`tools`、Token、温度、`top_p`、频率/存在惩罚等标准字段由协议序列化器生成，`extra_body` 不得覆盖。
+- 仅存在 `chatCompletions`、`responses` 和 `anthropicMessages` 三种协议序列化器。供应商根地址固定拼接 `/models`、`/chat/completions`、`/responses` 或 `/messages`。
+- `/chat/completions`、`/responses` 与 `/messages` 的所有文本生成（普通对话、供应商测试、自动标题）必须强制 `stream: true` 并只接受 `text/event-stream`；HTTP 2xx 的同步 JSON 响应返回稳定错误，禁止聚合后伪装成流。`/models` 是非生成型元数据查询，不适用 SSE。
+- `anthropicMessages` 使用原生 Anthropic Messages API：通过 `x-api-key` 和 `anthropic-version: 2023-06-01` 鉴权，并同时携带 `Authorization: Bearer`，以兼容要求 Bearer 鉴权的 Anthropic 兼容网关；消息端点为 `/messages`，Anthropic 要求的 `max_tokens` 未配置时默认使用 4,096（受模型上下文窗口限制）。
+- Anthropic 兼容网关的消息根地址若以 `/anthropic` 或 `/anthropic/v1` 结尾，模型目录请求在该端点返回 4xx 时，会用 Bearer 鉴权重试网关 API 根的 `/models`；消息请求仍使用配置的 Anthropic 根地址。
+- `model`、`messages` / `input`、`tools`、Token、温度、`top_p`、频率/存在惩罚等标准字段由协议序列化器生成，`extra_body` 不得覆盖；Anthropic Messages 不发送 OpenAI 专用的频率/存在惩罚字段。
 - 所有非标准参数只来自模型配置的通用 `extra_body` 参数列表，不创建厂商专用请求入口。SDK 语义中的 `extra_body` 在最终 HTTP 请求中合并为扩展顶层键。
 
 ## 2. 通用参数定义
@@ -73,7 +76,14 @@
 - API Key 使用 Windows DPAPI 当前用户作用域保护；响应 DTO 只返回 `hasApiKey`。
 - 根地址只允许 HTTPS；localhost 与回环地址可使用 HTTP。禁止 userinfo、query、fragment 和 HTTP 重定向。
 - 最多 128 个供应商、1,000 个模型和 64 个向量维度；模型 JSON 配置最大 32 KiB。
-- 全应用共享一个 HTTP Client 和 4 个网络并发槽；连接超时 10 秒、操作超时 30 秒。
-- 一键测试通过统一构建器发送“请仅回复：OK”；HTTP 2xx 且能解析非空文本即视为成功。
+- 全应用共享一个 HTTP Client 和 4 个网络并发槽；连接超时 10 秒。对话流没有总时长上限，但响应头/首个有效协议事件最多等待 60 秒，此后每两个有效协议事件之间最多空闲 30 秒；任一阶段取消都会丢弃在途 HTTP future 并释放并发槽。模型目录查询总时限 15 秒。
+- 模型测试使用独立的最多 2 个并发槽，并受 4 秒总硬时限约束（包括模型解析、排队、响应头和首个证据事件）；超时后直接丢弃流并返回失败，不得继续占用后续测试或对话请求。
+- 自动标题最多并发 1 个、总时限 20 秒，并在网络槽只剩 1 个时直接使用本地标题，不能排队抢占最后一个前台槽。
+- 自动标题通过模型语义适配请求关闭思考；未配置或不支持适配时仍只累计最终输出文本，忽略独立思考字段。标题响应必须完整结束并通过单行、非空、最多 20 字符校验，截断、超时、无最终输出或格式无效时使用本地标题，禁止截取无效响应伪装成功。
+- HTTP 读流回调只追加有界内存文本；IPC 每 50ms 合并推送，SQLite 检查点由每任务唯一 worker 每 500ms 串行保存，禁止在 token 回调中发送 IPC 或无限制派生数据库任务。
+- AI 请求在等待并发槽之前生成 `requestId` 并立即输出已接受日志，派发、响应头、首个可用事件、完成、取消与失败继续复用该 ID；日志写入 stderr 后立即 flush。认证头、API Key 和完整 URL 不写入日志。非 2xx 状态在收到响应头时立即记录，错误正文只在 250ms 内限长、脱敏读取，不能延迟任务失败。
+- 一键测试只发送所选协议的最小请求，不合并模型生成默认值、工具或 `extra_body`：Chat Completions 使用 `messages + max_tokens: 16`，Responses 使用 `input + max_output_tokens: 16`，Anthropic Messages 使用 `messages + max_tokens: 16`。HTTP 2xx、SSE 内容类型且收到首个文本增量或推理/思考增量即视为协议可用，随后立即关闭流；结果明确返回协议及 `text` / `reasoning` 证据类型。
+- Chat Completions 归一化 `content`、`reasoning_content` 与 `[DONE]`；Responses 归一化文本、推理、完成和失败事件；Anthropic Messages 归一化 `text_delta`、`thinking_delta`、`message_stop` 与错误事件。只有可见文本进入聊天正文，推理事件只用于活动计时和模型测试证据。
+- 聊天错误先把任务置为终态并释放会话，再异步、有界持久化失败消息；前端生成态只由启动中/活动任务决定，不能由残留 `streaming` 消息推导。取消先等待 500ms 协作退出，仍未结束则中止 worker，并在 1 秒内让调用方得到终态。
 
-协议字段差异参考 [OpenAI 从 Chat Completions 迁移到 Responses](https://developers.openai.com/api/docs/guides/migrate-to-responses)。
+协议字段差异参考 [OpenAI 从 Chat Completions 迁移到 Responses](https://developers.openai.com/api/docs/guides/migrate-to-responses) 与 [Anthropic Messages API](https://docs.anthropic.com/en/api/messages)。

@@ -12,6 +12,8 @@ use std::path::Path;
 #[cfg(feature = "binding-export")]
 use specta_typescript::Typescript;
 #[cfg(feature = "desktop")]
+use std::io::{self, Write};
+#[cfg(feature = "desktop")]
 use tauri::Manager;
 use tauri::Runtime;
 use tauri_specta::{Builder, collect_commands, collect_events};
@@ -226,12 +228,30 @@ pub fn run() -> tauri::Result<()> {
 }
 
 #[cfg(feature = "desktop")]
+struct ImmediateStderr;
+
+#[cfg(feature = "desktop")]
+impl Write for ImmediateStderr {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut stderr = io::stderr().lock();
+        let written = stderr.write(bytes)?;
+        stderr.flush()?;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        io::stderr().lock().flush()
+    }
+}
+
+#[cfg(feature = "desktop")]
 fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(true)
+        .with_writer(|| ImmediateStderr)
         .compact()
         .try_init();
 }
