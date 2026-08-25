@@ -2,6 +2,7 @@ import type { DirectoryEntry, FileSearchResponse } from "../../lib/ipc/bindings"
 
 export type FileViewPreference = "auto" | "grid" | "list";
 export type EffectiveFileView = "grid" | "list";
+export type PathBreadcrumb = { label: string; path: string };
 
 export const LARGE_ICON_ENTRY_LIMIT = 12;
 export const FORCED_GRID_ENTRY_LIMIT = 200;
@@ -60,8 +61,36 @@ export function formatModifiedAt(value: string | null): string {
   }).format(date);
 }
 
-export function searchScopeLabel(driveLabel: string | undefined): string {
-  return driveLabel ?? "整台电脑";
+export function pathBreadcrumbs(displayPath: string): PathBreadcrumb[] {
+  const normalized = displayPath.trim().replaceAll("/", "\\");
+  if (!normalized) return [];
+
+  const driveMatch = /^([a-zA-Z]:)(?:\\|$)/.exec(normalized);
+  if (driveMatch) {
+    const drive = driveMatch[1];
+    if (!drive) return [];
+    const breadcrumbs: PathBreadcrumb[] = [{ label: drive, path: `${drive}\\` }];
+    let currentPath = `${drive}\\`;
+    for (const segment of normalized.slice(driveMatch[0].length).split("\\").filter(Boolean)) {
+      currentPath = `${currentPath}${currentPath.endsWith("\\") ? "" : "\\"}${segment}`;
+      breadcrumbs.push({ label: segment, path: currentPath });
+    }
+    return breadcrumbs;
+  }
+
+  if (normalized.startsWith("\\\\")) {
+    const segments = normalized.slice(2).split("\\").filter(Boolean);
+    if (segments.length < 2) return [{ label: normalized, path: normalized }];
+    let currentPath = `\\\\${segments[0]}\\${segments[1]}`;
+    const breadcrumbs: PathBreadcrumb[] = [{ label: currentPath, path: currentPath }];
+    for (const segment of segments.slice(2)) {
+      currentPath = `${currentPath}\\${segment}`;
+      breadcrumbs.push({ label: segment, path: currentPath });
+    }
+    return breadcrumbs;
+  }
+
+  return [{ label: normalized, path: normalized }];
 }
 
 export function acceptsEverythingResponse(

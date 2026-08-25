@@ -49,6 +49,12 @@ pub struct RawSearchResponse {
     pub results: Vec<RawSearchResult>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SearchOptions {
+    pub regex: bool,
+    pub match_case: bool,
+}
+
 #[cfg(not(windows))]
 mod implementation {
     use super::*;
@@ -70,7 +76,7 @@ mod implementation {
         Err("Everything 仅支持 Windows".to_string())
     }
 
-    pub fn search(_: &str, _: u32, _: u32) -> Result<RawSearchResponse, String> {
+    pub fn search(_: &str, _: u32, _: u32, _: SearchOptions) -> Result<RawSearchResponse, String> {
         Err("Everything 仅支持 Windows".to_string())
     }
 }
@@ -125,6 +131,8 @@ mod implementation {
     const EVERYTHING_IPC_GET_BUILD_NUMBER: usize = 3;
     const EVERYTHING_IPC_IS_DB_LOADED: usize = 401;
     const EVERYTHING_IPC_COPYDATA_QUERY2W: usize = 18;
+    const EVERYTHING_IPC_MATCH_CASE: u32 = 0x00000001;
+    const EVERYTHING_IPC_REGEX: u32 = 0x00000008;
     const EVERYTHING_IPC_SORT_NAME_ASCENDING: u32 = 1;
     const EVERYTHING_IPC_QUERY2_REQUEST_NAME: u32 = 0x00000001;
     const EVERYTHING_IPC_QUERY2_REQUEST_PATH: u32 = 0x00000002;
@@ -214,13 +222,18 @@ mod implementation {
             .ok_or_else(|| "无法打开 Everything 官方下载页".to_string())
     }
 
-    pub fn search(query: &str, offset: u32, limit: u32) -> Result<RawSearchResponse, String> {
+    pub fn search(
+        query: &str,
+        offset: u32,
+        limit: u32,
+        options: SearchOptions,
+    ) -> Result<RawSearchResponse, String> {
         let client = find_client()?
             .ok_or_else(|| "Everything IPC 不可用，请先启动 Everything".to_string())?;
         if !client.database_loaded {
             return Err("Everything 正在载入数据库".to_string());
         }
-        query_sdk2(query, offset, limit)
+        query_sdk2(query, offset, limit, options)
     }
 
     fn find_client() -> Result<Option<EverythingClient>, String> {
@@ -271,7 +284,12 @@ mod implementation {
         Ok(value)
     }
 
-    fn query_sdk2(query: &str, offset: u32, limit: u32) -> Result<RawSearchResponse, String> {
+    fn query_sdk2(
+        query: &str,
+        offset: u32,
+        limit: u32,
+        options: SearchOptions,
+    ) -> Result<RawSearchResponse, String> {
         let hwnd = unsafe { FindWindowW(w!("EVERYTHING_TASKBAR_NOTIFICATION"), PCWSTR::null()) }
             .map_err(|_| "Everything IPC 不可用".to_string())?;
         if hwnd.0.is_null() {
@@ -325,7 +343,7 @@ mod implementation {
             unsafe { ChangeWindowMessageFilterEx(reply_window, WM_COPYDATA, MSGFLT_ALLOW, None) };
         let _ = unsafe { SetTimer(Some(reply_window), 1, QUERY_TIMEOUT_MS, None) };
 
-        let sent = send_query(reply_window, hwnd, query, offset, limit);
+        let sent = send_query(reply_window, hwnd, query, offset, limit, options);
         if let Err(error) = sent {
             cleanup_query_window(reply_window);
             return Err(error);
@@ -359,6 +377,7 @@ mod implementation {
         query: &str,
         offset: u32,
         limit: u32,
+        options: SearchOptions,
     ) -> Result<(), String> {
         let mut search = query.encode_utf16().collect::<Vec<_>>();
         search.push(0);
@@ -368,11 +387,20 @@ mod implementation {
             | EVERYTHING_IPC_QUERY2_REQUEST_DATE_MODIFIED
             | EVERYTHING_IPC_QUERY2_REQUEST_ATTRIBUTES;
         let mut payload = Vec::with_capacity(28 + search.len() * size_of::<u16>());
+        let search_flags = (if options.regex {
+            EVERYTHING_IPC_REGEX
+        } else {
+            0
+        }) | (if options.match_case {
+            EVERYTHING_IPC_MATCH_CASE
+        } else {
+            0
+        });
         for value in [
             u32::try_from(reply_window.0 as usize).map_err(|_| "IPC 窗口句柄无效".to_string())?,
             u32::try_from(QUERY_REPLY_ID)
                 .map_err(|_| "Everything IPC reply id 无效".to_string())?,
-            0,
+            search_flags,
             offset,
             limit,
             request_flags,

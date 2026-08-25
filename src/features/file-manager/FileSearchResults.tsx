@@ -34,7 +34,7 @@ export function FileSearchResults({
   });
 
   return (
-    <div className="file-search-popover" role="region" aria-label="文件搜索结果">
+    <section className="file-search-results" aria-label="文件搜索结果">
       {loading ? (
         <div className="file-search-state" role="status">
           <LoaderCircle className="is-spinning" size={18} /> 正在由 Everything 检索…
@@ -43,6 +43,10 @@ export function FileSearchResults({
         <div className="file-search-state file-search-state--error" role="alert">
           <FileSearch size={20} />
           <span>{error}</span>
+        </div>
+      ) : !response ? (
+        <div className="file-search-state" role="status">
+          <LoaderCircle className="is-spinning" size={18} /> 正在准备检索…
         </div>
       ) : results.length === 0 ? (
         <div className="file-search-state">
@@ -90,6 +94,6 @@ export function FileSearchResults({
           )}
         </>
       )}
-    </div>
+    </section>
   );
 }

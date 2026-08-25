@@ -439,9 +439,27 @@ pub struct OpenFileManagerScopeRequest {
 pub struct SearchEverythingFilesRequest {
     pub query: String,
     pub drive_ids: Vec<String>,
+    #[serde(default)]
+    pub regex: bool,
+    #[serde(default)]
+    pub match_case: bool,
+    #[serde(default)]
+    pub file_type: Option<EverythingFileType>,
     pub limit: u16,
     #[serde(default)]
     pub offset: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum EverythingFileType {
+    Document,
+    Image,
+    Audio,
+    Video,
+    Code,
+    Archive,
+    Executable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

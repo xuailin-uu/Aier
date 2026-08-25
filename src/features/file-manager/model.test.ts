@@ -9,6 +9,7 @@ import {
   fileExtension,
   formatFileSize,
   nextEverythingOffset,
+  pathBreadcrumbs,
   resolveFileView,
 } from "./model";
 
@@ -28,6 +29,19 @@ describe("file manager model", () => {
     expect(fileExtension("README")).toBe("");
     expect(formatFileSize(1_536)).toBe("1.5 KB");
     expect(formatFileSize(null)).toBe("—");
+  });
+
+  it("builds full-width clickable Windows path segments", () => {
+    expect(pathBreadcrumbs("C:\\Users\\Codex\\Documents")).toEqual([
+      { label: "C:", path: "C:\\" },
+      { label: "Users", path: "C:\\Users" },
+      { label: "Codex", path: "C:\\Users\\Codex" },
+      { label: "Documents", path: "C:\\Users\\Codex\\Documents" },
+    ]);
+    expect(pathBreadcrumbs("\\\\server\\share\\folder")).toEqual([
+      { label: "\\\\server\\share", path: "\\\\server\\share" },
+      { label: "folder", path: "\\\\server\\share\\folder" },
+    ]);
   });
 
   it("uses the required debounce and ignores stale Everything responses", () => {

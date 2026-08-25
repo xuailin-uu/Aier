@@ -6,11 +6,15 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Channel } from "@tauri-apps/api/core";
 import {
   ArrowLeft,
+  ChevronDown,
+  ChevronRight,
   CircleAlert,
+  Filter,
   FolderSearch2,
   Grid2X2,
   List,
@@ -19,9 +23,18 @@ import {
   SquareStack,
   X,
 } from "lucide-react";
+import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 
 import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   Select,
   SelectContent,
   SelectItem,
@@ -32,6 +45,7 @@ import type {
   DirectoryEntry,
   DirectoryListing,
   DirectoryScope,
+  EverythingFileType,
   FileOperationEvent,
   FileSearchResponse,
   FileSearchResult,
@@ -47,8 +61,8 @@ import {
   acceptsEverythingResponse,
   canLoadMoreEverything,
   nextEverythingOffset,
+  pathBreadcrumbs,
   resolveFileView,
-  searchScopeLabel,
   sortFileEntries,
   type FileViewPreference,
 } from "./model";
@@ -57,7 +71,20 @@ import "./file-manager.css";
 type DirectoryLocation = { directoryRef: string; displayPath: string };
 type ClipboardState = { entry: DirectoryEntry; mode: "copy" | "cut" } | null;
 type ActivePane = "left" | "middle";
+type StatusBarTargets = { left: HTMLElement; right: HTMLElement } | null;
+
+const FILE_TYPE_OPTIONS: ReadonlyArray<{ value: EverythingFileType; label: string }> = [
+  { value: "document", label: "文档" },
+  { value: "image", label: "图片" },
+  { value: "audio", label: "音频" },
+  { value: "video", label: "视频" },
+  { value: "code", label: "代码" },
+  { value: "archive", label: "压缩包" },
+  { value: "executable", label: "可执行文件" },
+];
+
 export function FileManagerPage() {
+  const location = useLocation();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const initializedDriveRef = useRef<string | null>(null);
   const pendingSearchNavigationRef = useRef<FileSearchResult | null>(null);
@@ -66,7 +93,6 @@ export function FileManagerPage() {
   const [middleLocation, setMiddleLocation] = useState<DirectoryLocation | null>(null);
   const [selectedEntry, setSelectedEntry] = useState<DirectoryEntry | null>(null);
   const [activePane, setActivePane] = useState<ActivePane>("left");
-  const [pathDraft, setPathDraft] = useState("");
   const [viewPreference, setViewPreference] = useState<FileViewPreference>("auto");
   const [clipboard, setClipboard] = useState<ClipboardState>(null);
   const [renameEntry, setRenameEntry] = useState<DirectoryEntry | null>(null);
@@ -74,12 +100,25 @@ export function FileManagerPage() {
   const [createParentRef, setCreateParentRef] = useState<string | null>(null);
   const [searchScope, setSearchScope] = useState("all");
   const [searchDraft, setSearchDraft] = useState("");
+  const [searchRegex, setSearchRegex] = useState(false);
+  const [searchMatchCase, setSearchMatchCase] = useState(false);
+  const [searchFileType, setSearchFileType] = useState<EverythingFileType | null>(null);
   const [searchResponse, setSearchResponse] = useState<FileSearchResponse | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [searchPanelOpen, setSearchPanelOpen] = useState(false);
+  const [statusBarTargets, setStatusBarTargets] = useState<StatusBarTargets>(null);
   const searchRequestSequenceRef = useRef(0);
   const queryClient = useQueryClient();
+
+  useEffect(() => {
+    if (location.pathname !== "/files/explorer") {
+      setStatusBarTargets(null);
+      return;
+    }
+    const left = document.getElementById("bottom-status-bar-left-slot");
+    const right = document.getElementById("bottom-status-bar-right-slot");
+    setStatusBarTargets(left && right ? { left, right } : null);
+  }, [location.pathname]);
 
   const drivesQuery = useQuery({
     queryKey: ["file-manager-drives"],
@@ -154,10 +193,6 @@ export function FileManagerPage() {
     }
   }, [navigateToSearchResult, scopeQuery.data, selectedDriveId]);
 
-  useEffect(() => {
-    if (leftLocation) setPathDraft(leftLocation.displayPath);
-  }, [leftLocation]);
-
   const leftEntries = useMemo(
     () => sortFileEntries(leftQuery.data?.entries ?? []),
     [leftQuery.data?.entries],
@@ -167,15 +202,71 @@ export function FileManagerPage() {
     [middleQuery.data?.entries],
   );
   const selectedDrive = drivesQuery.data?.find((drive) => drive.id === selectedDriveId);
-  const selectedSearchDrive = drivesQuery.data?.find((drive) => drive.id === searchScope);
   const everythingStatus = everythingQuery.data;
   const everythingReady = everythingStatus?.canSearch === true;
   const searchIndexLabel = everythingReady
-    ? `Everything${everythingStatus?.version ? ` ${everythingStatus.version}` : ""} 已就绪`
+    ? `Everything${everythingStatus?.version ? ` ${everythingStatus.version}` : ""} 服务已就绪`
     : everythingStatus?.message ?? "正在检测 Everything…";
   const activeDirectoryRef = activePane === "middle" && middleLocation
     ? middleLocation.directoryRef
     : leftLocation?.directoryRef;
+  const statusBarPortals = statusBarTargets ? (
+    <>
+      {createPortal(
+        <div
+          className="file-everything-status"
+          data-ready={everythingReady ? "true" : undefined}
+        >
+          {everythingStatus?.availability === "checking" || everythingStatus?.availability === "starting" || everythingStatus?.availability === "databaseLoading"
+            ? <LoaderCircle className="is-spinning" size={13} aria-hidden="true" />
+            : everythingReady
+              ? <span className="file-everything-status__dot" aria-hidden="true" />
+              : <CircleAlert size={13} aria-hidden="true" />}
+          <span role="status" aria-live="polite">{searchIndexLabel}</span>
+          {!everythingReady && everythingStatus?.cleanupWarning && <small>{everythingStatus.cleanupWarning}</small>}
+          {!everythingReady && (
+            <>
+              <button
+                className="button button--secondary file-status-action"
+                type="button"
+                disabled={everythingStatus?.canRetry === false}
+                onClick={() => {
+                  void fileCommandData(commands.retryEverythingConnection())
+                    .then(() => queryClient.invalidateQueries({ queryKey: ["everything-status"] }))
+                    .catch((error) => toast.error(fileErrorMessage(error)));
+                }}
+              >重新检测</button>
+              <button
+                className="button button--primary file-status-action"
+                type="button"
+                onClick={() => {
+                  void fileCommandData(commands.openEverythingDownloadPage())
+                    .catch((error) => toast.error(fileErrorMessage(error)));
+                }}
+              >安装服务</button>
+            </>
+          )}
+        </div>,
+        statusBarTargets.left,
+        "file-manager-everything-status",
+      )}
+      {createPortal(
+        <div className="file-view-switch" aria-label="显示方式">
+          <button type="button" data-active={viewPreference === "auto" || undefined} title="自动" onClick={() => setViewPreference("auto")}>
+            <SquareStack size={14} /><span>自动</span>
+          </button>
+          <button type="button" data-active={viewPreference === "grid" || undefined} title="大图标" onClick={() => setViewPreference("grid")}>
+            <Grid2X2 size={14} /><span>大图标</span>
+          </button>
+          <button type="button" data-active={viewPreference === "list" || undefined} title="列表" onClick={() => setViewPreference("list")}>
+            <List size={14} /><span>列表</span>
+          </button>
+        </div>,
+        statusBarTargets.right,
+        "file-manager-view-switch",
+      )}
+    </>
+  ) : null;
 
   const refreshDirectories = useCallback(async () => {
     await Promise.all([leftQuery.refetch(), middleLocation ? middleQuery.refetch() : Promise.resolve()]);
@@ -202,22 +293,29 @@ export function FileManagerPage() {
   const goToParent = () => {
     const parent = leftQuery.data?.parent;
     if (!parent) return;
+    searchRequestSequenceRef.current += 1;
+    setSearchDraft("");
+    setSearchResponse(null);
+    setSearchError(null);
     setLeftLocation(parent);
     setMiddleLocation(null);
     setSelectedEntry(null);
   };
 
-  const submitPath = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!leftLocation || !pathDraft.trim()) return;
+  const navigateToPath = async (path: string) => {
+    if (!leftLocation) return;
     try {
       const location = await fileCommandData(commands.resolveDirectoryPath({
         directoryRef: leftLocation.directoryRef,
-        path: pathDraft,
+        path,
       }));
       setLeftLocation(location);
       setMiddleLocation(null);
       setSelectedEntry(null);
+      searchRequestSequenceRef.current += 1;
+      setSearchDraft("");
+      setSearchResponse(null);
+      setSearchError(null);
     } catch (error) {
       toast.error(fileErrorMessage(error));
     }
@@ -309,15 +407,12 @@ export function FileManagerPage() {
     const query = searchDraft.trim();
     if (!everythingReady) {
       setSearchError(everythingStatus?.message ?? "Everything 尚未就绪");
-      setSearchPanelOpen(true);
       return;
     }
     if (query.length < 1) {
       setSearchError("请输入至少 1 个字符");
-      setSearchPanelOpen(true);
       return;
     }
-    setSearchPanelOpen(true);
     setSearchLoading(true);
     setSearchError(null);
     const requestSequence = searchRequestSequenceRef.current + 1;
@@ -326,6 +421,9 @@ export function FileManagerPage() {
       const response = await fileCommandData(commands.searchEverythingFiles({
         query,
         driveIds: searchScope === "all" ? [] : [searchScope],
+        regex: searchRegex,
+        matchCase: searchMatchCase,
+        fileType: searchFileType,
         limit: 256,
         offset,
       }));
@@ -349,18 +447,33 @@ export function FileManagerPage() {
         setSearchLoading(false);
       }
     }
-  }, [everythingReady, everythingStatus?.message, searchDraft, searchScope]);
+  }, [
+    everythingReady,
+    everythingStatus?.message,
+    searchDraft,
+    searchFileType,
+    searchMatchCase,
+    searchRegex,
+    searchScope,
+  ]);
 
   useEffect(() => {
     if (!everythingReady || !searchDraft.trim()) return;
+    searchRequestSequenceRef.current += 1;
+    setSearchResponse(null);
+    setSearchError(null);
+    setSearchLoading(false);
     const timer = window.setTimeout(() => {
       void submitSearch();
     }, EVERYTHING_SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [everythingReady, searchDraft, searchScope, submitSearch]);
+  }, [everythingReady, searchDraft, searchFileType, searchMatchCase, searchRegex, searchScope, submitSearch]);
 
   const chooseSearchResult = (result: FileSearchResult) => {
-    setSearchPanelOpen(false);
+    searchRequestSequenceRef.current += 1;
+    setSearchDraft("");
+    setSearchResponse(null);
+    setSearchError(null);
     if (result.driveId === selectedDriveId && scopeQuery.data) {
       void navigateToSearchResult(result, scopeQuery.data);
     } else {
@@ -402,42 +515,27 @@ export function FileManagerPage() {
   }, [activeDirectoryRef, pasteInto, selectedEntry]);
 
   if (drivesQuery.isPending) {
-    return <div className="file-manager-state">正在加载本机磁盘…</div>;
+    return <>{statusBarPortals}<div className="file-manager-state">正在加载本机磁盘…</div></>;
   }
   if (drivesQuery.isError || drivesQuery.data.length === 0) {
     return (
-      <div className="file-manager-state file-manager-state--error">
-        <FolderSearch2 size={30} />
-        <strong>无法读取本机磁盘</strong>
-        <span>{drivesQuery.isError ? fileErrorMessage(drivesQuery.error) : "未发现可用盘符"}</span>
-      </div>
+      <>
+        {statusBarPortals}
+        <div className="file-manager-state file-manager-state--error">
+          <FolderSearch2 size={30} />
+          <strong>无法读取本机磁盘</strong>
+          <span>{drivesQuery.isError ? fileErrorMessage(drivesQuery.error) : "未发现可用盘符"}</span>
+        </div>
+      </>
     );
   }
 
   return (
-    <main className="file-manager-page">
-      <section
-        className="file-manager-search"
-        aria-label="快速文件检索"
-        onBlur={(event) => {
-          const nextTarget = event.relatedTarget;
-          if (!(nextTarget instanceof Node) || !event.currentTarget.contains(nextTarget)) {
-            setSearchPanelOpen(false);
-          }
-        }}
-      >
+    <>
+      {statusBarPortals}
+      <main className="file-manager-page">
+      <section className="file-manager-search" aria-label="快速文件检索">
         <form className="file-manager-search__form" onSubmit={submitSearch}>
-          <Select value={searchScope} onValueChange={setSearchScope}>
-            <SelectTrigger size="sm" aria-label="搜索范围">
-              <SelectValue>{searchScopeLabel(selectedSearchDrive?.label)}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">整台电脑</SelectItem>
-              {drivesQuery.data.map((drive) => (
-                <SelectItem value={drive.id} key={drive.id}>{drive.label}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
           <Search size={17} aria-hidden="true" />
           <input
             ref={searchInputRef}
@@ -447,10 +545,12 @@ export function FileManagerPage() {
             disabled={!everythingReady}
             onChange={(event) => {
               setSearchDraft(event.target.value);
-              if (!event.target.value) setSearchPanelOpen(false);
-            }}
-            onFocus={() => {
-              if (searchResponse || searchError) setSearchPanelOpen(true);
+              setSearchError(null);
+              if (!event.target.value) {
+                searchRequestSequenceRef.current += 1;
+                setSearchResponse(null);
+                setSearchLoading(false);
+              }
             }}
           />
           {searchDraft && (
@@ -460,131 +560,141 @@ export function FileManagerPage() {
               aria-label="清空搜索"
               onClick={() => {
                 setSearchDraft("");
-                setSearchPanelOpen(false);
+                searchRequestSequenceRef.current += 1;
                 setSearchResponse(null);
+                setSearchError(null);
+                setSearchLoading(false);
               }}
             >
               <X size={14} />
             </button>
           )}
+          <Select value={searchScope} onValueChange={setSearchScope}>
+            <SelectTrigger size="sm" className="file-search-drive-select" aria-label="搜索盘符">
+              <SelectValue>{searchScope === "all" ? "全部盘符" : drivesQuery.data.find((drive) => drive.id === searchScope)?.label}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部盘符</SelectItem>
+              {drivesQuery.data.map((drive) => (
+                <SelectItem value={drive.id} key={drive.id}>{drive.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                className="file-search-filter-trigger"
+                data-active={searchRegex || searchMatchCase || searchFileType ? "true" : undefined}
+                type="button"
+                aria-label="搜索过滤条件"
+              >
+                <Filter size={15} aria-hidden="true" />
+                <span>过滤</span>
+                {(Number(searchRegex) + Number(searchMatchCase) + Number(Boolean(searchFileType))) > 0 && (
+                  <small>{Number(searchRegex) + Number(searchMatchCase) + Number(Boolean(searchFileType))}</small>
+                )}
+                <ChevronDown size={13} aria-hidden="true" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className="file-search-filter-menu" align="end" sideOffset={6}>
+              <DropdownMenuCheckboxItem
+                checked={searchRegex}
+                onCheckedChange={(checked) => {
+                  const nextRegex = checked === true;
+                  setSearchRegex(nextRegex);
+                  if (nextRegex) setSearchFileType(null);
+                }}
+                onSelect={(event) => event.preventDefault()}
+              >正则表达式</DropdownMenuCheckboxItem>
+              <DropdownMenuCheckboxItem
+                checked={searchMatchCase}
+                onCheckedChange={(checked) => setSearchMatchCase(checked === true)}
+                onSelect={(event) => event.preventDefault()}
+              >匹配大小写</DropdownMenuCheckboxItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>常见文件类型</DropdownMenuLabel>
+              <DropdownMenuRadioGroup
+                value={searchFileType ?? "all"}
+                onValueChange={(value) => {
+                  const nextFileType = value === "all" ? null : value as EverythingFileType;
+                  setSearchFileType(nextFileType);
+                  if (nextFileType) setSearchRegex(false);
+                }}
+              >
+                <DropdownMenuRadioItem value="all">全部类型</DropdownMenuRadioItem>
+                {FILE_TYPE_OPTIONS.map((option) => (
+                  <DropdownMenuRadioItem key={option.value} value={option.value}>{option.label}</DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <button className="button button--primary file-search-submit" type="submit" disabled={!everythingReady}>搜索</button>
         </form>
-        <span className="file-manager-search__index-count" aria-live="polite">
-          {searchIndexLabel}
-        </span>
-        {searchPanelOpen && (
-        <FileSearchResults
-            response={searchResponse}
-            loading={searchLoading}
-            error={searchError}
-            onSelect={chooseSearchResult}
-            onLoadMore={() => {
-              if (!searchResponse || !canLoadMoreEverything(searchResponse, searchLoading)) return;
-              void submitSearch(
-                undefined,
-                nextEverythingOffset(searchResponse),
-                true,
-              );
-            }}
-          />
-        )}
       </section>
 
       <section className="file-manager-toolbar" aria-label="文件浏览工具栏">
         <button className="icon-button" type="button" aria-label="上一级目录" disabled={!leftQuery.data?.parent} onClick={goToParent}>
           <ArrowLeft size={16} />
         </button>
-        <Select value={selectedDriveId ?? drivesQuery.data[0]?.id ?? ""} onValueChange={(value) => {
-          initializedDriveRef.current = null;
-          setSelectedDriveId(value);
-        }}>
-          <SelectTrigger size="sm" className="file-drive-select" aria-label="当前盘符">
-            <SelectValue>{selectedDrive?.label}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {drivesQuery.data.map((drive) => (
-              <SelectItem value={drive.id} key={drive.id}>
-                {drive.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <form className="file-path-form" onSubmit={submitPath}>
-          <input
-            value={pathDraft}
-            aria-label="当前目录路径"
-            spellCheck={false}
-            onChange={(event) => setPathDraft(event.target.value)}
-          />
-        </form>
-        <div className="file-view-switch" aria-label="显示方式">
-          <button type="button" data-active={viewPreference === "auto" || undefined} title="自动" onClick={() => setViewPreference("auto")}>
-            <SquareStack size={14} /><span>自动</span>
-          </button>
-          <button type="button" data-active={viewPreference === "grid" || undefined} title="大图标" onClick={() => setViewPreference("grid")}>
-            <Grid2X2 size={14} /><span>大图标</span>
-          </button>
-          <button type="button" data-active={viewPreference === "list" || undefined} title="列表" onClick={() => setViewPreference("list")}>
-            <List size={14} /><span>列表</span>
-          </button>
-        </div>
+        <nav className="file-path-breadcrumbs" aria-label="当前目录路径">
+          {pathBreadcrumbs(leftLocation?.displayPath ?? selectedDrive?.label ?? "").map((breadcrumb, index, breadcrumbs) => (
+            <span className="file-path-breadcrumb" key={breadcrumb.path}>
+              {index > 0 && <ChevronRight size={13} aria-hidden="true" />}
+              <button
+                type="button"
+                aria-current={index === breadcrumbs.length - 1 ? "page" : undefined}
+                onClick={() => void navigateToPath(breadcrumb.path)}
+              >{breadcrumb.label}</button>
+            </span>
+          ))}
+        </nav>
       </section>
 
-      {!everythingReady && (
-        <section className="file-everything-setup" role="alert">
-          {everythingStatus?.availability === "checking" || everythingStatus?.availability === "starting" || everythingStatus?.availability === "databaseLoading"
-            ? <LoaderCircle className="is-spinning" size={16} aria-hidden="true" />
-            : <CircleAlert size={16} aria-hidden="true" />}
-          <div className="file-everything-setup__content">
-            <strong>Everything 文件搜索尚未就绪</strong>
-            <span>{everythingStatus?.message ?? "正在检测本机 Everything 服务"}</span>
-            {everythingStatus?.cleanupWarning && <span>{everythingStatus.cleanupWarning}</span>}
-          </div>
-          <button
-            className="button button--secondary"
-            type="button"
-            disabled={everythingStatus?.canRetry === false}
-            onClick={() => {
-              void fileCommandData(commands.retryEverythingConnection())
-                .then(() => queryClient.invalidateQueries({ queryKey: ["everything-status"] }))
-                .catch((error) => toast.error(fileErrorMessage(error)));
-            }}
-          >重新检测</button>
-          <button
-            className="button button--secondary"
-            type="button"
-            onClick={() => {
-              void fileCommandData(commands.openEverythingDownloadPage())
-                .catch((error) => toast.error(fileErrorMessage(error)));
-            }}
-          >安装 Everything</button>
-        </section>
-      )}
-
-      {scopeQuery.isError ? (
+      {!searchDraft.trim() && scopeQuery.isError ? (
         <div className="file-manager-state file-manager-state--error">{fileErrorMessage(scopeQuery.error)}</div>
       ) : (
         <section className="file-manager-columns">
-          <FileEntryPane
-            title="当前目录"
-            description={leftLocation?.displayPath ?? "正在打开磁盘…"}
-            entries={leftEntries}
-            view={resolveFileView(viewPreference, leftEntries.length)}
-            loading={scopeQuery.isPending || leftQuery.isPending}
-            selectedRef={activePane === "left" ? selectedEntry?.entryRef ?? null : null}
-            clipboardAvailable={Boolean(clipboard)}
-            currentDirectoryRef={leftLocation?.directoryRef ?? ""}
-            onSelect={(entry) => selectEntry(entry, "left")}
-            onOpen={openEntry}
-            onCopy={copyEntry}
-            onCut={cutEntry}
-            onPaste={(ref) => void pasteInto(ref)}
-            onRename={setRenameEntry}
-            onDelete={setDeleteEntry}
-            onReveal={(entry) => void revealEntry(entry)}
-            onCreateFolder={() => leftLocation && setCreateParentRef(leftLocation.directoryRef)}
-            onRefresh={() => void leftQuery.refetch()}
-          />
+          {searchDraft.trim() ? (
+            <section className="file-entry-pane file-entry-pane--search" aria-label="当前目录文件检索结果">
+              <header className="file-entry-pane__header">
+                <div>
+                  <strong>当前目录</strong>
+                  <span title={searchDraft.trim()}>文件检索 · {searchDraft.trim()}</span>
+                </div>
+              </header>
+              <FileSearchResults
+                response={searchResponse}
+                loading={searchLoading}
+                error={searchError}
+                onSelect={chooseSearchResult}
+                onLoadMore={() => {
+                  if (!searchResponse || !canLoadMoreEverything(searchResponse, searchLoading)) return;
+                  void submitSearch(undefined, nextEverythingOffset(searchResponse), true);
+                }}
+              />
+            </section>
+          ) : (
+            <FileEntryPane
+              title="当前目录"
+              description={leftLocation?.displayPath ?? "正在打开磁盘…"}
+              entries={leftEntries}
+              view={resolveFileView(viewPreference, leftEntries.length)}
+              loading={scopeQuery.isPending || leftQuery.isPending}
+              selectedRef={activePane === "left" ? selectedEntry?.entryRef ?? null : null}
+              clipboardAvailable={Boolean(clipboard)}
+              currentDirectoryRef={leftLocation?.directoryRef ?? ""}
+              onSelect={(entry) => selectEntry(entry, "left")}
+              onOpen={openEntry}
+              onCopy={copyEntry}
+              onCut={cutEntry}
+              onPaste={(ref) => void pasteInto(ref)}
+              onRename={setRenameEntry}
+              onDelete={setDeleteEntry}
+              onReveal={(entry) => void revealEntry(entry)}
+              onCreateFolder={() => leftLocation && setCreateParentRef(leftLocation.directoryRef)}
+              onRefresh={() => void leftQuery.refetch()}
+            />
+          )}
           {middleLocation ? (
             <FileEntryPane
               title="下一级目录"
@@ -639,7 +749,8 @@ export function FileManagerPage() {
         onOpenChange={(open) => { if (!open) setDeleteEntry(null); }}
         onConfirm={() => void confirmDelete()}
       />
-    </main>
+      </main>
+    </>
   );
 }
 

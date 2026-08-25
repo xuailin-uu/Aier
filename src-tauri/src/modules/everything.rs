@@ -13,12 +13,12 @@ use tokio::sync::{Mutex, oneshot};
 #[cfg(feature = "desktop")]
 use crate::contracts::EverythingStatusChanged;
 use crate::contracts::{
-    EverythingAvailability, EverythingServiceState, EverythingStatus, EverythingTransport,
-    FileSearchResponse, FileSearchResult, SearchEverythingFilesRequest,
+    EverythingAvailability, EverythingFileType, EverythingServiceState, EverythingStatus,
+    EverythingTransport, FileSearchResponse, FileSearchResult, SearchEverythingFilesRequest,
 };
 use crate::error::{AppErrorDto, AppResult};
 use crate::infrastructure::platform::windows::everything::{
-    self, Inspection, Installation, RawSearchResponse,
+    self, Inspection, Installation, RawSearchResponse, SearchOptions,
 };
 
 const MAX_QUERY_UTF16_UNITS: usize = 1_024;
@@ -45,6 +45,7 @@ enum OwnerRequest {
         query: String,
         offset: u32,
         limit: u32,
+        options: SearchOptions,
         reply: oneshot::Sender<Result<RawSearchResponse, String>>,
     },
     Shutdown,
@@ -80,9 +81,10 @@ impl EverythingOwner {
                             query,
                             offset,
                             limit,
+                            options,
                             reply,
                         } => {
-                            let _ = reply.send(everything::search(&query, offset, limit));
+                            let _ = reply.send(everything::search(&query, offset, limit, options));
                         }
                         OwnerRequest::Shutdown => break,
                     }
@@ -124,12 +126,14 @@ impl EverythingOwner {
         query: String,
         offset: u32,
         limit: u32,
+        options: SearchOptions,
     ) -> Result<RawSearchResponse, String> {
         let (reply, response) = oneshot::channel();
         self.enqueue(OwnerRequest::Search {
             query,
             offset,
             limit,
+            options,
             reply,
         })?;
         tokio::time::timeout(Duration::from_secs(6), response)
@@ -270,6 +274,7 @@ impl EverythingSearchService {
             request.drive_ids.clone()
         };
         let query = scoped_query(&request.query, &effective_drive_ids);
+        let query = with_file_type_filter(query, request.file_type.as_ref());
         let started = Instant::now();
         let page_size = request.limit.min(MAX_SEARCH_PAGE_SIZE) as u32;
         let offset = u32::try_from(request.offset).map_err(|_| {
@@ -281,7 +286,15 @@ impl EverythingSearchService {
         })?;
         let response = self
             .owner
-            .search(query, offset, page_size)
+            .search(
+                query,
+                offset,
+                page_size,
+                SearchOptions {
+                    regex: request.regex,
+                    match_case: request.match_case,
+                },
+            )
             .await
             .map_err(|error| {
                 self.mark_ipc_lost(&error);
@@ -584,6 +597,13 @@ fn validate_search_request(
                 .with_field("query"),
         );
     }
+    if request.regex && request.file_type.is_some() {
+        return Err(AppErrorDto::new(
+            "everything.filter_conflict",
+            "正则表达式不能与文件类型过滤同时启用",
+        )
+        .with_field("fileType"));
+    }
     if request.limit == 0 || request.limit > MAX_SEARCH_PAGE_SIZE {
         return Err(AppErrorDto::new(
             "everything.limit_invalid",
@@ -618,6 +638,24 @@ fn scoped_query(query: &str, drive_ids: &[String]) -> String {
         .collect::<Vec<_>>()
         .join("|");
     format!("<{drives}> {}", query.trim())
+}
+
+fn with_file_type_filter(query: String, file_type: Option<&EverythingFileType>) -> String {
+    let extensions = match file_type {
+        None => return query,
+        Some(EverythingFileType::Document) => {
+            "doc;docx;odt;pdf;rtf;txt;md;xls;xlsx;ods;csv;ppt;pptx;odp"
+        }
+        Some(EverythingFileType::Image) => "jpg;jpeg;png;gif;bmp;webp;svg;ico;tif;tiff;heic;avif",
+        Some(EverythingFileType::Audio) => "mp3;wav;flac;aac;m4a;ogg;wma;opus",
+        Some(EverythingFileType::Video) => "mp4;mkv;avi;mov;wmv;webm;m4v;mpeg;mpg",
+        Some(EverythingFileType::Code) => {
+            "c;h;cpp;hpp;cs;java;kt;kts;go;rs;py;js;jsx;ts;tsx;vue;svelte;html;htm;css;scss;less;json;yaml;yml;toml;xml;sql;sh;ps1;bat;cmd"
+        }
+        Some(EverythingFileType::Archive) => "zip;7z;rar;tar;gz;bz2;xz;tgz",
+        Some(EverythingFileType::Executable) => "exe;msi;com;scr;appx;msix",
+    };
+    format!("{query} ext:{extensions}")
 }
 
 fn to_search_response(response: RawSearchResponse, elapsed: Duration) -> FileSearchResponse {
@@ -700,6 +738,9 @@ mod tests {
         SearchEverythingFilesRequest {
             query: query.to_string(),
             drive_ids: vec!["c".to_string()],
+            regex: false,
+            match_case: false,
+            file_type: None,
             limit: 256,
             offset: 0,
         }
@@ -733,6 +774,23 @@ mod tests {
             scoped_query("report", &["c".to_string(), "D".to_string()]),
             "<C:|D:> report"
         );
+    }
+
+    #[test]
+    fn adds_only_trusted_extension_filters() {
+        assert_eq!(
+            with_file_type_filter("report".to_string(), Some(&EverythingFileType::Document)),
+            "report ext:doc;docx;odt;pdf;rtf;txt;md;xls;xlsx;ods;csv;ppt;pptx;odp"
+        );
+        assert_eq!(with_file_type_filter("report".to_string(), None), "report");
+    }
+
+    #[test]
+    fn rejects_combined_regex_and_file_type_filter() {
+        let mut request = search_request("report.*");
+        request.regex = true;
+        request.file_type = Some(EverythingFileType::Document);
+        assert!(validate_search_request(&request, &["C".to_string()]).is_err());
     }
 
     #[test]

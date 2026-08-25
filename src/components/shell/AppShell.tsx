@@ -3,7 +3,6 @@ import { CheckCircle2, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Outlet, useLocation } from "react-router-dom";
 
 import { useUiStore, type ThemePreference } from "../../stores/ui-store";
-import { routeLabels } from "../../lib/workspace-navigation";
 import { PrimaryNavigation } from "./PrimaryNavigation";
 import { WorkspaceTabs } from "./WorkspaceTabs";
 
@@ -40,7 +39,6 @@ function useApplyTheme(): void {
 
 export function AppShell({ renderWorkspaceRoute }: AppShellProps) {
   const location = useLocation();
-  const currentLabel = routeLabels.get(location.pathname) ?? "工作台";
   const isSettingsRoute = location.pathname.startsWith("/settings");
   const navigationLayout = useUiStore((state) => state.navigationLayout);
   const sidebarCollapsed = useUiStore((state) => state.sidebarCollapsed);
@@ -78,27 +76,36 @@ export function AppShell({ renderWorkspaceRoute }: AppShellProps) {
       </div>
 
       <footer className="bottom-status-bar" aria-label="应用状态栏">
-        {!isSettingsRoute && navigationLayout === "vertical" && (
-          <button
-            className="icon-button bottom-status-bar__toggle"
-            type="button"
-            aria-label={sidebarCollapsed ? "展开功能区" : "折叠功能区"}
-            title={sidebarCollapsed ? "展开功能区" : "折叠功能区"}
-            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-          >
-            {sidebarCollapsed ? (
-              <PanelLeftOpen size={16} aria-hidden="true" />
-            ) : (
-              <PanelLeftClose size={16} aria-hidden="true" />
-            )}
-          </button>
-        )}
-        <span className="bottom-status-bar__item status-ready">
-          <CheckCircle2 size={13} aria-hidden="true" />
-          界面就绪
-        </span>
-        <span className="bottom-status-bar__item">本地模式</span>
-        <span className="bottom-status-bar__route">{currentLabel}</span>
+        <div className="bottom-status-bar__group bottom-status-bar__group--left">
+          {!isSettingsRoute && navigationLayout === "vertical" && (
+            <button
+              className="icon-button bottom-status-bar__toggle"
+              type="button"
+              aria-label={sidebarCollapsed ? "展开功能区" : "折叠功能区"}
+              title={sidebarCollapsed ? "展开功能区" : "折叠功能区"}
+              onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen size={16} aria-hidden="true" />
+              ) : (
+                <PanelLeftClose size={16} aria-hidden="true" />
+              )}
+            </button>
+          )}
+          <span className="bottom-status-bar__item status-ready">
+            <CheckCircle2 size={13} aria-hidden="true" />
+            界面就绪
+          </span>
+          <span className="bottom-status-bar__item">本地模式</span>
+          <div
+            className="bottom-status-bar__slot bottom-status-bar__slot--left"
+            id="bottom-status-bar-left-slot"
+          />
+        </div>
+        <div
+          className="bottom-status-bar__group bottom-status-bar__group--right"
+          id="bottom-status-bar-right-slot"
+        />
       </footer>
     </div>
   );
