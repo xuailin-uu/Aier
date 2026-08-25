@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Settings } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
@@ -10,10 +11,12 @@ import {
   NavigationMenuTrigger,
 } from "../ui";
 import { navigationGroups, workbenchItem } from "../../lib/workspace-navigation";
+import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 
 export function HorizontalNavigation() {
   const location = useLocation();
+  const queryClient = useQueryClient();
 
   return (
     <header className="horizontal-navigation">
@@ -75,6 +78,8 @@ export function HorizontalNavigation() {
                           }
                           to={item.path}
                           viewTransition
+                          onFocus={() => void preloadWorkspaceRoute(item.path, queryClient)}
+                          onPointerEnter={() => void preloadWorkspaceRoute(item.path, queryClient)}
                         >
                           <span className="horizontal-navigation-menu__item-content">
                             <item.icon size={15} aria-hidden="true" />

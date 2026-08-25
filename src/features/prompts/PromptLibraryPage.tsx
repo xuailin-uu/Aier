@@ -14,12 +14,16 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  forwardRef,
+  lazy,
   memo,
+  Suspense,
   useDeferredValue,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type ComponentPropsWithoutRef,
   type CSSProperties,
   type MouseEvent,
 } from "react";
@@ -29,6 +33,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CopyPlus,
+  Eye,
   FolderCog,
   GripVertical,
   LoaderCircle,
@@ -41,9 +46,12 @@ import {
 import { AlertDialog } from "radix-ui";
 
 import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
   CopyButton,
-  GlowCard,
-  GlowCardGrid,
   Select,
   SelectContent,
   SelectItem,
@@ -56,16 +64,25 @@ import {
   type PromptLibrary,
 } from "../../lib/ipc/bindings";
 import { commandData, promptErrorMessage } from "./ipc";
-import { PromptEditorDialog, type PromptEditorValue } from "./PromptEditorDialog";
+import { PromptEditorPage, type PromptEditorValue } from "./PromptEditorPage";
 import { PromptMetadataDialog } from "./PromptMetadataDialog";
 import { PromptPreviewDialog } from "./PromptPreviewDialog";
 import {
+  loadPromptMarkdownModule,
+  preloadPromptEditor,
+  promptLibraryQueryKey,
+  promptLibraryQueryOptions,
+  schedulePromptEditorPreload,
+} from "./prompt-preload";
+import {
   filterPrompts,
-  promptContentExcerpt,
   promptPaginationItems,
 } from "./prompt-library";
 
-const promptLibraryQueryKey = ["prompts", "library"] as const;
+const PromptMarkdownPreview = lazy(() =>
+  loadPromptMarkdownModule().then((module) => ({ default: module.PromptMarkdownPreview })),
+);
+
 const promptPageSize = 24;
 
 type Notice = {
@@ -75,10 +92,7 @@ type Notice = {
 
 export function PromptLibraryPage() {
   const queryClient = useQueryClient();
-  const libraryQuery = useQuery({
-    queryKey: promptLibraryQueryKey,
-    queryFn: () => commandData(commands.listPromptLibrary()),
-  });
+  const libraryQuery = useQuery(promptLibraryQueryOptions());
   const library = libraryQuery.data ?? emptyLibrary;
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
@@ -103,6 +117,8 @@ export function PromptLibraryPage() {
     },
     [],
   );
+
+  useEffect(() => schedulePromptEditorPreload(), []);
 
   useEffect(() => setPage(0), [deferredQuery, categoryId, tagId]);
 
@@ -254,6 +270,22 @@ export function PromptLibraryPage() {
         },
       };
 
+  if (editor !== null) {
+    return (
+      <PromptEditorPage
+        busy={busyAction === "editor"}
+        categories={library.categories}
+        key={editor === "new" ? "new" : editor.id}
+        prompt={editor === "new" ? null : editor}
+        tags={library.tags}
+        onBack={() => {
+          if (busyAction !== "editor") setEditor(null);
+        }}
+        onSubmit={savePrompt}
+      />
+    );
+  }
+
   return (
     <section className="prompt-library-page" aria-labelledby="prompt-library-title">
       <header className="prompt-library-heading">
@@ -301,7 +333,15 @@ export function PromptLibraryPage() {
           <button className="icon-button" type="button" aria-label="管理标签" title="管理标签" onClick={() => setMetadataKind("tag")}>
             <Tags size={15} aria-hidden="true" />
           </button>
-          <button className="button button--primary prompt-library-create" type="button" aria-label="新建提示词" title="新建提示词" onClick={() => setEditor("new")}>
+          <button
+            className="button button--primary prompt-library-create"
+            type="button"
+            aria-label="新建提示词"
+            title="新建提示词"
+            onClick={() => setEditor("new")}
+            onFocus={() => void preloadPromptEditor()}
+            onPointerEnter={() => void preloadPromptEditor()}
+          >
             <Plus size={15} aria-hidden="true" />
             <span>新建提示词</span>
           </button>
@@ -341,7 +381,7 @@ export function PromptLibraryPage() {
           onDragEnd={(event) => void reorderPrompts(event)}
         >
           <SortableContext items={visiblePromptIds} strategy={rectSortingStrategy}>
-            <GlowCardGrid className="prompt-card-grid">
+            <div className="prompt-card-grid">
               {visiblePrompts.map((prompt) => (
                 <SortablePromptCard
                   busy={busyAction !== null || reordering}
@@ -353,7 +393,7 @@ export function PromptLibraryPage() {
                   onPreview={() => setPreviewTarget(prompt)}
                 />
               ))}
-            </GlowCardGrid>
+            </div>
           </SortableContext>
         </DndContext>
       ) : (
@@ -405,18 +445,6 @@ export function PromptLibraryPage() {
           </button>
         </nav>
       )}
-
-      <PromptEditorDialog
-        busy={busyAction === "editor"}
-        categories={library.categories}
-        open={editor !== null}
-        prompt={editor === "new" ? null : editor}
-        tags={library.tags}
-        onOpenChange={(open) => {
-          if (!open && busyAction !== "editor") setEditor(null);
-        }}
-        onSubmit={savePrompt}
-      />
 
       <PromptPreviewDialog
         open={previewTarget !== null}
@@ -515,70 +543,128 @@ function SortablePromptCard(props: PromptCardProps) {
       >
         <GripVertical size={15} aria-hidden="true" />
       </button>
-      <PromptCard {...props} />
+      <ContextMenu onOpenChange={(open) => { if (open) void preloadPromptEditor(); }}>
+        <ContextMenuTrigger asChild>
+          <PromptCard
+            busy={props.busy}
+            onPreview={props.onPreview}
+            prompt={props.prompt}
+          />
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem disabled={props.busy} onSelect={props.onPreview}>
+            <Eye size={14} aria-hidden="true" /> 预览
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem disabled={props.busy} onSelect={props.onClone}>
+            <CopyPlus size={14} aria-hidden="true" /> 克隆
+          </ContextMenuItem>
+          <ContextMenuItem disabled={props.busy} onSelect={props.onEdit}>
+            <Pencil size={14} aria-hidden="true" /> 编辑
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem variant="destructive" disabled={props.busy} onSelect={props.onDelete}>
+            <Trash2 size={14} aria-hidden="true" /> 删除
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
     </div>
   );
 }
 
-const PromptCard = memo(function PromptCard({
+type PromptCardViewProps = Pick<PromptCardProps, "busy" | "onPreview" | "prompt">
+  & Omit<ComponentPropsWithoutRef<"article">, "children">;
+
+const PromptCard = memo(forwardRef<HTMLElement, PromptCardViewProps>(function PromptCard({
   busy,
-  onClone,
-  onDelete,
-  onEdit,
+  className,
+  onDoubleClick,
   onPreview,
   prompt,
-}: PromptCardProps) {
+  title,
+  ...articleProps
+}, ref) {
   const visibleTags = prompt.tags.slice(0, 4);
   const handleDoubleClick = (event: MouseEvent<HTMLElement>) => {
+    onDoubleClick?.(event);
+    if (event.defaultPrevented) return;
     if (event.target instanceof Element && event.target.closest("button")) return;
     onPreview();
   };
   return (
-    <GlowCard
-      className="prompt-card"
-      glowSeed={prompt.id}
-      title="双击预览提示词"
+    <article
+      {...articleProps}
+      className={`prompt-card${className ? ` ${className}` : ""}`}
+      ref={ref}
+      title={title ?? "双击预览提示词"}
       onDoubleClick={handleDoubleClick}
     >
-      <div className="prompt-card__glow" aria-hidden="true" />
       <header className="prompt-card__header">
         <div className="prompt-card__category-wrap">
           <span className="prompt-card__category">{prompt.category?.name ?? "未分类"}</span>
         </div>
         <span className="prompt-card__date">{formatUpdatedAt(prompt.updatedAt)}</span>
-      </header>
-      <div className="prompt-card__body">
-        <h2 title={prompt.title}>{prompt.title}</h2>
-        <pre>{promptContentExcerpt(prompt.content)}</pre>
-      </div>
-      <div className="prompt-card__tags" aria-label="提示词标签">
-        {visibleTags.map((tag) => <span key={tag.id}>#{tag.name}</span>)}
-        {prompt.tags.length > visibleTags.length && <span>+{prompt.tags.length - visibleTags.length}</span>}
-      </div>
-      <footer className="prompt-card__actions">
         <CopyButton
           className="prompt-card__copy"
           disabled={busy}
           text={prompt.content}
+          aria-label={`复制“${prompt.title}”`}
+          title="复制提示词"
           onCopyError={() => {
             toast.error("复制失败", {
               description: "无法写入剪贴板，请检查系统权限",
             });
           }}
         />
-        <button className="icon-button" type="button" aria-label={`克隆${prompt.title}`} title="克隆" disabled={busy} onClick={onClone}>
-          <CopyPlus size={15} aria-hidden="true" />
-        </button>
-        <button className="icon-button" type="button" aria-label={`编辑${prompt.title}`} title="编辑" disabled={busy} onClick={onEdit}>
-          <Pencil size={15} aria-hidden="true" />
-        </button>
-        <button className="icon-button" type="button" aria-label={`删除${prompt.title}`} title="删除" disabled={busy} onClick={onDelete}>
-          <Trash2 size={15} aria-hidden="true" />
-        </button>
-      </footer>
-    </GlowCard>
+      </header>
+      <div className="prompt-card__body">
+        <h2 title={prompt.title}>{prompt.title}</h2>
+        <PromptCardPreview prompt={prompt} />
+      </div>
+      <div className="prompt-card__tags" aria-label="提示词标签">
+        {visibleTags.map((tag) => <span key={tag.id}>#{tag.name}</span>)}
+        {prompt.tags.length > visibleTags.length && <span>+{prompt.tags.length - visibleTags.length}</span>}
+      </div>
+    </article>
   );
-});
+}));
+
+function PromptCardPreview({ prompt }: { prompt: PromptEntry }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || ready) return;
+    if (!("IntersectionObserver" in window)) {
+      setReady(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry?.isIntersecting) return;
+        setReady(true);
+        observer.disconnect();
+      },
+      { rootMargin: "280px 0px" },
+    );
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [ready]);
+
+  return (
+    <div className="prompt-card__preview" ref={rootRef} aria-busy={!ready}>
+      {ready ? (
+        <Suspense fallback={<span className="prompt-card__preview-loading">正在生成预览…</span>}>
+          <PromptMarkdownPreview id={`prompt-card-${prompt.id}`} value={prompt.content} />
+        </Suspense>
+      ) : (
+        <span className="prompt-card__preview-loading">正在准备预览…</span>
+      )}
+    </div>
+  );
+}
 
 function countPromptMetadata(
   prompts: readonly PromptEntry[],

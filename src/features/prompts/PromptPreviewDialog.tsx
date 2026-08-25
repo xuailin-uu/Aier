@@ -3,9 +3,10 @@ import { X } from "lucide-react";
 import { Dialog } from "radix-ui";
 
 import type { PromptEntry } from "../../lib/ipc/bindings";
+import { loadPromptMarkdownModule } from "./prompt-preload";
 
-const MarkdownPreview = lazy(() =>
-  import("../../components/markdown").then((module) => ({ default: module.MarkdownPreview })),
+const PromptMarkdownPreview = lazy(() =>
+  loadPromptMarkdownModule().then((module) => ({ default: module.PromptMarkdownPreview })),
 );
 
 type PromptPreviewDialogProps = {
@@ -45,7 +46,7 @@ export function PromptPreviewDialog({
               )}
               <div className="prompt-preview-dialog__content">
                 <Suspense fallback={<p>正在加载 Markdown 预览…</p>}>
-                  <MarkdownPreview content={prompt.content} />
+                  <PromptMarkdownPreview id={`prompt-dialog-${prompt.id}`} value={prompt.content} />
                 </Suspense>
               </div>
             </>

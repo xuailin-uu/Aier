@@ -1,6 +1,7 @@
 import { lazy, memo, Suspense } from "react";
 
 import { workspaceEmptyPath } from "../lib/workspace-navigation";
+import { loadPromptFeature } from "../lib/workspace-preload";
 import { PlaceholderPage, WorkbenchPage, WorkspaceEmptyPage } from "../routes";
 
 const LocalTerminalPage = lazy(() =>
@@ -14,7 +15,7 @@ const AiChatPage = lazy(() =>
 );
 
 const PromptLibraryPage = lazy(() =>
-  import("../features/prompts").then((module) => ({ default: module.PromptLibraryPage })),
+  loadPromptFeature().then((module) => ({ default: module.PromptLibraryPage })),
 );
 
 const FileManagerPage = lazy(() =>

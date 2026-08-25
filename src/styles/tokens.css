@@ -25,6 +25,13 @@
   --popover-border: var(--border);
   --destructive: oklch(0.552 0.205 24.5);
   --destructive-foreground: oklch(0.985 0 0);
+  --delete-action-background: #fae8ea;
+  --delete-action-foreground: oklch(0.48 0.18 25);
+  --edit-action-background: #e0f6ff;
+  --edit-action-foreground: oklch(0.451 0.164 258);
+  --copy-action-background: var(--secondary);
+  --copy-action-foreground: var(--foreground);
+  --copy-action-border: var(--border);
   --success: oklch(0.524 0.14 148);
   --success-foreground: oklch(0.99 0 0);
   --warning: oklch(0.75 0.14 80);
@@ -38,7 +45,7 @@
   --decorative-purple: oklch(0.63 0.16 305);
   --decorative-rose: oklch(0.65 0.18 12);
   --overlay: oklch(0.16 0.01 264 / 0.42);
-  --selection: oklch(0.9 0.04 235);
+  --selection: #cddaf5;
   --sidebar: var(--secondary);
   --sidebar-foreground: var(--foreground);
   --sidebar-muted: var(--muted-foreground);
@@ -141,6 +148,13 @@
   --popover-border: var(--border);
   --destructive: oklch(0.665 0.205 27);
   --destructive-foreground: var(--background);
+  --delete-action-background: #fae8ea;
+  --delete-action-foreground: oklch(0.48 0.18 25);
+  --edit-action-background: #e0f6ff;
+  --edit-action-foreground: oklch(0.451 0.164 258);
+  --copy-action-background: var(--secondary);
+  --copy-action-foreground: var(--foreground);
+  --copy-action-border: var(--border);
   --success: oklch(0.622 0.166 146);
   --success-foreground: oklch(0.16 0.03 146);
   --warning: oklch(0.72 0.14 80);
@@ -154,7 +168,7 @@
   --decorative-purple: oklch(0.72 0.14 305);
   --decorative-rose: oklch(0.72 0.17 12);
   --overlay: oklch(0.06 0.01 264 / 0.66);
-  --selection: oklch(0.38 0.09 264);
+  --selection: #33466f;
   --sidebar: var(--card);
   --sidebar-foreground: var(--foreground);
   --sidebar-muted: var(--muted-foreground);

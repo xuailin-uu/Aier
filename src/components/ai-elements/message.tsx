@@ -7,6 +7,8 @@ import { memo, type ComponentProps, type HTMLAttributes } from "react";
 import { Streamdown } from "streamdown";
 import "streamdown/styles.css";
 
+import { promptStyleRemarkPlugins } from "../markdown/promptMarkdownStyle";
+
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: "user" | "assistant" | "system";
 };
@@ -31,20 +33,53 @@ export function MessageContent({ className, ...props }: MessageContentProps) {
   return <div className={clsx("ai-element-message__content", className)} {...props} />;
 }
 
-export type MessageResponseProps = ComponentProps<typeof Streamdown>;
+export type MessageResponseProps = ComponentProps<typeof Streamdown> & {
+  promptStyles?: boolean;
+};
 
-const streamdownPlugins = { cjk, code, math, mermaid };
+const streamdownPlugins = {
+  cjk,
+  code,
+  math,
+  mermaid,
+} as unknown as NonNullable<ComponentProps<typeof Streamdown>["plugins"]>;
+const promptStylePlugins = {
+  code,
+  math,
+  mermaid,
+  cjk: {
+    ...cjk,
+    remarkPluginsAfter: [...cjk.remarkPluginsAfter, ...promptStyleRemarkPlugins],
+  },
+} as unknown as NonNullable<ComponentProps<typeof Streamdown>["plugins"]>;
+const promptStyleAllowedTags = [
+  "dataPromptStyle",
+  "dataPromptTextColor",
+  "dataPromptBackgroundColor",
+];
 
 export const MessageResponse = memo(
-  ({ className, ...props }: MessageResponseProps) => (
-    <Streamdown
-      className={clsx("ai-element-message__response", className)}
-      plugins={streamdownPlugins}
-      {...props}
-    />
-  ),
+  ({ allowedTags, className, promptStyles = false, ...props }: MessageResponseProps) => {
+    const resolvedAllowedTags = promptStyles
+      ? {
+          ...allowedTags,
+          span: [...new Set([...(allowedTags?.span ?? []), ...promptStyleAllowedTags])],
+        }
+      : allowedTags;
+
+    return (
+      <Streamdown
+        className={clsx("ai-element-message__response", className)}
+        plugins={promptStyles ? promptStylePlugins : streamdownPlugins}
+        {...(resolvedAllowedTags === undefined ? {} : { allowedTags: resolvedAllowedTags })}
+        {...props}
+      />
+    );
+  },
   (previous, next) =>
-    previous.children === next.children && previous.isAnimating === next.isAnimating,
+    previous.children === next.children
+    && previous.isAnimating === next.isAnimating
+    && previous.promptStyles === next.promptStyles,
 );
 
 MessageResponse.displayName = "MessageResponse";

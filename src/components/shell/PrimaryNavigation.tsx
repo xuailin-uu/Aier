@@ -1,8 +1,10 @@
 import { lazy, Suspense, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Settings } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
 import { navigationGroups, workbenchItem } from "../../lib/workspace-navigation";
+import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
 import { useUiStore, type NavigationLayout } from "../../stores/ui-store";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 
@@ -34,6 +36,7 @@ export function PrimaryNavigation({ layout }: PrimaryNavigationProps) {
 
 function VerticalNavigation() {
   const location = useLocation();
+  const queryClient = useQueryClient();
   const sidebarCollapsed = useUiStore((state) => state.sidebarCollapsed);
   const setSidebarCollapsed = useUiStore((state) => state.setSidebarCollapsed);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
@@ -118,6 +121,8 @@ function VerticalNavigation() {
                       to={item.path}
                       viewTransition
                       key={item.path}
+                      onFocus={() => void preloadWorkspaceRoute(item.path, queryClient)}
+                      onPointerEnter={() => void preloadWorkspaceRoute(item.path, queryClient)}
                     >
                       <item.icon size={15} aria-hidden="true" />
                       <span>{item.label}</span>
