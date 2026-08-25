@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-environment-directory"
+description = "Enables the open_environment_directory command without any pre-configured scope."
+commands.allow = ["open_environment_directory"]
+
+[[permission]]
+identifier = "deny-open-environment-directory"
+description = "Denies the open_environment_directory command without any pre-configured scope."
+commands.deny = ["open_environment_directory"]

@@ -11,6 +11,7 @@ import {
   Server,
   Sparkles,
   Terminal,
+  Variable,
 } from "lucide-react";
 
 export type NavigationItem = {
@@ -66,6 +67,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
     icon: Cpu,
     children: [
       { label: "端口与进程", path: "/system/ports", icon: Cable },
+      { label: "环境变量", path: "/system/environment", icon: Variable },
       { label: "网络", path: "/system/network", icon: Network },
     ],
   },
@@ -90,5 +92,6 @@ export const routeLabels = new Map<string, string>([
   ["/settings/ai/providers", "模型供应商"],
   ["/settings/ai/models", "模型池"],
   ["/system/processes", "端口与进程"],
+  ["/system/environment", "环境变量"],
   ["/system/network", "网络"],
 ]);

@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod environment_variables;
 pub mod everything;
 pub mod file_browser;
 pub mod network;

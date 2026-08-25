@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-environment-settings"
+description = "Enables the open_environment_settings command without any pre-configured scope."
+commands.allow = ["open_environment_settings"]
+
+[[permission]]
+identifier = "deny-open-environment-settings"
+description = "Denies the open_environment_settings command without any pre-configured scope."
+commands.deny = ["open_environment_settings"]

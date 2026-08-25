@@ -1,5 +1,5 @@
 [default]
-description = "Allows the main window to use typed AI, prompt library, terminal, scoped file browser, and local port/process commands."
+description = "Allows the main window to use typed AI, prompt library, terminal, scoped file browser, environment variable, and local system commands."
 permissions = [
   "allow-list-ai-providers",
   "allow-create-ai-provider",
@@ -82,6 +82,12 @@ permissions = [
   "allow-preview-process-stop",
   "allow-stop-process",
   "allow-open-local-service",
+  "allow-list-environment-variables",
+  "allow-save-environment-variable",
+  "allow-delete-environment-variable",
+  "allow-open-environment-directory",
+  "allow-open-environment-settings",
+  "allow-restore-environment-variable-change",
   "allow-get-network-snapshot",
   "allow-get-network-details",
   "allow-list-network-speed-sites",

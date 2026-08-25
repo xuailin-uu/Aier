@@ -14,6 +14,7 @@ use crate::infrastructure::port_marker_repository::PortMarkerRepository;
 use crate::infrastructure::prompt_repository::PromptRepository;
 use crate::modules::ai::AiService;
 use crate::modules::ai::chat::AiChatService;
+use crate::modules::environment_variables::EnvironmentVariableService;
 use crate::modules::everything::EverythingSearchService;
 use crate::modules::file_browser::FileBrowserService;
 use crate::modules::network::NetworkService;
@@ -42,6 +43,7 @@ pub struct AppState {
     pub terminal: TerminalService,
     pub files: FileBrowserService,
     pub everything: EverythingSearchService,
+    pub environment_variables: EnvironmentVariableService,
     pub network: NetworkService,
     pub prompts: PromptService,
     pub port_processes: PortProcessService,
@@ -58,6 +60,7 @@ impl AppState {
         let terminal = TerminalService::new(tasks.clone())?;
         let files = FileBrowserService::new(terminal.clone());
         let everything = EverythingSearchService::new(app_data)?;
+        let environment_variables = EnvironmentVariableService::new(blocking_slots.clone());
         let network = NetworkService::new(
             blocking_slots.clone(),
             NetworkSiteRepository::open(app_data),
@@ -84,6 +87,7 @@ impl AppState {
             terminal,
             files,
             everything,
+            environment_variables,
             network,
             prompts,
             port_processes,

@@ -1,1 +1,1 @@
-{"main-window":{"identifier":"main-window","description":"Main window with typed local terminal, scoped file browser, and local port/process access.","local":true,"windows":["main"],"permissions":["default"]}}
+{"main-window":{"identifier":"main-window","description":"Main window with typed local terminal, scoped file management and Everything-backed search, and local port/process access.","local":true,"windows":["main"],"permissions":["default"]}}

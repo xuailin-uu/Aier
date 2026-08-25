@@ -36,6 +36,12 @@ const NetworkPage = lazy(() =>
   })),
 );
 
+const EnvironmentVariablesPage = lazy(() =>
+  import("../features/environment-variables").then((module) => ({
+    default: module.EnvironmentVariablesPage,
+  })),
+);
+
 type WorkspaceRouteViewProps = {
   path: string;
 };
@@ -82,6 +88,12 @@ export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: Wor
       return (
         <Suspense fallback={<div className="route-loading">正在加载网络工具…</div>}>
           <NetworkPage />
+        </Suspense>
+      );
+    case "/system/environment":
+      return (
+        <Suspense fallback={<div className="route-loading">正在加载环境变量…</div>}>
+          <EnvironmentVariablesPage />
         </Suspense>
       );
     case workspaceEmptyPath:

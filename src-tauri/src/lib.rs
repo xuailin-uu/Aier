@@ -33,6 +33,10 @@ use commands::ai_chat::{
     search_ai_chat_conversations, set_ai_chat_conversation_model, set_ai_chat_conversation_pinned,
     start_ai_chat_generation, subscribe_ai_chat_task, upload_ai_chat_attachment,
 };
+use commands::environment_variables::{
+    delete_environment_variable, list_environment_variables, open_environment_directory,
+    open_environment_settings, restore_environment_variable_change, save_environment_variable,
+};
 use commands::file_browser::{
     calculate_directory_size, copy_entries, create_directory, create_file,
     format_entry_for_terminal, list_directory_entries, list_file_recoveries, move_entries,
@@ -106,6 +110,12 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             start_ai_chat_generation,
             subscribe_ai_chat_task,
             cancel_ai_chat_task,
+            list_environment_variables,
+            save_environment_variable,
+            delete_environment_variable,
+            open_environment_directory,
+            open_environment_settings,
+            restore_environment_variable_change,
             list_terminal_profiles,
             restore_terminal_workspace,
             save_terminal_workspace,
