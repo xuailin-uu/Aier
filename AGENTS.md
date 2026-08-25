@@ -26,7 +26,7 @@
 - 实现任何前端组件前，必须先检索项目已有组件与下列组件库并优先复用；基础组件按 [shadcn/ui](https://ui.shadcn.com/docs/components) → [Kibo UI](https://www.kibo-ui.com/) → [Chánh Đại Components](https://chanhdai.com/components/elastic-slider) 的顺序评估，AI 场景同时优先检索 [AI SDK Elements](https://elements.ai-sdk.dev/components)。
 - 若现有组件与上述组件库均无合适实现，必须先向用户说明检索结果、复用受阻原因和拟手写方案，获得明确确认后方可手写组件；不得以临时占位、自建近似组件或复制改名绕过确认。
 - 用户对具体样式的修改意见优先于组件库默认样式、项目既有样式和其他视觉约定；复用第三方组件时允许按用户意见覆盖其样式，但必须保留可访问性、交互语义和必要状态反馈。
-- “状态栏”默认指 `AppShell` 底部的全局 `bottom-status-bar`；页面状态与页面级快捷控件应分别进入其左、右插槽，不得在功能页面内部重复创建底部状态栏，也不得使用路由名等无操作价值的占位文本撑开布局。
+- “状态栏”默认指 `AppShell` 底部的全局 `bottom-status-bar`；页面状态与页面级快捷控件应分别进入其左、右插槽，不得在功能页面内部重复创建底部状态栏。全局状态栏右侧禁止显示功能页面名称或路由名，必须改为当前功能可操作、可判断的实时状态（如编辑器行列、编码、换行符、选择范围或视图快捷控件）；没有有效状态时保持为空，不得用占位文本撑开布局。
 - 组件样式必须限定在组件边界内，检查全局选择器、继承、层叠顺序和 specificity，避免与全局样式冲突或被其意外覆盖；新增或修改组件必须逐项适配 Light/Dark/System 以及 hover、focus-visible、active、disabled 等状态。
 - 图标优先从 [Lucide](https://lucide.dev/icons/) 和 [IconPark](https://iconpark.oceanengine.com/official) 选择，SVG 应尽可能简洁、直观并保持统一的尺寸、线宽和视觉重量；无合适图标时再提出自绘方案并遵守手写组件确认规则。
 - 主要或较大操作的按钮（删除操作除外）使用蓝色背景与白色图标、文字；颜色必须收敛为组件语义令牌，不得在业务组件中重复散落定义。
