@@ -1,0 +1,9 @@
+{
+  "build": {
+    "beforeDevCommand": {
+      "script": "wsl.exe -d Ubuntu-22.04 --cd /home/xuailin/projects/tools_dektop --exec /bin/bash /home/xuailin/projects/tools_dektop/scripts/windows/wsl-vite-dev.sh",
+      "cwd": "C:\\Windows",
+      "wait": false
+    }
+  }
+}
