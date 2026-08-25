@@ -51,7 +51,7 @@ export function SelectContent({
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
         className={cn(
-          "relative z-[var(--z-popover)] max-h-[var(--radix-select-content-available-height)] min-w-[8rem] overflow-x-hidden overflow-y-auto rounded-md border border-popover-border bg-popover text-popover-foreground [box-shadow:var(--shadow-popover)]",
+          "relative z-[var(--z-popover)] max-h-[var(--radix-select-content-available-height)] min-w-[8rem] overflow-x-hidden overflow-y-auto rounded-md border border-popover-border bg-menu-background text-menu-foreground [box-shadow:var(--shadow-popover)]",
           position === "popper" &&
             "data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1",
           className,
@@ -95,7 +95,7 @@ export function SelectItem({
   return (
     <SelectPrimitive.Item
       className={cn(
-        "relative flex w-full cursor-default select-none items-center gap-2 rounded-sm py-1.5 pr-8 pl-2 text-sm outline-hidden focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-[var(--control-disabled-opacity)]",
+        "relative flex w-full cursor-default select-none items-center gap-2 rounded-sm py-1.5 pr-8 pl-2 text-sm outline-hidden hover:bg-menu-item-hover-background hover:text-menu-item-hover-foreground focus:bg-menu-item-hover-background focus:text-menu-item-hover-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-[var(--control-disabled-opacity)]",
         className,
       )}
       data-slot="select-item"

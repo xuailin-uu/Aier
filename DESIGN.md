@@ -4,7 +4,7 @@
 > 适用范围：Tauri 桌面应用全部 React UI  
 > 平台：Windows-first  
 > 主题：Light / Dark / System  
-> 最后更新：2026-08-21
+> 最后更新：2026-08-26
 
 ## 1. 设计定位
 
@@ -76,6 +76,15 @@
   --muted-foreground: oklch(0.531 0.017 251);
   --accent: oklch(0.954 0.028 228);
   --accent-foreground: oklch(0.451 0.164 258);
+  --menu-background: var(--popover);
+  --menu-foreground: var(--popover-foreground);
+  --menu-muted-foreground: var(--muted-foreground);
+  --menu-item-selected-foreground: var(--primary);
+  --menu-item-destructive-foreground: var(--destructive);
+  --menu-item-warning-foreground: var(--warning);
+  --menu-item-success-foreground: var(--success);
+  --menu-item-hover-background: #ecf0f4;
+  --menu-item-hover-foreground: #000000;
 
   --border: oklch(0.876 0.012 248);
   --border-subtle: oklch(0.947 0.007 248);
@@ -152,6 +161,15 @@
   --muted-foreground: oklch(0.666 0.018 251);
   --accent: oklch(0.3 0.05 255);
   --accent-foreground: var(--foreground);
+  --menu-background: #30363d;
+  --menu-foreground: #ffffff;
+  --menu-muted-foreground: #ffffff;
+  --menu-item-selected-foreground: #ffffff;
+  --menu-item-destructive-foreground: #ffffff;
+  --menu-item-warning-foreground: #ffffff;
+  --menu-item-success-foreground: #ffffff;
+  --menu-item-hover-background: #292e34;
+  --menu-item-hover-foreground: #ffffff;
 
   --border: oklch(0.33 0.015 252);
   --border-subtle: oklch(0.267 0.015 257);
@@ -329,7 +347,8 @@ background
 
 - Select、Dropdown Menu、Context Menu、Navigation Menu 统一从 `src/components/ui/` 使用项目内的 shadcn/ui 组件；业务页面不得直接拼装原生 `<select>` 或重复实现 Portal、选中标记、子菜单箭头和通用弹层样式。
 - shadcn/ui 组件负责可访问性语义、键盘交互、弹层定位与基础状态；业务样式只补充宽度、密度和具体布局，不覆盖其通用交互状态。
-- Dropdown Menu 与 Context Menu 的语义项统一使用组件 `variant`：删除、覆盖等危险操作使用红色 `destructive`，警告操作使用黄色 `warning`，成功或确认完成态使用绿色 `success`；文字与图标必须继承同一语义颜色，Hover/Focus 使用对应颜色的低透明背景。
+- Dropdown Menu 与 Context Menu 的语义项统一使用组件 `variant`：浅色模式下，删除、覆盖等危险操作使用红色 `destructive`，警告操作使用黄色 `warning`，成功或确认完成态使用绿色 `success`；深色菜单内所有 variant 的文字与图标统一为白色。
+- 所有 Select、Dropdown Menu、Context Menu、Navigation Menu、Command Menu 及其他下拉或弹出菜单必须使用菜单专用表面令牌。浅色模式沿用 Popover 表面，菜单项在鼠标移入、键盘聚焦或库组件等价的高亮态下使用黑色文本 `#000000` 与 `#ecf0f4` 背景；深色模式菜单使用白色文本 `--menu-foreground: #ffffff`、`--menu-background: #30363d`，高亮态保持白色文本并改用 `--menu-item-hover-background: #292e34`。该规则同样覆盖 destructive、warning、success 与当前选中项的高亮显示，业务样式不得改写。
 
 ### 7.1 AppShell
 

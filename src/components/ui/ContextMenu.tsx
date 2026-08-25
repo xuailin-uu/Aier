@@ -20,7 +20,7 @@ export function ContextMenuContent({
     <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.Content
         className={cn(
-          "z-[var(--z-popover)] max-h-[var(--radix-context-menu-content-available-height)] min-w-[8rem] overflow-x-hidden overflow-y-auto rounded-md border border-popover-border bg-popover p-1 text-popover-foreground [box-shadow:var(--shadow-popover)]",
+          "z-[var(--z-popover)] max-h-[var(--radix-context-menu-content-available-height)] min-w-[8rem] overflow-x-hidden overflow-y-auto rounded-md border border-popover-border bg-menu-background p-1 text-menu-foreground [box-shadow:var(--shadow-popover)]",
           className,
         )}
         data-slot="context-menu-content"
@@ -42,7 +42,7 @@ export function ContextMenuItem({
   return (
     <ContextMenuPrimitive.Item
       className={cn(
-        "relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-[var(--control-disabled-opacity)] data-[inset]:pl-8 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive data-[variant=warning]:text-warning data-[variant=warning]:focus:bg-warning/15 data-[variant=warning]:focus:text-warning data-[variant=success]:text-success data-[variant=success]:focus:bg-success/10 data-[variant=success]:focus:text-success",
+        "relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden hover:bg-menu-item-hover-background hover:text-menu-item-hover-foreground focus:bg-menu-item-hover-background focus:text-menu-item-hover-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-[var(--control-disabled-opacity)] data-[inset]:pl-8 data-[variant=destructive]:text-menu-item-destructive-foreground data-[variant=destructive]:hover:text-menu-item-hover-foreground data-[variant=destructive]:focus:text-menu-item-hover-foreground data-[variant=warning]:text-menu-item-warning-foreground data-[variant=warning]:hover:text-menu-item-hover-foreground data-[variant=warning]:focus:text-menu-item-hover-foreground data-[variant=success]:text-menu-item-success-foreground data-[variant=success]:hover:text-menu-item-hover-foreground data-[variant=success]:focus:text-menu-item-hover-foreground",
         className,
       )}
       data-inset={inset}
@@ -79,7 +79,7 @@ export function ContextMenuSubTrigger({
   return (
     <ContextMenuPrimitive.SubTrigger
       className={cn(
-        "flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-[var(--control-disabled-opacity)] data-[inset]:pl-8 data-[state=open]:bg-accent data-[state=open]:text-accent-foreground",
+        "flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden hover:bg-menu-item-hover-background hover:text-menu-item-hover-foreground focus:bg-menu-item-hover-background focus:text-menu-item-hover-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-[var(--control-disabled-opacity)] data-[inset]:pl-8 data-[state=open]:bg-menu-item-hover-background data-[state=open]:text-menu-item-hover-foreground",
         className,
       )}
       data-inset={inset}
@@ -100,7 +100,7 @@ export function ContextMenuSubContent({
     <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.SubContent
         className={cn(
-          "z-[var(--z-popover)] min-w-[8rem] overflow-hidden rounded-md border border-popover-border bg-popover p-1 text-popover-foreground [box-shadow:var(--shadow-popover)]",
+          "z-[var(--z-popover)] min-w-[8rem] overflow-hidden rounded-md border border-popover-border bg-menu-background p-1 text-menu-foreground [box-shadow:var(--shadow-popover)]",
           className,
         )}
         data-slot="context-menu-sub-content"
