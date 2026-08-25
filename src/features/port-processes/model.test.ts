@@ -4,6 +4,7 @@ import type { PortProcessRow } from "../../lib/ipc/bindings";
 import {
   filterPortProcessRows,
   isPortProcessPageVisible,
+  preferredStopMode,
   serviceStatusDetail,
   serviceStatusLabel,
   sourcesWithPortProcessRows,
@@ -155,5 +156,13 @@ describe("port process filters", () => {
     expect(isPortProcessPageVisible("/terminal", "/system/ports", true)).toBe(true);
     expect(isPortProcessPageVisible("/system/ports", null, false)).toBe(false);
     expect(isPortProcessPageVisible("/settings/general", "/system/ports", true)).toBe(false);
+  });
+
+  it("prefers a graceful stop and falls back to a forced stop", () => {
+    expect(preferredStopMode(row.actions)).toBe("graceful");
+    expect(preferredStopMode({
+      ...row.actions,
+      gracefulSupported: false,
+    })).toBe("force");
   });
 });

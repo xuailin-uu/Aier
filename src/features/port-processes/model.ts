@@ -1,5 +1,7 @@
 import type {
   PortProcessRow,
+  ProcessActions,
+  StopMode,
   SystemSourceKind,
 } from "../../lib/ipc/bindings";
 
@@ -12,6 +14,12 @@ export type PortProcessFilters = {
   query: string;
   sources: ReadonlySet<SystemSourceKind>;
 };
+
+export type PrimaryStopMode = Exclude<StopMode, "forceTree">;
+
+export function preferredStopMode(actions: ProcessActions): PrimaryStopMode {
+  return actions.gracefulSupported ? "graceful" : "force";
+}
 
 export function isPortProcessPageVisible(
   currentPath: string,

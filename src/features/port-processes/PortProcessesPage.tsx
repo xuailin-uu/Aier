@@ -23,6 +23,7 @@ import {
   ExternalLink,
   Globe2,
   Monitor,
+  MoreHorizontal,
   Network,
   RefreshCw,
   Search,
@@ -35,7 +36,13 @@ import { AlertDialog } from "radix-ui";
 import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 
-import { CopyButton } from "../../components/ui/CopyButton";
+import {
+  CopyButton,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "../../components/ui";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -55,6 +62,7 @@ import { commandData, portProcessErrorMessage } from "./ipc";
 import {
   filterPortProcessRows,
   isPortProcessPageVisible,
+  preferredStopMode,
   serviceStatusDetail,
   serviceStatusLabel,
   sourcesWithPortProcessRows,
@@ -665,6 +673,16 @@ function PortProcessInspector({
   const identifier = row.pid === null
     ? row.containerId ? `容器 ${row.containerId.slice(0, 12)}` : "无 PID"
     : `PID ${row.pid}`;
+  const primaryStopMode = preferredStopMode(row.actions);
+  const primaryStopSupported = primaryStopMode === "graceful"
+    ? row.actions.gracefulSupported
+    : row.actions.forceSupported;
+  const primaryStopTitle = primaryStopMode === "graceful"
+    ? row.actions.gracefulUnavailableReason ?? "允许进程自行清理后退出"
+    : row.actions.forceUnavailableReason ?? "立即结束选中进程";
+  const forceStopAvailable = primaryStopMode !== "force" && row.actions.forceSupported;
+  const hasMoreStopModes = forceStopAvailable || row.actions.forceTreeSupported;
+  const evidenceSummary = row.developmentEvidence.slice(0, 2);
   return (
     <aside className="port-process-inspector" aria-label={`${row.processName} 详情`}>
       <div className="port-process-inspector__heading">
@@ -697,23 +715,40 @@ function PortProcessInspector({
         <button
           className="button button--secondary"
           type="button"
-          disabled={stale || !row.actions.gracefulSupported || previewingMode !== null}
-          title={row.actions.gracefulUnavailableReason ?? "允许进程自行清理后退出"}
-          onClick={() => onStop("graceful")}
+          disabled={stale || !primaryStopSupported || previewingMode !== null}
+          title={primaryStopTitle}
+          onClick={() => onStop(primaryStopMode)}
         >
-          {previewingMode === "graceful" && <RefreshCw className="is-spinning" size={13} />}
-          优雅停止
+          {previewingMode === primaryStopMode && <RefreshCw className="is-spinning" size={13} />}
+          停止进程
         </button>
-        <button
-          className="button button--destructive"
-          type="button"
-          disabled={stale || !row.actions.forceSupported || previewingMode !== null}
-          title={row.actions.forceUnavailableReason ?? "立即结束选中进程"}
-          onClick={() => onStop("force")}
-        >
-          {previewingMode === "force" && <RefreshCw className="is-spinning" size={13} />}
-          强制结束
-        </button>
+        {hasMoreStopModes && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                className="button button--secondary port-process-inspector__more-stop"
+                type="button"
+                disabled={stale || previewingMode !== null}
+                aria-label="更多停止方式"
+                title="更多停止方式"
+              >
+                <MoreHorizontal size={15} aria-hidden="true" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="port-process-stop-menu" collisionPadding={8}>
+              {forceStopAvailable && (
+                <DropdownMenuItem variant="destructive" onSelect={() => onStop("force")}>
+                  强制结束当前进程
+                </DropdownMenuItem>
+              )}
+              {row.actions.forceTreeSupported && (
+                <DropdownMenuItem variant="destructive" onSelect={() => onStop("forceTree")}>
+                  结束进程树
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
 
       <div className="port-process-inspector__scroll">
@@ -721,6 +756,24 @@ function PortProcessInspector({
           <InspectorField label="环境"><SourceBadge row={row} /></InspectorField>
           <InspectorField label="标识"><code>{identifier}</code></InspectorField>
           {row.parentPid !== null && <InspectorField label="父 PID"><code>{row.parentPid}</code></InspectorField>}
+          {row.serviceName && (
+            <InspectorField label="用途">
+              <span>{row.serviceName}{row.serviceInferred ? " · 推断" : ""}</span>
+            </InspectorField>
+          )}
+          {evidenceSummary.length > 0 && (
+            <InspectorField label="识别">
+              <span
+                className="port-process-evidence-summary"
+                title={row.developmentEvidence.join("；")}
+              >
+                {evidenceSummary.join(" · ")}
+                {row.developmentEvidence.length > evidenceSummary.length
+                  ? ` · 另 ${row.developmentEvidence.length - evidenceSummary.length} 项`
+                  : ""}
+              </span>
+            </InspectorField>
+          )}
           <InspectorField label="项目">
             {row.projectPath ? (
               <>
@@ -786,19 +839,6 @@ function PortProcessInspector({
           </InspectorSection>
         )}
 
-        <InspectorSection title="识别依据">
-          <InspectorField label="常见用途">
-            <span>{row.serviceName ?? "未识别"}{row.serviceInferred ? "（推断）" : ""}</span>
-          </InspectorField>
-          {row.developmentEvidence.length > 0 ? (
-            <ul className="port-process-evidence">
-              {row.developmentEvidence.map((evidence) => <li key={evidence}>{evidence}</li>)}
-            </ul>
-          ) : (
-            <p className="muted-text">没有匹配到开发框架或常见端口规则。</p>
-          )}
-        </InspectorSection>
-
         {row.conflict && (
           <InspectorSection title="疑似冲突" warning>
             <p>{row.conflict.reason}</p>
@@ -815,19 +855,6 @@ function PortProcessInspector({
           </InspectorSection>
         )}
 
-        <InspectorSection title="危险操作" danger>
-          <p>结束进程树会同时影响全部子进程、关联端口和当前项目。</p>
-          <button
-            className="button button--destructive"
-            type="button"
-            disabled={stale || !row.actions.forceTreeSupported || previewingMode !== null}
-            title={row.actions.forceUnavailableReason ?? "强制结束选中进程及其子进程"}
-            onClick={() => onStop("forceTree")}
-          >
-            {previewingMode === "forceTree" && <RefreshCw className="is-spinning" size={13} />}
-            结束进程树
-          </button>
-        </InspectorSection>
       </div>
     </aside>
   );
@@ -836,18 +863,15 @@ function PortProcessInspector({
 function InspectorSection({
   title,
   warning = false,
-  danger = false,
   children,
 }: {
   title: string;
   warning?: boolean;
-  danger?: boolean;
   children: ReactNode;
 }) {
   const classes = [
     "port-process-inspector__section",
     warning ? "is-warning" : "",
-    danger ? "is-danger" : "",
   ].filter(Boolean).join(" ");
   return (
     <section className={classes}>
