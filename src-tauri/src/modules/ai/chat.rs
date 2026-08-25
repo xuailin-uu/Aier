@@ -35,6 +35,7 @@ const MAX_TITLE_CHARS: usize = 80;
 const MAX_AUTO_TITLE_CHARS: usize = 20;
 const MAX_SEARCH_QUERY_CHARS: usize = 200;
 const MAX_SEARCH_RESULTS: u16 = 200;
+const MAX_CONVERSATION_PAGE_SIZE: u16 = 100;
 const MAX_USER_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_ASSISTANT_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ATTACHMENTS_PER_MESSAGE: i64 = 8;
@@ -78,6 +79,31 @@ pub struct AiChatConversation {
     pub message_count: u32,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChatConversationCursor {
+    pub is_pinned: bool,
+    pub updated_at: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ListAiChatConversationsRequest {
+    pub cursor: Option<AiChatConversationCursor>,
+    pub include_conversation_id: Option<String>,
+    pub limit: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChatConversationPage {
+    pub items: Vec<AiChatConversation>,
+    pub included: Option<AiChatConversation>,
+    pub next_cursor: Option<AiChatConversationCursor>,
+    pub has_more: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
@@ -365,6 +391,14 @@ pub struct ListAiChatMessagesRequest {
     pub conversation_id: String,
     pub before_sequence: Option<u32>,
     pub limit: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChatMessagePage {
+    pub items: Vec<AiChatMessage>,
+    pub next_before_sequence: Option<u32>,
+    pub has_more: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Type)]
@@ -735,14 +769,116 @@ impl AiChatService {
         Ok(EmptyResponse { ok: true })
     }
 
-    pub async fn conversations(&self) -> AppResult<Vec<AiChatConversation>> {
-        let rows = sqlx::query(
-            "SELECT c.id,c.group_id,c.title,c.model_config_id,c.is_pinned,c.created_at,c.updated_at,COUNT(m.id) message_count FROM ai_chat_conversations c LEFT JOIN ai_chat_messages m ON m.conversation_id=c.id GROUP BY c.id ORDER BY c.is_pinned DESC,c.updated_at DESC",
-        )
-        .fetch_all(self.pool()?)
-        .await
-        .app_error("ai.chat_read_failed", "无法读取会话")?;
-        rows.iter().map(conversation_from_row).collect()
+    pub async fn conversation_page(
+        &self,
+        request: ListAiChatConversationsRequest,
+    ) -> AppResult<AiChatConversationPage> {
+        let ListAiChatConversationsRequest {
+            mut cursor,
+            include_conversation_id,
+            limit,
+        } = request;
+        if let Some(value) = cursor.as_ref()
+            && (value.updated_at.len() > 64
+                || chrono::DateTime::parse_from_rfc3339(&value.updated_at).is_err()
+                || uuid::Uuid::parse_str(&value.id).is_err())
+        {
+            return Err(AppErrorDto::new(
+                "ai.chat_invalid_cursor",
+                "会话分页游标无效",
+            ));
+        }
+        if let Some(conversation_id) = include_conversation_id.as_ref()
+            && uuid::Uuid::parse_str(conversation_id).is_err()
+        {
+            return Err(AppErrorDto::new(
+                "ai.chat_invalid_cursor",
+                "附加会话标识无效",
+            ));
+        }
+        let limit = usize::from(limit.clamp(1, MAX_CONVERSATION_PAGE_SIZE));
+        let fetch_limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+        let rows = if let Some(cursor) = cursor.take() {
+            sqlx::query(
+                "WITH page AS (\
+                   SELECT id,group_id,title,model_config_id,is_pinned,created_at,updated_at \
+                   FROM ai_chat_conversations \
+                   WHERE is_pinned < ? \
+                      OR (is_pinned = ? AND updated_at < ?) \
+                      OR (is_pinned = ? AND updated_at = ? AND id < ?) \
+                   ORDER BY is_pinned DESC,updated_at DESC,id DESC \
+                   LIMIT ?\
+                 ) \
+                 SELECT p.id,p.group_id,p.title,p.model_config_id,p.is_pinned,p.created_at,p.updated_at,\
+                   (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.conversation_id=p.id) message_count \
+                 FROM page p ORDER BY p.is_pinned DESC,p.updated_at DESC,p.id DESC",
+            )
+            .bind(i64::from(cursor.is_pinned))
+            .bind(i64::from(cursor.is_pinned))
+            .bind(&cursor.updated_at)
+            .bind(i64::from(cursor.is_pinned))
+            .bind(&cursor.updated_at)
+            .bind(&cursor.id)
+            .bind(fetch_limit)
+            .fetch_all(self.pool()?)
+            .await
+            .app_error("ai.chat_read_failed", "无法读取会话")?
+        } else {
+            sqlx::query(
+                "WITH page AS (\
+                   SELECT id,group_id,title,model_config_id,is_pinned,created_at,updated_at \
+                   FROM ai_chat_conversations \
+                   ORDER BY is_pinned DESC,updated_at DESC,id DESC \
+                   LIMIT ?\
+                 ) \
+                 SELECT p.id,p.group_id,p.title,p.model_config_id,p.is_pinned,p.created_at,p.updated_at,\
+                   (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.conversation_id=p.id) message_count \
+                 FROM page p ORDER BY p.is_pinned DESC,p.updated_at DESC,p.id DESC",
+            )
+            .bind(fetch_limit)
+            .fetch_all(self.pool()?)
+            .await
+            .app_error("ai.chat_read_failed", "无法读取会话")?
+        };
+        let has_more = rows.len() > limit;
+        let items = rows
+            .iter()
+            .take(limit)
+            .map(conversation_from_row)
+            .collect::<AppResult<Vec<_>>>()?;
+        let next_cursor = if has_more {
+            items.last().map(|conversation| AiChatConversationCursor {
+                is_pinned: conversation.is_pinned,
+                updated_at: conversation.updated_at.clone(),
+                id: conversation.id.clone(),
+            })
+        } else {
+            None
+        };
+        let included = if let Some(conversation_id) = include_conversation_id
+            && !items
+                .iter()
+                .any(|conversation| conversation.id == conversation_id)
+        {
+            let row = sqlx::query(
+                "SELECT c.id,c.group_id,c.title,c.model_config_id,c.is_pinned,c.created_at,c.updated_at,\
+                   (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.conversation_id=c.id) message_count \
+                 FROM ai_chat_conversations c WHERE c.id=?",
+            )
+            .bind(conversation_id)
+            .fetch_optional(self.pool()?)
+            .await
+            .app_error("ai.chat_read_failed", "无法读取会话")?;
+            row.as_ref().map(conversation_from_row).transpose()?
+        } else {
+            None
+        };
+        Ok(AiChatConversationPage {
+            items,
+            included,
+            next_cursor,
+            has_more,
+        })
     }
 
     pub async fn search_conversations(
@@ -791,9 +927,22 @@ impl AiChatService {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let mut conversations: HashMap<_, _> = self
-            .conversations()
-            .await?
+        let ids_json = serde_json::to_string(&ids)
+            .map_err(|_| AppErrorDto::new("ai.chat_invalid_data", "会话搜索结果无效"))?;
+        let rows = sqlx::query(
+            "SELECT c.id,c.group_id,c.title,c.model_config_id,c.is_pinned,c.created_at,c.updated_at,\
+               (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.conversation_id=c.id) message_count \
+             FROM ai_chat_conversations c \
+             WHERE c.id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(ids_json)
+        .fetch_all(self.pool()?)
+        .await
+        .app_error("ai.chat_search_failed", "无法搜索会话")?;
+        let mut conversations: HashMap<_, _> = rows
+            .iter()
+            .map(conversation_from_row)
+            .collect::<AppResult<Vec<_>>>()?
             .into_iter()
             .map(|conversation| (conversation.id.clone(), conversation))
             .collect();
@@ -906,17 +1055,51 @@ impl AiChatService {
     pub async fn messages(
         &self,
         request: ListAiChatMessagesRequest,
-    ) -> AppResult<Vec<AiChatMessage>> {
-        self.conversation(&request.conversation_id).await?;
+    ) -> AppResult<AiChatMessagePage> {
+        let exists: i64 =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ai_chat_conversations WHERE id=?)")
+                .bind(&request.conversation_id)
+                .fetch_one(self.pool()?)
+                .await
+                .app_error("ai.chat_read_failed", "无法读取会话")?;
+        if exists == 0 {
+            return Err(AppErrorDto::new("ai.chat_not_found", "会话不存在"));
+        }
+        let limit = usize::from(request.limit.clamp(1, 100));
         let rows = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,content,input_tokens,output_tokens,context_limit,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?")
             .bind(&request.conversation_id).bind(i64::from(request.before_sequence.unwrap_or(u32::MAX)))
-            .bind(i64::from(request.limit.clamp(1, 100))).fetch_all(self.pool()?).await
+            .bind(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)).fetch_all(self.pool()?).await
             .app_error("ai.chat_read_failed", "无法读取消息")?;
-        let mut messages = Vec::with_capacity(rows.len());
-        for row in rows.iter().rev() {
-            messages.push(self.message_from_row(row).await?);
+        let has_more = rows.len() > limit;
+        let page_rows = &rows[..rows.len().min(limit)];
+        let message_ids: Vec<String> = page_rows
+            .iter()
+            .map(|row| {
+                row.try_get("id")
+                    .app_error("ai.chat_invalid_data", "消息无效")
+            })
+            .collect::<AppResult<_>>()?;
+        let mut attachments = self.attachments_for_messages(&message_ids).await?;
+        let mut items = Vec::with_capacity(page_rows.len());
+        for row in page_rows.iter().rev() {
+            let id: String = row
+                .try_get("id")
+                .app_error("ai.chat_invalid_data", "消息无效")?;
+            items.push(message_from_row_with_attachments(
+                row,
+                attachments.remove(&id).unwrap_or_default(),
+            )?);
         }
-        Ok(messages)
+        let next_before_sequence = if has_more {
+            items.first().map(|message| message.sequence)
+        } else {
+            None
+        };
+        Ok(AiChatMessagePage {
+            items,
+            next_before_sequence,
+            has_more,
+        })
     }
 
     pub async fn append_message(
@@ -2410,61 +2593,13 @@ impl AiChatService {
         let id: String = row
             .try_get("id")
             .app_error("ai.chat_invalid_data", "消息无效")?;
-        let role: String = row
-            .try_get("role")
-            .app_error("ai.chat_invalid_data", "消息无效")?;
-        let status: String = row
-            .try_get("status")
-            .app_error("ai.chat_invalid_data", "消息无效")?;
-        let generation_kind: String = row
-            .try_get("generation_kind")
-            .app_error("ai.chat_invalid_data", "消息无效")?;
-        let input_tokens: Option<i64> = row
-            .try_get("input_tokens")
-            .app_error("ai.chat_invalid_data", "消息无效")?;
-        let output_tokens: Option<i64> = row
-            .try_get("output_tokens")
-            .app_error("ai.chat_invalid_data", "消息无效")?;
-        let context_limit: Option<i64> = row
-            .try_get("context_limit")
-            .app_error("ai.chat_invalid_data", "消息无效")?;
-        Ok(AiChatMessage {
-            attachments: self
-                .attachments_for_message(&id)
-                .await?
-                .into_iter()
-                .map(|value| value.public)
-                .collect(),
-            id,
-            conversation_id: row
-                .try_get("conversation_id")
-                .app_error("ai.chat_invalid_data", "消息无效")?,
-            sequence: bounded_u32(
-                row.try_get("sequence")
-                    .app_error("ai.chat_invalid_data", "消息无效")?,
-            )?,
-            role: AiChatRole::parse(&role)?,
-            status: AiChatMessageStatus::parse(&status)?,
-            generation_kind: AiChatGenerationKind::parse(&generation_kind)?,
-            content: row
-                .try_get("content")
-                .app_error("ai.chat_invalid_data", "消息无效")?,
-            usage: AiChatUsage {
-                input_tokens: input_tokens.map(bounded_u32).transpose()?,
-                output_tokens: output_tokens.map(bounded_u32).transpose()?,
-                context_limit: context_limit.map(bounded_u32).transpose()?,
-                trimmed_turns: bounded_u32(
-                    row.try_get("trimmed_turns")
-                        .app_error("ai.chat_invalid_data", "消息无效")?,
-                )?,
-            },
-            created_at: row
-                .try_get("created_at")
-                .app_error("ai.chat_invalid_data", "消息无效")?,
-            updated_at: row
-                .try_get("updated_at")
-                .app_error("ai.chat_invalid_data", "消息无效")?,
-        })
+        let attachments = self
+            .attachments_for_message(&id)
+            .await?
+            .into_iter()
+            .map(|value| value.public)
+            .collect();
+        message_from_row_with_attachments(row, attachments)
     }
 
     async fn attachment(&self, id: &str) -> AppResult<AiChatAttachment> {
@@ -2478,6 +2613,40 @@ impl AiChatService {
         let rows = sqlx::query("SELECT id,message_id,storage_key,file_name,media_type,byte_size,kind,created_at FROM ai_chat_attachments WHERE message_id=? ORDER BY created_at")
             .bind(message_id).fetch_all(self.pool()?).await.app_error("ai.chat_read_failed", "无法读取消息附件")?;
         rows.iter().map(stored_attachment_from_row).collect()
+    }
+
+    async fn attachments_for_messages(
+        &self,
+        message_ids: &[String],
+    ) -> AppResult<HashMap<String, Vec<AiChatAttachment>>> {
+        if message_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids_json = serde_json::to_string(message_ids)
+            .map_err(|_| AppErrorDto::new("ai.chat_invalid_data", "消息附件索引无效"))?;
+        let rows = sqlx::query(
+            "SELECT id,message_id,storage_key,file_name,media_type,byte_size,kind,created_at \
+             FROM ai_chat_attachments \
+             WHERE message_id IN (SELECT value FROM json_each(?)) \
+             ORDER BY message_id,created_at",
+        )
+        .bind(ids_json)
+        .fetch_all(self.pool()?)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取消息附件")?;
+        let mut grouped: HashMap<String, Vec<AiChatAttachment>> = HashMap::new();
+        for row in &rows {
+            let attachment = stored_attachment_from_row(row)?;
+            let message_id =
+                attachment.public.message_id.clone().ok_or_else(|| {
+                    AppErrorDto::new("ai.chat_invalid_data", "消息附件缺少消息标识")
+                })?;
+            grouped
+                .entry(message_id)
+                .or_default()
+                .push(attachment.public);
+        }
+        Ok(grouped)
     }
 
     async fn validate_staged_selection(
@@ -3103,6 +3272,64 @@ fn conversation_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiChatConve
     })
 }
 
+fn message_from_row_with_attachments(
+    row: &sqlx::sqlite::SqliteRow,
+    attachments: Vec<AiChatAttachment>,
+) -> AppResult<AiChatMessage> {
+    let role: String = row
+        .try_get("role")
+        .app_error("ai.chat_invalid_data", "消息无效")?;
+    let status: String = row
+        .try_get("status")
+        .app_error("ai.chat_invalid_data", "消息无效")?;
+    let generation_kind: String = row
+        .try_get("generation_kind")
+        .app_error("ai.chat_invalid_data", "消息无效")?;
+    let input_tokens: Option<i64> = row
+        .try_get("input_tokens")
+        .app_error("ai.chat_invalid_data", "消息无效")?;
+    let output_tokens: Option<i64> = row
+        .try_get("output_tokens")
+        .app_error("ai.chat_invalid_data", "消息无效")?;
+    let context_limit: Option<i64> = row
+        .try_get("context_limit")
+        .app_error("ai.chat_invalid_data", "消息无效")?;
+    Ok(AiChatMessage {
+        attachments,
+        id: row
+            .try_get("id")
+            .app_error("ai.chat_invalid_data", "消息无效")?,
+        conversation_id: row
+            .try_get("conversation_id")
+            .app_error("ai.chat_invalid_data", "消息无效")?,
+        sequence: bounded_u32(
+            row.try_get("sequence")
+                .app_error("ai.chat_invalid_data", "消息无效")?,
+        )?,
+        role: AiChatRole::parse(&role)?,
+        status: AiChatMessageStatus::parse(&status)?,
+        generation_kind: AiChatGenerationKind::parse(&generation_kind)?,
+        content: row
+            .try_get("content")
+            .app_error("ai.chat_invalid_data", "消息无效")?,
+        usage: AiChatUsage {
+            input_tokens: input_tokens.map(bounded_u32).transpose()?,
+            output_tokens: output_tokens.map(bounded_u32).transpose()?,
+            context_limit: context_limit.map(bounded_u32).transpose()?,
+            trimmed_turns: bounded_u32(
+                row.try_get("trimmed_turns")
+                    .app_error("ai.chat_invalid_data", "消息无效")?,
+            )?,
+        },
+        created_at: row
+            .try_get("created_at")
+            .app_error("ai.chat_invalid_data", "消息无效")?,
+        updated_at: row
+            .try_get("updated_at")
+            .app_error("ai.chat_invalid_data", "消息无效")?,
+    })
+}
+
 fn attachment_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiChatAttachment> {
     let kind: String = row
         .try_get("kind")
@@ -3660,6 +3887,111 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn conversation_and_message_pages_use_stable_cursors() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
+        let persistence =
+            Persistence::for_test(&directory.path().join("pagination.sqlite"), protector).await;
+        let service = AiChatService::new(
+            &persistence,
+            directory.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+        );
+        let mut conversations = Vec::new();
+        for title in ["会话一", "会话二", "会话三"] {
+            conversations.push(
+                service
+                    .create_conversation(CreateAiChatConversationRequest {
+                        title: Some(title.into()),
+                        group_id: None,
+                        model_config_id: None,
+                    })
+                    .await
+                    .expect("create conversation"),
+            );
+        }
+        service
+            .update_conversation(&conversations[0].id, None, None, Some(true), None)
+            .await
+            .expect("pin conversation");
+
+        let first = service
+            .conversation_page(ListAiChatConversationsRequest {
+                cursor: None,
+                include_conversation_id: Some(conversations[1].id.clone()),
+                limit: 1,
+            })
+            .await
+            .expect("first conversation page");
+        assert_eq!(first.items.len(), 1);
+        assert!(first.items[0].is_pinned);
+        assert_eq!(
+            first.included.as_ref().map(|item| item.id.as_str()),
+            Some(conversations[1].id.as_str())
+        );
+        assert!(first.has_more);
+        let second = service
+            .conversation_page(ListAiChatConversationsRequest {
+                cursor: first.next_cursor,
+                include_conversation_id: None,
+                limit: 2,
+            })
+            .await
+            .expect("second conversation page");
+        assert_eq!(second.items.len(), 2);
+        assert!(!second.has_more);
+        assert!(second.items.iter().all(|item| item.id != first.items[0].id));
+
+        for index in 0..5 {
+            service
+                .insert_message(
+                    &conversations[0].id,
+                    AiChatRole::User,
+                    &format!("消息 {index}"),
+                    "completed",
+                )
+                .await
+                .expect("insert message");
+        }
+        let latest = service
+            .messages(ListAiChatMessagesRequest {
+                conversation_id: conversations[0].id.clone(),
+                before_sequence: None,
+                limit: 2,
+            })
+            .await
+            .expect("latest messages");
+        assert_eq!(
+            latest
+                .items
+                .iter()
+                .map(|item| item.sequence)
+                .collect::<Vec<_>>(),
+            vec![3, 4]
+        );
+        assert_eq!(latest.next_before_sequence, Some(3));
+        assert!(latest.has_more);
+        let earlier = service
+            .messages(ListAiChatMessagesRequest {
+                conversation_id: conversations[0].id.clone(),
+                before_sequence: latest.next_before_sequence,
+                limit: 2,
+            })
+            .await
+            .expect("earlier messages");
+        assert_eq!(
+            earlier
+                .items
+                .iter()
+                .map(|item| item.sequence)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(earlier.next_before_sequence, Some(1));
+    }
+
+    #[tokio::test]
     async fn conversation_group_and_attachment_lifecycle_is_persistent() {
         let directory = tempfile::tempdir().expect("tempdir");
         let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
@@ -3762,9 +4094,12 @@ mod tests {
             })
             .await
             .expect("list messages");
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].attachments[0].file_name, "notes.txt");
-        assert!(matches!(messages[1].status, AiChatMessageStatus::Streaming));
+        assert_eq!(messages.items.len(), 2);
+        assert_eq!(messages.items[0].attachments[0].file_name, "notes.txt");
+        assert!(matches!(
+            messages.items[1].status,
+            AiChatMessageStatus::Streaming
+        ));
 
         service.delete_group(&group.id).await.expect("delete group");
         assert_eq!(
@@ -3900,7 +4235,7 @@ mod tests {
             .await
             .expect("list messages");
 
-        assert_eq!(messages.len(), 2);
+        assert_eq!(messages.items.len(), 2);
         assert_eq!(regeneration_user.id, user.id);
         assert_eq!(regeneration_assistant.id, assistant.id);
         assert_eq!(regeneration_assistant.content, "");

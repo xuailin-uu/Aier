@@ -1,5 +1,9 @@
 import { Channel } from "@tauri-apps/api/core";
-import { useQuery } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   Bot,
   Braces,
@@ -27,6 +31,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -86,6 +91,15 @@ import { CurrentResponseToc, UserMessageLineNav } from "./ConversationNavigation
 import { inferAttachmentMediaType } from "./attachment-media-type";
 import { messageAnchorId } from "./chat-navigation";
 import {
+  appendCachedMessages,
+  emptyMessagePages,
+  mapCachedMessages,
+  messageQueryKey,
+  trimCachedMessagePages,
+  upsertCachedMessage,
+  type MessagePages,
+} from "./message-cache";
+import {
   composerCommand,
   composerCommandQuery,
   matchingComposerCommands,
@@ -119,15 +133,16 @@ import {
   commands,
   type AiChatAttachment,
   type AiChatConversation,
+  type AiChatConversationCursor,
   type AiChatGroup,
   type AiChatGenerationKind,
   type AiChatMessage,
+  type AiChatMessagePage,
   type AiChatStreamEvent,
   type AiChatTask,
   type AiModel,
 } from "../../lib/ipc/bindings";
 
-type ChatSession = AiChatConversation & { messages: AiChatMessage[] };
 type DraftAttachment = {
   localId: string;
   file: File;
@@ -149,6 +164,12 @@ const maxChatAttachments = 8;
 const maxChatAttachmentBytes = 40 * 1024 * 1024;
 const maxImageEditAttachments = 4;
 const maxImageEditAttachmentBytes = 20 * 1024 * 1024;
+const messagePageSize = 30;
+const conversationPageSize = 50;
+const messageCacheTimeMs = 10 * 60 * 1_000;
+const maxCachedConversations = 5;
+const maxCachedPagesPerConversation = 5;
+
 const maxFileBytes = 5 * 1024 * 1024;
 const attachmentWarningRatio = 0.8;
 const maxExtraBodySelectionScopes = 64;
@@ -163,7 +184,6 @@ const acceptedText = new Set([
   "application/javascript",
   "application/yaml",
 ]);
-const emptyMessages: readonly AiChatMessage[] = [];
 
 function dateTimeLabel(value: string): string {
   const date = new Date(value);
@@ -455,10 +475,6 @@ function StoredMessageAttachmentCard({
   );
 }
 
-function backendSession(value: AiChatConversation, messages: AiChatMessage[] = []): ChatSession {
-  return { ...value, messages };
-}
-
 function emptyUsage() {
   return { inputTokens: null, outputTokens: null, contextLimit: null, trimmedTurns: 0 };
 }
@@ -474,8 +490,13 @@ function isCancellationError(error: unknown): boolean {
 }
 
 export function AiChatPage() {
+  const queryClient = useQueryClient();
   const [groups, setGroups] = useState<AiChatGroup[]>([]);
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [sessions, setSessions] = useState<AiChatConversation[]>([]);
+  const [conversationNextCursor, setConversationNextCursor] =
+    useState<AiChatConversationCursor | null>(null);
+  const [conversationHasMore, setConversationHasMore] = useState(false);
+  const [loadingMoreConversations, setLoadingMoreConversations] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [activeCommandId, setActiveCommandId] = useState<ComposerCommandId | null>(null);
@@ -494,14 +515,16 @@ export function AiChatPage() {
   const [extraBodySelectionsByScope, setExtraBodySelectionsByScope] = useState<Record<string, ExtraBodySelectionState>>({});
   const [conversationStage, setConversationStage] = useState<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const loadEarlierRef = useRef<HTMLDivElement>(null);
+  const pendingScrollAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const attachmentsRef = useRef<DraftAttachment[]>([]);
   const pendingRef = useRef<Record<string, PendingMessage>>({});
   const pendingStopConversationIdsRef = useRef<Set<string>>(new Set());
   const stoppedTaskIdsRef = useRef<Set<string>>(new Set());
   const activeTasksRef = useRef<Record<string, AiChatTask>>({});
-  const loadedConversationIdsRef = useRef<Set<string>>(new Set());
-  const conversationLoadPromisesRef = useRef<Map<string, Promise<void>>>(new Map());
+  const conversationPageLoadingRef = useRef(false);
   const pendingTextUpdatesRef = useRef<Map<string, PendingTextUpdate>>(new Map());
+  const recentConversationIdsRef = useRef<string[]>([]);
   const streamRenderFrameRef = useRef<number | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
@@ -512,7 +535,6 @@ export function AiChatPage() {
   const setLastActiveConversationId = useAiChatSidebarStore(
     (state) => state.setLastActiveConversationId,
   );
-  const reconcileSidebar = useAiChatSidebarStore((state) => state.reconcile);
   const removeConversationMetadata = useAiChatSidebarStore((state) => state.removeConversation);
 
   const modelsQuery = useQuery({
@@ -525,6 +547,28 @@ export function AiChatPage() {
   );
   const groupedModels = useMemo(() => groupModelsByProvider(chatModels), [chatModels]);
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
+  const messagesQuery = useInfiniteQuery({
+    queryKey: messageQueryKey(selectedId ?? "none"),
+    enabled: Boolean(selectedId),
+    initialPageParam: null as number | null,
+    queryFn: async ({ pageParam }): Promise<AiChatMessagePage> =>
+      commandData(
+        commands.listAiChatMessages({
+          conversationId: selectedId ?? "",
+          beforeSequence: pageParam,
+          limit: messagePageSize,
+        }),
+      ),
+    getPreviousPageParam: (firstPage) =>
+      firstPage.hasMore ? firstPage.nextBeforeSequence ?? undefined : undefined,
+    getNextPageParam: () => undefined,
+    staleTime: 5 * 60 * 1_000,
+    gcTime: messageCacheTimeMs,
+  });
+  const selectedMessages = useMemo(
+    () => messagesQuery.data?.pages.flatMap((page) => page.items) ?? [],
+    [messagesQuery.data],
+  );
   const model =
     chatModels.find((candidate) => candidate.id === selected?.modelConfigId) ??
     chatModels.find((candidate) => candidate.isDefault) ??
@@ -589,6 +633,27 @@ export function AiChatPage() {
   }, [selectedId]);
 
   useEffect(() => {
+    if (!selectedId) return;
+    const previousConversationId = recentConversationIdsRef.current[0];
+    if (previousConversationId && previousConversationId !== selectedId) {
+      trimCachedMessagePages(
+        queryClient,
+        previousConversationId,
+        maxCachedPagesPerConversation,
+      );
+    }
+    const recent = [
+      selectedId,
+      ...recentConversationIdsRef.current.filter((conversationId) => conversationId !== selectedId),
+    ];
+    const evicted = recent.slice(maxCachedConversations);
+    recentConversationIdsRef.current = recent.slice(0, maxCachedConversations);
+    for (const conversationId of evicted) {
+      queryClient.removeQueries({ queryKey: messageQueryKey(conversationId), exact: true });
+    }
+  }, [queryClient, selectedId]);
+
+  useEffect(() => {
     if (!commandMenuOpen) {
       setSelectedCommandId(null);
       return;
@@ -625,53 +690,53 @@ export function AiChatPage() {
   const replaceConversation = useCallback((updated: AiChatConversation) => {
     setSessions((current) =>
       current.map((session) =>
-        session.id === updated.id ? backendSession(updated, session.messages) : session,
+        session.id === updated.id ? updated : session,
       ),
     );
   }, []);
 
-  const loadMessages = useCallback((conversationId: string, beforeSequence?: number) => {
-    const load = async () => {
-      const messages = await commandData(
-        commands.listAiChatMessages({
-          conversationId,
-          beforeSequence: beforeSequence ?? null,
-          limit: 100,
-        }),
-      );
-      if (beforeSequence === undefined) {
-        loadedConversationIdsRef.current.add(conversationId);
-      }
-      setSessions((current) =>
-        current.map((session) => {
-          if (session.id !== conversationId) return session;
-          if (beforeSequence === undefined) return { ...session, messages };
-          const known = new Set(session.messages.map((message) => message.id));
-          return {
-            ...session,
-            messages: [...messages.filter((message) => !known.has(message.id)), ...session.messages],
-          };
-        }),
-      );
-    };
-    if (beforeSequence !== undefined) return load();
-    if (loadedConversationIdsRef.current.has(conversationId)) return Promise.resolve();
-    const existing = conversationLoadPromisesRef.current.get(conversationId);
-    if (existing) return existing;
-    const request = load().finally(() => {
-      conversationLoadPromisesRef.current.delete(conversationId);
-    });
-    conversationLoadPromisesRef.current.set(conversationId, request);
-    return request;
+  const refreshConversations = useCallback(async () => {
+    const page = await commandData(
+      commands.listAiChatConversations({
+        cursor: null,
+        includeConversationId: selectedIdRef.current,
+        limit: conversationPageSize,
+      }),
+    );
+    setSessions(page.included ? [...page.items, page.included] : page.items);
+    setConversationNextCursor(page.nextCursor);
+    setConversationHasMore(page.hasMore);
   }, []);
 
-  const refreshConversations = useCallback(async () => {
-    const latest = await commandData(commands.listAiChatConversations());
-    setSessions((current) => {
-      const messages = new Map(current.map((session) => [session.id, session.messages]));
-      return latest.map((session) => backendSession(session, messages.get(session.id) ?? []));
-    });
-  }, []);
+  const loadMoreConversations = useCallback(async () => {
+    if (
+      conversationPageLoadingRef.current ||
+      !conversationHasMore ||
+      !conversationNextCursor
+    ) return;
+    conversationPageLoadingRef.current = true;
+    setLoadingMoreConversations(true);
+    try {
+      const page = await commandData(
+        commands.listAiChatConversations({
+          cursor: conversationNextCursor,
+          includeConversationId: null,
+          limit: conversationPageSize,
+        }),
+      );
+      setSessions((current) => {
+        const known = new Set(current.map((session) => session.id));
+        return [...current, ...page.items.filter((session) => !known.has(session.id))];
+      });
+      setConversationNextCursor(page.nextCursor);
+      setConversationHasMore(page.hasMore);
+    } catch (error) {
+      setNotice(errorMessage(error));
+    } finally {
+      conversationPageLoadingRef.current = false;
+      setLoadingMoreConversations(false);
+    }
+  }, [conversationHasMore, conversationNextCursor]);
 
   const releaseActiveTask = useCallback((conversationId: string) => {
     setActiveTasks((current) => {
@@ -699,23 +764,20 @@ export function AiChatPage() {
     pendingTextUpdatesRef.current.delete(conversationId);
     delete pendingRef.current[conversationId];
     const updatedAt = new Date().toISOString();
+    mapCachedMessages(queryClient, conversationId, (message) =>
+      message.role === "assistant" && message.status === "streaming"
+        ? { ...message, status: "cancelled", updatedAt }
+        : message,
+    );
     setSessions((current) =>
       current.map((session) =>
         session.id === conversationId
-          ? {
-              ...session,
-              messages: session.messages.map((message) =>
-                message.role === "assistant" && message.status === "streaming"
-                  ? { ...message, status: "cancelled", updatedAt }
-                  : message,
-              ),
-              updatedAt,
-            }
+          ? { ...session, updatedAt }
           : session,
       ),
     );
     releaseActiveTask(conversationId);
-  }, [releaseActiveTask]);
+  }, [queryClient, releaseActiveTask]);
 
   const flushPendingTextUpdates = useCallback(() => {
     if (streamRenderFrameRef.current !== null) {
@@ -725,27 +787,18 @@ export function AiChatPage() {
     const updates = pendingTextUpdatesRef.current;
     if (updates.size === 0) return;
     pendingTextUpdatesRef.current = new Map();
-    setSessions((current) =>
-      current.map((session) => {
-        const update = updates.get(session.id);
-        if (!update) return session;
-        return {
-          ...session,
-          messages: session.messages.map((message) =>
-            message.id === update.assistantMessageId
-              ? {
-                  ...message,
-                  content: update.snapshot
-                    ? update.content
-                    : message.content + update.content,
-                  status: "streaming",
-                }
-              : message,
-          ),
-        };
-      }),
-    );
-  }, []);
+    for (const [conversationId, update] of updates) {
+      mapCachedMessages(queryClient, conversationId, (message) =>
+        message.id === update.assistantMessageId
+          ? {
+              ...message,
+              content: update.snapshot ? update.content : message.content + update.content,
+              status: "streaming",
+            }
+          : message,
+      );
+    }
+  }, [queryClient]);
 
   const scheduleTextUpdate = useCallback((
     conversationId: string,
@@ -792,43 +845,55 @@ export function AiChatPage() {
           });
       }
       const pending = pendingRef.current[conversationId];
+      const cached = queryClient.getQueryData<MessagePages>(messageQueryKey(conversationId));
+      const knownMessages = cached?.pages.flatMap((page) => page.items) ?? [];
+      let nextSequence = knownMessages.reduce(
+        (maximum, message) => Math.max(maximum, message.sequence),
+        -1,
+      ) + 1;
+      const now = new Date().toISOString();
+      const additions: AiChatMessage[] = [];
+      if (pending && !knownMessages.some((message) => message.id === payload.task.userMessageId)) {
+        additions.push({
+          id: payload.task.userMessageId,
+          conversationId,
+          sequence: nextSequence++,
+          role: "user",
+          status: "completed",
+          generationKind: pending.generationKind,
+          content: pending.content,
+          attachments: pending.attachments,
+          usage: emptyUsage(),
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      if (!knownMessages.some((message) => message.id === payload.task.assistantMessageId)) {
+        additions.push({
+          id: payload.task.assistantMessageId,
+          conversationId,
+          sequence: nextSequence++,
+          role: "assistant",
+          status: "streaming",
+          generationKind: payload.task.generationKind,
+          content: "",
+          attachments: [],
+          usage: emptyUsage(),
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      appendCachedMessages(queryClient, conversationId, additions);
       setSessions((current) =>
-        current.map((session) => {
-          if (session.id !== conversationId) return session;
-          const now = new Date().toISOString();
-          const next = [...session.messages];
-          if (pending && !next.some((message) => message.id === payload.task.userMessageId)) {
-            next.push({
-              id: payload.task.userMessageId,
-              conversationId,
-              sequence: next.length,
-              role: "user",
-              status: "completed",
-              generationKind: pending.generationKind,
-              content: pending.content,
-              attachments: pending.attachments,
-              usage: emptyUsage(),
-              createdAt: now,
-              updatedAt: now,
-            });
-          }
-          if (!next.some((message) => message.id === payload.task.assistantMessageId)) {
-            next.push({
-              id: payload.task.assistantMessageId,
-              conversationId,
-              sequence: next.length,
-              role: "assistant",
-              status: "streaming",
-              generationKind: payload.task.generationKind,
-              content: "",
-              attachments: [],
-              usage: emptyUsage(),
-              createdAt: now,
-              updatedAt: now,
-            });
-          }
-          return { ...session, messages: next, updatedAt: now };
-        }),
+        current.map((session) =>
+          session.id === conversationId
+            ? {
+                ...session,
+                messageCount: Math.max(session.messageCount, nextSequence),
+                updatedAt: now,
+              }
+            : session,
+        ),
       );
       return;
     }
@@ -851,17 +916,8 @@ export function AiChatPage() {
       if (!task || task.taskId !== event.taskId) return;
       const assistantId = task.assistantMessageId;
       if (!assistantId) return;
-      setSessions((current) =>
-        current.map((session) =>
-          session.id === conversationId
-            ? {
-                ...session,
-                messages: session.messages.map((message) =>
-                  message.id === assistantId ? { ...message, usage: payload.usage } : message,
-                ),
-              }
-            : session,
-        ),
+      mapCachedMessages(queryClient, conversationId, (message) =>
+        message.id === assistantId ? { ...message, usage: payload.usage } : message,
       );
       return;
     }
@@ -869,16 +925,12 @@ export function AiChatPage() {
       if (activeTasksRef.current[conversationId]?.taskId !== event.taskId) return;
       pendingTextUpdatesRef.current.delete(conversationId);
       pendingStopConversationIdsRef.current.delete(conversationId);
+      upsertCachedMessage(queryClient, conversationId, payload.message);
       setSessions((current) =>
         current.map((session) =>
           session.id === conversationId
             ? {
                 ...session,
-                messages: session.messages.some((message) => message.id === payload.message.id)
-                  ? session.messages.map((message) =>
-                      message.id === payload.message.id ? payload.message : message,
-                    )
-                  : [...session.messages, payload.message],
                 updatedAt: payload.message.updatedAt,
               }
             : session,
@@ -894,16 +946,8 @@ export function AiChatPage() {
       pendingStopConversationIdsRef.current.delete(conversationId);
       setNotice(payload.message);
       const failedAssistantId = activeTasksRef.current[conversationId]?.assistantMessageId;
-      setSessions((current) =>
-        current.map((session) => {
-          if (session.id !== conversationId) return session;
-          return {
-            ...session,
-            messages: session.messages.map((message) =>
-              message.id === failedAssistantId ? { ...message, status: "failed" } : message,
-            ),
-          };
-        }),
+      mapCachedMessages(queryClient, conversationId, (message) =>
+        message.id === failedAssistantId ? { ...message, status: "failed" } : message,
       );
       delete pendingRef.current[conversationId];
       releaseActiveTask(conversationId);
@@ -916,17 +960,34 @@ export function AiChatPage() {
         ),
       );
     }
-  }, [flushPendingTextUpdates, releaseActiveTask, scheduleTextUpdate, settleCancelledTask]);
+  }, [
+    flushPendingTextUpdates,
+    queryClient,
+    releaseActiveTask,
+    scheduleTextUpdate,
+    settleCancelledTask,
+  ]);
 
   useEffect(() => {
     void Promise.all([
       commandData(commands.listAiChatGroups()),
-      commandData(commands.listAiChatConversations()),
+      commandData(
+        commands.listAiChatConversations({
+          cursor: null,
+          includeConversationId:
+            useAiChatSidebarStore.getState().lastActiveConversationId,
+          limit: conversationPageSize,
+        }),
+      ),
     ])
-      .then(([nextGroups, nextSessions]) => {
+      .then(([nextGroups, conversationPage]) => {
+        const nextSessions = conversationPage.included
+          ? [...conversationPage.items, conversationPage.included]
+          : conversationPage.items;
         setGroups(nextGroups);
-        setSessions(nextSessions.map((session) => backendSession(session)));
-        reconcileSidebar(nextGroups, nextSessions);
+        setSessions(nextSessions);
+        setConversationNextCursor(conversationPage.nextCursor);
+        setConversationHasMore(conversationPage.hasMore);
         const current = selectedIdRef.current;
         const restored = current && nextSessions.some((session) => session.id === current)
           ? current
@@ -939,24 +1000,16 @@ export function AiChatPage() {
         setLastActiveConversationId(restored);
       })
       .catch((error) => setNotice(errorMessage(error)));
-  }, [reconcileSidebar, setLastActiveConversationId]);
+  }, [setLastActiveConversationId]);
 
   useEffect(() => {
-    if (!selectedId) return;
+    if (!selectedId || !messagesQuery.isSuccess) return;
     let cancelled = false;
     const channel = new Channel<AiChatStreamEvent>();
     channel.onmessage = (event) => {
       if (!cancelled) handleStreamEvent(event);
     };
     void (async () => {
-      try {
-        await loadMessages(selectedId);
-        if (cancelled) return;
-      } catch (error) {
-        if (!cancelled) setNotice(errorMessage(error));
-        return;
-      }
-      if (cancelled) return;
       try {
         const task = await commandData(
           commands.subscribeAiChatTask({ conversationId: selectedId }, channel),
@@ -970,15 +1023,20 @@ export function AiChatPage() {
         // release the local task and refresh any final message state.
         if (cancelled) return;
         releaseActiveTask(selectedId);
-        loadedConversationIdsRef.current.delete(selectedId);
-        await loadMessages(selectedId).catch(() => undefined);
+        await queryClient.invalidateQueries({ queryKey: messageQueryKey(selectedId) });
       }
     })();
     return () => {
       cancelled = true;
       channel.onmessage = () => undefined;
     };
-  }, [handleStreamEvent, loadMessages, releaseActiveTask, selectedId]);
+  }, [
+    handleStreamEvent,
+    messagesQuery.isSuccess,
+    queryClient,
+    releaseActiveTask,
+    selectedId,
+  ]);
 
   const clearDraftAttachments = useCallback((removeRemote: boolean) => {
     const current = attachmentsRef.current;
@@ -995,7 +1053,9 @@ export function AiChatPage() {
     setAttachments([]);
   }, []);
 
-  const createSession = useCallback(async (groupId: string | null): Promise<ChatSession | null> => {
+  const createSession = useCallback(async (
+    groupId: string | null,
+  ): Promise<AiChatConversation | null> => {
     if (creatingSessionRef.current) return null;
     creatingSessionRef.current = true;
     setCreatingSession(true);
@@ -1010,8 +1070,8 @@ export function AiChatPage() {
             chatModels.find((candidate) => candidate.isDefault)?.id ?? chatModels[0]?.id ?? null,
         }),
       );
-      const session = backendSession(created);
-      loadedConversationIdsRef.current.add(session.id);
+      const session = created;
+      queryClient.setQueryData<MessagePages>(messageQueryKey(session.id), emptyMessagePages());
       setSessions((current) => [session, ...current]);
       selectedIdRef.current = session.id;
       setSelectedId(session.id);
@@ -1025,11 +1085,17 @@ export function AiChatPage() {
       creatingSessionRef.current = false;
       setCreatingSession(false);
     }
-  }, [chatModels, clearDraftAttachments, setLastActiveConversationId]);
+  }, [chatModels, clearDraftAttachments, queryClient, setLastActiveConversationId]);
 
-  const selectSession = (conversationId: string) => {
+  const selectSession = (conversation: AiChatConversation) => {
+    const conversationId = conversation.id;
     if (conversationId === selectedId) return;
     clearDraftAttachments(true);
+    setSessions((current) =>
+      current.some((session) => session.id === conversationId)
+        ? current
+        : [conversation, ...current],
+    );
     selectedIdRef.current = conversationId;
     setSelectedId(conversationId);
     setLastActiveConversationId(conversationId);
@@ -1040,11 +1106,12 @@ export function AiChatPage() {
     replaceConversation(
       await commandData(commands.renameAiChatConversation({ conversationId: session.id, title })),
     );
+    void refreshConversations().catch((error) => setNotice(errorMessage(error)));
   };
 
   const deleteSession = async (session: AiChatConversation) => {
     await commandData(commands.deleteAiChatConversation({ conversationId: session.id }));
-    loadedConversationIdsRef.current.delete(session.id);
+    queryClient.removeQueries({ queryKey: messageQueryKey(session.id), exact: true });
     removeConversationMetadata(session.id);
     const remaining = sessions.filter((item) => item.id !== session.id);
     setSessions((current) => current.filter((item) => item.id !== session.id));
@@ -1085,6 +1152,7 @@ export function AiChatPage() {
       commands.setAiChatConversationPinned({ conversationId: session.id, isPinned }),
     );
     replaceConversation(updated);
+    void refreshConversations().catch((error) => setNotice(errorMessage(error)));
     return updated;
   };
 
@@ -1096,6 +1164,7 @@ export function AiChatPage() {
       commands.moveAiChatConversation({ conversationId: session.id, groupId }),
     );
     replaceConversation(updated);
+    void refreshConversations().catch((error) => setNotice(errorMessage(error)));
     return updated;
   };
 
@@ -1114,6 +1183,7 @@ export function AiChatPage() {
           }),
         ),
       );
+      void refreshConversations().catch((error) => setNotice(errorMessage(error)));
       setModelMenuOpen(false);
     } catch (error) {
       setNotice(errorMessage(error));
@@ -1251,14 +1321,11 @@ export function AiChatPage() {
     channel.onmessage = handleStreamEvent;
     setStartingConversationId(selected.id);
     setNotice(null);
-    setSessions((current) => current.map((session) => session.id === selected.id
-      ? {
-          ...session,
-          messages: session.messages.map((candidate) => candidate.id === message.id
-            ? { ...candidate, content: "", status: "streaming", usage: emptyUsage() }
-            : candidate),
-        }
-      : session));
+    mapCachedMessages(queryClient, selected.id, (candidate) =>
+      candidate.id === message.id
+        ? { ...candidate, content: "", status: "streaming", usage: emptyUsage() }
+        : candidate,
+    );
     try {
       const task = await commandData(commands.startAiChatGeneration({
         conversationId: selected.id,
@@ -1290,9 +1357,9 @@ export function AiChatPage() {
       if (isCancellationError(error)) {
         settleCancelledTask(selected.id, undefined, original.id);
       } else {
-        setSessions((current) => current.map((session) => session.id === selected.id
-          ? { ...session, messages: session.messages.map((candidate) => candidate.id === original.id ? original : candidate) }
-          : session));
+        mapCachedMessages(queryClient, selected.id, (candidate) =>
+          candidate.id === original.id ? original : candidate,
+        );
         setNotice(errorMessage(error));
       }
     }
@@ -1469,20 +1536,61 @@ export function AiChatPage() {
   };
 
   const usageMessage = selected
-    ? [...selected.messages].reverse().find(
+    ? [...selectedMessages].reverse().find(
         (message) => message.role === "assistant" && usedMessageTokens(message) !== null,
       )
     : undefined;
   const usedTokens = usageMessage ? usedMessageTokens(usageMessage) ?? 0 : 0;
   const contextLimit = model?.config.contextWindow ?? usageMessage?.usage.contextLimit ?? null;
-  const firstSequence = selected?.messages[0]?.sequence ?? 0;
-  const selectedMessages = selected?.messages ?? emptyMessages;
   const latestAssistantMessageId = selected
-    ? [...selected.messages].reverse().find((message) => message.role === "assistant")?.id ?? null
+    ? [...selectedMessages].reverse().find((message) => message.role === "assistant")?.id ?? null
     : null;
   const conversationViewport = conversationStage?.querySelector<HTMLElement>(
     ".ai-element-conversation__viewport",
   ) ?? null;
+  const loadEarlierMessages = useCallback(async () => {
+    if (
+      !conversationViewport ||
+      !messagesQuery.hasPreviousPage ||
+      messagesQuery.isFetchingPreviousPage
+    ) return;
+    pendingScrollAnchorRef.current = {
+      scrollHeight: conversationViewport.scrollHeight,
+      scrollTop: conversationViewport.scrollTop,
+    };
+    try {
+      await messagesQuery.fetchPreviousPage();
+    } catch (error) {
+      pendingScrollAnchorRef.current = null;
+      setNotice(errorMessage(error));
+    }
+  }, [
+    conversationViewport,
+    messagesQuery.fetchPreviousPage,
+    messagesQuery.hasPreviousPage,
+    messagesQuery.isFetchingPreviousPage,
+  ]);
+
+  useLayoutEffect(() => {
+    const anchor = pendingScrollAnchorRef.current;
+    if (!anchor || !conversationViewport) return;
+    conversationViewport.scrollTop =
+      anchor.scrollTop + conversationViewport.scrollHeight - anchor.scrollHeight;
+    pendingScrollAnchorRef.current = null;
+  }, [conversationViewport, selectedMessages.length]);
+
+  useEffect(() => {
+    const sentinel = loadEarlierRef.current;
+    if (!sentinel || !conversationViewport || !messagesQuery.hasPreviousPage) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) void loadEarlierMessages();
+      },
+      { root: conversationViewport, rootMargin: "200px 0px 0px", threshold: 0 },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [conversationViewport, loadEarlierMessages, messagesQuery.hasPreviousPage]);
   return (
     <div className={`ai-chat-workspace${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}>
       <AiChatSidebar
@@ -1495,7 +1603,10 @@ export function AiChatPage() {
           ...(startingConversationId ? [startingConversationId] : []),
         ])}
         creatingConversation={creatingSession}
+        hasMoreConversations={conversationHasMore}
+        loadingMoreConversations={loadingMoreConversations}
         onSelect={selectSession}
+        onLoadMoreConversations={loadMoreConversations}
         onCreateConversation={createSession}
         onRenameConversation={renameSession}
         onDeleteConversation={deleteSession}
@@ -1531,11 +1642,34 @@ export function AiChatPage() {
               scrollRoot={conversationViewport}
             />
           </aside>
-          <Conversation className="ai-chat-conversation" aria-live="polite">
+          {selected && messagesQuery.isPending ? (
+            <div className="ai-chat-conversation ai-chat-conversation--loading" role="status">
+              <LoaderCircle className="is-spinning" size={18} aria-hidden="true" />
+              正在加载最新消息…
+            </div>
+          ) : (
+          <Conversation
+            key={selectedId ?? "empty"}
+            className="ai-chat-conversation"
+            initial="instant"
+            resize="smooth"
+            aria-live="polite"
+          >
             <ConversationContent scrollClassName="ai-element-conversation__viewport">
-              {selected && firstSequence > 0 && (
-                <button className="ai-chat-load-earlier" type="button" onClick={() => void loadMessages(selected.id, firstSequence)}>
-                  加载更早消息
+              {selected && messagesQuery.hasPreviousPage && (
+                <div className="ai-chat-load-earlier" ref={loadEarlierRef} aria-live="polite">
+                  {messagesQuery.isFetchingPreviousPage && (
+                    <><LoaderCircle className="is-spinning" size={14} />正在加载更早消息…</>
+                  )}
+                </div>
+              )}
+              {selected && messagesQuery.isError && (
+                <button
+                  className="ai-chat-load-earlier"
+                  type="button"
+                  onClick={() => void messagesQuery.refetch()}
+                >
+                  消息加载失败，点击重试
                 </button>
               )}
               {!selected ? (
@@ -1544,14 +1678,14 @@ export function AiChatPage() {
                   icon={<Sparkles size={28} />}
                   title="开始一个新对话"
                 />
-              ) : selected.messages.length === 0 && startingConversationId !== selected.id ? (
+              ) : selectedMessages.length === 0 && startingConversationId !== selected.id ? (
                 <ConversationEmptyState
                   description="可上传图片、文本或代码文件，模型工具会按配置自动启用。"
                   icon={<Bot size={28} />}
                   title="有什么可以帮你？"
                 />
               ) : (
-                selected.messages.map((message) => {
+                selectedMessages.map((message) => {
                   const generatedImage =
                     message.role === "assistant" &&
                     message.generationKind === "imageGeneration";
@@ -1638,6 +1772,7 @@ export function AiChatPage() {
             </ConversationContent>
             <ConversationScrollButton />
           </Conversation>
+          )}
           <aside className="ai-chat-navigation-rail ai-chat-navigation-rail--toc">
             <CurrentResponseToc
               messages={selectedMessages}

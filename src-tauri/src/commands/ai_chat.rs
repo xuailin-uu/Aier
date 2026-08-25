@@ -37,8 +37,9 @@ pub async fn delete_ai_chat_group(
 #[specta::specta]
 pub async fn list_ai_chat_conversations(
     state: State<'_, AppState>,
-) -> AppResult<Vec<AiChatConversation>> {
-    state.ai_chat.conversations().await
+    request: ListAiChatConversationsRequest,
+) -> AppResult<AiChatConversationPage> {
+    state.ai_chat.conversation_page(request).await
 }
 #[tauri::command]
 #[specta::specta]
@@ -152,7 +153,7 @@ pub async fn delete_ai_chat_conversation(
 pub async fn list_ai_chat_messages(
     state: State<'_, AppState>,
     request: ListAiChatMessagesRequest,
-) -> AppResult<Vec<AiChatMessage>> {
+) -> AppResult<AiChatMessagePage> {
     state.ai_chat.messages(request).await
 }
 #[tauri::command]

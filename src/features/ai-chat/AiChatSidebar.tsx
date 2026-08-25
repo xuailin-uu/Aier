@@ -49,6 +49,7 @@ import {
   useState,
   type CSSProperties,
   type FormEvent,
+  type UIEvent,
 } from "react";
 import { AlertDialog, Dialog } from "radix-ui";
 
@@ -166,7 +167,10 @@ export type AiChatSidebarProps = {
   selectedId: string | null;
   activeConversationIds: ReadonlySet<string>;
   creatingConversation: boolean;
-  onSelect: (conversationId: string) => void;
+  hasMoreConversations: boolean;
+  loadingMoreConversations: boolean;
+  onSelect: (conversation: AiChatConversation) => void;
+  onLoadMoreConversations: () => Promise<void>;
   onCreateConversation: (groupId: string | null) => Promise<AiChatConversation | null>;
   onRenameConversation: (conversation: AiChatConversation, title: string) => Promise<void>;
   onDeleteConversation: (conversation: AiChatConversation) => Promise<void>;
@@ -219,7 +223,10 @@ export function AiChatSidebar({
   selectedId,
   activeConversationIds,
   creatingConversation,
+  hasMoreConversations,
+  loadingMoreConversations,
   onSelect,
+  onLoadMoreConversations,
   onCreateConversation,
   onRenameConversation,
   onDeleteConversation,
@@ -295,6 +302,24 @@ export function AiChatSidebar({
     () => sortConversationGroups(groups, pinnedGroupIds),
     [groups, pinnedGroupIds],
   );
+  const conversationBuckets = useMemo(() => {
+    const byGroup = new Map<string, AiChatConversation[]>();
+    const ungrouped: AiChatConversation[] = [];
+    const pinned: AiChatConversation[] = [];
+    for (const conversation of conversations) {
+      if (conversation.isPinned) {
+        pinned.push(conversation);
+      } else if (conversation.groupId) {
+        const values = byGroup.get(conversation.groupId) ?? [];
+        values.push(conversation);
+        byGroup.set(conversation.groupId, values);
+      } else {
+        ungrouped.push(conversation);
+      }
+    }
+    pinned.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+    return { byGroup, pinned, ungrouped };
+  }, [conversations]);
   const normalizedSearch = search.trim();
   const searchMode = normalizedSearch.length > 0;
   const searchResults = useMemo(() => {
@@ -304,11 +329,14 @@ export function AiChatSidebar({
     );
     const backend = debouncedSearch === normalizedSearch ? (backendSearch.data ?? []) : [];
     const orderedIds = [...backend.map((conversation) => conversation.id), ...local.map((conversation) => conversation.id)];
+    const resultById = new Map(
+      [...local, ...backend].map((conversation) => [conversation.id, conversation]),
+    );
     return [...new Set(orderedIds)].flatMap((id) => {
-      const conversation = conversationsById.get(id);
+      const conversation = resultById.get(id);
       return conversation ? [conversation] : [];
     });
-  }, [backendSearch.data, conversations, conversationsById, debouncedSearch, groupsById, modelsById, normalizedSearch, searchMode]);
+  }, [backendSearch.data, conversations, debouncedSearch, groupsById, modelsById, normalizedSearch, searchMode]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -329,10 +357,20 @@ export function AiChatSidebar({
   const rows = useMemo<SidebarRow[]>(() => {
     const result: SidebarRow[] = [];
     if (searchMode) {
-      const ungrouped = searchResults.filter((conversation) => !conversation.groupId);
+      const ungrouped: AiChatConversation[] = [];
+      const byGroup = new Map<string, AiChatConversation[]>();
+      for (const conversation of searchResults) {
+        if (!conversation.groupId) {
+          ungrouped.push(conversation);
+          continue;
+        }
+        const values = byGroup.get(conversation.groupId) ?? [];
+        values.push(conversation);
+        byGroup.set(conversation.groupId, values);
+      }
       result.push(...ungrouped.map((conversation) => ({ kind: "conversation" as const, id: `conversation:${conversation.id}`, conversation, depth: 0 as const })));
       for (const group of sortedGroups) {
-        const values = searchResults.filter((conversation) => conversation.groupId === group.id);
+        const values = byGroup.get(group.id) ?? [];
         if (!values.length) continue;
         result.push({ kind: "group", id: `search-group:${group.id}`, group, expanded: true, searchContext: true });
         result.push(...values.map((conversation) => ({ kind: "conversation" as const, id: `conversation:${conversation.id}`, conversation, depth: 1 as const })));
@@ -342,7 +380,7 @@ export function AiChatSidebar({
     }
 
     const ungrouped = orderConversations(
-      conversations.filter((conversation) => !conversation.isPinned && !conversation.groupId),
+      conversationBuckets.ungrouped,
       conversationOrders[ungroupedContainerId],
     );
     if (draggedId) result.push({ kind: "ungroupedDrop", id: "ungrouped-drop" });
@@ -351,7 +389,7 @@ export function AiChatSidebar({
       result.push({ kind: "section", id: section.id, title: section.label, count: section.sessions.length, showCount: false, expanded, dateSectionId: section.id, toggleable: true, dropGroupId: null });
       if (expanded) result.push(...section.sessions.map((conversation) => ({ kind: "conversation" as const, id: `conversation:${conversation.id}`, conversation, depth: 0 as const })));
     }
-    const pinned = conversations.filter((conversation) => conversation.isPinned).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+    const pinned = conversationBuckets.pinned;
     if (pinned.length) {
       const expanded = expandedDates.pinned ?? true;
       result.push({ kind: "section", id: "section:pinned", title: "置顶", count: pinned.length, showCount: true, expanded, dateSectionId: "pinned", toggleable: true });
@@ -360,7 +398,7 @@ export function AiChatSidebar({
     result.push({ kind: "groupsHeading", id: "groups-heading" });
     for (const group of sortedGroups) {
       const values = orderConversations(
-        conversations.filter((conversation) => !conversation.isPinned && conversation.groupId === group.id),
+        conversationBuckets.byGroup.get(group.id) ?? [],
         conversationOrders[group.id],
       );
       const expanded = expandedGroups[group.id] ?? false;
@@ -369,7 +407,7 @@ export function AiChatSidebar({
     }
     if (!conversations.length) result.push({ kind: "empty", id: "conversation-empty", message: "还没有会话" });
     return result;
-  }, [backendSearch.isFetching, conversationOrders, conversations, draggedId, expandedDates, expandedGroups, searchMode, searchResults, sortedGroups]);
+  }, [backendSearch.isFetching, conversationBuckets, conversationOrders, conversations.length, draggedId, expandedDates, expandedGroups, searchMode, searchResults, sortedGroups]);
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -395,6 +433,14 @@ export function AiChatSidebar({
     estimateSize: (index) => rows[index]?.kind === "conversation" ? 34 : 32,
     overscan: 10,
   });
+  const virtualRows = virtualizer.getVirtualItems();
+  const handleConversationScroll = (event: UIEvent<HTMLDivElement>) => {
+    if (searchMode || loadingMoreConversations || !hasMoreConversations) return;
+    const element = event.currentTarget;
+    if (element.scrollHeight - element.scrollTop - element.clientHeight < 200) {
+      void onLoadMoreConversations();
+    }
+  };
   useLayoutEffect(() => {
     const element = scrollRef.current;
     if (!listVisible || !element) return;
@@ -693,10 +739,10 @@ export function AiChatSidebar({
         </button>
       </div>
       <DndContext sensors={sensors} collisionDetection={sidebarCollisionDetection} onDragStart={handleDragStart} onDragCancel={() => setDraggedId(null)} onDragEnd={(event) => void handleDragEnd(event)}>
-        <div className="ai-chat-sidebar__scroll" ref={scrollRef}>
+        <div className="ai-chat-sidebar__scroll" ref={scrollRef} onScroll={handleConversationScroll}>
           <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
             <div className="ai-chat-sidebar__virtual" style={{ height: virtualizer.getTotalSize() }}>
-              {virtualizer.getVirtualItems().map((virtualRow) => {
+              {virtualRows.map((virtualRow) => {
                 const row = rows[virtualRow.index];
                 if (!row) return null;
                 return (
@@ -714,7 +760,7 @@ export function AiChatSidebar({
                     ) : row.kind === "group" ? (
                       <GroupRow row={row} color={groupColors[row.group.id] ?? "none"} pinned={Boolean(pinnedGroups[row.group.id])} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={groupMenu(row.group)} onToggle={() => !row.searchContext && setGroupExpanded(row.group.id, !row.expanded)} />
                     ) : row.kind === "conversation" ? (
-                      <ConversationRow conversation={row.conversation} depth={row.depth} selected={row.conversation.id === selectedId} active={activeConversationIds.has(row.conversation.id)} disabled={dropBusy} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={conversationMenu(row.conversation)} onSelect={() => onSelect(row.conversation.id)} />
+                      <ConversationRow conversation={row.conversation} depth={row.depth} selected={row.conversation.id === selectedId} active={activeConversationIds.has(row.conversation.id)} disabled={dropBusy} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={conversationMenu(row.conversation)} onSelect={() => onSelect(row.conversation)} />
                     ) : row.kind === "ungroupedDrop" ? (
                       <UngroupedDropRow />
                     ) : (
@@ -725,6 +771,16 @@ export function AiChatSidebar({
               })}
             </div>
           </SortableContext>
+          {!searchMode && hasMoreConversations && (
+            <button
+              className="ai-chat-sidebar__load-more"
+              type="button"
+              disabled={loadingMoreConversations}
+              onClick={() => void onLoadMoreConversations()}
+            >
+              {loadingMoreConversations ? "正在加载…" : "加载更多会话"}
+            </button>
+          )}
         </div>
         <DragOverlay>{draggedConversation ? <div className="ai-chat-drag-overlay">{draggedConversation.title}</div> : null}</DragOverlay>
       </DndContext>

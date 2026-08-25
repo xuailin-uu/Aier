@@ -21,7 +21,7 @@ export const commands = {
 	createAiChatGroup: (request: CreateAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_group", { request })),
 	renameAiChatGroup: (request: RenameAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_group", { request })),
 	deleteAiChatGroup: (request: AiChatGroupIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_group", { request })),
-	listAiChatConversations: () => typedError<AiChatConversation[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_conversations")),
+	listAiChatConversations: (request: ListAiChatConversationsRequest) => typedError<AiChatConversationPage, AppErrorDto>(__TAURI_INVOKE("list_ai_chat_conversations", { request })),
 	searchAiChatConversations: (request: SearchAiChatConversationsRequest) => typedError<AiChatConversation[], AppErrorDto>(__TAURI_INVOKE("search_ai_chat_conversations", { request })),
 	createAiChatConversation: (request: CreateAiChatConversationRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_conversation", { request })),
 	renameAiChatConversation: (request: RenameAiChatConversationRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_conversation", { request })),
@@ -29,7 +29,7 @@ export const commands = {
 	setAiChatConversationPinned: (request: SetAiChatConversationPinnedRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_pinned", { request })),
 	setAiChatConversationModel: (request: SetAiChatConversationModelRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_model", { request })),
 	deleteAiChatConversation: (request: AiChatConversationIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_conversation", { request })),
-	listAiChatMessages: (request: ListAiChatMessagesRequest) => typedError<AiChatMessage[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_messages", { request })),
+	listAiChatMessages: (request: ListAiChatMessagesRequest) => typedError<AiChatMessagePage, AppErrorDto>(__TAURI_INVOKE("list_ai_chat_messages", { request })),
 	appendAiChatMessage: (request: AppendAiChatMessageRequest) => typedError<AiChatMessage, AppErrorDto>(__TAURI_INVOKE("append_ai_chat_message", { request })),
 	uploadAiChatAttachment: (request: UploadAiChatAttachmentRequest) => typedError<AiChatAttachment, AppErrorDto>(__TAURI_INVOKE("upload_ai_chat_attachment", { request })),
 	removeAiChatAttachment: (request: RemoveAiChatAttachmentRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("remove_ai_chat_attachment", { request })),
@@ -181,8 +181,21 @@ export type AiChatConversation = {
 	updatedAt: string,
 };
 
+export type AiChatConversationCursor = {
+	isPinned: boolean,
+	updatedAt: string,
+	id: string,
+};
+
 export type AiChatConversationIdRequest = {
 	conversationId: string,
+};
+
+export type AiChatConversationPage = {
+	items: AiChatConversation[],
+	included: AiChatConversation | null,
+	nextCursor: AiChatConversationCursor | null,
+	hasMore: boolean,
 };
 
 export type AiChatGenerationKind = "chat" | "imageGeneration";
@@ -211,6 +224,12 @@ export type AiChatMessage = {
 	usage: AiChatUsage,
 	createdAt: string,
 	updatedAt: string,
+};
+
+export type AiChatMessagePage = {
+	items: AiChatMessage[],
+	nextBeforeSequence: number | null,
+	hasMore: boolean,
 };
 
 export type AiChatMessageStatus = "streaming" | "completed" | "cancelled" | "failed";
@@ -801,6 +820,12 @@ export type GenerationDefaults = {
 };
 
 export type JsonValue = null | boolean | number | null | string | JsonValue[] | { [key in string]: JsonValue };
+
+export type ListAiChatConversationsRequest = {
+	cursor: AiChatConversationCursor | null,
+	includeConversationId: string | null,
+	limit: number,
+};
 
 export type ListAiChatMessagesRequest = {
 	conversationId: string,
