@@ -28,6 +28,7 @@ fn main() {
         "append_ai_chat_message",
         "upload_ai_chat_attachment",
         "remove_ai_chat_attachment",
+        "read_ai_chat_attachment",
         "start_ai_chat_generation",
         "subscribe_ai_chat_task",
         "cancel_ai_chat_task",

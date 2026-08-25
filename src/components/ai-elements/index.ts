@@ -2,7 +2,6 @@ export {
   Attachment,
   AttachmentInfo,
   AttachmentPreview,
-  AttachmentPreviewDialog,
   AttachmentRemove,
   Attachments,
   type AttachmentData,

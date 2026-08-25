@@ -185,6 +185,8 @@ export type AiChatConversationIdRequest = {
 	conversationId: string,
 };
 
+export type AiChatGenerationKind = "chat" | "imageGeneration";
+
 export type AiChatGroup = {
 	id: string,
 	name: string,
@@ -203,6 +205,7 @@ export type AiChatMessage = {
 	sequence: number,
 	role: AiChatRole,
 	status: AiChatMessageStatus,
+	generationKind: AiChatGenerationKind,
 	content: string,
 	attachments: AiChatAttachment[],
 	usage: AiChatUsage,
@@ -227,6 +230,7 @@ export type AiChatTask = {
 	conversationId: string,
 	userMessageId: string,
 	assistantMessageId: string,
+	generationKind: AiChatGenerationKind,
 	status: AiChatTaskStatus,
 };
 
@@ -245,6 +249,16 @@ export type AiIcon = {
 };
 
 export type AiIconSource = "url" | "svg" | "lobe";
+
+export type AiImageGenerationFormat = "png" | "jpeg" | "webp";
+
+export type AiImageGenerationOptions = {
+	quality?: AiImageGenerationQuality,
+	outputFormat?: AiImageGenerationFormat,
+	count?: number,
+};
+
+export type AiImageGenerationQuality = "auto" | "low" | "medium" | "high";
 
 export type AiModel = AiModel_Serialize | AiModel_Deserialize;
 
@@ -1310,7 +1324,9 @@ export type StartAiChatGenerationRequest = {
 	content: string,
 	attachmentIds: string[],
 	regenerateAssistantMessageId: string | null,
+	generationKind?: AiChatGenerationKind,
 	extraBodySelections?: ExtraBodySelection[],
+	imageGenerationOptions?: AiImageGenerationOptions | null,
 };
 
 export type StartTerminalSessionRequest = {

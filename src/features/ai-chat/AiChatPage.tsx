@@ -8,6 +8,7 @@ import {
   Copy,
   Code2,
   Globe2,
+  ImagePlus,
   LoaderCircle,
   MessageSquareText,
   Paperclip,
@@ -22,6 +23,7 @@ import {
   type ChangeEvent,
   type DragEvent,
   type FormEvent,
+  type KeyboardEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -45,7 +47,6 @@ import {
   Attachment,
   AttachmentInfo,
   AttachmentPreview,
-  AttachmentPreviewDialog,
   AttachmentRemove,
   Attachments,
   Conversation,
@@ -79,10 +80,18 @@ import {
   type AttachmentData,
 } from "../../components/ai-elements";
 import { AiChatSidebar } from "./AiChatSidebar";
+import { ComposerCommandIcon, ComposerCommandMenu } from "./ComposerCommandMenu";
 import { AiEntityIcon, AiIconName } from "../ai-settings";
 import { CurrentResponseToc, UserMessageLineNav } from "./ConversationNavigation";
 import { inferAttachmentMediaType } from "./attachment-media-type";
 import { messageAnchorId } from "./chat-navigation";
+import {
+  composerCommand,
+  composerCommandQuery,
+  matchingComposerCommands,
+  type ComposerCommand as ComposerCommandDefinition,
+  type ComposerCommandId,
+} from "./composer-commands";
 import {
   activeExtraBodyControls,
   buildExtraBodySelections,
@@ -97,6 +106,12 @@ import {
   type ModelCapabilityKind,
   selectableChatModels,
 } from "./model-options";
+import {
+  defaultImageGenerationOptions,
+  imageGenerationControls,
+  selectedImageGenerationOption,
+  updateImageGenerationOption,
+} from "./image-generation-options";
 import { restoreConversationId } from "./sidebar-model";
 import { useAiChatSidebarStore } from "./sidebar-store";
 import { AppCommandError, commandData, errorMessage } from "../local-terminal/ipc";
@@ -105,6 +120,7 @@ import {
   type AiChatAttachment,
   type AiChatConversation,
   type AiChatGroup,
+  type AiChatGenerationKind,
   type AiChatMessage,
   type AiChatStreamEvent,
   type AiChatTask,
@@ -119,20 +135,20 @@ type DraftAttachment = {
   remote: AiChatAttachment | null;
   uploading: boolean;
 };
-type PendingMessage = { content: string; attachments: AiChatAttachment[] };
+type PendingMessage = {
+  content: string;
+  attachments: AiChatAttachment[];
+  generationKind: AiChatGenerationKind;
+};
 type PendingTextUpdate = {
   assistantMessageId: string;
   content: string;
   snapshot: boolean;
 };
-type AttachmentPreviewState = {
-  data: AttachmentData;
-  error: string | null;
-  loading: boolean;
-};
-
-const maxAttachments = 8;
-const maxAttachmentBytes = 40 * 1024 * 1024;
+const maxChatAttachments = 8;
+const maxChatAttachmentBytes = 40 * 1024 * 1024;
+const maxImageEditAttachments = 4;
+const maxImageEditAttachmentBytes = 20 * 1024 * 1024;
 const maxFileBytes = 5 * 1024 * 1024;
 const attachmentWarningRatio = 0.8;
 const maxExtraBodySelectionScopes = 64;
@@ -326,16 +342,17 @@ async function imageThumbnailDataUrl(source: string): Promise<string> {
 
 type StoredMessageAttachmentCardProps = {
   attachment: AiChatAttachment;
-  onPreview: (attachment: AiChatAttachment, thumbnailUrl: string) => void;
+  generated?: boolean;
 };
 
 function StoredMessageAttachmentCard({
   attachment,
-  onPreview,
+  generated = false,
 }: StoredMessageAttachmentCardProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [isVisible, setIsVisible] = useState(false);
   const [thumbnailUrl, setThumbnailUrl] = useState("");
+  const [originalUrl, setOriginalUrl] = useState("");
   const [thumbnailError, setThumbnailError] = useState<string | null>(null);
   const [thumbnailLoading, setThumbnailLoading] = useState(false);
   const [thumbnailRetry, setThumbnailRetry] = useState(0);
@@ -373,6 +390,7 @@ function StoredMessageAttachmentCard({
   useEffect(() => {
     if (attachment.kind !== "image" || !isVisible) {
       setThumbnailUrl("");
+      setOriginalUrl("");
       setThumbnailLoading(false);
       return;
     }
@@ -384,13 +402,16 @@ function StoredMessageAttachmentCard({
         if (cancelled) return;
         // Render the validated original immediately. Canvas compression is an
         // optimization and must not become a prerequisite for showing history.
+        setOriginalUrl(data.url);
         setThumbnailUrl(data.url);
-        try {
-          const url = await imageThumbnailDataUrl(data.url);
-          if (!cancelled) setThumbnailUrl(url);
-        } catch {
-          // The browser can still render formats for which canvas export or
-          // eager decoding fails, so retain the already displayed source.
+        if (!generated) {
+          try {
+            const url = await imageThumbnailDataUrl(data.url);
+            if (!cancelled) setThumbnailUrl(url);
+          } catch {
+            // The browser can still render formats for which canvas export or
+            // eager decoding fails, so retain the already displayed source.
+          }
         }
       })
       .catch((error) => {
@@ -402,7 +423,7 @@ function StoredMessageAttachmentCard({
     return () => {
       cancelled = true;
     };
-  }, [attachment.id, attachment.kind, isVisible, thumbnailRetry]);
+  }, [attachment.id, attachment.kind, generated, isVisible, thumbnailRetry]);
 
   const data: AttachmentData = {
     id: attachment.id,
@@ -410,13 +431,12 @@ function StoredMessageAttachmentCard({
     filename: attachment.fileName,
     mediaType: attachment.mediaType,
     url: thumbnailUrl,
+    previewUrl: originalUrl || thumbnailUrl,
   };
   const canRetry = attachment.kind === "image" && Boolean(thumbnailError) && !thumbnailLoading;
-  const previewProps = attachment.kind === "image" && thumbnailUrl
-    ? { onPreview: () => onPreview(attachment, thumbnailUrl) }
-    : canRetry
-      ? { onPreview: () => setThumbnailRetry((current) => current + 1) }
-      : {};
+  const previewProps = canRetry
+    ? { onPreview: () => setThumbnailRetry((current) => current + 1) }
+    : {};
   return (
     <Attachment
       data={data}
@@ -458,6 +478,9 @@ export function AiChatPage() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [input, setInput] = useState("");
+  const [activeCommandId, setActiveCommandId] = useState<ComposerCommandId | null>(null);
+  const [commandMenuDismissed, setCommandMenuDismissed] = useState(false);
+  const [selectedCommandId, setSelectedCommandId] = useState<ComposerCommandId | null>(null);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [activeTasks, setActiveTasks] = useState<Record<string, AiChatTask>>({});
   const [creatingSession, setCreatingSession] = useState(false);
@@ -465,7 +488,9 @@ export function AiChatPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
-  const [attachmentPreview, setAttachmentPreview] = useState<AttachmentPreviewState | null>(null);
+  const [imageGenerationOptions, setImageGenerationOptions] = useState({
+    ...defaultImageGenerationOptions,
+  });
   const [extraBodySelectionsByScope, setExtraBodySelectionsByScope] = useState<Record<string, ExtraBodySelectionState>>({});
   const [conversationStage, setConversationStage] = useState<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -483,7 +508,6 @@ export function AiChatPage() {
   const creatingSessionRef = useRef(false);
   const discardedDraftsRef = useRef<Set<string>>(new Set());
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const previewRequestRef = useRef(0);
   const sidebarCollapsed = useAiChatSidebarStore((state) => state.collapsed);
   const setLastActiveConversationId = useAiChatSidebarStore(
     (state) => state.setLastActiveConversationId,
@@ -506,6 +530,19 @@ export function AiChatPage() {
     chatModels.find((candidate) => candidate.isDefault) ??
     chatModels[0] ??
     null;
+  const imageModel =
+    (modelsQuery.data ?? []).find(
+      (candidate) => candidate.purpose === "imageGeneration" && candidate.isDefault,
+    ) ??
+    (modelsQuery.data ?? []).find((candidate) => candidate.purpose === "imageGeneration") ??
+    null;
+  const activeCommand = composerCommand(activeCommandId);
+  const isImageCommand = activeCommand?.generationKind === "imageGeneration";
+  const commandQuery = activeCommand ? null : composerCommandQuery(input);
+  const commandMatches = useMemo(
+    () => matchingComposerCommands(commandQuery ?? ""),
+    [commandQuery],
+  );
   const extraBodySelectionScope = selected && model ? `${selected.id}:${model.id}` : null;
   const extraBodySelectionState = extraBodySelectionScope
     ? extraBodySelectionsByScope[extraBodySelectionScope] ?? {}
@@ -514,6 +551,10 @@ export function AiChatPage() {
     () => activeExtraBodyControls(model?.config.extraBodyParameters ?? [], extraBodySelectionState),
     [extraBodySelectionState, model?.config.extraBodyParameters],
   );
+  const maxAttachments = isImageCommand ? maxImageEditAttachments : maxChatAttachments;
+  const maxAttachmentBytes = isImageCommand
+    ? maxImageEditAttachmentBytes
+    : maxChatAttachmentBytes;
   const attachmentBytes = attachments.reduce((sum, item) => sum + item.file.size, 0);
   const attachmentLimitExceeded =
     attachments.length > maxAttachments || attachmentBytes > maxAttachmentBytes;
@@ -522,7 +563,13 @@ export function AiChatPage() {
     attachments.length >= Math.ceil(maxAttachments * attachmentWarningRatio) ||
     attachmentBytes >= maxAttachmentBytes * attachmentWarningRatio;
   const isUploading = attachments.some((item) => item.uploading);
+  const hasInvalidImageEditAttachment =
+    isImageCommand &&
+    attachments.some((item) => !acceptedImage.has(
+      inferAttachmentMediaType(item.file.name, item.file.type),
+    ));
   const hasUnsupportedImage =
+    !isImageCommand &&
     attachments.some((item) =>
       acceptedImage.has(inferAttachmentMediaType(item.file.name, item.file.type)),
     ) &&
@@ -530,6 +577,8 @@ export function AiChatPage() {
   const activeTask = selected ? activeTasks[selected.id] : undefined;
   const isGenerating = Boolean(activeTask)
     || startingConversationId === selectedId;
+  const commandMenuOpen =
+    commandQuery !== null && !commandMenuDismissed && !isGenerating && Boolean(selected);
 
   useEffect(() => {
     attachmentsRef.current = attachments;
@@ -540,10 +589,21 @@ export function AiChatPage() {
   }, [selectedId]);
 
   useEffect(() => {
+    if (!commandMenuOpen) {
+      setSelectedCommandId(null);
+      return;
+    }
+    setSelectedCommandId((current) =>
+      current && commandMatches.some((command) => command.id === current)
+        ? current
+        : commandMatches[0]?.id ?? null,
+    );
+  }, [commandMatches, commandMenuOpen]);
+
+  useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      previewRequestRef.current += 1;
       if (streamRenderFrameRef.current !== null) {
         window.cancelAnimationFrame(streamRenderFrameRef.current);
         streamRenderFrameRef.current = null;
@@ -744,6 +804,7 @@ export function AiChatPage() {
               sequence: next.length,
               role: "user",
               status: "completed",
+              generationKind: pending.generationKind,
               content: pending.content,
               attachments: pending.attachments,
               usage: emptyUsage(),
@@ -758,6 +819,7 @@ export function AiChatPage() {
               sequence: next.length,
               role: "assistant",
               status: "streaming",
+              generationKind: payload.task.generationKind,
               content: "",
               attachments: [],
               usage: emptyUsage(),
@@ -919,8 +981,6 @@ export function AiChatPage() {
   }, [handleStreamEvent, loadMessages, releaseActiveTask, selectedId]);
 
   const clearDraftAttachments = useCallback((removeRemote: boolean) => {
-    previewRequestRef.current += 1;
-    setAttachmentPreview(null);
     const current = attachmentsRef.current;
     for (const attachment of current) {
       discardedDraftsRef.current.add(attachment.localId);
@@ -1069,13 +1129,23 @@ export function AiChatPage() {
     let total = attachmentsRef.current.reduce((sum, item) => sum + item.file.size, 0);
     for (const file of files) {
       const mediaType = inferAttachmentMediaType(file.name, file.type);
-      const supported = acceptedImage.has(mediaType) || isTextFile(file);
+      const supported = isImageCommand
+        ? acceptedImage.has(mediaType)
+        : acceptedImage.has(mediaType) || isTextFile(file);
       if (!supported || file.size > maxFileBytes) {
-        setNotice(`“${file.name}”不是支持的图片/文本文件，或超过 5MB。`);
+        setNotice(
+          isImageCommand
+            ? `“${file.name}”不是支持的图片，或超过 5MB。`
+            : `“${file.name}”不是支持的图片/文本文件，或超过 5MB。`,
+        );
         continue;
       }
       if (count >= maxAttachments || total + file.size > maxAttachmentBytes) {
-        setNotice("附件最多 8 个，总容量不能超过 40MB。");
+        setNotice(
+          isImageCommand
+            ? "图片编辑最多上传 4 张参考图，总容量不能超过 20MB。"
+            : "附件最多 8 个，总容量不能超过 40MB。",
+        );
         break;
       }
       count += 1;
@@ -1153,46 +1223,6 @@ export function AiChatPage() {
     }
   };
 
-  const openDraftAttachmentPreview = (data: AttachmentData) => {
-    previewRequestRef.current += 1;
-    setAttachmentPreview({ data, error: null, loading: false });
-  };
-
-  const openStoredAttachmentPreview = async (
-    attachment: AiChatAttachment,
-    thumbnailUrl: string,
-  ) => {
-    if (attachment.kind !== "image") return;
-    const requestId = previewRequestRef.current + 1;
-    previewRequestRef.current = requestId;
-    const data: AttachmentData = {
-      id: attachment.id,
-      type: "file",
-      filename: attachment.fileName,
-      mediaType: attachment.mediaType,
-      url: thumbnailUrl,
-    };
-    setAttachmentPreview({ data, error: null, loading: true });
-    try {
-      const preview = await storedAttachmentImageData(attachment.id);
-      if (!mountedRef.current || previewRequestRef.current !== requestId) return;
-      setAttachmentPreview({
-        data: preview,
-        error: null,
-        loading: false,
-      });
-    } catch (error) {
-      if (!mountedRef.current || previewRequestRef.current !== requestId) return;
-      setAttachmentPreview({ data, error: errorMessage(error), loading: false });
-    }
-  };
-
-  const changeAttachmentPreviewOpen = (open: boolean) => {
-    if (open) return;
-    previewRequestRef.current += 1;
-    setAttachmentPreview(null);
-  };
-
   const copyMessage = async (message: AiChatMessage) => {
     if (!message.content) return;
     try {
@@ -1209,7 +1239,13 @@ export function AiChatPage() {
   };
 
   const regenerateMessage = async (message: AiChatMessage) => {
-    if (!selected || !model || isGenerating || message.role !== "assistant") return;
+    if (
+      !selected ||
+      !model ||
+      isGenerating ||
+      message.role !== "assistant" ||
+      message.generationKind !== "chat"
+    ) return;
     const original = message;
     const channel = new Channel<AiChatStreamEvent>();
     channel.onmessage = handleStreamEvent;
@@ -1229,7 +1265,9 @@ export function AiChatPage() {
         content: "",
         attachmentIds: [],
         regenerateAssistantMessageId: message.id,
+        generationKind: "chat",
         extraBodySelections: buildExtraBodySelections(extraBodyControls, extraBodySelectionState),
+        imageGenerationOptions: null,
       }, channel));
       if (!stoppedTaskIdsRef.current.has(task.taskId)) {
         activeTasksRef.current = { ...activeTasksRef.current, [selected.id]: task };
@@ -1260,18 +1298,87 @@ export function AiChatPage() {
     }
   };
 
+  const selectComposerCommand = (command: ComposerCommandDefinition) => {
+    setActiveCommandId(command.id);
+    setCommandMenuDismissed(false);
+    setSelectedCommandId(null);
+    setInput("");
+  };
+
+  const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (commandMenuOpen) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        if (commandMatches.length === 0) return;
+        const currentIndex = commandMatches.findIndex(
+          (command) => command.id === selectedCommandId,
+        );
+        const direction = event.key === "ArrowDown" ? 1 : -1;
+        const startingIndex = currentIndex >= 0
+          ? currentIndex
+          : direction > 0
+            ? -1
+            : 0;
+        const nextIndex =
+          (startingIndex + direction + commandMatches.length) % commandMatches.length;
+        setSelectedCommandId(commandMatches[nextIndex]?.id ?? null);
+        return;
+      }
+      if (event.key === "Enter") {
+        const command = commandMatches.find((item) => item.id === selectedCommandId);
+        if (command) {
+          event.preventDefault();
+          selectComposerCommand(command);
+        }
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setCommandMenuDismissed(true);
+        return;
+      }
+    }
+    if (activeCommand && !input && event.key === "Backspace") {
+      event.preventDefault();
+      setActiveCommandId(null);
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey && !isGenerating) {
+      event.preventDefault();
+      event.currentTarget.form?.requestSubmit();
+    }
+  };
+
   const send = async (event: FormEvent) => {
     event.preventDefault();
     if (!selected || isGenerating || isUploading) {
       if (!selected) void createSession(null);
       return;
     }
-    if (!model) {
+    const generationKind: AiChatGenerationKind = activeCommand?.generationKind ?? "chat";
+    if (generationKind === "chat" && !model) {
       setNotice("请先在模型池中配置一个对话模型。");
       return;
     }
+    if (generationKind === "imageGeneration" && !imageModel) {
+      setNotice("请先在模型池中配置一个图像生成模型。");
+      return;
+    }
     if (attachmentLimitExceeded) {
-      setNotice("附件超过 8 个或 40MB，请移除附件后再发送。");
+      setNotice(
+        generationKind === "imageGeneration"
+          ? "图片编辑最多上传 4 张参考图，总容量不能超过 20MB。"
+          : "附件超过 8 个或 40MB，请移除附件后再发送。",
+      );
+      return;
+    }
+    if (
+      generationKind === "imageGeneration" &&
+      attachments.some((item) => !acceptedImage.has(
+        inferAttachmentMediaType(item.file.name, item.file.type),
+      ))
+    ) {
+      setNotice("图片编辑仅支持 PNG、JPEG、WebP 或 GIF 图片。");
       return;
     }
     if (hasUnsupportedImage) {
@@ -1283,16 +1390,20 @@ export function AiChatPage() {
     if (!content && remoteAttachments.length === 0) return;
     const channel = new Channel<AiChatStreamEvent>();
     channel.onmessage = handleStreamEvent;
-    pendingRef.current[selected.id] = { content, attachments: remoteAttachments };
+    pendingRef.current[selected.id] = {
+      content,
+      attachments: remoteAttachments,
+      generationKind,
+    };
     setStartingConversationId(selected.id);
     setInput("");
+    setActiveCommandId(null);
     clearDraftAttachments(false);
     setNotice(null);
     try {
-      const extraBodySelections = buildExtraBodySelections(
-        extraBodyControls,
-        extraBodySelectionState,
-      );
+      const extraBodySelections = generationKind === "chat"
+        ? buildExtraBodySelections(extraBodyControls, extraBodySelectionState)
+        : [];
       const task = await commandData(
         commands.startAiChatGeneration(
           {
@@ -1300,7 +1411,10 @@ export function AiChatPage() {
             content,
             attachmentIds: remoteAttachments.map((attachment) => attachment.id),
             regenerateAssistantMessageId: null,
+            generationKind,
             extraBodySelections,
+            imageGenerationOptions:
+              generationKind === "imageGeneration" ? imageGenerationOptions : null,
           },
           channel,
         ),
@@ -1438,28 +1552,41 @@ export function AiChatPage() {
                 />
               ) : (
                 selected.messages.map((message) => {
+                  const generatedImage =
+                    message.role === "assistant" &&
+                    message.generationKind === "imageGeneration";
                   return (
                     <Message from={message.role} id={messageAnchorId(message.id)} key={message.id}>
                       {message.attachments.length > 0 && (
-                        <Attachments variant="grid">
+                        <Attachments variant={generatedImage ? "generated" : "grid"}>
                           {message.attachments.map((attachment) => (
                             <StoredMessageAttachmentCard
                               attachment={attachment}
+                              generated={generatedImage}
                               key={attachment.id}
-                              onPreview={(value, thumbnailUrl) => {
-                                void openStoredAttachmentPreview(value, thumbnailUrl);
-                              }}
                             />
                           ))}
                         </Attachments>
                       )}
                       <MessageContent>
-                        {message.content ? (
+                        {message.generationKind === "imageGeneration" && message.role === "user" ? (
+                          <div className="ai-chat-command-message">
+                            <span className="ai-chat-command-token">
+                              <ImagePlus aria-hidden="true" size={16} />
+                              生图
+                            </span>
+                            {message.content && <span>{message.content}</span>}
+                          </div>
+                        ) : message.content ? (
                           <MessageResponse isAnimating={message.status === "streaming"}>
                             {message.content}
                           </MessageResponse>
                         ) : message.status === "streaming" ? (
-                          <Shimmer as="span" className="ai-chat-thinking">正在思考…</Shimmer>
+                          <Shimmer as="span" className="ai-chat-thinking">
+                            {message.generationKind === "imageGeneration"
+                              ? "正在生成图片…"
+                              : "正在思考…"}
+                          </Shimmer>
                         ) : null}
                       </MessageContent>
                       <MessageToolbar>
@@ -1474,7 +1601,11 @@ export function AiChatPage() {
                           </MessageAction>
                           {message.role === "assistant" && message.id === latestAssistantMessageId && (
                             <MessageAction
-                              disabled={isGenerating || !message.content}
+                              disabled={
+                                isGenerating ||
+                                !message.content ||
+                                message.generationKind !== "chat"
+                              }
                               label="重新生成消息"
                               onClick={() => void regenerateMessage(message)}
                               tooltip="重新生成"
@@ -1496,7 +1627,11 @@ export function AiChatPage() {
               {selected && startingConversationId === selected.id && (
                 <Message from="assistant">
                   <MessageContent>
-                    <Shimmer as="span" className="ai-chat-thinking">正在思考…</Shimmer>
+                    <Shimmer as="span" className="ai-chat-thinking">
+                      {pendingRef.current[selected.id]?.generationKind === "imageGeneration"
+                        ? "正在生成图片…"
+                        : "正在思考…"}
+                    </Shimmer>
                   </MessageContent>
                   </Message>
               )}
@@ -1524,14 +1659,12 @@ export function AiChatPage() {
                       attachment.file.type,
                     ),
                     url: attachment.previewUrl ?? "",
+                    ...(attachment.previewUrl ? { previewUrl: attachment.previewUrl } : {}),
                   };
                   const interactionProps = {
                     ...(attachment.uploading
                       ? {}
                       : { onRemove: () => void removeAttachment(attachment) }),
-                    ...(attachment.previewUrl
-                      ? { onPreview: () => openDraftAttachmentPreview(data) }
-                      : {}),
                   };
                   return (
                     <Attachment data={data} key={attachment.localId} {...interactionProps}>
@@ -1550,29 +1683,71 @@ export function AiChatPage() {
                 <span
                   className={`ai-chat-attachment-size${attachmentLimitExceeded ? " is-exceeded" : ""}`}
                 >
-                  附件 {attachments.length} / {maxAttachments} · {(attachmentBytes / 1024 / 1024).toFixed(1)} / 40 MB
+                  附件 {attachments.length} / {maxAttachments} · {(attachmentBytes / 1024 / 1024).toFixed(1)} / {maxAttachmentBytes / 1024 / 1024} MB
                 </span>
               )}
             </div>
           )}
           {notice && <p className="ai-chat-notice">{notice}</p>}
-          <textarea
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            placeholder={model ? "输入消息…" : "请先配置对话模型"}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !isGenerating) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
+          <ComposerCommandMenu
+            commands={commandMatches}
+            onOpenChange={(open) => {
+              if (!open) setCommandMenuDismissed(true);
             }}
-          />
+            onSelect={selectComposerCommand}
+            onSelectedIdChange={setSelectedCommandId}
+            open={commandMenuOpen}
+            selectedId={selectedCommandId}
+          >
+            <div className="ai-chat-composer__input">
+              {activeCommand && (
+                <span className="ai-chat-command-token">
+                  <ComposerCommandIcon id={activeCommand.id} />
+                  {activeCommand.label}
+                </span>
+              )}
+              <textarea
+                aria-autocomplete={commandMenuOpen ? "list" : undefined}
+                aria-controls={commandMenuOpen ? "ai-chat-command-menu-list" : undefined}
+                aria-expanded={commandMenuOpen}
+                aria-haspopup="listbox"
+                role="combobox"
+                value={input}
+                onChange={(event) => {
+                  setInput(event.target.value);
+                  setCommandMenuDismissed(false);
+                }}
+                placeholder={activeCommand
+                  ? isImageCommand && attachments.length > 0
+                    ? "描述你想如何修改这些图片…"
+                    : activeCommand.promptPlaceholder
+                  : model
+                    ? "输入消息，或输入 / 使用命令…"
+                    : "请先配置对话模型"}
+                onKeyDown={handleComposerKeyDown}
+              />
+            </div>
+          </ComposerCommandMenu>
           <footer>
             <div className="ai-chat-composer__tools">
-              <button type="button" className="icon-button" onClick={() => fileInputRef.current?.click()} disabled={isGenerating || isUploading || attachments.length >= maxAttachments || attachmentBytes >= maxAttachmentBytes} aria-label="添加附件"><Paperclip size={16} /></button>
-              <input ref={fileInputRef} type="file" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif,text/plain,text/markdown,application/json" onChange={(event) => void changeAttachments(event)} />
+              <button type="button" className="icon-button" onClick={() => fileInputRef.current?.click()} disabled={activeCommand?.allowsAttachments === false || isGenerating || isUploading || attachments.length >= maxAttachments || attachmentBytes >= maxAttachmentBytes} aria-label="添加附件"><Paperclip size={16} /></button>
+              <input ref={fileInputRef} type="file" multiple hidden accept={isImageCommand ? "image/png,image/jpeg,image/webp,image/gif" : "image/png,image/jpeg,image/webp,image/gif,text/plain,text/markdown,application/json"} onChange={(event) => void changeAttachments(event)} />
               <div className="ai-chat-model">
-                <ModelSelector open={modelMenuOpen} onOpenChange={setModelMenuOpen}>
+                {isImageCommand ? (
+                  <button disabled type="button" title="生图命令使用图像生成模型池的默认模型">
+                    {imageModel ? (
+                      <AiEntityIcon
+                        icon={imageModel.icon ?? imageModel.providerIcon}
+                        kind="model"
+                        size={15}
+                      />
+                    ) : (
+                      <ImagePlus size={15} />
+                    )}
+                    {imageModel?.displayName ?? "未配置生图模型"}
+                  </button>
+                ) : (
+                  <ModelSelector open={modelMenuOpen} onOpenChange={setModelMenuOpen}>
                   <ModelSelectorTrigger asChild>
                     <button type="button" disabled={isGenerating || !selected}>
                       {model ? <AiEntityIcon icon={model.icon ?? model.providerIcon} kind="model" size={15} /> : <Sparkles size={15} />}
@@ -1621,9 +1796,27 @@ export function AiChatPage() {
                       ))}
                     </ModelSelectorList>
                   </ModelSelectorContent>
-                </ModelSelector>
+                  </ModelSelector>
+                )}
               </div>
-              {extraBodyControls.map((control) => (
+              {isImageCommand && imageGenerationControls.map((control) => (
+                <ExtraBodyControlMenu
+                  control={control}
+                  key={control.controlId}
+                  selectedItemIds={selectedImageGenerationOption(
+                    imageGenerationOptions,
+                    control.controlId,
+                  )}
+                  onChange={(selectedItemIds) => {
+                    setImageGenerationOptions((current) => updateImageGenerationOption(
+                      current,
+                      control.controlId,
+                      selectedItemIds[0],
+                    ));
+                  }}
+                />
+              ))}
+              {!isImageCommand && extraBodyControls.map((control) => (
                 <ExtraBodyControlMenu
                   control={control}
                   key={control.controlId}
@@ -1651,10 +1844,10 @@ export function AiChatPage() {
                   }}
                 />
               ))}
-              {model?.config.builtInTools.map((tool) => <span className="ai-chat-tool" key={tool}>{tool === "webSearch" ? <Globe2 size={13} /> : <Code2 size={13} />}{toolLabel(tool)}</span>)}
+              {!isImageCommand && model?.config.builtInTools.map((tool) => <span className="ai-chat-tool" key={tool}>{tool === "webSearch" ? <Globe2 size={13} /> : <Code2 size={13} />}{toolLabel(tool)}</span>)}
             </div>
             <div className="ai-chat-composer__actions">
-              <Context
+              {!isImageCommand && <Context
                 maxTokens={contextLimit}
                 trimmedTurns={usageMessage?.usage.trimmedTurns}
                 usage={usageMessage?.usage}
@@ -1670,18 +1863,12 @@ export function AiChatPage() {
                     </ContextContentBody>
                   )}
                 </ContextContent>
-              </Context>
-              {isGenerating ? <button className="ai-chat-send" type="button" onClick={() => void stop()} aria-label="停止生成"><Square size={14} /></button> : <button className="ai-chat-send" type="submit" disabled={!model || isUploading || attachmentLimitExceeded || (!input.trim() && attachments.length === 0) || hasUnsupportedImage}><SendHorizontal size={16} /></button>}
+              </Context>}
+              {isGenerating ? <button className="ai-chat-send" type="button" onClick={() => void stop()} aria-label="停止生成"><Square size={14} /></button> : <button className="ai-chat-send" type="submit" disabled={(isImageCommand ? !imageModel || !input.trim() : !model || (!input.trim() && attachments.length === 0)) || isUploading || attachmentLimitExceeded || hasInvalidImageEditAttachment || hasUnsupportedImage}><SendHorizontal size={16} /></button>}
             </div>
           </footer>
         </form>
       </main>
-      <AttachmentPreviewDialog
-        data={attachmentPreview?.data ?? null}
-        error={attachmentPreview?.error ?? null}
-        loading={attachmentPreview?.loading ?? false}
-        onOpenChange={changeAttachmentPreviewOpen}
-      />
     </div>
   );
 }

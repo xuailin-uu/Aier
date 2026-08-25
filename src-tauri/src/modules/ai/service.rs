@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
+use reqwest::multipart::{Form, Part};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -19,7 +20,8 @@ use crate::modules::ai::domain::{
     DeleteAiProviderRequest, ExtraBodySelection, FetchAiModelsResponse, RemoteAiModel,
     ReorderAiModelsRequest, SemanticAiOptions, TextInvocationOptions, UpdateAiModelRequest,
     UpdateAiProviderRequest, apply_extra_body_with_selections, build_text_request_body,
-    normalize_icon, normalize_provider_input, resolve_semantic_options, validate_model_input,
+    normalize_icon, normalize_provider_input, render_extra_body_with_selections,
+    resolve_semantic_options, validate_model_input,
 };
 
 const MAX_CONCURRENT_AI_REQUESTS: usize = 4;
@@ -35,6 +37,7 @@ const ERROR_BODY_LOG_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_STREAM_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const DELETE_CONFIRMATION_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_MODEL_LIST_BYTES: usize = 2 * 1024 * 1024;
+const MAX_IMAGE_RESPONSE_BYTES: usize = 28 * 1024 * 1024;
 const MAX_REMOTE_MODELS: usize = 2_000;
 const MAX_DELETE_CONFIRMATIONS: usize = 256;
 const MAX_AI_REQUEST_LOG_BYTES: usize = 64 * 1024;
@@ -71,9 +74,12 @@ struct JsonRequestSpec<'a> {
     method: Method,
     url: &'a str,
     body: Option<Value>,
+    multipart: Option<Form>,
     max_bytes: usize,
     action: &'static str,
+    endpoint: &'static str,
     auth_strategy: HttpAuthStrategy,
+    cancellation: Option<&'a CancellationToken>,
 }
 
 struct HttpRequestLog<'a> {
@@ -122,6 +128,28 @@ pub struct AiTextInvocationResult {
     pub model_id: String,
     pub text: String,
     pub latency_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AiImageGenerationResult {
+    pub model: AiModel,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AiImageInput {
+    pub file_name: String,
+    pub media_type: String,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AiImageGenerationRequest {
+    pub prompt: String,
+    pub size: String,
+    pub quality: String,
+    pub output_format: String,
+    pub images: Vec<AiImageInput>,
 }
 
 #[derive(Debug, Clone)]
@@ -326,9 +354,12 @@ impl AiInvocationService {
                     method: Method::GET,
                     url: &url,
                     body: None,
+                    multipart: None,
                     max_bytes: MAX_MODEL_LIST_BYTES,
                     action: "fetch_provider_models",
+                    endpoint: "/models",
                     auth_strategy: HttpAuthStrategy::ProviderDefault,
+                    cancellation: None,
                 },
             )
             .await
@@ -357,9 +388,12 @@ impl AiInvocationService {
                         method: Method::GET,
                         url: &fallback_url,
                         body: None,
+                        multipart: None,
                         max_bytes: MAX_MODEL_LIST_BYTES,
                         action: "fetch_provider_models_fallback",
+                        endpoint: "/models",
                         auth_strategy: HttpAuthStrategy::BearerOnly,
+                        cancellation: None,
                     },
                 )
                 .await?
@@ -473,6 +507,105 @@ impl AiInvocationService {
         self.repository
             .resolve_model(AiModelPurpose::Chat, configured_model_id)
             .await
+    }
+
+    pub async fn resolve_image_model(
+        &self,
+        configured_model_id: Option<&str>,
+    ) -> AppResult<AiModel> {
+        self.repository
+            .resolve_model(AiModelPurpose::ImageGeneration, configured_model_id)
+            .await
+    }
+
+    pub async fn generate_image(
+        &self,
+        configured_model_id: Option<&str>,
+        request: AiImageGenerationRequest,
+        cancellation: &CancellationToken,
+    ) -> AppResult<AiImageGenerationResult> {
+        let model = self.resolve_image_model(configured_model_id).await?;
+        let credentials = self
+            .repository
+            .provider_credentials(&model.provider_id)
+            .await?;
+        let editing = !request.images.is_empty();
+        let endpoint_path = if editing {
+            "/images/edits"
+        } else {
+            "/images/generations"
+        };
+        let endpoint = format!("{}{endpoint_path}", credentials.provider.base_url);
+        let (body, multipart) = if editing {
+            let mut form = Form::new()
+                .text("model", model.model_id.clone())
+                .text("prompt", request.prompt.clone())
+                .text("n", "1")
+                .text("size", request.size.clone())
+                .text("quality", request.quality.clone())
+                .text("output_format", request.output_format.clone())
+                .text("response_format", "b64_json");
+            let multiple = request.images.len() > 1;
+            for image in request.images {
+                let field_name = if multiple { "image[]" } else { "image" };
+                let part = Part::bytes(image.data)
+                    .file_name(image.file_name)
+                    .mime_str(&image.media_type)
+                    .map_err(|_| {
+                        AppErrorDto::new("ai.image_edit_media_type_invalid", "参考图格式无效")
+                    })?;
+                form = form.part(field_name, part);
+            }
+            (None, Some(form))
+        } else {
+            let mut body = render_extra_body_with_selections(
+                &model.config,
+                &SemanticAiOptions::default(),
+                &[],
+            )?;
+            body.insert("model".into(), Value::String(model.model_id.clone()));
+            body.insert("prompt".into(), Value::String(request.prompt));
+            // Quantity is deliberately kept at one here: the chat service launches one
+            // independently cancellable provider request per requested image.
+            body.insert("n".into(), json!(1));
+            body.insert("size".into(), Value::String(request.size));
+            body.insert("quality".into(), Value::String(request.quality));
+            body.insert("output_format".into(), Value::String(request.output_format));
+            body.insert("response_format".into(), Value::String("b64_json".into()));
+            (Some(Value::Object(body)), None)
+        };
+        let response = self
+            .request_json(
+                &credentials,
+                JsonRequestSpec {
+                    method: Method::POST,
+                    url: &endpoint,
+                    body,
+                    multipart,
+                    max_bytes: MAX_IMAGE_RESPONSE_BYTES,
+                    action: if editing {
+                        "edit_image"
+                    } else {
+                        "generate_image"
+                    },
+                    endpoint: endpoint_path,
+                    auth_strategy: HttpAuthStrategy::ProviderDefault,
+                    cancellation: Some(cancellation),
+                },
+            )
+            .await?;
+        let data_base64 = response
+            .get("data")
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .and_then(|item| item.get("b64_json"))
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                AppErrorDto::new("ai.image_invalid_response", "图片模型未返回可用的图片数据")
+            })?
+            .to_string();
+        Ok(AiImageGenerationResult { model, data_base64 })
     }
 
     /// Resolves the model-pool record first, then builds one of the supported
@@ -996,9 +1129,12 @@ impl AiInvocationService {
             method,
             url,
             body,
+            multipart,
             max_bytes,
             action,
+            endpoint,
             auth_strategy,
+            cancellation,
         } = spec;
         let queued_at = Instant::now();
         let request_id = uuid::Uuid::new_v4().to_string();
@@ -1019,6 +1155,9 @@ impl AiInvocationService {
             _ = self.shutdown.cancelled() => {
                 return Err(with_request_id(cancelled_error(), &request_id));
             }
+            _ = optional_cancellation(cancellation) => {
+                return Err(with_request_id(cancelled_error(), &request_id));
+            }
             _ = &mut deadline => {
                 return Err(with_request_id(
                     AppErrorDto::new("ai.timeout", "等待 AI 请求槽超时").retryable(),
@@ -1035,7 +1174,7 @@ impl AiInvocationService {
             request_id: &request_id,
             action,
             method: &method_name,
-            endpoint: "/models",
+            endpoint,
             url,
             provider_id: &credentials.provider.id,
             format: credentials.provider.api_format,
@@ -1057,8 +1196,14 @@ impl AiInvocationService {
         if let Some(body) = body {
             request = request.json(&body);
         }
+        if let Some(form) = multipart {
+            request = request.multipart(form);
+        }
         let response = tokio::select! {
             _ = self.shutdown.cancelled() => {
+                return Err(with_request_id(cancelled_error(), &request_id));
+            }
+            _ = optional_cancellation(cancellation) => {
                 return Err(with_request_id(cancelled_error(), &request_id));
             }
             _ = &mut deadline => {
@@ -1105,6 +1250,9 @@ impl AiInvocationService {
         loop {
             let chunk = tokio::select! {
                 _ = self.shutdown.cancelled() => {
+                    return Err(with_request_id(cancelled_error(), &request_id));
+                }
+                _ = optional_cancellation(cancellation) => {
                     return Err(with_request_id(cancelled_error(), &request_id));
                 }
                 _ = &mut deadline => {
@@ -1294,6 +1442,13 @@ fn background_request_deferred() -> AppErrorDto {
         "ai.background_request_deferred",
         "前台请求繁忙，已跳过后台标题生成",
     )
+}
+
+async fn optional_cancellation(cancellation: Option<&CancellationToken>) {
+    match cancellation {
+        Some(cancellation) => cancellation.cancelled().await,
+        None => std::future::pending::<()>().await,
+    }
 }
 
 fn with_request_id(mut error: AppErrorDto, request_id: &str) -> AppErrorDto {
@@ -2106,6 +2261,20 @@ mod tests {
         format: AiApiFormat,
         config: AiModelConfig,
     ) -> (TempDir, AiInvocationService, AiProvider, AiModel) {
+        let category = if config.capabilities.supports_vision {
+            AiModelCategory::Multimodal
+        } else {
+            AiModelCategory::Text
+        };
+        test_service_for_category(base_url, format, config, category).await
+    }
+
+    async fn test_service_for_category(
+        base_url: &str,
+        format: AiApiFormat,
+        config: AiModelConfig,
+        category: AiModelCategory,
+    ) -> (TempDir, AiInvocationService, AiProvider, AiModel) {
         let directory = tempfile::tempdir().expect("tempdir");
         let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
         let persistence =
@@ -2115,11 +2284,6 @@ mod tests {
             .create_provider("Mock", None, base_url, format, "mock-secret")
             .await
             .expect("create mock provider");
-        let category = if config.capabilities.supports_vision {
-            AiModelCategory::Multimodal
-        } else {
-            AiModelCategory::Text
-        };
         let model = repository
             .create_model(AiModelInput {
                 provider_id: &provider.id,
@@ -2134,6 +2298,109 @@ mod tests {
             .expect("create mock model");
         let service = AiInvocationService::new(repository).expect("AI service");
         (directory, service, provider, model)
+    }
+
+    #[tokio::test]
+    async fn image_generation_uses_standard_endpoint_and_base64_response() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: json!({"data":[{"b64_json":"iVBORw0KGgo="}]}).to_string(),
+            headers: Vec::new(),
+            delay: Duration::ZERO,
+        })
+        .await;
+        let config = AiModelConfig {
+            static_extra_body: json!({"size":"1024x1024"}),
+            ..AiModelConfig::default()
+        };
+        let (_directory, service, _provider, _model) = test_service_for_category(
+            &base_url,
+            AiApiFormat::ChatCompletions,
+            config,
+            AiModelCategory::Image,
+        )
+        .await;
+
+        let result = service
+            .generate_image(
+                None,
+                AiImageGenerationRequest {
+                    prompt: "蓝色机械鸟".into(),
+                    size: "1536x1024".into(),
+                    quality: "high".into(),
+                    output_format: "webp".into(),
+                    images: Vec::new(),
+                },
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("generate image");
+        let request = request.await.expect("mock request");
+        let body: Value =
+            serde_json::from_str(request.split("\r\n\r\n").nth(1).expect("request body"))
+                .expect("JSON request body");
+
+        assert!(request.starts_with("POST /v1/images/generations HTTP/1.1"));
+        assert_eq!(body["model"], "mock-model");
+        assert_eq!(body["prompt"], "蓝色机械鸟");
+        assert_eq!(body["n"], 1);
+        assert_eq!(body["response_format"], "b64_json");
+        assert_eq!(body["size"], "1536x1024");
+        assert_eq!(body["quality"], "high");
+        assert_eq!(body["output_format"], "webp");
+        assert_eq!(result.data_base64, "iVBORw0KGgo=");
+        assert_eq!(result.model.purpose, AiModelPurpose::ImageGeneration);
+    }
+
+    #[tokio::test]
+    async fn image_edit_uses_multipart_endpoint_and_reference_image() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: json!({"data":[{"b64_json":"iVBORw0KGgo="}]}).to_string(),
+            headers: Vec::new(),
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_directory, service, _provider, _model) = test_service_for_category(
+            &base_url,
+            AiApiFormat::ChatCompletions,
+            AiModelConfig::default(),
+            AiModelCategory::Image,
+        )
+        .await;
+
+        service
+            .generate_image(
+                None,
+                AiImageGenerationRequest {
+                    prompt: "改成夜景".into(),
+                    size: "1024x1024".into(),
+                    quality: "medium".into(),
+                    output_format: "png".into(),
+                    images: vec![AiImageInput {
+                        file_name: "reference.png".into(),
+                        media_type: "image/png".into(),
+                        data: b"reference-image".to_vec(),
+                    }],
+                },
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("edit image");
+        let request = request.await.expect("mock request");
+
+        assert!(request.starts_with("POST /v1/images/edits HTTP/1.1"));
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("content-type: multipart/form-data")
+        );
+        assert!(request.contains("name=\"prompt\""));
+        assert!(request.contains("改成夜景"));
+        assert!(request.contains("name=\"n\""));
+        assert!(request.contains("name=\"image\"; filename=\"reference.png\""));
+        assert!(request.contains("Content-Type: image/png"));
+        assert!(request.contains("reference-image"));
     }
 
     #[test]
