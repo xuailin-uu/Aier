@@ -96,6 +96,34 @@ export const commands = {
 	createPromptTag: (request: CreatePromptTagRequest) => typedError<PromptTag, AppErrorDto>(__TAURI_INVOKE("create_prompt_tag", { request })),
 	updatePromptTag: (request: UpdatePromptTagRequest) => typedError<PromptTag, AppErrorDto>(__TAURI_INVOKE("update_prompt_tag", { request })),
 	deletePromptTag: (request: PromptTagIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_prompt_tag", { request })),
+	listQuickDrafts: () => typedError<QuickDraft[], AppErrorDto>(__TAURI_INVOKE("list_quick_drafts")),
+	createQuickDraft: () => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("create_quick_draft")),
+	updateQuickDraft: (request: UpdateQuickDraftRequest) => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("update_quick_draft", { request })),
+	deleteQuickDraft: (request: QuickDraftIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_quick_draft", { request })),
+	openQuickDraftFile: () => typedError<{
+	id: string,
+	name: string,
+	content: string,
+	filePath: string | null,
+	encoding: QuickDraftEncoding,
+	fileState: QuickDraftFileState,
+	lineEnding: QuickDraftLineEnding,
+	createdAt: string,
+	updatedAt: string,
+	savedAt: string | null,
+} | null, AppErrorDto>(__TAURI_INVOKE("open_quick_draft_file")),
+	saveQuickDraftFile: (request: SaveQuickDraftFileRequest) => typedError<{
+	id: string,
+	name: string,
+	content: string,
+	filePath: string | null,
+	encoding: QuickDraftEncoding,
+	fileState: QuickDraftFileState,
+	lineEnding: QuickDraftLineEnding,
+	createdAt: string,
+	updatedAt: string,
+	savedAt: string | null,
+} | null, AppErrorDto>(__TAURI_INVOKE("save_quick_draft_file", { request })),
 	listPortProcesses: (request: ListPortProcessesRequest) => typedError<PortProcessSnapshot, AppErrorDto>(__TAURI_INVOKE("list_port_processes", { request })),
 	setPortDevelopmentMarker: (request: SetPortDevelopmentMarkerRequest) => typedError<PortProcessSnapshot, AppErrorDto>(__TAURI_INVOKE("set_port_development_marker", { request })),
 	previewProcessStop: (request: ProcessStopPreviewRequest) => typedError<ProcessStopPreview, AppErrorDto>(__TAURI_INVOKE("preview_process_stop", { request })),
@@ -1012,6 +1040,29 @@ export type PromptTagIdRequest = {
 	tagId: string,
 };
 
+export type QuickDraft = {
+	id: string,
+	name: string,
+	content: string,
+	filePath: string | null,
+	encoding: QuickDraftEncoding,
+	fileState: QuickDraftFileState,
+	lineEnding: QuickDraftLineEnding,
+	createdAt: string,
+	updatedAt: string,
+	savedAt: string | null,
+};
+
+export type QuickDraftEncoding = "utf8" | "utf8Bom" | "utf16Le" | "utf16Be";
+
+export type QuickDraftFileState = "unbound" | "dirty" | "saved";
+
+export type QuickDraftIdRequest = {
+	draftId: string,
+};
+
+export type QuickDraftLineEnding = "none" | "lf" | "crLf" | "mixed";
+
 export type ReadAiChatAttachmentRequest = {
 	attachmentId: string,
 };
@@ -1111,6 +1162,11 @@ export type SaveNetworkLatencySiteRequest = {
 	url: string,
 	iconUrl?: string | null,
 	iconName: string,
+};
+
+export type SaveQuickDraftFileRequest = {
+	draftId: string,
+	saveAs?: boolean,
 };
 
 export type SaveSpeedTestSiteRequest = {
@@ -1392,6 +1448,12 @@ export type UpdatePromptRequest = {
 export type UpdatePromptTagRequest = {
 	tagId: string,
 	name: string,
+};
+
+export type UpdateQuickDraftRequest = {
+	draftId: string,
+	name: string,
+	content: string,
 };
 
 export type UploadAiChatAttachmentRequest = {

@@ -12,6 +12,14 @@ const fileManagerSource = readFileSync(new URL("./FileManagerPage.tsx", import.m
 const entryPaneSource = readFileSync(new URL("./FileEntryPane.tsx", import.meta.url), "utf8");
 const previewPaneSource = readFileSync(new URL("./FilePreviewPane.tsx", import.meta.url), "utf8");
 const textEditorSource = readFileSync(new URL("./FileTextEditor.tsx", import.meta.url), "utf8");
+const sharedTextEditorSource = readFileSync(
+  new URL("../../components/editors/TextCodeEditor.tsx", import.meta.url),
+  "utf8",
+);
+const sharedTextEditorStyles = readFileSync(
+  new URL("../../components/editors/text-code-editor.css", import.meta.url),
+  "utf8",
+);
 const fileManagerStyles = readFileSync(new URL("./file-manager.css", import.meta.url), "utf8");
 
 describe("file manager layout integration", () => {
@@ -47,11 +55,12 @@ describe("file manager layout integration", () => {
 
   it("supports inline editing, search and replace, contextual clipboard actions, and save", () => {
     expect(previewPaneSource).toContain("<FileTextEditor");
-    expect(textEditorSource).toContain("openSearchPanel(view)");
+    expect(textEditorSource).toContain("<TextCodeEditor");
+    expect(sharedTextEditorSource).toContain("openSearchPanel(view)");
     expect(textEditorSource).toContain("commands.saveTextFile");
-    expect(textEditorSource).toContain("<ContextMenuItem disabled={!hasSelection}");
-    expect(textEditorSource).toContain("LanguageDescription.matchFilename");
-    expect(textEditorSource).toContain("syntaxHighlighting(editorHighlightStyle)");
+    expect(sharedTextEditorSource).toContain("<ContextMenuItem disabled={!hasSelection}");
+    expect(sharedTextEditorSource).toContain("LanguageDescription.matchFilename");
+    expect(sharedTextEditorSource).toContain("syntaxHighlighting(editorHighlightStyle)");
     expect(textEditorSource).not.toContain("MarkdownPreview");
     expect(textEditorSource).not.toContain("高亮预览");
     expect(textEditorSource).toContain("保存");
@@ -67,11 +76,11 @@ describe("file manager layout integration", () => {
   });
 
   it("keeps the search and replace panel compact and exposes the required navigation", () => {
-    expect(textEditorSource).toContain('Find: "搜索"');
-    expect(textEditorSource).toContain('previous: "上一个"');
-    expect(textEditorSource).toContain('next: "下一个"');
-    expect(fileManagerStyles).toContain('button[name="replaceAll"]');
-    expect(fileManagerStyles).toContain('button[name="prev"]');
-    expect(fileManagerStyles).toContain('button[name="next"]');
+    expect(sharedTextEditorSource).toContain('Find: "搜索"');
+    expect(sharedTextEditorSource).toContain('previous: "上一个"');
+    expect(sharedTextEditorSource).toContain('next: "下一个"');
+    expect(sharedTextEditorStyles).toContain('button[name="replaceAll"]');
+    expect(sharedTextEditorStyles).toContain('button[name="prev"]');
+    expect(sharedTextEditorStyles).toContain('button[name="next"]');
   });
 });

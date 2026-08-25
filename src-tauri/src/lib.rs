@@ -63,6 +63,10 @@ use commands::prompts::{
     delete_prompt_category, delete_prompt_tag, list_prompt_library, reorder_prompts, update_prompt,
     update_prompt_category, update_prompt_tag,
 };
+use commands::quick_drafts::{
+    create_quick_draft, delete_quick_draft, list_quick_drafts, open_quick_draft_file,
+    save_quick_draft_file, update_quick_draft,
+};
 use commands::terminal::{
     change_terminal_directory, close_terminal_session, interrupt_terminal_command,
     list_recent_terminal_commands, list_terminal_command_blocks, list_terminal_profiles,
@@ -164,6 +168,12 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             create_prompt_tag,
             update_prompt_tag,
             delete_prompt_tag,
+            list_quick_drafts,
+            create_quick_draft,
+            update_quick_draft,
+            delete_quick_draft,
+            open_quick_draft_file,
+            save_quick_draft_file,
             list_port_processes,
             set_port_development_marker,
             preview_process_stop,
@@ -201,6 +211,7 @@ pub fn run() -> tauri::Result<()> {
     let bindings = specta_builder::<tauri::Wry>();
     let event_bindings = bindings.clone();
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(bindings.invoke_handler())
         .setup(move |app| {
             event_bindings.mount_events(app);
@@ -211,6 +222,7 @@ pub fn run() -> tauri::Result<()> {
             ));
             let state = AppState::new(persistence, &app_data)?;
             state.everything.set_app_handle(app.handle().clone());
+            state.quick_drafts.set_app_handle(app.handle().clone());
             tauri::async_runtime::block_on(state.ai_chat.recover_interrupted())?;
             app.manage(state);
             Ok(())

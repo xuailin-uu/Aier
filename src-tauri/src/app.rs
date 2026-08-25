@@ -12,6 +12,7 @@ use crate::infrastructure::database::Persistence;
 use crate::infrastructure::network_site_repository::NetworkSiteRepository;
 use crate::infrastructure::port_marker_repository::PortMarkerRepository;
 use crate::infrastructure::prompt_repository::PromptRepository;
+use crate::infrastructure::quick_draft_repository::QuickDraftRepository;
 use crate::modules::ai::AiService;
 use crate::modules::ai::chat::AiChatService;
 use crate::modules::environment_variables::EnvironmentVariableService;
@@ -20,6 +21,7 @@ use crate::modules::file_browser::FileBrowserService;
 use crate::modules::network::NetworkService;
 use crate::modules::port_processes::PortProcessService;
 use crate::modules::prompts::PromptService;
+use crate::modules::quick_drafts::QuickDraftService;
 use crate::modules::terminal::TerminalService;
 use crate::tasks::TaskRegistry;
 
@@ -46,6 +48,7 @@ pub struct AppState {
     pub environment_variables: EnvironmentVariableService,
     pub network: NetworkService,
     pub prompts: PromptService,
+    pub quick_drafts: QuickDraftService,
     pub port_processes: PortProcessService,
     pub tasks: TaskRegistry,
     pub blocking_slots: Arc<Semaphore>,
@@ -80,6 +83,10 @@ impl AppState {
             blocking_slots.clone(),
         );
         let prompts = PromptService::new(PromptRepository::from_persistence(&persistence));
+        let quick_drafts = QuickDraftService::new(
+            QuickDraftRepository::from_persistence(&persistence),
+            blocking_slots.clone(),
+        );
         Ok(Self {
             persistence,
             ai,
@@ -90,6 +97,7 @@ impl AppState {
             environment_variables,
             network,
             prompts,
+            quick_drafts,
             port_processes,
             tasks,
             blocking_slots,

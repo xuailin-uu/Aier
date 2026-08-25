@@ -1,0 +1,100 @@
+.text-code-editor .cm-editor {
+  width: 100%;
+  height: 100%;
+}
+
+.text-code-editor .cm-scroller {
+  overflow: auto;
+}
+
+.text-code-editor .cm-editor .cm-selectionBackground,
+.text-code-editor .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
+.text-code-editor .cm-editor:not(.cm-focused) > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background-color: var(--selection) !important;
+}
+
+.text-code-editor .cm-content::selection,
+.text-code-editor .cm-content *::selection {
+  color: inherit;
+  background-color: var(--selection) !important;
+}
+
+.text-code-editor .cm-content::-moz-selection,
+.text-code-editor .cm-content *::-moz-selection {
+  color: inherit;
+  background-color: var(--selection) !important;
+}
+
+.text-code-editor .cm-panels {
+  color: var(--foreground);
+  background: var(--secondary);
+}
+
+.text-code-editor .cm-search {
+  display: grid;
+  grid-template-areas:
+    "search previous next close"
+    "replacement replace-action replace-action close";
+  grid-template-columns: minmax(5rem, 1fr) auto auto 1.75rem;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  font-family: var(--font-sans);
+}
+
+.text-code-editor .cm-search input,
+.text-code-editor .cm-search button {
+  min-width: 0;
+  min-height: 1.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  background: var(--card);
+  font: inherit;
+}
+
+.text-code-editor .cm-search input {
+  width: 100%;
+  padding: 0 var(--space-2);
+}
+
+.text-code-editor .cm-search input:focus-visible {
+  border-color: var(--ring);
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-inset-offset);
+}
+
+.text-code-editor .cm-search button {
+  padding: 0 var(--space-2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.text-code-editor .cm-search input[name="search"] { grid-area: search; }
+.text-code-editor .cm-search input[name="replace"] { grid-area: replacement; }
+.text-code-editor .cm-search button[name="prev"] { grid-area: previous; }
+.text-code-editor .cm-search button[name="next"] { grid-area: next; }
+.text-code-editor .cm-search button[name="replace"] {
+  grid-area: replace-action;
+  justify-self: start;
+}
+
+.text-code-editor .cm-search button[name="close"] {
+  grid-area: close;
+  align-self: start;
+  padding: 0;
+  font-size: var(--text-base);
+}
+
+.text-code-editor .cm-search button[name="select"],
+.text-code-editor .cm-search button[name="replaceAll"],
+.text-code-editor .cm-search label,
+.text-code-editor .cm-search br {
+  display: none;
+}
+
+.text-code-editor .cm-search button:hover,
+.text-code-editor .cm-search button:focus-visible {
+  outline: 0;
+  background: var(--accent);
+}

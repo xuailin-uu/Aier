@@ -37,6 +37,7 @@ specta-typescript = "=0.0.12"
 sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 tauri = { version = "=2.11.5", default-features = false, features = ["specta"] }
 tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
+tauri-plugin-dialog = "=2.7.2"
 thiserror = "=2.0.20"
 tokio = { version = "=1.49.0", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "=0.7.19", features = ["rt"] }

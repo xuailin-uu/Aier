@@ -177,10 +177,10 @@
       "description": "Permission identifier",
       "oneOf": [
         {
-          "description": "Allows the main window to use typed AI, prompt library, terminal, scoped file browser, environment variable, and local system commands.\n#### This default permission set includes:\n\n- `allow-list-ai-providers`\n- `allow-create-ai-provider`\n- `allow-update-ai-provider`\n- `allow-preview-delete-ai-provider`\n- `allow-delete-ai-provider`\n- `allow-fetch-ai-provider-models`\n- `allow-test-ai-model`\n- `allow-list-ai-models`\n- `allow-create-ai-model`\n- `allow-update-ai-model`\n- `allow-delete-ai-model`\n- `allow-reorder-ai-models`\n- `allow-list-ai-chat-groups`\n- `allow-create-ai-chat-group`\n- `allow-rename-ai-chat-group`\n- `allow-delete-ai-chat-group`\n- `allow-list-ai-chat-conversations`\n- `allow-search-ai-chat-conversations`\n- `allow-create-ai-chat-conversation`\n- `allow-rename-ai-chat-conversation`\n- `allow-move-ai-chat-conversation`\n- `allow-set-ai-chat-conversation-pinned`\n- `allow-set-ai-chat-conversation-model`\n- `allow-delete-ai-chat-conversation`\n- `allow-list-ai-chat-messages`\n- `allow-append-ai-chat-message`\n- `allow-upload-ai-chat-attachment`\n- `allow-remove-ai-chat-attachment`\n- `allow-start-ai-chat-generation`\n- `allow-subscribe-ai-chat-task`\n- `allow-cancel-ai-chat-task`\n- `allow-list-terminal-profiles`\n- `allow-restore-terminal-workspace`\n- `allow-save-terminal-workspace`\n- `allow-start-terminal-session`\n- `allow-write-terminal-input`\n- `allow-resize-terminal-session`\n- `allow-change-terminal-directory`\n- `allow-close-terminal-session`\n- `allow-list-recent-terminal-commands`\n- `allow-record-terminal-command`\n- `allow-open-directory-scope`\n- `allow-list-directory-entries`\n- `allow-resolve-directory-path`\n- `allow-calculate-directory-size`\n- `allow-read-text-file`\n- `allow-save-text-file`\n- `allow-create-file`\n- `allow-create-directory`\n- `allow-rename-entry`\n- `allow-copy-entries`\n- `allow-move-entries`\n- `allow-trash-entries`\n- `allow-restore-trashed-entry`\n- `allow-list-file-recoveries`\n- `allow-reveal-entry`\n- `allow-format-entry-for-terminal`\n- `allow-list-file-drives`\n- `allow-open-file-manager-scope`\n- `allow-get-everything-status`\n- `allow-retry-everything-connection`\n- `allow-open-everything-download-page`\n- `allow-search-everything-files`\n- `allow-read-file-preview`\n- `allow-list-prompt-library`\n- `allow-create-prompt`\n- `allow-update-prompt`\n- `allow-clone-prompt`\n- `allow-delete-prompt`\n- `allow-reorder-prompts`\n- `allow-create-prompt-category`\n- `allow-update-prompt-category`\n- `allow-delete-prompt-category`\n- `allow-create-prompt-tag`\n- `allow-update-prompt-tag`\n- `allow-delete-prompt-tag`\n- `allow-list-port-processes`\n- `allow-set-port-development-marker`\n- `allow-preview-process-stop`\n- `allow-stop-process`\n- `allow-open-local-service`\n- `allow-list-environment-variables`\n- `allow-save-environment-variable`\n- `allow-delete-environment-variable`\n- `allow-open-environment-directory`\n- `allow-open-environment-settings`\n- `allow-restore-environment-variable-change`\n- `allow-get-network-snapshot`\n- `allow-get-network-details`\n- `allow-list-network-speed-sites`\n- `allow-save-network-speed-site`\n- `allow-delete-network-speed-site`\n- `allow-run-network-speed-tests`\n- `allow-run-network-latency-tests`\n- `allow-list-network-latency-sites`\n- `allow-save-network-latency-site`\n- `allow-delete-network-latency-site`\n- `allow-list-saved-wifi-profiles`\n- `allow-show-saved-wifi-password`",
+          "description": "Allows the main window to use typed AI, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands.\n#### This default permission set includes:\n\n- `allow-list-ai-providers`\n- `allow-create-ai-provider`\n- `allow-update-ai-provider`\n- `allow-preview-delete-ai-provider`\n- `allow-delete-ai-provider`\n- `allow-fetch-ai-provider-models`\n- `allow-test-ai-model`\n- `allow-list-ai-models`\n- `allow-create-ai-model`\n- `allow-update-ai-model`\n- `allow-delete-ai-model`\n- `allow-reorder-ai-models`\n- `allow-list-ai-chat-groups`\n- `allow-create-ai-chat-group`\n- `allow-rename-ai-chat-group`\n- `allow-delete-ai-chat-group`\n- `allow-list-ai-chat-conversations`\n- `allow-search-ai-chat-conversations`\n- `allow-create-ai-chat-conversation`\n- `allow-rename-ai-chat-conversation`\n- `allow-move-ai-chat-conversation`\n- `allow-set-ai-chat-conversation-pinned`\n- `allow-set-ai-chat-conversation-model`\n- `allow-delete-ai-chat-conversation`\n- `allow-list-ai-chat-messages`\n- `allow-append-ai-chat-message`\n- `allow-upload-ai-chat-attachment`\n- `allow-remove-ai-chat-attachment`\n- `allow-start-ai-chat-generation`\n- `allow-subscribe-ai-chat-task`\n- `allow-cancel-ai-chat-task`\n- `allow-list-terminal-profiles`\n- `allow-restore-terminal-workspace`\n- `allow-save-terminal-workspace`\n- `allow-start-terminal-session`\n- `allow-write-terminal-input`\n- `allow-resize-terminal-session`\n- `allow-change-terminal-directory`\n- `allow-close-terminal-session`\n- `allow-list-recent-terminal-commands`\n- `allow-record-terminal-command`\n- `allow-open-directory-scope`\n- `allow-list-directory-entries`\n- `allow-resolve-directory-path`\n- `allow-calculate-directory-size`\n- `allow-read-text-file`\n- `allow-save-text-file`\n- `allow-create-file`\n- `allow-create-directory`\n- `allow-rename-entry`\n- `allow-copy-entries`\n- `allow-move-entries`\n- `allow-trash-entries`\n- `allow-restore-trashed-entry`\n- `allow-list-file-recoveries`\n- `allow-reveal-entry`\n- `allow-format-entry-for-terminal`\n- `allow-list-file-drives`\n- `allow-open-file-manager-scope`\n- `allow-get-everything-status`\n- `allow-retry-everything-connection`\n- `allow-open-everything-download-page`\n- `allow-search-everything-files`\n- `allow-read-file-preview`\n- `allow-list-quick-drafts`\n- `allow-create-quick-draft`\n- `allow-update-quick-draft`\n- `allow-delete-quick-draft`\n- `allow-open-quick-draft-file`\n- `allow-save-quick-draft-file`\n- `allow-list-prompt-library`\n- `allow-create-prompt`\n- `allow-update-prompt`\n- `allow-clone-prompt`\n- `allow-delete-prompt`\n- `allow-reorder-prompts`\n- `allow-create-prompt-category`\n- `allow-update-prompt-category`\n- `allow-delete-prompt-category`\n- `allow-create-prompt-tag`\n- `allow-update-prompt-tag`\n- `allow-delete-prompt-tag`\n- `allow-list-port-processes`\n- `allow-set-port-development-marker`\n- `allow-preview-process-stop`\n- `allow-stop-process`\n- `allow-open-local-service`\n- `allow-list-environment-variables`\n- `allow-save-environment-variable`\n- `allow-delete-environment-variable`\n- `allow-open-environment-directory`\n- `allow-open-environment-settings`\n- `allow-restore-environment-variable-change`\n- `allow-get-network-snapshot`\n- `allow-get-network-details`\n- `allow-list-network-speed-sites`\n- `allow-save-network-speed-site`\n- `allow-delete-network-speed-site`\n- `allow-run-network-speed-tests`\n- `allow-run-network-latency-tests`\n- `allow-list-network-latency-sites`\n- `allow-save-network-latency-site`\n- `allow-delete-network-latency-site`\n- `allow-list-saved-wifi-profiles`\n- `allow-show-saved-wifi-password`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Allows the main window to use typed AI, prompt library, terminal, scoped file browser, environment variable, and local system commands.\n#### This default permission set includes:\n\n- `allow-list-ai-providers`\n- `allow-create-ai-provider`\n- `allow-update-ai-provider`\n- `allow-preview-delete-ai-provider`\n- `allow-delete-ai-provider`\n- `allow-fetch-ai-provider-models`\n- `allow-test-ai-model`\n- `allow-list-ai-models`\n- `allow-create-ai-model`\n- `allow-update-ai-model`\n- `allow-delete-ai-model`\n- `allow-reorder-ai-models`\n- `allow-list-ai-chat-groups`\n- `allow-create-ai-chat-group`\n- `allow-rename-ai-chat-group`\n- `allow-delete-ai-chat-group`\n- `allow-list-ai-chat-conversations`\n- `allow-search-ai-chat-conversations`\n- `allow-create-ai-chat-conversation`\n- `allow-rename-ai-chat-conversation`\n- `allow-move-ai-chat-conversation`\n- `allow-set-ai-chat-conversation-pinned`\n- `allow-set-ai-chat-conversation-model`\n- `allow-delete-ai-chat-conversation`\n- `allow-list-ai-chat-messages`\n- `allow-append-ai-chat-message`\n- `allow-upload-ai-chat-attachment`\n- `allow-remove-ai-chat-attachment`\n- `allow-start-ai-chat-generation`\n- `allow-subscribe-ai-chat-task`\n- `allow-cancel-ai-chat-task`\n- `allow-list-terminal-profiles`\n- `allow-restore-terminal-workspace`\n- `allow-save-terminal-workspace`\n- `allow-start-terminal-session`\n- `allow-write-terminal-input`\n- `allow-resize-terminal-session`\n- `allow-change-terminal-directory`\n- `allow-close-terminal-session`\n- `allow-list-recent-terminal-commands`\n- `allow-record-terminal-command`\n- `allow-open-directory-scope`\n- `allow-list-directory-entries`\n- `allow-resolve-directory-path`\n- `allow-calculate-directory-size`\n- `allow-read-text-file`\n- `allow-save-text-file`\n- `allow-create-file`\n- `allow-create-directory`\n- `allow-rename-entry`\n- `allow-copy-entries`\n- `allow-move-entries`\n- `allow-trash-entries`\n- `allow-restore-trashed-entry`\n- `allow-list-file-recoveries`\n- `allow-reveal-entry`\n- `allow-format-entry-for-terminal`\n- `allow-list-file-drives`\n- `allow-open-file-manager-scope`\n- `allow-get-everything-status`\n- `allow-retry-everything-connection`\n- `allow-open-everything-download-page`\n- `allow-search-everything-files`\n- `allow-read-file-preview`\n- `allow-list-prompt-library`\n- `allow-create-prompt`\n- `allow-update-prompt`\n- `allow-clone-prompt`\n- `allow-delete-prompt`\n- `allow-reorder-prompts`\n- `allow-create-prompt-category`\n- `allow-update-prompt-category`\n- `allow-delete-prompt-category`\n- `allow-create-prompt-tag`\n- `allow-update-prompt-tag`\n- `allow-delete-prompt-tag`\n- `allow-list-port-processes`\n- `allow-set-port-development-marker`\n- `allow-preview-process-stop`\n- `allow-stop-process`\n- `allow-open-local-service`\n- `allow-list-environment-variables`\n- `allow-save-environment-variable`\n- `allow-delete-environment-variable`\n- `allow-open-environment-directory`\n- `allow-open-environment-settings`\n- `allow-restore-environment-variable-change`\n- `allow-get-network-snapshot`\n- `allow-get-network-details`\n- `allow-list-network-speed-sites`\n- `allow-save-network-speed-site`\n- `allow-delete-network-speed-site`\n- `allow-run-network-speed-tests`\n- `allow-run-network-latency-tests`\n- `allow-list-network-latency-sites`\n- `allow-save-network-latency-site`\n- `allow-delete-network-latency-site`\n- `allow-list-saved-wifi-profiles`\n- `allow-show-saved-wifi-password`"
+          "markdownDescription": "Allows the main window to use typed AI, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands.\n#### This default permission set includes:\n\n- `allow-list-ai-providers`\n- `allow-create-ai-provider`\n- `allow-update-ai-provider`\n- `allow-preview-delete-ai-provider`\n- `allow-delete-ai-provider`\n- `allow-fetch-ai-provider-models`\n- `allow-test-ai-model`\n- `allow-list-ai-models`\n- `allow-create-ai-model`\n- `allow-update-ai-model`\n- `allow-delete-ai-model`\n- `allow-reorder-ai-models`\n- `allow-list-ai-chat-groups`\n- `allow-create-ai-chat-group`\n- `allow-rename-ai-chat-group`\n- `allow-delete-ai-chat-group`\n- `allow-list-ai-chat-conversations`\n- `allow-search-ai-chat-conversations`\n- `allow-create-ai-chat-conversation`\n- `allow-rename-ai-chat-conversation`\n- `allow-move-ai-chat-conversation`\n- `allow-set-ai-chat-conversation-pinned`\n- `allow-set-ai-chat-conversation-model`\n- `allow-delete-ai-chat-conversation`\n- `allow-list-ai-chat-messages`\n- `allow-append-ai-chat-message`\n- `allow-upload-ai-chat-attachment`\n- `allow-remove-ai-chat-attachment`\n- `allow-start-ai-chat-generation`\n- `allow-subscribe-ai-chat-task`\n- `allow-cancel-ai-chat-task`\n- `allow-list-terminal-profiles`\n- `allow-restore-terminal-workspace`\n- `allow-save-terminal-workspace`\n- `allow-start-terminal-session`\n- `allow-write-terminal-input`\n- `allow-resize-terminal-session`\n- `allow-change-terminal-directory`\n- `allow-close-terminal-session`\n- `allow-list-recent-terminal-commands`\n- `allow-record-terminal-command`\n- `allow-open-directory-scope`\n- `allow-list-directory-entries`\n- `allow-resolve-directory-path`\n- `allow-calculate-directory-size`\n- `allow-read-text-file`\n- `allow-save-text-file`\n- `allow-create-file`\n- `allow-create-directory`\n- `allow-rename-entry`\n- `allow-copy-entries`\n- `allow-move-entries`\n- `allow-trash-entries`\n- `allow-restore-trashed-entry`\n- `allow-list-file-recoveries`\n- `allow-reveal-entry`\n- `allow-format-entry-for-terminal`\n- `allow-list-file-drives`\n- `allow-open-file-manager-scope`\n- `allow-get-everything-status`\n- `allow-retry-everything-connection`\n- `allow-open-everything-download-page`\n- `allow-search-everything-files`\n- `allow-read-file-preview`\n- `allow-list-quick-drafts`\n- `allow-create-quick-draft`\n- `allow-update-quick-draft`\n- `allow-delete-quick-draft`\n- `allow-open-quick-draft-file`\n- `allow-save-quick-draft-file`\n- `allow-list-prompt-library`\n- `allow-create-prompt`\n- `allow-update-prompt`\n- `allow-clone-prompt`\n- `allow-delete-prompt`\n- `allow-reorder-prompts`\n- `allow-create-prompt-category`\n- `allow-update-prompt-category`\n- `allow-delete-prompt-category`\n- `allow-create-prompt-tag`\n- `allow-update-prompt-tag`\n- `allow-delete-prompt-tag`\n- `allow-list-port-processes`\n- `allow-set-port-development-marker`\n- `allow-preview-process-stop`\n- `allow-stop-process`\n- `allow-open-local-service`\n- `allow-list-environment-variables`\n- `allow-save-environment-variable`\n- `allow-delete-environment-variable`\n- `allow-open-environment-directory`\n- `allow-open-environment-settings`\n- `allow-restore-environment-variable-change`\n- `allow-get-network-snapshot`\n- `allow-get-network-details`\n- `allow-list-network-speed-sites`\n- `allow-save-network-speed-site`\n- `allow-delete-network-speed-site`\n- `allow-run-network-speed-tests`\n- `allow-run-network-latency-tests`\n- `allow-list-network-latency-sites`\n- `allow-save-network-latency-site`\n- `allow-delete-network-latency-site`\n- `allow-list-saved-wifi-profiles`\n- `allow-show-saved-wifi-password`"
         },
         {
           "description": "Enables the append_ai_chat_message command without any pre-configured scope.",
@@ -279,6 +279,12 @@
           "markdownDescription": "Enables the create_prompt_tag command without any pre-configured scope."
         },
         {
+          "description": "Enables the create_quick_draft command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-create-quick-draft",
+          "markdownDescription": "Enables the create_quick_draft command without any pre-configured scope."
+        },
+        {
           "description": "Enables the delete_ai_chat_conversation command without any pre-configured scope.",
           "type": "string",
           "const": "allow-delete-ai-chat-conversation",
@@ -337,6 +343,12 @@
           "type": "string",
           "const": "allow-delete-prompt-tag",
           "markdownDescription": "Enables the delete_prompt_tag command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the delete_quick_draft command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-delete-quick-draft",
+          "markdownDescription": "Enables the delete_quick_draft command without any pre-configured scope."
         },
         {
           "description": "Enables the fetch_ai_provider_models command without any pre-configured scope.",
@@ -453,6 +465,12 @@
           "markdownDescription": "Enables the list_prompt_library command without any pre-configured scope."
         },
         {
+          "description": "Enables the list_quick_drafts command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-quick-drafts",
+          "markdownDescription": "Enables the list_quick_drafts command without any pre-configured scope."
+        },
+        {
           "description": "Enables the list_recent_terminal_commands command without any pre-configured scope.",
           "type": "string",
           "const": "allow-list-recent-terminal-commands",
@@ -523,6 +541,12 @@
           "type": "string",
           "const": "allow-open-local-service",
           "markdownDescription": "Enables the open_local_service command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_quick_draft_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-quick-draft-file",
+          "markdownDescription": "Enables the open_quick_draft_file command without any pre-configured scope."
         },
         {
           "description": "Enables the preview_delete_ai_provider command without any pre-configured scope.",
@@ -663,6 +687,12 @@
           "markdownDescription": "Enables the save_network_speed_site command without any pre-configured scope."
         },
         {
+          "description": "Enables the save_quick_draft_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-quick-draft-file",
+          "markdownDescription": "Enables the save_quick_draft_file command without any pre-configured scope."
+        },
+        {
           "description": "Enables the save_terminal_command_blocks command without any pre-configured scope.",
           "type": "string",
           "const": "allow-save-terminal-command-blocks",
@@ -783,6 +813,12 @@
           "markdownDescription": "Enables the update_prompt_tag command without any pre-configured scope."
         },
         {
+          "description": "Enables the update_quick_draft command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-update-quick-draft",
+          "markdownDescription": "Enables the update_quick_draft command without any pre-configured scope."
+        },
+        {
           "description": "Enables the upload_ai_chat_attachment command without any pre-configured scope.",
           "type": "string",
           "const": "allow-upload-ai-chat-attachment",
@@ -891,6 +927,12 @@
           "markdownDescription": "Denies the create_prompt_tag command without any pre-configured scope."
         },
         {
+          "description": "Denies the create_quick_draft command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-create-quick-draft",
+          "markdownDescription": "Denies the create_quick_draft command without any pre-configured scope."
+        },
+        {
           "description": "Denies the delete_ai_chat_conversation command without any pre-configured scope.",
           "type": "string",
           "const": "deny-delete-ai-chat-conversation",
@@ -949,6 +991,12 @@
           "type": "string",
           "const": "deny-delete-prompt-tag",
           "markdownDescription": "Denies the delete_prompt_tag command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the delete_quick_draft command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-delete-quick-draft",
+          "markdownDescription": "Denies the delete_quick_draft command without any pre-configured scope."
         },
         {
           "description": "Denies the fetch_ai_provider_models command without any pre-configured scope.",
@@ -1065,6 +1113,12 @@
           "markdownDescription": "Denies the list_prompt_library command without any pre-configured scope."
         },
         {
+          "description": "Denies the list_quick_drafts command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-quick-drafts",
+          "markdownDescription": "Denies the list_quick_drafts command without any pre-configured scope."
+        },
+        {
           "description": "Denies the list_recent_terminal_commands command without any pre-configured scope.",
           "type": "string",
           "const": "deny-list-recent-terminal-commands",
@@ -1135,6 +1189,12 @@
           "type": "string",
           "const": "deny-open-local-service",
           "markdownDescription": "Denies the open_local_service command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_quick_draft_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-quick-draft-file",
+          "markdownDescription": "Denies the open_quick_draft_file command without any pre-configured scope."
         },
         {
           "description": "Denies the preview_delete_ai_provider command without any pre-configured scope.",
@@ -1275,6 +1335,12 @@
           "markdownDescription": "Denies the save_network_speed_site command without any pre-configured scope."
         },
         {
+          "description": "Denies the save_quick_draft_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-quick-draft-file",
+          "markdownDescription": "Denies the save_quick_draft_file command without any pre-configured scope."
+        },
+        {
           "description": "Denies the save_terminal_command_blocks command without any pre-configured scope.",
           "type": "string",
           "const": "deny-save-terminal-command-blocks",
@@ -1393,6 +1459,12 @@
           "type": "string",
           "const": "deny-update-prompt-tag",
           "markdownDescription": "Denies the update_prompt_tag command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the update_quick_draft command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-update-quick-draft",
+          "markdownDescription": "Denies the update_quick_draft command without any pre-configured scope."
         },
         {
           "description": "Denies the upload_ai_chat_attachment command without any pre-configured scope.",
@@ -3421,6 +3493,72 @@
           "type": "string",
           "const": "core:window:deny-unminimize",
           "markdownDescription": "Denies the unminimize command without any pre-configured scope."
+        },
+        {
+          "description": "This permission set configures the types of dialogs\navailable from the dialog plugin.\n\n#### Granted Permissions\n\nAll dialog types are enabled.\n\n\n\n#### This default permission set includes:\n\n- `allow-message`\n- `allow-save`\n- `allow-open`",
+          "type": "string",
+          "const": "dialog:default",
+          "markdownDescription": "This permission set configures the types of dialogs\navailable from the dialog plugin.\n\n#### Granted Permissions\n\nAll dialog types are enabled.\n\n\n\n#### This default permission set includes:\n\n- `allow-message`\n- `allow-save`\n- `allow-open`"
+        },
+        {
+          "description": "Enables the ask command without any pre-configured scope. (**DEPRECATED**: This is now an alias to `allow-message` and will be removed in v3)",
+          "type": "string",
+          "const": "dialog:allow-ask",
+          "markdownDescription": "Enables the ask command without any pre-configured scope. (**DEPRECATED**: This is now an alias to `allow-message` and will be removed in v3)"
+        },
+        {
+          "description": "Enables the confirm command without any pre-configured scope. (**DEPRECATED**: This is now an alias to `allow-message` and will be removed in v3)",
+          "type": "string",
+          "const": "dialog:allow-confirm",
+          "markdownDescription": "Enables the confirm command without any pre-configured scope. (**DEPRECATED**: This is now an alias to `allow-message` and will be removed in v3)"
+        },
+        {
+          "description": "Enables the message command without any pre-configured scope.",
+          "type": "string",
+          "const": "dialog:allow-message",
+          "markdownDescription": "Enables the message command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open command without any pre-configured scope.",
+          "type": "string",
+          "const": "dialog:allow-open",
+          "markdownDescription": "Enables the open command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the save command without any pre-configured scope.",
+          "type": "string",
+          "const": "dialog:allow-save",
+          "markdownDescription": "Enables the save command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ask command without any pre-configured scope. (**DEPRECATED**: This is now an alias to `deny-message` and will be removed in v3)",
+          "type": "string",
+          "const": "dialog:deny-ask",
+          "markdownDescription": "Denies the ask command without any pre-configured scope. (**DEPRECATED**: This is now an alias to `deny-message` and will be removed in v3)"
+        },
+        {
+          "description": "Denies the confirm command without any pre-configured scope. (**DEPRECATED**: This is now an alias to `deny-message` and will be removed in v3)",
+          "type": "string",
+          "const": "dialog:deny-confirm",
+          "markdownDescription": "Denies the confirm command without any pre-configured scope. (**DEPRECATED**: This is now an alias to `deny-message` and will be removed in v3)"
+        },
+        {
+          "description": "Denies the message command without any pre-configured scope.",
+          "type": "string",
+          "const": "dialog:deny-message",
+          "markdownDescription": "Denies the message command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open command without any pre-configured scope.",
+          "type": "string",
+          "const": "dialog:deny-open",
+          "markdownDescription": "Denies the open command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the save command without any pre-configured scope.",
+          "type": "string",
+          "const": "dialog:deny-save",
+          "markdownDescription": "Denies the save command without any pre-configured scope."
         }
       ]
     },

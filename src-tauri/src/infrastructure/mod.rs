@@ -6,3 +6,4 @@ pub mod port_marker_repository;
 pub mod process_job;
 pub mod prompt_repository;
 pub mod protection;
+pub mod quick_draft_repository;

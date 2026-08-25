@@ -1,0 +1,373 @@
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  redo,
+  redoDepth,
+  undo,
+  undoDepth,
+} from "@codemirror/commands";
+import {
+  HighlightStyle,
+  LanguageDescription,
+  syntaxHighlighting,
+} from "@codemirror/language";
+import { languages } from "@codemirror/language-data";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import {
+  highlightSelectionMatches,
+  openSearchPanel,
+  search as searchExtension,
+  searchKeymap,
+} from "@codemirror/search";
+import {
+  drawSelection,
+  EditorView,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  highlightSpecialChars,
+  keymap,
+  lineNumbers,
+} from "@codemirror/view";
+import { tags } from "@lezer/highlight";
+import {
+  ClipboardPaste,
+  Copy,
+  Redo2,
+  Scissors,
+  TextSelect,
+  Trash2,
+  Undo2,
+} from "lucide-react";
+import { toast } from "sonner";
+
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "../ui";
+import "./text-code-editor.css";
+
+export type TextEditorMetrics = {
+  column: number;
+  length: number;
+  lines: number;
+  row: number;
+  selectionLength: number;
+};
+
+export type TextCodeEditorHandle = {
+  focus: () => void;
+  openSearch: () => void;
+};
+
+type TextCodeEditorProps = {
+  ariaLabel: string;
+  fileName: string;
+  initialValue: string;
+  onChange: (value: string) => void;
+  onMetricsChange?: (metrics: TextEditorMetrics) => void;
+  onReadyChange?: (ready: boolean) => void;
+  onSave: () => void;
+};
+
+const DEFAULT_EDITOR_FONT_SIZE = 12;
+const MIN_EDITOR_FONT_SIZE = 9;
+const MAX_EDITOR_FONT_SIZE = 24;
+
+const editorFontSizeThemes = Array.from(
+  { length: MAX_EDITOR_FONT_SIZE - MIN_EDITOR_FONT_SIZE + 1 },
+  (_, index) => {
+    const fontSize = MIN_EDITOR_FONT_SIZE + index;
+    return EditorView.theme({ "&": { fontSize: `${fontSize}px` } });
+  },
+);
+
+function editorFontSizeTheme(fontSize: number): Extension {
+  return editorFontSizeThemes[fontSize - MIN_EDITOR_FONT_SIZE]
+    ?? [];
+}
+
+const editorTheme = EditorView.theme({
+  "&": {
+    height: "100%",
+    color: "var(--code-foreground)",
+    backgroundColor: "var(--code-background)",
+  },
+  ".cm-scroller": {
+    fontFamily: "var(--font-mono)",
+    lineHeight: "1.55",
+  },
+  ".cm-content": { caretColor: "var(--terminal-cursor)" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--terminal-cursor)" },
+  ".cm-gutters": {
+    color: "var(--muted-foreground)",
+    backgroundColor: "var(--muted)",
+    borderRightColor: "var(--border)",
+  },
+  ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "var(--accent)" },
+  ".cm-selectionBackground": { backgroundColor: "var(--selection) !important" },
+  "&.cm-focused": { outline: "none" },
+});
+
+const editorHighlightStyle = HighlightStyle.define([
+  { tag: [tags.keyword, tags.operatorKeyword], color: "var(--primary)" },
+  { tag: [tags.string, tags.inserted], color: "var(--success)" },
+  { tag: [tags.number, tags.bool, tags.atom, tags.url], color: "var(--info)" },
+  {
+    tag: [tags.typeName, tags.className, tags.namespace],
+    color: "color-mix(in oklab, var(--warning) 65%, var(--foreground))",
+  },
+  {
+    tag: [tags.comment, tags.meta],
+    color: "var(--muted-foreground)",
+    fontStyle: "italic",
+  },
+  { tag: [tags.heading, tags.strong], fontWeight: "bold" },
+  { tag: tags.emphasis, fontStyle: "italic" },
+  { tag: tags.invalid, color: "var(--destructive)" },
+]);
+
+const searchPhrases = EditorState.phrases.of({
+  Find: "搜索",
+  Replace: "替换内容",
+  next: "下一个",
+  previous: "上一个",
+  replace: "替换",
+  "replace all": "全部替换",
+  close: "关闭",
+});
+
+function editorMetrics(view: EditorView): TextEditorMetrics {
+  const selection = view.state.selection.main;
+  const line = view.state.doc.lineAt(selection.head);
+  return {
+    row: line.number,
+    column: selection.head - line.from + 1,
+    length: view.state.doc.length,
+    lines: view.state.doc.lines,
+    selectionLength: Math.abs(selection.to - selection.from),
+  };
+}
+
+export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorProps>(
+  function TextCodeEditor(
+    { ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onSave },
+    forwardedRef,
+  ) {
+    const hostRef = useRef<HTMLDivElement>(null);
+    const viewRef = useRef<EditorView | null>(null);
+    const onChangeRef = useRef(onChange);
+    const onMetricsChangeRef = useRef(onMetricsChange);
+    const onReadyChangeRef = useRef(onReadyChange);
+    const onSaveRef = useRef(onSave);
+    const [hasSelection, setHasSelection] = useState(false);
+    const [canUndo, setCanUndo] = useState(false);
+    const [canRedo, setCanRedo] = useState(false);
+    onChangeRef.current = onChange;
+    onMetricsChangeRef.current = onMetricsChange;
+    onReadyChangeRef.current = onReadyChange;
+    onSaveRef.current = onSave;
+
+    useImperativeHandle(forwardedRef, () => ({
+      focus: () => viewRef.current?.focus(),
+      openSearch: () => {
+        const view = viewRef.current;
+        if (!view) return;
+        openSearchPanel(view);
+        view.focus();
+      },
+    }), []);
+
+    useEffect(() => {
+      const host = hostRef.current;
+      if (!host) return;
+      const languageCompartment = new Compartment();
+      const fontSizeCompartment = new Compartment();
+      let editorFontSize = DEFAULT_EDITOR_FONT_SIZE;
+      const state = EditorState.create({
+        doc: initialValue,
+        extensions: [
+          lineNumbers(),
+          highlightActiveLineGutter(),
+          highlightSpecialChars(),
+          history(),
+          drawSelection(),
+          highlightActiveLine(),
+          highlightSelectionMatches(),
+          searchExtension({ top: true, literal: true }),
+          searchPhrases,
+          languageCompartment.of([]),
+          fontSizeCompartment.of(editorFontSizeTheme(editorFontSize)),
+          syntaxHighlighting(editorHighlightStyle),
+          editorTheme,
+          EditorView.lineWrapping,
+          EditorView.contentAttributes.of({ "aria-label": ariaLabel, spellcheck: "false" }),
+          EditorView.domEventHandlers({
+            wheel(event, view) {
+              if (!event.ctrlKey || event.deltaY === 0) return false;
+              event.preventDefault();
+              const nextFontSize = Math.min(
+                MAX_EDITOR_FONT_SIZE,
+                Math.max(
+                  MIN_EDITOR_FONT_SIZE,
+                  editorFontSize + (event.deltaY < 0 ? 1 : -1),
+                ),
+              );
+              if (nextFontSize !== editorFontSize) {
+                editorFontSize = nextFontSize;
+                view.dispatch({
+                  effects: fontSizeCompartment.reconfigure(editorFontSizeTheme(editorFontSize)),
+                });
+                view.requestMeasure();
+              }
+              return true;
+            },
+          }),
+          keymap.of([
+            {
+              key: "Mod-s",
+              preventDefault: true,
+              run: () => {
+                onSaveRef.current();
+                return true;
+              },
+            },
+            ...defaultKeymap,
+            ...searchKeymap,
+            ...historyKeymap,
+          ]),
+          EditorView.updateListener.of((update) => {
+            if (update.docChanged) onChangeRef.current(update.state.doc.toString());
+            if (update.docChanged || update.selectionSet) {
+              const selection = update.state.selection.main;
+              setHasSelection(selection.from !== selection.to);
+              setCanUndo(undoDepth(update.state) > 0);
+              setCanRedo(redoDepth(update.state) > 0);
+              onMetricsChangeRef.current?.(editorMetrics(update.view));
+            }
+          }),
+        ],
+      });
+      const view = new EditorView({ state, parent: host });
+      viewRef.current = view;
+      onReadyChangeRef.current?.(true);
+      onMetricsChangeRef.current?.(editorMetrics(view));
+      let disposed = false;
+      const language = LanguageDescription.matchFilename(languages, fileName);
+      if (language) {
+        void language.load().then((support) => {
+          if (!disposed && viewRef.current === view) {
+            view.dispatch({ effects: languageCompartment.reconfigure(support) });
+          }
+        }).catch(() => undefined);
+      }
+      return () => {
+        disposed = true;
+        view.destroy();
+        onReadyChangeRef.current?.(false);
+        if (viewRef.current === view) viewRef.current = null;
+      };
+    }, [ariaLabel, fileName]);
+
+    const selectionText = () => {
+      const view = viewRef.current;
+      if (!view) return "";
+      const selection = view.state.selection.main;
+      return view.state.sliceDoc(selection.from, selection.to);
+    };
+
+    const copySelection = async (cut: boolean) => {
+      const view = viewRef.current;
+      const text = selectionText();
+      if (!view || !text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        if (cut) {
+          const selection = view.state.selection.main;
+          view.dispatch({ changes: { from: selection.from, to: selection.to, insert: "" } });
+        }
+        view.focus();
+      } catch {
+        toast.error("无法访问系统剪贴板");
+      }
+    };
+
+    const paste = async () => {
+      const view = viewRef.current;
+      if (!view) return;
+      try {
+        const text = await navigator.clipboard.readText();
+        const selection = view.state.selection.main;
+        view.dispatch({
+          changes: { from: selection.from, to: selection.to, insert: text },
+          selection: { anchor: selection.from + text.length },
+        });
+        view.focus();
+      } catch {
+        toast.error("无法读取系统剪贴板");
+      }
+    };
+
+    const deleteSelection = () => {
+      const view = viewRef.current;
+      if (!view) return;
+      const selection = view.state.selection.main;
+      if (selection.from === selection.to) return;
+      view.dispatch({
+        changes: { from: selection.from, to: selection.to, insert: "" },
+        selection: { anchor: selection.from },
+      });
+      view.focus();
+    };
+
+    const selectAll = () => {
+      const view = viewRef.current;
+      if (!view) return;
+      view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+      view.focus();
+    };
+
+    return (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <div className="text-code-editor" ref={hostRef} style={{ width: "100%", height: "100%" }} />
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem disabled={!canUndo} onSelect={() => viewRef.current && undo(viewRef.current)}>
+            <Undo2 size={14} /> 撤销
+          </ContextMenuItem>
+          <ContextMenuItem disabled={!canRedo} onSelect={() => viewRef.current && redo(viewRef.current)}>
+            <Redo2 size={14} /> 重做
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem disabled={!hasSelection} onSelect={() => void copySelection(false)}>
+            <Copy size={14} /> 复制
+          </ContextMenuItem>
+          <ContextMenuItem disabled={!hasSelection} onSelect={() => void copySelection(true)}>
+            <Scissors size={14} /> 剪切
+          </ContextMenuItem>
+          <ContextMenuItem variant="destructive" disabled={!hasSelection} onSelect={deleteSelection}>
+            <Trash2 size={14} /> 删除所选文本
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={() => void paste()}>
+            <ClipboardPaste size={14} /> 粘贴
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem onSelect={selectAll}>
+            <TextSelect size={14} /> 全选
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    );
+  },
+);

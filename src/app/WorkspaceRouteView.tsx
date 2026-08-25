@@ -24,6 +24,12 @@ const FileManagerPage = lazy(() =>
   })),
 );
 
+const QuickDraftPage = lazy(() =>
+  import("../features/quick-drafts").then((module) => ({
+    default: module.QuickDraftPage,
+  })),
+);
+
 const PortProcessesPage = lazy(() =>
   import("../features/port-processes").then((module) => ({
     default: module.PortProcessesPage,
@@ -74,6 +80,12 @@ export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: Wor
       return (
         <Suspense fallback={<div className="route-loading">正在加载文件管理…</div>}>
           <FileManagerPage />
+        </Suspense>
+      );
+    case "/files/drafts":
+      return (
+        <Suspense fallback={<div className="route-loading">正在恢复快速草稿…</div>}>
+          <QuickDraftPage />
         </Suspense>
       );
     case "/terminal/ssh":

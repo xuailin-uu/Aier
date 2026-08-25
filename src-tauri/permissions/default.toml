@@ -1,5 +1,5 @@
 [default]
-description = "Allows the main window to use typed AI, prompt library, terminal, scoped file browser, environment variable, and local system commands."
+description = "Allows the main window to use typed AI, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
 permissions = [
   "allow-list-ai-providers",
   "allow-create-ai-provider",
@@ -65,6 +65,12 @@ permissions = [
   "allow-open-everything-download-page",
   "allow-search-everything-files",
   "allow-read-file-preview",
+  "allow-list-quick-drafts",
+  "allow-create-quick-draft",
+  "allow-update-quick-draft",
+  "allow-delete-quick-draft",
+  "allow-open-quick-draft-file",
+  "allow-save-quick-draft-file",
   "allow-list-prompt-library",
   "allow-create-prompt",
   "allow-update-prompt",
