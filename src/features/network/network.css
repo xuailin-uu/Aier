@@ -1044,6 +1044,12 @@
 }
 
 .network-site-form input:focus-visible,
+.network-site-form textarea:focus-visible {
+  border-color: var(--ring);
+  outline: 0;
+  box-shadow: none;
+}
+
 .network-icon-button:focus-visible,
 .network-concurrency button:focus-visible,
 .network-tabs button:focus-visible {

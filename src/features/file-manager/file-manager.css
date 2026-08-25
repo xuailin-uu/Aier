@@ -38,7 +38,8 @@
 
 .file-manager-search__form:focus-within {
   border-color: var(--ring);
-  box-shadow: 0 0 0 var(--focus-ring-width) color-mix(in oklab, var(--ring) 28%, transparent);
+  outline: 0;
+  box-shadow: none;
 }
 
 .file-manager-search__form [data-slot="select-trigger"] {
@@ -895,8 +896,7 @@
 
 .file-manager-dialog input:focus-visible {
   border-color: var(--ring);
-  outline: var(--focus-ring-width) solid var(--ring);
-  outline-offset: var(--focus-ring-inset-offset);
+  outline: 0;
 }
 
 .is-spinning {

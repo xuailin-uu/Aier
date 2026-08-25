@@ -382,9 +382,9 @@ background
 ### 7.3 Input / Select / Search
 
 - 使用 `--card` 或透明背景，边框为 `--input`。
-- Focus 使用 `--focus-ring-width` 与 `--ring`；外侧焦点环使用 `--focus-ring-offset`，易被裁切的紧凑控件使用 `--focus-ring-inset-offset`，不能只改变边框颜色。
+- Input、Textarea、Select、Search 及复用输入框外观的编辑器统一复用快速草稿搜索框的 Focus 样式：仅将原有 1px `--input` 边框切换为 `--ring`，并清除额外的 `outline` 与 `box-shadow`，禁止叠加成双层蓝色框线。非输入类交互控件继续使用 `--focus-ring-width`。
 - Placeholder 使用 `--muted-foreground`。
-- `aria-invalid="true"` 的错误状态统一使用 `--destructive` 边框和焦点环，并显示具体原因。
+- `aria-invalid="true"` 的错误状态统一将同一条 1px 边框切换为 `--destructive`，不得叠加第二层焦点环，并显示具体原因。
 - 命令面板搜索框可以无外边框，但必须与结果区有分隔线。
 - 标准高度跟随 `--control-height`。
 

@@ -60,8 +60,8 @@
 
 .text-code-editor .cm-search input:focus-visible {
   border-color: var(--ring);
-  outline: var(--focus-ring-width) solid var(--ring);
-  outline-offset: var(--focus-ring-inset-offset);
+  outline: 0;
+  box-shadow: none;
 }
 
 .text-code-editor .cm-search button {

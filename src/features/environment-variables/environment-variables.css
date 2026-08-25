@@ -69,8 +69,7 @@
 
 .environment-search:focus-within {
   border-color: var(--ring);
-  outline: var(--focus-ring-width) solid var(--ring);
-  outline-offset: var(--focus-ring-inset-offset);
+  outline: 0;
 }
 
 .environment-search input {
@@ -402,8 +401,7 @@
 .environment-path-name input:focus,
 .environment-path-entry input:focus {
   border-color: var(--ring);
-  outline: var(--focus-ring-width) solid var(--ring);
-  outline-offset: var(--focus-ring-inset-offset);
+  outline: 0;
 }
 
 .environment-form__static {
