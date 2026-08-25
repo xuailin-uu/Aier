@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { Dialog } from "radix-ui";
 
+import { ConfirmDialog } from "../../components/ui";
 import { commands } from "../../lib/ipc/bindings";
 import type {
   DirectoryEntry,
@@ -34,7 +35,6 @@ import type {
   TextFileEncoding,
 } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "./ipc";
-import { ConfirmDialog } from "./TerminalDialogs";
 
 export type TextEditorOpenRequest = {
   id: number;

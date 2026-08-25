@@ -34,6 +34,31 @@ describe("prompt editor layout", () => {
       /\.prompt-milkdown-editor \.milkdown-top-bar\s*\{[^}]*height: var\(--prompt-editor-toolbar-height\);[^}]*flex-wrap: nowrap;/s,
     );
     expect(appCss).toMatch(
+      /\.prompt-milkdown-editor \.milkdown-top-bar\s*\{[^}]*overflow-x: auto;[^}]*overflow-y: hidden;/s,
+    );
+    expect(appCss).toContain("--prompt-editor-toolbar-scrollbar-size: var(--space-1)");
+    expect(appCss).toContain(
+      "--prompt-editor-toolbar-height: calc(2.75rem + var(--prompt-editor-toolbar-scrollbar-size))",
+    );
+    expect(appCss).toMatch(
+      /\.prompt-milkdown-editor \.milkdown-top-bar::\-webkit-scrollbar\s*\{[^}]*height: var\(--prompt-editor-toolbar-scrollbar-size\);/s,
+    );
+    expect(appCss).toMatch(
+      /\.prompt-milkdown-editor \.milkdown-top-bar::\-webkit-scrollbar-thumb\s*\{[^}]*background: color-mix\(in srgb, var\(--muted-foreground\) 28%, transparent\);[^}]*background-clip: content-box;/s,
+    );
+    expect(appCss).toMatch(
+      /\.prompt-milkdown-editor \.milkdown-top-bar \.top-bar-inner\s*\{[^}]*min-width: max-content;[^}]*flex-wrap: nowrap;/s,
+    );
+    expect(appCss).toMatch(
+      /\.prompt-milkdown-editor \.milkdown-top-bar:has\(\.top-bar-heading-dropdown\)\s*\{[^}]*overflow: visible;/s,
+    );
+    expect(appCss).toMatch(
+      /\.prompt-milkdown-editor \.milkdown-top-bar \.top-bar-heading-dropdown\s*\{[^}]*z-index: var\(--z-popover\);/s,
+    );
+    expect(appCss).not.toMatch(
+      /\.prompt-milkdown-editor \.milkdown-top-bar(?: \.top-bar-inner)?\s*\{[^}]*flex-wrap: wrap;/s,
+    );
+    expect(appCss).toMatch(
       /\.prompt-markdown-workspace\[data-outline-collapsed="false"\][^{]*\.ProseMirror\s*\{[^}]*padding-right: calc\(15rem \+ var\(--space-8\)\);/s,
     );
   });

@@ -31,6 +31,7 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  ConfirmDialog,
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
@@ -60,7 +61,7 @@ import {
 } from "./file-browser-model";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { commandData, errorMessage } from "./ipc";
-import { ConfirmDialog, TextPromptDialog } from "./TerminalDialogs";
+import { TextPromptDialog } from "./TerminalDialogs";
 
 type PromptState =
   | { type: "createFile" | "createDirectory"; parentRef: string }

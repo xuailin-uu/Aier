@@ -3115,12 +3115,12 @@ a:focus-visible {
 }
 
 .button--destructive {
-  color: var(--destructive-foreground);
-  background: var(--destructive);
+  color: var(--delete-action-foreground);
+  background: var(--delete-action-background);
 }
 
 .button--destructive:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--destructive) 88%, var(--background));
+  background: color-mix(in oklab, var(--delete-action-background) 90%, var(--delete-action-foreground));
 }
 
 .terminal-workspace__body {
@@ -5291,7 +5291,8 @@ a:focus-visible {
 }
 
 .prompt-markdown-workspace {
-  --prompt-editor-toolbar-height: 2.75rem;
+  --prompt-editor-toolbar-scrollbar-size: var(--space-1);
+  --prompt-editor-toolbar-height: calc(2.75rem + var(--prompt-editor-toolbar-scrollbar-size));
 
   position: relative;
   display: block;
@@ -5507,11 +5508,44 @@ a:focus-visible {
   min-height: var(--prompt-editor-toolbar-height);
   flex: 0 0 auto;
   flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-color: color-mix(in srgb, var(--muted-foreground) 24%, transparent) transparent;
+  scrollbar-width: thin;
   border-bottom-color: var(--border);
   background: var(--background);
 }
 
+.prompt-milkdown-editor .milkdown-top-bar:has(.top-bar-heading-dropdown) {
+  overflow: visible;
+}
+
+.prompt-milkdown-editor .milkdown-top-bar .top-bar-heading-dropdown {
+  z-index: var(--z-popover);
+}
+
+.prompt-milkdown-editor .milkdown-top-bar::-webkit-scrollbar {
+  height: var(--prompt-editor-toolbar-scrollbar-size);
+}
+
+.prompt-milkdown-editor .milkdown-top-bar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.prompt-milkdown-editor .milkdown-top-bar::-webkit-scrollbar-thumb {
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--muted-foreground) 28%, transparent);
+  background-clip: content-box;
+}
+
+.prompt-milkdown-editor .milkdown-top-bar::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted-foreground) 44%, transparent);
+  background-clip: content-box;
+}
+
 .prompt-milkdown-editor .milkdown-top-bar .top-bar-inner {
+  min-width: max-content;
   flex-wrap: nowrap;
 }
 
@@ -6438,15 +6472,6 @@ a:focus-visible {
   .prompt-markdown-workspace[data-outline-collapsed="false"]
     .prompt-milkdown-editor .milkdown .ProseMirror {
     padding-right: var(--space-4);
-  }
-
-  .prompt-milkdown-editor .milkdown-top-bar {
-    height: auto;
-    flex-wrap: wrap;
-  }
-
-  .prompt-milkdown-editor .milkdown-top-bar .top-bar-inner {
-    flex-wrap: wrap;
   }
 
 }

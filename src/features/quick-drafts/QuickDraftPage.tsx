@@ -21,7 +21,6 @@ import {
   Search,
   Trash2,
 } from "lucide-react";
-import { AlertDialog } from "radix-ui";
 import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -31,6 +30,7 @@ import {
   type TextEditorMetrics,
 } from "../../components/editors";
 import {
+  ConfirmDialog,
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
@@ -40,6 +40,9 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
 } from "../../components/ui";
 import type { QuickDraft } from "../../lib/ipc/bindings";
 import { commands } from "../../lib/ipc/bindings";
@@ -81,6 +84,8 @@ export function QuickDraftPage() {
   const location = useLocation();
   const codeEditorRef = useRef<TextCodeEditorHandle>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const cancelRenameRef = useRef(false);
+  const renameFromContextMenuRef = useRef(false);
   const autosaveTimerRef = useRef<number | null>(null);
   const latestDraftRef = useRef<QuickDraft | null>(null);
   const [drafts, setDrafts] = useState<QuickDraft[]>([]);
@@ -254,6 +259,12 @@ export function QuickDraftPage() {
   };
 
   const commitName = () => {
+    if (cancelRenameRef.current) {
+      cancelRenameRef.current = false;
+      setNameDraft(activeDraft?.name ?? "");
+      setRenamingId(null);
+      return;
+    }
     if (!activeDraft) {
       setRenamingId(null);
       return;
@@ -278,8 +289,10 @@ export function QuickDraftPage() {
     setActiveId(draftId);
   };
 
-  const beginRename = (draft: QuickDraft) => {
+  const beginRename = (draft: QuickDraft, fromContextMenu = false) => {
     if (draft.id !== activeId) activateDraft(draft.id);
+    cancelRenameRef.current = false;
+    renameFromContextMenuRef.current = fromContextMenu;
     setNameDraft(draft.name);
     setRenamingId(draft.id);
   };
@@ -387,12 +400,19 @@ export function QuickDraftPage() {
   return (
     <section className="quick-draft-page" aria-label="快速草稿">
       {statusPortals}
-      <aside className="quick-draft-sidebar">
+      <ResizablePanelGroup className="quick-draft-layout" orientation="horizontal">
+        <ResizablePanel
+          defaultSize="15.5rem"
+          groupResizeBehavior="preserve-pixel-size"
+          maxSize="32rem"
+          minSize="12rem"
+        >
+          <aside className="quick-draft-sidebar">
         <header className="quick-draft-sidebar__header">
           <strong>快速草稿</strong>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button className="icon-button quick-draft-new" type="button" title="新建草稿" aria-label="新建草稿" disabled={Boolean(busyAction)}>
+              <button className="icon-button quick-draft-new" type="button" title="新建草稿文件" aria-label="新建草稿文件" disabled={Boolean(busyAction)}>
                 {busyAction === "create" ? <LoaderCircle className="is-spinning" size={15} /> : <FilePlus2 size={15} />}
               </button>
             </DropdownMenuTrigger>
@@ -430,14 +450,20 @@ export function QuickDraftPage() {
                   <span title={draft.filePath ?? undefined}>{draft.filePath ?? ""}</span>
                 </button>
               </ContextMenuTrigger>
-              <ContextMenuContent>
+              <ContextMenuContent onCloseAutoFocus={(event) => {
+                if (!renameFromContextMenuRef.current) return;
+                event.preventDefault();
+                renameFromContextMenuRef.current = false;
+                titleInputRef.current?.focus();
+                titleInputRef.current?.select();
+              }}>
                 <ContextMenuItem
                   disabled={Boolean(busyAction)}
                   onSelect={() => void saveFile(draft)}
                 >
                   <Save size={14} /> 保存文件
                 </ContextMenuItem>
-                <ContextMenuItem disabled={Boolean(busyAction)} onSelect={() => beginRename(draft)}>
+                <ContextMenuItem disabled={Boolean(busyAction)} onSelect={() => beginRename(draft, true)}>
                   <Pencil size={14} /> 重命名
                 </ContextMenuItem>
                 <ContextMenuSeparator />
@@ -448,16 +474,23 @@ export function QuickDraftPage() {
             </ContextMenu>
           ))}
         </div>
-      </aside>
+          </aside>
+        </ResizablePanel>
 
-      <div className="quick-draft-workspace">
+        <ResizableHandle className="quick-draft-resizable-handle" withHandle />
+
+        <ResizablePanel minSize="18rem">
+          <div className="quick-draft-workspace">
         {activeDraft ? (
           <>
             <header className="quick-draft-toolbar">
               <div className="quick-draft-title">
-                <input ref={titleInputRef} value={nameDraft} aria-label="文件名" readOnly={renamingId !== activeDraft.id} maxLength={160} onChange={(event) => setNameDraft(event.target.value)} onBlur={commitName} onKeyDown={(event) => {
+                <input ref={titleInputRef} value={nameDraft} aria-label="文件名" title="点击编辑文件名" readOnly={renamingId !== activeDraft.id} maxLength={160} onClick={() => {
+                  if (renamingId !== activeDraft.id) beginRename(activeDraft);
+                }} onChange={(event) => setNameDraft(event.target.value)} onBlur={commitName} onKeyDown={(event) => {
                   if (event.key === "Enter") event.currentTarget.blur();
                   if (event.key === "Escape") {
+                    cancelRenameRef.current = true;
                     setNameDraft(activeDraft.name);
                     setRenamingId(null);
                     event.currentTarget.blur();
@@ -515,26 +548,22 @@ export function QuickDraftPage() {
             </DropdownMenu>
           </div>
         )}
-      </div>
+          </div>
+        </ResizablePanel>
+      </ResizablePanelGroup>
 
-      <AlertDialog.Root open={deleteTarget !== null} onOpenChange={(open) => !open && busyAction !== "delete" && setDeleteTarget(null)}>
-        <AlertDialog.Portal>
-          <AlertDialog.Overlay className="dialog-overlay" />
-          <AlertDialog.Content className="dialog-content dialog-content--small quick-draft-dialog">
-            <AlertDialog.Title>删除快速草稿？</AlertDialog.Title>
-            <AlertDialog.Description>
-              将删除“{deleteTarget?.name}”的自动恢复副本，不会删除已绑定的磁盘文件。
-            </AlertDialog.Description>
-            <div className="dialog-actions">
-              <AlertDialog.Cancel className="button button--secondary" disabled={busyAction === "delete"}>取消</AlertDialog.Cancel>
-              <AlertDialog.Action className="button button--destructive" disabled={busyAction === "delete"} onClick={(event) => {
-                event.preventDefault();
-                void confirmDelete();
-              }}>{busyAction === "delete" ? "正在删除…" : "删除草稿"}</AlertDialog.Action>
-            </div>
-          </AlertDialog.Content>
-        </AlertDialog.Portal>
-      </AlertDialog.Root>
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="删除快速草稿？"
+        description={`将删除“${deleteTarget?.name ?? ""}”的自动恢复副本，不会删除已绑定的磁盘文件。`}
+        confirmLabel="删除草稿"
+        pending={busyAction === "delete"}
+        pendingLabel="正在删除…"
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        onConfirm={confirmDelete}
+      />
     </section>
   );
 }

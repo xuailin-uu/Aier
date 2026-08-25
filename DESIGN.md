@@ -114,6 +114,8 @@
   --table-header: var(--secondary);
   --table-row-hover: var(--muted);
   --table-row-selected: var(--accent);
+  --draft-list-background: #f9f9f9;
+  --draft-list-row-active: #eceded;
 
   --terminal-background: var(--secondary);
   --terminal-foreground: var(--foreground);
@@ -188,6 +190,8 @@
   --table-header: var(--card);
   --table-row-hover: var(--muted);
   --table-row-selected: var(--accent);
+  --draft-list-background: var(--card);
+  --draft-list-row-active: var(--muted);
 
   --terminal-background: oklch(0.125 0.01 264);
   --terminal-foreground: oklch(0.88 0.008 264);

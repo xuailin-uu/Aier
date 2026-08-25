@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { AlertTriangle, ClipboardPaste, X } from "lucide-react";
-import { AlertDialog, Dialog } from "radix-ui";
+import { Dialog } from "radix-ui";
 
 import type {
   ShellKind,
@@ -177,41 +177,5 @@ export function TextPromptDialog({
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
-  );
-}
-
-type ConfirmDialogProps = {
-  open: boolean;
-  title: string;
-  description: string;
-  confirmLabel?: string;
-  onOpenChange: (open: boolean) => void;
-  onConfirm: () => void;
-};
-
-export function ConfirmDialog({
-  open,
-  title,
-  description,
-  confirmLabel = "删除",
-  onOpenChange,
-  onConfirm,
-}: ConfirmDialogProps) {
-  return (
-    <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
-      <AlertDialog.Portal>
-        <AlertDialog.Overlay className="dialog-overlay" />
-        <AlertDialog.Content className="dialog-content dialog-content--small">
-          <AlertDialog.Title>{title}</AlertDialog.Title>
-          <AlertDialog.Description>{description}</AlertDialog.Description>
-          <div className="dialog-actions">
-            <AlertDialog.Cancel className="button button--secondary">取消</AlertDialog.Cancel>
-            <AlertDialog.Action className="button button--destructive" onClick={onConfirm}>
-              {confirmLabel}
-            </AlertDialog.Action>
-          </div>
-        </AlertDialog.Content>
-      </AlertDialog.Portal>
-    </AlertDialog.Root>
   );
 }

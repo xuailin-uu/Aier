@@ -8,12 +8,26 @@ const textEditorSource = readFileSync(
   "utf8",
 );
 const pageStyles = readFileSync(new URL("./quick-drafts.css", import.meta.url), "utf8");
+const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
+const tokensStyles = readFileSync(new URL("../../styles/tokens.css", import.meta.url), "utf8");
 const textEditorStyles = readFileSync(
   new URL("../../components/editors/text-code-editor.css", import.meta.url),
   "utf8",
 );
 const markdownMenuSource = readFileSync(
   new URL("./MarkdownContextMenu.tsx", import.meta.url),
+  "utf8",
+);
+const promptMarkdownSource = readFileSync(
+  new URL("../prompts/PromptMarkdown.tsx", import.meta.url),
+  "utf8",
+);
+const promptMarkdownStyleMenuSource = readFileSync(
+  new URL("../prompts/PromptMarkdownStyleMenu.tsx", import.meta.url),
+  "utf8",
+);
+const resizableSource = readFileSync(
+  new URL("../../components/ui/Resizable.tsx", import.meta.url),
   "utf8",
 );
 
@@ -23,6 +37,34 @@ describe("quick draft integration", () => {
     expect(pageSource).toContain("<PromptMarkdownEditor");
     expect(pageSource).toContain("isMarkdownDraft(activeDraft.name)");
     expect(pageSource).not.toContain("<MarkdownFindBar");
+  });
+
+  it("reuses the accessible resizable panels for the file list and editor boundary", () => {
+    expect(pageSource).toContain("<ResizablePanelGroup");
+    expect(pageSource).toContain('orientation="horizontal"');
+    expect(pageSource).toContain('defaultSize="15.5rem"');
+    expect(pageSource).toContain('minSize="12rem"');
+    expect(pageSource).toContain('<ResizableHandle className="quick-draft-resizable-handle" withHandle />');
+    expect(resizableSource).toContain('from "react-resizable-panels"');
+    expect(resizableSource).toContain('data-slot="resizable-handle"');
+    expect(pageStyles).not.toContain("grid-template-columns: 15.5rem");
+    expect(pageStyles).toContain(
+      "--quick-draft-list-columns: minmax(4rem, 1fr) 3.5rem minmax(2.5rem, .8fr)",
+    );
+    expect(pageStyles).toMatch(
+      /\.quick-draft-list\s*\{[^}]*overflow-x: hidden;[^}]*overflow-y: auto;/s,
+    );
+  });
+
+  it("keeps the shared Markdown font and background color menu visible", () => {
+    expect(pageSource).toContain("<PromptMarkdownEditor");
+    expect(promptMarkdownSource).toContain("<PromptMarkdownStyleMenu");
+    expect(promptMarkdownSource).toContain('addItem("prompt-style"');
+    expect(promptMarkdownStyleMenuSource).toContain("<Popover");
+    expect(promptMarkdownStyleMenuSource).toContain("字体颜色");
+    expect(promptMarkdownStyleMenuSource).toContain("背景颜色");
+    expect(pageStyles).not.toContain('[data-toolbar-item="prompt-style"]');
+    expect(pageStyles).not.toContain("[data-prompt-background-color]");
   });
 
   it("publishes recovery and editor metrics to both global status slots", () => {
@@ -71,14 +113,24 @@ describe("quick draft integration", () => {
     expect(pageSource).toContain('<DropdownMenuContent align="center">');
     expect(pageSource).toContain('createDraft("txt")');
     expect(pageSource).toContain('createDraft("md")');
+    expect(pageSource).toContain('className="icon-button quick-draft-new"');
+    expect(pageSource).not.toContain("<span>新建文件</span>");
+    expect(pageStyles).not.toContain(".quick-draft-sidebar__header .quick-draft-new");
     expect(pageSource).not.toContain('<DropdownMenuContent className=');
+  });
+
+  it("reuses the shared confirmation dialog for deleting a draft", () => {
+    expect(pageSource).toContain("<ConfirmDialog");
+    expect(pageSource).toContain('confirmLabel="删除草稿"');
+    expect(pageSource).not.toContain("<AlertDialog.Root");
+    expect(pageStyles).not.toContain("quick-draft-dialog");
   });
 
   it("renders a three-column file table with shared row context actions", () => {
     expect(pageSource).toContain('<span role="columnheader">文件名</span>');
     expect(pageSource).toContain('<span role="columnheader">扩展名</span>');
     expect(pageSource).toContain('<span role="columnheader">路径</span>');
-    expect(pageSource).toContain("<ContextMenuContent>");
+    expect(pageSource).toContain("<ContextMenuContent");
     expect(pageSource).toContain("<Save size={14} /> 保存文件");
     expect(pageSource).toContain("<Pencil size={14} /> 重命名");
     expect(pageSource).toContain("<Trash2 size={14} /> 删除草稿");
@@ -91,8 +143,19 @@ describe("quick draft integration", () => {
     expect(pageSource).not.toContain("仅自动恢复");
   });
 
-  it("keeps the canvas monochrome while exposing blue selection and reusable focus states", () => {
-    expect(pageStyles).toContain("--primary: var(--foreground)");
+  it("keeps rename focus after the context menu closes and allows title-click editing", () => {
+    expect(pageSource).toContain("renameFromContextMenuRef.current = fromContextMenu");
+    expect(pageSource).toContain("<ContextMenuContent onCloseAutoFocus={(event) => {");
+    expect(pageSource).toContain("event.preventDefault();");
+    expect(pageSource).toContain("beginRename(draft, true)");
+    expect(pageSource).toContain("if (renamingId !== activeDraft.id) beginRename(activeDraft);");
+    expect(pageSource).toContain('title="点击编辑文件名"');
+    expect(pageSource).toContain("if (cancelRenameRef.current)");
+    expect(pageSource).toContain("cancelRenameRef.current = true");
+    expect(pageStyles).toContain(".quick-draft-title input[readonly] { cursor: text; }");
+  });
+
+  it("keeps editor selection and reusable focus states", () => {
     expect(pageStyles).toContain("--terminal-cursor: var(--foreground)");
     expect(pageStyles).toContain("var(--decorative-blue) 38%");
     expect(pageStyles).toContain(".quick-draft-markdown .milkdown .ProseMirror *::selection");
@@ -100,17 +163,41 @@ describe("quick draft integration", () => {
     expect(pageStyles).toContain("border-radius: var(--radius-sm)");
     expect(textEditorStyles).toContain(".cm-selectionBackground");
     expect(textEditorStyles).toContain("border-color: var(--ring)");
-    expect(pageStyles).toContain("border-radius: 0");
     expect(pageStyles).not.toMatch(/#[0-9a-f]{3,8}/i);
   });
 
-  it("uses a larger borderless file table with a high-contrast active row", () => {
+  it("uses the white semantic surface for text editing and one-pixel search focus borders", () => {
+    expect(pageSource).toContain('data-kind={markdown ? "markdown" : "text"}');
+    expect(pageStyles).toContain(
+      '.quick-draft-editor[data-kind="text"] { --code-background: var(--background); background: var(--background); }',
+    );
+    expect(pageStyles).toMatch(
+      /\.quick-draft-search:focus-within\s*\{[^}]*border-color: var\(--ring\);[^}]*outline: 0;/s,
+    );
+    expect(pageStyles).toContain(
+      ".quick-draft-page .text-code-editor .cm-search input:focus-visible { border-color: var(--decorative-blue); outline: 0; }",
+    );
+    expect(textEditorStyles).toContain("border: 1px solid var(--border)");
+  });
+
+  it("uses the dedicated file-list surface and the same hover and selected row background", () => {
     expect(pageStyles).toContain("font-size: var(--text-sm)");
     expect(pageStyles).toContain(".quick-draft-row.is-active");
-    expect(pageStyles).toContain("background: var(--table-row-selected)");
-    expect(pageStyles).toContain("box-shadow: inset 3px 0 0 var(--decorative-blue)");
+    expect(pageStyles).toContain("background: var(--draft-list-background)");
+    expect(pageStyles).toContain("background: var(--draft-list-row-active)");
+    expect(pageStyles).not.toContain("box-shadow: inset 3px 0 0 var(--decorative-blue)");
+    expect(tokensStyles).toContain("--draft-list-background: #f9f9f9");
+    expect(tokensStyles).toContain("--draft-list-row-active: #eceded");
     expect(pageStyles).not.toContain("border-bottom: 1px solid var(--border-subtle)");
+    expect(pageStyles).not.toMatch(
+      /\.quick-draft-sidebar__header\s*\{[^}]*border-bottom:/s,
+    );
     expect(pageStyles).not.toContain(".quick-draft-sidebar > footer");
+  });
+
+  it("uses the shared semantic delete-button treatment", () => {
+    expect(appStyles).toContain("color: var(--delete-action-foreground)");
+    expect(appStyles).toContain("background: var(--delete-action-background)");
   });
 
   it("leaves popup shape and interaction states to the shared menu components", () => {
