@@ -6,11 +6,12 @@ import {
   LARGE_ICON_ENTRY_LIMIT,
   acceptsEverythingResponse,
   canLoadMoreEverything,
-  fileExtension,
   formatFileSize,
   nextEverythingOffset,
   pathBreadcrumbs,
   resolveFileView,
+  sandboxedHtmlDocument,
+  sortFileEntries,
 } from "./model";
 
 describe("file manager model", () => {
@@ -25,8 +26,6 @@ describe("file manager model", () => {
   });
 
   it("formats names and sizes for dense file rows", () => {
-    expect(fileExtension("archive.tar.gz")).toBe("gz");
-    expect(fileExtension("README")).toBe("");
     expect(formatFileSize(1_536)).toBe("1.5 KB");
     expect(formatFileSize(null)).toBe("—");
   });
@@ -42,6 +41,34 @@ describe("file manager model", () => {
       { label: "\\\\server\\share", path: "\\\\server\\share" },
       { label: "folder", path: "\\\\server\\share\\folder" },
     ]);
+  });
+
+  it("sorts files without mutating the directory-first source list", () => {
+    const entries = [
+      { entryRef: "small", name: "small.txt", displayPath: "C:\\small.txt", isDirectory: false, isSymlink: false, sizeBytes: 10, modifiedAt: "2026-01-01T00:00:00Z" },
+      { entryRef: "folder", name: "Folder", displayPath: "C:\\Folder", isDirectory: true, isSymlink: false, sizeBytes: null, modifiedAt: "2025-01-01T00:00:00Z" },
+      { entryRef: "large", name: "large.txt", displayPath: "C:\\large.txt", isDirectory: false, isSymlink: false, sizeBytes: 20, modifiedAt: "2026-02-01T00:00:00Z" },
+    ];
+
+    expect(sortFileEntries(entries, "sizeDesc").map((entry) => entry.entryRef)).toEqual([
+      "folder",
+      "large",
+      "small",
+    ]);
+    expect(sortFileEntries(entries, "modifiedAsc").map((entry) => entry.entryRef)).toEqual([
+      "folder",
+      "small",
+      "large",
+    ]);
+    expect(entries.map((entry) => entry.entryRef)).toEqual(["small", "folder", "large"]);
+  });
+
+  it("injects a restrictive policy into rendered webpage previews", () => {
+    const document = sandboxedHtmlDocument("<html><head><title>Preview</title></head><body>OK</body></html>");
+    expect(document).toContain("Content-Security-Policy");
+    expect(document).toContain("default-src 'none'");
+    expect(document).toContain("form-action 'none'");
+    expect(document.indexOf("Content-Security-Policy")).toBeLessThan(document.indexOf("<title>"));
   });
 
   it("uses the required debounce and ignores stale Everything responses", () => {

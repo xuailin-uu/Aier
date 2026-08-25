@@ -403,6 +403,7 @@ impl FileBrowserService {
             .to_ascii_lowercase();
         let (kind, mime_type) = preview_format(&extension);
         if kind == FilePreviewKind::Text
+            || kind == FilePreviewKind::Webpage
             || (kind == FilePreviewKind::Unsupported && metadata.len() <= MAX_TEXT_PREVIEW_BYTES)
         {
             let mut bytes = Vec::with_capacity(
@@ -422,14 +423,18 @@ impl FileBrowserService {
                 && let Ok(text) = String::from_utf8(content.to_vec())
             {
                 return Ok(FilePreview {
-                    kind: FilePreviewKind::Text,
-                    mime_type: Some("text/plain; charset=utf-8".to_string()),
+                    kind: if kind == FilePreviewKind::Unsupported {
+                        FilePreviewKind::Text
+                    } else {
+                        kind
+                    },
+                    mime_type: Some(mime_type.unwrap_or("text/plain; charset=utf-8").to_string()),
                     text: Some(text),
                     data_url: None,
                     truncated,
                 });
             }
-            if kind == FilePreviewKind::Text {
+            if kind == FilePreviewKind::Text || kind == FilePreviewKind::Webpage {
                 return Err(AppErrorDto::new(
                     "file.preview_encoding_unsupported",
                     "该文本预览不是有效的 UTF-8 编码",
@@ -1010,10 +1015,11 @@ fn preview_format(extension: &str) -> (FilePreviewKind, Option<&'static str>) {
     match extension {
         "txt" | "md" | "markdown" | "json" | "jsonc" | "toml" | "yaml" | "yml" | "xml" | "csv"
         | "log" | "ini" | "conf" | "config" | "rs" | "ts" | "tsx" | "js" | "jsx" | "css"
-        | "scss" | "html" | "htm" | "sql" | "py" | "go" | "java" | "c" | "h" | "cpp" | "hpp"
-        | "cs" | "ps1" | "bat" | "cmd" | "sh" | "env" | "gitignore" => {
+        | "scss" | "sql" | "py" | "go" | "java" | "c" | "h" | "cpp" | "hpp" | "cs" | "ps1"
+        | "bat" | "cmd" | "sh" | "env" | "gitignore" => {
             (FilePreviewKind::Text, Some("text/plain; charset=utf-8"))
         }
+        "html" | "htm" => (FilePreviewKind::Webpage, Some("text/html; charset=utf-8")),
         "png" => (FilePreviewKind::Image, Some("image/png")),
         "jpg" | "jpeg" => (FilePreviewKind::Image, Some("image/jpeg")),
         "gif" => (FilePreviewKind::Image, Some("image/gif")),
@@ -1518,11 +1524,12 @@ mod tests {
         DIRECTORY_SIZE_TIMEOUT, DirectoryScopeState, FileBrowserService, MAX_DIRECTORY_ENTRIES,
         MAX_DIRECTORY_SIZE_ENTRIES, MAX_ENTRY_HANDLES, MAX_TEXT_FILE_BYTES,
         calculate_directory_size_bounded, copy_path, is_supported_computer_drive_type,
-        move_verified, navigable_parent, reject_device_or_remote_path, resolve_conflict,
-        to_wsl_path, validate_name, wsl_absolute_path,
+        move_verified, navigable_parent, preview_format, reject_device_or_remote_path,
+        resolve_conflict, to_wsl_path, validate_name, wsl_absolute_path,
     };
     use crate::contracts::{
-        FileConflictStrategy, FileProviderKind, SaveTextFileRequest, TextFileEncoding,
+        FileConflictStrategy, FilePreviewKind, FileProviderKind, SaveTextFileRequest,
+        TextFileEncoding,
     };
     use crate::modules::terminal::TerminalService;
     use crate::tasks::TaskRegistry;
@@ -1652,6 +1659,18 @@ mod tests {
         assert!(!is_supported_computer_drive_type(4));
         assert!(!is_supported_computer_drive_type(5));
         assert!(!is_supported_computer_drive_type(6));
+    }
+
+    #[test]
+    fn html_previews_use_the_sandboxed_webpage_contract() {
+        assert_eq!(
+            preview_format("html"),
+            (FilePreviewKind::Webpage, Some("text/html; charset=utf-8")),
+        );
+        assert_eq!(
+            preview_format("tsx"),
+            (FilePreviewKind::Text, Some("text/plain; charset=utf-8")),
+        );
     }
 
     #[test]

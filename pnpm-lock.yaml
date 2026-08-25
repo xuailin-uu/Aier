@@ -11,6 +11,12 @@ importers:
       '@codemirror/commands':
         specifier: 6.11.0
         version: 6.11.0
+      '@codemirror/language':
+        specifier: 6.12.4
+        version: 6.12.4
+      '@codemirror/language-data':
+        specifier: 6.5.2
+        version: 6.5.2
       '@codemirror/search':
         specifier: 6.7.1
         version: 6.7.1
@@ -38,6 +44,9 @@ importers:
       '@iconify/react':
         specifier: 6.0.2
         version: 6.0.2(react@19.2.8)
+      '@lezer/highlight':
+        specifier: 1.2.3
+        version: 1.2.3
       '@lobehub/icons':
         specifier: 5.16.0
         version: 5.16.0(@lobehub/ui@5.32.3)(@types/react@19.2.18)(antd@6.6.1(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)

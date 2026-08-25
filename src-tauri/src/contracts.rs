@@ -491,6 +491,7 @@ pub struct FileSearchResponse {
 pub enum FilePreviewKind {
     Directory,
     Text,
+    Webpage,
     Image,
     Pdf,
     Audio,

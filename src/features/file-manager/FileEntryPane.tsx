@@ -17,18 +17,28 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuTrigger,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
 } from "../../components/ui";
 import type { DirectoryEntry } from "../../lib/ipc/bindings";
 import { FileManagerIcon } from "./FileManagerIcon";
-import { formatFileSize, formatModifiedAt, type EffectiveFileView } from "./model";
+import {
+  formatFileSize,
+  formatModifiedAt,
+  type EffectiveFileView,
+  type FileSortOption,
+} from "./model";
 
 const FILE_LIST_ROW_HEIGHT = 36;
 
 type FileEntryPaneProps = {
   title: string;
-  description: string;
   entries: DirectoryEntry[];
   view: EffectiveFileView;
+  sort: FileSortOption;
   loading: boolean;
   selectedRef: string | null;
   clipboardAvailable: boolean;
@@ -42,14 +52,15 @@ type FileEntryPaneProps = {
   onReveal: (entry: DirectoryEntry) => void;
   onCreateFolder: () => void;
   onRefresh: () => void;
+  onSortChange: (sort: FileSortOption) => void;
   currentDirectoryRef: string;
 };
 
 export function FileEntryPane({
   title,
-  description,
   entries,
   view,
+  sort,
   loading,
   selectedRef,
   clipboardAvailable,
@@ -63,6 +74,7 @@ export function FileEntryPane({
   onReveal,
   onCreateFolder,
   onRefresh,
+  onSortChange,
   currentDirectoryRef,
 }: FileEntryPaneProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -77,11 +89,26 @@ export function FileEntryPane({
   return (
     <section className="file-entry-pane" aria-label={title}>
       <header className="file-entry-pane__header">
-        <div>
-          <strong>{title}</strong>
-          <span>{description}</span>
+        <strong>{title}</strong>
+        <div className="file-entry-pane__header-actions">
+          <span>{entries.length} 项</span>
+          <Select
+            value={sort}
+            onValueChange={(value) => onSortChange(value as FileSortOption)}
+          >
+            <SelectTrigger size="sm" className="file-entry-sort" aria-label={`${title}排序方式`}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              <SelectItem value="nameAsc">名称 · A 到 Z</SelectItem>
+              <SelectItem value="nameDesc">名称 · Z 到 A</SelectItem>
+              <SelectItem value="modifiedDesc">修改时间 · 从新到旧</SelectItem>
+              <SelectItem value="modifiedAsc">修改时间 · 从旧到新</SelectItem>
+              <SelectItem value="sizeDesc">文件大小 · 从大到小</SelectItem>
+              <SelectItem value="sizeAsc">文件大小 · 从小到大</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
-        <span>{entries.length} 项</span>
       </header>
       <ContextMenu>
         <ContextMenuTrigger asChild>
@@ -143,6 +170,7 @@ export function FileEntryPane({
                       >
                         <button
                           className="file-list-item"
+                          data-directory={entry.isDirectory || undefined}
                           data-selected={selectedRef === entry.entryRef || undefined}
                           type="button"
                           title={entry.displayPath}
@@ -152,7 +180,10 @@ export function FileEntryPane({
                           <FileManagerIcon entry={entry} />
                           <span className="file-list-item__name">{entry.name}</span>
                           <span className="file-list-item__modified">{formatModifiedAt(entry.modifiedAt)}</span>
-                          <span className="file-list-item__size">{entry.isDirectory ? "文件夹" : formatFileSize(entry.sizeBytes)}</span>
+                          <span className="file-list-item__type">
+                            {entry.isDirectory ? "文件夹" : "文件"}
+                          </span>
+                          <span className="file-list-item__size">{formatFileSize(entry.sizeBytes)}</span>
                         </button>
                       </EntryContextMenu>
                     </div>

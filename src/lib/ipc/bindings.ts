@@ -710,7 +710,7 @@ export type FilePreview = {
 	truncated: boolean,
 };
 
-export type FilePreviewKind = "directory" | "text" | "image" | "pdf" | "audio" | "video" | "unsupported";
+export type FilePreviewKind = "directory" | "text" | "webpage" | "image" | "pdf" | "audio" | "video" | "unsupported";
 
 export type FileProviderKind = "windows" | "wsl";
 

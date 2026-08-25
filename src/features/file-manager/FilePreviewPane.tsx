@@ -1,19 +1,36 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  Clock3,
   CircleAlert,
   ExternalLink,
   FileQuestion,
   FolderOpen,
+  HardDrive,
   LoaderCircle,
 } from "lucide-react";
 
-import type { DirectoryEntry, FilePreview } from "../../lib/ipc/bindings";
+import type {
+  DirectoryEntry,
+  FilePreview,
+  SaveTextFileResponse,
+} from "../../lib/ipc/bindings";
 import { commands } from "../../lib/ipc/bindings";
 import { FileManagerIcon } from "./FileManagerIcon";
+import { FileTextEditor } from "./FileTextEditor";
 import { fileCommandData, fileErrorMessage } from "./ipc";
-import { formatFileSize, formatModifiedAt } from "./model";
+import {
+  formatFileSize,
+  formatModifiedAt,
+  sandboxedHtmlDocument,
+} from "./model";
 
-export function FilePreviewPane({ entry }: { entry: DirectoryEntry | null }) {
+export function FilePreviewPane({
+  entry,
+  onEntrySaved,
+}: {
+  entry: DirectoryEntry | null;
+  onEntrySaved: (entryRef: string, response: SaveTextFileResponse) => void;
+}) {
   const previewQuery = useQuery({
     queryKey: ["file-preview", entry?.entryRef],
     queryFn: () => fileCommandData(commands.readFilePreview({ entryRef: entry!.entryRef })),
@@ -32,9 +49,17 @@ export function FilePreviewPane({ entry }: { entry: DirectoryEntry | null }) {
   if (!entry) {
     return (
       <section className="file-preview-pane file-preview-pane--empty" aria-label="文件预览">
-        <FileQuestion size={30} aria-hidden="true" />
-        <strong>选择文件以预览</strong>
-        <span>支持文本、代码、图片、PDF、音频和常见视频格式。</span>
+        <header className="file-preview-header">
+          <FileQuestion size={20} aria-hidden="true" />
+          <strong>文件预览</strong>
+        </header>
+        <div className="file-preview-content">
+          <div className="file-preview-placeholder">
+            <FileQuestion size={30} aria-hidden="true" />
+            <strong>选择文件以预览</strong>
+            <span>支持代码高亮、网页、图片、PDF、音频和常见视频格式。</span>
+          </div>
+        </div>
       </section>
     );
   }
@@ -42,20 +67,24 @@ export function FilePreviewPane({ entry }: { entry: DirectoryEntry | null }) {
   return (
     <section className="file-preview-pane" aria-label={`${entry.name} 预览`}>
       <header className="file-preview-header">
-        <FileManagerIcon entry={entry} size={24} />
-        <div>
+        <FileManagerIcon entry={entry} size={20} />
+        <div className="file-preview-header__identity">
           <strong title={entry.name}>{entry.name}</strong>
-          <span title={entry.displayPath}>{entry.displayPath}</span>
         </div>
+        <dl className="file-preview-header__meta" aria-label="文件属性">
+          <div title="文件大小">
+            <dt><HardDrive size={13} aria-hidden="true" /><span>大小</span></dt>
+            <dd>{formatFileSize(entry.sizeBytes)}</dd>
+          </div>
+          <div title="修改时间">
+            <dt><Clock3 size={13} aria-hidden="true" /><span>修改时间</span></dt>
+            <dd>{formatModifiedAt(entry.modifiedAt)}</dd>
+          </div>
+        </dl>
         <button className="icon-button" type="button" aria-label="在资源管理器中定位" onClick={reveal}>
           <ExternalLink size={15} />
         </button>
       </header>
-      <dl className="file-preview-meta">
-        <div><dt>类型</dt><dd>{entry.isDirectory ? "文件夹" : "文件"}</dd></div>
-        <div><dt>大小</dt><dd>{formatFileSize(entry.sizeBytes)}</dd></div>
-        <div><dt>修改时间</dt><dd>{formatModifiedAt(entry.modifiedAt)}</dd></div>
-      </dl>
       <div className="file-preview-content">
         {entry.isDirectory ? (
           <div className="file-preview-placeholder">
@@ -73,7 +102,7 @@ export function FilePreviewPane({ entry }: { entry: DirectoryEntry | null }) {
             <span>{fileErrorMessage(previewQuery.error)}</span>
           </div>
         ) : (
-          <PreviewBody preview={previewQuery.data} name={entry.name} />
+          <PreviewBody preview={previewQuery.data} entry={entry} onEntrySaved={onEntrySaved} />
         )}
       </div>
     </section>
@@ -82,23 +111,30 @@ export function FilePreviewPane({ entry }: { entry: DirectoryEntry | null }) {
 
 function PreviewBody({
   preview,
-  name,
+  entry,
+  onEntrySaved,
 }: {
   preview: FilePreview;
-  name: string;
+  entry: DirectoryEntry;
+  onEntrySaved: (entryRef: string, response: SaveTextFileResponse) => void;
 }) {
   switch (preview.kind) {
     case "text":
+      return <FileTextEditor entry={entry} onSaved={onEntrySaved} />;
+    case "webpage":
       return (
-        <div className="file-preview-text-wrap">
-          {preview.truncated && <span className="file-preview-notice">仅显示前 1MB 内容</span>}
-          <pre className="file-preview-text">{preview.text}</pre>
-        </div>
+        <iframe
+          className="file-preview-webpage"
+          srcDoc={sandboxedHtmlDocument(preview.text ?? "")}
+          sandbox=""
+          referrerPolicy="no-referrer"
+          title={`${entry.name} 网页预览`}
+        />
       );
     case "image":
-      return <img className="file-preview-image" src={preview.dataUrl ?? ""} alt={name} />;
+      return <img className="file-preview-image" src={preview.dataUrl ?? ""} alt={entry.name} />;
     case "pdf":
-      return <iframe className="file-preview-pdf" src={preview.dataUrl ?? ""} title={`${name} PDF 预览`} />;
+      return <iframe className="file-preview-pdf" src={preview.dataUrl ?? ""} title={`${entry.name} PDF 预览`} />;
     case "audio":
       return <audio className="file-preview-media" src={preview.dataUrl ?? ""} controls preload="metadata" />;
     case "video":

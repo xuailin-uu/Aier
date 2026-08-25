@@ -64,6 +64,7 @@ import {
   pathBreadcrumbs,
   resolveFileView,
   sortFileEntries,
+  type FileSortOption,
   type FileViewPreference,
 } from "./model";
 import "./file-manager.css";
@@ -71,6 +72,7 @@ import "./file-manager.css";
 type DirectoryLocation = { directoryRef: string; displayPath: string };
 type ClipboardState = { entry: DirectoryEntry; mode: "copy" | "cut" } | null;
 type ActivePane = "left" | "middle";
+type PaneSelections = Record<ActivePane, string | null>;
 type StatusBarTargets = { left: HTMLElement; right: HTMLElement } | null;
 
 const FILE_TYPE_OPTIONS: ReadonlyArray<{ value: EverythingFileType; label: string }> = [
@@ -92,8 +94,11 @@ export function FileManagerPage() {
   const [leftLocation, setLeftLocation] = useState<DirectoryLocation | null>(null);
   const [middleLocation, setMiddleLocation] = useState<DirectoryLocation | null>(null);
   const [selectedEntry, setSelectedEntry] = useState<DirectoryEntry | null>(null);
+  const [selectedRefs, setSelectedRefs] = useState<PaneSelections>({ left: null, middle: null });
   const [activePane, setActivePane] = useState<ActivePane>("left");
   const [viewPreference, setViewPreference] = useState<FileViewPreference>("auto");
+  const [leftSort, setLeftSort] = useState<FileSortOption>("nameAsc");
+  const [middleSort, setMiddleSort] = useState<FileSortOption>("nameAsc");
   const [clipboard, setClipboard] = useState<ClipboardState>(null);
   const [renameEntry, setRenameEntry] = useState<DirectoryEntry | null>(null);
   const [deleteEntry, setDeleteEntry] = useState<DirectoryEntry | null>(null);
@@ -172,6 +177,7 @@ export function FileManagerPage() {
       setLeftLocation(location);
       setMiddleLocation(null);
       setSelectedEntry(null);
+      setSelectedRefs({ left: null, middle: null });
       setActivePane("left");
     } catch (error) {
       toast.error(fileErrorMessage(error));
@@ -190,16 +196,17 @@ export function FileManagerPage() {
       setLeftLocation(scopeLocation(scope));
       setMiddleLocation(null);
       setSelectedEntry(null);
+      setSelectedRefs({ left: null, middle: null });
     }
   }, [navigateToSearchResult, scopeQuery.data, selectedDriveId]);
 
   const leftEntries = useMemo(
-    () => sortFileEntries(leftQuery.data?.entries ?? []),
-    [leftQuery.data?.entries],
+    () => sortFileEntries(leftQuery.data?.entries ?? [], leftSort),
+    [leftQuery.data?.entries, leftSort],
   );
   const middleEntries = useMemo(
-    () => sortFileEntries(middleQuery.data?.entries ?? []),
-    [middleQuery.data?.entries],
+    () => sortFileEntries(middleQuery.data?.entries ?? [], middleSort),
+    [middleQuery.data?.entries, middleSort],
   );
   const selectedDrive = drivesQuery.data?.find((drive) => drive.id === selectedDriveId);
   const everythingStatus = everythingQuery.data;
@@ -275,6 +282,9 @@ export function FileManagerPage() {
   const selectEntry = useCallback((entry: DirectoryEntry, pane: ActivePane) => {
     setActivePane(pane);
     setSelectedEntry(entry);
+    setSelectedRefs((current) => pane === "left"
+      ? { left: entry.entryRef, middle: null }
+      : { ...current, middle: entry.entryRef });
     if (pane === "left") {
       setMiddleLocation(entry.isDirectory
         ? { directoryRef: entry.entryRef, displayPath: entry.displayPath }
@@ -282,11 +292,13 @@ export function FileManagerPage() {
     }
   }, []);
 
-  const openEntry = useCallback((entry: DirectoryEntry) => {
+  const openEntry = useCallback((entry: DirectoryEntry, pane: ActivePane) => {
+    setActivePane(pane);
     setSelectedEntry(entry);
     if (!entry.isDirectory) return;
     setLeftLocation({ directoryRef: entry.entryRef, displayPath: entry.displayPath });
     setMiddleLocation(null);
+    setSelectedRefs({ left: null, middle: null });
     setActivePane("left");
   }, []);
 
@@ -300,6 +312,7 @@ export function FileManagerPage() {
     setLeftLocation(parent);
     setMiddleLocation(null);
     setSelectedEntry(null);
+    setSelectedRefs({ left: null, middle: null });
   };
 
   const navigateToPath = async (path: string) => {
@@ -312,6 +325,7 @@ export function FileManagerPage() {
       setLeftLocation(location);
       setMiddleLocation(null);
       setSelectedEntry(null);
+      setSelectedRefs({ left: null, middle: null });
       searchRequestSequenceRef.current += 1;
       setSearchDraft("");
       setSearchResponse(null);
@@ -371,6 +385,10 @@ export function FileManagerPage() {
       }
       setRenameEntry(null);
       setSelectedEntry(updated);
+      setSelectedRefs((current) => ({
+        left: current.left === renameEntry.entryRef ? updated.entryRef : current.left,
+        middle: current.middle === renameEntry.entryRef ? updated.entryRef : current.middle,
+      }));
       await refreshDirectories();
     } catch (error) {
       toast.error(fileErrorMessage(error));
@@ -384,6 +402,10 @@ export function FileManagerPage() {
       if (middleLocation?.directoryRef === deleteEntry.entryRef) setMiddleLocation(null);
       setDeleteEntry(null);
       setSelectedEntry(null);
+      setSelectedRefs((current) => ({
+        left: current.left === deleteEntry.entryRef ? null : current.left,
+        middle: current.middle === deleteEntry.entryRef ? null : current.middle,
+      }));
       await refreshDirectories();
       toast.success("已移到回收站");
     } catch (error) {
@@ -640,11 +662,39 @@ export function FileManagerPage() {
           {pathBreadcrumbs(leftLocation?.displayPath ?? selectedDrive?.label ?? "").map((breadcrumb, index, breadcrumbs) => (
             <span className="file-path-breadcrumb" key={breadcrumb.path}>
               {index > 0 && <ChevronRight size={13} aria-hidden="true" />}
-              <button
-                type="button"
-                aria-current={index === breadcrumbs.length - 1 ? "page" : undefined}
-                onClick={() => void navigateToPath(breadcrumb.path)}
-              >{breadcrumb.label}</button>
+              {index === 0 && selectedDriveId ? (
+                <Select
+                  value={selectedDriveId}
+                  onValueChange={(driveId) => {
+                    if (driveId === selectedDriveId) return;
+                    initializedDriveRef.current = null;
+                    setSelectedDriveId(driveId);
+                    setMiddleLocation(null);
+                    setSelectedEntry(null);
+                    setSelectedRefs({ left: null, middle: null });
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    className="file-drive-breadcrumb"
+                    aria-label="切换盘符"
+                    aria-current={breadcrumbs.length === 1 ? "page" : undefined}
+                  >
+                    <SelectValue>{breadcrumb.label}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {drivesQuery.data.map((drive) => (
+                      <SelectItem value={drive.id} key={drive.id}>{drive.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <button
+                  type="button"
+                  aria-current={index === breadcrumbs.length - 1 ? "page" : undefined}
+                  onClick={() => void navigateToPath(breadcrumb.path)}
+                >{breadcrumb.label}</button>
+              )}
             </span>
           ))}
         </nav>
@@ -676,15 +726,15 @@ export function FileManagerPage() {
           ) : (
             <FileEntryPane
               title="当前目录"
-              description={leftLocation?.displayPath ?? "正在打开磁盘…"}
               entries={leftEntries}
               view={resolveFileView(viewPreference, leftEntries.length)}
+              sort={leftSort}
               loading={scopeQuery.isPending || leftQuery.isPending}
-              selectedRef={activePane === "left" ? selectedEntry?.entryRef ?? null : null}
+              selectedRef={selectedRefs.left}
               clipboardAvailable={Boolean(clipboard)}
               currentDirectoryRef={leftLocation?.directoryRef ?? ""}
               onSelect={(entry) => selectEntry(entry, "left")}
-              onOpen={openEntry}
+              onOpen={(entry) => openEntry(entry, "left")}
               onCopy={copyEntry}
               onCut={cutEntry}
               onPaste={(ref) => void pasteInto(ref)}
@@ -693,20 +743,21 @@ export function FileManagerPage() {
               onReveal={(entry) => void revealEntry(entry)}
               onCreateFolder={() => leftLocation && setCreateParentRef(leftLocation.directoryRef)}
               onRefresh={() => void leftQuery.refetch()}
+              onSortChange={setLeftSort}
             />
           )}
           {middleLocation ? (
             <FileEntryPane
               title="下一级目录"
-              description={middleLocation.displayPath}
               entries={middleEntries}
               view={resolveFileView(viewPreference, middleEntries.length)}
+              sort={middleSort}
               loading={middleQuery.isPending}
-              selectedRef={activePane === "middle" ? selectedEntry?.entryRef ?? null : null}
+              selectedRef={selectedRefs.middle}
               clipboardAvailable={Boolean(clipboard)}
               currentDirectoryRef={middleLocation.directoryRef}
               onSelect={(entry) => selectEntry(entry, "middle")}
-              onOpen={openEntry}
+              onOpen={(entry) => openEntry(entry, "middle")}
               onCopy={copyEntry}
               onCut={cutEntry}
               onPaste={(ref) => void pasteInto(ref)}
@@ -715,6 +766,7 @@ export function FileManagerPage() {
               onReveal={(entry) => void revealEntry(entry)}
               onCreateFolder={() => setCreateParentRef(middleLocation.directoryRef)}
               onRefresh={() => void middleQuery.refetch()}
+              onSortChange={setMiddleSort}
             />
           ) : (
             <section className="file-entry-pane file-entry-pane--waiting">
@@ -723,7 +775,19 @@ export function FileManagerPage() {
               <span>左侧单击文件夹后，这里显示下一级目录。</span>
             </section>
           )}
-          <FilePreviewPane entry={selectedEntry} />
+          <FilePreviewPane
+            entry={selectedEntry}
+            onEntrySaved={(entryRef, response) => {
+              setSelectedEntry((current) => current?.entryRef === entryRef
+                ? {
+                    ...current,
+                    modifiedAt: response.modifiedAt,
+                    sizeBytes: response.sizeBytes,
+                  }
+                : current);
+              void refreshDirectories();
+            }}
+          />
         </section>
       )}
 

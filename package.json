@@ -20,6 +20,8 @@
   },
   "dependencies": {
     "@codemirror/commands": "6.11.0",
+    "@codemirror/language": "6.12.4",
+    "@codemirror/language-data": "6.5.2",
     "@codemirror/search": "6.7.1",
     "@codemirror/state": "6.7.1",
     "@codemirror/view": "6.43.9",
@@ -29,6 +31,7 @@
     "@fontsource-variable/jetbrains-mono": "5.3.0",
     "@iconify/icons-vscode-icons": "1.2.29",
     "@iconify/react": "6.0.2",
+    "@lezer/highlight": "1.2.3",
     "@lobehub/icons": "5.16.0",
     "@milkdown/crepe": "7.22.1",
     "@milkdown/kit": "7.22.1",
