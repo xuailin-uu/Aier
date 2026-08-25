@@ -169,6 +169,15 @@ const VSCODE_ICONS = {
 
 export type VscodeFileIconKey = keyof typeof VSCODE_ICONS;
 
+function unwrapIconifyData(icon: IconifyIcon): IconifyIcon {
+  if (typeof icon.body === "string") return icon;
+
+  // @iconify/icons-vscode-icons publishes CommonJS modules with a default export.
+  // Vite can expose that value as either the icon data itself or `{ default: data }`.
+  const wrappedIcon = icon as IconifyIcon & { default?: IconifyIcon };
+  return wrappedIcon.default ?? icon;
+}
+
 const FOLDER_ICONS: Record<string, VscodeFileIconKey> = {
   ".git": "folder-git",
   ".vscode": "folder-config",
@@ -376,6 +385,7 @@ export function VscodeFileIcon({
   className?: string;
 }) {
   const iconKey = resolveVscodeFileIconKey(name, isDirectory);
+  const icon = unwrapIconifyData(VSCODE_ICONS[iconKey]);
   const style = { width: size, height: size } satisfies CSSProperties;
   return (
     <span
@@ -384,7 +394,7 @@ export function VscodeFileIcon({
       style={style}
       aria-hidden="true"
     >
-      <Icon icon={VSCODE_ICONS[iconKey]} width="100%" height="100%" focusable={false} />
+      <Icon icon={icon} width="100%" height="100%" focusable={false} />
     </span>
   );
 }

@@ -17,5 +17,7 @@ describe("共享 vscode-icons 文件图标", () => {
     expect(fileManagerIcon).toContain('data-vscode-icon="npm"');
     expect(terminalIcon).toContain("<svg");
     expect(fileManagerIcon).toContain("<svg");
+    expect(terminalIcon).toContain("<path");
+    expect(fileManagerIcon).toContain("<path");
   });
 });
