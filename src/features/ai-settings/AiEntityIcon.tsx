@@ -23,16 +23,41 @@ type LobeIconModule = { default: LobeIconComponent };
 type LobeIconLoader = () => Promise<LobeIconModule>;
 
 const lobeIconPrefix = "/node_modules/@lobehub/icons/es/";
-const lobeIconSuffix = "/components/Mono.js";
-const lobeIconModules = import.meta.glob<LobeIconModule>(
-  "/node_modules/@lobehub/icons/es/*/components/Mono.js",
+const lobeAvatarIconSuffix = "/components/Avatar.js";
+const lobeColorIconSuffix = "/components/Color.js";
+const lobeAvatarIconModules = import.meta.glob<LobeIconModule>(
+  "/node_modules/@lobehub/icons/es/*/components/Avatar.js",
+);
+const lobeColorIconModules = import.meta.glob<LobeIconModule>(
+  "/node_modules/@lobehub/icons/es/*/components/Color.js",
+);
+
+function createLobeIconLoaders(
+  modules: Record<string, LobeIconLoader>,
+  suffix: string,
+): Map<string, LobeIconLoader> {
+  return new Map(
+    Object.entries(modules).flatMap(([path, loader]) => {
+      if (!path.startsWith(lobeIconPrefix) || !path.endsWith(suffix)) return [];
+      const name = path.slice(lobeIconPrefix.length, -suffix.length);
+      return [[name, loader] as const];
+    }),
+  );
+}
+
+const lobeAvatarIconLoaders = createLobeIconLoaders(
+  lobeAvatarIconModules,
+  lobeAvatarIconSuffix,
+);
+const lobeColorIconLoaders = createLobeIconLoaders(
+  lobeColorIconModules,
+  lobeColorIconSuffix,
 );
 const lobeIconLoaders = new Map<string, LobeIconLoader>(
-  Object.entries(lobeIconModules).flatMap(([path, loader]) => {
-    if (!path.startsWith(lobeIconPrefix) || !path.endsWith(lobeIconSuffix)) return [];
-    const name = path.slice(lobeIconPrefix.length, -lobeIconSuffix.length);
-    return [[name, loader] as const];
-  }),
+  [...lobeAvatarIconLoaders].map(([name, avatarLoader]) => [
+    name,
+    lobeColorIconLoaders.get(name) ?? avatarLoader,
+  ] as const),
 );
 const loadedLobeIcons = new Map<string, LobeIconComponent>();
 const pendingLobeIcons = new Map<string, Promise<LobeIconComponent>>();
@@ -40,6 +65,12 @@ const pendingLobeIcons = new Map<string, Promise<LobeIconComponent>>();
 export const lobeIconOptions = [...lobeIconLoaders.keys()].sort((left, right) =>
   left.localeCompare(right, "en", { numeric: true }),
 );
+
+export function lobeIconVariant(name: string): "avatar" | "color" | null {
+  if (lobeColorIconLoaders.has(name)) return "color";
+  if (lobeAvatarIconLoaders.has(name)) return "avatar";
+  return null;
+}
 
 function loadLobeIcon(name: string): Promise<LobeIconComponent> | null {
   const loaded = loadedLobeIcons.get(name);
@@ -110,7 +141,13 @@ export function AiEntityIcon({
 }) {
   const LobeIcon = useLobeIcon(icon?.source === "lobe" ? icon.value : null);
   if (icon?.source === "lobe" && LobeIcon) {
-    return <LobeIcon aria-hidden={true} className="ai-entity-icon" size={size} />;
+    return (
+      <LobeIcon
+        aria-hidden={true}
+        className="ai-entity-icon ai-entity-icon--brand"
+        size={size}
+      />
+    );
   }
   if (icon?.source === "url" || icon?.source === "svg") {
     return (
@@ -264,7 +301,7 @@ function LobeIconPickerDialog({
             <div>
               <Dialog.Title>选择 LobeHub 图标</Dialog.Title>
               <Dialog.Description>
-                已读取当前安装版本中的全部 {lobeIconOptions.length} 个 Mono 图标。
+                已读取当前安装版本中的全部 {lobeIconOptions.length} 个彩色品牌图标。
               </Dialog.Description>
             </div>
             <Dialog.Close className="icon-button" aria-label="关闭">
