@@ -3829,25 +3829,20 @@ a:focus-visible {
 .file-type-icon {
   width: 1.125rem;
   height: 1.125rem;
-  flex: 0 0 auto;
 }
 
-.file-type-icon--folder,
-.file-type-icon--javascript,
-.file-type-icon--rust,
-.file-type-icon--archive { color: var(--session-amber); }
-.file-type-icon--typescript,
-.file-type-icon--document { color: var(--session-blue); }
-.file-type-icon--json,
-.file-type-icon--markdown { color: var(--session-purple); }
-.file-type-icon--markup { color: var(--session-rose); }
-.file-type-icon--style,
-.file-type-icon--database { color: var(--session-cyan); }
-.file-type-icon--image { color: var(--session-green); }
-.file-type-icon--shell { color: var(--success); }
-.file-type-icon--python { color: var(--info); }
-.file-type-icon--config,
-.file-type-icon--generic { color: var(--muted-foreground); }
+.vscode-file-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  line-height: 0;
+  vertical-align: middle;
+}
+
+.vscode-file-icon > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
 
 .file-tree__empty {
   display: grid;

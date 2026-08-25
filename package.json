@@ -27,6 +27,8 @@
     "@dnd-kit/sortable": "10.0.0",
     "@dnd-kit/utilities": "3.2.2",
     "@fontsource-variable/jetbrains-mono": "5.3.0",
+    "@iconify/icons-vscode-icons": "1.2.29",
+    "@iconify/react": "6.0.2",
     "@lobehub/icons": "5.16.0",
     "@streamdown/cjk": "1.0.3",
     "@streamdown/code": "1.1.1",

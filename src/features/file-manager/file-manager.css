@@ -559,18 +559,8 @@
 }
 
 .file-manager-icon {
-  display: inline-flex;
-  flex: 0 0 auto;
-  color: var(--muted-foreground);
+  vertical-align: middle;
 }
-
-.file-manager-icon[data-kind="folder"] { color: var(--decorative-amber); }
-.file-manager-icon[data-kind="code"] { color: var(--decorative-blue); }
-.file-manager-icon[data-kind="image"] { color: var(--decorative-purple); }
-.file-manager-icon[data-kind="audio"] { color: var(--decorative-rose); }
-.file-manager-icon[data-kind="video"] { color: var(--decorative-cyan); }
-.file-manager-icon[data-kind="archive"] { color: var(--decorative-green); }
-.file-manager-icon[data-kind="table"] { color: var(--success); }
 
 .file-preview-pane {
   display: flex;
