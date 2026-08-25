@@ -106,17 +106,17 @@ export function PromptEditorPage({
       <form ref={formRef} onSubmit={(event) => void submit(event)}>
         <header className="prompt-editor-page__header">
           <button
-            className="button button--secondary prompt-editor-page__back"
+            className="prompt-editor-page__back"
             type="button"
             disabled={busy}
+            aria-label="返回提示词列表"
+            title="返回提示词列表"
             onClick={onBack}
           >
-            <ArrowLeft size={16} aria-hidden="true" />
-            返回
+            <ArrowLeft size={18} strokeWidth={1.8} aria-hidden="true" />
           </button>
           <div className="prompt-editor-page__heading">
             <h1 id="prompt-editor-title">{prompt ? "编辑提示词" : "新建提示词"}</h1>
-            <p>使用 Milkdown 编写并预览 Markdown 内容</p>
           </div>
           <button className="button button--primary" type="submit" disabled={busy}>
             <Save size={15} aria-hidden="true" />

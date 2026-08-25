@@ -4946,27 +4946,49 @@ a:focus-visible {
 }
 
 .prompt-editor-page__back {
-  min-width: 5rem;
+  display: inline-grid;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  color: var(--muted-foreground);
+  background: transparent;
+  cursor: pointer;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+
+.prompt-editor-page__back:hover {
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.prompt-editor-page__back:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.prompt-editor-page__back:disabled {
+  opacity: var(--control-disabled-opacity);
+  cursor: not-allowed;
 }
 
 .prompt-editor-page__heading {
   min-width: 0;
 }
 
-.prompt-editor-page__heading h1,
-.prompt-editor-page__heading p {
+.prompt-editor-page__heading h1 {
   margin: 0;
 }
 
 .prompt-editor-page__heading h1 {
   font-size: var(--text-xl);
   font-weight: var(--weight-semibold);
-}
-
-.prompt-editor-page__heading p {
-  margin-top: var(--space-1);
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
 }
 
 .prompt-editor-page__metadata {
@@ -5120,17 +5142,17 @@ a:focus-visible {
 }
 
 .prompt-markdown-workspace {
-  display: grid;
+  --prompt-editor-toolbar-height: 2.75rem;
+
+  position: relative;
+  display: block;
   height: 100%;
   min-width: 0;
   min-height: 0;
-  grid-template-columns: minmax(0, 1fr) minmax(12rem, 15rem);
-  gap: var(--space-3);
 }
 
 .prompt-markdown-workspace[data-outline-collapsed="true"] {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
+  display: block;
 }
 
 .prompt-markdown-preview {
@@ -5167,14 +5189,19 @@ a:focus-visible {
 }
 
 .prompt-markdown-outline {
-  position: relative;
+  position: absolute;
+  z-index: 4;
+  top: calc(var(--prompt-editor-toolbar-height) + 1px);
+  right: 1px;
+  bottom: 1px;
   display: flex;
+  width: 15rem;
   min-width: 0;
   min-height: 0;
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-sm) 0 var(--radius-sm) 0;
   color: var(--foreground);
   background: var(--background);
 }
@@ -5327,9 +5354,16 @@ a:focus-visible {
   position: relative;
   z-index: 12;
   top: auto;
+  height: var(--prompt-editor-toolbar-height);
+  min-height: var(--prompt-editor-toolbar-height);
   flex: 0 0 auto;
+  flex-wrap: nowrap;
   border-bottom-color: var(--border);
   background: var(--background);
+}
+
+.prompt-milkdown-editor .milkdown-top-bar .top-bar-inner {
+  flex-wrap: nowrap;
 }
 
 .prompt-milkdown-editor .milkdown-top-bar .top-bar-divider:has(+ [data-outline-toggle="true"]) {
@@ -5377,6 +5411,11 @@ a:focus-visible {
   font-family: var(--font-sans);
   font-size: var(--text-base);
   line-height: 1.65;
+}
+
+.prompt-markdown-workspace[data-outline-collapsed="false"]
+  .prompt-milkdown-editor .milkdown .ProseMirror {
+  padding-right: calc(15rem + var(--space-8));
 }
 
 .prompt-milkdown-editor .milkdown .ProseMirror-focused {
@@ -5686,7 +5725,7 @@ a:focus-visible {
 
 .prompt-milkdown-editor .milkdown .milkdown-block-handle [data-drag-control="true"] {
   cursor: grab;
-  -webkit-user-drag: element;
+  touch-action: none;
 }
 
 .prompt-milkdown-editor .milkdown .ProseMirror[data-dragging="true"],
@@ -6214,10 +6253,6 @@ a:focus-visible {
     gap: var(--space-2);
   }
 
-  .prompt-editor-page__heading p {
-    display: none;
-  }
-
   .prompt-editor-page__metadata {
     grid-template-columns: minmax(0, 1fr) minmax(9rem, 0.45fr);
   }
@@ -6232,17 +6267,37 @@ a:focus-visible {
   }
 
   .prompt-markdown-workspace {
+    display: grid;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(18rem, 1fr) auto;
   }
 
   .prompt-markdown-workspace[data-outline-collapsed="true"] {
+    display: grid;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(18rem, 1fr);
   }
 
   .prompt-markdown-outline {
+    position: relative;
+    inset: auto;
+    width: auto;
     max-height: 10rem;
+    border-radius: var(--radius-sm);
+  }
+
+  .prompt-markdown-workspace[data-outline-collapsed="false"]
+    .prompt-milkdown-editor .milkdown .ProseMirror {
+    padding-right: var(--space-4);
+  }
+
+  .prompt-milkdown-editor .milkdown-top-bar {
+    height: auto;
+    flex-wrap: wrap;
+  }
+
+  .prompt-milkdown-editor .milkdown-top-bar .top-bar-inner {
+    flex-wrap: wrap;
   }
 
 }

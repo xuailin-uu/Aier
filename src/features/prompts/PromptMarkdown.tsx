@@ -1,5 +1,6 @@
 import type { SlashProviderOptions } from "@milkdown/kit/plugin/slash";
 import type { Selection } from "@milkdown/kit/prose/state";
+import type { EditorView } from "@milkdown/kit/prose/view";
 import { Check, Copy, type LucideProps } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -10,6 +11,7 @@ import type {
   PromptTextColor,
 } from "../../components/markdown/promptMarkdownStyle";
 import { activeOutlineIndexForScroll } from "./promptOutline";
+import { bindPointerDragBridge } from "./promptBlockDrag";
 import { PromptMarkdownStyleMenu } from "./PromptMarkdownStyleMenu";
 import type { PromptStyleSelection } from "./PromptMarkdownStyleExtension";
 
@@ -52,10 +54,16 @@ const promptPreviewIcons = {
 };
 
 type CrepeModule = typeof import("@milkdown/crepe");
+type MilkdownBlockModule = typeof import("@milkdown/kit/plugin/block");
+type MilkdownCoreModule = typeof import("@milkdown/kit/core");
 type MilkdownUtilsModule = typeof import("@milkdown/kit/utils");
 type PromptStyleExtensionModule = typeof import("./PromptMarkdownStyleExtension");
 type CrepeEditor = InstanceType<CrepeModule["Crepe"]>;
 type SlashMenuMiddleware = NonNullable<SlashProviderOptions["middleware"]>[number];
+type BlockDragService = {
+  addEvent: (element: HTMLElement) => void;
+  removeEvent: (element: HTMLElement) => void;
+};
 
 type PromptOutlineItem = {
   index: number;
@@ -64,6 +72,8 @@ type PromptOutlineItem = {
 };
 
 let milkdownModulesPromise: Promise<{
+  block: MilkdownBlockModule;
+  core: MilkdownCoreModule;
   crepe: CrepeModule;
   style: PromptStyleExtensionModule;
   utils: MilkdownUtilsModule;
@@ -87,9 +97,17 @@ function loadMilkdownModules() {
   if (!milkdownModulesPromise) {
     milkdownModulesPromise = Promise.all([
       import("@milkdown/crepe"),
+      import("@milkdown/kit/plugin/block"),
+      import("@milkdown/kit/core"),
       import("@milkdown/kit/utils"),
       import("./PromptMarkdownStyleExtension"),
-    ]).then(([crepe, utils, style]) => ({ crepe, style, utils })).catch((error: unknown) => {
+    ]).then(([crepe, block, core, utils, style]) => ({
+      block,
+      core,
+      crepe,
+      style,
+      utils,
+    })).catch((error: unknown) => {
       milkdownModulesPromise = null;
       throw error;
     });
@@ -178,6 +196,21 @@ function activeHeadingIndex(selection: Selection): number | null {
   return activeIndex;
 }
 
+function editorScrollContainer(proseMirror: HTMLElement, boundary: HTMLElement): HTMLElement {
+  let candidate: HTMLElement | null = proseMirror;
+
+  while (candidate && boundary.contains(candidate)) {
+    const overflowY = window.getComputedStyle(candidate).overflowY;
+    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
+      return candidate;
+    }
+    if (candidate === boundary) break;
+    candidate = candidate.parentElement;
+  }
+
+  return proseMirror;
+}
+
 type PromptMarkdownEditorProps = {
   disabled: boolean;
   onChange: (value: string) => void;
@@ -200,6 +233,7 @@ export function PromptMarkdownEditor({
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   const disabledRef = useRef(disabled);
+  const syncOutlineFromScrollRef = useRef<() => void>(() => undefined);
   const [loading, setLoading] = useState(true);
   const [outline, setOutline] = useState<PromptOutlineItem[]>([]);
   const [activeOutlineIndex, setActiveOutlineIndex] = useState<number | null>(null);
@@ -223,12 +257,14 @@ export function PromptMarkdownEditor({
     let disposed = false;
     let createdEditor: CrepeEditor | null = null;
     let pendingEditor: CrepeEditor | null = null;
-    let blockHandleFrame: number | null = null;
-    let blockHandleAttempts = 0;
+    let blockHandleObserver: MutationObserver | null = null;
     let outlineFrame: number | null = null;
     let outlineScrollFrame: number | null = null;
     let outlineObserver: MutationObserver | null = null;
+    let outlineResizeObserver: ResizeObserver | null = null;
+    let proseMirrorContent: HTMLElement | null = null;
     let proseMirrorScroller: HTMLElement | null = null;
+    let blockDragCleanup: (() => void) | null = null;
     let handleStyleToolbarPointerOver: ((event: PointerEvent) => void) | null = null;
     let pendingCodeCopyButton: HTMLButtonElement | null = null;
     const codeCopyResetTimers = new Map<HTMLButtonElement, number>();
@@ -278,7 +314,7 @@ export function PromptMarkdownEditor({
       if (disposed || !proseMirrorScroller) return;
       const scrollerRect = proseMirrorScroller.getBoundingClientRect();
       const headings = Array.from(
-        proseMirrorScroller.querySelectorAll<HTMLHeadingElement>("h1, h2, h3, h4, h5, h6"),
+        proseMirrorContent?.querySelectorAll<HTMLHeadingElement>("h1, h2, h3, h4, h5, h6") ?? [],
       );
       const activationLine = scrollerRect.top
         + Math.min(64, Math.max(24, scrollerRect.height * 0.12));
@@ -296,6 +332,7 @@ export function PromptMarkdownEditor({
         updateActiveOutlineFromScroll();
       });
     };
+    syncOutlineFromScrollRef.current = scheduleOutlineScrollSync;
 
     const updateOutline = () => {
       if (disposed) return;
@@ -325,21 +362,31 @@ export function PromptMarkdownEditor({
       });
     };
 
-    const configureBlockHandle = () => {
-      if (disposed) return;
+    const configureBlockHandle = (service: BlockDragService, view: EditorView): boolean => {
+      if (disposed || blockDragCleanup) return false;
       const handle = root.querySelector<HTMLElement>(".milkdown-block-handle");
       const dragControl = handle?.lastElementChild;
       if (handle && dragControl instanceof HTMLElement) {
-        handle.draggable = true;
-        dragControl.draggable = true;
+        service.removeEvent(handle);
+        handle.draggable = false;
+        dragControl.draggable = false;
         dragControl.dataset.dragControl = "true";
+        dragControl.setAttribute("aria-label", "拖拽调整区块顺序");
         dragControl.title = "拖拽调整区块顺序";
-        return;
+        service.addEvent(dragControl);
+        const unbindPointerDrag = bindPointerDragBridge({
+          control: dragControl,
+          editor: view.dom,
+          isDisabled: () => disabledRef.current,
+          isDragging: () => view.dragging !== null,
+        });
+        blockDragCleanup = () => {
+          unbindPointerDrag();
+          service.removeEvent(dragControl);
+        };
+        return true;
       }
-      blockHandleAttempts += 1;
-      if (blockHandleAttempts < 4) {
-        blockHandleFrame = window.requestAnimationFrame(configureBlockHandle);
-      }
+      return false;
     };
 
     const handleSaveShortcut = (event: KeyboardEvent) => {
@@ -354,8 +401,12 @@ export function PromptMarkdownEditor({
     };
     root.addEventListener("keydown", handleSaveShortcut);
     root.addEventListener("click", handleCodeCopyClick, true);
+    root.addEventListener("scroll", scheduleOutlineScrollSync, { capture: true, passive: true });
+    window.addEventListener("resize", scheduleOutlineScrollSync, { passive: true });
 
     void loadMilkdownModules().then(async ({
+      block,
+      core,
       crepe: { Crepe },
       style,
       utils: { replaceAll },
@@ -490,17 +541,30 @@ export function PromptMarkdownEditor({
       if (editor.getMarkdown() !== valueRef.current) {
         editor.editor.action(replaceAll(valueRef.current, true));
       }
-      blockHandleFrame = window.requestAnimationFrame(configureBlockHandle);
+      const service = editor.editor.action(
+        (ctx) => ctx.get(block.blockServiceInstance.key),
+      ) as BlockDragService;
+      const view = editor.editor.action((ctx) => ctx.get(core.editorViewCtx));
+      if (!configureBlockHandle(service, view)) {
+        blockHandleObserver = new MutationObserver(() => {
+          if (!configureBlockHandle(service, view)) return;
+          blockHandleObserver?.disconnect();
+          blockHandleObserver = null;
+        });
+        blockHandleObserver.observe(root, { childList: true, subtree: true });
+      }
       const proseMirror = root.querySelector<HTMLElement>(".ProseMirror");
       if (proseMirror) {
-        proseMirrorScroller = proseMirror;
-        proseMirror.addEventListener("scroll", scheduleOutlineScrollSync, { passive: true });
+        proseMirrorContent = proseMirror;
+        proseMirrorScroller = editorScrollContainer(proseMirror, root);
         outlineObserver = new MutationObserver(scheduleOutlineUpdate);
         outlineObserver.observe(proseMirror, {
           characterData: true,
           childList: true,
           subtree: true,
         });
+        outlineResizeObserver = new ResizeObserver(scheduleOutlineScrollSync);
+        outlineResizeObserver.observe(proseMirrorScroller);
       }
       const outlineToggleIcon = root.querySelector<SVGElement>(
         '[data-outline-toggle-icon="true"]',
@@ -548,19 +612,23 @@ export function PromptMarkdownEditor({
       disposed = true;
       root.removeEventListener("keydown", handleSaveShortcut);
       root.removeEventListener("click", handleCodeCopyClick, true);
+      root.removeEventListener("scroll", scheduleOutlineScrollSync, true);
+      window.removeEventListener("resize", scheduleOutlineScrollSync);
       codeCopyResetTimers.forEach((timer) => window.clearTimeout(timer));
       codeCopyResetTimers.clear();
-      if (blockHandleFrame !== null) window.cancelAnimationFrame(blockHandleFrame);
       if (outlineFrame !== null) window.cancelAnimationFrame(outlineFrame);
       if (outlineScrollFrame !== null) window.cancelAnimationFrame(outlineScrollFrame);
-      proseMirrorScroller?.removeEventListener("scroll", scheduleOutlineScrollSync);
+      blockHandleObserver?.disconnect();
       outlineObserver?.disconnect();
+      outlineResizeObserver?.disconnect();
+      blockDragCleanup?.();
       if (handleStyleToolbarPointerOver) {
         root.removeEventListener("pointerover", handleStyleToolbarPointerOver);
       }
       editorRef.current = null;
       styleExtensionRef.current = null;
       replaceAllRef.current = null;
+      syncOutlineFromScrollRef.current = () => undefined;
       if (createdEditor) {
         void createdEditor.destroy().catch(() => undefined);
       }
@@ -577,6 +645,11 @@ export function PromptMarkdownEditor({
     outlineToggle.setAttribute("aria-expanded", String(expanded));
     outlineToggle.setAttribute("aria-label", label);
     outlineToggle.title = label;
+
+    if (expanded) {
+      const frame = window.requestAnimationFrame(() => syncOutlineFromScrollRef.current());
+      return () => window.cancelAnimationFrame(frame);
+    }
   }, [outlineCollapsed]);
 
   useEffect(() => {
@@ -614,11 +687,12 @@ export function PromptMarkdownEditor({
 
   const scrollToHeading = (item: PromptOutlineItem) => {
     const root = rootRef.current;
-    const scroller = root?.querySelector<HTMLElement>(".ProseMirror");
-    const heading = root?.querySelectorAll<HTMLHeadingElement>(
-      ".ProseMirror h1, .ProseMirror h2, .ProseMirror h3, .ProseMirror h4, .ProseMirror h5, .ProseMirror h6",
+    const proseMirror = root?.querySelector<HTMLElement>(".ProseMirror");
+    const heading = proseMirror?.querySelectorAll<HTMLHeadingElement>(
+      "h1, h2, h3, h4, h5, h6",
     )[item.index];
-    if (!scroller || !heading) return;
+    if (!root || !proseMirror || !heading) return;
+    const scroller = editorScrollContainer(proseMirror, root);
 
     const targetTop = scroller.scrollTop
       + heading.getBoundingClientRect().top
