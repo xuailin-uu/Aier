@@ -1,11 +1,25 @@
 import { lazy, Suspense, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Settings } from "lucide-react";
+import {
+  ChevronRight,
+  ChevronsUpDown,
+  Info,
+  MessageSquareText,
+  Palette,
+  Settings,
+} from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
 import { navigationGroups, workbenchItem } from "../../lib/workspace-navigation";
 import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
 import { useUiStore, type NavigationLayout } from "../../stores/ui-store";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "../ui/DropdownMenu";
 import {
   Sidebar,
   SidebarContent,
@@ -163,7 +177,7 @@ function VerticalNavigation() {
 
         <SidebarFooter>
           <SidebarMenu>
-            <SidebarMenuItem>
+            <SidebarMenuItem className="home-sidebar__settings-item">
               <SidebarMenuButton
                 asChild
                 isActive={location.pathname.startsWith("/settings")}
@@ -174,9 +188,46 @@ function VerticalNavigation() {
                   {!sidebarCollapsed && <span>设置</span>}
                 </NavLink>
               </SidebarMenuButton>
+              {!sidebarCollapsed && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      className="home-sidebar__footer-menu-trigger"
+                      type="button"
+                      aria-label="打开更多菜单"
+                      title="更多"
+                    >
+                      <ChevronsUpDown size={16} aria-hidden="true" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    className="home-sidebar__footer-menu"
+                    side="top"
+                    align="end"
+                    sideOffset={8}
+                    collisionPadding={4}
+                  >
+                    <div className="home-sidebar__theme-row">
+                      <span className="home-sidebar__theme-label">
+                        <Palette size={16} aria-hidden="true" />
+                        <span>主题样式</span>
+                      </span>
+                      <ThemeSwitcher />
+                    </div>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={(event) => event.preventDefault()}>
+                      <Info size={16} aria-hidden="true" />
+                      <span>关于我们</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={(event) => event.preventDefault()}>
+                      <MessageSquareText size={16} aria-hidden="true" />
+                      <span>我要反馈</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
             </SidebarMenuItem>
           </SidebarMenu>
-          <ThemeSwitcher />
         </SidebarFooter>
       </Sidebar>
     </SidebarProvider>

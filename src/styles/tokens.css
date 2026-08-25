@@ -65,6 +65,9 @@
   --vertical-sidebar-muted-foreground: #525252;
   --vertical-sidebar-item-hover: #f5f5f5;
   --vertical-sidebar-border: #e5e5e5;
+  --vertical-sidebar-menu-background: #ffffff;
+  --vertical-sidebar-menu-foreground: #000000;
+  --vertical-sidebar-menu-icon: #535457;
   --table-header: var(--secondary);
   --table-row-hover: var(--muted);
   --table-row-selected: var(--accent);
@@ -199,6 +202,14 @@
   --sidebar-muted: var(--muted-foreground);
   --sidebar-active: var(--accent);
   --sidebar-active-foreground: var(--accent-foreground);
+  --vertical-sidebar-background: var(--card);
+  --vertical-sidebar-foreground: var(--foreground);
+  --vertical-sidebar-muted-foreground: var(--muted-foreground);
+  --vertical-sidebar-item-hover: var(--muted);
+  --vertical-sidebar-border: var(--border);
+  --vertical-sidebar-menu-background: var(--menu-background);
+  --vertical-sidebar-menu-foreground: var(--menu-foreground);
+  --vertical-sidebar-menu-icon: var(--menu-muted-foreground);
   --table-header: var(--card);
   --table-row-hover: var(--muted);
   --table-row-selected: var(--accent);

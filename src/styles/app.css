@@ -843,31 +843,92 @@ a:focus-visible {
   flex: 1;
 }
 
-.home-sidebar .sidebar-theme-switcher {
-  color: var(--vertical-sidebar-muted-foreground);
-  background: var(--vertical-sidebar-background);
-  box-shadow: inset 0 0 0 1px var(--vertical-sidebar-border);
+.home-sidebar__settings-item {
+  position: relative;
 }
 
-.home-sidebar .sidebar-theme-switcher__option:hover,
-.home-sidebar .sidebar-theme-switcher__option[data-active="true"] {
+.home-sidebar__settings-item > .shadcn-sidebar__menu-button {
+  padding-right: calc(var(--space-8) + var(--space-2));
+}
+
+.home-sidebar__footer-menu-trigger {
+  position: absolute;
+  top: 50%;
+  right: var(--space-1);
+  z-index: 1;
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  transform: translateY(-50%);
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
   color: var(--vertical-sidebar-foreground);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard);
 }
 
-.home-sidebar .sidebar-theme-switcher__indicator {
+.home-sidebar__footer-menu-trigger:hover,
+.home-sidebar__footer-menu-trigger:focus-visible,
+.home-sidebar__footer-menu-trigger[data-state="open"] {
+  background: var(--vertical-sidebar-item-hover);
+}
+
+.home-sidebar__footer-menu {
+  width: calc(var(--sidebar-width) - 10px);
   border-color: var(--vertical-sidebar-border);
+  color: var(--vertical-sidebar-menu-foreground);
+  background: var(--vertical-sidebar-menu-background);
+}
+
+.home-sidebar__footer-menu [data-slot="dropdown-menu-item"] {
+  color: var(--vertical-sidebar-menu-foreground);
+}
+
+.home-sidebar__footer-menu [data-slot="dropdown-menu-item"] > svg {
+  color: var(--vertical-sidebar-menu-icon);
+}
+
+.home-sidebar__theme-row,
+.home-sidebar__theme-label {
+  display: flex;
+  align-items: center;
+}
+
+.home-sidebar__theme-row {
+  flex-wrap: nowrap;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+}
+
+.home-sidebar__theme-label {
+  min-width: 0;
+  gap: var(--space-2);
+  color: var(--vertical-sidebar-menu-foreground);
+  font-size: var(--text-sm);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.home-sidebar__theme-label > svg {
+  flex: 0 0 auto;
+  color: var(--vertical-sidebar-menu-icon);
 }
 
 .sidebar-theme-switcher {
   position: relative;
-  display: inline-flex;
-  height: 2rem;
+  display: flex;
+  width: 5.25rem;
+  height: 1.75rem;
   flex: 0 0 auto;
   align-items: center;
+  margin-left: auto;
   overflow: hidden;
   border: 0;
   border-radius: var(--radius-full);
-  color: var(--sidebar-muted);
+  color: var(--vertical-sidebar-menu-foreground);
   background: var(--background);
   box-shadow: inset 0 0 0 1px var(--border);
   animation: fade-in var(--duration-normal) var(--ease-standard);
@@ -876,8 +937,8 @@ a:focus-visible {
 .sidebar-theme-switcher__option {
   position: relative;
   display: grid;
-  width: 2rem;
-  height: 2rem;
+  width: 1.75rem;
+  height: 1.75rem;
   flex: 0 0 auto;
   place-items: center;
   padding: 0;
@@ -892,11 +953,13 @@ a:focus-visible {
 .sidebar-theme-switcher__option > svg {
   position: relative;
   z-index: 1;
+  flex: 0 0 auto;
+  color: var(--vertical-sidebar-menu-icon);
 }
 
 .sidebar-theme-switcher__option:hover,
 .sidebar-theme-switcher__option[data-active="true"] {
-  color: var(--sidebar-foreground);
+  color: var(--vertical-sidebar-menu-foreground);
 }
 
 .sidebar-theme-switcher__option:focus-visible {
@@ -908,8 +971,8 @@ a:focus-visible {
   position: absolute;
   top: 0;
   left: 0;
-  width: 2rem;
-  height: 2rem;
+  width: 1.75rem;
+  height: 1.75rem;
   border: 1px solid var(--border);
   border-radius: var(--radius-full);
   pointer-events: none;
@@ -917,15 +980,17 @@ a:focus-visible {
 }
 
 .sidebar-theme-switcher[data-theme="light"] .sidebar-theme-switcher__indicator {
-  transform: translateX(2rem);
+  transform: translateX(1.75rem);
 }
 
 .sidebar-theme-switcher[data-theme="dark"] .sidebar-theme-switcher__indicator {
-  transform: translateX(4rem);
+  transform: translateX(3.5rem);
 }
 
-.shadcn-sidebar[data-state="collapsed"] .sidebar-theme-switcher {
-  display: none;
+.shadcn-sidebar[data-state="collapsed"]
+  .home-sidebar__settings-item
+  > .shadcn-sidebar__menu-button {
+  padding-right: 0;
 }
 
 .bottom-status-bar {
