@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,11 +18,9 @@ use super::domain::{
 };
 
 const MAX_ROWS: usize = 4_096;
-const MAX_DISTRIBUTIONS: usize = 16;
 const MAX_NAME_CHARS: usize = 255;
 const MAX_VALUE_CHARS: usize = 65_535;
 const MAX_PATH_ENTRIES: usize = 512;
-const MAX_WSL_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const EXTERNAL_TIMEOUT: Duration = Duration::from_secs(15);
 
 const WSL_ENVIRONMENT_SCRIPT: &str = r##"
@@ -109,48 +106,6 @@ impl EnvironmentVariableService {
                 }
                 Err(error) => sources.push(unavailable_source(scope, label, None, error.message)),
             }
-        }
-
-        match self.list_wsl_distributions().await {
-            Ok(distributions) if distributions.is_empty() => sources.push(unavailable_source(
-                EnvironmentScope::Wsl,
-                "WSL",
-                None,
-                "未发现可用的 WSL 发行版".to_string(),
-            )),
-            Ok(distributions) => {
-                for distribution in distributions.into_iter().take(MAX_DISTRIBUTIONS) {
-                    match self.list_wsl(&distribution).await {
-                        Ok(values) => {
-                            sources.push(available_source(
-                                EnvironmentScope::Wsl,
-                                &format!("WSL · {distribution}"),
-                                Some(distribution.clone()),
-                            ));
-                            append_rows(
-                                &mut rows,
-                                values,
-                                EnvironmentScope::Wsl,
-                                &format!("WSL · {distribution}"),
-                                Some(distribution),
-                                &mut truncated,
-                            );
-                        }
-                        Err(error) => sources.push(unavailable_source(
-                            EnvironmentScope::Wsl,
-                            &format!("WSL · {distribution}"),
-                            Some(distribution),
-                            error.message,
-                        )),
-                    }
-                }
-            }
-            Err(error) => sources.push(unavailable_source(
-                EnvironmentScope::Wsl,
-                "WSL",
-                None,
-                error.message,
-            )),
         }
 
         rows.sort_by(|left, right| {
@@ -326,7 +281,13 @@ impl EnvironmentVariableService {
         distribution: Option<&str>,
     ) -> AppResult<Vec<platform::PlatformEnvironmentVariable>> {
         match scope {
-            EnvironmentScope::Wsl => self.list_wsl(distribution.unwrap_or_default()).await,
+            EnvironmentScope::Wsl => {
+                let _ = distribution;
+                Err(AppErrorDto::new(
+                    "ENVIRONMENT_SCOPE_UNSUPPORTED",
+                    "环境变量管理不再读取 WSL 环境",
+                ))
+            }
             _ => self.list_windows(scope).await,
         }
     }
@@ -336,37 +297,6 @@ impl EnvironmentVariableService {
         scope: EnvironmentScope,
     ) -> AppResult<Vec<platform::PlatformEnvironmentVariable>> {
         self.run_blocking(move || platform::list(scope)).await
-    }
-
-    async fn list_wsl_distributions(&self) -> AppResult<Vec<String>> {
-        let output = self
-            .run_external("wsl.exe", &["--list", "--quiet"], 64 * 1024)
-            .await?;
-        let decoded = decode_windows_output(&output);
-        let mut seen = HashSet::new();
-        Ok(decoded
-            .lines()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .filter(|value| seen.insert((*value).to_string()))
-            .take(MAX_DISTRIBUTIONS)
-            .map(str::to_string)
-            .collect())
-    }
-
-    async fn list_wsl(
-        &self,
-        distribution: &str,
-    ) -> AppResult<Vec<platform::PlatformEnvironmentVariable>> {
-        validate_distribution(EnvironmentScope::Wsl, Some(distribution))?;
-        let output = self
-            .run_wsl(
-                distribution,
-                &["--exec", "/bin/sh", "-lc", "env -0"],
-                MAX_WSL_OUTPUT_BYTES,
-            )
-            .await?;
-        parse_wsl_environment(&output)
     }
 
     async fn write_value(
@@ -557,36 +487,6 @@ fn append_rows(
     }
 }
 
-fn parse_wsl_environment(output: &[u8]) -> AppResult<Vec<platform::PlatformEnvironmentVariable>> {
-    let mut rows = Vec::new();
-    for entry in output
-        .split(|byte| *byte == 0)
-        .filter(|entry| !entry.is_empty())
-    {
-        let value = std::str::from_utf8(entry).map_err(|_| {
-            AppErrorDto::new(
-                "ENVIRONMENT_WSL_ENCODING_INVALID",
-                "WSL 环境变量不是有效 UTF-8",
-            )
-        })?;
-        let Some((name, value)) = value.split_once('=') else {
-            continue;
-        };
-        if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
-            continue;
-        }
-        rows.push(platform::PlatformEnvironmentVariable {
-            name: name.to_string(),
-            value: value.chars().take(MAX_VALUE_CHARS).collect(),
-            value_kind: EnvironmentValueKind::String,
-        });
-        if rows.len() >= MAX_ROWS {
-            break;
-        }
-    }
-    Ok(rows)
-}
-
 fn normalized_value(
     scope: EnvironmentScope,
     _name: &str,
@@ -729,18 +629,6 @@ fn unavailable_source(
     }
 }
 
-fn decode_windows_output(output: &[u8]) -> String {
-    if output.len() >= 2 && output.iter().skip(1).step_by(2).any(|byte| *byte == 0) {
-        let words = output
-            .chunks_exact(2)
-            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-            .collect::<Vec<_>>();
-        String::from_utf16_lossy(&words)
-    } else {
-        String::from_utf8_lossy(output).into_owned()
-    }
-}
-
 fn is_path_name(name: &str) -> bool {
     name.eq_ignore_ascii_case("path")
 }
@@ -764,16 +652,6 @@ fn scope_order(scope: EnvironmentScope) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_nul_separated_wsl_environment() {
-        let rows = parse_wsl_environment(b"HOME=/home/dev\0PATH=/usr/bin:/bin\0EMPTY=\0")
-            .expect("environment should parse");
-
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[1].name, "PATH");
-        assert_eq!(rows[1].value, "/usr/bin:/bin");
-    }
 
     #[test]
     fn path_request_uses_scope_separator_and_preserves_order() {

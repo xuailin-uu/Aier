@@ -11,14 +11,12 @@ import {
   ArrowUp,
   ExternalLink,
   FolderOpen,
-  ListTree,
   LoaderCircle,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
-  Settings2,
   Trash2,
   X,
 } from "lucide-react";
@@ -38,6 +36,7 @@ import {
   filterEnvironmentRows,
   movePathEntry,
   splitPathEntries,
+  type WindowsEnvironmentScope,
 } from "./model";
 import "./environment-variables.css";
 
@@ -55,6 +54,7 @@ export function EnvironmentVariablesPage() {
   });
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
+  const [scope, setScope] = useState<WindowsEnvironmentScope>("windowsUser");
   const [editing, setEditing] = useState<EnvironmentVariableRow | "new" | null>(null);
   const [pathEditing, setPathEditing] = useState<EnvironmentVariableRow | null>(null);
   const [deleting, setDeleting] = useState<EnvironmentVariableRow | null>(null);
@@ -62,11 +62,11 @@ export function EnvironmentVariablesPage() {
 
   const snapshot = query.data;
   const filteredRows = useMemo(
-    () => filterEnvironmentRows(snapshot?.rows ?? [], deferredSearch),
-    [deferredSearch, snapshot?.rows],
+    () => filterEnvironmentRows(snapshot?.rows ?? [], deferredSearch, scope),
+    [deferredSearch, scope, snapshot?.rows],
   );
-  const pathRows = filteredRows.filter((row) => row.isPath);
   const variableRows = filteredRows.filter((row) => !row.isPath);
+  const pathRow = snapshot?.rows.find((row) => row.scope === scope && row.isPath) ?? null;
   const availableSources = (snapshot?.sources ?? []).filter(
     (source) => source.state === "available" && source.editable,
   );
@@ -139,48 +139,71 @@ export function EnvironmentVariablesPage() {
   return (
     <section className="environment-variables-page" aria-labelledby="environment-variables-heading">
       <header className="environment-variables-toolbar">
-        <div className="environment-variables-heading">
-          <h1 id="environment-variables-heading">环境变量</h1>
-          <span>{snapshot ? `${snapshot.rows.length} 个变量` : "Windows 与 WSL"}</span>
+        <div className="environment-toolbar-main">
+          <div className="environment-variables-heading">
+            <h1 id="environment-variables-heading">环境变量</h1>
+            <span>{snapshot ? `${variableRows.length} 个变量` : "Windows"}</span>
+          </div>
+          <div className="environment-toolbar-actions">
+            {snapshot?.restoreAvailable && (
+              <button className="button button--secondary" type="button" disabled={busy} onClick={() => void restore()}>
+                <RotateCcw size={14} aria-hidden="true" />
+                {snapshot.restoreLabel ?? "撤销修改"}
+              </button>
+            )}
+            <button className="icon-button environment-toolbar-icon" type="button" aria-label="刷新环境变量" title="刷新" disabled={query.isFetching} onClick={() => void refresh()}>
+              <RefreshCw className={query.isFetching ? "is-spinning" : undefined} size={15} aria-hidden="true" />
+            </button>
+            <button className="button button--secondary" type="button" onClick={() => void openSettings()}>
+              <ExternalLink size={14} aria-hidden="true" />
+              系统设置
+            </button>
+            <button className="button button--primary" type="button" disabled={availableSources.length === 0} onClick={() => setEditing("new")}>
+              <Plus size={14} aria-hidden="true" />
+              新建变量
+            </button>
+          </div>
         </div>
-        <label className="environment-search">
-          <Search size={15} aria-hidden="true" />
-          <span className="sr-only">过滤环境变量</span>
-          <input
-            type="search"
-            value={search}
-            placeholder="搜索变量、值或来源"
-            onChange={(event) => setSearch(event.target.value)}
-          />
-          {search && (
-            <button type="button" aria-label="清除搜索" onClick={() => setSearch("")}>
-              <X size={14} aria-hidden="true" />
+        <div className="environment-toolbar-filter-row">
+          <label className="environment-search">
+            <Search size={15} aria-hidden="true" />
+            <span className="sr-only">过滤环境变量</span>
+            <input
+              type="search"
+              value={search}
+              placeholder="搜索变量或值"
+              onChange={(event) => setSearch(event.target.value)}
+            />
+            {search && (
+              <button type="button" aria-label="清除搜索" onClick={() => setSearch("")}>
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
+          </label>
+          <div className="environment-scope-controls">
+            <div className="environment-scope-filter" role="group" aria-label="环境变量范围">
+              <button type="button" aria-pressed={scope === "windowsUser"} onClick={() => setScope("windowsUser")}>
+                用户变量
+              </button>
+              <button type="button" aria-pressed={scope === "windowsSystem"} onClick={() => setScope("windowsSystem")}>
+                系统变量
+              </button>
+            </div>
+            <button
+              className="button button--secondary environment-path-manage"
+              type="button"
+              disabled={!pathRow}
+              title={pathRow ? `管理 ${pathRow.sourceLabel} Path` : "当前范围没有 Path 变量"}
+              onClick={() => pathRow && setPathEditing(pathRow)}
+            >
+              Path 管理
             </button>
-          )}
-        </label>
-        <div className="environment-toolbar-actions">
-          {snapshot?.restoreAvailable && (
-            <button className="button button--secondary" type="button" disabled={busy} onClick={() => void restore()}>
-              <RotateCcw size={14} aria-hidden="true" />
-              {snapshot.restoreLabel ?? "撤销修改"}
-            </button>
-          )}
-          <button className="icon-button environment-toolbar-icon" type="button" aria-label="刷新环境变量" title="刷新" disabled={query.isFetching} onClick={() => void refresh()}>
-            <RefreshCw className={query.isFetching ? "is-spinning" : undefined} size={15} aria-hidden="true" />
-          </button>
-          <button className="button button--secondary" type="button" onClick={() => void openSettings()}>
-            <ExternalLink size={14} aria-hidden="true" />
-            系统设置
-          </button>
-          <button className="button button--primary" type="button" disabled={availableSources.length === 0} onClick={() => setEditing("new")}>
-            <Plus size={14} aria-hidden="true" />
-            新建变量
-          </button>
+          </div>
         </div>
       </header>
 
       {query.isLoading ? (
-        <div className="environment-state"><LoaderCircle className="is-spinning" size={18} />正在读取 Windows 与 WSL 环境变量…</div>
+        <div className="environment-state"><LoaderCircle className="is-spinning" size={18} />正在读取 Windows 环境变量…</div>
       ) : query.isError ? (
         <div className="environment-state environment-state--error" role="alert">
           <span>{environmentErrorMessage(query.error)}</span>
@@ -198,30 +221,6 @@ export function EnvironmentVariablesPage() {
               {snapshot?.truncated && <span>变量数量超过安全上限，当前结果已截断</span>}
             </div>
           )}
-
-          <section className="environment-path-section" aria-labelledby="environment-path-heading">
-            <div className="environment-section-heading">
-              <div>
-                <ListTree size={16} aria-hidden="true" />
-                <h2 id="environment-path-heading">Path 快速管理</h2>
-              </div>
-              <span>独立管理条目顺序与目录</span>
-            </div>
-            {pathRows.length === 0 ? (
-              <div className="environment-path-empty">{search ? "没有匹配的 Path 变量" : "未读取到 Path 变量"}</div>
-            ) : (
-              <div className="environment-path-grid">
-                {pathRows.map((row) => (
-                  <button className="environment-path-card" type="button" key={row.rowId} onClick={() => setPathEditing(row)}>
-                    <span className="environment-source-badge">{row.sourceLabel}</span>
-                    <strong>{row.name}</strong>
-                    <small>{splitPathEntries(row.value, row.scope).length} 个条目</small>
-                    <span className="environment-path-card__action"><Settings2 size={14} aria-hidden="true" />管理</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
 
           <div className="environment-table-region">
             <table className="environment-table">
@@ -247,21 +246,20 @@ export function EnvironmentVariablesPage() {
                       <td className="environment-table__index">{index + 1}</td>
                       <td>
                         <strong title={row.name}>{row.name}</strong>
-                        <span className="environment-source-badge">{row.sourceLabel}</span>
                       </td>
                       <td><code title={row.value}>{row.value || <span className="environment-empty-value">（空值）</span>}</code></td>
                       <td>
                         <div className="environment-row-actions">
                           {directory && (
                             <button className="environment-action environment-action--open" type="button" title={`在文件资源管理器中打开 ${directory}`} aria-label={`打开 ${row.name} 指向的目录`} onClick={() => void openDirectory(row, directory)}>
-                              <FolderOpen size={14} aria-hidden="true" />打开
+                              <FolderOpen size={14} aria-hidden="true" />
                             </button>
                           )}
-                          <button className="environment-action environment-action--edit" type="button" onClick={() => setEditing(row)}>
-                            <Pencil size={14} aria-hidden="true" />编辑
+                          <button className="environment-action environment-action--edit" type="button" title={`编辑 ${row.name}`} aria-label={`编辑 ${row.name}`} onClick={() => setEditing(row)}>
+                            <Pencil size={14} aria-hidden="true" />
                           </button>
-                          <button className="environment-action environment-action--delete" type="button" onClick={() => setDeleting(row)}>
-                            <Trash2 size={14} aria-hidden="true" />删除
+                          <button className="environment-action environment-action--delete" type="button" title={`删除 ${row.name}`} aria-label={`删除 ${row.name}`} onClick={() => setDeleting(row)}>
+                            <Trash2 size={14} aria-hidden="true" />
                           </button>
                         </div>
                       </td>
@@ -280,6 +278,7 @@ export function EnvironmentVariablesPage() {
       <VariableDialog
         target={editing}
         sources={availableSources}
+        preferredScope={scope}
         onOpenChange={(open) => !open && setEditing(null)}
         onSaved={(next) => { updateSnapshot(next); setEditing(null); }}
       />
@@ -303,11 +302,13 @@ export function EnvironmentVariablesPage() {
 function VariableDialog({
   target,
   sources,
+  preferredScope,
   onOpenChange,
   onSaved,
 }: {
   target: EnvironmentVariableRow | "new" | null;
   sources: EnvironmentSource[];
+  preferredScope: WindowsEnvironmentScope;
   onOpenChange: (open: boolean) => void;
   onSaved: (snapshot: EnvironmentVariableSnapshot) => void;
 }) {
@@ -321,7 +322,8 @@ function VariableDialog({
   useEffect(() => {
     if (!target) return;
     if (target === "new") {
-      setSourceId(sources[0] ? sourceKey(sources[0]) : "");
+      const preferredSource = sources.find((source) => source.scope === preferredScope);
+      setSourceId(preferredSource ? sourceKey(preferredSource) : sources[0] ? sourceKey(sources[0]) : "");
       setName("");
       setValue("");
       setValueKind("string");
@@ -332,7 +334,7 @@ function VariableDialog({
       setValueKind(target.valueKind);
     }
     setError(null);
-  }, [sources, target]);
+  }, [preferredScope, sources, target]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();

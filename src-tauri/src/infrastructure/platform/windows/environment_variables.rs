@@ -1,5 +1,27 @@
+#[cfg(any(windows, test))]
+use std::ffi::OsStr;
+#[cfg(any(windows, test))]
+use std::path::PathBuf;
+
 use crate::error::{AppErrorDto, AppResult};
 use crate::modules::environment_variables::domain::{EnvironmentScope, EnvironmentValueKind};
+
+#[cfg(any(windows, test))]
+fn windows_executable_path(
+    system_root: Option<&OsStr>,
+    subdirectory: Option<&str>,
+    name: &str,
+) -> PathBuf {
+    let Some(system_root) = system_root else {
+        return PathBuf::from(name);
+    };
+    let mut path = PathBuf::from(system_root);
+    if let Some(subdirectory) = subdirectory {
+        path.push(subdirectory);
+    }
+    path.push(name);
+    path
+}
 
 #[derive(Debug, Clone)]
 pub struct PlatformEnvironmentVariable {
@@ -32,7 +54,8 @@ mod implementation {
     use winreg::{RegKey, RegValue};
 
     use super::{
-        AppErrorDto, AppResult, EnvironmentScope, EnvironmentValueKind, PlatformEnvironmentVariable,
+        AppErrorDto, AppResult, EnvironmentScope, EnvironmentValueKind,
+        PlatformEnvironmentVariable, windows_executable_path,
     };
 
     const USER_ENVIRONMENT_KEY: &str = "Environment";
@@ -151,7 +174,7 @@ mod implementation {
             )
             .with_field("path"));
         }
-        Command::new(system_executable("explorer.exe"))
+        Command::new(windows_root_executable("explorer.exe"))
             .arg(candidate)
             .spawn()
             .map_err(|error| {
@@ -177,7 +200,7 @@ mod implementation {
         } else {
             format!(r"\\wsl.localhost\{distribution}\{normalized}")
         };
-        Command::new(system_executable("explorer.exe"))
+        Command::new(windows_root_executable("explorer.exe"))
             .arg(unc)
             .spawn()
             .map_err(|error| {
@@ -329,9 +352,15 @@ mod implementation {
     }
 
     fn system_executable(name: &str) -> String {
-        std::env::var_os("SystemRoot")
-            .map(|root| Path::new(&root).join("System32").join(name))
-            .unwrap_or_else(|| Path::new(name).to_path_buf())
+        let system_root = std::env::var_os("SystemRoot");
+        windows_executable_path(system_root.as_deref(), Some("System32"), name)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn windows_root_executable(name: &str) -> String {
+        let system_root = std::env::var_os("SystemRoot");
+        windows_executable_path(system_root.as_deref(), None, name)
             .to_string_lossy()
             .into_owned()
     }
@@ -418,4 +447,34 @@ pub fn open_settings() -> AppResult<()> {
         "WINDOWS_REQUIRED",
         "系统设置仅在 Windows 应用中可用",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+
+    use super::windows_executable_path;
+
+    #[test]
+    fn resolves_explorer_from_windows_root_and_system_tools_from_system32() {
+        let root = OsStr::new(r"C:\Windows");
+
+        assert_eq!(
+            windows_executable_path(Some(root), None, "explorer.exe"),
+            PathBuf::from(root).join("explorer.exe"),
+        );
+        assert_eq!(
+            windows_executable_path(Some(root), Some("System32"), "reg.exe"),
+            PathBuf::from(root).join("System32").join("reg.exe"),
+        );
+    }
+
+    #[test]
+    fn falls_back_to_the_executable_name_without_system_root() {
+        assert_eq!(
+            windows_executable_path(None, None, "explorer.exe"),
+            PathBuf::from("explorer.exe"),
+        );
+    }
 }

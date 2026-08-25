@@ -3,16 +3,23 @@ import type {
   EnvironmentVariableRow,
 } from "../../lib/ipc/bindings";
 
+export type WindowsEnvironmentScope = Extract<
+  EnvironmentScope,
+  "windowsUser" | "windowsSystem"
+>;
+
 export function filterEnvironmentRows(
   rows: readonly EnvironmentVariableRow[],
   query: string,
+  scope: WindowsEnvironmentScope,
 ): EnvironmentVariableRow[] {
   const normalized = query.trim().toLocaleLowerCase();
-  if (!normalized) return [...rows];
-  return rows.filter((row) =>
-    [row.name, row.value, row.sourceLabel, row.distribution ?? ""]
-      .some((value) => value.toLocaleLowerCase().includes(normalized)),
-  );
+  return rows.filter((row) => {
+    if (row.scope !== scope) return false;
+    if (!normalized) return true;
+    return [row.name, row.value]
+      .some((value) => value.toLocaleLowerCase().includes(normalized));
+  });
 }
 
 export function splitPathEntries(value: string, scope: EnvironmentScope): string[] {

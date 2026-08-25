@@ -28,12 +28,26 @@ const rows: EnvironmentVariableRow[] = [
     redacted: false,
     editable: true,
   },
+  {
+    rowId: "system:temp",
+    scope: "windowsSystem",
+    sourceLabel: "Windows 系统",
+    distribution: null,
+    name: "TEMP",
+    value: "C:\\Windows\\Temp",
+    valueKind: "expandableString",
+    isPath: false,
+    redacted: false,
+    editable: true,
+  },
 ];
 
 describe("environment variable model", () => {
-  it("filters by name, value and source", () => {
-    expect(filterEnvironmentRows(rows, "ubuntu")).toEqual([rows[1]]);
-    expect(filterEnvironmentRows(rows, "D:\\SDK")).toEqual([rows[0]]);
+  it("filters Windows rows by scope, name and value", () => {
+    expect(filterEnvironmentRows(rows, "", "windowsUser")).toEqual([rows[0]]);
+    expect(filterEnvironmentRows(rows, "", "windowsSystem")).toEqual([rows[2]]);
+    expect(filterEnvironmentRows(rows, "D:\\SDK", "windowsUser")).toEqual([rows[0]]);
+    expect(filterEnvironmentRows(rows, "D:\\SDK", "windowsSystem")).toEqual([]);
   });
 
   it("splits and reorders Path without changing entry text", () => {
