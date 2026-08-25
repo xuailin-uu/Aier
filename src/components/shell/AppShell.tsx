@@ -1,5 +1,5 @@
 import { useLayoutEffect, type ReactNode } from "react";
-import { CheckCircle2, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Outlet, useLocation } from "react-router-dom";
 
 import { useUiStore, type ThemePreference } from "../../stores/ui-store";
@@ -92,11 +92,6 @@ export function AppShell({ renderWorkspaceRoute }: AppShellProps) {
               )}
             </button>
           )}
-          <span className="bottom-status-bar__item status-ready">
-            <CheckCircle2 size={13} aria-hidden="true" />
-            界面就绪
-          </span>
-          <span className="bottom-status-bar__item">本地模式</span>
           <div
             className="bottom-status-bar__slot bottom-status-bar__slot--left"
             id="bottom-status-bar-left-slot"

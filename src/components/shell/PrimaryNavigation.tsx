@@ -6,6 +6,20 @@ import { NavLink, useLocation } from "react-router-dom";
 import { navigationGroups, workbenchItem } from "../../lib/workspace-navigation";
 import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
 import { useUiStore, type NavigationLayout } from "../../stores/ui-store";
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
+  SidebarProvider,
+} from "../ui/Sidebar";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 
 const HorizontalNavigation = lazy(() =>
@@ -60,95 +74,111 @@ function VerticalNavigation() {
   };
 
   return (
-    <aside className={sidebarCollapsed ? "sidebar sidebar--collapsed" : "sidebar"}>
-      <nav className="sidebar__navigation" aria-label="主功能">
-        <NavLink
-          className={({ isActive }) =>
-            isActive
-              ? "navigation-item navigation-item--workbench is-active"
-              : "navigation-item navigation-item--workbench"
-          }
-          to={workbenchItem.path}
-          viewTransition
-          title={sidebarCollapsed ? workbenchItem.label : undefined}
-        >
-          <workbenchItem.icon size={17} aria-hidden="true" />
-          {!sidebarCollapsed && <span>{workbenchItem.label}</span>}
-        </NavLink>
-
-        {navigationGroups.map((group) => {
-          const isExpanded = Boolean(expandedGroups[group.id]);
-          const containsActiveRoute = group.children.some(
-            (item) => item.path === location.pathname,
-          );
-
-          return (
-            <div className="navigation-group" key={group.id}>
-              <button
-                className={
-                  containsActiveRoute
-                    ? "navigation-item navigation-group__trigger has-active-child"
-                    : "navigation-item navigation-group__trigger"
-                }
-                type="button"
-                aria-expanded={!sidebarCollapsed && isExpanded}
-                aria-controls={`navigation-group-${group.id}`}
-                title={sidebarCollapsed ? group.label : undefined}
-                onClick={() => toggleGroup(group.id)}
-              >
-                <group.icon size={17} aria-hidden="true" />
-                {!sidebarCollapsed && (
-                  <>
-                    <span>{group.label}</span>
-                    <ChevronRight
-                      className={isExpanded ? "chevron is-expanded" : "chevron"}
-                      size={15}
-                      aria-hidden="true"
-                    />
-                  </>
-                )}
-              </button>
-
-              {!sidebarCollapsed && isExpanded && (
-                <div className="navigation-group__children" id={`navigation-group-${group.id}`}>
-                  {group.children.map((item) => (
-                    <NavLink
-                      className={({ isActive }) =>
-                        isActive
-                          ? "navigation-item navigation-item--child is-active"
-                          : "navigation-item navigation-item--child"
-                      }
-                      to={item.path}
-                      viewTransition
-                      key={item.path}
-                      onFocus={() => void preloadWorkspaceRoute(item.path, queryClient)}
-                      onPointerEnter={() => void preloadWorkspaceRoute(item.path, queryClient)}
+    <SidebarProvider
+      open={!sidebarCollapsed}
+      onOpenChange={(open) => setSidebarCollapsed(!open)}
+    >
+      <Sidebar className="home-sidebar" collapsible="icon">
+        <SidebarContent>
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <nav aria-label="主功能">
+                <SidebarMenu>
+                  <SidebarMenuItem className="home-sidebar__workbench">
+                    <SidebarMenuButton
+                      asChild
+                      isActive={location.pathname === workbenchItem.path}
+                      title={sidebarCollapsed ? workbenchItem.label : undefined}
                     >
-                      <item.icon size={15} aria-hidden="true" />
-                      <span>{item.label}</span>
-                    </NavLink>
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </nav>
+                      <NavLink to={workbenchItem.path} viewTransition>
+                        <workbenchItem.icon size={17} aria-hidden="true" />
+                        {!sidebarCollapsed && <span>{workbenchItem.label}</span>}
+                      </NavLink>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
 
-      <div className="sidebar__footer">
-        <NavLink
-          className={({ isActive }) =>
-            isActive ? "sidebar-action is-active" : "sidebar-action"
-          }
-          to="/settings"
-          aria-label="打开系统自定义设置"
-          title={sidebarCollapsed ? "设置" : undefined}
-        >
-          <Settings size={17} aria-hidden="true" />
-          {!sidebarCollapsed && <span>设置</span>}
-        </NavLink>
-        <ThemeSwitcher />
-      </div>
-    </aside>
+                  {navigationGroups.map((group) => {
+                    const isExpanded = Boolean(expandedGroups[group.id]);
+                    const containsActiveRoute = group.children.some(
+                      (item) => item.path === location.pathname,
+                    );
+
+                    return (
+                      <SidebarMenuItem key={group.id}>
+                        <SidebarMenuButton
+                          className="home-sidebar__group-trigger"
+                          isActive={containsActiveRoute}
+                          aria-expanded={!sidebarCollapsed && isExpanded}
+                          aria-controls={`navigation-group-${group.id}`}
+                          title={sidebarCollapsed ? group.label : undefined}
+                          onClick={() => toggleGroup(group.id)}
+                        >
+                          <group.icon size={17} aria-hidden="true" />
+                          {!sidebarCollapsed && (
+                            <>
+                              <span>{group.label}</span>
+                              <ChevronRight
+                                className={isExpanded ? "chevron is-expanded" : "chevron"}
+                                size={15}
+                                aria-hidden="true"
+                              />
+                            </>
+                          )}
+                        </SidebarMenuButton>
+
+                        {!sidebarCollapsed && isExpanded && (
+                          <SidebarMenuSub id={`navigation-group-${group.id}`}>
+                            {group.children.map((item) => (
+                              <SidebarMenuSubItem key={item.path}>
+                                <SidebarMenuSubButton
+                                  asChild
+                                  isActive={item.path === location.pathname}
+                                >
+                                  <NavLink
+                                    to={item.path}
+                                    viewTransition
+                                    onFocus={() =>
+                                      void preloadWorkspaceRoute(item.path, queryClient)
+                                    }
+                                    onPointerEnter={() =>
+                                      void preloadWorkspaceRoute(item.path, queryClient)
+                                    }
+                                  >
+                                    <item.icon size={15} aria-hidden="true" />
+                                    <span>{item.label}</span>
+                                  </NavLink>
+                                </SidebarMenuSubButton>
+                              </SidebarMenuSubItem>
+                            ))}
+                          </SidebarMenuSub>
+                        )}
+                      </SidebarMenuItem>
+                    );
+                  })}
+                </SidebarMenu>
+              </nav>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        </SidebarContent>
+
+        <SidebarFooter>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                asChild
+                isActive={location.pathname.startsWith("/settings")}
+                title={sidebarCollapsed ? "设置" : undefined}
+              >
+                <NavLink to="/settings" aria-label="打开系统自定义设置">
+                  <Settings size={17} aria-hidden="true" />
+                  {!sidebarCollapsed && <span>设置</span>}
+                </NavLink>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+          <ThemeSwitcher />
+        </SidebarFooter>
+      </Sidebar>
+    </SidebarProvider>
   );
 }
