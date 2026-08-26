@@ -242,7 +242,7 @@ export type AiChatStreamEvent = {
 	payload: AiChatStreamPayload,
 };
 
-export type AiChatStreamPayload = { type: "started"; task: AiChatTask } | { type: "textDelta"; delta: string; snapshot: boolean } | { type: "contextTrimmed"; turns: number } | { type: "usage"; usage: AiChatUsage } | { type: "completed"; message: AiChatMessage } | { type: "cancelled"; message: AiChatMessage } | { type: "failed"; code: string; message: string; retryable: boolean } | { type: "titleUpdated"; title: string };
+export type AiChatStreamPayload = { type: "started"; task: AiChatTask } | { type: "textDelta"; delta: string; snapshot: boolean } | { type: "contextTrimmed"; turns: number } | { type: "usage"; usage: AiChatUsage } | { type: "imageProgress"; message: AiChatMessage; completed: number; total: number } | { type: "completed"; message: AiChatMessage } | { type: "cancelled"; message: AiChatMessage } | { type: "failed"; code: string; message: string; retryable: boolean } | { type: "titleUpdated"; title: string };
 
 export type AiChatTask = {
 	taskId: string,

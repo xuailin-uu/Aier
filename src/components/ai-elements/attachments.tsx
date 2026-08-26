@@ -20,7 +20,7 @@ export type AttachmentData = {
   url: string;
   previewUrl?: string;
 };
-export type AttachmentVariant = "generated" | "grid" | "inline" | "list";
+export type AttachmentVariant = "grid" | "inline" | "list";
 
 type AttachmentsContextValue = { variant: AttachmentVariant };
 type AttachmentContextValue = {
@@ -80,18 +80,7 @@ export function Attachments({
       {children}
     </div>
   );
-  return (
-    <AttachmentsContext.Provider value={context}>
-      {variant === "generated" ? (
-        <AntImage.PreviewGroup
-          classNames={imagePreviewClassNames}
-          preview={{ getContainer: getImagePreviewContainer }}
-        >
-          {content}
-        </AntImage.PreviewGroup>
-      ) : content}
-    </AttachmentsContext.Provider>
-  );
+  return <AttachmentsContext.Provider value={context}>{content}</AttachmentsContext.Provider>;
 }
 
 export type AttachmentProps = HTMLAttributes<HTMLDivElement> & {
@@ -168,24 +157,16 @@ export function ImageGenerationPlaceholders() {
   return (
     <div
       aria-label="正在生成图片"
-      className="ai-element-attachments ai-element-attachments--generated ai-element-attachments--generating"
+      className="ai-chat-image-generation-placeholder-frame"
       role="status"
     >
-      {Array.from({ length: 2 }, (_, index) => (
-        <div
-          aria-hidden="true"
-          className="ai-element-attachment ai-chat-image-generation-slot"
-          key={index}
-        >
-          <AntImage
-            className="ai-chat-image-generation-placeholder"
-            height="100%"
-            placeholder={{ progress: true }}
-            preview={false}
-            width="100%"
-          />
-        </div>
-      ))}
+      <AntImage
+        className="ai-chat-image-generation-placeholder"
+        height="100%"
+        placeholder={{ progress: true }}
+        preview={false}
+        width="100%"
+      />
     </div>
   );
 }
@@ -196,7 +177,7 @@ export type AttachmentInfoProps = HTMLAttributes<HTMLDivElement> & {
 
 export function AttachmentInfo({ className, showMediaType = false, ...props }: AttachmentInfoProps) {
   const { data, variant } = useAttachmentContext();
-  if (variant === "grid" || variant === "generated") return null;
+  if (variant === "grid") return null;
   return (
     <div className={clsx("ai-element-attachment__info", className)} {...props}>
       <span title={data.filename}>{data.filename ?? "附件"}</span>

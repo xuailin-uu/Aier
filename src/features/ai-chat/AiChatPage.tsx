@@ -65,7 +65,6 @@ import {
   ContextInputUsage,
   ContextOutputUsage,
   ContextTrigger,
-  ImageGenerationPlaceholders,
   Message,
   MessageAction,
   MessageActions,
@@ -87,6 +86,7 @@ import {
 } from "../../components/ai-elements";
 import { AiChatSidebar } from "./AiChatSidebar";
 import { ComposerCommandIcon, ComposerCommandMenu } from "./ComposerCommandMenu";
+import { GeneratedImageGallery } from "./GeneratedImageGallery";
 import { AiEntityIcon, AiIconName } from "../ai-settings";
 import { CurrentResponseToc, UserMessageLineNav } from "./ConversationNavigation";
 import { inferAttachmentMediaType } from "./attachment-media-type";
@@ -363,12 +363,10 @@ async function imageThumbnailDataUrl(source: string): Promise<string> {
 
 type StoredMessageAttachmentCardProps = {
   attachment: AiChatAttachment;
-  generated?: boolean;
 };
 
 function StoredMessageAttachmentCard({
   attachment,
-  generated = false,
 }: StoredMessageAttachmentCardProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [isVisible, setIsVisible] = useState(false);
@@ -425,14 +423,12 @@ function StoredMessageAttachmentCard({
         // optimization and must not become a prerequisite for showing history.
         setOriginalUrl(data.url);
         setThumbnailUrl(data.url);
-        if (!generated) {
-          try {
-            const url = await imageThumbnailDataUrl(data.url);
-            if (!cancelled) setThumbnailUrl(url);
-          } catch {
-            // The browser can still render formats for which canvas export or
-            // eager decoding fails, so retain the already displayed source.
-          }
+        try {
+          const url = await imageThumbnailDataUrl(data.url);
+          if (!cancelled) setThumbnailUrl(url);
+        } catch {
+          // The browser can still render formats for which canvas export or
+          // eager decoding fails, so retain the already displayed source.
         }
       })
       .catch((error) => {
@@ -444,7 +440,7 @@ function StoredMessageAttachmentCard({
     return () => {
       cancelled = true;
     };
-  }, [attachment.id, attachment.kind, generated, isVisible, thumbnailRetry]);
+  }, [attachment.id, attachment.kind, isVisible, thumbnailRetry]);
 
   const data: AttachmentData = {
     id: attachment.id,
@@ -920,6 +916,11 @@ export function AiChatPage() {
       mapCachedMessages(queryClient, conversationId, (message) =>
         message.id === assistantId ? { ...message, usage: payload.usage } : message,
       );
+      return;
+    }
+    if (payload.type === "imageProgress") {
+      if (activeTasksRef.current[conversationId]?.taskId !== event.taskId) return;
+      upsertCachedMessage(queryClient, conversationId, payload.message);
       return;
     }
     if (payload.type === "completed" || payload.type === "cancelled") {
@@ -1690,24 +1691,24 @@ export function AiChatPage() {
                   const generatedImage =
                     message.role === "assistant" &&
                     message.generationKind === "imageGeneration";
-                  const imageGenerating =
-                    generatedImage &&
-                    message.status === "streaming" &&
-                    message.attachments.length === 0;
                   return (
                     <Message from={message.role} id={messageAnchorId(message.id)} key={message.id}>
-                      {imageGenerating && <ImageGenerationPlaceholders />}
-                      {message.attachments.length > 0 && (
-                        <Attachments variant={generatedImage ? "generated" : "grid"}>
+                      {generatedImage &&
+                      (message.status === "streaming" || message.attachments.length > 0) ? (
+                        <GeneratedImageGallery
+                          attachments={message.attachments}
+                          generating={message.status === "streaming"}
+                        />
+                      ) : message.attachments.length > 0 ? (
+                        <Attachments variant="grid">
                           {message.attachments.map((attachment) => (
                             <StoredMessageAttachmentCard
                               attachment={attachment}
-                              generated={generatedImage}
                               key={attachment.id}
                             />
                           ))}
                         </Attachments>
-                      )}
+                      ) : null}
                       <MessageContent>
                         {message.generationKind === "imageGeneration" && message.role === "user" ? (
                           <div className="ai-chat-command-message">
@@ -1765,7 +1766,7 @@ export function AiChatPage() {
               {selected && startingConversationId === selected.id && (
                 <Message from="assistant">
                   {pendingRef.current[selected.id]?.generationKind === "imageGeneration" ? (
-                    <ImageGenerationPlaceholders />
+                    <GeneratedImageGallery attachments={[]} generating />
                   ) : (
                     <MessageContent>
                       <Shimmer as="span" className="ai-chat-thinking">

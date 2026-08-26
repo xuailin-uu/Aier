@@ -1,0 +1,57 @@
+/// <reference types="node" />
+
+import { readFileSync } from "node:fs";
+
+import { describe, expect, it } from "vitest";
+
+import { shouldShowGeneratedImageThumbnails } from "./GeneratedImageGallery";
+
+const attachmentsSource = readFileSync(
+  new URL("../../components/ai-elements/attachments.tsx", import.meta.url),
+  "utf8",
+);
+const gallerySource = readFileSync(new URL("./GeneratedImageGallery.tsx", import.meta.url), "utf8");
+const appCss = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
+
+describe("生成图片画廊", () => {
+  it("按生成阶段和图片数量决定是否展示缩略图栏", () => {
+    expect(shouldShowGeneratedImageThumbnails(0, true)).toBe(false);
+    expect(shouldShowGeneratedImageThumbnails(1, true)).toBe(true);
+    expect(shouldShowGeneratedImageThumbnails(1, false)).toBe(false);
+    expect(shouldShowGeneratedImageThumbnails(2, false)).toBe(true);
+    expect(shouldShowGeneratedImageThumbnails(4, false)).toBe(true);
+  });
+
+  it("只在主图保留一个加载动画且缩略图没有遮罩层", () => {
+    const placeholderStart = attachmentsSource.indexOf(
+      "export function ImageGenerationPlaceholders",
+    );
+    const placeholderEnd = attachmentsSource.indexOf(
+      "export type AttachmentInfoProps",
+      placeholderStart,
+    );
+    const placeholderSource = attachmentsSource.slice(placeholderStart, placeholderEnd);
+    expect(placeholderSource.match(/<AntImage/g)).toHaveLength(1);
+    expect(placeholderSource).not.toContain("Array.from");
+    expect(gallerySource).toContain('<img alt="" src={resource.url} />');
+    expect(gallerySource).toContain('aria-pressed={selected}');
+  });
+
+  it("将主图增大到 17.5rem 并保持四张缩略图栏与主图等高", () => {
+    expect(appCss).toMatch(
+      /\.ai-chat-generated-gallery\s*\{[^}]*--ai-chat-generated-image-size:\s*17\.5rem;[^}]*--ai-chat-generated-thumbnail-size:\s*4rem;[^}]*width:\s*min\(var\(--ai-chat-generated-image-size\),\s*100%\);/s,
+    );
+    expect(appCss).toMatch(
+      /\.ai-chat-generated-gallery--with-thumbnails\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*var\(--ai-chat-generated-image-size\)\)\s*var\(--ai-chat-generated-thumbnail-size\);/s,
+    );
+    expect(appCss).toMatch(
+      /\.ai-chat-generated-gallery__thumbnails\s*\{[^}]*height:\s*var\(--ai-chat-generated-image-size\);[^}]*grid-template-rows:\s*repeat\(4,\s*var\(--ai-chat-generated-thumbnail-size\)\);[^}]*gap:\s*var\(--space-2\);/s,
+    );
+    expect(appCss).toMatch(
+      /\.ai-chat-generated-gallery__main\s*\{[^}]*aspect-ratio:\s*1;[^}]*overflow:\s*hidden;/s,
+    );
+    expect(appCss).toMatch(
+      /\.ai-chat-generated-gallery__main \.ant-image-img\s*\{[^}]*object-fit:\s*cover;[^}]*object-position:\s*center;/s,
+    );
+  });
+});

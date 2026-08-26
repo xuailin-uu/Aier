@@ -293,6 +293,11 @@ pub enum AiChatStreamPayload {
     Usage {
         usage: AiChatUsage,
     },
+    ImageProgress {
+        message: AiChatMessage,
+        completed: u8,
+        total: u8,
+    },
     Completed {
         message: AiChatMessage,
     },
@@ -1514,9 +1519,33 @@ impl AiChatService {
             .ok_or_else(|| AppErrorDto::new("ai.chat_task_not_found", "该会话没有运行中的任务"))?;
         let mut task = active.task.clone();
         task.status = *active.status.borrow();
+        let image_progress = if active.generation_kind == AiChatGenerationKind::ImageGeneration {
+            match self.message(&active.task.assistant_message_id).await {
+                Ok(message)
+                    if message.status == AiChatMessageStatus::Streaming
+                        && !message.attachments.is_empty() =>
+                {
+                    let completed = u8::try_from(message.attachments.len()).unwrap_or(u8::MAX);
+                    Some((message, completed))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let _event_guard = active.event_lock.lock();
         *active.channel.lock() = Some(channel);
         send_active_unlocked(&active, AiChatStreamPayload::Started { task: task.clone() });
+        if let Some((message, completed)) = image_progress {
+            send_active_unlocked(
+                &active,
+                AiChatStreamPayload::ImageProgress {
+                    message,
+                    completed,
+                    total: active.image_generation_options.count,
+                },
+            );
+        }
         let snapshot = active.text.lock().clone();
         active
             .delivered_bytes
@@ -1826,77 +1855,70 @@ impl AiChatService {
                     .await
             });
         }
-        let outcome = async {
-            let mut results = Vec::with_capacity(usize::from(options.count));
+        let completion = async {
+            let mut message = None;
+            let mut completed = 0_u8;
             while let Some(joined) = workers.join_next().await {
                 let result = joined.map_err(|error| {
                     tracing::error!(%error, "image generation worker failed");
                     AppErrorDto::new("ai.image_worker_failed", "生图任务异常结束")
                 })??;
-                results.push(result);
+                completed = completed.saturating_add(1);
+                let finalize_message = completed == options.count;
+                let next_message = self
+                    .complete_generated_image(&active, result, finalize_message)
+                    .await?;
+                if !finalize_message {
+                    send_active(
+                        &active,
+                        AiChatStreamPayload::ImageProgress {
+                            message: next_message.clone(),
+                            completed,
+                            total: options.count,
+                        },
+                    );
+                }
+                message = Some(next_message);
             }
-            Ok::<_, AppErrorDto>(results)
-        }
-        .await;
-        match outcome {
-            Ok(results) => {
-                let completion = async {
-                    let mut message = None;
-                    let result_count = results.len();
-                    for (index, result) in results.into_iter().enumerate() {
-                        message = Some(
-                            self.complete_generated_image(
-                                &active,
-                                result,
-                                index + 1 == result_count,
-                            )
-                            .await?,
-                        );
-                    }
-                    message.ok_or_else(|| {
-                        AppErrorDto::new("ai.image_empty_batch", "生图任务没有返回图片")
-                    })
+            message.ok_or_else(|| AppErrorDto::new("ai.image_empty_batch", "生图任务没有返回图片"))
+        };
+        let completion_result = tokio::select! {
+            biased;
+            _ = active.cancellation.cancelled() => {
+                self.finish_cancelled_generation(&active).await;
+                return;
+            }
+            result = completion => result,
+        };
+        match completion_result {
+            Ok(message) => {
+                self.inner
+                    .tasks
+                    .set_state(&active.task.task_id, TaskState::Completed);
+                self.finish_task(&active, AiChatTaskStatus::Completed);
+                send_active(&active, AiChatStreamPayload::Completed { message });
+                let generated_title = auto_title(&prompt);
+                let title_updated = if let Ok(pool) = self.pool() {
+                    sqlx::query(
+                        "UPDATE ai_chat_conversations SET title=?,updated_at=? \
+                         WHERE id=? AND title_source='automatic' AND title='新会话'",
+                    )
+                    .bind(&generated_title)
+                    .bind(Utc::now().to_rfc3339())
+                    .bind(&active.task.conversation_id)
+                    .execute(pool)
+                    .await
+                    .is_ok_and(|result| result.rows_affected() > 0)
+                } else {
+                    false
                 };
-                let completion_result = tokio::select! {
-                    biased;
-                    _ = active.cancellation.cancelled() => {
-                        self.finish_cancelled_generation(&active).await;
-                        return;
-                    }
-                    result = completion => result,
-                };
-                match completion_result {
-                    Ok(message) => {
-                        self.inner
-                            .tasks
-                            .set_state(&active.task.task_id, TaskState::Completed);
-                        self.finish_task(&active, AiChatTaskStatus::Completed);
-                        send_active(&active, AiChatStreamPayload::Completed { message });
-                        let generated_title = auto_title(&prompt);
-                        let title_updated = if let Ok(pool) = self.pool() {
-                            sqlx::query(
-                                "UPDATE ai_chat_conversations SET title=?,updated_at=? \
-                                 WHERE id=? AND title_source='automatic' AND title='新会话'",
-                            )
-                            .bind(&generated_title)
-                            .bind(Utc::now().to_rfc3339())
-                            .bind(&active.task.conversation_id)
-                            .execute(pool)
-                            .await
-                            .is_ok_and(|result| result.rows_affected() > 0)
-                        } else {
-                            false
-                        };
-                        if title_updated {
-                            send_active(
-                                &active,
-                                AiChatStreamPayload::TitleUpdated {
-                                    title: generated_title,
-                                },
-                            );
-                        }
-                    }
-                    Err(error) => self.finish_failed_generation(&active, error).await,
+                if title_updated {
+                    send_active(
+                        &active,
+                        AiChatStreamPayload::TitleUpdated {
+                            title: generated_title,
+                        },
+                    );
                 }
             }
             Err(error) if error.code == "ai.cancelled" => {
@@ -3577,6 +3599,8 @@ mod tests {
             })
             .await
             .expect("create conversation");
+        let delivered_events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let channel_events = delivered_events.clone();
         let task = service
             .start_generation(
                 ai,
@@ -3592,7 +3616,14 @@ mod tests {
                         ..AiImageGenerationOptions::default()
                     }),
                 },
-                Channel::new(|_body| Ok(())),
+                Channel::new(move |body| {
+                    if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                        channel_events
+                            .lock()
+                            .push(serde_json::from_str(&json).expect("decode image stream event"));
+                    }
+                    Ok(())
+                }),
             )
             .await
             .expect("start image batch");
@@ -3617,6 +3648,34 @@ mod tests {
             .expect("completed image message");
         assert_eq!(completed.status, AiChatMessageStatus::Completed);
         assert_eq!(completed.attachments.len(), EXPECTED_REQUESTS);
+        let progress = delivered_events
+            .lock()
+            .iter()
+            .filter(|event| {
+                event
+                    .pointer("/payload/type")
+                    .and_then(|value| value.as_str())
+                    == Some("imageProgress")
+            })
+            .map(|event| {
+                (
+                    event
+                        .pointer("/payload/completed")
+                        .and_then(|value| value.as_u64()),
+                    event
+                        .pointer("/payload/total")
+                        .and_then(|value| value.as_u64()),
+                    event
+                        .pointer("/payload/message/attachments")
+                        .and_then(|value| value.as_array())
+                        .map(Vec::len),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            progress,
+            vec![(Some(1), Some(3), Some(1)), (Some(2), Some(3), Some(2))]
+        );
     }
 
     #[tokio::test]
