@@ -60,6 +60,9 @@
   --sidebar-muted: var(--muted-foreground);
   --sidebar-active: var(--accent);
   --sidebar-active-foreground: var(--accent-foreground);
+  --conversation-list-background: #f4f2f6;
+  --conversation-list-selected: #eaeaf1;
+  --conversation-list-button-hover: #e5e3e8;
   --vertical-sidebar-background: #fafafa;
   --vertical-sidebar-foreground: #000000;
   --vertical-sidebar-muted-foreground: #525252;
@@ -202,6 +205,9 @@
   --sidebar-muted: var(--muted-foreground);
   --sidebar-active: var(--accent);
   --sidebar-active-foreground: var(--accent-foreground);
+  --conversation-list-background: var(--sidebar);
+  --conversation-list-selected: var(--muted);
+  --conversation-list-button-hover: var(--muted);
   --vertical-sidebar-background: var(--card);
   --vertical-sidebar-foreground: var(--foreground);
   --vertical-sidebar-muted-foreground: var(--muted-foreground);

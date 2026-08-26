@@ -879,10 +879,6 @@ function ConversationRow({ conversation, depth, selected, active, disabled, open
         <div ref={sortable.setNodeRef} style={style} className={`ai-chat-conversation-row ai-chat-conversation-row--depth-${depth}${selected ? " is-active" : ""}${sortable.isDragging ? " is-dragging" : ""}`}>
           <button ref={sortable.setActivatorNodeRef} className="ai-chat-conversation-row__select" type="button" onClick={onSelect} title={conversation.title} aria-current={selected ? "page" : undefined} aria-label={`${conversation.title}，点击打开，拖动整理`} {...sortable.attributes} {...sortable.listeners}><span>{conversation.title}</span>{conversation.isPinned && <Pin size={11} aria-label="已置顶" />}</button>
           <div className="ai-chat-conversation-row__status">{active && <LoaderCircle className="is-spinning" size={13} aria-label="会话正在生成" />}</div>
-          <DropdownMenu open={openMenu === `${menuBase}:more`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:more` : null)}>
-            <DropdownMenuTrigger asChild><button className="ai-chat-row-more" type="button" aria-label={`${conversation.title} 会话操作`}><MoreHorizontal size={14} /></button></DropdownMenuTrigger>
-            <DropdownSpecs specs={specs} />
-          </DropdownMenu>
         </div>
       </ContextMenuTrigger>
       <ContextSpecs specs={specs} />
