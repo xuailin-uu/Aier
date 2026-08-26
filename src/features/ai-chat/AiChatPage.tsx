@@ -87,6 +87,10 @@ import {
 import { AiChatSidebar } from "./AiChatSidebar";
 import { ComposerCommandIcon, ComposerCommandMenu } from "./ComposerCommandMenu";
 import { GeneratedImageGallery } from "./GeneratedImageGallery";
+import {
+  keepConversationAtBottomAfterSend,
+  type ConversationScrollContext,
+} from "./conversation-scroll";
 import { AiEntityIcon, AiIconName } from "../ai-settings";
 import { CurrentResponseToc, UserMessageLineNav } from "./ConversationNavigation";
 import { inferAttachmentMediaType } from "./attachment-media-type";
@@ -511,6 +515,7 @@ export function AiChatPage() {
   });
   const [extraBodySelectionsByScope, setExtraBodySelectionsByScope] = useState<Record<string, ExtraBodySelectionState>>({});
   const [conversationStage, setConversationStage] = useState<HTMLDivElement | null>(null);
+  const conversationScrollContextRef = useRef<ConversationScrollContext>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const loadEarlierRef = useRef<HTMLDivElement>(null);
   const pendingScrollAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
@@ -1469,6 +1474,7 @@ export function AiChatPage() {
     setActiveCommandId(null);
     clearDraftAttachments(false);
     setNotice(null);
+    keepConversationAtBottomAfterSend(conversationScrollContextRef.current);
     try {
       const extraBodySelections = generationKind === "chat"
         ? buildExtraBodySelections(extraBodyControls, extraBodySelectionState)
@@ -1653,6 +1659,7 @@ export function AiChatPage() {
           <Conversation
             key={selectedId ?? "empty"}
             className="ai-chat-conversation"
+            contextRef={conversationScrollContextRef}
             initial="instant"
             resize="smooth"
             aria-live="polite"

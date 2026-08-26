@@ -35,6 +35,25 @@ describe("生成图片画廊", () => {
     expect(placeholderSource).not.toContain("Array.from");
     expect(gallerySource).toContain('<img alt="" src={resource.url} />');
     expect(gallerySource).toContain('aria-pressed={selected}');
+    expect(gallerySource).not.toContain("ai-chat-generated-gallery__selected");
+  });
+
+  it("使用透明黑色遮罩弱化未选中的缩略图", () => {
+    expect(appCss).toMatch(
+      /\.ai-chat-generated-gallery__thumbnail::after\s*\{[^}]*background:\s*var\(--overlay\);[^}]*content:\s*"";/s,
+    );
+    expect(appCss).toMatch(
+      /\.ai-chat-generated-gallery__thumbnail\[aria-pressed="true"\]::after\s*\{[^}]*opacity:\s*0;/s,
+    );
+    expect(appCss).toMatch(
+      /\.ai-chat-generated-gallery\s*\{[^}]*--ai-chat-generated-thumbnail-selected-border:\s*#eaeef2;/s,
+    );
+    expect(appCss).toMatch(
+      /\.ai-chat-generated-gallery__thumbnail\[aria-pressed="true"\]\s*\{[^}]*border:\s*1px solid var\(--ai-chat-generated-thumbnail-selected-border\);/s,
+    );
+    expect(appCss).not.toMatch(
+      /\.ai-chat-generated-gallery__thumbnail\[aria-pressed="true"\]\s*\{[^}]*var\(--primary\)/s,
+    );
   });
 
   it("将主图增大到 17.5rem 并保持四张缩略图栏与主图等高", () => {

@@ -1,5 +1,5 @@
 import AntImage from "antd/es/image";
-import { Check, ImageOff } from "lucide-react";
+import { ImageOff } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -128,11 +128,6 @@ function GeneratedImageThumbnail({
         <img alt="" src={resource.url} />
       ) : (
         <ImageOff aria-hidden="true" size={18} />
-      )}
-      {selected && resource.url && (
-        <span className="ai-chat-generated-gallery__selected" aria-hidden="true">
-          <Check size={11} strokeWidth={3} />
-        </span>
       )}
     </button>
   );
