@@ -73,4 +73,21 @@ describe("生成图片画廊", () => {
       /\.ai-chat-generated-gallery__main \.ant-image-img\s*\{[^}]*object-fit:\s*cover;[^}]*object-position:\s*center;/s,
     );
   });
+
+  it("让预览切换按钮跟随图片左右边缘并保持 30px 间距", () => {
+    expect(gallerySource).toContain(
+      'root.style.setProperty("--ai-chat-image-preview-image-left", `${imageLeft}px`);',
+    );
+    expect(gallerySource).toContain(
+      'root.style.setProperty("--ai-chat-image-preview-image-right", `${imageRight}px`);',
+    );
+    expect(gallerySource).toContain("onTransform: schedulePreviewSwitchPosition");
+    expect(appCss).toContain("--ai-chat-image-preview-switch-gap:30px;");
+    expect(appCss).toMatch(
+      /\.ai-chat-image-preview \.ant-image-preview-switch-prev\s*\{[^}]*calc\(100% - var\(--ai-chat-image-preview-image-left\) \+ var\(--ai-chat-image-preview-switch-gap\)\)/s,
+    );
+    expect(appCss).toMatch(
+      /\.ai-chat-image-preview \.ant-image-preview-switch-next\s*\{[^}]*calc\(var\(--ai-chat-image-preview-image-right\) \+ var\(--ai-chat-image-preview-switch-gap\)\)/s,
+    );
+  });
 });

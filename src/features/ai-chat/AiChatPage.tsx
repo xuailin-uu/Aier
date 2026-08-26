@@ -1,4 +1,5 @@
 import { Channel } from "@tauri-apps/api/core";
+import Skeleton from "antd/es/skeleton";
 import {
   useInfiniteQuery,
   useQuery,
@@ -95,6 +96,7 @@ import { AiEntityIcon, AiIconName } from "../ai-settings";
 import { CurrentResponseToc, UserMessageLineNav } from "./ConversationNavigation";
 import { inferAttachmentMediaType } from "./attachment-media-type";
 import { messageAnchorId } from "./chat-navigation";
+import { observeElementNearViewport } from "./image-lazy-visibility";
 import {
   appendCachedMessages,
   emptyMessagePages,
@@ -369,6 +371,11 @@ type StoredMessageAttachmentCardProps = {
   attachment: AiChatAttachment;
 };
 
+const historyImageSkeletonStyles = {
+  root: { display: "block", width: "100%", height: "100%" },
+  content: { width: "100%", height: "100%" },
+} as const;
+
 function StoredMessageAttachmentCard({
   attachment,
 }: StoredMessageAttachmentCardProps) {
@@ -381,42 +388,17 @@ function StoredMessageAttachmentCard({
   const [thumbnailRetry, setThumbnailRetry] = useState(0);
 
   useEffect(() => {
-    if (attachment.kind !== "image") return;
+    if (attachment.kind !== "image" || isVisible) return;
     const card = cardRef.current;
-    if (!card || typeof IntersectionObserver === "undefined") {
+    if (!card) {
       setIsVisible(true);
       return;
     }
-    const viewport = card.closest(".ai-element-conversation__viewport");
-    const cardBounds = card.getBoundingClientRect();
-    const viewportBounds = viewport?.getBoundingClientRect() ?? {
-      bottom: window.innerHeight,
-      left: 0,
-      right: window.innerWidth,
-      top: 0,
-    };
-    const preloadMargin = 160;
-    setIsVisible(
-      cardBounds.bottom >= viewportBounds.top - preloadMargin &&
-      cardBounds.top <= viewportBounds.bottom + preloadMargin &&
-      cardBounds.right >= viewportBounds.left - preloadMargin &&
-      cardBounds.left <= viewportBounds.right + preloadMargin,
-    );
-    const observer = new IntersectionObserver(
-      ([entry]) => setIsVisible(Boolean(entry?.isIntersecting)),
-      { root: viewport, rootMargin: `${preloadMargin}px` },
-    );
-    observer.observe(card);
-    return () => observer.disconnect();
-  }, [attachment.kind]);
+    return observeElementNearViewport(card, () => setIsVisible(true));
+  }, [attachment.kind, isVisible]);
 
   useEffect(() => {
-    if (attachment.kind !== "image" || !isVisible) {
-      setThumbnailUrl("");
-      setOriginalUrl("");
-      setThumbnailLoading(false);
-      return;
-    }
+    if (attachment.kind !== "image" || !isVisible) return;
     let cancelled = false;
     setThumbnailError(null);
     setThumbnailLoading(true);
@@ -458,20 +440,30 @@ function StoredMessageAttachmentCard({
   const previewProps = canRetry
     ? { onPreview: () => setThumbnailRetry((current) => current + 1) }
     : {};
+  const showImageSkeleton =
+    attachment.kind === "image" && thumbnailLoading && !thumbnailUrl;
   return (
     <Attachment
+      aria-busy={showImageSkeleton}
       data={data}
       ref={cardRef}
       title={thumbnailError ?? attachment.fileName}
       {...previewProps}
     >
-      <AttachmentPreview
-        aria-label={canRetry ? `重新加载 ${attachment.fileName}` : undefined}
-      />
-      <AttachmentInfo />
-      {thumbnailLoading && (
-        <LoaderCircle className="ai-element-attachment__loading" size={13} />
+      {showImageSkeleton ? (
+        <div
+          className="ai-element-attachment__preview ai-chat-history-image-skeleton"
+          role="status"
+        >
+          <Skeleton.Image active styles={historyImageSkeletonStyles} />
+          <span className="sr-only">正在加载 {attachment.fileName}</span>
+        </div>
+      ) : (
+        <AttachmentPreview
+          aria-label={canRetry ? `重新加载 ${attachment.fileName}` : undefined}
+        />
       )}
+      <AttachmentInfo />
     </Attachment>
   );
 }
@@ -497,6 +489,7 @@ export function AiChatPage() {
   const [conversationNextCursor, setConversationNextCursor] =
     useState<AiChatConversationCursor | null>(null);
   const [conversationHasMore, setConversationHasMore] = useState(false);
+  const [loadingConversations, setLoadingConversations] = useState(true);
   const [loadingMoreConversations, setLoadingMoreConversations] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [input, setInput] = useState("");
@@ -976,6 +969,7 @@ export function AiChatPage() {
   ]);
 
   useEffect(() => {
+    let cancelled = false;
     void Promise.all([
       commandData(commands.listAiChatGroups()),
       commandData(
@@ -988,6 +982,7 @@ export function AiChatPage() {
       ),
     ])
       .then(([nextGroups, conversationPage]) => {
+        if (cancelled) return;
         const nextSessions = conversationPage.included
           ? [...conversationPage.items, conversationPage.included]
           : conversationPage.items;
@@ -1006,7 +1001,15 @@ export function AiChatPage() {
         setSelectedId(restored);
         setLastActiveConversationId(restored);
       })
-      .catch((error) => setNotice(errorMessage(error)));
+      .catch((error) => {
+        if (!cancelled) setNotice(errorMessage(error));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingConversations(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [setLastActiveConversationId]);
 
   useEffect(() => {
@@ -1612,6 +1615,7 @@ export function AiChatPage() {
         ])}
         creatingConversation={creatingSession}
         hasMoreConversations={conversationHasMore}
+        loadingConversations={loadingConversations}
         loadingMoreConversations={loadingMoreConversations}
         onSelect={selectSession}
         onLoadMoreConversations={loadMoreConversations}

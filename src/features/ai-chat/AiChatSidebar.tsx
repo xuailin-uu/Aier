@@ -21,6 +21,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import Skeleton from "antd/es/skeleton";
 import {
   Check,
   ChevronRight,
@@ -168,6 +169,7 @@ export type AiChatSidebarProps = {
   activeConversationIds: ReadonlySet<string>;
   creatingConversation: boolean;
   hasMoreConversations: boolean;
+  loadingConversations: boolean;
   loadingMoreConversations: boolean;
   onSelect: (conversation: AiChatConversation) => void;
   onLoadMoreConversations: () => Promise<void>;
@@ -198,6 +200,40 @@ function useDebouncedValue(value: string, delay: number): string {
   return debounced;
 }
 
+const conversationSkeletonWidths = [
+  "78%",
+  "91%",
+  "68%",
+  "84%",
+  "73%",
+  "88%",
+] as const;
+
+function ConversationListSkeleton({
+  compact = false,
+}: {
+  compact?: boolean;
+}) {
+  const widths = compact
+    ? conversationSkeletonWidths.slice(0, 2)
+    : conversationSkeletonWidths;
+  const label = compact ? "正在加载更多会话" : "正在加载会话";
+
+  return (
+    <div
+      className={`ai-chat-sidebar__skeleton${compact ? " ai-chat-sidebar__skeleton--compact" : ""}`}
+      role="status"
+    >
+      <span className="sr-only">{label}</span>
+      {widths.map((width, index) => (
+        <div className="ai-chat-sidebar__skeleton-row" key={`${width}-${index}`}>
+          <Skeleton.Input active block size="small" style={{ width }} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 const sidebarCollisionDetection: CollisionDetection = (args) => {
   const pointerCollisions = pointerWithin(args);
   return pointerCollisions.length > 0 ? pointerCollisions : closestCenter(args);
@@ -224,6 +260,7 @@ export function AiChatSidebar({
   activeConversationIds,
   creatingConversation,
   hasMoreConversations,
+  loadingConversations,
   loadingMoreConversations,
   onSelect,
   onLoadMoreConversations,
@@ -426,7 +463,7 @@ export function AiChatSidebar({
   }, [collapsed]);
 
   const virtualizer = useVirtualizer({
-    enabled: listVisible && !collapsed,
+    enabled: listVisible && !collapsed && !loadingConversations,
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     getItemKey: (index) => rows[index]?.id ?? index,
@@ -435,7 +472,12 @@ export function AiChatSidebar({
   });
   const virtualRows = virtualizer.getVirtualItems();
   const handleConversationScroll = (event: UIEvent<HTMLDivElement>) => {
-    if (searchMode || loadingMoreConversations || !hasMoreConversations) return;
+    if (
+      searchMode ||
+      loadingConversations ||
+      loadingMoreConversations ||
+      !hasMoreConversations
+    ) return;
     const element = event.currentTarget;
     if (element.scrollHeight - element.scrollTop - element.clientHeight < 200) {
       void onLoadMoreConversations();
@@ -443,14 +485,14 @@ export function AiChatSidebar({
   };
   useLayoutEffect(() => {
     const element = scrollRef.current;
-    if (!listVisible || !element) return;
+    if (!listVisible || !element || loadingConversations) return;
     const frame = window.requestAnimationFrame(() => {
       const maximumScrollTop = Math.max(0, virtualizer.getTotalSize() - element.clientHeight);
       if (element.scrollTop > maximumScrollTop) element.scrollTop = maximumScrollTop;
       virtualizer.measure();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [listVisible, rows.length, virtualizer]);
+  }, [listVisible, loadingConversations, rows.length, virtualizer]);
   const sortableIds = useMemo(
     () => rows.filter((row): row is Extract<SidebarRow, { kind: "conversation" }> => row.kind === "conversation").map((row) => row.id),
     [rows],
@@ -739,47 +781,59 @@ export function AiChatSidebar({
         </button>
       </div>
       <DndContext sensors={sensors} collisionDetection={sidebarCollisionDetection} onDragStart={handleDragStart} onDragCancel={() => setDraggedId(null)} onDragEnd={(event) => void handleDragEnd(event)}>
-        <div className="ai-chat-sidebar__scroll" ref={scrollRef} onScroll={handleConversationScroll}>
-          <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
-            <div className="ai-chat-sidebar__virtual" style={{ height: virtualizer.getTotalSize() }}>
-              {virtualRows.map((virtualRow) => {
-                const row = rows[virtualRow.index];
-                if (!row) return null;
-                return (
-                  <div
-                    className="ai-chat-sidebar__virtual-row"
-                    data-index={virtualRow.index}
-                    key={row.id}
-                    ref={virtualizer.measureElement}
-                    style={{ transform: `translateY(${virtualRow.start}px)` }}
-                  >
-                    {row.kind === "groupsHeading" ? (
-                      <div className="ai-chat-groups-heading"><span>分组</span><button className="icon-button" type="button" onClick={() => { setDialogError(null); setGroupDialog({ mode: "create" }); }} aria-label="创建会话分组" title="创建会话分组"><FolderPlus size={14} /></button></div>
-                    ) : row.kind === "section" ? (
-                      <SectionRow row={row} onToggle={() => setDateExpanded(row.dateSectionId, !row.expanded)} />
-                    ) : row.kind === "group" ? (
-                      <GroupRow row={row} color={groupColors[row.group.id] ?? "none"} pinned={Boolean(pinnedGroups[row.group.id])} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={groupMenu(row.group)} onToggle={() => !row.searchContext && setGroupExpanded(row.group.id, !row.expanded)} />
-                    ) : row.kind === "conversation" ? (
-                      <ConversationRow conversation={row.conversation} depth={row.depth} selected={row.conversation.id === selectedId} active={activeConversationIds.has(row.conversation.id)} disabled={dropBusy} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={conversationMenu(row.conversation)} onSelect={() => onSelect(row.conversation)} />
-                    ) : row.kind === "ungroupedDrop" ? (
-                      <UngroupedDropRow />
-                    ) : (
-                      <div className="ai-chat-sidebar__empty">{row.message}</div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </SortableContext>
-          {!searchMode && hasMoreConversations && (
-            <button
-              className="ai-chat-sidebar__load-more"
-              type="button"
-              disabled={loadingMoreConversations}
-              onClick={() => void onLoadMoreConversations()}
-            >
-              {loadingMoreConversations ? "正在加载…" : "加载更多会话"}
-            </button>
+        <div
+          aria-busy={loadingConversations || loadingMoreConversations}
+          className="ai-chat-sidebar__scroll"
+          ref={scrollRef}
+          onScroll={handleConversationScroll}
+        >
+          {loadingConversations ? (
+            <ConversationListSkeleton />
+          ) : (
+            <>
+              <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
+                <div className="ai-chat-sidebar__virtual" style={{ height: virtualizer.getTotalSize() }}>
+                  {virtualRows.map((virtualRow) => {
+                    const row = rows[virtualRow.index];
+                    if (!row) return null;
+                    return (
+                      <div
+                        className="ai-chat-sidebar__virtual-row"
+                        data-index={virtualRow.index}
+                        key={row.id}
+                        ref={virtualizer.measureElement}
+                        style={{ transform: `translateY(${virtualRow.start}px)` }}
+                      >
+                        {row.kind === "groupsHeading" ? (
+                          <div className="ai-chat-groups-heading"><span>分组</span><button className="icon-button" type="button" onClick={() => { setDialogError(null); setGroupDialog({ mode: "create" }); }} aria-label="创建会话分组" title="创建会话分组"><FolderPlus size={14} /></button></div>
+                        ) : row.kind === "section" ? (
+                          <SectionRow row={row} onToggle={() => setDateExpanded(row.dateSectionId, !row.expanded)} />
+                        ) : row.kind === "group" ? (
+                          <GroupRow row={row} color={groupColors[row.group.id] ?? "none"} pinned={Boolean(pinnedGroups[row.group.id])} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={groupMenu(row.group)} onToggle={() => !row.searchContext && setGroupExpanded(row.group.id, !row.expanded)} />
+                        ) : row.kind === "conversation" ? (
+                          <ConversationRow conversation={row.conversation} depth={row.depth} selected={row.conversation.id === selectedId} active={activeConversationIds.has(row.conversation.id)} disabled={dropBusy} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={conversationMenu(row.conversation)} onSelect={() => onSelect(row.conversation)} />
+                        ) : row.kind === "ungroupedDrop" ? (
+                          <UngroupedDropRow />
+                        ) : (
+                          <div className="ai-chat-sidebar__empty">{row.message}</div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </SortableContext>
+              {!searchMode && loadingMoreConversations ? (
+                <ConversationListSkeleton compact />
+              ) : !searchMode && hasMoreConversations ? (
+                <button
+                  className="ai-chat-sidebar__load-more"
+                  type="button"
+                  onClick={() => void onLoadMoreConversations()}
+                >
+                  加载更多会话
+                </button>
+              ) : null}
+            </>
           )}
         </div>
         <DragOverlay>{draggedConversation ? <div className="ai-chat-drag-overlay">{draggedConversation.title}</div> : null}</DragOverlay>

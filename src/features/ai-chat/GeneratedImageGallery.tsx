@@ -1,4 +1,5 @@
 import AntImage from "antd/es/image";
+import Skeleton from "antd/es/skeleton";
 import { ImageOff } from "lucide-react";
 import {
   useCallback,
@@ -11,6 +12,7 @@ import {
 import { ImageGenerationPlaceholders } from "../../components/ai-elements";
 import { commands, type AiChatAttachment } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
+import { observeElementNearViewport } from "./image-lazy-visibility";
 
 type GeneratedImageResource = {
   error: string | null;
@@ -44,14 +46,84 @@ const imagePreviewClassNames = {
   },
 };
 
+const imagePreviewRootSelector = ".ai-chat-image-preview";
+const imagePreviewImageSelector = ".ant-image-preview-img";
+
 const emptyResource: GeneratedImageResource = {
   error: null,
   loading: false,
   url: "",
 };
 
+const generatedImageSkeletonStyles = {
+  root: { display: "block", width: "100%", height: "100%" },
+  content: { width: "100%", height: "100%" },
+} as const;
+
 function getImagePreviewContainer(): HTMLElement {
   return document.body;
+}
+
+function useImagePreviewSwitchPosition(open: boolean, current: number) {
+  const updateFrameRef = useRef<number | null>(null);
+  const updatePosition = useCallback(() => {
+    const root = document.querySelector<HTMLElement>(imagePreviewRootSelector);
+    const image = root?.querySelector<HTMLImageElement>(imagePreviewImageSelector);
+    if (!root || !image) return;
+    const rootRect = root.getBoundingClientRect();
+    const imageRect = image.getBoundingClientRect();
+    if (rootRect.width <= 0 || imageRect.width <= 0 || imageRect.height <= 0) return;
+    const imageLeft = Math.max(0, Math.min(rootRect.width, imageRect.left - rootRect.left));
+    const imageRight = Math.max(
+      imageLeft,
+      Math.min(rootRect.width, imageRect.right - rootRect.left),
+    );
+    root.style.setProperty("--ai-chat-image-preview-image-left", `${imageLeft}px`);
+    root.style.setProperty("--ai-chat-image-preview-image-right", `${imageRight}px`);
+    root.dataset.switchPositioned = "true";
+  }, []);
+  const schedulePositionUpdate = useCallback(() => {
+    if (updateFrameRef.current !== null) {
+      window.cancelAnimationFrame(updateFrameRef.current);
+    }
+    updateFrameRef.current = window.requestAnimationFrame(() => {
+      updateFrameRef.current = null;
+      updatePosition();
+    });
+  }, [updatePosition]);
+
+  useEffect(() => {
+    if (!open) return;
+    let image: HTMLImageElement | null = null;
+    let resizeObserver: ResizeObserver | null = null;
+    const connectFrame = window.requestAnimationFrame(() => {
+      const root = document.querySelector<HTMLElement>(imagePreviewRootSelector);
+      image = root?.querySelector<HTMLImageElement>(imagePreviewImageSelector) ?? null;
+      if (!image) return;
+      image.addEventListener("load", schedulePositionUpdate);
+      if (typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(schedulePositionUpdate);
+        resizeObserver.observe(image);
+      }
+      schedulePositionUpdate();
+    });
+    window.addEventListener("resize", schedulePositionUpdate);
+    return () => {
+      window.cancelAnimationFrame(connectFrame);
+      if (updateFrameRef.current !== null) {
+        window.cancelAnimationFrame(updateFrameRef.current);
+        updateFrameRef.current = null;
+      }
+      window.removeEventListener("resize", schedulePositionUpdate);
+      image?.removeEventListener("load", schedulePositionUpdate);
+      resizeObserver?.disconnect();
+      document
+        .querySelector<HTMLElement>(imagePreviewRootSelector)
+        ?.removeAttribute("data-switch-positioned");
+    };
+  }, [current, open, schedulePositionUpdate]);
+
+  return schedulePositionUpdate;
 }
 
 export function shouldShowGeneratedImageThumbnails(
@@ -61,9 +133,9 @@ export function shouldShowGeneratedImageThumbnails(
   return generating ? attachmentCount > 0 : attachmentCount > 1;
 }
 
-async function generatedAttachmentUrl(attachment: AiChatAttachment): Promise<string> {
+async function generatedAttachmentUrl(attachmentId: string): Promise<string> {
   const preview = await commandData(
-    commands.readAiChatAttachment({ attachmentId: attachment.id }),
+    commands.readAiChatAttachment({ attachmentId }),
   );
   if (!preview.dataBase64) throw new Error("图片附件内容为空");
   return `data:${preview.mediaType};base64,${preview.dataBase64}`;
@@ -87,7 +159,7 @@ function GeneratedImageThumbnail({
     const loadingResource = { error: null, loading: true, url: "" };
     setResource(loadingResource);
     onResourceChange(attachment.id, loadingResource);
-    void generatedAttachmentUrl(attachment)
+    void generatedAttachmentUrl(attachment.id)
       .then((url) => {
         if (cancelled) return;
         const readyResource = { error: null, loading: false, url };
@@ -103,7 +175,7 @@ function GeneratedImageThumbnail({
     return () => {
       cancelled = true;
     };
-  }, [attachment, isVisible, onResourceChange, retryVersion]);
+  }, [attachment.id, attachment.kind, isVisible, onResourceChange, retryVersion]);
 
   if (resource.loading || (!resource.url && !resource.error)) return null;
   let ariaLabel = `显示 ${attachment.fileName}`;
@@ -141,6 +213,7 @@ export function GeneratedImageGallery({
   const [isVisible, setIsVisible] = useState(false);
   const [resources, setResources] = useState<Record<string, GeneratedImageResource>>({});
   const [retryVersions, setRetryVersions] = useState<Record<string, number>>({});
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [selectedAttachmentId, setSelectedAttachmentId] = useState<string | null>(
     attachments[0]?.id ?? null,
   );
@@ -150,19 +223,14 @@ export function GeneratedImageGallery({
   );
 
   useEffect(() => {
+    if (isVisible) return;
     const gallery = galleryRef.current;
-    if (!gallery || typeof IntersectionObserver === "undefined") {
+    if (!gallery) {
       setIsVisible(true);
       return;
     }
-    const viewport = gallery.closest(".ai-element-conversation__viewport");
-    const observer = new IntersectionObserver(
-      ([entry]) => setIsVisible(Boolean(entry?.isIntersecting)),
-      { root: viewport, rootMargin: "160px" },
-    );
-    observer.observe(gallery);
-    return () => observer.disconnect();
-  }, []);
+    return observeElementNearViewport(gallery, () => setIsVisible(true));
+  }, [isVisible]);
 
   useEffect(() => {
     if (!selectedAttachmentId || !attachmentIds.has(selectedAttachmentId)) {
@@ -213,6 +281,10 @@ export function GeneratedImageGallery({
   const selectedResource = selectedAttachmentId
     ? resources[selectedAttachmentId]
     : undefined;
+  const schedulePreviewSwitchPosition = useImagePreviewSwitchPosition(
+    previewOpen,
+    selectedIndex,
+  );
   const showThumbnails = shouldShowGeneratedImageThumbnails(
     attachments.length,
     generating,
@@ -220,6 +292,7 @@ export function GeneratedImageGallery({
 
   return (
     <div
+      aria-busy={generating || (!selectedImage && !selectedResource?.error)}
       aria-label={
         generating
           ? `正在生成图片，已完成 ${attachments.length} 张`
@@ -230,8 +303,13 @@ export function GeneratedImageGallery({
       role="group"
     >
       <div className="ai-chat-generated-gallery__main">
-        {generating || (!selectedImage && !selectedResource?.error) ? (
+        {generating ? (
           <ImageGenerationPlaceholders />
+        ) : !selectedImage && !selectedResource?.error ? (
+          <div className="ai-chat-generated-gallery__skeleton" role="status">
+            <Skeleton.Image active styles={generatedImageSkeletonStyles} />
+            <span className="sr-only">正在加载生成图片</span>
+          </div>
         ) : selectedImage ? (
           <AntImage.PreviewGroup
             classNames={imagePreviewClassNames}
@@ -240,12 +318,17 @@ export function GeneratedImageGallery({
               src: url,
             }))}
             preview={{
+              afterOpenChange: (open) => {
+                if (open) schedulePreviewSwitchPosition();
+              },
               current: selectedIndex,
               getContainer: getImagePreviewContainer,
               onChange: (current) => {
                 const next = readyImages[current];
                 if (next) setSelectedAttachmentId(next.attachment.id);
               },
+              onOpenChange: (open) => setPreviewOpen(open),
+              onTransform: schedulePreviewSwitchPosition,
             }}
           >
             <AntImage
