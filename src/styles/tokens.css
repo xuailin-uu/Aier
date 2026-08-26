@@ -20,6 +20,7 @@
   --menu-muted-foreground: var(--muted-foreground);
   --menu-item-selected-foreground: var(--primary);
   --menu-item-destructive-foreground: var(--destructive);
+  --menu-item-destructive-hover-background: #fde6e7;
   --menu-item-warning-foreground: var(--warning);
   --menu-item-success-foreground: var(--success);
   --menu-item-hover-background: #ecf0f4;
@@ -63,6 +64,7 @@
   --conversation-list-background: #f4f2f6;
   --conversation-list-selected: #eaeaf1;
   --conversation-list-button-hover: #e5e3e8;
+  --conversation-list-panel-action-hover: #e8ebf1;
   --vertical-sidebar-background: #fafafa;
   --vertical-sidebar-foreground: #000000;
   --vertical-sidebar-muted-foreground: #525252;
@@ -164,7 +166,8 @@
   --menu-foreground: #ffffff;
   --menu-muted-foreground: #ffffff;
   --menu-item-selected-foreground: #ffffff;
-  --menu-item-destructive-foreground: #ffffff;
+  --menu-item-destructive-foreground: var(--destructive);
+  --menu-item-destructive-hover-background: color-mix(in oklab, var(--destructive) 20%, var(--menu-background));
   --menu-item-warning-foreground: #ffffff;
   --menu-item-success-foreground: #ffffff;
   --menu-item-hover-background: #292e34;
@@ -208,6 +211,7 @@
   --conversation-list-background: var(--sidebar);
   --conversation-list-selected: var(--muted);
   --conversation-list-button-hover: var(--muted);
+  --conversation-list-panel-action-hover: var(--muted);
   --vertical-sidebar-background: var(--card);
   --vertical-sidebar-foreground: var(--foreground);
   --vertical-sidebar-muted-foreground: var(--muted-foreground);
