@@ -65,6 +65,7 @@ import {
   ContextInputUsage,
   ContextOutputUsage,
   ContextTrigger,
+  ImageGenerationPlaceholders,
   Message,
   MessageAction,
   MessageActions,
@@ -1689,8 +1690,13 @@ export function AiChatPage() {
                   const generatedImage =
                     message.role === "assistant" &&
                     message.generationKind === "imageGeneration";
+                  const imageGenerating =
+                    generatedImage &&
+                    message.status === "streaming" &&
+                    message.attachments.length === 0;
                   return (
                     <Message from={message.role} id={messageAnchorId(message.id)} key={message.id}>
+                      {imageGenerating && <ImageGenerationPlaceholders />}
                       {message.attachments.length > 0 && (
                         <Attachments variant={generatedImage ? "generated" : "grid"}>
                           {message.attachments.map((attachment) => (
@@ -1715,11 +1721,9 @@ export function AiChatPage() {
                           <MessageResponse isAnimating={message.status === "streaming"}>
                             {message.content}
                           </MessageResponse>
-                        ) : message.status === "streaming" ? (
+                        ) : message.status === "streaming" && !generatedImage ? (
                           <Shimmer as="span" className="ai-chat-thinking">
-                            {message.generationKind === "imageGeneration"
-                              ? "正在生成图片…"
-                              : "正在思考…"}
+                            正在思考…
                           </Shimmer>
                         ) : null}
                       </MessageContent>
@@ -1760,14 +1764,16 @@ export function AiChatPage() {
               )}
               {selected && startingConversationId === selected.id && (
                 <Message from="assistant">
-                  <MessageContent>
-                    <Shimmer as="span" className="ai-chat-thinking">
-                      {pendingRef.current[selected.id]?.generationKind === "imageGeneration"
-                        ? "正在生成图片…"
-                        : "正在思考…"}
-                    </Shimmer>
-                  </MessageContent>
-                  </Message>
+                  {pendingRef.current[selected.id]?.generationKind === "imageGeneration" ? (
+                    <ImageGenerationPlaceholders />
+                  ) : (
+                    <MessageContent>
+                      <Shimmer as="span" className="ai-chat-thinking">
+                        正在思考…
+                      </Shimmer>
+                    </MessageContent>
+                  )}
+                </Message>
               )}
             </ConversationContent>
             <ConversationScrollButton />

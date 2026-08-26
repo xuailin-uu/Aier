@@ -1,4 +1,4 @@
-import { Image as AntImage } from "antd";
+import AntImage from "antd/es/image";
 import { clsx } from "clsx";
 import { FileText, Image, Paperclip, X } from "lucide-react";
 import {
@@ -33,6 +33,19 @@ type AttachmentContextValue = {
 
 const AttachmentsContext = createContext<AttachmentsContextValue>({ variant: "inline" });
 const AttachmentContext = createContext<AttachmentContextValue | null>(null);
+const imagePreviewClassNames = {
+  popup: {
+    root: "ai-chat-image-preview",
+    mask: "ai-chat-image-preview__mask",
+    footer: "ai-chat-image-preview__footer",
+    actions: "ai-chat-image-preview__actions",
+    close: "ai-chat-image-preview__close",
+  },
+};
+
+function getImagePreviewContainer(): HTMLElement {
+  return document.body;
+}
 
 function useAttachmentContext(): AttachmentContextValue {
   const context = useContext(AttachmentContext);
@@ -70,7 +83,10 @@ export function Attachments({
   return (
     <AttachmentsContext.Provider value={context}>
       {variant === "generated" ? (
-        <AntImage.PreviewGroup preview={{ rootClassName: "ai-chat-image-preview" }}>
+        <AntImage.PreviewGroup
+          classNames={imagePreviewClassNames}
+          preview={{ getContainer: getImagePreviewContainer }}
+        >
           {content}
         </AntImage.PreviewGroup>
       ) : content}
@@ -124,8 +140,9 @@ export function AttachmentPreview({
       <div className={clsx("ai-element-attachment__preview", className)} {...props}>
         <AntImage
           alt={data.filename ?? "图片附件"}
+          classNames={imagePreviewClassNames}
           preview={{
-            rootClassName: "ai-chat-image-preview",
+            getContainer: getImagePreviewContainer,
             src: data.previewUrl ?? data.url,
           }}
           src={data.url}
@@ -144,6 +161,32 @@ export function AttachmentPreview({
     >
       {fallbackIcon ?? <Icon size={variant === "inline" ? 13 : 16} />}
     </button>
+  );
+}
+
+export function ImageGenerationPlaceholders() {
+  return (
+    <div
+      aria-label="正在生成图片"
+      className="ai-element-attachments ai-element-attachments--generated ai-element-attachments--generating"
+      role="status"
+    >
+      {Array.from({ length: 2 }, (_, index) => (
+        <div
+          aria-hidden="true"
+          className="ai-element-attachment ai-chat-image-generation-slot"
+          key={index}
+        >
+          <AntImage
+            className="ai-chat-image-generation-placeholder"
+            height="100%"
+            placeholder={{ progress: true }}
+            preview={false}
+            width="100%"
+          />
+        </div>
+      ))}
+    </div>
   );
 }
 
