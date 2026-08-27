@@ -242,6 +242,7 @@
   --text-xs: 0.75rem;    /* 12px：说明、Badge */
   --text-sm: 0.8125rem;  /* 13px：紧凑表格、状态栏 */
   --text-terminal-tab: 0.625rem; /* 10px：终端会话标签 */
+  --text-model-provider: 0.6875rem; /* 11px：模型选择器供应商分组 */
   --text-base: 0.875rem; /* 14px：应用正文 */
   --text-lg: 1rem;       /* 16px：分区标题 */
   --text-xl: 1.25rem;    /* 20px：页面标题 */
@@ -256,7 +257,7 @@
 规则：
 
 - 默认正文为 14px/1.45，数据表格可使用 13px/1.35。
-- 终端会话标签标题是唯一的超小字号例外，使用 `--text-terminal-tab`；必须同时保留 Shell SVG、完整 `title` 和可访问名称。
+- 超小字号仅用于终端会话标签标题与模型选择器供应商分组：前者使用 `--text-terminal-tab`，后者使用 `--text-model-provider`；终端标签必须同时保留 Shell SVG、完整 `title` 和可访问名称。
 - 页面标题不超过 24px；这不是营销网站，不使用 40px 以上标题。
 - 按钮、导航和表头使用 500；主要页面标题使用 600。
 - PID、端口、路径、命令、哈希、代码和时间戳使用等宽字体。

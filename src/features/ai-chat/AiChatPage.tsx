@@ -92,7 +92,7 @@ import {
   keepConversationAtBottomAfterSend,
   type ConversationScrollContext,
 } from "./conversation-scroll";
-import { AiEntityIcon, AiIconName } from "../ai-settings";
+import { AiEntityIcon } from "../ai-settings";
 import { CurrentResponseToc, UserMessageLineNav } from "./ConversationNavigation";
 import { inferAttachmentMediaType } from "./attachment-media-type";
 import { messageAnchorId } from "./chat-navigation";
@@ -1622,13 +1622,6 @@ export function AiChatPage() {
         <header className="ai-chat-main__header">
           <div>
             <h1>{selected?.title ?? "选择或新建会话"}</h1>
-            {model ? (
-              <span className="ai-chat-main__model-name">
-                <AiIconName icon={model.providerIcon} kind="provider">{model.providerName}</AiIconName>
-                <span aria-hidden="true">·</span>
-                <AiIconName icon={model.icon ?? model.providerIcon} kind="model">{model.displayName}</AiIconName>
-              </span>
-            ) : <span>尚未选择模型</span>}
           </div>
           <div className="chat-mode-switch" aria-label="对话模式">
             <button className="is-active" type="button">普通</button>
@@ -1754,7 +1747,11 @@ export function AiChatPage() {
                         </MessageActions>
                         <div className="ai-chat-message__meta">
                           {message.status === "failed" && <small className="ai-chat-message__status">生成失败</small>}
-                          {message.status === "cancelled" && <small className="ai-chat-message__status">已停止</small>}
+                          {message.status === "cancelled" && (
+                            <small className="ai-chat-message__status ai-chat-message__status--cancelled">
+                              本次回复已终止
+                            </small>
+                          )}
                           <time dateTime={message.createdAt}>
                             {formatMessageDateTime(message.createdAt)}
                           </time>
@@ -1911,7 +1908,7 @@ export function AiChatPage() {
                         )}
                       </ModelSelectorEmpty>
                       {groupedModels.map(([provider, candidates]) => (
-                        <ModelSelectorGroup heading={<AiIconName icon={candidates[0]?.providerIcon} kind="provider">{provider}</AiIconName>} key={provider}>
+                        <ModelSelectorGroup heading={provider} key={provider}>
                           {candidates.map((candidate) => (
                             <ModelSelectorItem
                               key={candidate.id}

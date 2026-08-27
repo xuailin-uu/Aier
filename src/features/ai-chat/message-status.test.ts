@@ -1,0 +1,24 @@
+/// <reference types="node" />
+
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+const pageSource = readFileSync(new URL("./AiChatPage.tsx", import.meta.url), "utf8");
+const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
+
+describe("文本对话消息状态", () => {
+  it("以灰色文本提示回复已终止", () => {
+    expect(pageSource).toContain("本次回复已终止");
+    expect(pageSource).not.toContain(">已停止</small>");
+    expect(pageSource).toContain("ai-chat-message__status--cancelled");
+    expect(appStyles).toMatch(
+      /\.ai-chat-message__status--cancelled \{\s*color: var\(--muted-foreground\);\s*\}/,
+    );
+  });
+
+  it("继续以失败状态样式显示生成失败", () => {
+    expect(pageSource).toContain(
+      '<small className="ai-chat-message__status">生成失败</small>',
+    );
+  });
+});
