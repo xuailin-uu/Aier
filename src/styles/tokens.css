@@ -42,6 +42,7 @@
   --copy-action-background: var(--secondary);
   --copy-action-foreground: var(--foreground);
   --copy-action-border: var(--border);
+  --chat-composer-control-hover: #e9ebf1;
   --success: oklch(0.524 0.14 148);
   --success-foreground: oklch(0.99 0 0);
   --warning: oklch(0.75 0.14 80);
@@ -140,6 +141,7 @@
   --focus-ring-inset-offset: -2px;
   --shadow-popover: 0 8px 24px oklch(0.08 0.01 264 / 0.18);
   --shadow-dialog: 0 18px 48px oklch(0.08 0.01 264 / 0.28);
+  --chat-composer-shadow: 0 6px 18px oklch(0.08 0.01 264 / 0.1);
   --z-dialog-overlay: 80;
   --z-dialog: 81;
   --z-popover: 100;
@@ -150,6 +152,8 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
+
+  --chat-composer-shadow: 0 6px 18px oklch(0.02 0.01 264 / 0.34);
 
   --background: oklch(0.176 0.014 258);
   --foreground: oklch(0.943 0.011 244);
@@ -191,6 +195,7 @@
   --copy-action-background: var(--secondary);
   --copy-action-foreground: var(--foreground);
   --copy-action-border: var(--border);
+  --chat-composer-control-hover: var(--muted);
   --success: oklch(0.622 0.166 146);
   --success-foreground: oklch(0.16 0.03 146);
   --warning: oklch(0.72 0.14 80);

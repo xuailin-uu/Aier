@@ -106,6 +106,7 @@ import {
   upsertCachedMessage,
   type MessagePages,
 } from "./message-cache";
+import { formatMessageDateTime } from "./message-time";
 import {
   composerCommand,
   composerCommandQuery,
@@ -191,19 +192,6 @@ const acceptedText = new Set([
   "application/javascript",
   "application/yaml",
 ]);
-
-function dateTimeLabel(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? ""
-    : date.toLocaleString("zh-CN", {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-}
 
 function toolLabel(tool: AiModel["config"]["builtInTools"][number]): string {
   return {
@@ -1767,7 +1755,9 @@ export function AiChatPage() {
                         <div className="ai-chat-message__meta">
                           {message.status === "failed" && <small className="ai-chat-message__status">生成失败</small>}
                           {message.status === "cancelled" && <small className="ai-chat-message__status">已停止</small>}
-                          <time dateTime={message.createdAt}>{dateTimeLabel(message.createdAt)}</time>
+                          <time dateTime={message.createdAt}>
+                            {formatMessageDateTime(message.createdAt)}
+                          </time>
                         </div>
                       </MessageToolbar>
                     </Message>
