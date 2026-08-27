@@ -17,14 +17,22 @@ describe("prompt code block styles", () => {
   it("keeps code block copy actions lightweight without the blue capsule", () => {
     expect(appCss).toContain(".prompt-card__copy {");
     expect(appCss).toContain(".milkdown-code-block .tools-button-group > button");
-    expect(appCss).toContain('[data-streamdown="code-block-copy-button"]');
+    expect(appCss).toContain(".ai-markdown-code__header > .ant-actions");
     expect(appCss).toMatch(
       /\.milkdown-code-block \.tools-button-group > \.copy-button \{[\s\S]*?border-color: transparent;[\s\S]*?background: transparent;/,
     );
     expect(appCss).toMatch(
-      /\[data-streamdown="code-block-copy-button"\] \{[\s\S]*?border-color: transparent;[\s\S]*?background: transparent;/,
+      /\.ai-markdown-code__header > \.ant-actions \{[\s\S]*?border: 1px solid transparent;[\s\S]*?background: transparent;/,
     );
     expect(appCss).not.toContain("#ddf4ff");
+  });
+
+  it("keeps XMarkdown preview code blocks on semantic theme colors", () => {
+    expect(appCss).toContain(".prompt-md-preview pre:has(> .ai-markdown-code) {");
+    expect(appCss).toMatch(
+      /\.ai-markdown-code \{[\s\S]*?color: var\(--code-foreground\);/,
+    );
+    expect(appCss).toContain("background: var(--code-background);");
   });
 
   it("prevents gutter selection and hides automatic selection matches", () => {
@@ -52,7 +60,7 @@ describe("prompt code block styles", () => {
     expect(promptMarkdownSource).toContain("onCopy: showCodeCopySuccess");
     expect(promptMarkdownSource).toContain('data-prompt-code-copy-icon="done"');
     expect(appCss).toContain('.copy-button[data-copy-state="done"]');
-    expect(appCss).toContain(':has([data-prompt-code-copy-icon="done"])');
+    expect(appCss).toContain(":has(.ant-typography-copy-success)");
     expect(appCss).toContain('content: "已复制";');
     expect(appCss).toContain("transform: scale(0.96);");
   });

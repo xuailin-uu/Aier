@@ -1,7 +1,6 @@
 import type { SlashProviderOptions } from "@milkdown/kit/plugin/slash";
 import type { Selection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { Check, Copy, type LucideProps } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -19,14 +18,6 @@ import "@milkdown/crepe/theme/common/style.css";
 import "@milkdown/crepe/theme/classic.css";
 
 const promptContentMaxLength = 131_072;
-const promptPreviewControls = {
-  table: {
-    copy: true,
-    download: false,
-    fullscreen: false,
-  },
-} as const;
-
 const promptCodeCopyIcon = `
   <svg data-prompt-code-copy-icon="idle" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
     <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
@@ -39,19 +30,6 @@ const promptCodeCopiedIcon = `
     <path d="M20 6 9 17l-5-5" />
   </svg>
 `;
-
-function PromptCodeCopyIcon(props: LucideProps) {
-  return <Copy {...props} data-prompt-code-copy-icon="idle" />;
-}
-
-function PromptCodeCopiedIcon(props: LucideProps) {
-  return <Check {...props} data-prompt-code-copy-icon="done" />;
-}
-
-const promptPreviewIcons = {
-  CheckIcon: PromptCodeCopiedIcon,
-  CopyIcon: PromptCodeCopyIcon,
-};
 
 type CrepeModule = typeof import("@milkdown/crepe");
 type MilkdownBlockModule = typeof import("@milkdown/kit/plugin/block");
@@ -801,8 +779,6 @@ export function PromptMarkdownPreview({ id, value }: PromptMarkdownPreviewProps)
     <div className="prompt-md-preview" id={id}>
       <MarkdownPreview
         content={value}
-        controls={promptPreviewControls}
-        icons={promptPreviewIcons}
         promptStyles
       />
     </div>

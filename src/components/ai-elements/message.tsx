@@ -1,13 +1,21 @@
-import { cjk } from "@streamdown/cjk";
-import { code } from "@streamdown/code";
-import { math } from "@streamdown/math";
-import { mermaid } from "@streamdown/mermaid";
+import CodeHighlighter, {
+  type CodeHighlighterProps,
+} from "@ant-design/x/es/code-highlighter";
+import Mermaid, { type MermaidProps } from "@ant-design/x/es/mermaid";
+import XMarkdown, {
+  type ComponentProps as XMarkdownComponentProps,
+  type XMarkdownProps,
+} from "@ant-design/x-markdown";
+import Latex from "@ant-design/x-markdown/plugins/Latex";
+import antDesignTheme from "antd/es/theme";
 import { clsx } from "clsx";
-import { memo, type ComponentProps, type HTMLAttributes } from "react";
-import { Streamdown } from "streamdown";
-import "streamdown/styles.css";
+import { memo, useMemo, type ComponentProps, type HTMLAttributes } from "react";
 
-import { promptStyleRemarkPlugins } from "../markdown/promptMarkdownStyle";
+import { promptStyleXMarkdownExtensions } from "../markdown/promptMarkdownStyle";
+
+const latexOptions = {
+  katexOptions: { output: "htmlAndMathml" },
+} as const;
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: "user" | "assistant" | "system";
@@ -33,53 +41,162 @@ export function MessageContent({ className, ...props }: MessageContentProps) {
   return <div className={clsx("ai-element-message__content", className)} {...props} />;
 }
 
-export type MessageResponseProps = ComponentProps<typeof Streamdown> & {
+export type MessageResponseProps = Omit<
+  XMarkdownProps,
+  "children" | "components" | "config" | "content" | "streaming"
+> & {
+  children?: string;
+  isAnimating?: boolean;
   promptStyles?: boolean;
 };
 
-const streamdownPlugins = {
-  cjk,
-  code,
-  math,
-  mermaid,
-} as unknown as NonNullable<ComponentProps<typeof Streamdown>["plugins"]>;
-const promptStylePlugins = {
-  code,
-  math,
-  mermaid,
-  cjk: {
-    ...cjk,
-    remarkPluginsAfter: [...cjk.remarkPluginsAfter, ...promptStyleRemarkPlugins],
+const markdownConfig: NonNullable<XMarkdownProps["config"]> = {
+  extensions: Latex(latexOptions),
+};
+const promptMarkdownConfig: NonNullable<XMarkdownProps["config"]> = {
+  extensions: [...Latex(latexOptions), ...promptStyleXMarkdownExtensions],
+};
+const promptStyleDomPurifyConfig: NonNullable<XMarkdownProps["dompurifyConfig"]> = {
+  ADD_ATTR: [
+    "data-prompt-style",
+    "data-prompt-text-color",
+    "data-prompt-background-color",
+  ],
+};
+const streamingEnabled: NonNullable<XMarkdownProps["streaming"]> = {
+  enableAnimation: true,
+  hasNextChunk: true,
+};
+const streamingComplete: NonNullable<XMarkdownProps["streaming"]> = {
+  enableAnimation: false,
+  hasNextChunk: false,
+};
+const disabledDefaultStyles: NonNullable<XMarkdownProps["disableDefaultStyles"]> = ["table"];
+const codeHighlighterClassNames = {
+  code: "ai-markdown-code__body",
+  header: "ai-markdown-code__header",
+  headerTitle: "ai-markdown-code__language",
+  root: "ai-markdown-code",
+} as const;
+const syntaxHighlightStyle: NonNullable<
+  NonNullable<CodeHighlighterProps["highlightProps"]>["style"]
+> = {
+  'code[class*="language-"]': {
+    background: "transparent",
+    color: "var(--code-foreground)",
   },
-} as unknown as NonNullable<ComponentProps<typeof Streamdown>["plugins"]>;
-const promptStyleAllowedTags = [
-  "dataPromptStyle",
-  "dataPromptTextColor",
-  "dataPromptBackgroundColor",
-];
+  'pre[class*="language-"]': {
+    background: "var(--code-background)",
+    color: "var(--code-foreground)",
+    margin: 0,
+  },
+  boolean: { color: "var(--primary)" },
+  builtin: { color: "var(--success)" },
+  char: { color: "var(--success)" },
+  comment: { color: "var(--muted-foreground)" },
+  constant: { color: "var(--destructive)" },
+  deleted: { color: "var(--destructive)" },
+  function: { color: "var(--primary)" },
+  inserted: { color: "var(--success)" },
+  keyword: { color: "var(--primary)" },
+  number: { color: "var(--primary)" },
+  operator: { color: "var(--foreground)" },
+  punctuation: { color: "var(--muted-foreground)" },
+  string: { color: "var(--success)" },
+  symbol: { color: "var(--destructive)" },
+  tag: { color: "var(--destructive)" },
+};
+const codeHighlightProps: NonNullable<CodeHighlighterProps["highlightProps"]> = {
+  style: syntaxHighlightStyle,
+};
+const mermaidClassNames = {
+  code: "ai-markdown-mermaid__code",
+  graph: "ai-markdown-mermaid__graph",
+  header: "ai-markdown-mermaid__header",
+  root: "ai-markdown-mermaid",
+} as const;
+
+function MarkdownCode({
+  block,
+  children,
+  className,
+  lang,
+  streamStatus,
+}: XMarkdownComponentProps) {
+  const { theme } = antDesignTheme.useToken();
+  const isDark = theme.id !== 0;
+  const mermaidConfig = useMemo<NonNullable<MermaidProps["config"]>>(
+    () => ({
+      securityLevel: "strict",
+      theme: isDark ? "dark" : "default",
+    }),
+    [isDark],
+  );
+
+  if (!block || typeof children !== "string") {
+    return <code className={className}>{children}</code>;
+  }
+
+  const languageFromClass = className?.match(/(?:^|\s)language-([^\s]+)/)?.[1];
+  const languageSource = lang ?? languageFromClass ?? "";
+  const language = languageSource
+    .trim()
+    .split(/\s+/, 1)[0]
+    ?.toLowerCase() ?? "";
+
+  if (!language) {
+    return <code className={clsx(className, "ai-markdown-plain-code")}>{children}</code>;
+  }
+
+  if (language === "mermaid") {
+    if (streamStatus === "done") {
+      return (
+        <Mermaid classNames={mermaidClassNames} config={mermaidConfig}>
+          {children}
+        </Mermaid>
+      );
+    }
+
+    return <code className={clsx(className, "ai-markdown-plain-code")}>{children}</code>;
+  }
+
+  return (
+    <CodeHighlighter
+      classNames={codeHighlighterClassNames}
+      highlightProps={codeHighlightProps}
+      lang={language}
+    >
+      {children}
+    </CodeHighlighter>
+  );
+}
+
+const markdownComponents: NonNullable<XMarkdownProps["components"]> = {
+  code: MarkdownCode,
+};
 
 export const MessageResponse = memo(
-  ({ allowedTags, className, promptStyles = false, ...props }: MessageResponseProps) => {
-    const resolvedAllowedTags = promptStyles
-      ? {
-          ...allowedTags,
-          span: [...new Set([...(allowedTags?.span ?? []), ...promptStyleAllowedTags])],
-        }
-      : allowedTags;
-
+  ({
+    children = "",
+    className,
+    isAnimating = false,
+    promptStyles = false,
+    ...props
+  }: MessageResponseProps) => {
     return (
-      <Streamdown
+      <XMarkdown
         className={clsx("ai-element-message__response", className)}
-        plugins={promptStyles ? promptStylePlugins : streamdownPlugins}
-        {...(resolvedAllowedTags === undefined ? {} : { allowedTags: resolvedAllowedTags })}
+        components={markdownComponents}
+        config={promptStyles ? promptMarkdownConfig : markdownConfig}
+        disableDefaultStyles={disabledDefaultStyles}
+        {...(promptStyles ? { dompurifyConfig: promptStyleDomPurifyConfig } : {})}
+        streaming={isAnimating ? streamingEnabled : streamingComplete}
         {...props}
-      />
+      >
+        {children}
+      </XMarkdown>
     );
   },
-  (previous, next) =>
-    previous.children === next.children
-    && previous.isAnimating === next.isAnimating
-    && previous.promptStyles === next.promptStyles,
 );
 
 MessageResponse.displayName = "MessageResponse";

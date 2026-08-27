@@ -1,4 +1,4 @@
-import remarkDirective from "remark-directive";
+import type { Tokens, XMarkdownProps } from "@ant-design/x-markdown";
 
 export const promptStyleDirectiveName = "prompt-style";
 
@@ -38,18 +38,6 @@ export type PromptBackgroundColor = Exclude<
   null
 >;
 
-type PromptMarkdownNode = {
-  attributes?: unknown;
-  children?: PromptMarkdownNode[];
-  data?: Record<string, unknown>;
-  name?: unknown;
-  type: string;
-};
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function normalizeColorKey<T extends string>(
   value: unknown,
   options: readonly { key: T | null }[],
@@ -66,32 +54,72 @@ export function normalizePromptBackgroundColor(value: unknown): PromptBackground
   return normalizeColorKey(value, promptBackgroundColors);
 }
 
-function transformPromptStyleNode(node: PromptMarkdownNode): void {
-  node.children?.forEach(transformPromptStyleNode);
+type XMarkdownExtension = NonNullable<
+  NonNullable<XMarkdownProps["config"]>["extensions"]
+>[number];
 
-  if (node.type !== "textDirective" || node.name !== promptStyleDirectiveName) return;
-  const attributes = isRecord(node.attributes) ? node.attributes : {};
-  const color = normalizePromptTextColor(attributes.color);
-  const backgroundColor = normalizePromptBackgroundColor(attributes.background);
-  if (!color && !backgroundColor) return;
+type PromptStyleToken = Tokens.Generic & {
+  backgroundColor: PromptBackgroundColor | null;
+  color: PromptTextColor | null;
+  text: string;
+  tokens: Tokens.Generic[];
+};
 
-  node.data = {
-    ...node.data,
-    hName: "span",
-    hProperties: {
-      dataPromptStyle: "true",
-      ...(color ? { dataPromptTextColor: color } : {}),
-      ...(backgroundColor ? { dataPromptBackgroundColor: backgroundColor } : {}),
-    },
+function promptStyleAttributes(source: string): {
+  backgroundColor: PromptBackgroundColor | null;
+  color: PromptTextColor | null;
+} {
+  const attributes: Record<string, string> = {};
+  const attributePattern =
+    /(?:^|\s+)(color|background)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s]+))/gu;
+  let match = attributePattern.exec(source);
+
+  while (match) {
+    const key = match[1];
+    if (key) attributes[key] = match[2] ?? match[3] ?? match[4] ?? "";
+    match = attributePattern.exec(source);
+  }
+
+  return {
+    backgroundColor: normalizePromptBackgroundColor(attributes.background),
+    color: normalizePromptTextColor(attributes.color),
   };
 }
 
-export function promptStyleDirectiveRenderer() {
-  return (tree: unknown) => {
-    if (isRecord(tree) && typeof tree.type === "string") {
-      transformPromptStyleNode(tree as PromptMarkdownNode);
-    }
-  };
-}
+export const promptStyleXMarkdownExtensions: XMarkdownExtension[] = [{
+  level: "inline",
+  name: "promptStyle",
+  renderer(token) {
+    const promptStyleToken = token as PromptStyleToken;
+    const content = this.parser.parseInline(promptStyleToken.tokens);
+    if (!promptStyleToken.color && !promptStyleToken.backgroundColor) return content;
 
-export const promptStyleRemarkPlugins = [remarkDirective, promptStyleDirectiveRenderer] as const;
+    return `<span data-prompt-style="true"${
+      promptStyleToken.color
+        ? ` data-prompt-text-color="${promptStyleToken.color}"`
+        : ""
+    }${
+      promptStyleToken.backgroundColor
+        ? ` data-prompt-background-color="${promptStyleToken.backgroundColor}"`
+        : ""
+    }>${content}</span>`;
+  },
+  start(source) {
+    const index = source.indexOf(`:${promptStyleDirectiveName}[`);
+    return index >= 0 ? index : undefined;
+  },
+  tokenizer(source) {
+    const match = /^:prompt-style\[([^\]\n]*)\]\{([^}\n]*)\}/u.exec(source);
+    if (!match) return undefined;
+
+    const text = match[1] ?? "";
+    const style = promptStyleAttributes(match[2] ?? "");
+    return {
+      ...style,
+      raw: match[0],
+      text,
+      tokens: this.lexer.inlineTokens(text),
+      type: "promptStyle",
+    } as PromptStyleToken;
+  },
+}];

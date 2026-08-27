@@ -4,7 +4,7 @@ import {
   normalizePromptBackgroundColor,
   normalizePromptTextColor,
   promptBackgroundColors,
-  promptStyleDirectiveRenderer,
+  promptStyleXMarkdownExtensions,
   promptTextColors,
 } from "./promptMarkdownStyle";
 
@@ -18,44 +18,11 @@ describe("prompt Markdown styles", () => {
     expect(promptBackgroundColors).toHaveLength(16);
   });
 
-  it("maps a valid directive to safe preview data attributes", () => {
-    const directive: {
-      attributes: Record<string, string>;
-      children: Array<{ type: string; value: string }>;
-      data?: Record<string, unknown>;
-      name: string;
-      type: string;
-    } = {
-      type: "textDirective",
-      name: "prompt-style",
-      attributes: { background: "green", color: "blue" },
-      children: [{ type: "text", value: "styled" }],
-    };
-    const tree = { type: "root", children: [directive] };
-
-    promptStyleDirectiveRenderer()(tree);
-
-    expect(directive.data).toEqual({
-      hName: "span",
-      hProperties: {
-        dataPromptBackgroundColor: "green",
-        dataPromptStyle: "true",
-        dataPromptTextColor: "blue",
-      },
+  it("registers the prompt style syntax as an inline XMarkdown extension", () => {
+    expect(promptStyleXMarkdownExtensions).toHaveLength(1);
+    expect(promptStyleXMarkdownExtensions[0]).toMatchObject({
+      level: "inline",
+      name: "promptStyle",
     });
-  });
-
-  it("does not render unsupported directive values as styles", () => {
-    const directive = {
-      type: "textDirective",
-      name: "prompt-style",
-      attributes: { background: "url(javascript:alert(1))", color: "unknown" },
-      children: [{ type: "text", value: "plain" }],
-    };
-    const tree = { type: "root", children: [directive] };
-
-    promptStyleDirectiveRenderer()(tree);
-
-    expect(directive).not.toHaveProperty("data");
   });
 });
