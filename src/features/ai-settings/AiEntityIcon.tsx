@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Bot, Check, Search, Server, X } from "lucide-react";
+import { Bot, Check, Search, Server } from "lucide-react";
 import { Dialog } from "radix-ui";
 
 import {
+  ElementButton as Button,
   Select,
   SelectContent,
   SelectItem,
@@ -223,17 +224,17 @@ export function AiIconField({
           </SelectContent>
         </Select>
         {source === "lobe" && (
-          <button
-            className="button button--secondary ai-icon-field__lobe-trigger"
-            type="button"
+          <Button
+            className="settings-action settings-action--quiet ai-icon-field__lobe-trigger"
             onClick={() => setLobePickerOpen(true)}
           >
             <AiIconName icon={value} kind="model">{value?.value || "选择图标"}</AiIconName>
-          </button>
+          </Button>
         )}
       </div>
       {source === "url" && (
         <input
+          className="settings-field-control"
           maxLength={2048}
           placeholder="https://example.com/icon.svg"
           type="url"
@@ -304,8 +305,8 @@ function LobeIconPickerDialog({
                 已读取当前安装版本中的全部 {lobeIconOptions.length} 个彩色品牌图标。
               </Dialog.Description>
             </div>
-            <Dialog.Close className="icon-button" aria-label="关闭">
-              <X size={16} />
+            <Dialog.Close className="el-button el-button--small settings-action settings-action--quiet">
+              关闭
             </Dialog.Close>
           </div>
           <label className="search-field lobe-icon-dialog__search">
@@ -348,7 +349,7 @@ function LobeIconPickerDialog({
           </div>
           <div className="lobe-icon-dialog__footer">
             <span>{filteredIcons.length} 个结果</span>
-            <Dialog.Close className="button button--secondary">取消</Dialog.Close>
+            <Dialog.Close className="el-button settings-action settings-action--quiet">取消</Dialog.Close>
           </div>
         </Dialog.Content>
       </Dialog.Portal>

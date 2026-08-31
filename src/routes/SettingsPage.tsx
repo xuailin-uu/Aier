@@ -1,7 +1,5 @@
 import {
   ArrowLeft,
-  Check,
-  ChevronDown,
   Cpu,
   Monitor,
   Moon,
@@ -12,8 +10,17 @@ import {
   Sun,
   type LucideIcon,
 } from "lucide-react";
-import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
+import { Outlet, useLocation, useNavigate } from "react-router-dom";
 
+import "element-theme-default/lib/button.css";
+import "element-theme-default/lib/card.css";
+import "element-theme-default/lib/radio.css";
+
+import {
+  ElementButton as Button,
+  ElementCard as Card,
+  ElementRadio as Radio,
+} from "../components/ui";
 import { routeLabels } from "../lib/workspace-navigation";
 import {
   useUiStore,
@@ -61,7 +68,7 @@ const navigationLayoutOptions: readonly NavigationLayoutOption[] = [
   {
     value: "vertical",
     label: "垂直功能区",
-    description: "在窗口左侧展开功能分组，可折叠为图标栏。",
+    description: "在窗口左侧完整显示功能分组与工具入口。",
     icon: PanelLeft,
   },
   {
@@ -72,13 +79,25 @@ const navigationLayoutOptions: readonly NavigationLayoutOption[] = [
   },
 ];
 
-function settingsLinkClass({ isActive }: { isActive: boolean }): string {
-  return isActive ? "settings-navigation__item is-active" : "settings-navigation__item";
-}
+const settingsNavigationGroups = [
+  {
+    label: "通用",
+    items: [
+      { icon: Paintbrush, label: "外观", path: "/settings/appearance" },
+    ],
+  },
+  {
+    label: "AI",
+    items: [
+      { icon: ServerCog, label: "模型供应商", path: "/settings/ai/providers" },
+      { icon: Cpu, label: "模型池", path: "/settings/ai/models" },
+    ],
+  },
+] as const;
 
 export function SettingsPage() {
   const location = useLocation();
-  const aiExpanded = location.pathname.startsWith("/settings/ai/");
+  const navigate = useNavigate();
   const lastWorkPath = useWorkspaceTabsStore((state) => state.lastWorkPath);
   const returnLabel = routeLabels.get(lastWorkPath) ?? "上一工作页面";
 
@@ -87,45 +106,46 @@ export function SettingsPage() {
       <section className="settings-layout" aria-label="系统自定义设置">
         <aside className="settings-navigation">
           <header className="settings-navigation__header">
-            <Link
+            <Button
               className="settings-navigation__back"
-              to={lastWorkPath}
-              aria-label={`返回${returnLabel}`}
-              title={`返回${returnLabel}`}
+              type="text"
+              onClick={() => navigate(lastWorkPath)}
             >
               <ArrowLeft size={16} aria-hidden="true" />
-            </Link>
-            <h1>设置</h1>
-          </header>
-          <p className="settings-navigation__label">设置项</p>
-          <nav aria-label="设置分类">
-            <NavLink className={settingsLinkClass} to="/settings/appearance">
-              <Paintbrush size={16} aria-hidden="true" />
-              <span>外观</span>
-            </NavLink>
-            <div className="settings-navigation__group">
-              <div
-                className={
-                  aiExpanded
-                    ? "settings-navigation__group-title is-active"
-                    : "settings-navigation__group-title"
-                }
-              >
-                <Cpu size={16} aria-hidden="true" />
-                <span>AI</span>
-                <ChevronDown size={14} aria-hidden="true" />
-              </div>
-              <div className="settings-navigation__children">
-                <NavLink className={settingsLinkClass} to="/settings/ai/providers">
-                  <ServerCog size={15} aria-hidden="true" />
-                  <span>模型供应商</span>
-                </NavLink>
-                <NavLink className={settingsLinkClass} to="/settings/ai/models">
-                  <Cpu size={15} aria-hidden="true" />
-                  <span>模型池</span>
-                </NavLink>
-              </div>
+              返回
+            </Button>
+            <div>
+              <h1>设置</h1>
+              <span>{returnLabel}</span>
             </div>
+          </header>
+          <nav className="settings-navigation__menu" aria-label="设置分类">
+            {settingsNavigationGroups.map((group) => (
+              <div className="settings-navigation__group" key={group.label}>
+                <p className="settings-navigation__label">{group.label}</p>
+                <div className="settings-navigation__items">
+                  {group.items.map((item) => {
+                    const isActive = location.pathname === item.path;
+
+                    return (
+                      <Button
+                        className={
+                          isActive
+                            ? "settings-navigation__item is-active"
+                            : "settings-navigation__item"
+                        }
+                        key={item.path}
+                        type="text"
+                        onClick={() => navigate(item.path)}
+                      >
+                        <item.icon size={16} aria-hidden="true" />
+                        {item.label}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </nav>
         </aside>
 
@@ -150,22 +170,27 @@ export function AppearanceSettingsPage() {
         <p>主题与功能区布局会立即应用，并在下次启动时继续使用。</p>
       </div>
 
-      <div className="appearance-setting-group" aria-labelledby="theme-setting-heading">
-        <div className="appearance-setting-group__heading">
-          <h3 id="theme-setting-heading">界面主题</h3>
-          <p>选择跟随系统，或固定使用浅色、深色模式。</p>
-        </div>
+      <Card
+        className="appearance-setting-card"
+        bodyStyle={{ padding: "var(--space-4)" }}
+        header={(
+          <div className="appearance-setting-group__heading">
+            <h3 id="theme-setting-heading">界面主题</h3>
+            <p>选择跟随系统，或固定使用浅色、深色模式。</p>
+          </div>
+        )}
+      >
         <div className="theme-options" role="group" aria-label="界面主题">
           {themeOptions.map((option) => {
             const isSelected = theme === option.value;
 
             return (
-              <button
+              <Radio
+                checked={isSelected}
                 className={isSelected ? "theme-option is-selected" : "theme-option"}
-                type="button"
-                aria-pressed={isSelected}
-                onClick={() => setTheme(option.value)}
                 key={option.value}
+                value={option.value}
+                onChange={() => setTheme(option.value)}
               >
                 <span className="theme-option__icon" aria-hidden="true">
                   <option.icon size={18} />
@@ -174,31 +199,33 @@ export function AppearanceSettingsPage() {
                   <strong>{option.label}</strong>
                   <span>{option.description}</span>
                 </span>
-                {isSelected && (
-                  <Check className="theme-option__check" size={16} aria-hidden="true" />
-                )}
-              </button>
+              </Radio>
             );
           })}
         </div>
-      </div>
+      </Card>
 
-      <div className="appearance-setting-group" aria-labelledby="navigation-layout-heading">
-        <div className="appearance-setting-group__heading">
-          <h3 id="navigation-layout-heading">功能区布局</h3>
-          <p>垂直与水平布局使用同一组功能入口和已打开标签页。</p>
-        </div>
+      <Card
+        className="appearance-setting-card"
+        bodyStyle={{ padding: "var(--space-4)" }}
+        header={(
+          <div className="appearance-setting-group__heading">
+            <h3 id="navigation-layout-heading">功能区布局</h3>
+            <p>垂直与水平布局使用同一组功能入口和已打开标签页。</p>
+          </div>
+        )}
+      >
         <div className="layout-options" role="group" aria-label="功能区布局">
           {navigationLayoutOptions.map((option) => {
             const isSelected = navigationLayout === option.value;
 
             return (
-              <button
+              <Radio
+                checked={isSelected}
                 className={isSelected ? "theme-option is-selected" : "theme-option"}
-                type="button"
-                aria-pressed={isSelected}
-                onClick={() => setNavigationLayout(option.value)}
                 key={option.value}
+                value={option.value}
+                onChange={() => setNavigationLayout(option.value)}
               >
                 <span className="theme-option__icon" aria-hidden="true">
                   <option.icon size={18} />
@@ -207,14 +234,11 @@ export function AppearanceSettingsPage() {
                   <strong>{option.label}</strong>
                   <span>{option.description}</span>
                 </span>
-                {isSelected && (
-                  <Check className="theme-option__check" size={16} aria-hidden="true" />
-                )}
-              </button>
+              </Radio>
             );
           })}
         </div>
-      </div>
+      </Card>
     </section>
   );
 }

@@ -1,8 +1,11 @@
 import { useMemo, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { CheckCircle2, LoaderCircle, Plus, Search, X } from "lucide-react";
+import { LoaderCircle, Plus, Search, Trash2 } from "lucide-react";
 import { Dialog } from "radix-ui";
 
+import {
+  ElementButton as Button,
+} from "../../components/ui";
 import type { AiModel, AiProvider, RemoteAiModel } from "../../lib/ipc/bindings";
 import { AiIconName } from "./AiEntityIcon";
 import { errorMessage } from "./ipc";
@@ -104,16 +107,24 @@ export function RemoteModelDialog({
                 添加时先按文本模型进入模型池，可在模型池继续配置与测试。
               </Dialog.Description>
             </div>
-            <Dialog.Close className="icon-button" aria-label="关闭"><X size={16} /></Dialog.Close>
+            <Dialog.Close className="el-button el-button--small settings-action settings-action--quiet">
+              关闭
+            </Dialog.Close>
           </div>
           <label className="search-field">
             <Search size={15} aria-hidden="true" />
             <input aria-label="搜索远端模型" placeholder="搜索模型 ID" value={search} onChange={(event) => setSearch(event.target.value)} />
           </label>
           {actionError && (
-            <div className="settings-notice settings-notice--error remote-model-dialog__notice" role="alert">
-              <span>{actionError}</span>
-              <button className="icon-button" type="button" aria-label="关闭提示" onClick={() => setActionError(null)}><X size={14} /></button>
+            <div className="settings-notice-row remote-model-dialog__notice" role="alert">
+              <p className="settings-notice settings-notice--error" key={actionError}>{actionError}</p>
+              <Button
+                className="settings-action settings-action--quiet"
+                size="small"
+                onClick={() => setActionError(null)}
+              >
+                关闭
+              </Button>
             </div>
           )}
           <div className="remote-model-list" ref={setScrollElement}>
@@ -132,21 +143,25 @@ export function RemoteModelDialog({
                         <code title={remote.id}>{remote.id}</code>
                       </AiIconName>
                       {configured ? (
-                        <button
-                          className="button button--quiet remote-model-row__added"
-                          type="button"
+                        <Button
+                          className="settings-action settings-action--delete remote-model-row__added"
                           disabled={pendingModelId !== null}
-                          title="从模型池移除"
+                          size="small"
                           onClick={() => void removeModel(configured)}
                         >
-                          {isPending ? <LoaderCircle className="is-spinning" size={14} /> : <CheckCircle2 size={14} />}
+                          {isPending ? <LoaderCircle className="is-spinning" size={14} /> : <Trash2 size={14} />}
                           {isPending ? "移除中" : "已添加 · 点击移除"}
-                        </button>
+                        </Button>
                       ) : (
-                        <button className="button button--quiet" type="button" disabled={pendingModelId !== null} onClick={() => void addModel(remote.id)}>
+                        <Button
+                          className="settings-action settings-action--quiet"
+                          disabled={pendingModelId !== null}
+                          size="small"
+                          onClick={() => void addModel(remote.id)}
+                        >
                           {isPending ? <LoaderCircle className="is-spinning" size={14} /> : <Plus size={14} />}
                           {isPending ? "添加中" : "添加模型"}
-                        </button>
+                        </Button>
                       )}
                     </div>
                   );
@@ -155,8 +170,12 @@ export function RemoteModelDialog({
             )}
           </div>
           <div className="dialog-actions">
-            <Dialog.Close className="button button--secondary">关闭</Dialog.Close>
-            {onGoToPool && <button className="button button--primary" type="button" onClick={onGoToPool}>前往模型池</button>}
+            <Dialog.Close className="el-button settings-action settings-action--quiet">关闭</Dialog.Close>
+            {onGoToPool && (
+              <Button className="settings-action settings-action--primary" onClick={onGoToPool}>
+                前往模型池
+              </Button>
+            )}
           </div>
         </Dialog.Content>
       </Dialog.Portal>

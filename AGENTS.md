@@ -20,12 +20,16 @@
 
 - pnpm 是唯一包管理器；仅允许根目录 `pnpm-lock.yaml`，禁止 npm/npx/Yarn/Bun、其他锁文件及混合来源的 `node_modules`。
 - `node_modules/` 仅由锁定版本 pnpm 生成，禁止提交、复制或手改；依赖变更必须有任务理由并提交匹配锁文件。
+- 同一工作区的依赖安装、检查与构建必须全程使用同一操作系统环境、同一 Node/pnpm 可执行文件和同一 pnpm store；禁止在 Windows CMD 与 WSL 之间复用或交替修改 `node_modules/`。WSL 环境只可生成该环境下的前端验证产物；Windows 桌面发行产物必须将仓库置于 Windows 文件系统，并在 Windows CMD 中从锁文件安装后全程使用同一套 Windows Node/pnpm 构建。
 - TypeScript 必须 strict，禁止无理由 `any`、`@ts-ignore` 和手写 Rust DTO；重型功能按需加载，长列表虚拟化。
 - Zustand 只存跨页面 UI 状态，TanStack Query 管后端数据；终端正文、日志流不得进入全局 React state。
 - UI 只使用 `DESIGN.md` 语义令牌并支持 Light/Dark/System；禁止硬编码主题色或混用间距、圆角、阴影体系。
 - 实现任何前端组件前，必须先检索项目已有组件与下列组件库并优先复用；基础组件按 [shadcn/ui](https://ui.shadcn.com/docs/components) → [Kibo UI](https://www.kibo-ui.com/) → [Chánh Đại Components](https://chanhdai.com/components/elastic-slider) 的顺序评估，AI 场景同时优先检索 [AI SDK Elements](https://elements.ai-sdk.dev/components)。
+- 设置页面的基础控件优先使用 [Element React](https://elemefe.github.io/element-react/#/zh-CN/quick-start)，此优先级高于设置场景中的 shadcn/ui；仅可使用与当前 React 版本兼容的 Element 组件，仍依赖 legacy context、`findDOMNode` 或旧式挂载 API 的组件必须保留现有兼容实现，并在代码中收敛为同一套设置页样式。
 - 若现有组件与上述组件库均无合适实现，必须先向用户说明检索结果、复用受阻原因和拟手写方案，获得明确确认后方可手写组件；不得以临时占位、自建近似组件或复制改名绕过确认。
 - 用户对具体样式的修改意见优先于组件库默认样式、项目既有样式和其他视觉约定；复用第三方组件时允许按用户意见覆盖其样式，但必须保留可访问性、交互语义和必要状态反馈。
+- 设置页面不得直接沿用 Element 默认蓝色主题；必须在页面边界内使用 `DESIGN.md` 语义令牌覆盖，并完整适配 Light/Dark/System。设置页以黑、白、灰为主，蓝色仅用于必要的编辑、焦点或信息语义；主要操作在设置页使用中性高对比样式，作为“主要按钮默认蓝色”规则的场景例外。
+- 设置页左侧功能区固定使用 `--sidebar-width` 与外部垂直功能区等宽，不提供折叠态；菜单采用扁平分组结构，浅色模式悬停背景必须通过设置页语义令牌映射为 `#eceaed`，深色模式使用对应的中性深灰令牌。
 - “状态栏”默认指 `AppShell` 底部的全局 `bottom-status-bar`；页面状态与页面级快捷控件应分别进入其左、右插槽，不得在功能页面内部重复创建底部状态栏。全局状态栏右侧禁止显示功能页面名称或路由名，必须改为当前功能可操作、可判断的实时状态（如编辑器行列、编码、换行符、选择范围或视图快捷控件）；没有有效状态时保持为空，不得用占位文本撑开布局。
 - 组件样式必须限定在组件边界内，检查全局选择器、继承、层叠顺序和 specificity，避免与全局样式冲突或被其意外覆盖；新增或修改组件必须逐项适配 Light/Dark/System 以及 hover、focus-visible、active、disabled 等状态。
 - 图标优先从 [Lucide](https://lucide.dev/icons/) 和 [IconPark](https://iconpark.oceanengine.com/official) 选择，SVG 应尽可能简洁、直观并保持统一的尺寸、线宽和视觉重量；无合适图标时再提出自绘方案并遵守手写组件确认规则。

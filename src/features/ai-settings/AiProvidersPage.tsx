@@ -8,12 +8,12 @@ import {
   Plus,
   ServerCog,
   Trash2,
-  X,
 } from "lucide-react";
 import { AlertDialog, Dialog } from "radix-ui";
 import { useNavigate } from "react-router-dom";
 
 import {
+  ElementButton as Button,
   Select,
   SelectContent,
   SelectItem,
@@ -154,18 +154,25 @@ export function AiProvidersPage() {
           <h2 id="providers-heading">模型供应商</h2>
           <p>管理 OpenAI 或 Anthropic 接口。API Key 使用当前 Windows 用户安全保护。</p>
         </div>
-        <button className="button button--primary" type="button" onClick={() => setEditingProvider("new")}>
+        <Button
+          className="settings-action settings-action--primary"
+          onClick={() => setEditingProvider("new")}
+        >
           <Plus size={15} aria-hidden="true" />
           新增供应商
-        </button>
+        </Button>
       </header>
 
       {notice && (
-        <div className="settings-notice settings-notice--error" role="alert">
-          <span>{notice}</span>
-          <button className="icon-button" type="button" aria-label="关闭提示" onClick={() => setNotice(null)}>
-            <X size={14} />
-          </button>
+        <div className="settings-notice-row" role="alert">
+          <p className="settings-notice settings-notice--error" key={notice}>{notice}</p>
+          <Button
+            className="settings-action settings-action--quiet"
+            size="small"
+            onClick={() => setNotice(null)}
+          >
+            关闭
+          </Button>
         </div>
       )}
 
@@ -178,9 +185,12 @@ export function AiProvidersPage() {
           <ServerCog size={28} aria-hidden="true" />
           <h3>尚未配置模型供应商</h3>
           <p>先添加 API 根地址和密钥，再获取远端模型列表。</p>
-          <button className="button button--primary" type="button" onClick={() => setEditingProvider("new")}>
+          <Button
+            className="settings-action settings-action--primary"
+            onClick={() => setEditingProvider("new")}
+          >
             <Plus size={15} />新增供应商
-          </button>
+          </Button>
         </div>
       ) : (
         <div className="settings-table-wrap">
@@ -208,20 +218,37 @@ export function AiProvidersPage() {
                     <td>{provider.apiFormat === "responses" ? "Responses" : provider.apiFormat === "anthropicMessages" ? "Anthropic Messages" : "Chat Completions"}</td>
                     <td>{provider.modelCount}</td>
                     <td>
-                      <span className="status-chip status-chip--success"><KeyRound size={12} />已保存</span>
+                      <span className="settings-status">
+                        <KeyRound size={12} />已保存
+                      </span>
                     </td>
                     <td>
                       <div className="row-actions">
-                        <button className="button button--quiet" type="button" disabled={busy} onClick={() => void fetchModels(provider)}>
+                        <Button
+                          className="settings-action settings-action--quiet"
+                          disabled={busy}
+                          size="small"
+                          onClick={() => void fetchModels(provider)}
+                        >
                           {busy && catalogLoading?.id === provider.id ? <LoaderCircle className="is-spinning" size={14} /> : <Download size={14} />}
                           获取模型
-                        </button>
-                        <button className="icon-button" type="button" aria-label={`编辑 ${provider.name}`} disabled={busy} onClick={() => setEditingProvider(provider)}>
-                          <Pencil size={14} />
-                        </button>
-                        <button className="icon-button icon-button--destructive" type="button" aria-label={`删除 ${provider.name}`} disabled={busy} onClick={() => void previewDelete(provider)}>
-                          <Trash2 size={14} />
-                        </button>
+                        </Button>
+                        <Button
+                          className="settings-action settings-action--edit"
+                          disabled={busy}
+                          size="small"
+                          onClick={() => setEditingProvider(provider)}
+                        >
+                          <Pencil size={14} />编辑
+                        </Button>
+                        <Button
+                          className="settings-action settings-action--delete"
+                          disabled={busy}
+                          size="small"
+                          onClick={() => void previewDelete(provider)}
+                        >
+                          <Trash2 size={14} />删除
+                        </Button>
                       </div>
                     </td>
                   </tr>
@@ -266,10 +293,15 @@ export function AiProvidersPage() {
                 </AiIconName>
               )}
               及其 {deletePreview?.modelCount ?? 0} 个模型配置。此操作无法撤销。
-              </AlertDialog.Description>
+            </AlertDialog.Description>
             <div className="dialog-actions">
-              <AlertDialog.Cancel className="button button--secondary">取消</AlertDialog.Cancel>
-              <AlertDialog.Action className="button button--destructive" onClick={() => void confirmDelete()}>
+              <AlertDialog.Cancel className="el-button settings-action settings-action--quiet">
+                取消
+              </AlertDialog.Cancel>
+              <AlertDialog.Action
+                className="el-button settings-action settings-action--delete"
+                onClick={() => void confirmDelete()}
+              >
                 确认删除
               </AlertDialog.Action>
             </div>
@@ -343,19 +375,41 @@ function ProviderDialog({
                 <Dialog.Title>{existing ? "编辑供应商" : "新增供应商"}</Dialog.Title>
                 <Dialog.Description>系统按根地址和所选协议固定拼接模型列表与生成端点。</Dialog.Description>
               </div>
-              <Dialog.Close className="icon-button" aria-label="关闭"><X size={16} /></Dialog.Close>
+              <Dialog.Close className="el-button el-button--small settings-action settings-action--quiet">
+                关闭
+              </Dialog.Close>
             </div>
             <div className="settings-form-grid">
               <label className="field-label">供应商名称<span className="field-required">必填</span>
-                <input autoFocus maxLength={80} value={name} onChange={(event) => setName(event.target.value)} />
+                <input
+                  autoFocus
+                  className="settings-field-control"
+                  maxLength={80}
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                />
               </label>
               <AiIconField label="供应商图标" value={icon} onChange={setIcon} />
               <label className="field-label settings-form-grid__wide">API 根地址<span className="field-required">必填</span>
-                <input type="url" maxLength={2048} placeholder="https://api.example.com/v1" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
+                <input
+                  className="settings-field-control"
+                  type="url"
+                  maxLength={2048}
+                  placeholder="https://api.example.com/v1"
+                  value={baseUrl}
+                  onChange={(event) => setBaseUrl(event.target.value)}
+                />
                 <small>{apiFormat === "anthropicMessages" ? "Anthropic 根地址须包含版本；DeepSeek 请填 https://api.deepseek.com/anthropic/v1。" : "仅允许 HTTPS；localhost/回环地址可使用 HTTP。"}</small>
               </label>
               <label className="field-label settings-form-grid__wide">API Key<span className="field-required">{existing ? "留空保持不变" : "必填"}</span>
-                <input type="password" autoComplete="off" maxLength={16384} value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
+                <input
+                  className="settings-field-control"
+                  type="password"
+                  autoComplete="off"
+                  maxLength={16384}
+                  value={apiKey}
+                  onChange={(event) => setApiKey(event.target.value)}
+                />
               </label>
               <div className="field-label settings-form-grid__wide"><span>API 格式</span>
                 <Select value={apiFormat} onValueChange={(value) => setApiFormat(value as AiApiFormat)}>
@@ -368,13 +422,24 @@ function ProviderDialog({
                 </Select>
               </div>
             </div>
-            {error && <p className="form-error" role="alert">{error}</p>}
+            {error && (
+              <p className="form-error" key={error} role="alert">{error}</p>
+            )}
             <div className="dialog-actions">
-              <Dialog.Close className="button button--secondary" disabled={submitting}>取消</Dialog.Close>
-              <button className="button button--primary" type="submit" disabled={submitting}>
+              <Dialog.Close
+                className="el-button settings-action settings-action--quiet"
+                disabled={submitting}
+              >
+                取消
+              </Dialog.Close>
+              <Button
+                className="settings-action settings-action--primary"
+                disabled={submitting}
+                nativeType="submit"
+              >
                 {submitting && <LoaderCircle className="is-spinning" size={14} />}
                 保存
-              </button>
+              </Button>
             </div>
           </form>
         </Dialog.Content>

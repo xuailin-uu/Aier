@@ -2,6 +2,7 @@ export * from "./ContextMenu";
 export * from "./ConfirmDialog";
 export * from "./CopyButton";
 export * from "./DropdownMenu";
+export * from "./Element";
 export * from "./NavigationMenu";
 export * from "./Popover";
 export * from "./Resizable";

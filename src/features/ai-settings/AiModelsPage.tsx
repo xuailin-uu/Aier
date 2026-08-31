@@ -31,7 +31,6 @@ import {
   Search,
   Star,
   Trash2,
-  X,
   Zap,
 } from "lucide-react";
 import { AlertDialog, Dialog } from "radix-ui";
@@ -45,6 +44,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
+  ElementButton as Button,
   Select,
   SelectContent,
   SelectItem,
@@ -298,7 +298,7 @@ export function AiModelsPage() {
         </div>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button className="button button--primary" type="button" disabled={providers.length === 0} title={providers.length ? undefined : "请先添加模型供应商"}>
+            <button className="el-button settings-action settings-action--primary" type="button" disabled={providers.length === 0} title={providers.length ? undefined : "请先添加模型供应商"}>
               <Plus size={15} aria-hidden="true" />新增模型<ChevronDown size={14} aria-hidden="true" />
             </button>
           </DropdownMenuTrigger>
@@ -317,9 +317,15 @@ export function AiModelsPage() {
       </header>
 
       {notice && (
-        <div className="settings-notice settings-notice--error" role="alert">
-          <span>{notice}</span>
-          <button className="icon-button" type="button" aria-label="关闭提示" onClick={() => setNotice(null)}><X size={14} /></button>
+        <div className="settings-notice-row" role="alert">
+          <p className="settings-notice settings-notice--error" key={notice}>{notice}</p>
+          <Button
+            className="settings-action settings-action--quiet"
+            size="small"
+            onClick={() => setNotice(null)}
+          >
+            关闭
+          </Button>
         </div>
       )}
 
@@ -410,8 +416,15 @@ export function AiModelsPage() {
               ，不会删除供应商或远端模型。
             </AlertDialog.Description>
             <div className="dialog-actions">
-              <AlertDialog.Cancel className="button button--secondary">取消</AlertDialog.Cancel>
-              <AlertDialog.Action className="button button--destructive" onClick={() => void confirmDelete()}>确认删除</AlertDialog.Action>
+              <AlertDialog.Cancel className="el-button settings-action settings-action--quiet">
+                取消
+              </AlertDialog.Cancel>
+              <AlertDialog.Action
+                className="el-button settings-action settings-action--delete"
+                onClick={() => void confirmDelete()}
+              >
+                确认删除
+              </AlertDialog.Action>
             </div>
           </AlertDialog.Content>
         </AlertDialog.Portal>
@@ -473,18 +486,53 @@ function SortableModelRow({ model, disabled, testing, onTest, onMakeDefault, onE
       <td className="model-name-cell"><strong><AiIconName icon={model.icon ?? model.providerIcon} kind="model">{model.displayName}</AiIconName></strong><small title={model.modelId}>{model.modelId}</small></td>
       <td>
         <div className="model-badges">
-          <span className="status-chip">{categoryLabels[model.category]}</span>
-          {model.isDefault && <span className="status-chip status-chip--primary"><Star size={11} />{purposeLabels[model.purpose]}默认</span>}
+          <span className="settings-status">{categoryLabels[model.category]}</span>
+          {model.isDefault && (
+            <span className="settings-status settings-status--default">
+              <Star size={11} />{purposeLabels[model.purpose]}默认
+            </span>
+          )}
         </div>
       </td>
       <td><AiIconName icon={model.providerIcon} kind="provider">{model.providerName}</AiIconName></td>
       <td><time className="settings-table__timestamp" dateTime={model.updatedAt} title={model.updatedAt}>{formatUpdatedAt(model.updatedAt)}</time></td>
       <td>
         <div className="row-actions">
-          {model.purpose === "chat" && <button className="button button--quiet" type="button" disabled={disabled} onClick={onTest}>{testing ? <LoaderCircle className="is-spinning" size={14} /> : <Zap size={14} />}{testing ? "测试中…" : "测试"}</button>}
-          <button className="button button--quiet" type="button" disabled={disabled || model.isDefault} onClick={onMakeDefault}><Star size={14} />设为默认</button>
-          <button className="icon-button" type="button" aria-label={`编辑 ${model.displayName}`} disabled={disabled} onClick={onEdit}><Pencil size={14} /></button>
-          <button className="icon-button icon-button--destructive" type="button" aria-label={`删除 ${model.displayName}`} disabled={disabled} onClick={onDelete}><Trash2 size={14} /></button>
+          {model.purpose === "chat" && (
+            <Button
+              className="settings-action settings-action--quiet"
+              disabled={disabled}
+              size="small"
+              onClick={onTest}
+            >
+              {testing ? <LoaderCircle className="is-spinning" size={14} /> : <Zap size={14} />}
+              {testing ? "测试中…" : "测试"}
+            </Button>
+          )}
+          <Button
+            className="settings-action settings-action--quiet"
+            disabled={disabled || model.isDefault}
+            size="small"
+            onClick={onMakeDefault}
+          >
+            <Star size={14} />设为默认
+          </Button>
+          <Button
+            className="settings-action settings-action--edit"
+            disabled={disabled}
+            size="small"
+            onClick={onEdit}
+          >
+            <Pencil size={14} />编辑
+          </Button>
+          <Button
+            className="settings-action settings-action--delete"
+            disabled={disabled}
+            size="small"
+            onClick={onDelete}
+          >
+            <Trash2 size={14} />删除
+          </Button>
         </div>
       </td>
     </tr>
@@ -577,7 +625,9 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
           <form noValidate onSubmit={(event) => void submit(event)}>
             <div className="dialog-heading">
               <div><Dialog.Title>{existing ? "编辑模型" : "新增模型"}</Dialog.Title><Dialog.Description>模型 ID 用于真实请求，显示名称用于前台切换。</Dialog.Description></div>
-              <Dialog.Close className="icon-button" aria-label="关闭"><X size={16} /></Dialog.Close>
+              <Dialog.Close className="el-button el-button--small settings-action settings-action--quiet">
+                关闭
+              </Dialog.Close>
             </div>
             <section className="model-form-section">
               <h3>基础信息</h3>
@@ -598,14 +648,32 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                     </SelectContent>
                   </Select>
                 </div>
-                <label className="field-label">真实模型 ID<input maxLength={256} value={modelId} onChange={(event) => { setModelId(event.target.value); if (!displayName) setDisplayName(event.target.value); }} /></label>
-                <label className="field-label">显示名称<input maxLength={120} value={displayName} onChange={(event) => setDisplayName(event.target.value)} /></label>
+                <label className="field-label">真实模型 ID
+                  <input
+                    className="settings-field-control"
+                    maxLength={256}
+                    value={modelId}
+                    onChange={(event) => {
+                      const nextValue = event.target.value;
+                      setModelId(nextValue);
+                      if (!displayName) setDisplayName(nextValue);
+                    }}
+                  />
+                </label>
+                <label className="field-label">显示名称
+                  <input
+                    className="settings-field-control"
+                    maxLength={120}
+                    value={displayName}
+                    onChange={(event) => setDisplayName(event.target.value)}
+                  />
+                </label>
                 <AiIconField label="模型图标" value={icon} onChange={setIcon} />
                 <label className="checkbox-field settings-form-grid__wide"><input type="checkbox" checked={isDefault} onChange={(event) => setIsDefault(event.target.checked)} /><span>设为“{purposeLabels[categoryPurpose(category)]}”场景默认模型</span></label>
               </div>
             </section>
 
-            {category === "embedding" && <section className="model-form-section"><h3>向量配置</h3><label className="field-label">支持的维度列表<input placeholder="例如：768, 1024, 1536" value={dimensions} onChange={(event) => setDimensions(event.target.value)} /><small>正整数，以逗号分隔；保存时排序并去重，最多 64 项。</small></label></section>}
+            {category === "embedding" && <section className="model-form-section"><h3>向量配置</h3><label className="field-label">支持的维度列表<input className="settings-field-control" placeholder="例如：768, 1024, 1536" value={dimensions} onChange={(event) => setDimensions(event.target.value)} /><small>正整数，以逗号分隔；保存时排序并去重，最多 64 项。</small></label></section>}
 
             {isTextLike && (
               <>
@@ -635,7 +703,14 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                       <h3>extra_body 参数</h3>
                       <p>当前协议：{selectedProtocol === "responses" ? "Responses" : selectedProtocol === "anthropicMessages" ? "Anthropic Messages" : "Chat Completions"}。支持类型化 Object/Array 与最多 4 层嵌套，配置值会直接加入请求并覆盖同名标准字段。</p>
                     </div>
-                    <button className="button button--quiet" type="button" disabled={extraBodyParameters.length >= 32} onClick={() => setExtraBodyParameters((current) => [...current, newExtraBodyParameterDraft()])}><Plus size={14} />添加参数</button>
+                    <Button
+                      className="settings-action settings-action--quiet"
+                      disabled={extraBodyParameters.length >= 32}
+                      size="small"
+                      onClick={() => setExtraBodyParameters((current) => [...current, newExtraBodyParameterDraft()])}
+                    >
+                      <Plus size={14} />添加参数
+                    </Button>
                   </div>
                   {extraBodyParameters.length === 0 ? (
                     <div className="extra-body-parameters-empty">未配置扩展参数，请按模型接口文档按需添加。</div>
@@ -667,8 +742,15 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
             )}
             <div className="dialog-actions model-dialog__actions">
               {error && <p className="form-error model-dialog__error" role="alert" aria-live="polite">{error}</p>}
-              <Dialog.Close className="button button--secondary" disabled={submitting}>取消</Dialog.Close>
-              <button className="button button--primary" type="submit" disabled={submitting}>{submitting && <LoaderCircle className="is-spinning" size={14} />}{submitting ? "保存中…" : "保存模型"}</button>
+              <Dialog.Close className="el-button settings-action settings-action--quiet" disabled={submitting}>取消</Dialog.Close>
+              <Button
+                className="settings-action settings-action--primary"
+                disabled={submitting}
+                nativeType="submit"
+              >
+                {submitting && <LoaderCircle className="is-spinning" size={14} />}
+                {submitting ? "保存中…" : "保存模型"}
+              </Button>
             </div>
           </form>
         </Dialog.Content>
@@ -678,7 +760,14 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
 }
 
 function NumberField({ label, value, onChange, min, max, step, placeholder, hint }: { label: string; value: string; onChange: (value: string) => void; min?: string; max?: string; step?: string; placeholder?: string; hint?: string }) {
-  return <label className="field-label">{label}<input type="number" min={min} max={max} step={step} placeholder={placeholder} value={value} onChange={(event) => onChange(event.target.value)} />{hint && <small>{hint}；留空使用供应商默认值。</small>}</label>;
+  const optionalInputProps = {
+    ...(min !== undefined ? { min } : {}),
+    ...(max !== undefined ? { max } : {}),
+    ...(step !== undefined ? { step } : {}),
+    ...(placeholder !== undefined ? { placeholder } : {}),
+  };
+
+  return <label className="field-label">{label}<input className="settings-field-control" type="number" {...optionalInputProps} value={value} onChange={(event) => onChange(event.target.value)} />{hint && <small>{hint}；留空使用供应商默认值。</small>}</label>;
 }
 
 function ContextWindowField({ value, unit, onChange, onUnitChange }: { value: string; unit: ContextWindowUnit; onChange: (value: string) => void; onUnitChange: (value: ContextWindowUnit) => void }) {
@@ -686,7 +775,7 @@ function ContextWindowField({ value, unit, onChange, onUnitChange }: { value: st
     <div className="field-label">
       <span>上下文窗口</span>
       <div className="number-with-unit">
-        <input aria-label="上下文窗口数值" min="0.001" step="any" placeholder="例如 128" type="number" value={value} onChange={(event) => onChange(event.target.value)} />
+        <input className="settings-field-control" min="0.001" step="any" placeholder="例如 128" type="number" value={value} onChange={(event) => onChange(event.target.value)} />
         <Select value={unit} onValueChange={(nextUnit) => onUnitChange(nextUnit as ContextWindowUnit)}>
           <SelectTrigger aria-label="上下文窗口单位"><SelectValue /></SelectTrigger>
           <SelectContent>
@@ -714,7 +803,9 @@ function TestResultDialog({ result, models, onOpenChange }: { result: AiProvider
               <Dialog.Title>模型测试成功</Dialog.Title>
               <Dialog.Description>协议请求成功并收到了可用的流式增量。</Dialog.Description>
             </div>
-            <Dialog.Close className="icon-button" aria-label="关闭"><X size={16} /></Dialog.Close>
+            <Dialog.Close className="el-button el-button--small settings-action settings-action--quiet">
+              关闭
+            </Dialog.Close>
           </div>
           <div className="test-result">
             <Check size={22} aria-hidden="true" />
@@ -726,7 +817,9 @@ function TestResultDialog({ result, models, onOpenChange }: { result: AiProvider
               <div><dt>响应</dt><dd>{result?.responseExcerpt}</dd></div>
             </dl>
           </div>
-          <div className="dialog-actions"><Dialog.Close className="button button--primary">完成</Dialog.Close></div>
+          <div className="dialog-actions">
+            <Dialog.Close className="el-button settings-action settings-action--primary">完成</Dialog.Close>
+          </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

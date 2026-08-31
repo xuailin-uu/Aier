@@ -120,6 +120,13 @@
   --sidebar-active: var(--accent);
   --sidebar-active-foreground: var(--accent-foreground);
 
+  --settings-navigation-background: var(--vertical-sidebar-background);
+  --settings-navigation-hover: #eceaed;
+  --settings-navigation-active: #e5e3e8;
+  --settings-primary: var(--foreground);
+  --settings-primary-hover: color-mix(in oklab, var(--foreground) 84%, var(--background));
+  --settings-primary-foreground: var(--background);
+
   --table-header: var(--secondary);
   --table-row-hover: var(--muted);
   --table-row-selected: var(--accent);
@@ -204,6 +211,13 @@
   --sidebar-muted: var(--muted-foreground);
   --sidebar-active: var(--accent);
   --sidebar-active-foreground: var(--accent-foreground);
+
+  --settings-navigation-background: var(--vertical-sidebar-background);
+  --settings-navigation-hover: var(--muted);
+  --settings-navigation-active: color-mix(in oklab, var(--muted) 72%, var(--foreground));
+  --settings-primary: var(--foreground);
+  --settings-primary-hover: color-mix(in oklab, var(--foreground) 84%, var(--background));
+  --settings-primary-foreground: var(--background);
 
   --table-header: var(--card);
   --table-row-hover: var(--muted);
