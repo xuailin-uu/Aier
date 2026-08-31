@@ -1,0 +1,290 @@
+import {
+  ArrowLeft,
+  ArrowRight,
+  Globe2,
+  MessageSquareText,
+  Plus,
+  RotateCw,
+  X,
+} from "lucide-react";
+import * as Tabs from "radix-ui/tabs";
+import {
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "../../components/ui";
+import type { AiModel } from "../../lib/ipc/bindings";
+import { AiTransientSideChat } from "./AiTransientSideChat";
+import {
+  commitBrowserAddress,
+  createCompanionTab,
+  maxCompanionTabs,
+  moveBrowserHistory,
+  reloadBrowserTab,
+  updateBrowserInput,
+  type BrowserCompanionTab,
+  type CompanionTab,
+  type CompanionTabKind,
+} from "./companion-panel-model";
+
+export function useAiChatCompanionTabs() {
+  const [tabs, setTabs] = useState<CompanionTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState("");
+
+  const openTab = useCallback((kind: CompanionTabKind, reuseExisting = false): boolean => {
+    if (reuseExisting) {
+      const existing = tabs.find((tab) => tab.kind === kind);
+      if (existing) {
+        setActiveTabId(existing.id);
+        return true;
+      }
+    }
+    if (tabs.length >= maxCompanionTabs) return false;
+    const id = `${kind}-${crypto.randomUUID()}`;
+    const tab = createCompanionTab(kind, id);
+    setTabs((current) => [...current, tab]);
+    setActiveTabId(id);
+    return true;
+  }, [tabs]);
+
+  const closeTab = useCallback((tabId: string) => {
+    setTabs((current) => {
+      const index = current.findIndex((tab) => tab.id === tabId);
+      if (index < 0) return current;
+      const next = current.filter((tab) => tab.id !== tabId);
+      setActiveTabId((activeId) => activeId === tabId
+        ? next[Math.min(index, next.length - 1)]?.id ?? ""
+        : activeId);
+      return next;
+    });
+  }, []);
+
+  const updateTab = useCallback((updated: CompanionTab) => {
+    setTabs((current) => current.map((tab) => tab.id === updated.id ? updated : tab));
+  }, []);
+
+  return {
+    activeTabId,
+    closeTab,
+    openTab,
+    setActiveTabId,
+    tabs,
+    updateTab,
+  };
+}
+
+type AiChatCompanionPanelProps = {
+  activeTabId: string;
+  models: AiModel[];
+  tabs: CompanionTab[];
+  onActiveTabChange: (tabId: string) => void;
+  onAddTab: (kind: CompanionTabKind) => void;
+  onCloseTab: (tabId: string) => void;
+  onUpdateTab: (tab: CompanionTab) => void;
+};
+
+export function AiChatCompanionPanel({
+  activeTabId,
+  models,
+  tabs,
+  onActiveTabChange,
+  onAddTab,
+  onCloseTab,
+  onUpdateTab,
+}: AiChatCompanionPanelProps) {
+  const tabListRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      const list = tabListRef.current;
+      const activeTab = list?.querySelector<HTMLElement>('[data-active="true"]');
+      if (!list || !activeTab) return;
+      const activeLeft = activeTab.offsetLeft;
+      const activeRight = activeLeft + activeTab.offsetWidth;
+      if (activeLeft < list.scrollLeft) {
+        list.scrollLeft = activeLeft;
+      } else if (activeRight > list.scrollLeft + list.clientWidth) {
+        list.scrollLeft = activeRight - list.clientWidth;
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeTabId, tabs.length]);
+
+  return (
+    <Tabs.Root
+      className="ai-chat-companion"
+      value={activeTabId}
+      activationMode="manual"
+      onValueChange={onActiveTabChange}
+    >
+      <header className="ai-chat-companion__tabs">
+        <Tabs.List
+          className="ai-chat-companion__tab-list"
+          aria-label="辅助内容标签页"
+          ref={tabListRef}
+        >
+          {tabs.map((tab) => (
+            <div
+              className="ai-chat-companion__tab"
+              data-active={tab.id === activeTabId ? "true" : "false"}
+              key={tab.id}
+            >
+              <Tabs.Trigger className="ai-chat-companion__tab-select" value={tab.id}>
+                {tab.kind === "browser" ? (
+                  <Globe2 size={14} aria-hidden="true" />
+                ) : (
+                  <MessageSquareText size={14} aria-hidden="true" />
+                )}
+                <span title={tab.title}>{tab.title}</span>
+              </Tabs.Trigger>
+              <button
+                className="ai-chat-companion__tab-close"
+                type="button"
+                aria-label={`关闭${tab.title}标签页`}
+                title="关闭标签页"
+                onClick={() => onCloseTab(tab.id)}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          ))}
+        </Tabs.List>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              className="ai-chat-companion__add"
+              type="button"
+              aria-label="添加辅助标签页"
+              title="添加标签页"
+            >
+              <Plus size={16} aria-hidden="true" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => onAddTab("browser")}>
+              <Globe2 size={14} aria-hidden="true" />
+              浏览器
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onAddTab("chat")}>
+              <MessageSquareText size={14} aria-hidden="true" />
+              侧边聊天
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </header>
+
+      <div className="ai-chat-companion__content">
+        {tabs.map((tab) => (
+          <Tabs.Content
+            className="ai-chat-companion__tab-content"
+            forceMount
+            key={tab.id}
+            value={tab.id}
+          >
+            {tab.kind === "browser" ? (
+              <BrowserTab tab={tab} onChange={onUpdateTab} />
+            ) : (
+              <AiTransientSideChat models={models} sessionId={tab.id} />
+            )}
+          </Tabs.Content>
+        ))}
+      </div>
+    </Tabs.Root>
+  );
+}
+
+function BrowserTab({
+  tab,
+  onChange,
+}: {
+  tab: BrowserCompanionTab;
+  onChange: (tab: CompanionTab) => void;
+}) {
+  const canGoBack = tab.browser.historyIndex > 0;
+  const canGoForward = tab.browser.historyIndex < tab.browser.history.length - 1;
+
+  const submitAddress = (event: FormEvent) => {
+    event.preventDefault();
+    onChange(commitBrowserAddress(tab, tab.browser.input));
+  };
+
+  return (
+    <section className="ai-chat-browser" aria-label={tab.title}>
+      <div className="ai-chat-browser__toolbar">
+        <div className="ai-chat-browser__navigation" aria-label="浏览器导航">
+          <button
+            type="button"
+            aria-label="后退"
+            title="后退"
+            disabled={!canGoBack}
+            onClick={() => onChange(moveBrowserHistory(tab, -1))}
+          >
+            <ArrowLeft size={16} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="前进"
+            title="前进"
+            disabled={!canGoForward}
+            onClick={() => onChange(moveBrowserHistory(tab, 1))}
+          >
+            <ArrowRight size={16} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="刷新"
+            title="刷新"
+            disabled={!tab.browser.currentUrl}
+            onClick={() => onChange(reloadBrowserTab(tab))}
+          >
+            <RotateCw size={15} aria-hidden="true" />
+          </button>
+        </div>
+        <form className="ai-chat-browser__address" onSubmit={submitAddress}>
+          <Globe2 size={14} aria-hidden="true" />
+          <label className="sr-only" htmlFor={`browser-address-${tab.id}`}>网址</label>
+          <input
+            id={`browser-address-${tab.id}`}
+            value={tab.browser.input}
+            placeholder="输入 URL"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            aria-invalid={Boolean(tab.browser.error)}
+            onChange={(event) => onChange(updateBrowserInput(tab, event.target.value))}
+            onFocus={(event) => event.currentTarget.select()}
+          />
+        </form>
+      </div>
+      {tab.browser.error && (
+        <p className="ai-chat-browser__error" role="alert">{tab.browser.error}</p>
+      )}
+      <div className="ai-chat-browser__viewport">
+        {tab.browser.currentUrl ? (
+          <iframe
+            key={`${tab.browser.currentUrl}:${tab.browser.reloadKey}`}
+            src={tab.browser.currentUrl}
+            title={`${tab.title}网页内容`}
+            referrerPolicy="no-referrer"
+            sandbox="allow-forms allow-popups allow-same-origin allow-scripts"
+          />
+        ) : (
+          <div className="ai-chat-browser__empty">
+            <Globe2 size={32} aria-hidden="true" />
+            <strong>开始浏览</strong>
+            <span>输入 URL 以打开页面</span>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

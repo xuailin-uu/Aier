@@ -37,6 +37,8 @@ export const commands = {
 	startAiChatGeneration: (request: StartAiChatGenerationRequest, onEvent: Channel<AiChatStreamEvent>) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("start_ai_chat_generation", { request, onEvent })),
 	subscribeAiChatTask: (request: SubscribeAiChatTaskRequest, onEvent: Channel<AiChatStreamEvent>) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("subscribe_ai_chat_task", { request, onEvent })),
 	cancelAiChatTask: (request: CancelAiChatTaskRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("cancel_ai_chat_task", { request })),
+	startAiTransientChat: (request: StartAiTransientChatRequest, onEvent: Channel<AiTransientChatStreamEvent>) => typedError<AiTransientChatTask, AppErrorDto>(__TAURI_INVOKE("start_ai_transient_chat", { request, onEvent })),
+	cancelAiTransientChat: (request: CancelAiTransientChatRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("cancel_ai_transient_chat", { request })),
 	listEnvironmentVariables: () => typedError<EnvironmentVariableSnapshot, AppErrorDto>(__TAURI_INVOKE("list_environment_variables")),
 	saveEnvironmentVariable: (request: SaveEnvironmentVariableRequest) => typedError<EnvironmentVariableSnapshot, AppErrorDto>(__TAURI_INVOKE("save_environment_variable", { request })),
 	deleteEnvironmentVariable: (request: DeleteEnvironmentVariableRequest) => typedError<EnvironmentVariableSnapshot, AppErrorDto>(__TAURI_INVOKE("delete_environment_variable", { request })),
@@ -387,6 +389,32 @@ export type AiProviderTestResult = {
 	responseExcerpt: string,
 };
 
+export type AiTransientChatAttachment = {
+	fileName: string,
+	mediaType: string,
+	dataBase64: string,
+};
+
+export type AiTransientChatMessage = {
+	role: AiChatRole,
+	content: string,
+	attachments?: AiTransientChatAttachment[],
+};
+
+export type AiTransientChatStreamEvent = {
+	taskId: string,
+	sessionId: string,
+	payload: AiTransientChatStreamPayload,
+};
+
+export type AiTransientChatStreamPayload = { type: "started"; task: AiTransientChatTask } | { type: "textDelta"; delta: string; snapshot: boolean } | { type: "contextTrimmed"; turns: number } | { type: "usage"; usage: AiChatUsage } | { type: "completed"; content: string; usage: AiChatUsage } | { type: "cancelled"; content: string } | { type: "failed"; code: string; message: string; retryable: boolean };
+
+export type AiTransientChatTask = {
+	taskId: string,
+	sessionId: string,
+	status: AiChatTaskStatus,
+};
+
 export type ApiKeyChange = { type: "unchanged" } | { type: "replace"; value: string };
 
 export type AppErrorDto = {
@@ -417,6 +445,10 @@ export type CalculateDirectorySizeRequest = {
 
 export type CancelAiChatTaskRequest = {
 	conversationId: string,
+};
+
+export type CancelAiTransientChatRequest = {
+	sessionId: string,
 };
 
 export type ChangeTerminalDirectoryRequest = {
@@ -1352,6 +1384,13 @@ export type StartAiChatGenerationRequest = {
 	generationKind?: AiChatGenerationKind,
 	extraBodySelections?: ExtraBodySelection[],
 	imageGenerationOptions?: AiImageGenerationOptions | null,
+};
+
+export type StartAiTransientChatRequest = {
+	sessionId: string,
+	modelConfigId: string | null,
+	messages: AiTransientChatMessage[],
+	extraBodySelections?: ExtraBodySelection[],
 };
 
 export type StartTerminalSessionRequest = {

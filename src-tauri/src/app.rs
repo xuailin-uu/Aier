@@ -15,6 +15,7 @@ use crate::infrastructure::prompt_repository::PromptRepository;
 use crate::infrastructure::quick_draft_repository::QuickDraftRepository;
 use crate::modules::ai::AiService;
 use crate::modules::ai::chat::AiChatService;
+use crate::modules::ai::transient_chat::AiTransientChatService;
 use crate::modules::environment_variables::EnvironmentVariableService;
 use crate::modules::everything::EverythingSearchService;
 use crate::modules::file_browser::FileBrowserService;
@@ -42,6 +43,7 @@ pub struct AppState {
     pub persistence: Persistence,
     pub ai: Arc<AiService>,
     pub ai_chat: AiChatService,
+    pub ai_transient_chat: AiTransientChatService,
     pub terminal: TerminalService,
     pub files: FileBrowserService,
     pub everything: EverythingSearchService,
@@ -82,6 +84,7 @@ impl AppState {
             tasks.clone(),
             blocking_slots.clone(),
         );
+        let ai_transient_chat = AiTransientChatService::new(tasks.clone(), blocking_slots.clone());
         let prompts = PromptService::new(PromptRepository::from_persistence(&persistence));
         let quick_drafts = QuickDraftService::new(
             QuickDraftRepository::from_persistence(&persistence),
@@ -91,6 +94,7 @@ impl AppState {
             persistence,
             ai,
             ai_chat,
+            ai_transient_chat,
             terminal,
             files,
             everything,
@@ -124,6 +128,7 @@ impl AppState {
         self.everything.shutdown();
         self.files.shutdown();
         self.ai_chat.shutdown();
+        self.ai_transient_chat.shutdown();
         self.ai.shutdown();
         self.terminal.shutdown();
         self.tasks.cancel_all();
@@ -134,6 +139,7 @@ impl AppState {
                 self.network.wait_for_shutdown().await;
                 self.everything.wait_for_shutdown().await;
                 self.ai_chat.wait_for_shutdown().await;
+                self.ai_transient_chat.wait_for_shutdown().await;
                 self.persistence.close().await;
             })
         });

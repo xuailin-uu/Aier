@@ -2,6 +2,7 @@ use crate::app::AppState;
 use crate::contracts::EmptyResponse;
 use crate::error::AppResult;
 use crate::modules::ai::chat::*;
+use crate::modules::ai::transient_chat::*;
 use tauri::State;
 use tauri::ipc::Channel;
 #[tauri::command]
@@ -232,4 +233,28 @@ pub async fn cancel_ai_chat_task(
         .cancel_conversation(&request.conversation_id)
         .await?;
     Ok(EmptyResponse { ok: true })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_ai_transient_chat(
+    state: State<'_, AppState>,
+    request: StartAiTransientChatRequest,
+    on_event: Channel<AiTransientChatStreamEvent>,
+) -> AppResult<AiTransientChatTask> {
+    state
+        .ai_transient_chat
+        .start(state.ai.clone(), request, on_event)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_ai_transient_chat(
+    state: State<'_, AppState>,
+    request: CancelAiTransientChatRequest,
+) -> AppResult<EmptyResponse> {
+    state
+        .ai_transient_chat
+        .cancel_session(&request.session_id)
+        .await
 }

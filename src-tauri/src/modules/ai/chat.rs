@@ -106,7 +106,7 @@ pub struct AiChatConversationPage {
     pub has_more: bool,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AiChatRole {
     User,
@@ -257,7 +257,7 @@ pub enum AiChatTaskStatus {
 }
 
 impl AiChatTaskStatus {
-    fn is_terminal(self) -> bool {
+    pub(super) fn is_terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Cancelled | Self::Failed)
     }
 }
@@ -2855,10 +2855,10 @@ struct StoredAttachment {
 }
 
 #[derive(Debug, Clone)]
-struct RequestHistoryMessage {
-    request: AiChatRequestMessage,
-    token_estimate: u64,
-    is_user: bool,
+pub(super) struct RequestHistoryMessage {
+    pub(super) request: AiChatRequestMessage,
+    pub(super) token_estimate: u64,
+    pub(super) is_user: bool,
 }
 
 async fn cancellable_chat_start<T, F>(cancellation: &CancellationToken, future: F) -> AppResult<T>
@@ -2949,7 +2949,7 @@ fn send_unsent_text(active: &ActiveChatTask) {
     send_active_unlocked(active, AiChatStreamPayload::TextDelta { delta, snapshot });
 }
 
-fn trim_to_context(
+pub(super) fn trim_to_context(
     messages: &mut Vec<RequestHistoryMessage>,
     limit: Option<u32>,
 ) -> AppResult<u32> {
@@ -2984,7 +2984,7 @@ fn trim_to_context(
     Ok(turns)
 }
 
-fn trim_one_turn(messages: &mut Vec<RequestHistoryMessage>) -> u32 {
+pub(super) fn trim_one_turn(messages: &mut Vec<RequestHistoryMessage>) -> u32 {
     if messages.len() <= 1 {
         return 0;
     }
@@ -3004,7 +3004,7 @@ fn trim_one_turn(messages: &mut Vec<RequestHistoryMessage>) -> u32 {
     removed_user
 }
 
-fn estimate_parts(parts: &[AiChatRequestPart]) -> u64 {
+pub(super) fn estimate_parts(parts: &[AiChatRequestPart]) -> u64 {
     parts
         .iter()
         .map(|part| match part {
@@ -3021,7 +3021,11 @@ fn estimate_text_tokens(text: &str) -> u64 {
         .saturating_add(8)
 }
 
-fn fill_missing_usage(usage: &mut AiStreamUsage, messages: &[RequestHistoryMessage], output: &str) {
+pub(super) fn fill_missing_usage(
+    usage: &mut AiStreamUsage,
+    messages: &[RequestHistoryMessage],
+    output: &str,
+) {
     usage.input_tokens.get_or_insert_with(|| {
         bounded_token_count(messages.iter().map(|message| message.token_estimate).sum())
     });
@@ -3086,7 +3090,7 @@ fn escape_like_pattern(value: &str) -> String {
         .replace('_', "\\_")
 }
 
-fn valid_file_name(value: &str) -> AppResult<String> {
+pub(super) fn valid_file_name(value: &str) -> AppResult<String> {
     let value = value.trim();
     if value.is_empty()
         || value.chars().count() > 255
@@ -3103,7 +3107,7 @@ fn valid_file_name(value: &str) -> AppResult<String> {
     Ok(value.to_string())
 }
 
-fn validate_attachment(
+pub(super) fn validate_attachment(
     media_type: &str,
     bytes: &[u8],
 ) -> AppResult<(AiChatAttachmentKind, String)> {
@@ -3142,7 +3146,10 @@ fn detect_image_media_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn normalized_attachment_media_type(file_name: &str, reported_media_type: &str) -> String {
+pub(super) fn normalized_attachment_media_type(
+    file_name: &str,
+    reported_media_type: &str,
+) -> String {
     let reported = reported_media_type.trim().to_ascii_lowercase();
     if matches!(
         reported.as_str(),

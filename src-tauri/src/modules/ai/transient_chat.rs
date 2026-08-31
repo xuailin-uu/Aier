@@ -1,0 +1,782 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::ipc::Channel;
+use tokio::sync::{Notify, Semaphore, watch};
+use tokio_util::sync::CancellationToken;
+
+use crate::contracts::EmptyResponse;
+use crate::error::{AppErrorDto, AppResult};
+use crate::modules::ai::chat::{
+    AiChatRole, AiChatTaskStatus, AiChatUsage, RequestHistoryMessage, estimate_parts,
+    fill_missing_usage, normalized_attachment_media_type, trim_one_turn, trim_to_context,
+    valid_file_name, validate_attachment,
+};
+use crate::modules::ai::domain::{
+    ExtraBodySelection, SemanticAiOptions, render_extra_body_with_selections,
+};
+use crate::modules::ai::service::{
+    AiChatRequestMessage, AiChatRequestPart, AiService, AiStreamResult,
+};
+use crate::tasks::{TaskRegistry, TaskState};
+
+const MAX_ACTIVE_TRANSIENT_CHATS: usize = 8;
+const MAX_TRANSIENT_MESSAGES: usize = 100;
+const MAX_TRANSIENT_HISTORY_TEXT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_USER_MESSAGE_BYTES: usize = 64 * 1024;
+const MAX_ASSISTANT_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ATTACHMENTS_PER_MESSAGE: usize = 8;
+const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
+const MAX_TRANSIENT_ATTACHMENT_BYTES: usize = 40 * 1024 * 1024;
+const EVENT_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
+const STREAM_WORKER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const TRANSIENT_CANCEL_GRACE: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AiTransientChatAttachment {
+    pub file_name: String,
+    pub media_type: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AiTransientChatMessage {
+    pub role: AiChatRole,
+    pub content: String,
+    #[serde(default)]
+    pub attachments: Vec<AiTransientChatAttachment>,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartAiTransientChatRequest {
+    pub session_id: String,
+    pub model_config_id: Option<String>,
+    pub messages: Vec<AiTransientChatMessage>,
+    #[serde(default)]
+    pub extra_body_selections: Vec<ExtraBodySelection>,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CancelAiTransientChatRequest {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTransientChatTask {
+    pub task_id: String,
+    pub session_id: String,
+    pub status: AiChatTaskStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum AiTransientChatStreamPayload {
+    Started {
+        task: AiTransientChatTask,
+    },
+    TextDelta {
+        delta: String,
+        snapshot: bool,
+    },
+    ContextTrimmed {
+        turns: u32,
+    },
+    Usage {
+        usage: AiChatUsage,
+    },
+    Completed {
+        content: String,
+        usage: AiChatUsage,
+    },
+    Cancelled {
+        content: String,
+    },
+    Failed {
+        code: String,
+        message: String,
+        retryable: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTransientChatStreamEvent {
+    pub task_id: String,
+    pub session_id: String,
+    pub payload: AiTransientChatStreamPayload,
+}
+
+#[derive(Clone)]
+pub struct AiTransientChatService {
+    inner: Arc<AiTransientChatInner>,
+}
+
+struct AiTransientChatInner {
+    tasks: TaskRegistry,
+    active: Mutex<HashMap<String, ActiveTransientChatTask>>,
+    blocking_slots: Arc<Semaphore>,
+}
+
+#[derive(Clone)]
+struct ActiveTransientChatTask {
+    task: AiTransientChatTask,
+    cancellation: CancellationToken,
+    abort_handle: Arc<Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
+    status: watch::Sender<AiChatTaskStatus>,
+    channel: Arc<Mutex<Option<Channel<AiTransientChatStreamEvent>>>>,
+    text: Arc<Mutex<String>>,
+    text_updates: Arc<Notify>,
+    delivered_bytes: Arc<AtomicUsize>,
+    event_lock: Arc<Mutex<()>>,
+}
+
+impl AiTransientChatService {
+    pub fn new(tasks: TaskRegistry, blocking_slots: Arc<Semaphore>) -> Self {
+        Self {
+            inner: Arc::new(AiTransientChatInner {
+                tasks,
+                active: Mutex::new(HashMap::new()),
+                blocking_slots,
+            }),
+        }
+    }
+
+    pub fn shutdown(&self) {
+        for active in self.inner.active.lock().values() {
+            active.cancellation.cancel();
+        }
+    }
+
+    pub async fn wait_for_shutdown(&self) {
+        let mut receivers: Vec<_> = self
+            .inner
+            .active
+            .lock()
+            .values()
+            .map(|active| active.status.subscribe())
+            .collect();
+        for receiver in &mut receivers {
+            while !receiver.borrow_and_update().is_terminal() {
+                if receiver.changed().await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    pub fn start(
+        &self,
+        ai: Arc<AiService>,
+        request: StartAiTransientChatRequest,
+        channel: Channel<AiTransientChatStreamEvent>,
+    ) -> AppResult<AiTransientChatTask> {
+        validate_transient_request(&request)?;
+        let session_id = valid_session_id(&request.session_id)?;
+        let registration = {
+            let mut active = self.inner.active.lock();
+            if active.contains_key(&session_id) {
+                return Err(AppErrorDto::new(
+                    "ai.transient_chat_task_active",
+                    "该侧边聊天正在生成回复",
+                ));
+            }
+            if active.len() >= MAX_ACTIVE_TRANSIENT_CHATS {
+                return Err(AppErrorDto::new(
+                    "ai.transient_chat_task_limit",
+                    "同时运行的临时聊天已达到上限",
+                ));
+            }
+            let registration = self
+                .inner
+                .tasks
+                .register(session_id.clone(), "ai-transient-chat");
+            self.inner
+                .tasks
+                .set_state(&registration.id, TaskState::Running);
+            let task = AiTransientChatTask {
+                task_id: registration.id.clone(),
+                session_id: session_id.clone(),
+                status: AiChatTaskStatus::Running,
+            };
+            let (status, _) = watch::channel(AiChatTaskStatus::Running);
+            active.insert(
+                session_id.clone(),
+                ActiveTransientChatTask {
+                    task,
+                    cancellation: registration.cancellation.clone(),
+                    abort_handle: Arc::new(Mutex::new(None)),
+                    status,
+                    channel: Arc::new(Mutex::new(Some(channel))),
+                    text: Arc::new(Mutex::new(String::new())),
+                    text_updates: Arc::new(Notify::new()),
+                    delivered_bytes: Arc::new(AtomicUsize::new(0)),
+                    event_lock: Arc::new(Mutex::new(())),
+                },
+            );
+            registration
+        };
+        let active = self
+            .inner
+            .active
+            .lock()
+            .get(&session_id)
+            .cloned()
+            .ok_or_else(|| {
+                self.inner.tasks.remove(&registration.id);
+                AppErrorDto::new("ai.transient_chat_start_failed", "无法启动临时聊天")
+            })?;
+        tracing::info!(
+            target: "ai::task",
+            task_id = %active.task.task_id,
+            session_id,
+            state = "running",
+            "transient AI chat task entered running state"
+        );
+        send_active(
+            &active,
+            AiTransientChatStreamPayload::Started {
+                task: active.task.clone(),
+            },
+        );
+        let task = active.task.clone();
+        let service = self.clone();
+        let worker_active = active.clone();
+        let worker = tauri::async_runtime::spawn(async move {
+            service.run_generation(ai, worker_active, request).await;
+        });
+        *active.abort_handle.lock() = Some(worker);
+        Ok(task)
+    }
+
+    pub async fn cancel_session(&self, session_id: &str) -> AppResult<EmptyResponse> {
+        let active = self.inner.active.lock().get(session_id).cloned();
+        let Some(active) = active else {
+            return Ok(EmptyResponse { ok: true });
+        };
+        let _ = active.status.send(AiChatTaskStatus::Cancelling);
+        self.inner.tasks.cancel(&active.task.task_id);
+        active.cancellation.cancel();
+        let mut receiver = active.status.subscribe();
+        if tokio::time::timeout(TRANSIENT_CANCEL_GRACE, async {
+            loop {
+                let status = *receiver.borrow_and_update();
+                if status.is_terminal() || receiver.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await
+        .is_err()
+        {
+            tracing::warn!(
+                task_id = %active.task.task_id,
+                session_id,
+                "transient AI chat ignored graceful cancellation; aborting worker"
+            );
+            if let Some(worker) = active.abort_handle.lock().take() {
+                worker.abort();
+            }
+            let content = active.text.lock().clone();
+            self.finish_task(&active, AiChatTaskStatus::Cancelled);
+            send_active(&active, AiTransientChatStreamPayload::Cancelled { content });
+        }
+        Ok(EmptyResponse { ok: true })
+    }
+
+    async fn run_generation(
+        &self,
+        ai: Arc<AiService>,
+        active: ActiveTransientChatTask,
+        request: StartAiTransientChatRequest,
+    ) {
+        let worker_stop = CancellationToken::new();
+        let delivery_active = active.clone();
+        let delivery_stop = worker_stop.clone();
+        let mut delivery_worker = tauri::async_runtime::spawn(async move {
+            deliver_text_updates(delivery_active, delivery_stop).await;
+        });
+        // Preparation may use a bounded blocking worker to validate inline attachments.
+        // Keep owning that worker until it observes cancellation instead of dropping its
+        // JoinHandle and leaving detached validation work behind.
+        let outcome = self.execute_generation(&ai, &active, request).await;
+        worker_stop.cancel();
+        let should_abort_delivery = if active.cancellation.is_cancelled() {
+            true
+        } else {
+            tokio::time::timeout(STREAM_WORKER_SHUTDOWN_TIMEOUT, &mut delivery_worker)
+                .await
+                .is_err()
+        };
+        if should_abort_delivery {
+            delivery_worker.abort();
+        }
+        match outcome {
+            Ok((result, trimmed_turns)) => {
+                let usage = AiChatUsage {
+                    input_tokens: result.usage.input_tokens,
+                    output_tokens: result.usage.output_tokens,
+                    context_limit: result.model.config.context_window,
+                    trimmed_turns,
+                };
+                self.finish_task(&active, AiChatTaskStatus::Completed);
+                send_active(
+                    &active,
+                    AiTransientChatStreamPayload::Usage {
+                        usage: usage.clone(),
+                    },
+                );
+                send_active(
+                    &active,
+                    AiTransientChatStreamPayload::Completed {
+                        content: result.text,
+                        usage,
+                    },
+                );
+            }
+            Err(error) if error.code == "ai.cancelled" => {
+                let content = active.text.lock().clone();
+                self.finish_task(&active, AiChatTaskStatus::Cancelled);
+                send_active(&active, AiTransientChatStreamPayload::Cancelled { content });
+            }
+            Err(error) => {
+                self.finish_task(&active, AiChatTaskStatus::Failed);
+                send_active(
+                    &active,
+                    AiTransientChatStreamPayload::Failed {
+                        code: error.code,
+                        message: error.message,
+                        retryable: error.retryable,
+                    },
+                );
+            }
+        }
+    }
+
+    async fn execute_generation(
+        &self,
+        ai: &AiService,
+        active: &ActiveTransientChatTask,
+        request: StartAiTransientChatRequest,
+    ) -> AppResult<(AiStreamResult, u32)> {
+        let model = ai
+            .resolve_chat_model(request.model_config_id.as_deref())
+            .await?;
+        render_extra_body_with_selections(
+            &model.config,
+            &SemanticAiOptions::default(),
+            &request.extra_body_selections,
+        )?;
+        let mut messages = self
+            .prepare_request_history(request.messages, &active.cancellation)
+            .await?;
+        let mut trimmed = trim_to_context(&mut messages, model.config.context_window)?;
+        if trimmed > 0 {
+            send_active(
+                active,
+                AiTransientChatStreamPayload::ContextTrimmed { turns: trimmed },
+            );
+        }
+        let mut retries = 0;
+        loop {
+            let request_messages: Vec<AiChatRequestMessage> =
+                messages.iter().map(|value| value.request.clone()).collect();
+            let active_for_delta = active.clone();
+            let result = ai
+                .stream_chat(
+                    Some(&model.id),
+                    &request_messages,
+                    &request.extra_body_selections,
+                    &active.cancellation,
+                    move |delta| {
+                        {
+                            let mut text = active_for_delta.text.lock();
+                            text.push_str(delta);
+                            if text.len() > MAX_ASSISTANT_MESSAGE_BYTES {
+                                return Err(AppErrorDto::new(
+                                    "ai.response_too_large",
+                                    "模型回复超过 2MB 上限",
+                                ));
+                            }
+                        }
+                        active_for_delta.text_updates.notify_one();
+                        Ok(())
+                    },
+                )
+                .await;
+            match result {
+                Err(error)
+                    if error.code == "ai.context_length_exceeded"
+                        && retries < 2
+                        && active.text.lock().is_empty() =>
+                {
+                    retries += 1;
+                    let removed = trim_one_turn(&mut messages);
+                    if removed == 0 {
+                        return Err(error);
+                    }
+                    trimmed += removed;
+                    send_active(
+                        active,
+                        AiTransientChatStreamPayload::ContextTrimmed { turns: trimmed },
+                    );
+                }
+                Ok(mut result) => {
+                    fill_missing_usage(&mut result.usage, &messages, &result.text);
+                    return Ok((result, trimmed));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    async fn prepare_request_history(
+        &self,
+        messages: Vec<AiTransientChatMessage>,
+        cancellation: &CancellationToken,
+    ) -> AppResult<Vec<RequestHistoryMessage>> {
+        let permit = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(cancelled_error()),
+            result = self.inner.blocking_slots.clone().acquire_owned() => {
+                result.map_err(|_| AppErrorDto::new("app.shutting_down", "应用正在退出"))?
+            }
+        };
+        let cancellation = cancellation.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut output = Vec::with_capacity(messages.len());
+            let mut total_attachment_bytes = 0_usize;
+            for message in messages {
+                if cancellation.is_cancelled() {
+                    return Err(cancelled_error());
+                }
+                let mut parts = Vec::new();
+                if !message.content.trim().is_empty() {
+                    parts.push(AiChatRequestPart::Text(message.content));
+                }
+                for attachment in message.attachments {
+                    let file_name = valid_file_name(&attachment.file_name)?;
+                    let encoded_limit = MAX_ATTACHMENT_BYTES.saturating_mul(4) / 3 + 8;
+                    if attachment.data_base64.len() > encoded_limit {
+                        return Err(AppErrorDto::new(
+                            "ai.attachment_too_large",
+                            "单个附件不能超过 5MB",
+                        ));
+                    }
+                    let reported_media_type =
+                        normalized_attachment_media_type(&file_name, &attachment.media_type);
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(attachment.data_base64)
+                        .map_err(|_| {
+                            AppErrorDto::new("ai.attachment_invalid_base64", "附件数据无效")
+                        })?;
+                    if bytes.len() > MAX_ATTACHMENT_BYTES {
+                        return Err(AppErrorDto::new(
+                            "ai.attachment_too_large",
+                            "单个附件不能超过 5MB",
+                        ));
+                    }
+                    total_attachment_bytes = total_attachment_bytes.saturating_add(bytes.len());
+                    if total_attachment_bytes > MAX_TRANSIENT_ATTACHMENT_BYTES {
+                        return Err(AppErrorDto::new(
+                            "ai.attachment_total_limit",
+                            "临时聊天附件总计不能超过 40MB",
+                        ));
+                    }
+                    let (kind, media_type) = validate_attachment(&reported_media_type, &bytes)?;
+                    match kind {
+                        crate::modules::ai::chat::AiChatAttachmentKind::Image => {
+                            parts.push(AiChatRequestPart::ImageDataUrl(format!(
+                                "data:{media_type};base64,{}",
+                                base64::engine::general_purpose::STANDARD.encode(bytes)
+                            )));
+                        }
+                        crate::modules::ai::chat::AiChatAttachmentKind::Text => {
+                            let text = String::from_utf8(bytes).map_err(|_| {
+                                AppErrorDto::new(
+                                    "ai.attachment_invalid_utf8",
+                                    "文本附件不是有效 UTF-8",
+                                )
+                            })?;
+                            parts.push(AiChatRequestPart::Text(format!(
+                                "--- 附件：{file_name} ---\n{text}\n--- 附件结束 ---"
+                            )));
+                        }
+                    }
+                }
+                let is_user = message.role == AiChatRole::User;
+                let token_estimate = estimate_parts(&parts);
+                output.push(RequestHistoryMessage {
+                    request: AiChatRequestMessage {
+                        role: if is_user { "user" } else { "assistant" },
+                        parts,
+                    },
+                    token_estimate,
+                    is_user,
+                });
+            }
+            Ok(output)
+        })
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "transient chat attachment worker failed");
+            AppErrorDto::new("ai.attachment_validation_failed", "无法校验附件")
+        })?
+    }
+
+    fn finish_task(&self, active: &ActiveTransientChatTask, status: AiChatTaskStatus) {
+        active.abort_handle.lock().take();
+        let task_state = match status {
+            AiChatTaskStatus::Completed => TaskState::Completed,
+            AiChatTaskStatus::Cancelled => TaskState::Cancelled,
+            AiChatTaskStatus::Failed => TaskState::Failed,
+            AiChatTaskStatus::Running => TaskState::Running,
+            AiChatTaskStatus::Cancelling => TaskState::Cancelling,
+        };
+        self.inner.tasks.set_state(&active.task.task_id, task_state);
+        let mut running = self.inner.active.lock();
+        if running
+            .get(&active.task.session_id)
+            .is_some_and(|current| current.task.task_id == active.task.task_id)
+        {
+            running.remove(&active.task.session_id);
+        }
+        drop(running);
+        self.inner.tasks.remove(&active.task.task_id);
+        let _ = active.status.send(status);
+        tracing::info!(
+            target: "ai::task",
+            task_id = %active.task.task_id,
+            session_id = %active.task.session_id,
+            state = ?status,
+            "transient AI chat task reached terminal state"
+        );
+    }
+}
+
+fn validate_transient_request(request: &StartAiTransientChatRequest) -> AppResult<()> {
+    if request.messages.is_empty() || request.messages.len() > MAX_TRANSIENT_MESSAGES {
+        return Err(AppErrorDto::new(
+            "ai.transient_chat_invalid_history",
+            "临时聊天历史不能为空且不能超过 100 条消息",
+        ));
+    }
+    if request.messages.last().map(|message| message.role) != Some(AiChatRole::User) {
+        return Err(AppErrorDto::new(
+            "ai.transient_chat_invalid_history",
+            "临时聊天必须以用户消息开始生成",
+        ));
+    }
+    let mut total_text_bytes = 0_usize;
+    let mut total_encoded_attachment_bytes = 0_usize;
+    for message in &request.messages {
+        let content_limit = if message.role == AiChatRole::User {
+            MAX_USER_MESSAGE_BYTES
+        } else {
+            MAX_ASSISTANT_MESSAGE_BYTES
+        };
+        if message.content.len() > content_limit
+            || (message.role == AiChatRole::User
+                && message.content.trim().is_empty()
+                && message.attachments.is_empty())
+            || (message.role == AiChatRole::Assistant && !message.attachments.is_empty())
+        {
+            return Err(AppErrorDto::new(
+                "ai.transient_chat_invalid_message",
+                "临时聊天消息或附件无效",
+            ));
+        }
+        if message.attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
+            return Err(AppErrorDto::new(
+                "ai.attachment_count_limit",
+                "一条消息最多上传 8 个附件",
+            ));
+        }
+        total_text_bytes = total_text_bytes.saturating_add(message.content.len());
+        total_encoded_attachment_bytes = total_encoded_attachment_bytes.saturating_add(
+            message
+                .attachments
+                .iter()
+                .map(|attachment| attachment.data_base64.len())
+                .sum::<usize>(),
+        );
+    }
+    if total_text_bytes > MAX_TRANSIENT_HISTORY_TEXT_BYTES {
+        return Err(AppErrorDto::new(
+            "ai.transient_chat_history_too_large",
+            "临时聊天文本历史不能超过 2MB",
+        ));
+    }
+    let encoded_limit = MAX_TRANSIENT_ATTACHMENT_BYTES.saturating_mul(4) / 3
+        + MAX_ATTACHMENTS_PER_MESSAGE
+            .saturating_mul(MAX_TRANSIENT_MESSAGES)
+            .saturating_mul(8);
+    if total_encoded_attachment_bytes > encoded_limit {
+        return Err(AppErrorDto::new(
+            "ai.attachment_total_limit",
+            "临时聊天附件总计不能超过 40MB",
+        ));
+    }
+    Ok(())
+}
+
+fn valid_session_id(value: &str) -> AppResult<String> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.len() > 96
+        || value
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err(AppErrorDto::new(
+            "ai.transient_chat_invalid_session",
+            "临时聊天标识无效",
+        ));
+    }
+    Ok(value.to_string())
+}
+
+fn cancelled_error() -> AppErrorDto {
+    AppErrorDto::new("ai.cancelled", "AI 请求已取消")
+}
+
+fn send_active(active: &ActiveTransientChatTask, payload: AiTransientChatStreamPayload) {
+    let _event_guard = active.event_lock.lock();
+    let event = AiTransientChatStreamEvent {
+        task_id: active.task.task_id.clone(),
+        session_id: active.task.session_id.clone(),
+        payload,
+    };
+    let started = Instant::now();
+    let disconnected = active
+        .channel
+        .lock()
+        .as_ref()
+        .is_none_or(|channel| channel.send(event).is_err());
+    if disconnected {
+        active.cancellation.cancel();
+    }
+    if started.elapsed() >= Duration::from_millis(16) {
+        tracing::warn!(
+            task_id = %active.task.task_id,
+            session_id = %active.task.session_id,
+            elapsed_ms = started.elapsed().as_millis(),
+            disconnected,
+            "transient AI chat IPC send was slow"
+        );
+    }
+}
+
+async fn deliver_text_updates(active: ActiveTransientChatTask, stop: CancellationToken) {
+    loop {
+        tokio::select! {
+            _ = stop.cancelled() => {
+                send_unsent_text(&active);
+                break;
+            }
+            _ = active.text_updates.notified() => {}
+        }
+        tokio::select! {
+            _ = stop.cancelled() => {
+                send_unsent_text(&active);
+                break;
+            }
+            _ = tokio::time::sleep(EVENT_FLUSH_INTERVAL) => send_unsent_text(&active),
+        }
+    }
+}
+
+fn send_unsent_text(active: &ActiveTransientChatTask) {
+    if active.cancellation.is_cancelled() {
+        return;
+    }
+    let text = active.text.lock();
+    let start = active
+        .delivered_bytes
+        .load(Ordering::Acquire)
+        .min(text.len());
+    if start == text.len() {
+        return;
+    }
+    let (delta, snapshot) = text
+        .get(start..)
+        .map_or_else(|| (text.clone(), true), |value| (value.to_string(), false));
+    active.delivered_bytes.store(text.len(), Ordering::Release);
+    drop(text);
+    send_active(
+        active,
+        AiTransientChatStreamPayload::TextDelta { delta, snapshot },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(role: AiChatRole, content: &str) -> AiTransientChatMessage {
+        AiTransientChatMessage {
+            role,
+            content: content.to_string(),
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn transient_chat_requires_a_final_user_message() {
+        let request = StartAiTransientChatRequest {
+            session_id: "chat-test".to_string(),
+            model_config_id: None,
+            messages: vec![message(AiChatRole::Assistant, "answer")],
+            extra_body_selections: Vec::new(),
+        };
+
+        let error = validate_transient_request(&request).expect_err("must reject history");
+
+        assert_eq!(error.code, "ai.transient_chat_invalid_history");
+    }
+
+    #[test]
+    fn transient_chat_accepts_memory_only_text_history() {
+        let request = StartAiTransientChatRequest {
+            session_id: "chat-test".to_string(),
+            model_config_id: None,
+            messages: vec![
+                message(AiChatRole::User, "hello"),
+                message(AiChatRole::Assistant, "hi"),
+                message(AiChatRole::User, "continue"),
+            ],
+            extra_body_selections: Vec::new(),
+        };
+
+        assert!(validate_transient_request(&request).is_ok());
+    }
+
+    #[test]
+    fn transient_chat_rejects_persistent_style_empty_history() {
+        let request = StartAiTransientChatRequest {
+            session_id: "chat-test".to_string(),
+            model_config_id: None,
+            messages: Vec::new(),
+            extra_body_selections: Vec::new(),
+        };
+
+        let error = validate_transient_request(&request).expect_err("must reject empty history");
+
+        assert_eq!(error.code, "ai.transient_chat_invalid_history");
+    }
+}

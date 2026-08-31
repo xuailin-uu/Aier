@@ -16,6 +16,7 @@ import {
   ImagePlus,
   LoaderCircle,
   MessageSquareText,
+  PanelRightOpen,
   Paperclip,
   RotateCcw,
   ScanEye,
@@ -47,6 +48,9 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
 } from "../../components/ui";
 
 import {
@@ -86,6 +90,11 @@ import {
   type AttachmentData,
 } from "../../components/ai-elements";
 import { AiChatSidebar } from "./AiChatSidebar";
+import {
+  AiChatCompanionPanel,
+  useAiChatCompanionTabs,
+} from "./AiChatCompanionPanel";
+import { maxCompanionTabs, type CompanionTabKind } from "./companion-panel-model";
 import { ComposerCommandIcon, ComposerCommandMenu } from "./ComposerCommandMenu";
 import { GeneratedImageGallery } from "./GeneratedImageGallery";
 import {
@@ -168,6 +177,7 @@ type PendingTextUpdate = {
   content: string;
   snapshot: boolean;
 };
+type ComposerSurface = "primary" | "side";
 const maxChatAttachments = 8;
 const maxChatAttachmentBytes = 40 * 1024 * 1024;
 const maxImageEditAttachments = 4;
@@ -489,15 +499,25 @@ export function AiChatPage() {
   const [creatingSession, setCreatingSession] = useState(false);
   const [startingConversationId, setStartingConversationId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [activeComposerSurface, setActiveComposerSurface] =
+    useState<ComposerSurface>("primary");
+  const [modelMenuSurface, setModelMenuSurface] = useState<ComposerSurface | null>(null);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const {
+    activeTabId: activeCompanionTabId,
+    closeTab: closeCompanionTab,
+    openTab: openCompanionTab,
+    setActiveTabId: setActiveCompanionTabId,
+    tabs: companionTabs,
+    updateTab: updateCompanionTab,
+  } = useAiChatCompanionTabs();
   const [imageGenerationOptions, setImageGenerationOptions] = useState({
     ...defaultImageGenerationOptions,
   });
   const [extraBodySelectionsByScope, setExtraBodySelectionsByScope] = useState<Record<string, ExtraBodySelectionState>>({});
   const [conversationStage, setConversationStage] = useState<HTMLDivElement | null>(null);
   const conversationScrollContextRef = useRef<ConversationScrollContext>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const primaryFileInputRef = useRef<HTMLInputElement>(null);
   const loadEarlierRef = useRef<HTMLDivElement>(null);
   const pendingScrollAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const attachmentsRef = useRef<DraftAttachment[]>([]);
@@ -1182,7 +1202,7 @@ export function AiChatPage() {
         ),
       );
       void refreshConversations().catch((error) => setNotice(errorMessage(error)));
-      setModelMenuOpen(false);
+      setModelMenuSurface(null);
     } catch (error) {
       setNotice(errorMessage(error));
     }
@@ -1508,6 +1528,14 @@ export function AiChatPage() {
     }
   };
 
+  const showCompanionTab = (kind: CompanionTabKind, reuseExisting: boolean) => {
+    setModelMenuSurface(null);
+    setCommandMenuDismissed(true);
+    if (!openCompanionTab(kind, reuseExisting)) {
+      setNotice(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
+    }
+  };
+
   const stop = async () => {
     const conversationId = selectedIdRef.current;
     if (!conversationId) return;
@@ -1590,6 +1618,327 @@ export function AiChatPage() {
     observer.observe(sentinel);
     return () => observer.disconnect();
   }, [conversationViewport, loadEarlierMessages, messagesQuery.hasPreviousPage]);
+
+  const renderComposer = (surface: ComposerSurface) => {
+    const surfaceCommandMenuOpen =
+      commandMenuOpen && activeComposerSurface === surface;
+    const commandMenuListId = `ai-chat-command-menu-list-${surface}`;
+    const surfaceFileInputRef = primaryFileInputRef;
+    return (
+      <form
+        className="ai-chat-composer"
+        onSubmit={send}
+        onFocusCapture={() => setActiveComposerSurface(surface)}
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => void dropAttachments(event)}
+      >
+        {attachments.length > 0 && (
+          <div className="ai-chat-composer__attachments">
+            <Attachments variant="grid">
+              {attachments.map((attachment) => {
+                const data: AttachmentData = {
+                  id: attachment.localId,
+                  type: "file",
+                  filename: attachment.file.name,
+                  mediaType: inferAttachmentMediaType(
+                    attachment.file.name,
+                    attachment.file.type,
+                  ),
+                  url: attachment.previewUrl ?? "",
+                  ...(attachment.previewUrl ? { previewUrl: attachment.previewUrl } : {}),
+                };
+                const interactionProps = {
+                  ...(attachment.uploading
+                    ? {}
+                    : { onRemove: () => void removeAttachment(attachment) }),
+                };
+                return (
+                  <Attachment data={data} key={attachment.localId} {...interactionProps}>
+                    <AttachmentPreview />
+                    <AttachmentInfo />
+                    {attachment.uploading ? (
+                      <LoaderCircle className="ai-element-attachment__loading" size={13} />
+                    ) : (
+                      <AttachmentRemove label={`移除 ${attachment.file.name}`} />
+                    )}
+                  </Attachment>
+                );
+              })}
+            </Attachments>
+            {attachmentLimitNear && (
+              <span
+                className={`ai-chat-attachment-size${attachmentLimitExceeded ? " is-exceeded" : ""}`}
+              >
+                附件 {attachments.length} / {maxAttachments} · {(attachmentBytes / 1024 / 1024).toFixed(1)} / {maxAttachmentBytes / 1024 / 1024} MB
+              </span>
+            )}
+          </div>
+        )}
+        {notice && <p className="ai-chat-notice">{notice}</p>}
+        <ComposerCommandMenu
+          commands={commandMatches}
+          listId={commandMenuListId}
+          onOpenChange={(open) => {
+            if (open) setActiveComposerSurface(surface);
+            if (!open) setCommandMenuDismissed(true);
+          }}
+          onSelect={selectComposerCommand}
+          onSelectedIdChange={setSelectedCommandId}
+          open={surfaceCommandMenuOpen}
+          selectedId={selectedCommandId}
+        >
+          <div className="ai-chat-composer__input">
+            {activeCommand && (
+              <span className="ai-chat-command-token">
+                <ComposerCommandIcon id={activeCommand.id} />
+                {activeCommand.label}
+              </span>
+            )}
+            <textarea
+              aria-autocomplete={surfaceCommandMenuOpen ? "list" : undefined}
+              aria-controls={surfaceCommandMenuOpen ? commandMenuListId : undefined}
+              aria-expanded={surfaceCommandMenuOpen}
+              aria-haspopup="listbox"
+              role="combobox"
+              value={input}
+              onChange={(event) => {
+                setActiveComposerSurface(surface);
+                setInput(event.target.value);
+                setCommandMenuDismissed(false);
+              }}
+              placeholder={activeCommand
+                ? isImageCommand && attachments.length > 0
+                  ? "描述你想如何修改这些图片…"
+                  : activeCommand.promptPlaceholder
+                : model
+                  ? "输入消息，或输入 / 使用命令…"
+                  : "请先配置对话模型"}
+              onKeyDown={handleComposerKeyDown}
+            />
+          </div>
+        </ComposerCommandMenu>
+        <footer>
+          <div className="ai-chat-composer__tools">
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => surfaceFileInputRef.current?.click()}
+              disabled={
+                activeCommand?.allowsAttachments === false ||
+                isGenerating ||
+                isUploading ||
+                attachments.length >= maxAttachments ||
+                attachmentBytes >= maxAttachmentBytes
+              }
+              aria-label="添加附件"
+            >
+              <Paperclip size={16} />
+            </button>
+            <input
+              ref={surfaceFileInputRef}
+              type="file"
+              multiple
+              hidden
+              accept={isImageCommand
+                ? "image/png,image/jpeg,image/webp,image/gif"
+                : "image/png,image/jpeg,image/webp,image/gif,text/plain,text/markdown,application/json"}
+              onChange={(event) => void changeAttachments(event)}
+            />
+            <div className="ai-chat-model">
+              {isImageCommand ? (
+                <button disabled type="button" title="生图命令使用图像生成模型池的默认模型">
+                  {imageModel ? (
+                    <AiEntityIcon
+                      icon={imageModel.icon ?? imageModel.providerIcon}
+                      kind="model"
+                      size={15}
+                    />
+                  ) : (
+                    <ImagePlus size={15} />
+                  )}
+                  {imageModel?.displayName ?? "未配置生图模型"}
+                </button>
+              ) : (
+                <ModelSelector
+                  open={modelMenuSurface === surface}
+                  onOpenChange={(open) => {
+                    setActiveComposerSurface(surface);
+                    setModelMenuSurface(open ? surface : null);
+                  }}
+                >
+                  <ModelSelectorTrigger asChild>
+                    <button type="button" disabled={isGenerating || !selected}>
+                      {model ? (
+                        <AiEntityIcon
+                          icon={model.icon ?? model.providerIcon}
+                          kind="model"
+                          size={15}
+                        />
+                      ) : (
+                        <Sparkles size={15} />
+                      )}
+                      {model?.displayName ?? "选择模型"}
+                      <ChevronDown size={14} />
+                    </button>
+                  </ModelSelectorTrigger>
+                  <ModelSelectorContent title="选择对话模型">
+                    <ModelSelectorInput placeholder="搜索供应商或模型…" />
+                    <ModelSelectorList>
+                      <ModelSelectorEmpty>
+                        {chatModels.length === 0 ? (
+                          <Link
+                            to="/settings/ai/models"
+                            onClick={() => setModelMenuSurface(null)}
+                          >
+                            没有文本或多模态模型，前往模型池配置
+                          </Link>
+                        ) : (
+                          "没有匹配模型"
+                        )}
+                      </ModelSelectorEmpty>
+                      {groupedModels.map(([provider, candidates]) => (
+                        <ModelSelectorGroup heading={provider} key={provider}>
+                          {candidates.map((candidate) => (
+                            <ModelSelectorItem
+                              key={candidate.id}
+                              keywords={[
+                                candidate.providerName,
+                                candidate.displayName,
+                                candidate.modelId,
+                              ]}
+                              onSelect={() => void selectModel(candidate.id)}
+                              value={candidate.id}
+                            >
+                              <AiEntityIcon
+                                icon={candidate.icon ?? candidate.providerIcon}
+                                kind="model"
+                                size={18}
+                              />
+                              <ModelSelectorName>{candidate.displayName}</ModelSelectorName>
+                              <span className="ai-element-model-selector__capabilities">
+                                {modelCapabilityKinds(candidate.config.capabilities).map((kind) => (
+                                  <ModelCapabilityIcon kind={kind} key={kind} />
+                                ))}
+                              </span>
+                              <span
+                                className="ai-element-model-selector__selection"
+                                aria-hidden="true"
+                              >
+                                {candidate.id === model?.id && <Check size={14} />}
+                              </span>
+                            </ModelSelectorItem>
+                          ))}
+                        </ModelSelectorGroup>
+                      ))}
+                    </ModelSelectorList>
+                  </ModelSelectorContent>
+                </ModelSelector>
+              )}
+            </div>
+            {isImageCommand && imageGenerationControls.map((control) => (
+              <ExtraBodyControlMenu
+                control={control}
+                key={control.controlId}
+                selectedItemIds={selectedImageGenerationOption(
+                  imageGenerationOptions,
+                  control.controlId,
+                )}
+                onChange={(selectedItemIds) => {
+                  setImageGenerationOptions((current) => updateImageGenerationOption(
+                    current,
+                    control.controlId,
+                    selectedItemIds[0],
+                  ));
+                }}
+              />
+            ))}
+            {!isImageCommand && extraBodyControls.map((control) => (
+              <ExtraBodyControlMenu
+                control={control}
+                key={control.controlId}
+                selectedItemIds={effectiveExtraBodySelectedItemIds(
+                  control,
+                  extraBodySelectionState[control.controlId],
+                )}
+                onChange={(selectedItemIds) => {
+                  if (!extraBodySelectionScope) return;
+                  setExtraBodySelectionsByScope((current) => {
+                    const next = {
+                      ...current,
+                      [extraBodySelectionScope]: {
+                        ...(current[extraBodySelectionScope] ?? {}),
+                        [control.controlId]: selectedItemIds,
+                      },
+                    };
+                    const scopes = Object.keys(next);
+                    if (scopes.length > maxExtraBodySelectionScopes) {
+                      const oldest = scopes.find((scope) => scope !== extraBodySelectionScope);
+                      if (oldest) delete next[oldest];
+                    }
+                    return next;
+                  });
+                }}
+              />
+            ))}
+            {!isImageCommand && model?.config.builtInTools.map((tool) => (
+              <span className="ai-chat-tool" key={tool}>
+                {tool === "webSearch" ? <Globe2 size={13} /> : <Code2 size={13} />}
+                {toolLabel(tool)}
+              </span>
+            ))}
+          </div>
+          <div className="ai-chat-composer__actions">
+            {!isImageCommand && (
+              <Context
+                maxTokens={contextLimit}
+                trimmedTurns={usageMessage?.usage.trimmedTurns}
+                usage={usageMessage?.usage}
+                usedTokens={usedTokens}
+              >
+                <ContextTrigger aria-label="查看当前上下文用量" />
+                <ContextContent align="end">
+                  <ContextContentHeader />
+                  {usageMessage && (
+                    <ContextContentBody>
+                      <ContextInputUsage />
+                      <ContextOutputUsage />
+                    </ContextContentBody>
+                  )}
+                </ContextContent>
+              </Context>
+            )}
+            {isGenerating ? (
+              <button
+                className="ai-chat-send"
+                type="button"
+                onClick={() => void stop()}
+                aria-label="停止生成"
+              >
+                <Square size={14} />
+              </button>
+            ) : (
+              <button
+                className="ai-chat-send"
+                type="submit"
+                disabled={
+                  (isImageCommand
+                    ? !imageModel || !input.trim()
+                    : !model || (!input.trim() && attachments.length === 0)) ||
+                  isUploading ||
+                  attachmentLimitExceeded ||
+                  hasInvalidImageEditAttachment ||
+                  hasUnsupportedImage
+                }
+              >
+                <SendHorizontal size={16} />
+              </button>
+            )}
+          </div>
+        </footer>
+      </form>
+    );
+  };
+
   return (
     <div className={`ai-chat-workspace${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}>
       <AiChatSidebar
@@ -1619,15 +1968,41 @@ export function AiChatPage() {
         onError={reportSidebarError}
       />
       <main className="ai-chat-main">
-        <header className="ai-chat-main__header">
-          <div>
-            <h1>{selected?.title ?? "选择或新建会话"}</h1>
-          </div>
-          <div className="chat-mode-switch" aria-label="对话模式">
-            <button className="is-active" type="button">普通</button>
-            <button type="button" disabled title="Agent 模式即将支持">Agent <small>即将支持</small></button>
-          </div>
-        </header>
+        <ResizablePanelGroup className="ai-chat-main__panels" orientation="horizontal">
+          <ResizablePanel defaultSize="62%" minSize="19rem">
+            <section className="ai-chat-primary-pane" aria-label="文本对话">
+              <header className="ai-chat-main__header">
+                <div>
+                  <h1>{selected?.title ?? "选择或新建会话"}</h1>
+                </div>
+                <div className="ai-chat-main__header-actions">
+                  <div className="chat-mode-switch" aria-label="对话模式">
+                    <button className="is-active" type="button">普通</button>
+                    <button type="button" disabled title="Agent 模式即将支持">Agent <small>即将支持</small></button>
+                  </div>
+                  <span className="ai-chat-main__header-divider" aria-hidden="true" />
+                  <button
+                    className="icon-button ai-chat-main__companion-action"
+                    type="button"
+                    aria-label="打开浏览器"
+                    aria-pressed={companionTabs.some((tab) => tab.kind === "browser")}
+                    title="打开浏览器"
+                    onClick={() => showCompanionTab("browser", true)}
+                  >
+                    <Globe2 size={16} aria-hidden="true" />
+                  </button>
+                  <button
+                    className="icon-button ai-chat-main__companion-action"
+                    type="button"
+                    aria-label="打开侧边聊天"
+                    aria-pressed={companionTabs.some((tab) => tab.kind === "chat")}
+                    title="打开侧边聊天"
+                    onClick={() => showCompanionTab("chat", true)}
+                  >
+                    <PanelRightOpen size={16} aria-hidden="true" />
+                  </button>
+                </div>
+              </header>
         <div className="ai-chat-stage" ref={setConversationStage}>
           <aside className="ai-chat-navigation-rail ai-chat-navigation-rail--messages">
             <UserMessageLineNav
@@ -1785,229 +2160,38 @@ export function AiChatPage() {
             />
           </aside>
         </div>
-        <form className="ai-chat-composer" onSubmit={send} onDragOver={(event) => event.preventDefault()} onDrop={(event) => void dropAttachments(event)}>
-          {attachments.length > 0 && (
-            <div className="ai-chat-composer__attachments">
-              <Attachments variant="grid">
-                {attachments.map((attachment) => {
-                  const data: AttachmentData = {
-                    id: attachment.localId,
-                    type: "file",
-                    filename: attachment.file.name,
-                    mediaType: inferAttachmentMediaType(
-                      attachment.file.name,
-                      attachment.file.type,
-                    ),
-                    url: attachment.previewUrl ?? "",
-                    ...(attachment.previewUrl ? { previewUrl: attachment.previewUrl } : {}),
-                  };
-                  const interactionProps = {
-                    ...(attachment.uploading
-                      ? {}
-                      : { onRemove: () => void removeAttachment(attachment) }),
-                  };
-                  return (
-                    <Attachment data={data} key={attachment.localId} {...interactionProps}>
-                      <AttachmentPreview />
-                      <AttachmentInfo />
-                      {attachment.uploading ? (
-                        <LoaderCircle className="ai-element-attachment__loading" size={13} />
-                      ) : (
-                        <AttachmentRemove label={`移除 ${attachment.file.name}`} />
-                      )}
-                    </Attachment>
-                  );
-                })}
-              </Attachments>
-              {attachmentLimitNear && (
-                <span
-                  className={`ai-chat-attachment-size${attachmentLimitExceeded ? " is-exceeded" : ""}`}
-                >
-                  附件 {attachments.length} / {maxAttachments} · {(attachmentBytes / 1024 / 1024).toFixed(1)} / {maxAttachmentBytes / 1024 / 1024} MB
-                </span>
-              )}
-            </div>
-          )}
-          {notice && <p className="ai-chat-notice">{notice}</p>}
-          <ComposerCommandMenu
-            commands={commandMatches}
-            onOpenChange={(open) => {
-              if (!open) setCommandMenuDismissed(true);
-            }}
-            onSelect={selectComposerCommand}
-            onSelectedIdChange={setSelectedCommandId}
-            open={commandMenuOpen}
-            selectedId={selectedCommandId}
-          >
-            <div className="ai-chat-composer__input">
-              {activeCommand && (
-                <span className="ai-chat-command-token">
-                  <ComposerCommandIcon id={activeCommand.id} />
-                  {activeCommand.label}
-                </span>
-              )}
-              <textarea
-                aria-autocomplete={commandMenuOpen ? "list" : undefined}
-                aria-controls={commandMenuOpen ? "ai-chat-command-menu-list" : undefined}
-                aria-expanded={commandMenuOpen}
-                aria-haspopup="listbox"
-                role="combobox"
-                value={input}
-                onChange={(event) => {
-                  setInput(event.target.value);
-                  setCommandMenuDismissed(false);
-                }}
-                placeholder={activeCommand
-                  ? isImageCommand && attachments.length > 0
-                    ? "描述你想如何修改这些图片…"
-                    : activeCommand.promptPlaceholder
-                  : model
-                    ? "输入消息，或输入 / 使用命令…"
-                    : "请先配置对话模型"}
-                onKeyDown={handleComposerKeyDown}
+              {renderComposer("primary")}
+            </section>
+          </ResizablePanel>
+          {companionTabs.length > 0 && (
+            <>
+              <ResizableHandle
+                className="ai-chat-main__resize-handle"
+                aria-label="调整文本对话与辅助区域宽度"
+                withHandle
               />
-            </div>
-          </ComposerCommandMenu>
-          <footer>
-            <div className="ai-chat-composer__tools">
-              <button type="button" className="icon-button" onClick={() => fileInputRef.current?.click()} disabled={activeCommand?.allowsAttachments === false || isGenerating || isUploading || attachments.length >= maxAttachments || attachmentBytes >= maxAttachmentBytes} aria-label="添加附件"><Paperclip size={16} /></button>
-              <input ref={fileInputRef} type="file" multiple hidden accept={isImageCommand ? "image/png,image/jpeg,image/webp,image/gif" : "image/png,image/jpeg,image/webp,image/gif,text/plain,text/markdown,application/json"} onChange={(event) => void changeAttachments(event)} />
-              <div className="ai-chat-model">
-                {isImageCommand ? (
-                  <button disabled type="button" title="生图命令使用图像生成模型池的默认模型">
-                    {imageModel ? (
-                      <AiEntityIcon
-                        icon={imageModel.icon ?? imageModel.providerIcon}
-                        kind="model"
-                        size={15}
-                      />
-                    ) : (
-                      <ImagePlus size={15} />
-                    )}
-                    {imageModel?.displayName ?? "未配置生图模型"}
-                  </button>
-                ) : (
-                  <ModelSelector open={modelMenuOpen} onOpenChange={setModelMenuOpen}>
-                  <ModelSelectorTrigger asChild>
-                    <button type="button" disabled={isGenerating || !selected}>
-                      {model ? <AiEntityIcon icon={model.icon ?? model.providerIcon} kind="model" size={15} /> : <Sparkles size={15} />}
-                      {model?.displayName ?? "选择模型"}
-                      <ChevronDown size={14} />
-                    </button>
-                  </ModelSelectorTrigger>
-                  <ModelSelectorContent title="选择对话模型">
-                    <ModelSelectorInput placeholder="搜索供应商或模型…" />
-                    <ModelSelectorList>
-                      <ModelSelectorEmpty>
-                        {chatModels.length === 0 ? (
-                          <Link to="/settings/ai/models" onClick={() => setModelMenuOpen(false)}>
-                            没有文本或多模态模型，前往模型池配置
-                          </Link>
-                        ) : (
-                          "没有匹配模型"
-                        )}
-                      </ModelSelectorEmpty>
-                      {groupedModels.map(([provider, candidates]) => (
-                        <ModelSelectorGroup heading={provider} key={provider}>
-                          {candidates.map((candidate) => (
-                            <ModelSelectorItem
-                              key={candidate.id}
-                              keywords={[
-                                candidate.providerName,
-                                candidate.displayName,
-                                candidate.modelId,
-                              ]}
-                              onSelect={() => void selectModel(candidate.id)}
-                              value={candidate.id}
-                            >
-                              <AiEntityIcon icon={candidate.icon ?? candidate.providerIcon} kind="model" size={18} />
-                              <ModelSelectorName>{candidate.displayName}</ModelSelectorName>
-                              <span className="ai-element-model-selector__capabilities">
-                                {modelCapabilityKinds(candidate.config.capabilities).map((kind) => (
-                                  <ModelCapabilityIcon kind={kind} key={kind} />
-                                ))}
-                              </span>
-                              <span className="ai-element-model-selector__selection" aria-hidden="true">
-                                {candidate.id === model?.id && <Check size={14} />}
-                              </span>
-                            </ModelSelectorItem>
-                          ))}
-                        </ModelSelectorGroup>
-                      ))}
-                    </ModelSelectorList>
-                  </ModelSelectorContent>
-                  </ModelSelector>
-                )}
-              </div>
-              {isImageCommand && imageGenerationControls.map((control) => (
-                <ExtraBodyControlMenu
-                  control={control}
-                  key={control.controlId}
-                  selectedItemIds={selectedImageGenerationOption(
-                    imageGenerationOptions,
-                    control.controlId,
-                  )}
-                  onChange={(selectedItemIds) => {
-                    setImageGenerationOptions((current) => updateImageGenerationOption(
-                      current,
-                      control.controlId,
-                      selectedItemIds[0],
-                    ));
+              <ResizablePanel defaultSize="38%" minSize="18rem">
+                <AiChatCompanionPanel
+                  activeTabId={activeCompanionTabId}
+                  models={chatModels}
+                  tabs={companionTabs}
+                  onActiveTabChange={(tabId) => {
+                    setModelMenuSurface(null);
+                    setCommandMenuDismissed(true);
+                    setActiveCompanionTabId(tabId);
                   }}
-                />
-              ))}
-              {!isImageCommand && extraBodyControls.map((control) => (
-                <ExtraBodyControlMenu
-                  control={control}
-                  key={control.controlId}
-                  selectedItemIds={effectiveExtraBodySelectedItemIds(
-                    control,
-                    extraBodySelectionState[control.controlId],
-                  )}
-                  onChange={(selectedItemIds) => {
-                    if (!extraBodySelectionScope) return;
-                    setExtraBodySelectionsByScope((current) => {
-                      const next = {
-                        ...current,
-                        [extraBodySelectionScope]: {
-                          ...(current[extraBodySelectionScope] ?? {}),
-                          [control.controlId]: selectedItemIds,
-                        },
-                      };
-                      const scopes = Object.keys(next);
-                      if (scopes.length > maxExtraBodySelectionScopes) {
-                        const oldest = scopes.find((scope) => scope !== extraBodySelectionScope);
-                        if (oldest) delete next[oldest];
-                      }
-                      return next;
-                    });
+                  onAddTab={(kind) => showCompanionTab(kind, false)}
+                  onCloseTab={(tabId) => {
+                    setModelMenuSurface(null);
+                    setCommandMenuDismissed(true);
+                    closeCompanionTab(tabId);
                   }}
+                  onUpdateTab={updateCompanionTab}
                 />
-              ))}
-              {!isImageCommand && model?.config.builtInTools.map((tool) => <span className="ai-chat-tool" key={tool}>{tool === "webSearch" ? <Globe2 size={13} /> : <Code2 size={13} />}{toolLabel(tool)}</span>)}
-            </div>
-            <div className="ai-chat-composer__actions">
-              {!isImageCommand && <Context
-                maxTokens={contextLimit}
-                trimmedTurns={usageMessage?.usage.trimmedTurns}
-                usage={usageMessage?.usage}
-                usedTokens={usedTokens}
-              >
-                <ContextTrigger aria-label="查看当前上下文用量" />
-                <ContextContent align="end">
-                  <ContextContentHeader />
-                  {usageMessage && (
-                    <ContextContentBody>
-                      <ContextInputUsage />
-                      <ContextOutputUsage />
-                    </ContextContentBody>
-                  )}
-                </ContextContent>
-              </Context>}
-              {isGenerating ? <button className="ai-chat-send" type="button" onClick={() => void stop()} aria-label="停止生成"><Square size={14} /></button> : <button className="ai-chat-send" type="submit" disabled={(isImageCommand ? !imageModel || !input.trim() : !model || (!input.trim() && attachments.length === 0)) || isUploading || attachmentLimitExceeded || hasInvalidImageEditAttachment || hasUnsupportedImage}><SendHorizontal size={16} /></button>}
-            </div>
-          </footer>
-        </form>
+              </ResizablePanel>
+            </>
+          )}
+        </ResizablePanelGroup>
       </main>
     </div>
   );

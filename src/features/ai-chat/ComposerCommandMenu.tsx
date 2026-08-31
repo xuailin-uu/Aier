@@ -7,6 +7,7 @@ import type { ComposerCommand, ComposerCommandId } from "./composer-commands";
 
 type ComposerCommandMenuProps = {
   commands: readonly ComposerCommand[];
+  listId?: string;
   open: boolean;
   selectedId: ComposerCommandId | null;
   children: ReactNode;
@@ -25,6 +26,7 @@ export function ComposerCommandIcon({ id }: { id: ComposerCommandId }) {
 export function ComposerCommandMenu({
   children,
   commands,
+  listId = "ai-chat-command-menu-list",
   onOpenChange,
   onSelect,
   onSelectedIdChange,
@@ -51,7 +53,7 @@ export function ComposerCommandMenu({
           shouldFilter={false}
           value={selectedId ?? ""}
         >
-          <Command.List className="ai-chat-command-menu__list" id="ai-chat-command-menu-list">
+          <Command.List className="ai-chat-command-menu__list" id={listId}>
             {commands.length === 0 ? (
               <Command.Empty className="ai-chat-command-menu__empty">
                 没有匹配命令
