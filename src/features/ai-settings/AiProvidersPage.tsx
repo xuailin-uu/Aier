@@ -31,6 +31,8 @@ import {
   type RemoteAiModel,
 } from "../../lib/ipc/bindings";
 import { AiIconField, AiIconName } from "./AiEntityIcon";
+import { AiSettingsPagination } from "./AiSettingsPagination";
+import { pageItems } from "./ai-settings-pagination";
 import { commandData, errorMessage } from "./ipc";
 import { createRemoteModelRequest } from "./model-config";
 import { providerFormInitialValue, type ProviderFormValue } from "./provider-form";
@@ -59,8 +61,16 @@ export function AiProvidersPage() {
   const [catalogLoading, setCatalogLoading] = useState<AiProvider | null>(null);
   const [deletePreview, setDeletePreview] = useState<DeleteAiProviderPreview | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
 
   const providers = providersQuery.data ?? [];
+  const providerPage = pageItems(providers, currentPage);
+
+  useEffect(() => {
+    if (currentPage !== providerPage.currentPage) {
+      setCurrentPage(providerPage.currentPage);
+    }
+  }, [currentPage, providerPage.currentPage]);
 
   const withProviderBusy = async (providerId: string, action: () => Promise<void>) => {
     if (busyProviderId === providerId) return;
@@ -194,8 +204,9 @@ export function AiProvidersPage() {
           </Button>
         </div>
       ) : (
-        <div className="settings-table-wrap">
-          <table className="settings-table">
+        <>
+          <div className="settings-table-wrap">
+            <table className="settings-table">
             <thead>
               <tr>
                 <th>供应商</th>
@@ -206,7 +217,7 @@ export function AiProvidersPage() {
               </tr>
             </thead>
             <tbody>
-              {providers.map((provider) => {
+              {providerPage.items.map((provider) => {
                 const busy = busyProviderId === provider.id;
                 return (
                   <tr key={provider.id}>
@@ -256,8 +267,15 @@ export function AiProvidersPage() {
                 );
               })}
             </tbody>
-          </table>
-        </div>
+            </table>
+          </div>
+          <AiSettingsPagination
+            ariaLabel="模型供应商分页"
+            currentPage={providerPage.currentPage}
+            total={providers.length}
+            onCurrentPageChange={setCurrentPage}
+          />
+        </>
       )}
 
       <ProviderDialog

@@ -96,6 +96,8 @@ import {
   type ContextWindowUnit,
 } from "./model-config";
 import { AiIconField, AiIconName } from "./AiEntityIcon";
+import { AiSettingsPagination } from "./AiSettingsPagination";
+import { pageItems } from "./ai-settings-pagination";
 import { RemoteModelDialog } from "./RemoteModelDialog";
 import {
   aiModelQueryKey,
@@ -122,6 +124,7 @@ export function AiModelsPage() {
   const [providerFilter, setProviderFilterState] = useState(searchParams.get("provider") ?? "all");
   const [categoryFilter, setCategoryFilter] = useState<AiModelCategory | "all">("all");
   const [search, setSearch] = useState("");
+  const [currentPage, setCurrentPage] = useState(1);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [deleteModel, setDeleteModel] = useState<AiModel | null>(null);
   const [busy, setBusy] = useState(false);
@@ -138,26 +141,38 @@ export function AiModelsPage() {
   useEffect(() => {
     const requested = searchParams.get("provider") ?? "all";
     setProviderFilterState(requested);
+    setCurrentPage(1);
   }, [searchParams]);
 
   const setProviderFilter = (providerId: string) => {
     setProviderFilterState(providerId);
+    setCurrentPage(1);
     const next = new URLSearchParams(searchParams);
     if (providerId === "all") next.delete("provider");
     else next.set("provider", providerId);
     setSearchParams(next, { replace: true });
   };
-  const filteredModels = models.filter((model) => {
+  const filteredModels = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
-    return (
+    return models.filter((model) => (
       (providerFilter === "all" || model.providerId === providerFilter) &&
       (categoryFilter === "all" || model.category === categoryFilter) &&
       (!term ||
         model.modelId.toLocaleLowerCase().includes(term) ||
         model.displayName.toLocaleLowerCase().includes(term) ||
         model.providerName.toLocaleLowerCase().includes(term))
-    );
-  });
+    ));
+  }, [categoryFilter, models, providerFilter, search]);
+  const modelPage = useMemo(
+    () => pageItems(filteredModels, currentPage),
+    [currentPage, filteredModels],
+  );
+
+  useEffect(() => {
+    if (currentPage !== modelPage.currentPage) {
+      setCurrentPage(modelPage.currentPage);
+    }
+  }, [currentPage, modelPage.currentPage]);
 
   const invalidateModels = async () => {
     await invalidateAiModelsAndProviders(queryClient);
@@ -333,7 +348,15 @@ export function AiModelsPage() {
       <div className="settings-filters">
         <label className="search-field">
           <Search size={15} aria-hidden="true" />
-          <input aria-label="搜索模型" placeholder="搜索模型 ID、名称或供应商" value={search} onChange={(event) => setSearch(event.target.value)} />
+          <input
+            aria-label="搜索模型"
+            placeholder="搜索模型 ID、名称或供应商"
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value);
+              setCurrentPage(1);
+            }}
+          />
         </label>
         <Select value={providerFilter} onValueChange={setProviderFilter}>
           <SelectTrigger aria-label="供应商筛选"><SelectValue /></SelectTrigger>
@@ -342,7 +365,13 @@ export function AiModelsPage() {
             {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}><AiIconName icon={provider.icon} kind="provider">{provider.name}</AiIconName></SelectItem>)}
           </SelectContent>
         </Select>
-        <Select value={categoryFilter} onValueChange={(value) => setCategoryFilter(value as AiModelCategory | "all")}>
+        <Select
+          value={categoryFilter}
+          onValueChange={(value) => {
+            setCategoryFilter(value as AiModelCategory | "all");
+            setCurrentPage(1);
+          }}
+        >
           <SelectTrigger aria-label="模型分类筛选"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">全部分类</SelectItem>
@@ -364,18 +393,26 @@ export function AiModelsPage() {
       ) : filteredModels.length === 0 ? (
         <div className="settings-state">没有符合当前筛选条件的模型。</div>
       ) : (
-        <DndContext sensors={sensors} modifiers={verticalDragModifiers} collisionDetection={samePurposeCollisionDetection} onDragEnd={handleSortEnd}>
-          <div className="settings-table-wrap">
-            <table className="settings-table settings-table--models">
-              <thead><tr><th className="model-sort-column">序号</th><th>模型</th><th>分类 / 场景</th><th>供应商</th><th>更新时间</th><th><span className="sr-only">操作</span></th></tr></thead>
-              <SortableContext items={filteredModels.map((model) => model.id)} strategy={verticalListSortingStrategy}>
-                <tbody>
-                  {filteredModels.map((model) => <SortableModelRow key={model.id} model={model} disabled={busy || testingModelIds.has(model.id)} testing={testingModelIds.has(model.id)} onTest={() => void testModel(model)} onMakeDefault={() => void makeDefault(model)} onEdit={() => setEditor({ kind: "edit", model })} onDelete={() => setDeleteModel(model)} />)}
-                </tbody>
-              </SortableContext>
-            </table>
-          </div>
-        </DndContext>
+        <>
+          <DndContext sensors={sensors} modifiers={verticalDragModifiers} collisionDetection={samePurposeCollisionDetection} onDragEnd={handleSortEnd}>
+            <div className="settings-table-wrap">
+              <table className="settings-table settings-table--models">
+                <thead><tr><th className="model-sort-column">序号</th><th>模型</th><th>分类 / 场景</th><th>供应商</th><th>更新时间</th><th><span className="sr-only">操作</span></th></tr></thead>
+                <SortableContext items={modelPage.items.map((model) => model.id)} strategy={verticalListSortingStrategy}>
+                  <tbody>
+                    {modelPage.items.map((model) => <SortableModelRow key={model.id} model={model} disabled={busy || testingModelIds.has(model.id)} testing={testingModelIds.has(model.id)} onTest={() => void testModel(model)} onMakeDefault={() => void makeDefault(model)} onEdit={() => setEditor({ kind: "edit", model })} onDelete={() => setDeleteModel(model)} />)}
+                  </tbody>
+                </SortableContext>
+              </table>
+            </div>
+          </DndContext>
+          <AiSettingsPagination
+            ariaLabel="模型池分页"
+            currentPage={modelPage.currentPage}
+            total={filteredModels.length}
+            onCurrentPageChange={setCurrentPage}
+          />
+        </>
       )}
 
       {editor && (

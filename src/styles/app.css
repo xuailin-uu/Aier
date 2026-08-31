@@ -1850,6 +1850,111 @@ a:focus-visible {
   background: var(--card);
 }
 
+.settings-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--space-3);
+}
+
+.settings-page .settings-pagination .el-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  padding: 0;
+  color: var(--muted-foreground);
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-page .settings-pagination .el-pagination::before,
+.settings-page .settings-pagination .el-pagination::after {
+  display: none;
+}
+
+.settings-page .settings-pagination .el-pager {
+  display: inline-flex;
+  gap: var(--space-1);
+}
+
+.settings-page .settings-pagination .el-pagination button,
+.settings-page .settings-pagination .el-pager li,
+.settings-page .settings-pagination .el-pager li:last-child,
+.settings-page .settings-pagination .el-pager li.active + li {
+  display: grid;
+  min-width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  place-items: center;
+  margin: 0;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  color: var(--muted-foreground);
+  background: var(--card);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-normal);
+  line-height: 1;
+}
+
+.settings-page .settings-pagination .el-pagination .btn-prev,
+.settings-page .settings-pagination .el-pagination .btn-next {
+  margin: 0;
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+  background: var(--card);
+}
+
+.settings-page .settings-pagination .el-pagination button:hover:not(.disabled),
+.settings-page .settings-pagination .el-pager li:not(.active):hover {
+  border-color: var(--border-strong);
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.settings-page .settings-pagination .el-pagination button:focus,
+.settings-page .settings-pagination .el-pagination button:active {
+  outline: 0;
+  box-shadow: none;
+}
+
+.settings-page .settings-pagination .el-pagination button:focus-visible {
+  border-color: var(--foreground);
+  outline: var(--focus-ring-width) solid var(--foreground);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.settings-page .settings-pagination .el-pagination button:active:not(.disabled),
+.settings-page .settings-pagination .el-pager li:not(.active):active {
+  border-color: var(--foreground);
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.settings-page .settings-pagination .el-pager li.active,
+.settings-page .settings-pagination .el-pager li.active:hover {
+  border-color: var(--settings-primary);
+  color: var(--settings-primary-foreground);
+  background: var(--settings-primary);
+}
+
+.settings-page .settings-pagination .el-pagination button.disabled,
+.settings-page .settings-pagination .el-pagination button.disabled:hover {
+  border-color: var(--border);
+  color: var(--muted-foreground);
+  background: var(--muted);
+  opacity: var(--control-disabled-opacity);
+}
+
+.settings-page .settings-pagination .el-pagination__total {
+  min-width: auto;
+  height: var(--control-height-sm);
+  margin: 0 0 0 var(--space-1);
+  color: var(--muted-foreground);
+  line-height: var(--control-height-sm);
+}
+
 .settings-form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

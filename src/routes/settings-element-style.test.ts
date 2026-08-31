@@ -27,6 +27,14 @@ const elementAdapterSource = readFileSync(
   new URL("../components/ui/Element.ts", import.meta.url),
   "utf8",
 );
+const paginationAdapterSource = readFileSync(
+  new URL("../components/ui/ElementPagination.ts", import.meta.url),
+  "utf8",
+);
+const paginationSource = readFileSync(
+  new URL("../features/ai-settings/AiSettingsPagination.tsx", import.meta.url),
+  "utf8",
+);
 const appStyles = readFileSync(new URL("../styles/app.css", import.meta.url), "utf8");
 const tokens = readFileSync(new URL("../styles/tokens.css", import.meta.url), "utf8");
 const agentRules = readFileSync(new URL("../../AGENTS.md", import.meta.url), "utf8");
@@ -54,6 +62,28 @@ describe("设置页 Element 组件与视觉规范", () => {
     );
     expect(elementAdapterSource).not.toMatch(/ElementReact(?:Alert|Input|Tag)/);
     expect(elementAdapterSource).not.toContain("function ElementButton");
+  });
+
+  it("模型供应商与模型池复用固定十条的分页组件", () => {
+    expect(providersSource).toContain("<AiSettingsPagination");
+    expect(providersSource).toContain("providerPage.items.map");
+    expect(modelsSource).toContain("<AiSettingsPagination");
+    expect(modelsSource).toContain("modelPage.items.map");
+    expect(paginationAdapterSource).toContain("src/pagination/Pagination.js");
+    expect(paginationSource).toContain("<ElementPagination");
+    expect(paginationSource).not.toContain('from "antd"');
+    expect(appStyles).toMatch(
+      /settings-pagination \.el-pager li\.active[\s\S]*background:\s*var\(--settings-primary\);/,
+    );
+    expect(appStyles).toMatch(
+      /settings-pagination \.el-pagination button:focus-visible[\s\S]*outline:[^;]*var\(--foreground\);/,
+    );
+    expect(appStyles).toMatch(
+      /settings-pagination \.el-pager li[\s\S]*font-size:\s*var\(--text-sm\);/,
+    );
+    expect(appStyles).not.toMatch(
+      /settings-pagination \.el-pager li[\s\S]{0,600}font:\s*inherit;/,
+    );
   });
 
   it("设置功能区与外部侧栏等宽并使用无折叠的扁平分组", () => {
