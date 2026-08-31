@@ -63,6 +63,7 @@
   --sidebar-active: var(--accent);
   --sidebar-active-foreground: var(--accent-foreground);
   --conversation-list-background: #f6f6f6;
+  --conversation-list-item-hover: #eeeeee;
   --conversation-list-selected: #e9eaea;
   --conversation-list-button-hover: #e5e3e8;
   --conversation-list-panel-action-hover: #e8ebf1;
@@ -217,6 +218,7 @@
   --sidebar-active: var(--accent);
   --sidebar-active-foreground: var(--accent-foreground);
   --conversation-list-background: var(--sidebar);
+  --conversation-list-item-hover: var(--muted);
   --conversation-list-selected: var(--muted);
   --conversation-list-button-hover: var(--muted);
   --conversation-list-panel-action-hover: var(--muted);

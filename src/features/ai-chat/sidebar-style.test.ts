@@ -18,6 +18,13 @@ describe("AI 会话侧栏操作样式", () => {
     expect(appCss).toContain("background:var(--conversation-list-selected);");
   });
 
+  it("为浅色模式会话项移入状态使用指定背景", () => {
+    expect(tokensCss).toContain("--conversation-list-item-hover: #eeeeee;");
+    expect(appCss).toContain(
+      ".ai-chat-conversation-row:hover,.ai-chat-conversation-row:focus-within { background:var(--conversation-list-item-hover); }",
+    );
+  });
+
   it("为折叠态顶部按钮和展开态折叠按钮应用指定的浅色移入背景", () => {
     expect(tokensCss).toContain("--conversation-list-panel-action-hover: #e8ebf1;");
     expect(appCss).toContain(
@@ -42,6 +49,7 @@ describe("AI 会话侧栏操作样式", () => {
   });
 
   it("深色模式使用主题表面色", () => {
+    expect(tokensCss).toContain("--conversation-list-item-hover: var(--muted);");
     expect(tokensCss).toContain("--conversation-list-panel-action-hover: var(--muted);");
     expect(tokensCss).toContain("--conversation-list-more-hover-foreground: var(--foreground);");
   });

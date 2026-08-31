@@ -14,16 +14,49 @@ const transientBackendSource = readFileSync(
   new URL("../../../src-tauri/src/modules/ai/transient_chat.rs", import.meta.url),
   "utf8",
 );
+const mainCapabilitySource = readFileSync(
+  new URL("../../../src-tauri/capabilities/main-window.json", import.meta.url),
+  "utf8",
+);
 const appCss = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
 
 describe("文本对话辅助面板布局", () => {
-  it("让浏览器标签内容和 iframe 填满剩余区域", () => {
+  it("主对话区与侧边聊天区都保留折叠参数工具栏的单行下限", () => {
+    expect(pageSource).toContain('<ResizablePanel defaultSize="62%" minSize="28.25rem">');
+    expect(pageSource).toContain('<ResizablePanel defaultSize="38%" minSize="28.25rem">');
+  });
+
+  it("限制模型选择器宽度并截断过长模型名称", () => {
+    expect(pageSource).toContain('className="ai-chat-model__name"');
+    expect(transientChatSource).toContain('className="ai-chat-model__name"');
+    expect(appCss).toMatch(/\.ai-chat-model \{[^}]*max-width:12rem;/s);
+    expect(appCss).toMatch(
+      /\.ai-chat-model__name \{[^}]*text-overflow:ellipsis;[^}]*white-space:nowrap;/s,
+    );
+  });
+
+  it("让浏览器标签内容和原生 WebView 容器填满剩余区域", () => {
     expect(appCss).toMatch(
       /\.ai-chat-companion__tab-content\s*\{[^}]*position: absolute;[^}]*inset: 0;/s,
     );
-    expect(appCss).toMatch(
-      /\.ai-chat-browser__viewport iframe\s*\{[^}]*position: absolute;[^}]*inset: 0;/s,
-    );
+    expect(panelSource).toContain("new Webview(getCurrentWindow(), webviewLabel");
+    expect(panelSource).toContain("new ResizeObserver(scheduleBoundsSync)");
+    expect(panelSource).not.toContain("<iframe");
+  });
+
+  it("关闭、切换和重载浏览器标签时有界管理原生 WebView 生命周期", () => {
+    expect(panelSource).toContain("const lifecycleQueueRef = useRef<Promise<void>>");
+    expect(panelSource).toContain("if (webview) await webview.close()");
+    expect(panelSource).toContain("await request.webview.hide()");
+    expect(panelSource).toContain("await request.webview.show()");
+    expect(panelSource).toContain("const browserWebviewCreationTimeoutMs = 10_000;");
+  });
+
+  it("只给可信主 WebView 浏览器生命周期权限", () => {
+    expect(mainCapabilitySource).toContain('"webviews": ["main"]');
+    expect(mainCapabilitySource).not.toContain('"windows": ["main"]');
+    expect(mainCapabilitySource).toContain('"core:webview:allow-create-webview"');
+    expect(mainCapabilitySource).toContain('"core:webview:allow-webview-close"');
   });
 
   it("让新增按钮紧跟标签列表并由标签栏限制溢出", () => {

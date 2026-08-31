@@ -1,3 +1,7 @@
+import { isTauri } from "@tauri-apps/api/core";
+import { LogicalPosition, LogicalSize } from "@tauri-apps/api/dpi";
+import { Webview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowLeft,
   ArrowRight,
@@ -12,6 +16,7 @@ import {
   type FormEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -91,6 +96,54 @@ type AiChatCompanionPanelProps = {
   onCloseTab: (tabId: string) => void;
   onUpdateTab: (tab: CompanionTab) => void;
 };
+
+const browserWebviewCreationTimeoutMs = 10_000;
+
+type PendingBrowserBounds = {
+  height: number;
+  visible: boolean;
+  webview: Webview;
+  width: number;
+  x: number;
+  y: number;
+};
+
+function browserWebviewLabel(tabId: string): string {
+  const safeId = tabId.replace(/[^a-zA-Z0-9\-/:_]/g, "-");
+  return `ai-browser-${safeId}`;
+}
+
+function browserRuntimeError(error: unknown): string {
+  if (typeof error === "string" && error.trim()) return error;
+  if (error instanceof Error && error.message.trim()) return error.message;
+  return "未知错误";
+}
+
+function waitForBrowserWebview(webview: Webview): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const unlistenPromises: Array<Promise<() => void>> = [];
+    const releaseListeners = () => {
+      void Promise.all(unlistenPromises).then((unlisteners) => {
+        unlisteners.forEach((unlisten) => unlisten());
+      });
+    };
+    const finish = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      releaseListeners();
+      callback();
+    };
+    const timeout = window.setTimeout(() => {
+      finish(() => reject(new Error("创建浏览器视图超时")));
+    }, browserWebviewCreationTimeoutMs);
+    unlistenPromises.push(webview.once("tauri://created", () => finish(resolve)));
+    unlistenPromises.push(webview.once<unknown>("tauri://error", (event) => {
+      finish(() => reject(new Error(browserRuntimeError(event.payload))));
+    }));
+  });
+}
 
 export function AiChatCompanionPanel({
   activeTabId,
@@ -191,7 +244,11 @@ export function AiChatCompanionPanel({
             value={tab.id}
           >
             {tab.kind === "browser" ? (
-              <BrowserTab tab={tab} onChange={onUpdateTab} />
+              <BrowserTab
+                active={tab.id === activeTabId}
+                tab={tab}
+                onChange={onUpdateTab}
+              />
             ) : (
               <AiTransientSideChat models={models} sessionId={tab.id} />
             )}
@@ -203,14 +260,249 @@ export function AiChatCompanionPanel({
 }
 
 function BrowserTab({
+  active,
   tab,
   onChange,
 }: {
+  active: boolean;
   tab: BrowserCompanionTab;
   onChange: (tab: CompanionTab) => void;
 }) {
   const canGoBack = tab.browser.historyIndex > 0;
   const canGoForward = tab.browser.historyIndex < tab.browser.history.length - 1;
+  const desktopRuntime = isTauri();
+  const webviewLabel = browserWebviewLabel(tab.id);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const browserWebviewRef = useRef<Webview | null>(null);
+  const lifecycleQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const navigationRevisionRef = useRef(0);
+  const loadedNavigationKeyRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const activeRef = useRef(active);
+  const boundsFrameRef = useRef<number | null>(null);
+  const boundsRunningRef = useRef(false);
+  const pendingBoundsRef = useRef<PendingBrowserBounds | null>(null);
+  const [nativeStatus, setNativeStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [nativeError, setNativeError] = useState<string | null>(null);
+
+  const enqueueLifecycle = useCallback((operation: () => Promise<void>): Promise<void> => {
+    const next = lifecycleQueueRef.current
+      .catch(() => undefined)
+      .then(operation);
+    lifecycleQueueRef.current = next;
+    return next;
+  }, []);
+
+  const failCurrentWebview = useCallback(async (webview: Webview, error: unknown) => {
+    if (browserWebviewRef.current !== webview) return;
+    browserWebviewRef.current = null;
+    loadedNavigationKeyRef.current = null;
+    pendingBoundsRef.current = null;
+    await webview.close().catch(() => undefined);
+    if (mountedRef.current) {
+      setNativeStatus("error");
+      setNativeError(`无法显示网页：${browserRuntimeError(error)}`);
+    }
+  }, []);
+
+  const flushPendingBounds: () => void = useCallback(() => {
+    if (boundsRunningRef.current) return;
+    boundsRunningRef.current = true;
+    void (async () => {
+      try {
+        while (pendingBoundsRef.current) {
+          const request = pendingBoundsRef.current;
+          pendingBoundsRef.current = null;
+          if (browserWebviewRef.current !== request.webview) continue;
+          try {
+            if (!request.visible) {
+              await request.webview.hide();
+              continue;
+            }
+            await request.webview.setPosition(new LogicalPosition(request.x, request.y));
+            await request.webview.setSize(new LogicalSize(request.width, request.height));
+            if (activeRef.current && browserWebviewRef.current === request.webview) {
+              await request.webview.show();
+            } else {
+              await request.webview.hide();
+            }
+          } catch (error) {
+            await failCurrentWebview(request.webview, error);
+          }
+        }
+      } finally {
+        boundsRunningRef.current = false;
+        if (pendingBoundsRef.current) flushPendingBounds();
+      }
+    })();
+  }, [failCurrentWebview]);
+
+  const requestBoundsSync = useCallback(() => {
+    const webview = browserWebviewRef.current;
+    const viewport = viewportRef.current;
+    if (!desktopRuntime || !webview || !viewport) return;
+    const rect = viewport.getBoundingClientRect();
+    const width = Math.round(rect.width);
+    const height = Math.round(rect.height);
+    pendingBoundsRef.current = {
+      height: Math.max(1, height),
+      visible: activeRef.current && width > 0 && height > 0,
+      webview,
+      width: Math.max(1, width),
+      x: Math.round(rect.left),
+      y: Math.round(rect.top),
+    };
+    flushPendingBounds();
+  }, [desktopRuntime, flushPendingBounds]);
+
+  const scheduleBoundsSync = useCallback(() => {
+    if (!desktopRuntime) return;
+    if (boundsFrameRef.current !== null) {
+      window.cancelAnimationFrame(boundsFrameRef.current);
+    }
+    boundsFrameRef.current = window.requestAnimationFrame(() => {
+      boundsFrameRef.current = null;
+      requestBoundsSync();
+    });
+  }, [desktopRuntime, requestBoundsSync]);
+
+  useLayoutEffect(() => {
+    activeRef.current = active;
+    scheduleBoundsSync();
+  }, [active, scheduleBoundsSync]);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    if (!desktopRuntime || !viewport) return;
+    const observer = new ResizeObserver(scheduleBoundsSync);
+    observer.observe(viewport);
+    scheduleBoundsSync();
+    return () => {
+      observer.disconnect();
+      if (boundsFrameRef.current !== null) {
+        window.cancelAnimationFrame(boundsFrameRef.current);
+        boundsFrameRef.current = null;
+      }
+    };
+  }, [desktopRuntime, scheduleBoundsSync]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activeRef.current = false;
+      navigationRevisionRef.current += 1;
+      pendingBoundsRef.current = null;
+      if (boundsFrameRef.current !== null) {
+        window.cancelAnimationFrame(boundsFrameRef.current);
+        boundsFrameRef.current = null;
+      }
+      void enqueueLifecycle(async () => {
+        const webview = browserWebviewRef.current;
+        browserWebviewRef.current = null;
+        loadedNavigationKeyRef.current = null;
+        if (webview) await webview.close();
+      }).catch(() => undefined);
+    };
+  }, [enqueueLifecycle]);
+
+  useEffect(() => {
+    const revision = navigationRevisionRef.current + 1;
+    navigationRevisionRef.current = revision;
+    setNativeError(null);
+
+    if (!desktopRuntime) {
+      setNativeStatus(tab.browser.currentUrl ? "error" : "idle");
+      return;
+    }
+
+    if (!tab.browser.currentUrl) {
+      setNativeStatus("idle");
+      void enqueueLifecycle(async () => {
+        const webview = browserWebviewRef.current;
+        browserWebviewRef.current = null;
+        loadedNavigationKeyRef.current = null;
+        if (webview) await webview.close();
+      }).catch((error) => {
+        if (mountedRef.current && navigationRevisionRef.current === revision) {
+          setNativeStatus("error");
+          setNativeError(`无法关闭浏览器视图：${browserRuntimeError(error)}`);
+        }
+      });
+      return;
+    }
+
+    if (!active) return;
+    const navigationKey = `${tab.browser.currentUrl}:${tab.browser.reloadKey}`;
+    if (
+      browserWebviewRef.current
+      && loadedNavigationKeyRef.current === navigationKey
+    ) {
+      setNativeStatus("ready");
+      scheduleBoundsSync();
+      return;
+    }
+    setNativeStatus("loading");
+
+    void enqueueLifecycle(async () => {
+      const previous = browserWebviewRef.current;
+      browserWebviewRef.current = null;
+      loadedNavigationKeyRef.current = null;
+      pendingBoundsRef.current = null;
+      if (previous) await previous.close();
+      if (!mountedRef.current || navigationRevisionRef.current !== revision) return;
+
+      const viewport = viewportRef.current;
+      if (!viewport) throw new Error("浏览器容器不可用");
+      const rect = viewport.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) throw new Error("浏览器容器尺寸无效");
+
+      const webview = new Webview(getCurrentWindow(), webviewLabel, {
+        dragDropEnabled: false,
+        focus: false,
+        height: Math.max(1, Math.round(rect.height)),
+        url: tab.browser.currentUrl,
+        width: Math.max(1, Math.round(rect.width)),
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+      });
+      browserWebviewRef.current = webview;
+      try {
+        await waitForBrowserWebview(webview);
+      } catch (error) {
+        if (browserWebviewRef.current === webview) browserWebviewRef.current = null;
+        await webview.close().catch(() => undefined);
+        throw error;
+      }
+      if (!mountedRef.current || navigationRevisionRef.current !== revision) {
+        if (browserWebviewRef.current === webview) browserWebviewRef.current = null;
+        await webview.close();
+        return;
+      }
+      loadedNavigationKeyRef.current = navigationKey;
+      setNativeStatus("ready");
+      scheduleBoundsSync();
+    }).catch((error) => {
+      if (mountedRef.current && navigationRevisionRef.current === revision) {
+        setNativeStatus("error");
+        setNativeError(`无法打开网页：${browserRuntimeError(error)}`);
+      }
+    });
+
+    return () => {
+      if (navigationRevisionRef.current === revision) {
+        navigationRevisionRef.current += 1;
+      }
+    };
+  }, [
+    active,
+    desktopRuntime,
+    enqueueLifecycle,
+    scheduleBoundsSync,
+    tab.browser.currentUrl,
+    tab.browser.reloadKey,
+    webviewLabel,
+  ]);
 
   const submitAddress = (event: FormEvent) => {
     event.preventDefault();
@@ -268,15 +560,24 @@ function BrowserTab({
       {tab.browser.error && (
         <p className="ai-chat-browser__error" role="alert">{tab.browser.error}</p>
       )}
-      <div className="ai-chat-browser__viewport">
-        {tab.browser.currentUrl ? (
-          <iframe
-            key={`${tab.browser.currentUrl}:${tab.browser.reloadKey}`}
-            src={tab.browser.currentUrl}
-            title={`${tab.title}网页内容`}
-            referrerPolicy="no-referrer"
-            sandbox="allow-forms allow-popups allow-same-origin allow-scripts"
-          />
+      <div className="ai-chat-browser__viewport" ref={viewportRef}>
+        {tab.browser.currentUrl ? !desktopRuntime ? (
+          <div className="ai-chat-browser__native-status" role="status">
+            <Globe2 size={28} aria-hidden="true" />
+            <strong>桌面浏览器不可用</strong>
+            <span>请在 Tauri 桌面应用中打开侧边浏览器。</span>
+          </div>
+        ) : nativeStatus === "error" ? (
+          <div className="ai-chat-browser__native-status" role="alert">
+            <Globe2 size={28} aria-hidden="true" />
+            <strong>网页打开失败</strong>
+            <span>{nativeError ?? "请检查地址后重试。"}</span>
+          </div>
+        ) : (
+          <div className="ai-chat-browser__native-status" role="status">
+            <Globe2 size={28} aria-hidden="true" />
+            <span>{nativeStatus === "ready" ? "网页已加载" : "正在打开网页…"}</span>
+          </div>
         ) : (
           <div className="ai-chat-browser__empty">
             <Globe2 size={32} aria-hidden="true" />

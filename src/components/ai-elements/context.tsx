@@ -105,22 +105,10 @@ function ContextIcon() {
 export type ContextTriggerProps = ComponentProps<"button">;
 
 export function ContextTrigger({ children, className, type = "button", ...props }: ContextTriggerProps) {
-  const { usedTokens, maxTokens } = useContextValue();
-  const usedPercent = contextPercent(usedTokens, maxTokens) ?? 0;
-  const label = new Intl.NumberFormat("en-US", {
-    maximumFractionDigits: 1,
-    style: "percent",
-  }).format(usedPercent);
-
   return (
     <HoverCard.Trigger asChild>
       <button className={clsx("ai-element-context__trigger", className)} type={type} {...props}>
-        {children ?? (
-          <>
-            <span>{label}</span>
-            <ContextIcon />
-          </>
-        )}
+        {children ?? <ContextIcon />}
       </button>
     </HoverCard.Trigger>
   );

@@ -58,15 +58,6 @@ import {
   type AttachmentData,
 } from "../../components/ai-elements";
 import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "../../components/ui";
-import {
   commands,
   type AiChatRole,
   type AiChatUsage,
@@ -77,12 +68,11 @@ import {
 import { AiEntityIcon } from "../ai-settings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import { inferAttachmentMediaType } from "./attachment-media-type";
+import { ComposerParameterControls } from "./ComposerParameterControls";
 import {
   activeExtraBodyControls,
   buildExtraBodySelections,
   effectiveExtraBodySelectedItemIds,
-  extraBodyControlSummary,
-  type ExtraBodyControl,
   type ExtraBodySelectionState,
 } from "./extra-body-controls";
 import {
@@ -195,53 +185,6 @@ function ModelCapabilityIcon({ kind }: { kind: ModelCapabilityKind }) {
     <ModelSelectorCapability aria-label={value.label} title={value.label}>
       {value.icon}
     </ModelSelectorCapability>
-  );
-}
-
-function ExtraBodyControlMenu({
-  control,
-  selectedItemIds,
-  onChange,
-}: {
-  control: ExtraBodyControl;
-  selectedItemIds: string[];
-  onChange: (selectedItemIds: string[]) => void;
-}) {
-  const selected = new Set(selectedItemIds);
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button className="ai-chat-extra-body-control" type="button" title={control.label}>
-          <span>{control.label}</span>
-          <small>{extraBodyControlSummary(control, selectedItemIds)}</small>
-          <ChevronDown size={13} aria-hidden="true" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent className="ai-chat-extra-body-menu" align="start" sideOffset={6} collisionPadding={8}>
-        <DropdownMenuLabel className="ai-chat-extra-body-menu__label">{control.label}</DropdownMenuLabel>
-        {control.mode === "single" ? (
-          <DropdownMenuRadioGroup value={selectedItemIds[0] ?? ""} onValueChange={(itemId) => onChange([itemId])}>
-            {control.options.map((option) => (
-              <DropdownMenuRadioItem className="ai-chat-extra-body-menu__item" key={option.id} value={option.id}>
-                <span><strong>{option.label}</strong></span>
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        ) : control.options.map((option) => (
-          <DropdownMenuCheckboxItem
-            checked={selected.has(option.id)}
-            className="ai-chat-extra-body-menu__item"
-            key={option.id}
-            onCheckedChange={(checked) => onChange(checked
-              ? [...selectedItemIds, option.id]
-              : selectedItemIds.filter((itemId) => itemId !== option.id))}
-            onSelect={(event) => event.preventDefault()}
-          >
-            <span><strong>{option.label}</strong></span>
-          </DropdownMenuCheckboxItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }
 
@@ -678,7 +621,11 @@ export function AiTransientSideChat({
             <div className="ai-chat-model">
               <ModelSelector open={modelMenuOpen} onOpenChange={setModelMenuOpen}>
                 <ModelSelectorTrigger asChild>
-                  <button type="button" disabled={sending}>
+                  <button
+                    type="button"
+                    disabled={sending}
+                    title={model?.displayName ?? "选择模型"}
+                  >
                     {model ? (
                       <AiEntityIcon
                         icon={model.icon ?? model.providerIcon}
@@ -688,7 +635,9 @@ export function AiTransientSideChat({
                     ) : (
                       <Sparkles size={15} />
                     )}
-                    {model?.displayName ?? "选择模型"}
+                    <span className="ai-chat-model__name">
+                      {model?.displayName ?? "选择模型"}
+                    </span>
                     <ChevronDown size={14} />
                   </button>
                 </ModelSelectorTrigger>
@@ -741,20 +690,17 @@ export function AiTransientSideChat({
                 </ModelSelectorContent>
               </ModelSelector>
             </div>
-            {controls.map((control) => (
-              <ExtraBodyControlMenu
-                control={control}
-                key={control.controlId}
-                selectedItemIds={effectiveExtraBodySelectedItemIds(
-                  control,
-                  extraBodySelections[control.controlId],
-                )}
-                onChange={(selectedItemIds) => setExtraBodySelections((current) => ({
-                  ...current,
-                  [control.controlId]: selectedItemIds,
-                }))}
-              />
-            ))}
+            <ComposerParameterControls
+              controls={controls}
+              selectedItemIds={(control) => effectiveExtraBodySelectedItemIds(
+                control,
+                extraBodySelections[control.controlId],
+              )}
+              onChange={(controlId, selectedItemIds) => setExtraBodySelections((current) => ({
+                ...current,
+                [controlId]: selectedItemIds,
+              }))}
+            />
             {model?.config.builtInTools.map((tool) => (
               <span className="ai-chat-tool" key={tool}>
                 {tool === "webSearch" ? <Globe2 size={13} /> : <Code2 size={13} />}

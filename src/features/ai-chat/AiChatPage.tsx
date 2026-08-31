@@ -41,13 +41,6 @@ import {
 import { Link } from "react-router-dom";
 
 import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
@@ -103,6 +96,7 @@ import {
 } from "./conversation-scroll";
 import { AiEntityIcon } from "../ai-settings";
 import { CurrentResponseToc, UserMessageLineNav } from "./ConversationNavigation";
+import { ComposerParameterControls } from "./ComposerParameterControls";
 import { inferAttachmentMediaType } from "./attachment-media-type";
 import { messageAnchorId } from "./chat-navigation";
 import { observeElementNearViewport } from "./image-lazy-visibility";
@@ -127,8 +121,6 @@ import {
   activeExtraBodyControls,
   buildExtraBodySelections,
   effectiveExtraBodySelectedItemIds,
-  extraBodyControlSummary,
-  type ExtraBodyControl,
   type ExtraBodySelectionState,
 } from "./extra-body-controls";
 import {
@@ -224,53 +216,6 @@ function ModelCapabilityIcon({ kind }: { kind: ModelCapabilityKind }) {
     <ModelSelectorCapability aria-label={value.label} title={value.label}>
       {value.icon}
     </ModelSelectorCapability>
-  );
-}
-
-function ExtraBodyControlMenu({
-  control,
-  selectedItemIds,
-  onChange,
-}: {
-  control: ExtraBodyControl;
-  selectedItemIds: string[];
-  onChange: (selectedItemIds: string[]) => void;
-}) {
-  const selected = new Set(selectedItemIds);
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button className="ai-chat-extra-body-control" type="button" title={control.label}>
-          <span>{control.label}</span>
-          <small>{extraBodyControlSummary(control, selectedItemIds)}</small>
-          <ChevronDown size={13} aria-hidden="true" />
-        </button>
-      </DropdownMenuTrigger>
-        <DropdownMenuContent className="ai-chat-extra-body-menu" align="start" sideOffset={6} collisionPadding={8}>
-          <DropdownMenuLabel className="ai-chat-extra-body-menu__label">{control.label}</DropdownMenuLabel>
-          {control.mode === "single" ? (
-            <DropdownMenuRadioGroup value={selectedItemIds[0] ?? ""} onValueChange={(itemId) => onChange([itemId])}>
-              {control.options.map((option) => (
-                <DropdownMenuRadioItem className="ai-chat-extra-body-menu__item" key={option.id} value={option.id}>
-                  <span><strong>{option.label}</strong></span>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          ) : control.options.map((option) => (
-            <DropdownMenuCheckboxItem
-              checked={selected.has(option.id)}
-              className="ai-chat-extra-body-menu__item"
-              key={option.id}
-              onCheckedChange={(checked) => onChange(checked
-                ? [...selectedItemIds, option.id]
-                : selectedItemIds.filter((itemId) => itemId !== option.id))}
-              onSelect={(event) => event.preventDefault()}
-            >
-              <span><strong>{option.label}</strong></span>
-            </DropdownMenuCheckboxItem>
-          ))}
-        </DropdownMenuContent>
-    </DropdownMenu>
   );
 }
 
@@ -1746,7 +1691,13 @@ export function AiChatPage() {
             />
             <div className="ai-chat-model">
               {isImageCommand ? (
-                <button disabled type="button" title="生图命令使用图像生成模型池的默认模型">
+                <button
+                  disabled
+                  type="button"
+                  title={imageModel
+                    ? `${imageModel.displayName}；生图命令使用图像生成模型池的默认模型`
+                    : "未配置生图模型；生图命令使用图像生成模型池的默认模型"}
+                >
                   {imageModel ? (
                     <AiEntityIcon
                       icon={imageModel.icon ?? imageModel.providerIcon}
@@ -1756,7 +1707,9 @@ export function AiChatPage() {
                   ) : (
                     <ImagePlus size={15} />
                   )}
-                  {imageModel?.displayName ?? "未配置生图模型"}
+                  <span className="ai-chat-model__name">
+                    {imageModel?.displayName ?? "未配置生图模型"}
+                  </span>
                 </button>
               ) : (
                 <ModelSelector
@@ -1767,7 +1720,11 @@ export function AiChatPage() {
                   }}
                 >
                   <ModelSelectorTrigger asChild>
-                    <button type="button" disabled={isGenerating || !selected}>
+                    <button
+                      type="button"
+                      disabled={isGenerating || !selected}
+                      title={model?.displayName ?? "选择模型"}
+                    >
                       {model ? (
                         <AiEntityIcon
                           icon={model.icon ?? model.providerIcon}
@@ -1777,7 +1734,9 @@ export function AiChatPage() {
                       ) : (
                         <Sparkles size={15} />
                       )}
-                      {model?.displayName ?? "选择模型"}
+                      <span className="ai-chat-model__name">
+                        {model?.displayName ?? "选择模型"}
+                      </span>
                       <ChevronDown size={14} />
                     </button>
                   </ModelSelectorTrigger>
@@ -1835,39 +1794,36 @@ export function AiChatPage() {
                 </ModelSelector>
               )}
             </div>
-            {isImageCommand && imageGenerationControls.map((control) => (
-              <ExtraBodyControlMenu
-                control={control}
-                key={control.controlId}
-                selectedItemIds={selectedImageGenerationOption(
+            {isImageCommand ? (
+              <ComposerParameterControls
+                controls={imageGenerationControls}
+                selectedItemIds={(control) => selectedImageGenerationOption(
                   imageGenerationOptions,
                   control.controlId,
                 )}
-                onChange={(selectedItemIds) => {
+                onChange={(controlId, selectedItemIds) => {
                   setImageGenerationOptions((current) => updateImageGenerationOption(
                     current,
-                    control.controlId,
+                    controlId,
                     selectedItemIds[0],
                   ));
                 }}
               />
-            ))}
-            {!isImageCommand && extraBodyControls.map((control) => (
-              <ExtraBodyControlMenu
-                control={control}
-                key={control.controlId}
-                selectedItemIds={effectiveExtraBodySelectedItemIds(
+            ) : (
+              <ComposerParameterControls
+                controls={extraBodyControls}
+                selectedItemIds={(control) => effectiveExtraBodySelectedItemIds(
                   control,
                   extraBodySelectionState[control.controlId],
                 )}
-                onChange={(selectedItemIds) => {
+                onChange={(controlId, selectedItemIds) => {
                   if (!extraBodySelectionScope) return;
                   setExtraBodySelectionsByScope((current) => {
                     const next = {
                       ...current,
                       [extraBodySelectionScope]: {
                         ...(current[extraBodySelectionScope] ?? {}),
-                        [control.controlId]: selectedItemIds,
+                        [controlId]: selectedItemIds,
                       },
                     };
                     const scopes = Object.keys(next);
@@ -1879,7 +1835,7 @@ export function AiChatPage() {
                   });
                 }}
               />
-            ))}
+            )}
             {!isImageCommand && model?.config.builtInTools.map((tool) => (
               <span className="ai-chat-tool" key={tool}>
                 {tool === "webSearch" ? <Globe2 size={13} /> : <Code2 size={13} />}
@@ -1969,7 +1925,7 @@ export function AiChatPage() {
       />
       <main className="ai-chat-main">
         <ResizablePanelGroup className="ai-chat-main__panels" orientation="horizontal">
-          <ResizablePanel defaultSize="62%" minSize="19rem">
+          <ResizablePanel defaultSize="62%" minSize="28.25rem">
             <section className="ai-chat-primary-pane" aria-label="文本对话">
               <header className="ai-chat-main__header">
                 <div>
@@ -2170,7 +2126,7 @@ export function AiChatPage() {
                 aria-label="调整文本对话与辅助区域宽度"
                 withHandle
               />
-              <ResizablePanel defaultSize="38%" minSize="18rem">
+              <ResizablePanel defaultSize="38%" minSize="28.25rem">
                 <AiChatCompanionPanel
                   activeTabId={activeCompanionTabId}
                   models={chatModels}
