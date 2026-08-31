@@ -8,6 +8,7 @@ export const commands = {
 	listAiProviders: () => typedError<AiProvider[], AppErrorDto>(__TAURI_INVOKE("list_ai_providers")),
 	createAiProvider: (request: CreateAiProviderRequest) => typedError<AiProvider, AppErrorDto>(__TAURI_INVOKE("create_ai_provider", { request })),
 	updateAiProvider: (request: UpdateAiProviderRequest) => typedError<AiProvider, AppErrorDto>(__TAURI_INVOKE("update_ai_provider", { request })),
+	revealAiProviderApiKey: (request: AiProviderIdRequest) => typedError<RevealedAiProviderApiKey, AppErrorDto>(__TAURI_INVOKE("reveal_ai_provider_api_key", { request })),
 	previewDeleteAiProvider: (request: AiProviderIdRequest) => typedError<DeleteAiProviderPreview, AppErrorDto>(__TAURI_INVOKE("preview_delete_ai_provider", { request })),
 	deleteAiProvider: (request: DeleteAiProviderRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_provider", { request })),
 	fetchAiProviderModels: (request: AiProviderIdRequest) => typedError<FetchAiModelsResponse, AppErrorDto>(__TAURI_INVOKE("fetch_ai_provider_models", { request })),
@@ -1205,6 +1206,10 @@ export type ResolveDirectoryPathRequest = {
 
 export type RestoreTrashedEntryRequest = {
 	recoveryId: string,
+};
+
+export type RevealedAiProviderApiKey = {
+	apiKey: string,
 };
 
 export type RunNetworkLatencyTestsRequest = {

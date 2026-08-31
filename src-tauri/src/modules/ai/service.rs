@@ -18,10 +18,10 @@ use crate::modules::ai::domain::{
     AiProviderIdRequest, AiProviderTestEvidence, AiProviderTestResult, ApiKeyChange,
     CreateAiModelRequest, CreateAiProviderRequest, DeleteAiProviderPreview,
     DeleteAiProviderRequest, ExtraBodySelection, FetchAiModelsResponse, RemoteAiModel,
-    ReorderAiModelsRequest, SemanticAiOptions, TextInvocationOptions, UpdateAiModelRequest,
-    UpdateAiProviderRequest, apply_extra_body_with_selections, build_text_request_body,
-    normalize_icon, normalize_provider_input, render_extra_body_with_selections,
-    resolve_semantic_options, validate_model_input,
+    ReorderAiModelsRequest, RevealedAiProviderApiKey, SemanticAiOptions, TextInvocationOptions,
+    UpdateAiModelRequest, UpdateAiProviderRequest, apply_extra_body_with_selections,
+    build_text_request_body, normalize_icon, normalize_provider_input,
+    render_extra_body_with_selections, resolve_semantic_options, validate_model_input,
 };
 
 const MAX_CONCURRENT_AI_REQUESTS: usize = 4;
@@ -250,6 +250,19 @@ impl AiInvocationService {
                 replacement.as_ref().map(|value| value.as_str()),
             )
             .await
+    }
+
+    pub async fn reveal_provider_api_key(
+        &self,
+        request: AiProviderIdRequest,
+    ) -> AppResult<RevealedAiProviderApiKey> {
+        let credentials = self
+            .repository
+            .provider_credentials(&request.provider_id)
+            .await?;
+        Ok(RevealedAiProviderApiKey {
+            api_key: credentials.api_key.to_string(),
+        })
     }
 
     pub async fn preview_delete_provider(
@@ -2298,6 +2311,28 @@ mod tests {
             .expect("create mock model");
         let service = AiInvocationService::new(repository).expect("AI service");
         (directory, service, provider, model)
+    }
+
+    #[tokio::test]
+    async fn reveals_provider_api_key_only_through_the_dedicated_service_method() {
+        let (_directory, service, provider, _model) = test_service(
+            "http://127.0.0.1:1/v1",
+            AiApiFormat::Responses,
+            AiModelConfig::default(),
+        )
+        .await;
+
+        let providers = service.list_providers().await.expect("list providers");
+        let serialized = serde_json::to_string(&providers).expect("serialize providers");
+        assert!(!serialized.contains("mock-secret"));
+
+        let revealed = service
+            .reveal_provider_api_key(AiProviderIdRequest {
+                provider_id: provider.id,
+            })
+            .await
+            .expect("reveal API key");
+        assert_eq!(revealed.api_key, "mock-secret");
     }
 
     #[tokio::test]

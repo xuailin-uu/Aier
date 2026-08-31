@@ -3,6 +3,7 @@ fn main() {
         "list_ai_providers",
         "create_ai_provider",
         "update_ai_provider",
+        "reveal_ai_provider_api_key",
         "preview_delete_ai_provider",
         "delete_ai_provider",
         "fetch_ai_provider_models",

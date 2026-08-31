@@ -1709,6 +1709,34 @@ a:focus-visible {
   white-space: nowrap;
 }
 
+.settings-table__actions-column {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background: var(--background);
+  background-clip: padding-box;
+}
+
+.settings-table__actions-column::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 4px;
+  pointer-events: none;
+  content: "";
+  background: linear-gradient(to left, var(--table-fixed-column-shadow), transparent);
+}
+
+.settings-table th.settings-table__actions-column {
+  z-index: 2;
+  background: var(--table-header, var(--muted));
+}
+
+.settings-table tbody tr:hover > .settings-table__actions-column {
+  background: var(--table-row-hover, var(--muted));
+}
+
 .settings-table--models {
   min-width: 62rem;
 }
@@ -2543,10 +2571,21 @@ a:focus-visible {
 }
 
 .field-required {
-  margin-left: var(--space-2);
-  color: var(--muted-foreground);
+  margin-left: var(--space-1);
+  color: var(--destructive);
+  font-size: inherit;
+  font-weight: var(--weight-semibold);
+}
+
+.field-label__text {
+  min-width: 0;
+}
+
+.field-label > .field-error {
+  margin: calc(var(--space-1) * -1) 0 0;
+  color: var(--destructive);
   font-size: var(--text-xs);
-  font-weight: var(--weight-normal);
+  line-height: 1.4;
 }
 
 .field-label small {
@@ -2563,6 +2602,70 @@ a:focus-visible {
   grid-template-columns: 2.5rem minmax(9rem, .7fr) minmax(12rem, 1fr);
   align-items: center;
   gap: var(--space-2);
+}
+
+.settings-password-field {
+  position: relative;
+  width: 100%;
+}
+
+.settings-password-field .settings-field-control {
+  padding-right: calc(var(--control-height) + var(--space-1));
+}
+
+.settings-password-field__toggle {
+  position: absolute;
+  top: 50%;
+  right: var(--space-1);
+  display: grid;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  color: var(--muted-foreground);
+  background: transparent;
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.settings-password-field__toggle:hover:not(:disabled) {
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.settings-password-field__toggle:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.settings-password-field__toggle:disabled {
+  cursor: not-allowed;
+  opacity: var(--control-disabled-opacity);
+}
+
+.provider-dialog {
+  width: min(34rem, calc(100vw - 2rem));
+}
+
+@media (max-width: 52rem) {
+  .settings-filters,
+  .settings-filters--providers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-filters > [data-slot="select-trigger"] {
+    width: 100%;
+  }
+
+  .ai-icon-field__controls {
+    grid-template-columns: 2.5rem minmax(0, 1fr);
+  }
+
+  .ai-icon-field__controls > :last-child {
+    grid-column: 2;
+  }
 }
 
 .ai-icon-field__preview {
@@ -9143,6 +9246,18 @@ button.settings-action.settings-action--primary.el-button {
   border-color: var(--ring);
   outline: var(--focus-ring-width) solid var(--ring);
   outline-offset: var(--focus-ring-inset-offset);
+}
+
+.settings-page .settings-field-control[aria-invalid="true"],
+.dialog-content .settings-field-control[aria-invalid="true"] {
+  border-color: var(--destructive);
+}
+
+.settings-page .settings-field-control[aria-invalid="true"]:focus,
+.dialog-content .settings-field-control[aria-invalid="true"]:focus {
+  border-color: var(--destructive);
+  outline: 0;
+  box-shadow: none;
 }
 
 .settings-page .settings-field-control:disabled,

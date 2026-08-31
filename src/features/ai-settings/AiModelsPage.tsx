@@ -728,7 +728,7 @@ export function AiModelsPage() {
                           <th>支持能力</th>
                           <th>供应商 / API</th>
                           <th>上下文</th>
-                          <th><span className="sr-only">操作</span></th>
+                          <th className="settings-table__actions-column">操作</th>
                         </tr>
                       </thead>
                       <SortableContext items={modelPage.items.map((model) => model.id)} strategy={verticalListSortingStrategy}>
@@ -1058,7 +1058,7 @@ function SortableModelRow({
         </div>
       </td>
       <td><span className="model-context-window">{formatContextWindow(model.config.contextWindow)}</span></td>
-      <td>
+      <td className="settings-table__actions-column">
         <ModelActionGroup
           model={model}
           disabled={disabled}

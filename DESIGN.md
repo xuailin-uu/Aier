@@ -131,6 +131,7 @@
   --table-header: var(--secondary);
   --table-row-hover: var(--muted);
   --table-row-selected: var(--accent);
+  --table-fixed-column-shadow: #e3e5e7;
   --draft-list-background: #f9f9f9;
   --draft-list-row-active: #eceded;
 
@@ -224,6 +225,7 @@
   --table-header: var(--card);
   --table-row-hover: var(--muted);
   --table-row-selected: var(--accent);
+  --table-fixed-column-shadow: oklch(0.02 0.01 264 / 0.48);
   --draft-list-background: var(--card);
   --draft-list-row-active: var(--muted);
 
@@ -396,6 +398,7 @@ background
 - 图标按钮为正方形，必须提供可访问名称和 Tooltip。
 - 同一区域只保留一个 Primary。
 - Primary 保持蓝色；绿色只用于 Success 和明确的成功结果，不把通用“新建、保存、确认”改成绿色。
+- 编辑与删除语义按钮必须分别消费 `--edit-action-*` 与 `--delete-action-*` 令牌；Dark/System 深色解析使用深色主题表面与高对比语义前景，禁止沿用浅色主题的淡蓝、淡红背景。
 - Disabled 使用 `--control-disabled-opacity` 降低对比度但仍可辨认；不能只移除 Hover。
 
 ### 7.3 Input / Select / Search
@@ -404,6 +407,7 @@ background
 - Input、Textarea、Select、Search 及复用输入框外观的编辑器统一复用快速草稿搜索框的 Focus 样式：仅将原有 1px `--input` 边框切换为 `--ring`，并清除额外的 `outline` 与 `box-shadow`，禁止叠加成双层蓝色框线。非输入类交互控件继续使用 `--focus-ring-width`。
 - Placeholder 使用 `--muted-foreground`。
 - `aria-invalid="true"` 的错误状态统一将同一条 1px 边框切换为 `--destructive`，不得叠加第二层焦点环，并显示具体原因。
+- 必填字段在标签后使用 `--destructive` 的 `*` 标记；提交时为每个缺失字段分别在控件下方显示具体错误，不以一条笼统提示替代字段级反馈。
 - 命令面板搜索框可以无外边框，但必须与结果区有分隔线。
 - 标准高度跟随 `--control-height`。
 
@@ -493,7 +497,7 @@ background
 - AI 管理入口只放在独立设置导航中，使用“AI → 模型供应商 / 模型池”二级结构，不在主 Sidebar 重复增加入口。
 - 供应商与模型池使用紧凑表格；远端模型目录只在弹窗内临时展示，超过可视区域必须虚拟化。目录行只提供“一键添加”，先以待配置文本模型写入模型池，分类和参数统一在模型池编辑。
 - 供应商与模型的 LobeHub 品牌图标优先使用官方 `Color` 版本；没有 `Color` 版本时使用带品牌背景色的 `Avatar`，禁止统一渲染为继承正文颜色的黑白 `Mono` 图标。
-- API Key 输入始终使用密码字段，不回显掩码或片段；编辑时以“留空保持不变”表达状态。
+- API Key 输入始终使用密码字段并默认隐藏；编辑时以“留空保持不变”表达状态。只有用户点击显示按钮时，才通过专用 IPC 按需读取已保存密钥到当前弹窗的局部状态；再次隐藏未修改的回显值或关闭弹窗时立即清除，不进入 Query 缓存、全局状态、日志、Toast 或持久化存储。
 - 模型高级配置按基础信息、标准生成参数和 `extra_body` 参数分区；不提供思考推理、内置工具或厂商预设入口，图像、向量、重排序模型不显示无关文本生成字段。
 - `extra_body` 使用紧凑的参数卡片编辑键、描述、类型和默认值；默认值控件随文本、数字、布尔、JSON、单选、多选类型切换，单选和多选的候选项按行录入。
 - 默认模型必须同时用文字和 Star 图标标识；模型使用专用手柄在同一使用场景内进行可排序拖拽，拖动时整行跟随指针、相邻行实时让位，松开后持久化最终顺序。

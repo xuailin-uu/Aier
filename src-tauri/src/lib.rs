@@ -23,7 +23,8 @@ use app::AppState;
 use commands::ai::{
     create_ai_model, create_ai_provider, delete_ai_model, delete_ai_provider,
     fetch_ai_provider_models, list_ai_models, list_ai_providers, preview_delete_ai_provider,
-    reorder_ai_models, test_ai_model, update_ai_model, update_ai_provider,
+    reorder_ai_models, reveal_ai_provider_api_key, test_ai_model, update_ai_model,
+    update_ai_provider,
 };
 use commands::ai_chat::{
     append_ai_chat_message, cancel_ai_chat_task, cancel_ai_transient_chat,
@@ -86,6 +87,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             list_ai_providers,
             create_ai_provider,
             update_ai_provider,
+            reveal_ai_provider_api_key,
             preview_delete_ai_provider,
             delete_ai_provider,
             fetch_ai_provider_models,

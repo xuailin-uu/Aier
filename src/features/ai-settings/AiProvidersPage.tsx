@@ -1,11 +1,14 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Download,
+  Eye,
+  EyeOff,
   KeyRound,
   LoaderCircle,
   Pencil,
   Plus,
+  Search,
   ServerCog,
   Trash2,
   X,
@@ -33,9 +36,18 @@ import {
 import { AiIconField, AiIconName } from "./AiEntityIcon";
 import { AiSettingsPagination } from "./AiSettingsPagination";
 import { pageItems } from "./ai-settings-pagination";
-import { commandData, errorMessage } from "./ipc";
+import { AiCommandError, commandData, errorMessage } from "./ipc";
 import { createRemoteModelRequest } from "./model-config";
-import { providerFormInitialValue, type ProviderFormValue } from "./provider-form";
+import {
+  filterProviders,
+  providerApiFormatLabel,
+  providerApiFormatOptions,
+  providerFormInitialValue,
+  validateProviderForm,
+  type ProviderApiFormatFilter,
+  type ProviderFormErrors,
+  type ProviderFormValue,
+} from "./provider-form";
 import { RemoteModelDialog } from "./RemoteModelDialog";
 import {
   aiModelQueryKey,
@@ -61,10 +73,19 @@ export function AiProvidersPage() {
   const [catalogLoading, setCatalogLoading] = useState<AiProvider | null>(null);
   const [deletePreview, setDeletePreview] = useState<DeleteAiProviderPreview | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [apiFormatFilter, setApiFormatFilter] = useState<ProviderApiFormatFilter>("all");
   const [currentPage, setCurrentPage] = useState(1);
 
   const providers = providersQuery.data ?? [];
-  const providerPage = pageItems(providers, currentPage);
+  const filteredProviders = useMemo(
+    () => filterProviders(providers, search, apiFormatFilter),
+    [apiFormatFilter, providers, search],
+  );
+  const providerPage = useMemo(
+    () => pageItems(filteredProviders, currentPage),
+    [currentPage, filteredProviders],
+  );
 
   useEffect(() => {
     if (currentPage !== providerPage.currentPage) {
@@ -205,8 +226,41 @@ export function AiProvidersPage() {
         </div>
       ) : (
         <>
-          <div className="settings-table-wrap">
-            <table className="settings-table">
+          <div className="settings-filters settings-filters--providers">
+            <label className="search-field">
+              <Search size={15} aria-hidden="true" />
+              <input
+                aria-label="搜索模型供应商"
+                placeholder="搜索供应商名称或 API 根地址"
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setCurrentPage(1);
+                }}
+              />
+            </label>
+            <Select
+              value={apiFormatFilter}
+              onValueChange={(value) => {
+                setApiFormatFilter(value as ProviderApiFormatFilter);
+                setCurrentPage(1);
+              }}
+            >
+              <SelectTrigger aria-label="API 格式筛选"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部 API 格式</SelectItem>
+                {providerApiFormatOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {filteredProviders.length === 0 ? (
+            <div className="settings-state">没有符合当前筛选条件的模型供应商。</div>
+          ) : (
+            <>
+              <div className="settings-table-wrap">
+                <table className="settings-table">
             <thead>
               <tr>
                 <th>供应商</th>
@@ -227,7 +281,7 @@ export function AiProvidersPage() {
                       </button>
                       <small title={provider.baseUrl}>{provider.baseUrl}</small>
                     </td>
-                    <td>{provider.apiFormat === "responses" ? "Responses" : provider.apiFormat === "anthropicMessages" ? "Anthropic Messages" : "Chat Completions"}</td>
+                    <td>{providerApiFormatLabel(provider.apiFormat)}</td>
                     <td>{provider.modelCount}</td>
                     <td>
                       <span className="settings-status">
@@ -272,14 +326,16 @@ export function AiProvidersPage() {
                 );
               })}
             </tbody>
-            </table>
-          </div>
-          <AiSettingsPagination
-            ariaLabel="模型供应商分页"
-            currentPage={providerPage.currentPage}
-            total={providers.length}
-            onCurrentPageChange={setCurrentPage}
-          />
+                </table>
+              </div>
+              <AiSettingsPagination
+                ariaLabel="模型供应商分页"
+                currentPage={providerPage.currentPage}
+                total={filteredProviders.length}
+                onCurrentPageChange={setCurrentPage}
+              />
+            </>
+          )}
         </>
       )}
 
@@ -351,38 +407,106 @@ function ProviderDialog({
   const [baseUrl, setBaseUrl] = useState("");
   const [apiFormat, setApiFormat] = useState<AiApiFormat>("chatCompletions");
   const [apiKey, setApiKey] = useState("");
+  const [apiKeyDirty, setApiKeyDirty] = useState(false);
+  const [apiKeyVisible, setApiKeyVisible] = useState(false);
+  const [revealingApiKey, setRevealingApiKey] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<ProviderFormErrors>({});
   const [error, setError] = useState<string | null>(null);
+  const revealRequestId = useRef(0);
 
   useEffect(() => {
+    revealRequestId.current += 1;
     const initialValue = providerFormInitialValue(provider);
     setName(initialValue.name);
     setIcon(initialValue.icon);
     setBaseUrl(initialValue.baseUrl);
     setApiFormat(initialValue.apiFormat);
     setApiKey(initialValue.apiKey);
+    setApiKeyDirty(false);
+    setApiKeyVisible(false);
+    setRevealingApiKey(false);
+    setFieldErrors({});
     setError(null);
   }, [provider]);
 
   const handleOpenChange = (open: boolean) => {
-    if (!open) setApiKey("");
+    if (!open) {
+      revealRequestId.current += 1;
+      setApiKey("");
+      setApiKeyDirty(false);
+      setApiKeyVisible(false);
+    }
     onOpenChange(open);
+  };
+
+  const clearFieldError = (field: keyof ProviderFormErrors) => {
+    setFieldErrors((current) => {
+      if (!current[field]) return current;
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
+  };
+
+  const toggleApiKeyVisibility = async () => {
+    if (apiKeyVisible) {
+      setApiKeyVisible(false);
+      if (existing && !apiKeyDirty) setApiKey("");
+      return;
+    }
+    if (!existing || apiKeyDirty || apiKey) {
+      setApiKeyVisible(true);
+      return;
+    }
+
+    const requestId = revealRequestId.current + 1;
+    revealRequestId.current = requestId;
+    setRevealingApiKey(true);
+    clearFieldError("apiKey");
+    try {
+      const revealed = await commandData(
+        commands.revealAiProviderApiKey({ providerId: existing.id }),
+      );
+      if (revealRequestId.current !== requestId) return;
+      setApiKey(revealed.apiKey);
+      setApiKeyVisible(true);
+    } catch (revealError) {
+      if (revealRequestId.current !== requestId) return;
+      setFieldErrors((current) => ({ ...current, apiKey: errorMessage(revealError) }));
+    } finally {
+      if (revealRequestId.current === requestId) setRevealingApiKey(false);
+    }
   };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!name.trim() || !baseUrl.trim() || (!existing && !apiKey.trim())) {
-      setError("请填写全部必填字段");
+    const value: ProviderFormValue = {
+      name: name.trim(),
+      icon,
+      baseUrl: baseUrl.trim(),
+      apiFormat,
+      apiKey: existing && !apiKeyDirty ? "" : apiKey,
+    };
+    const nextFieldErrors = validateProviderForm(value, !existing);
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setFieldErrors(nextFieldErrors);
+      setError(null);
       return;
     }
     setSubmitting(true);
+    setFieldErrors({});
     setError(null);
     try {
-      await onSave({ name: name.trim(), icon, baseUrl: baseUrl.trim(), apiFormat, apiKey });
+      await onSave(value);
       setApiKey("");
     } catch (submitError) {
-      setApiKey("");
-      setError(errorMessage(submitError));
+      const field = submitError instanceof AiCommandError ? submitError.detail.field : null;
+      if (field === "name" || field === "baseUrl" || field === "apiKey") {
+        setFieldErrors({ [field]: errorMessage(submitError) });
+      } else {
+        setError(errorMessage(submitError));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -392,8 +516,8 @@ function ProviderDialog({
     <Dialog.Root open={provider !== null} onOpenChange={handleOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content dialog-content--small">
-          <form onSubmit={(event) => void submit(event)}>
+        <Dialog.Content className="dialog-content dialog-content--small provider-dialog">
+          <form noValidate onSubmit={(event) => void submit(event)}>
             <div className="dialog-heading">
               <div>
                 <Dialog.Title>{existing ? "编辑供应商" : "新增供应商"}</Dialog.Title>
@@ -408,44 +532,97 @@ function ProviderDialog({
               </Dialog.Close>
             </div>
             <div className="settings-form-grid">
-              <label className="field-label">供应商名称<span className="field-required">必填</span>
+              <div className="field-label settings-form-grid__wide">
+                <label className="field-label__text" htmlFor="provider-name">
+                  供应商名称<span className="field-required" aria-hidden="true">*</span>
+                </label>
                 <input
+                  aria-describedby={fieldErrors.name ? "provider-name-error" : undefined}
+                  aria-invalid={Boolean(fieldErrors.name)}
+                  aria-required="true"
                   autoFocus
                   className="settings-field-control"
+                  id="provider-name"
                   maxLength={80}
                   value={name}
-                  onChange={(event) => setName(event.target.value)}
+                  onChange={(event) => {
+                    setName(event.target.value);
+                    clearFieldError("name");
+                  }}
                 />
-              </label>
+                {fieldErrors.name && <small className="field-error" id="provider-name-error" role="alert">{fieldErrors.name}</small>}
+              </div>
               <AiIconField label="供应商图标" value={icon} onChange={setIcon} />
-              <label className="field-label settings-form-grid__wide">API 根地址<span className="field-required">必填</span>
+              <div className="field-label settings-form-grid__wide">
+                <label className="field-label__text" htmlFor="provider-base-url">
+                  API 根地址<span className="field-required" aria-hidden="true">*</span>
+                </label>
                 <input
+                  aria-describedby={fieldErrors.baseUrl ? "provider-base-url-hint provider-base-url-error" : "provider-base-url-hint"}
+                  aria-invalid={Boolean(fieldErrors.baseUrl)}
+                  aria-required="true"
                   className="settings-field-control"
-                  type="url"
+                  id="provider-base-url"
                   maxLength={2048}
                   placeholder="https://api.example.com/v1"
+                  type="url"
                   value={baseUrl}
-                  onChange={(event) => setBaseUrl(event.target.value)}
+                  onChange={(event) => {
+                    setBaseUrl(event.target.value);
+                    clearFieldError("baseUrl");
+                  }}
                 />
-                <small>{apiFormat === "anthropicMessages" ? "Anthropic 根地址须包含版本；DeepSeek 请填 https://api.deepseek.com/anthropic/v1。" : "仅允许 HTTPS；localhost/回环地址可使用 HTTP。"}</small>
-              </label>
-              <label className="field-label settings-form-grid__wide">API Key<span className="field-required">{existing ? "留空保持不变" : "必填"}</span>
-                <input
-                  className="settings-field-control"
-                  type="password"
-                  autoComplete="off"
-                  maxLength={16384}
-                  value={apiKey}
-                  onChange={(event) => setApiKey(event.target.value)}
-                />
-              </label>
-              <div className="field-label settings-form-grid__wide"><span>API 格式</span>
+                <small id="provider-base-url-hint">{apiFormat === "anthropicMessages" ? "Anthropic 根地址须包含版本；DeepSeek 请填 https://api.deepseek.com/anthropic/v1。" : "仅允许 HTTPS；localhost/回环地址可使用 HTTP。"}</small>
+                {fieldErrors.baseUrl && <small className="field-error" id="provider-base-url-error" role="alert">{fieldErrors.baseUrl}</small>}
+              </div>
+              <div className="field-label settings-form-grid__wide">
+                <label className="field-label__text" htmlFor="provider-api-key">
+                  API Key{!existing && <span className="field-required" aria-hidden="true">*</span>}
+                </label>
+                <div className="settings-password-field">
+                  <input
+                    aria-describedby={fieldErrors.apiKey ? "provider-api-key-hint provider-api-key-error" : "provider-api-key-hint"}
+                    aria-invalid={Boolean(fieldErrors.apiKey)}
+                    aria-required={!existing}
+                    autoComplete="off"
+                    className="settings-field-control"
+                    id="provider-api-key"
+                    maxLength={16384}
+                    placeholder={existing && !apiKeyDirty ? "已保存，留空保持不变" : undefined}
+                    type={apiKeyVisible ? "text" : "password"}
+                    value={apiKey}
+                    onChange={(event) => {
+                      setApiKey(event.target.value);
+                      setApiKeyDirty(true);
+                      clearFieldError("apiKey");
+                    }}
+                  />
+                  <button
+                    aria-label={apiKeyVisible ? "隐藏 API Key" : "显示 API Key"}
+                    className="settings-password-field__toggle"
+                    disabled={submitting || revealingApiKey}
+                    title={apiKeyVisible ? "隐藏 API Key" : "显示 API Key"}
+                    type="button"
+                    onClick={() => void toggleApiKeyVisibility()}
+                  >
+                    {revealingApiKey
+                      ? <LoaderCircle className="is-spinning" size={16} aria-hidden="true" />
+                      : apiKeyVisible
+                        ? <EyeOff size={16} aria-hidden="true" />
+                        : <Eye size={16} aria-hidden="true" />}
+                  </button>
+                </div>
+                <small id="provider-api-key-hint">{existing ? "密钥按需读取；再次隐藏或关闭弹窗后会从表单清除。" : "密钥使用 Windows 当前用户安全保护。"}</small>
+                {fieldErrors.apiKey && <small className="field-error" id="provider-api-key-error" role="alert">{fieldErrors.apiKey}</small>}
+              </div>
+              <div className="field-label settings-form-grid__wide">
+                <span className="field-label__text">API 格式<span className="field-required" aria-hidden="true">*</span></span>
                 <Select value={apiFormat} onValueChange={(value) => setApiFormat(value as AiApiFormat)}>
-                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label="API 格式" aria-required="true" className="w-full"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="chatCompletions">OpenAI Chat Completions</SelectItem>
-                    <SelectItem value="responses">OpenAI Responses API</SelectItem>
-                    <SelectItem value="anthropicMessages">Anthropic Messages API</SelectItem>
+                    {providerApiFormatOptions.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>

@@ -446,7 +446,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\measure-te
 - tracing 字段、panic、错误链、导出诊断包必须脱敏。
 - 剪贴板历史遵循暂停、忽略应用、自动过期、本地加密和一键清除策略。
 - 上传文件、日志或系统信息到第三方前必须获得单独确认。
-- 凭据读取接口只在实际使用时返回给 Rust 内部调用方，不返回 React。
+- 凭据读取接口默认只在实际使用时返回给 Rust 内部调用方。用户显式查看凭据的例外必须使用独立、最小权限的类型化 Command，不得混入列表 DTO、缓存、日志或错误，并要求前端在隐藏或关闭后清除局部明文状态。
 
 ## 16. 日志与可观测性
 

@@ -6,8 +6,8 @@ use crate::error::AppResult;
 use crate::modules::ai::domain::{
     AiModel, AiModelIdRequest, AiProvider, AiProviderIdRequest, AiProviderTestResult,
     CreateAiModelRequest, CreateAiProviderRequest, DeleteAiProviderPreview,
-    DeleteAiProviderRequest, FetchAiModelsResponse, ReorderAiModelsRequest, UpdateAiModelRequest,
-    UpdateAiProviderRequest,
+    DeleteAiProviderRequest, FetchAiModelsResponse, ReorderAiModelsRequest,
+    RevealedAiProviderApiKey, UpdateAiModelRequest, UpdateAiProviderRequest,
 };
 
 #[tauri::command]
@@ -32,6 +32,15 @@ pub async fn update_ai_provider(
     request: UpdateAiProviderRequest,
 ) -> AppResult<AiProvider> {
     state.ai.update_provider(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn reveal_ai_provider_api_key(
+    state: State<'_, AppState>,
+    request: AiProviderIdRequest,
+) -> AppResult<RevealedAiProviderApiKey> {
+    state.ai.reveal_provider_api_key(request).await
 }
 
 #[tauri::command]

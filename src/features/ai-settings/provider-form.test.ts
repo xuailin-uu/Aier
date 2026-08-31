@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { providerFormInitialValue } from "./provider-form";
+import type { AiProvider } from "../../lib/ipc/bindings";
+import {
+  filterProviders,
+  providerApiFormatLabel,
+  providerFormInitialValue,
+  validateProviderForm,
+} from "./provider-form";
 
 describe("供应商表单初始化", () => {
   it("编辑时回填非敏感供应商字段", () => {
@@ -35,5 +41,70 @@ describe("供应商表单初始化", () => {
       apiFormat: "chatCompletions",
       apiKey: "",
     });
+  });
+});
+
+const providers: AiProvider[] = [
+  {
+    id: "openai",
+    name: "OpenAI",
+    icon: null,
+    baseUrl: "https://api.openai.com/v1",
+    apiFormat: "responses",
+    hasApiKey: true,
+    modelCount: 2,
+    hasTestableModel: true,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: "anthropic",
+    name: "Claude",
+    icon: null,
+    baseUrl: "https://api.anthropic.com/v1",
+    apiFormat: "anthropicMessages",
+    hasApiKey: true,
+    modelCount: 1,
+    hasTestableModel: true,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  },
+];
+
+describe("供应商筛选", () => {
+  it("按名称或 API 根地址搜索", () => {
+    expect(filterProviders(providers, "openai", "all").map((provider) => provider.id)).toEqual([
+      "openai",
+    ]);
+    expect(filterProviders(providers, "anthropic.com", "all").map((provider) => provider.id)).toEqual([
+      "anthropic",
+    ]);
+  });
+
+  it("按 API 格式筛选并提供统一标签", () => {
+    expect(filterProviders(providers, "", "anthropicMessages").map((provider) => provider.id)).toEqual([
+      "anthropic",
+    ]);
+    expect(providerApiFormatLabel("responses")).toBe("OpenAI Responses API");
+  });
+});
+
+describe("供应商必填校验", () => {
+  it("新增时为每个缺失的必填输入返回字段级提示", () => {
+    expect(validateProviderForm(providerFormInitialValue("new"), true)).toEqual({
+      name: "请输入供应商名称",
+      baseUrl: "请输入 API 根地址",
+      apiKey: "请输入 API Key",
+    });
+  });
+
+  it("编辑时允许 API Key 留空以保持原值", () => {
+    expect(validateProviderForm({
+      name: "OpenAI",
+      icon: null,
+      baseUrl: "https://api.openai.com/v1",
+      apiFormat: "responses",
+      apiKey: "",
+    }, false)).toEqual({});
   });
 });

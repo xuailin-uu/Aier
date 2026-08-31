@@ -4,6 +4,7 @@ use std::net::IpAddr;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use specta::Type;
+use zeroize::Zeroize;
 
 use crate::error::{AppErrorDto, AppResult};
 
@@ -617,6 +618,18 @@ pub struct UpdateAiProviderRequest {
 #[serde(rename_all = "camelCase")]
 pub struct AiProviderIdRequest {
     pub provider_id: String,
+}
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealedAiProviderApiKey {
+    pub api_key: String,
+}
+
+impl Drop for RevealedAiProviderApiKey {
+    fn drop(&mut self) {
+        self.api_key.zeroize();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
