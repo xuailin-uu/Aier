@@ -237,29 +237,34 @@ export function AiProvidersPage() {
                     <td>
                       <div className="row-actions">
                         <Button
-                          className="settings-action settings-action--quiet"
+                          aria-label={busy && catalogLoading?.id === provider.id ? `正在获取 ${provider.name} 的模型` : `获取 ${provider.name} 的模型`}
+                          className="settings-action settings-action--quiet settings-action--icon"
                           disabled={busy}
                           size="small"
+                          title={busy && catalogLoading?.id === provider.id ? "获取中…" : "获取模型"}
                           onClick={() => void fetchModels(provider)}
                         >
                           {busy && catalogLoading?.id === provider.id ? <LoaderCircle className="is-spinning" size={14} /> : <Download size={14} />}
-                          获取模型
                         </Button>
                         <Button
-                          className="settings-action settings-action--edit"
+                          aria-label={`编辑 ${provider.name}`}
+                          className="settings-action settings-action--edit settings-action--icon"
                           disabled={busy}
                           size="small"
+                          title="编辑"
                           onClick={() => setEditingProvider(provider)}
                         >
-                          <Pencil size={14} />编辑
+                          <Pencil size={14} />
                         </Button>
                         <Button
-                          className="settings-action settings-action--delete"
+                          aria-label={`删除 ${provider.name}`}
+                          className="settings-action settings-action--delete settings-action--icon"
                           disabled={busy}
                           size="small"
+                          title="删除"
                           onClick={() => void previewDelete(provider)}
                         >
-                          <Trash2 size={14} />删除
+                          <Trash2 size={14} />
                         </Button>
                       </div>
                     </td>

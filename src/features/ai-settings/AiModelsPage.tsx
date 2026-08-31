@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   closestCenter,
@@ -12,27 +19,39 @@ import {
 } from "@dnd-kit/core";
 import {
   SortableContext,
+  rectSortingStrategy,
   useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  ArrowUpDown,
+  Binary,
+  Braces,
   Check,
   ChevronDown,
   ChevronRight,
   Cpu,
   Download,
+  Eye,
+  FileText,
   GitBranchPlus,
   GripVertical,
+  Images,
+  LayoutGrid,
+  List,
   LoaderCircle,
   Minus,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Star,
   Trash2,
+  Wrench,
   X,
   Zap,
+  type LucideIcon,
 } from "lucide-react";
 import { AlertDialog, Dialog } from "radix-ui";
 import { useSearchParams } from "react-router-dom";
@@ -51,10 +70,15 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Slider,
+  ToggleGroup,
+  ToggleGroupItem,
 } from "../../components/ui";
 import {
   commands,
+  type AiApiFormat,
   type AiModel,
+  type AiModelCapabilities,
   type AiModelCategory,
   type AiModelConfig,
   type AiIcon,
@@ -95,9 +119,10 @@ import {
   type ExtraBodyValueDraft,
   type ContextWindowUnit,
 } from "./model-config";
-import { AiIconField, AiIconName } from "./AiEntityIcon";
+import { AiEntityIcon, AiIconField, AiIconName } from "./AiEntityIcon";
 import { AiSettingsPagination } from "./AiSettingsPagination";
 import { pageItems } from "./ai-settings-pagination";
+import { providerApiFormatLabel, providerApiFormatOptions } from "./provider-form";
 import { RemoteModelDialog } from "./RemoteModelDialog";
 import {
   aiModelQueryKey,
@@ -105,6 +130,29 @@ import {
   invalidateAiModelsAndProviders,
 } from "./queries";
 const categories: readonly AiModelCategory[] = ["text", "multimodal", "image", "embedding", "reranker"];
+
+const categoryIcons: Record<AiModelCategory, LucideIcon> = {
+  text: FileText,
+  multimodal: Images,
+  image: Images,
+  embedding: Binary,
+  reranker: ArrowUpDown,
+};
+
+type CapabilityFilter = keyof AiModelCapabilities;
+type ModelViewMode = "grid" | "table";
+
+const capabilityOptions = [
+  { value: "supportsVision", label: "视觉理解", icon: Eye },
+  { value: "supportsStructuredOutput", label: "结构化输出", icon: Braces },
+  { value: "supportsFunctionCalling", label: "工具调用", icon: Wrench },
+] as const satisfies readonly {
+  value: CapabilityFilter;
+  label: string;
+  icon: LucideIcon;
+}[];
+
+const unlimitedContextWindow = Number.MAX_SAFE_INTEGER;
 
 type EditorState =
   | { kind: "new"; providerId: string; modelId: string }
@@ -121,8 +169,18 @@ export function AiModelsPage() {
     queryKey: aiProviderQueryKey,
     queryFn: () => commandData(commands.listAiProviders()),
   });
-  const [providerFilter, setProviderFilterState] = useState(searchParams.get("provider") ?? "all");
-  const [categoryFilter, setCategoryFilter] = useState<AiModelCategory | "all">("all");
+  const [providerFilters, setProviderFilterState] = useState<Set<string>>(
+    () => providerFiltersFromSearchParams(searchParams),
+  );
+  const [categoryFilters, setCategoryFilters] = useState<Set<AiModelCategory>>(() => new Set());
+  const [apiFormatFilters, setApiFormatFilters] = useState<Set<AiApiFormat>>(() => new Set());
+  const [capabilityFilters, setCapabilityFilters] = useState<Set<CapabilityFilter>>(() => new Set());
+  const [includeUnsetContextWindow, setIncludeUnsetContextWindow] = useState(true);
+  const [contextWindowRange, setContextWindowRange] = useState<[number, number]>([
+    0,
+    unlimitedContextWindow,
+  ]);
+  const [viewMode, setViewMode] = useState<ModelViewMode>("grid");
   const [search, setSearch] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const [editor, setEditor] = useState<EditorState | null>(null);
@@ -137,32 +195,111 @@ export function AiModelsPage() {
 
   const models = modelsQuery.data ?? [];
   const providers = providersQuery.data ?? [];
+  const providersById = useMemo(
+    () => new Map(providers.map((provider) => [provider.id, provider])),
+    [providers],
+  );
+  const maxConfiguredContextWindow = useMemo(
+    () => Math.max(0, ...models.map((model) => model.config.contextWindow ?? 0)),
+    [models],
+  );
+  const contextWindowStep = contextSliderStep(maxConfiguredContextWindow);
+  const contextWindowSliderMax = Math.max(
+    contextWindowStep,
+    Math.ceil(maxConfiguredContextWindow / contextWindowStep) * contextWindowStep,
+  );
+  const contextWindowSliderValue: [number, number] = [
+    Math.min(contextWindowRange[0], contextWindowSliderMax),
+    contextWindowRange[1] === unlimitedContextWindow
+      ? contextWindowSliderMax
+      : Math.min(contextWindowRange[1], contextWindowSliderMax),
+  ];
 
   useEffect(() => {
-    const requested = searchParams.get("provider") ?? "all";
-    setProviderFilterState(requested);
+    setProviderFilterState(providerFiltersFromSearchParams(searchParams));
     setCurrentPage(1);
   }, [searchParams]);
 
-  const setProviderFilter = (providerId: string) => {
-    setProviderFilterState(providerId);
+  const setProviderFilters = (values: string[]) => {
+    const selected = normalizeFacetSelection(providerFilters, values);
+    setProviderFilterState(selected);
     setCurrentPage(1);
     const next = new URLSearchParams(searchParams);
-    if (providerId === "all") next.delete("provider");
-    else next.set("provider", providerId);
+    if (selected.size === 0) next.delete("provider");
+    else next.set("provider", [...selected].join(","));
     setSearchParams(next, { replace: true });
   };
+
+  const updateCategoryFilters = (values: string[]) => {
+    setCategoryFilters(normalizeFacetSelection(categoryFilters, values));
+    setCurrentPage(1);
+  };
+
+  const updateApiFormatFilters = (values: string[]) => {
+    setApiFormatFilters(normalizeFacetSelection(apiFormatFilters, values));
+    setCurrentPage(1);
+  };
+
+  const updateCapabilityFilters = (values: string[]) => {
+    setCapabilityFilters(normalizeFacetSelection(capabilityFilters, values));
+    setCurrentPage(1);
+  };
+
+  const resetFilters = () => {
+    setSearch("");
+    setProviderFilterState(new Set());
+    setCategoryFilters(new Set());
+    setApiFormatFilters(new Set());
+    setCapabilityFilters(new Set());
+    setIncludeUnsetContextWindow(true);
+    setContextWindowRange([0, unlimitedContextWindow]);
+    setCurrentPage(1);
+    const next = new URLSearchParams(searchParams);
+    next.delete("provider");
+    setSearchParams(next, { replace: true });
+  };
+
+  const hasActiveFilters = Boolean(
+    search.trim() ||
+    providerFilters.size ||
+    categoryFilters.size ||
+    apiFormatFilters.size ||
+    capabilityFilters.size ||
+    !includeUnsetContextWindow ||
+    contextWindowRange[0] > 0 ||
+    contextWindowRange[1] !== unlimitedContextWindow,
+  );
+
   const filteredModels = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
-    return models.filter((model) => (
-      (providerFilter === "all" || model.providerId === providerFilter) &&
-      (categoryFilter === "all" || model.category === categoryFilter) &&
-      (!term ||
+    return models.filter((model) => {
+      const provider = providersById.get(model.providerId);
+      const contextWindow = model.config.contextWindow;
+      return (
+        (providerFilters.size === 0 || providerFilters.has(model.providerId)) &&
+        (categoryFilters.size === 0 || categoryFilters.has(model.category)) &&
+        (apiFormatFilters.size === 0 || (provider && apiFormatFilters.has(provider.apiFormat))) &&
+        [...capabilityFilters].every((capability) => model.config.capabilities[capability]) &&
+        (contextWindow === null
+          ? includeUnsetContextWindow
+          : contextWindow >= contextWindowRange[0] && contextWindow <= contextWindowRange[1]) &&
+        (!term ||
         model.modelId.toLocaleLowerCase().includes(term) ||
         model.displayName.toLocaleLowerCase().includes(term) ||
-        model.providerName.toLocaleLowerCase().includes(term))
-    ));
-  }, [categoryFilter, models, providerFilter, search]);
+          model.providerName.toLocaleLowerCase().includes(term))
+      );
+    });
+  }, [
+    apiFormatFilters,
+    capabilityFilters,
+    categoryFilters,
+    contextWindowRange,
+    includeUnsetContextWindow,
+    models,
+    providerFilters,
+    providersById,
+    search,
+  ]);
   const modelPage = useMemo(
     () => pageItems(filteredModels, currentPage),
     [currentPage, filteredModels],
@@ -306,7 +443,7 @@ export function AiModelsPage() {
   };
 
   return (
-    <section className="ai-settings" aria-labelledby="models-heading">
+    <section className="ai-settings ai-settings--model-pool" aria-labelledby="models-heading">
       <header className="settings-section-heading">
         <div>
           <h2 id="models-heading">模型池</h2>
@@ -345,75 +482,286 @@ export function AiModelsPage() {
         </div>
       )}
 
-      <div className="settings-filters">
-        <label className="search-field">
-          <Search size={15} aria-hidden="true" />
-          <input
-            aria-label="搜索模型"
-            placeholder="搜索模型 ID、名称或供应商"
-            value={search}
-            onChange={(event) => {
-              setSearch(event.target.value);
-              setCurrentPage(1);
-            }}
-          />
-        </label>
-        <Select value={providerFilter} onValueChange={setProviderFilter}>
-          <SelectTrigger aria-label="供应商筛选"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">全部供应商</SelectItem>
-            {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}><AiIconName icon={provider.icon} kind="provider">{provider.name}</AiIconName></SelectItem>)}
-          </SelectContent>
-        </Select>
-        <Select
-          value={categoryFilter}
-          onValueChange={(value) => {
-            setCategoryFilter(value as AiModelCategory | "all");
-            setCurrentPage(1);
-          }}
-        >
-          <SelectTrigger aria-label="模型分类筛选"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">全部分类</SelectItem>
-            {categories.map((category) => <SelectItem key={category} value={category}>{categoryLabels[category]}</SelectItem>)}
-          </SelectContent>
-        </Select>
-      </div>
-
-      {modelsQuery.isLoading || providersQuery.isLoading ? (
-        <div className="settings-state"><LoaderCircle className="is-spinning" size={18} />正在读取模型池…</div>
-      ) : modelsQuery.isError || providersQuery.isError ? (
-        <div className="settings-state settings-state--error">{errorMessage(modelsQuery.error ?? providersQuery.error)}</div>
-      ) : models.length === 0 ? (
-        <div className="settings-empty">
-          <Cpu size={28} aria-hidden="true" />
-          <h3>模型池为空</h3>
-          <p>{providers.length ? "从供应商获取模型，或手动添加真实模型 ID。" : "请先在模型供应商页面完成配置。"}</p>
-        </div>
-      ) : filteredModels.length === 0 ? (
-        <div className="settings-state">没有符合当前筛选条件的模型。</div>
-      ) : (
-        <>
-          <DndContext sensors={sensors} modifiers={verticalDragModifiers} collisionDetection={samePurposeCollisionDetection} onDragEnd={handleSortEnd}>
-            <div className="settings-table-wrap">
-              <table className="settings-table settings-table--models">
-                <thead><tr><th className="model-sort-column">序号</th><th>模型</th><th>分类 / 场景</th><th>供应商</th><th>更新时间</th><th><span className="sr-only">操作</span></th></tr></thead>
-                <SortableContext items={modelPage.items.map((model) => model.id)} strategy={verticalListSortingStrategy}>
-                  <tbody>
-                    {modelPage.items.map((model) => <SortableModelRow key={model.id} model={model} disabled={busy || testingModelIds.has(model.id)} testing={testingModelIds.has(model.id)} onTest={() => void testModel(model)} onMakeDefault={() => void makeDefault(model)} onEdit={() => setEditor({ kind: "edit", model })} onDelete={() => setDeleteModel(model)} />)}
-                  </tbody>
-                </SortableContext>
-              </table>
+      <div className="model-pool-layout">
+        <aside className="model-pool-filters" aria-label="模型筛选">
+          <div className="model-pool-filters__heading">
+            <div>
+              <h3>筛选模型</h3>
+              <span>{filteredModels.length} / {models.length}</span>
             </div>
-          </DndContext>
-          <AiSettingsPagination
-            ariaLabel="模型池分页"
-            currentPage={modelPage.currentPage}
-            total={filteredModels.length}
-            onCurrentPageChange={setCurrentPage}
-          />
-        </>
-      )}
+            <Button
+              className="settings-action settings-action--quiet model-filter-reset"
+              disabled={!hasActiveFilters}
+              size="small"
+              onClick={resetFilters}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              重置
+            </Button>
+          </div>
+
+          <label className="search-field model-pool-search">
+            <Search size={15} aria-hidden="true" />
+            <input
+              aria-label="搜索模型"
+              placeholder="搜索模型或供应商"
+              value={search}
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setCurrentPage(1);
+              }}
+            />
+          </label>
+
+          <FacetFilterSection title="供应商">
+            <ToggleGroup
+              aria-label="按供应商筛选"
+              className="model-filter-pills"
+              type="multiple"
+              value={facetGroupValue(providerFilters)}
+              onValueChange={setProviderFilters}
+            >
+              <FilterPill value="all" label="全部供应商" count={models.length} />
+              {providers.map((provider) => (
+                <FilterPill
+                  key={provider.id}
+                  value={provider.id}
+                  label={provider.name}
+                  count={countModels(models, (model) => model.providerId === provider.id)}
+                  icon={<AiEntityIcon icon={provider.icon} kind="provider" size={16} />}
+                />
+              ))}
+            </ToggleGroup>
+          </FacetFilterSection>
+
+          <FacetFilterSection title="模型分类">
+            <ToggleGroup
+              aria-label="按模型分类筛选"
+              className="model-filter-pills"
+              type="multiple"
+              value={facetGroupValue(categoryFilters)}
+              onValueChange={updateCategoryFilters}
+            >
+              <FilterPill value="all" label="全部分类" count={models.length} />
+              {categories.map((category) => {
+                const CategoryIcon = categoryIcons[category];
+                return (
+                  <FilterPill
+                    key={category}
+                    value={category}
+                    label={categoryLabels[category]}
+                    count={countModels(models, (model) => model.category === category)}
+                    icon={<CategoryIcon size={14} aria-hidden="true" />}
+                  />
+                );
+              })}
+            </ToggleGroup>
+          </FacetFilterSection>
+
+          <FacetFilterSection title="API 格式">
+            <ToggleGroup
+              aria-label="按 API 格式筛选"
+              className="model-filter-pills"
+              type="multiple"
+              value={facetGroupValue(apiFormatFilters)}
+              onValueChange={updateApiFormatFilters}
+            >
+              <FilterPill value="all" label="全部格式" count={models.length} />
+              {providerApiFormatOptions.map((option) => (
+                <FilterPill
+                  key={option.value}
+                  value={option.value}
+                  label={shortApiFormatLabel(option.value)}
+                  count={countModels(
+                    models,
+                    (model) => providersById.get(model.providerId)?.apiFormat === option.value,
+                  )}
+                />
+              ))}
+            </ToggleGroup>
+          </FacetFilterSection>
+
+          <FacetFilterSection title="支持的能力">
+            <ToggleGroup
+              aria-label="按模型能力筛选"
+              className="model-filter-pills"
+              type="multiple"
+              value={facetGroupValue(capabilityFilters)}
+              onValueChange={updateCapabilityFilters}
+            >
+              <FilterPill value="all" label="全部能力" count={models.length} />
+              {capabilityOptions.map((option) => {
+                const CapabilityIcon = option.icon;
+                return (
+                  <FilterPill
+                    key={option.value}
+                    value={option.value}
+                    label={option.label}
+                    count={countModels(models, (model) => model.config.capabilities[option.value])}
+                    icon={<CapabilityIcon size={14} aria-hidden="true" />}
+                  />
+                );
+              })}
+            </ToggleGroup>
+          </FacetFilterSection>
+
+          <FacetFilterSection title="上下文窗口">
+            <div className="context-window-filter">
+              <div className="context-window-filter__value">
+                <span>范围</span>
+                <output>{formatContextRange(contextWindowRange)}</output>
+              </div>
+              <Slider
+                aria-label="上下文窗口范围"
+                disabled={maxConfiguredContextWindow === 0}
+                min={0}
+                max={contextWindowSliderMax}
+                step={contextWindowStep}
+                value={contextWindowSliderValue}
+                onValueChange={(values) => {
+                  const minimum = values[0] ?? 0;
+                  const maximum = values[1] ?? contextWindowSliderMax;
+                  setContextWindowRange([
+                    minimum,
+                    maximum >= contextWindowSliderMax ? unlimitedContextWindow : maximum,
+                  ]);
+                  setCurrentPage(1);
+                }}
+              />
+              <div className="context-window-filter__scale" aria-hidden="true">
+                <span>0</span>
+                <span>{formatContextWindow(contextWindowSliderMax)}</span>
+              </div>
+              <ToggleGroup
+                aria-label="未设置上下文窗口筛选"
+                className="model-filter-pills model-filter-pills--context"
+                type="multiple"
+                value={includeUnsetContextWindow ? ["unset"] : []}
+                onValueChange={(values) => {
+                  setIncludeUnsetContextWindow(values.includes("unset"));
+                  setCurrentPage(1);
+                }}
+              >
+                <FilterPill
+                  value="unset"
+                  label="未设置"
+                  count={countModels(models, (model) => model.config.contextWindow === null)}
+                />
+              </ToggleGroup>
+            </div>
+          </FacetFilterSection>
+        </aside>
+
+        <div className="model-pool-results">
+          <div className="model-pool-results__toolbar">
+            <div>
+              <strong>{filteredModels.length}</strong>
+              <span> 个模型</span>
+            </div>
+            <ToggleGroup
+              aria-label="模型展示方式"
+              className="model-view-toggle"
+              type="single"
+              value={viewMode}
+              onValueChange={(value) => value && setViewMode(value as ModelViewMode)}
+            >
+              <ToggleGroupItem value="grid" aria-label="网格视图" title="网格视图">
+                <LayoutGrid size={15} aria-hidden="true" />
+              </ToggleGroupItem>
+              <ToggleGroupItem value="table" aria-label="表格视图" title="表格视图">
+                <List size={15} aria-hidden="true" />
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </div>
+
+          {modelsQuery.isLoading || providersQuery.isLoading ? (
+            <div className="settings-state"><LoaderCircle className="is-spinning" size={18} />正在读取模型池…</div>
+          ) : modelsQuery.isError || providersQuery.isError ? (
+            <div className="settings-state settings-state--error">{errorMessage(modelsQuery.error ?? providersQuery.error)}</div>
+          ) : models.length === 0 ? (
+            <div className="settings-empty">
+              <Cpu size={28} aria-hidden="true" />
+              <h3>模型池为空</h3>
+              <p>{providers.length ? "从供应商获取模型，或手动添加真实模型 ID。" : "请先在模型供应商页面完成配置。"}</p>
+            </div>
+          ) : filteredModels.length === 0 ? (
+            <div className="settings-state model-pool-results__empty">
+              <span>没有符合当前筛选条件的模型。</span>
+              <Button className="settings-action settings-action--quiet" size="small" onClick={resetFilters}>
+                <RotateCcw size={13} aria-hidden="true" />重置筛选
+              </Button>
+            </div>
+          ) : (
+            <>
+              <DndContext
+                sensors={sensors}
+                modifiers={viewMode === "table" ? verticalDragModifiers : []}
+                collisionDetection={samePurposeCollisionDetection}
+                onDragEnd={handleSortEnd}
+              >
+                {viewMode === "grid" ? (
+                  <SortableContext items={modelPage.items.map((model) => model.id)} strategy={rectSortingStrategy}>
+                    <div className="model-card-grid">
+                      {modelPage.items.map((model) => (
+                        <SortableModelCard
+                          key={model.id}
+                          model={model}
+                          apiFormat={providersById.get(model.providerId)?.apiFormat}
+                          disabled={busy || testingModelIds.has(model.id)}
+                          testing={testingModelIds.has(model.id)}
+                          onTest={() => void testModel(model)}
+                          onMakeDefault={() => void makeDefault(model)}
+                          onEdit={() => setEditor({ kind: "edit", model })}
+                          onDelete={() => setDeleteModel(model)}
+                        />
+                      ))}
+                    </div>
+                  </SortableContext>
+                ) : (
+                  <div className="settings-table-wrap">
+                    <table className="settings-table settings-table--models">
+                      <thead>
+                        <tr>
+                          <th className="model-sort-column">序号</th>
+                          <th>模型</th>
+                          <th>分类 / 场景</th>
+                          <th>支持能力</th>
+                          <th>供应商 / API</th>
+                          <th>上下文</th>
+                          <th><span className="sr-only">操作</span></th>
+                        </tr>
+                      </thead>
+                      <SortableContext items={modelPage.items.map((model) => model.id)} strategy={verticalListSortingStrategy}>
+                        <tbody>
+                          {modelPage.items.map((model) => (
+                            <SortableModelRow
+                              key={model.id}
+                              model={model}
+                              apiFormat={providersById.get(model.providerId)?.apiFormat}
+                              disabled={busy || testingModelIds.has(model.id)}
+                              testing={testingModelIds.has(model.id)}
+                              onTest={() => void testModel(model)}
+                              onMakeDefault={() => void makeDefault(model)}
+                              onEdit={() => setEditor({ kind: "edit", model })}
+                              onDelete={() => setDeleteModel(model)}
+                            />
+                          ))}
+                        </tbody>
+                      </SortableContext>
+                    </table>
+                  </div>
+                )}
+              </DndContext>
+              <AiSettingsPagination
+                ariaLabel="模型池分页"
+                currentPage={modelPage.currentPage}
+                total={filteredModels.length}
+                onCurrentPageChange={setCurrentPage}
+              />
+            </>
+          )}
+        </div>
+      </div>
 
       {editor && (
         <ModelDialog
@@ -484,7 +832,56 @@ const samePurposeCollisionDetection: CollisionDetection = (args) => {
 const restrictToVerticalAxis: Modifier = ({ transform }) => ({ ...transform, x: 0 });
 const verticalDragModifiers = [restrictToVerticalAxis];
 
-function SortableModelRow({ model, disabled, testing, onTest, onMakeDefault, onEdit, onDelete }: { model: AiModel; disabled: boolean; testing: boolean; onTest: () => void; onMakeDefault: () => void; onEdit: () => void; onDelete: () => void }) {
+type ModelItemProps = {
+  model: AiModel;
+  apiFormat: AiApiFormat | undefined;
+  disabled: boolean;
+  testing: boolean;
+  onTest: () => void;
+  onMakeDefault: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+};
+
+function FacetFilterSection({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="model-filter-section">
+      <h3>{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+function FilterPill({
+  value,
+  label,
+  count,
+  icon,
+}: {
+  value: string;
+  label: string;
+  count: number;
+  icon?: ReactNode;
+}) {
+  return (
+    <ToggleGroupItem className="model-filter-pill" value={value}>
+      {icon && <span className="model-filter-pill__icon">{icon}</span>}
+      <span className="model-filter-pill__label">{label}</span>
+      <span className="model-filter-pill__count">{count}</span>
+    </ToggleGroupItem>
+  );
+}
+
+function SortableModelCard({
+  model,
+  apiFormat,
+  disabled,
+  testing,
+  onTest,
+  onMakeDefault,
+  onEdit,
+  onDelete,
+}: ModelItemProps) {
   const {
     attributes,
     listeners,
@@ -504,6 +901,122 @@ function SortableModelRow({ model, disabled, testing, onTest, onMakeDefault, onE
     transform: CSS.Transform.toString(transform),
     transition,
   };
+
+  const CategoryIcon = categoryIcons[model.category];
+
+  return (
+    <article
+      ref={setNodeRef}
+      style={style}
+      className={`model-card${isDragging ? " model-card--dragging" : ""}`}
+      aria-label={model.displayName}
+    >
+      <header className="model-card__header">
+        <div className="model-card__identity">
+          <span className="model-card__icon" aria-hidden="true">
+            <AiEntityIcon icon={model.icon ?? model.providerIcon} kind="model" size={24} />
+          </span>
+          <div>
+            <h3 title={model.displayName}>{model.displayName}</h3>
+            <code title={model.modelId}>{model.modelId}</code>
+          </div>
+        </div>
+        <button
+          ref={setActivatorNodeRef}
+          className="model-card__sort-handle"
+          type="button"
+          disabled={disabled}
+          aria-label={`拖拽调整 ${model.displayName} 排序，当前第 ${model.sortOrder + 1} 位`}
+          title="按住并拖动卡片排序"
+          {...attributes}
+          {...listeners}
+        >
+          <GripVertical size={15} aria-hidden="true" />
+          <span>{model.sortOrder + 1}</span>
+        </button>
+      </header>
+
+      <div className="model-card__badges">
+        <span className="settings-status">
+          <CategoryIcon size={12} aria-hidden="true" />
+          {categoryLabels[model.category]}
+        </span>
+        {model.isDefault && (
+          <span className="settings-status settings-status--default">
+            <Star size={11} aria-hidden="true" />
+            {purposeLabels[model.purpose]}默认
+          </span>
+        )}
+      </div>
+
+      <dl className="model-card__details">
+        <div>
+          <dt>供应商</dt>
+          <dd><AiIconName icon={model.providerIcon} kind="provider">{model.providerName}</AiIconName></dd>
+        </div>
+        <div>
+          <dt>API</dt>
+          <dd title={apiFormat ? providerApiFormatLabel(apiFormat) : undefined}>
+            {apiFormat ? shortApiFormatLabel(apiFormat) : "未知"}
+          </dd>
+        </div>
+        <div>
+          <dt>上下文</dt>
+          <dd>{formatContextWindow(model.config.contextWindow)}</dd>
+        </div>
+      </dl>
+
+      <div className="model-card__capabilities">
+        <span>支持能力</span>
+        <ModelCapabilityList capabilities={model.config.capabilities} />
+      </div>
+
+      <footer className="model-card__footer">
+        <ModelActionGroup
+          model={model}
+          disabled={disabled}
+          testing={testing}
+          onTest={onTest}
+          onMakeDefault={onMakeDefault}
+          onEdit={onEdit}
+          onDelete={onDelete}
+        />
+      </footer>
+    </article>
+  );
+}
+
+function SortableModelRow({
+  model,
+  apiFormat,
+  disabled,
+  testing,
+  onTest,
+  onMakeDefault,
+  onEdit,
+  onDelete,
+}: ModelItemProps) {
+  const {
+    attributes,
+    listeners,
+    setActivatorNodeRef,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({
+    id: model.id,
+    disabled,
+    data: { purpose: model.purpose },
+  });
+  const style: CSSProperties = {
+    position: "relative",
+    zIndex: isDragging ? 2 : undefined,
+    transform: CSS.Transform.toString(transform),
+    transition,
+  };
+  const CategoryIcon = categoryIcons[model.category];
+
   return (
     <tr ref={setNodeRef} style={style} className={isDragging ? "model-row--dragging" : undefined}>
       <td className="model-sort-column">
@@ -524,57 +1037,170 @@ function SortableModelRow({ model, disabled, testing, onTest, onMakeDefault, onE
       <td className="model-name-cell"><strong><AiIconName icon={model.icon ?? model.providerIcon} kind="model">{model.displayName}</AiIconName></strong><small title={model.modelId}>{model.modelId}</small></td>
       <td>
         <div className="model-badges">
-          <span className="settings-status">{categoryLabels[model.category]}</span>
+          <span className="settings-status">
+            <CategoryIcon size={12} aria-hidden="true" />
+            {categoryLabels[model.category]}
+          </span>
           {model.isDefault && (
             <span className="settings-status settings-status--default">
-              <Star size={11} />{purposeLabels[model.purpose]}默认
+              <Star size={11} aria-hidden="true" />{purposeLabels[model.purpose]}默认
             </span>
           )}
         </div>
       </td>
-      <td><AiIconName icon={model.providerIcon} kind="provider">{model.providerName}</AiIconName></td>
-      <td><time className="settings-table__timestamp" dateTime={model.updatedAt} title={model.updatedAt}>{formatUpdatedAt(model.updatedAt)}</time></td>
+      <td><ModelCapabilityList capabilities={model.config.capabilities} /></td>
       <td>
-        <div className="row-actions">
-          {model.purpose === "chat" && (
-            <Button
-              className="settings-action settings-action--quiet"
-              disabled={disabled}
-              size="small"
-              onClick={onTest}
-            >
-              {testing ? <LoaderCircle className="is-spinning" size={14} /> : <Zap size={14} />}
-              {testing ? "测试中…" : "测试"}
-            </Button>
-          )}
-          <Button
-            className="settings-action settings-action--quiet"
-            disabled={disabled || model.isDefault}
-            size="small"
-            onClick={onMakeDefault}
-          >
-            <Star size={14} />设为默认
-          </Button>
-          <Button
-            className="settings-action settings-action--edit"
-            disabled={disabled}
-            size="small"
-            onClick={onEdit}
-          >
-            <Pencil size={14} />编辑
-          </Button>
-          <Button
-            className="settings-action settings-action--delete"
-            disabled={disabled}
-            size="small"
-            onClick={onDelete}
-          >
-            <Trash2 size={14} />删除
-          </Button>
+        <div className="model-provider-cell">
+          <AiIconName icon={model.providerIcon} kind="provider">{model.providerName}</AiIconName>
+          <small title={apiFormat ? providerApiFormatLabel(apiFormat) : undefined}>
+            {apiFormat ? shortApiFormatLabel(apiFormat) : "未知格式"}
+          </small>
         </div>
+      </td>
+      <td><span className="model-context-window">{formatContextWindow(model.config.contextWindow)}</span></td>
+      <td>
+        <ModelActionGroup
+          model={model}
+          disabled={disabled}
+          testing={testing}
+          onTest={onTest}
+          onMakeDefault={onMakeDefault}
+          onEdit={onEdit}
+          onDelete={onDelete}
+        />
       </td>
     </tr>
   );
+}
+
+function ModelCapabilityList({ capabilities }: { capabilities: AiModelCapabilities }) {
+  const supported = capabilityOptions.filter((option) => capabilities[option.value]);
+  if (supported.length === 0) {
+    return <span className="model-capabilities__empty">未标注</span>;
+  }
+  return (
+    <div className="model-capabilities" aria-label="支持的模型能力">
+      {supported.map((option) => {
+        const CapabilityIcon = option.icon;
+        return (
+          <span key={option.value} title={option.label}>
+            <CapabilityIcon size={12} aria-hidden="true" />
+            {option.label}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function ModelActionGroup({
+  model,
+  disabled,
+  testing,
+  onTest,
+  onMakeDefault,
+  onEdit,
+  onDelete,
+}: Omit<ModelItemProps, "apiFormat">) {
+  return (
+    <div className="row-actions model-actions" role="group" aria-label={`${model.displayName} 操作`}>
+      {model.purpose === "chat" && (
+        <Button
+          aria-label={testing ? `正在测试 ${model.displayName}` : `测试 ${model.displayName}`}
+          className="settings-action settings-action--quiet settings-action--icon"
+          disabled={disabled}
+          size="small"
+          title={testing ? "测试中…" : "测试"}
+          onClick={onTest}
+        >
+          {testing ? <LoaderCircle className="is-spinning" size={14} /> : <Zap size={14} />}
+        </Button>
+      )}
+      <Button
+        aria-label={`将 ${model.displayName} 设为默认模型`}
+        className="settings-action settings-action--quiet settings-action--icon"
+        disabled={disabled || model.isDefault}
+        size="small"
+        title={model.isDefault ? "当前默认模型" : "设为默认"}
+        onClick={onMakeDefault}
+      >
+        <Star size={14} />
+      </Button>
+      <Button
+        aria-label={`编辑 ${model.displayName}`}
+        className="settings-action settings-action--edit settings-action--icon"
+        disabled={disabled}
+        size="small"
+        title="编辑"
+        onClick={onEdit}
+      >
+        <Pencil size={14} />
+      </Button>
+      <Button
+        aria-label={`删除 ${model.displayName}`}
+        className="settings-action settings-action--delete settings-action--icon"
+        disabled={disabled}
+        size="small"
+        title="删除"
+        onClick={onDelete}
+      >
+        <Trash2 size={14} />
+      </Button>
+    </div>
+  );
+}
+
+function providerFiltersFromSearchParams(searchParams: URLSearchParams): Set<string> {
+  const values = searchParams
+    .getAll("provider")
+    .flatMap((value) => value.split(","))
+    .map((value) => value.trim())
+    .filter(Boolean);
+  return new Set(values);
+}
+
+function normalizeFacetSelection<T extends string>(
+  current: ReadonlySet<T>,
+  values: readonly string[],
+): Set<T> {
+  const selected = values.filter((value) => value !== "all") as T[];
+  if (values.includes("all") && current.size > 0) return new Set();
+  return new Set(selected);
+}
+
+function facetGroupValue<T extends string>(selected: ReadonlySet<T>): string[] {
+  return selected.size === 0 ? ["all"] : [...selected];
+}
+
+function countModels(models: readonly AiModel[], predicate: (model: AiModel) => boolean): number {
+  return models.reduce((count, model) => count + (predicate(model) ? 1 : 0), 0);
+}
+
+function contextSliderStep(maximum: number): number {
+  if (maximum <= 32_768) return 1_024;
+  if (maximum <= 262_144) return 8_192;
+  if (maximum <= 2_097_152) return 65_536;
+  return 262_144;
+}
+
+function formatContextWindow(value: number | null): string {
+  if (value === null) return "未设置";
+  if (value >= 1_000_000) return `${new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 }).format(value / 1_000_000)}M`;
+  if (value >= 1_000) return `${new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 0 }).format(value / 1_000)}K`;
+  return `${value}`;
+}
+
+function formatContextRange([minimum, maximum]: [number, number]): string {
+  if (minimum === 0 && maximum === unlimitedContextWindow) return "不限";
+  if (maximum === unlimitedContextWindow) return `≥ ${formatContextWindow(minimum)}`;
+  if (minimum === 0) return `≤ ${formatContextWindow(maximum)}`;
+  return `${formatContextWindow(minimum)} – ${formatContextWindow(maximum)}`;
+}
+
+function shortApiFormatLabel(format: AiApiFormat): string {
+  if (format === "chatCompletions") return "Chat Completions";
+  if (format === "responses") return "Responses";
+  return "Anthropic";
 }
 
 function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorState; providers: AiProvider[]; onClose: () => void; onSave: (value: { providerId: string; modelId: string; displayName: string; icon: AiIcon | null; category: AiModelCategory; isDefault: boolean; config: AiModelConfig }) => Promise<void> }) {
@@ -722,7 +1348,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                 <section className="model-form-section">
                   <h3>模型能力</h3>
                   <div className="checkbox-grid">
-                    <label className="checkbox-field"><input type="checkbox" checked={supportsVision} disabled={category !== "multimodal"} onChange={(event) => setSupportsVision(event.target.checked)} /><span>支持视觉</span></label>
+                    <label className="checkbox-field"><input type="checkbox" checked={supportsVision} disabled={category !== "multimodal"} onChange={(event) => setSupportsVision(event.target.checked)} /><span>支持视觉理解</span></label>
                     <label className="checkbox-field"><input type="checkbox" checked={supportsStructuredOutput} onChange={(event) => setSupportsStructuredOutput(event.target.checked)} /><span>结构化输出</span></label>
                     <label className="checkbox-field"><input type="checkbox" checked={supportsFunctionCalling} onChange={(event) => setSupportsFunctionCalling(event.target.checked)} /><span>Function Calling</span></label>
                   </div>
@@ -876,11 +1502,6 @@ function integerOrNull(value: string, label: string): number | null {
   const parsed = optionalNumber(value);
   if (parsed !== null && (!Number.isSafeInteger(parsed) || parsed <= 0)) throw new Error(`${label} 必须是正整数`);
   return parsed;
-}
-
-function formatUpdatedAt(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
 }
 
 function rangedNumberOrNull(value: string, label: string, minimum: number, maximum: number): number | null {

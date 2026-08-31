@@ -14,12 +14,14 @@ type ElementBaseProps = {
 };
 
 type ElementButtonProps = ElementBaseProps & {
+  "aria-label"?: string;
   children?: ReactNode;
   disabled?: boolean;
   loading?: boolean;
   nativeType?: "button" | "reset" | "submit";
   plain?: boolean;
   size?: "large" | "mini" | "small";
+  title?: string;
   type?: "danger" | "info" | "primary" | "success" | "text" | "warning";
   onClick?: (event: SyntheticEvent<HTMLButtonElement>) => void;
 };
