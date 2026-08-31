@@ -720,6 +720,15 @@ export function AiModelsPage() {
                 ) : (
                   <div className="settings-table-wrap">
                     <table className="settings-table settings-table--models">
+                      <colgroup>
+                        <col className="model-table-column model-table-column--order" />
+                        <col className="model-table-column model-table-column--name" />
+                        <col className="model-table-column model-table-column--category" />
+                        <col className="model-table-column model-table-column--capabilities" />
+                        <col className="model-table-column model-table-column--provider" />
+                        <col className="model-table-column model-table-column--context" />
+                        <col className="model-table-column model-table-column--actions" />
+                      </colgroup>
                       <thead>
                         <tr>
                           <th className="model-sort-column">序号</th>
@@ -937,7 +946,7 @@ function SortableModelCard({
       </header>
 
       <div className="model-card__badges">
-        <span className="settings-status">
+        <span className="settings-status" data-model-category={model.category}>
           <CategoryIcon size={12} aria-hidden="true" />
           {categoryLabels[model.category]}
         </span>
@@ -1037,7 +1046,7 @@ function SortableModelRow({
       <td className="model-name-cell"><strong><AiIconName icon={model.icon ?? model.providerIcon} kind="model">{model.displayName}</AiIconName></strong><small title={model.modelId}>{model.modelId}</small></td>
       <td>
         <div className="model-badges">
-          <span className="settings-status">
+          <span className="settings-status" data-model-category={model.category}>
             <CategoryIcon size={12} aria-hidden="true" />
             {categoryLabels[model.category]}
           </span>
@@ -1083,7 +1092,7 @@ function ModelCapabilityList({ capabilities }: { capabilities: AiModelCapabiliti
       {supported.map((option) => {
         const CapabilityIcon = option.icon;
         return (
-          <span key={option.value} title={option.label}>
+          <span data-model-capability={option.value} key={option.value} title={option.label}>
             <CapabilityIcon size={12} aria-hidden="true" />
             {option.label}
           </span>
@@ -1107,7 +1116,7 @@ function ModelActionGroup({
       {model.purpose === "chat" && (
         <Button
           aria-label={testing ? `正在测试 ${model.displayName}` : `测试 ${model.displayName}`}
-          className="settings-action settings-action--quiet settings-action--icon"
+          className="settings-action settings-action--test settings-action--icon"
           disabled={disabled}
           size="small"
           title={testing ? "测试中…" : "测试"}
@@ -1117,14 +1126,18 @@ function ModelActionGroup({
         </Button>
       )}
       <Button
-        aria-label={`将 ${model.displayName} 设为默认模型`}
-        className="settings-action settings-action--quiet settings-action--icon"
+        aria-label={model.isDefault ? `${model.displayName} 是当前默认模型` : `将 ${model.displayName} 设为默认模型`}
+        className={`settings-action settings-action--quiet settings-action--icon${model.isDefault ? " settings-action--favorite-active" : ""}`}
         disabled={disabled || model.isDefault}
         size="small"
         title={model.isDefault ? "当前默认模型" : "设为默认"}
         onClick={onMakeDefault}
       >
-        <Star size={14} />
+        <Star
+          aria-hidden="true"
+          className={model.isDefault ? "model-action__favorite-icon is-active" : "model-action__favorite-icon"}
+          size={14}
+        />
       </Button>
       <Button
         aria-label={`编辑 ${model.displayName}`}

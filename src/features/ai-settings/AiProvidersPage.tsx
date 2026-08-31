@@ -17,6 +17,7 @@ import { AlertDialog, Dialog } from "radix-ui";
 import { useNavigate } from "react-router-dom";
 
 import {
+  CopyButton,
   ElementButton as Button,
   Select,
   SelectContent,
@@ -38,6 +39,7 @@ import { AiSettingsPagination } from "./AiSettingsPagination";
 import { pageItems } from "./ai-settings-pagination";
 import { AiCommandError, commandData, errorMessage } from "./ipc";
 import { createRemoteModelRequest } from "./model-config";
+import { formatProviderApiKeyPreview } from "./provider-api-key";
 import {
   filterProviders,
   providerApiFormatLabel,
@@ -260,10 +262,10 @@ export function AiProvidersPage() {
           ) : (
             <>
               <div className="settings-table-wrap">
-                <table className="settings-table">
+                <table className="settings-table settings-table--providers">
             <thead>
               <tr>
-                <th>供应商</th>
+                <th className="provider-name-column">供应商</th>
                 <th>API 格式</th>
                 <th>模型数</th>
                 <th>密钥</th>
@@ -275,8 +277,8 @@ export function AiProvidersPage() {
                 const busy = busyProviderId === provider.id;
                 return (
                   <tr key={provider.id}>
-                    <td>
-                      <button className="settings-entity-link" type="button" onClick={() => navigate(`/settings/ai/models?provider=${encodeURIComponent(provider.id)}`)}>
+                    <td className="provider-name-column provider-name-cell">
+                      <button className="settings-entity-link" type="button" title={provider.name} onClick={() => navigate(`/settings/ai/models?provider=${encodeURIComponent(provider.id)}`)}>
                         <AiIconName icon={provider.icon} kind="provider">{provider.name}</AiIconName>
                       </button>
                       <small title={provider.baseUrl}>{provider.baseUrl}</small>
@@ -284,9 +286,7 @@ export function AiProvidersPage() {
                     <td>{providerApiFormatLabel(provider.apiFormat)}</td>
                     <td>{provider.modelCount}</td>
                     <td>
-                      <span className="settings-status">
-                        <KeyRound size={12} />已保存
-                      </span>
+                      <ProviderApiKeyCell provider={provider} />
                     </td>
                     <td>
                       <div className="row-actions">
@@ -389,6 +389,70 @@ export function AiProvidersPage() {
         </AlertDialog.Portal>
       </AlertDialog.Root>
     </section>
+  );
+}
+
+function ProviderApiKeyCell({ provider }: { provider: AiProvider }) {
+  const [preview, setPreview] = useState<string | null>(null);
+  const [previewFailed, setPreviewFailed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setPreview(null);
+    setPreviewFailed(false);
+    if (!provider.hasApiKey) {
+      return () => {
+        active = false;
+      };
+    }
+
+    void commandData(commands.revealAiProviderApiKey({ providerId: provider.id }))
+      .then(({ apiKey }) => {
+        if (active) setPreview(formatProviderApiKeyPreview(apiKey));
+      })
+      .catch(() => {
+        if (active) setPreviewFailed(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [provider.hasApiKey, provider.id]);
+
+  if (!provider.hasApiKey) {
+    return (
+      <span className="settings-status">
+        <KeyRound size={12} aria-hidden="true" />未保存
+      </span>
+    );
+  }
+
+  return (
+    <div className="provider-api-key">
+      <code
+        className="provider-api-key__preview"
+        title={previewFailed ? "API Key 预览读取失败" : "API Key 已隐藏中间字符"}
+      >
+        {previewFailed ? "读取失败" : preview ?? "读取中…"}
+      </code>
+      <CopyButton
+        aria-label={`复制 ${provider.name} 的完整 API Key`}
+        className="provider-api-key__copy"
+        disabled={!preview && !previewFailed}
+        idleLabel="复制"
+        onCopySuccess={(apiKey) => {
+          setPreview(formatProviderApiKeyPreview(apiKey));
+          setPreviewFailed(false);
+        }}
+        text={async () => {
+          const revealed = await commandData(
+            commands.revealAiProviderApiKey({ providerId: provider.id }),
+          );
+          return revealed.apiKey;
+        }}
+        title="复制完整 API Key"
+      />
+    </div>
   );
 }
 

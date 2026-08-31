@@ -13,7 +13,7 @@ import { cn } from "../../lib/cn";
 export type CopyState = "idle" | "done" | "error";
 
 type CopyButtonProps = Omit<ComponentPropsWithoutRef<"button">, "children"> & {
-  text: string | (() => string);
+  text: string | (() => string | Promise<string>);
   idleLabel?: string;
   doneLabel?: string;
   errorLabel?: string;
@@ -43,6 +43,7 @@ export function CopyButton({
 }: CopyButtonProps) {
   const [state, setState] = useState<CopyState>("idle");
   const resetTimerRef = useRef<number | null>(null);
+  const copyInFlightRef = useRef(false);
 
   const clearResetTimer = useCallback(() => {
     if (resetTimerRef.current === null) return;
@@ -61,8 +62,10 @@ export function CopyButton({
   }, [clearResetTimer, resetDelay]);
 
   const copyToClipboard = useCallback(async () => {
-    const value = typeof text === "function" ? text() : text;
+    if (copyInFlightRef.current) return;
+    copyInFlightRef.current = true;
     try {
+      const value = typeof text === "function" ? await text() : text;
       await navigator.clipboard.writeText(value);
       setState("done");
       onCopySuccess?.(value);
@@ -71,6 +74,7 @@ export function CopyButton({
       setState("error");
       onCopyError?.(error);
     } finally {
+      copyInFlightRef.current = false;
       scheduleReset();
     }
   }, [onCopyError, onCopySuccess, scheduleReset, text]);

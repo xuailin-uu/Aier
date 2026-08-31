@@ -168,6 +168,32 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(modelsSource).toContain("settings-action--delete");
   });
 
+  it("模型分类与能力标签在深色主题使用深色表面和明亮前景", () => {
+    const darkTokens = tokens.slice(tokens.indexOf('[data-theme="dark"]'));
+    expect(modelsSource).toContain("data-model-category={model.category}");
+    expect(modelsSource).toContain("data-model-capability={option.value}");
+    expect(darkTokens).toContain("--model-tag-surface: var(--card);");
+    expect(darkTokens).toContain("--model-tag-contrast-base: var(--foreground);");
+    expect(darkTokens).not.toContain("--model-tag-surface: var(--foreground);");
+    expect(appStyles).toMatch(
+      /background:\s*color-mix\(in oklab, var\(--model-tag-accent\) 17%, var\(--model-tag-surface\)\);/,
+    );
+  });
+
+  it("模型池列表固定列宽且每行最多显示两个能力标签", () => {
+    expect(modelsSource).toContain("<colgroup>");
+    expect(modelsSource).toContain('model-table-column--capabilities');
+    expect(appStyles).toMatch(
+      /\.settings-table--models\s*\{[^}]*min-width:\s*78rem;[^}]*table-layout:\s*fixed;/s,
+    );
+    expect(appStyles).toMatch(
+      /\.model-capabilities\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(2, max-content\);/s,
+    );
+    expect(appStyles).toMatch(
+      /\.settings-table--models \.model-provider-cell small\s*\{[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s,
+    );
+  });
+
   it("AGENTS 规则固定 Element 优先级、主题和宽度约束", () => {
     expect(agentRules).toContain("设置页面的基础控件优先使用 [Element React]");
     expect(agentRules).toContain("设置页面不得直接沿用 Element 默认蓝色主题");

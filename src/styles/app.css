@@ -1741,6 +1741,66 @@ a:focus-visible {
   min-width: 62rem;
 }
 
+.settings-table--providers {
+  --provider-name-column-width: 16rem;
+}
+
+.settings-table--providers .provider-name-column {
+  width: var(--provider-name-column-width);
+  max-width: var(--provider-name-column-width);
+}
+
+.settings-table--providers .provider-name-cell .settings-entity-link,
+.settings-table--providers .provider-name-cell .ai-icon-name {
+  width: 100%;
+}
+
+.provider-api-key {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+.provider-api-key__preview {
+  min-width: 9.75rem;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.provider-api-key__copy.copy-button {
+  width: var(--control-height-sm);
+  min-width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  padding: 0;
+  border-color: var(--copy-action-border);
+  color: var(--copy-action-foreground);
+  background: var(--copy-action-background);
+}
+
+.provider-api-key__copy.copy-button:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.provider-api-key__copy.copy-button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.provider-api-key__copy .copy-button__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .settings-table--models .model-sort-column {
   width: 1%;
   max-width: none;
@@ -2199,6 +2259,15 @@ a:focus-visible {
   border-radius: var(--radius-md);
   color: var(--card-foreground);
   background: var(--card);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.model-card:not(.model-card--dragging):hover,
+.model-card:not(.model-card--dragging):focus-within {
+  border-color: var(--border-strong);
+  background: color-mix(in oklab, var(--muted) 68%, var(--card));
 }
 
 .model-card--dragging {
@@ -2257,7 +2326,6 @@ a:focus-visible {
   place-items: center;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--muted);
 }
 
 .model-card__sort-handle {
@@ -2371,9 +2439,9 @@ a:focus-visible {
 }
 
 .model-capabilities {
-  display: flex;
+  display: grid;
   min-width: 0;
-  flex-wrap: wrap;
+  grid-template-columns: repeat(2, max-content);
   gap: var(--space-1);
 }
 
@@ -2389,6 +2457,39 @@ a:focus-visible {
   background: var(--background);
   font-size: var(--text-xs);
   white-space: nowrap;
+}
+
+.settings-status[data-model-category],
+.model-capabilities > span[data-model-capability] {
+  --model-tag-accent: var(--muted-foreground);
+  border-color: color-mix(in oklab, var(--model-tag-accent) 34%, var(--model-tag-surface));
+  color: color-mix(in oklab, var(--model-tag-accent) 76%, var(--model-tag-contrast-base));
+  background: color-mix(in oklab, var(--model-tag-accent) 17%, var(--model-tag-surface));
+}
+
+.settings-status[data-model-category="multimodal"],
+.model-capabilities > span[data-model-capability="supportsVision"] {
+  --model-tag-accent: var(--decorative-purple);
+}
+
+.settings-status[data-model-category="image"] {
+  --model-tag-accent: var(--decorative-rose);
+}
+
+.settings-status[data-model-category="embedding"] {
+  --model-tag-accent: var(--decorative-cyan);
+}
+
+.settings-status[data-model-category="reranker"] {
+  --model-tag-accent: var(--decorative-amber);
+}
+
+.model-capabilities > span[data-model-capability="supportsStructuredOutput"] {
+  --model-tag-accent: var(--decorative-green);
+}
+
+.model-capabilities > span[data-model-capability="supportsFunctionCalling"] {
+  --model-tag-accent: var(--decorative-blue);
 }
 
 .model-capabilities__empty {
@@ -2412,8 +2513,21 @@ a:focus-visible {
 
 .model-provider-cell {
   display: grid;
+  width: 100%;
   min-width: 0;
   gap: var(--space-1);
+}
+
+.settings-table--models .model-provider-cell .ai-icon-name,
+.settings-table--models .model-provider-cell small {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-table--models .model-provider-cell .ai-icon-name {
+  width: 100%;
 }
 
 .model-provider-cell small {
@@ -2428,7 +2542,43 @@ a:focus-visible {
 }
 
 .settings-table--models {
+  --model-table-order-column-width: 5.25rem;
+  --model-table-name-column-width: 17rem;
+  --model-table-category-column-width: 11.5rem;
+  --model-table-capabilities-column-width: 14rem;
+  --model-table-provider-column-width: 13rem;
+  --model-table-context-column-width: 6.5rem;
+  --model-table-actions-column-width: 10.75rem;
   min-width: 78rem;
+  table-layout: fixed;
+}
+
+.model-table-column--order {
+  width: var(--model-table-order-column-width);
+}
+
+.model-table-column--name {
+  width: var(--model-table-name-column-width);
+}
+
+.model-table-column--category {
+  width: var(--model-table-category-column-width);
+}
+
+.model-table-column--capabilities {
+  width: var(--model-table-capabilities-column-width);
+}
+
+.model-table-column--provider {
+  width: var(--model-table-provider-column-width);
+}
+
+.model-table-column--context {
+  width: var(--model-table-context-column-width);
+}
+
+.model-table-column--actions {
+  width: var(--model-table-actions-column-width);
 }
 
 .model-pool-results__empty {
@@ -9182,6 +9332,43 @@ button.settings-action.settings-action--primary.el-button {
 .settings-action.settings-action--quiet.el-button {
   color: var(--foreground);
   background: var(--card);
+}
+
+.settings-action.settings-action--test.el-button {
+  border-color: color-mix(in oklab, var(--test-action-foreground) 22%, var(--test-action-background));
+  color: var(--test-action-foreground);
+  background: var(--test-action-background);
+}
+
+.settings-action.settings-action--test.el-button:hover:not(:disabled),
+.settings-action.settings-action--test.el-button:focus:not(:disabled) {
+  border-color: var(--test-action-foreground);
+  color: var(--test-action-foreground);
+  background: color-mix(in oklab, var(--test-action-background) 86%, var(--test-action-foreground));
+}
+
+.settings-action.settings-action--test.el-button:active:not(:disabled) {
+  border-color: var(--test-action-foreground);
+  color: var(--test-action-foreground);
+  background: color-mix(in oklab, var(--test-action-background) 72%, var(--test-action-foreground));
+}
+
+.settings-action.settings-action--test.el-button:disabled,
+.settings-action.settings-action--test.el-button.is-disabled {
+  border-color: color-mix(in oklab, var(--test-action-foreground) 22%, var(--test-action-background));
+  color: var(--test-action-foreground);
+  background: var(--test-action-background);
+}
+
+.model-action__favorite-icon.is-active {
+  fill: currentColor;
+}
+
+.settings-action.settings-action--favorite-active.el-button:disabled {
+  border-color: color-mix(in oklab, var(--favorite-action-foreground) 22%, var(--favorite-action-background));
+  color: var(--favorite-action-foreground);
+  background: var(--favorite-action-background);
+  opacity: 1;
 }
 
 .settings-action.settings-action--edit.el-button {
