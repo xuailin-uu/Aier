@@ -15,6 +15,14 @@ const modelsSource = readFileSync(
   new URL("../features/ai-settings/AiModelsPage.tsx", import.meta.url),
   "utf8",
 );
+const remoteModelsSource = readFileSync(
+  new URL("../features/ai-settings/RemoteModelDialog.tsx", import.meta.url),
+  "utf8",
+);
+const entityIconSource = readFileSync(
+  new URL("../features/ai-settings/AiEntityIcon.tsx", import.meta.url),
+  "utf8",
+);
 const elementAdapterSource = readFileSync(
   new URL("../components/ui/Element.ts", import.meta.url),
   "utf8",
@@ -52,13 +60,16 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(appStyles).toMatch(
       /\.settings-layout\s*\{[^}]*grid-template-columns:\s*var\(--sidebar-width\) minmax\(0, 1fr\);/s,
     );
-    expect(settingsSource).toContain("settingsNavigationGroups.map");
+    expect(settingsSource).toContain("const filteredNavigationGroups = settingsNavigationGroups");
     expect(settingsSource).not.toContain("settings-navigation__group-title");
     expect(settingsSource).not.toContain("settings-navigation__children");
   });
 
   it("菜单悬停与主操作使用设置页中性色令牌", () => {
-    expect(tokens).toMatch(/--settings-navigation-hover:\s*#eceaed;/);
+    expect(tokens).toMatch(/--settings-navigation-background:\s*#f4f2f5;/);
+    expect(tokens).toMatch(/--settings-navigation-hover:\s*#e9ebf1;/);
+    expect(tokens).toMatch(/--settings-navigation-active:\s*#e9ebf1;/);
+    expect(tokens).toMatch(/--settings-navigation-group-foreground:\s*#b1b0b3;/);
     expect(tokens).toMatch(
       /\[data-theme="dark"\][\s\S]*--settings-navigation-hover:\s*var\(--muted\);/,
     );
@@ -70,6 +81,53 @@ describe("设置页 Element 组件与视觉规范", () => {
     );
     expect(providersSource).not.toContain("button button--primary");
     expect(modelsSource).not.toContain("button button--primary");
+  });
+
+  it("设置导航直接过滤菜单项并保持简约返回入口", () => {
+    expect(settingsSource).toContain("filteredNavigationGroups.map");
+    expect(settingsSource).toContain('aria-label="搜索设置菜单"');
+    expect(settingsSource).toContain('type="search"');
+    expect(settingsSource).toContain("event.preventDefault()");
+    expect(settingsSource).toContain("<ChevronLeft");
+    expect(settingsSource).not.toContain("<ArrowLeft");
+    expect(settingsSource).toContain('className="sr-only">返回设置前的工作页面');
+    expect(settingsSource).toMatch(
+      /<Button[\s\S]*?<ChevronLeft size=\{18\}[\s\S]*?<\/Button>\s*<h1 className="settings-navigation__title">设置<\/h1>/,
+    );
+    expect(appStyles).toMatch(
+      /settings-navigation__header\s*\{[\s\S]*padding:\s*0 var\(--space-2\) var\(--space-2\);/,
+    );
+    expect(appStyles).not.toMatch(
+      /settings-navigation__header\s*\{[^}]*border-bottom:/,
+    );
+    expect(appStyles).toMatch(
+      /settings-navigation__back\.el-button\s*\{[\s\S]*width:\s*var\(--control-height-sm\);[\s\S]*height:\s*var\(--control-height-sm\);[\s\S]*transform:\s*translateX\(-5px\);/,
+    );
+    expect(appStyles).toMatch(
+      /settings-navigation__title\s*\{[\s\S]*font-size:\s*var\(--text-lg\);/,
+    );
+    expect(appStyles).toMatch(
+      /settings-navigation__label[\s\S]*padding:\s*5px var\(--space-3\);[\s\S]*color:\s*var\(--settings-navigation-group-foreground\);[\s\S]*font-size:\s*var\(--text-base\);/,
+    );
+    expect(appStyles).toMatch(
+      /settings-navigation__search\s*\{[\s\S]*margin:\s*0;/,
+    );
+    expect(appStyles).toMatch(/settings-navigation__menu\s*\{[\s\S]*gap:\s*0;/);
+    expect(appStyles).toMatch(
+      /settings-navigation__item\.el-button\s*\{[\s\S]*font-size:\s*var\(--text-base\);/,
+    );
+    expect(appStyles).toMatch(
+      /settings-navigation__item\.el-button\.is-active[\s\S]*font-weight:\s*var\(--weight-normal\);/,
+    );
+  });
+
+  it("设置弹窗右上角统一使用无边框 SVG 关闭按钮", () => {
+    for (const source of [providersSource, modelsSource, remoteModelsSource, entityIconSource]) {
+      expect(source).toContain('className="settings-dialog-close"');
+      expect(source).toContain('aria-label="关闭"');
+      expect(source).toContain("<X size={16}");
+    }
+    expect(appStyles).toMatch(/\.settings-dialog-close\s*\{[\s\S]*border:\s*0;/);
   });
 
   it("删除操作统一消费浅红背景和红色前景令牌", () => {

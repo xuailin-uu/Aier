@@ -120,9 +120,10 @@
   --sidebar-active: var(--accent);
   --sidebar-active-foreground: var(--accent-foreground);
 
-  --settings-navigation-background: var(--vertical-sidebar-background);
-  --settings-navigation-hover: #eceaed;
-  --settings-navigation-active: #e5e3e8;
+  --settings-navigation-background: #f4f2f5;
+  --settings-navigation-hover: #e9ebf1;
+  --settings-navigation-active: #e9ebf1;
+  --settings-navigation-group-foreground: #b1b0b3;
   --settings-primary: var(--foreground);
   --settings-primary-hover: color-mix(in oklab, var(--foreground) 84%, var(--background));
   --settings-primary-foreground: var(--background);
@@ -215,6 +216,7 @@
   --settings-navigation-background: var(--vertical-sidebar-background);
   --settings-navigation-hover: var(--muted);
   --settings-navigation-active: color-mix(in oklab, var(--muted) 72%, var(--foreground));
+  --settings-navigation-group-foreground: var(--muted-foreground);
   --settings-primary: var(--foreground);
   --settings-primary-hover: color-mix(in oklab, var(--foreground) 84%, var(--background));
   --settings-primary-foreground: var(--background);
@@ -374,6 +376,8 @@ background
 - 一级功能可折叠；小工具不全部平铺。
 - 水平功能区右侧先放主题分段切换器，再放无文本的设置 SVG 图标按钮；图标按钮必须保留可访问名称与 Tooltip。
 - 设置路由替换整个主内容容器，使用独立设置导航，不继承主 Sidebar。
+- 设置导航顶部将返回箭头与“设置”标题分离：左侧为 32px 独立 Lucide SVG 返回图标按钮并视觉向左平移 5px，右侧为不可点击的 16px“设置”标题；结合设置导航外层间距后，返回行可见的上下边距均为 8px，并且不显示底部分割线。其下搜索框直接过滤当前菜单项，不使用搜索按钮或结果下拉层；搜索框不叠加左右外边距，与菜单项选中背景的左右边界对齐。
+- 设置导航浅色表面使用 `--settings-navigation-background: #f4f2f5`，菜单 Hover 与 Selected 统一使用 `#e9ebf1`；分组文字与菜单项统一使用 14px，分组文字使用 5px 上下内边距和 `--settings-navigation-group-foreground: #b1b0b3`。搜索框与首个分类、上一组末项与下一分类之间不再叠加额外间距，均只保留分类文字自身的 5px 上内边距；菜单项在选中时不加粗。深色模式继续消费对应设置导航语义令牌。
 - 主内容区顶部使用单例页面标签；导航到已打开页面时激活原标签，关闭活动标签后选择相邻标签，关闭全部后保留零标签空工作区。标签支持拖动排序与右键菜单，可将一个标签拆分到右侧或下方的单个辅助窗格；分屏比例通过中间分隔条在 25%–75% 范围内调整，替换或关闭分屏时必须同步释放对应页面资源。
 - 设置页不占用工作标签；退出设置时恢复进入设置前的工作页面或零标签空工作区。
 - 已打开工作标签的页面实例持续挂载，标签切换、分屏位置变化以及进入或退出设置时只切换可见性，不重新初始化页面；仅关闭对应标签或关闭全部时卸载并释放页面资源。

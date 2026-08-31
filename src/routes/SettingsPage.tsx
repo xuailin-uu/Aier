@@ -1,15 +1,17 @@
 import {
-  ArrowLeft,
+  ChevronLeft,
   Cpu,
   Monitor,
   Moon,
   Paintbrush,
   PanelLeft,
   PanelTop,
+  Search,
   ServerCog,
   Sun,
   type LucideIcon,
 } from "lucide-react";
+import { useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 
 import "element-theme-default/lib/button.css";
@@ -21,7 +23,6 @@ import {
   ElementCard as Card,
   ElementRadio as Radio,
 } from "../components/ui";
-import { routeLabels } from "../lib/workspace-navigation";
 import {
   useUiStore,
   type NavigationLayout,
@@ -99,7 +100,16 @@ export function SettingsPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const lastWorkPath = useWorkspaceTabsStore((state) => state.lastWorkPath);
-  const returnLabel = routeLabels.get(lastWorkPath) ?? "上一工作页面";
+  const [menuSearch, setMenuSearch] = useState("");
+  const normalizedMenuSearch = menuSearch.trim().toLocaleLowerCase();
+  const filteredNavigationGroups = settingsNavigationGroups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) =>
+        item.label.toLocaleLowerCase().includes(normalizedMenuSearch),
+      ),
+    }))
+    .filter((group) => group.items.length > 0);
 
   return (
     <div className="settings-page">
@@ -111,16 +121,31 @@ export function SettingsPage() {
               type="text"
               onClick={() => navigate(lastWorkPath)}
             >
-              <ArrowLeft size={16} aria-hidden="true" />
-              返回
+              <span className="sr-only">返回设置前的工作页面</span>
+              <ChevronLeft size={18} aria-hidden="true" />
             </Button>
-            <div>
-              <h1>设置</h1>
-              <span>{returnLabel}</span>
-            </div>
+            <h1 className="settings-navigation__title">设置</h1>
           </header>
+          <form
+            className="settings-navigation__search"
+            role="search"
+            onSubmit={(event) => event.preventDefault()}
+          >
+            <label className="search-field settings-navigation__search-field">
+              <Search size={15} aria-hidden="true" />
+              <input
+                aria-label="搜索设置菜单"
+                autoComplete="off"
+                placeholder="搜索设置"
+                spellCheck={false}
+                type="search"
+                value={menuSearch}
+                onChange={(event) => setMenuSearch(event.target.value)}
+              />
+            </label>
+          </form>
           <nav className="settings-navigation__menu" aria-label="设置分类">
-            {settingsNavigationGroups.map((group) => (
+            {filteredNavigationGroups.map((group) => (
               <div className="settings-navigation__group" key={group.label}>
                 <p className="settings-navigation__label">{group.label}</p>
                 <div className="settings-navigation__items">
@@ -146,6 +171,11 @@ export function SettingsPage() {
                 </div>
               </div>
             ))}
+            {filteredNavigationGroups.length === 0 && (
+              <p className="settings-navigation__empty" role="status">
+                未找到设置项
+              </p>
+            )}
           </nav>
         </aside>
 

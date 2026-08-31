@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { LoaderCircle, Plus, Search, Trash2 } from "lucide-react";
+import { LoaderCircle, Plus, Search, Trash2, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 
 import {
@@ -107,8 +107,12 @@ export function RemoteModelDialog({
                 添加时先按文本模型进入模型池，可在模型池继续配置与测试。
               </Dialog.Description>
             </div>
-            <Dialog.Close className="el-button el-button--small settings-action settings-action--quiet">
-              关闭
+            <Dialog.Close
+              aria-label="关闭"
+              className="settings-dialog-close"
+              title="关闭"
+            >
+              <X size={16} aria-hidden="true" />
             </Dialog.Close>
           </div>
           <label className="search-field">

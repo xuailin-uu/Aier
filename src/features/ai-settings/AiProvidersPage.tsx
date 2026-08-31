@@ -8,6 +8,7 @@ import {
   Plus,
   ServerCog,
   Trash2,
+  X,
 } from "lucide-react";
 import { AlertDialog, Dialog } from "radix-ui";
 import { useNavigate } from "react-router-dom";
@@ -375,8 +376,12 @@ function ProviderDialog({
                 <Dialog.Title>{existing ? "编辑供应商" : "新增供应商"}</Dialog.Title>
                 <Dialog.Description>系统按根地址和所选协议固定拼接模型列表与生成端点。</Dialog.Description>
               </div>
-              <Dialog.Close className="el-button el-button--small settings-action settings-action--quiet">
-                关闭
+              <Dialog.Close
+                aria-label="关闭"
+                className="settings-dialog-close"
+                title="关闭"
+              >
+                <X size={16} aria-hidden="true" />
               </Dialog.Close>
             </div>
             <div className="settings-form-grid">

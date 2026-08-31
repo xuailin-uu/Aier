@@ -77,9 +77,10 @@
   --vertical-sidebar-menu-background: #ffffff;
   --vertical-sidebar-menu-foreground: #000000;
   --vertical-sidebar-menu-icon: #535457;
-  --settings-navigation-background: var(--vertical-sidebar-background);
-  --settings-navigation-hover: #eceaed;
-  --settings-navigation-active: #e5e3e8;
+  --settings-navigation-background: #f4f2f5;
+  --settings-navigation-hover: #e9ebf1;
+  --settings-navigation-active: #e9ebf1;
+  --settings-navigation-group-foreground: #b1b0b3;
   --settings-primary: var(--foreground);
   --settings-primary-hover: color-mix(in oklab, var(--foreground) 84%, var(--background));
   --settings-primary-foreground: var(--background);
@@ -241,6 +242,7 @@
   --settings-navigation-background: var(--vertical-sidebar-background);
   --settings-navigation-hover: var(--muted);
   --settings-navigation-active: color-mix(in oklab, var(--muted) 72%, var(--foreground));
+  --settings-navigation-group-foreground: var(--muted-foreground);
   --settings-primary: var(--foreground);
   --settings-primary-hover: color-mix(in oklab, var(--foreground) 84%, var(--background));
   --settings-primary-foreground: var(--background);

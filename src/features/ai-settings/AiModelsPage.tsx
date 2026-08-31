@@ -31,6 +31,7 @@ import {
   Search,
   Star,
   Trash2,
+  X,
   Zap,
 } from "lucide-react";
 import { AlertDialog, Dialog } from "radix-ui";
@@ -625,8 +626,12 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
           <form noValidate onSubmit={(event) => void submit(event)}>
             <div className="dialog-heading">
               <div><Dialog.Title>{existing ? "编辑模型" : "新增模型"}</Dialog.Title><Dialog.Description>模型 ID 用于真实请求，显示名称用于前台切换。</Dialog.Description></div>
-              <Dialog.Close className="el-button el-button--small settings-action settings-action--quiet">
-                关闭
+              <Dialog.Close
+                aria-label="关闭"
+                className="settings-dialog-close"
+                title="关闭"
+              >
+                <X size={16} aria-hidden="true" />
               </Dialog.Close>
             </div>
             <section className="model-form-section">
@@ -803,8 +808,12 @@ function TestResultDialog({ result, models, onOpenChange }: { result: AiProvider
               <Dialog.Title>模型测试成功</Dialog.Title>
               <Dialog.Description>协议请求成功并收到了可用的流式增量。</Dialog.Description>
             </div>
-            <Dialog.Close className="el-button el-button--small settings-action settings-action--quiet">
-              关闭
+            <Dialog.Close
+              aria-label="关闭"
+              className="settings-dialog-close"
+              title="关闭"
+            >
+              <X size={16} aria-hidden="true" />
             </Dialog.Close>
           </div>
           <div className="test-result">

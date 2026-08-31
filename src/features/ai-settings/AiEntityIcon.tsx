@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Bot, Check, Search, Server } from "lucide-react";
+import { Bot, Check, Search, Server, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 
 import {
@@ -305,8 +305,12 @@ function LobeIconPickerDialog({
                 已读取当前安装版本中的全部 {lobeIconOptions.length} 个彩色品牌图标。
               </Dialog.Description>
             </div>
-            <Dialog.Close className="el-button el-button--small settings-action settings-action--quiet">
-              关闭
+            <Dialog.Close
+              aria-label="关闭"
+              className="settings-dialog-close"
+              title="关闭"
+            >
+              <X size={16} aria-hidden="true" />
             </Dialog.Close>
           </div>
           <label className="search-field lobe-icon-dialog__search">
