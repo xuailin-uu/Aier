@@ -6,6 +6,10 @@ import { describe, expect, it } from "vitest";
 
 const pageSource = readFileSync(new URL("./AiChatPage.tsx", import.meta.url), "utf8");
 const panelSource = readFileSync(new URL("./AiChatCompanionPanel.tsx", import.meta.url), "utf8");
+const webPreviewSource = readFileSync(
+  new URL("../../components/ai-elements/web-preview.tsx", import.meta.url),
+  "utf8",
+);
 const transientChatSource = readFileSync(
   new URL("./AiTransientSideChat.tsx", import.meta.url),
   "utf8",
@@ -14,8 +18,25 @@ const transientBackendSource = readFileSync(
   new URL("../../../src-tauri/src/modules/ai/transient_chat.rs", import.meta.url),
   "utf8",
 );
+const mainChatBackendSource = readFileSync(
+  new URL("../../../src-tauri/src/modules/ai/chat.rs", import.meta.url),
+  "utf8",
+);
+const aiServiceSource = readFileSync(
+  new URL("../../../src-tauri/src/modules/ai/service.rs", import.meta.url),
+  "utf8",
+);
 const mainCapabilitySource = readFileSync(
   new URL("../../../src-tauri/capabilities/main-window.json", import.meta.url),
+  "utf8",
+);
+const desktopManifestSource = readFileSync(
+  new URL("../../../src-tauri/Cargo.toml", import.meta.url),
+  "utf8",
+);
+const buildSource = readFileSync(new URL("../../../src-tauri/build.rs", import.meta.url), "utf8");
+const defaultPermissionSource = readFileSync(
+  new URL("../../../src-tauri/permissions/default.toml", import.meta.url),
   "utf8",
 );
 const appCss = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
@@ -35,28 +56,31 @@ describe("文本对话辅助面板布局", () => {
     );
   });
 
-  it("让浏览器标签内容和原生 WebView 容器填满剩余区域", () => {
+  it("使用 AI SDK Elements WebPreview 在标签容器内嵌网页", () => {
     expect(appCss).toMatch(
       /\.ai-chat-companion__tab-content\s*\{[^}]*position: absolute;[^}]*inset: 0;/s,
     );
-    expect(panelSource).toContain("new Webview(getCurrentWindow(), webviewLabel");
-    expect(panelSource).toContain("new ResizeObserver(scheduleBoundsSync)");
-    expect(panelSource).not.toContain("<iframe");
+    expect(panelSource).toContain("<WebPreview");
+    expect(panelSource).toContain("<WebPreviewNavigation");
+    expect(panelSource).toContain("<WebPreviewBody");
+    expect(webPreviewSource).toContain("<iframe");
+    expect(webPreviewSource).toContain("allow-scripts allow-same-origin allow-forms");
   });
 
-  it("关闭、切换和重载浏览器标签时有界管理原生 WebView 生命周期", () => {
-    expect(panelSource).toContain("const lifecycleQueueRef = useRef<Promise<void>>");
-    expect(panelSource).toContain("if (webview) await webview.close()");
-    expect(panelSource).toContain("await request.webview.hide()");
-    expect(panelSource).toContain("await request.webview.show()");
-    expect(panelSource).toContain("const browserWebviewCreationTimeoutMs = 10_000;");
+  it("网页 iframe 随容器和分割面板自适应宽高", () => {
+    expect(appCss).toMatch(/\.ai-chat-browser\s*\{[^}]*height: 100%;[^}]*flex-direction: column;/s);
+    expect(appCss).toMatch(/\.ai-element-web-preview__body\s*\{[^}]*min-height: 0;[^}]*flex: 1 1 0;/s);
+    expect(appCss).toMatch(/\.ai-element-web-preview__frame\s*\{[^}]*width: 100%;[^}]*height: 100%;/s);
+    expect(panelSource).toContain("tab.browser.reloadKey");
   });
 
-  it("只给可信主 WebView 浏览器生命周期权限", () => {
+  it("不再创建原生子 WebView 或保留其权限", () => {
+    expect(panelSource).not.toMatch(/@tauri-apps\/api\/(webview|window|dpi)/);
+    expect(panelSource).not.toContain("new Webview");
     expect(mainCapabilitySource).toContain('"webviews": ["main"]');
     expect(mainCapabilitySource).not.toContain('"windows": ["main"]');
-    expect(mainCapabilitySource).toContain('"core:webview:allow-create-webview"');
-    expect(mainCapabilitySource).toContain('"core:webview:allow-webview-close"');
+    expect(mainCapabilitySource).not.toContain('"core:webview:');
+    expect(desktopManifestSource).not.toContain('"tauri/unstable"');
   });
 
   it("让新增按钮紧跟标签列表并由标签栏限制溢出", () => {
@@ -85,5 +109,19 @@ describe("文本对话辅助面板布局", () => {
     expect(transientChatSource).not.toMatch(/localStorage|sessionStorage|zustand/);
     expect(transientBackendSource).toContain("TaskRegistry");
     expect(transientBackendSource).not.toMatch(/sqlx|Persistence/);
+  });
+
+  it("侧边聊天复用主聊天生成核心、IPC 权限与脱敏调试日志", () => {
+    expect(transientBackendSource).toContain("stream_chat_history(");
+    expect(mainChatBackendSource).toContain("stream_chat_history(");
+    expect(mainChatBackendSource).toContain("pub(super) async fn stream_chat_history");
+    expect(aiServiceSource).toContain('target: "ai::request"');
+    expect(aiServiceSource).toContain('target: "ai::http"');
+    expect(transientBackendSource).toContain('target: "ai::task"');
+    expect(transientBackendSource).toContain('"transient AI chat generation failed"');
+    expect(buildSource).toContain('"start_ai_transient_chat"');
+    expect(buildSource).toContain('"cancel_ai_transient_chat"');
+    expect(defaultPermissionSource).toContain('"allow-start-ai-transient-chat"');
+    expect(defaultPermissionSource).toContain('"allow-cancel-ai-transient-chat"');
   });
 });

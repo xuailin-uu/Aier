@@ -49,3 +49,10 @@ export {
 export { Shimmer } from "./shimmer";
 export { TOCMinimap, type TOCItem } from "./toc-minimap";
 export { useActiveAnchor } from "./use-active-anchor";
+export {
+  WebPreview,
+  WebPreviewBody,
+  WebPreviewNavigation,
+  WebPreviewNavigationButton,
+  WebPreviewUrl,
+} from "./web-preview";

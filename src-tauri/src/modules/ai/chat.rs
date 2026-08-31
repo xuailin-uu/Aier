@@ -2235,70 +2235,47 @@ impl AiChatService {
         active: &ActiveChatTask,
         model_id: &str,
     ) -> AppResult<AiStreamResult> {
-        let model = ai.resolve_chat_model(Some(model_id)).await?;
-        let mut messages = self.request_history(&active.task.conversation_id).await?;
-        let mut trimmed = trim_to_context(&mut messages, model.config.context_window)?;
-        if trimmed > 0 {
-            self.set_trimmed_turns(&active.task.assistant_message_id, trimmed)
-                .await?;
-            send_active(
-                active,
-                AiChatStreamPayload::ContextTrimmed { turns: trimmed },
-            );
-        }
-        let mut retries = 0;
-        loop {
-            let request_messages: Vec<AiChatRequestMessage> =
-                messages.iter().map(|value| value.request.clone()).collect();
-            let active_for_delta = active.clone();
-            let result = ai
-                .stream_chat(
-                    Some(model_id),
-                    &request_messages,
-                    active.extra_body_selections.as_slice(),
-                    &active.cancellation,
-                    move |delta| {
-                        {
-                            let mut text = active_for_delta.text.lock();
-                            text.push_str(delta);
-                            if text.len() > MAX_ASSISTANT_MESSAGE_BYTES {
-                                return Err(AppErrorDto::new(
-                                    "ai.response_too_large",
-                                    "模型回复超过 2MB 上限",
-                                ));
-                            }
-                        }
-                        active_for_delta.text_updates.notify_one();
-                        Ok(())
-                    },
-                )
-                .await;
-            match result {
-                Err(error)
-                    if error.code == "ai.context_length_exceeded"
-                        && retries < 2
-                        && active.text.lock().is_empty() =>
-                {
-                    retries += 1;
-                    let removed = trim_one_turn(&mut messages);
-                    if removed == 0 {
-                        return Err(error);
-                    }
-                    trimmed += removed;
-                    self.set_trimmed_turns(&active.task.assistant_message_id, trimmed)
+        let messages = self.request_history(&active.task.conversation_id).await?;
+        let service = self.clone();
+        let trim_active = active.clone();
+        let delta_active = active.clone();
+        let (result, _) = stream_chat_history(
+            ai,
+            Some(model_id),
+            messages,
+            active.extra_body_selections.as_slice(),
+            &active.cancellation,
+            move |trimmed| {
+                let service = service.clone();
+                let active = trim_active.clone();
+                async move {
+                    service
+                        .set_trimmed_turns(&active.task.assistant_message_id, trimmed)
                         .await?;
                     send_active(
-                        active,
+                        &active,
                         AiChatStreamPayload::ContextTrimmed { turns: trimmed },
                     );
+                    Ok(())
                 }
-                Ok(mut result) => {
-                    fill_missing_usage(&mut result.usage, &messages, &result.text);
-                    return Ok(result);
+            },
+            move |delta| {
+                {
+                    let mut text = delta_active.text.lock();
+                    text.push_str(delta);
+                    if text.len() > MAX_ASSISTANT_MESSAGE_BYTES {
+                        return Err(AppErrorDto::new(
+                            "ai.response_too_large",
+                            "模型回复超过 2MB 上限",
+                        ));
+                    }
                 }
-                Err(error) => return Err(error),
-            }
-        }
+                delta_active.text_updates.notify_one();
+                Ok(())
+            },
+        )
+        .await?;
+        Ok(result)
     }
 
     async fn run_checkpoint_worker(&self, active: ActiveChatTask, stop: CancellationToken) {
@@ -2869,6 +2846,63 @@ where
         biased;
         _ = cancellation.cancelled() => Err(chat_cancelled_error()),
         result = future => result,
+    }
+}
+
+pub(super) async fn stream_chat_history<OnTrimmed, TrimmedFuture, OnDelta>(
+    ai: &AiService,
+    configured_model_id: Option<&str>,
+    mut messages: Vec<RequestHistoryMessage>,
+    extra_body_selections: &[ExtraBodySelection],
+    cancellation: &CancellationToken,
+    mut on_trimmed: OnTrimmed,
+    mut on_delta: OnDelta,
+) -> AppResult<(AiStreamResult, u32)>
+where
+    OnTrimmed: FnMut(u32) -> TrimmedFuture,
+    TrimmedFuture: Future<Output = AppResult<()>>,
+    OnDelta: FnMut(&str) -> AppResult<()> + Send,
+{
+    let model = ai.resolve_chat_model(configured_model_id).await?;
+    let mut trimmed = trim_to_context(&mut messages, model.config.context_window)?;
+    if trimmed > 0 {
+        on_trimmed(trimmed).await?;
+    }
+    let mut retries = 0;
+    let mut output_started = false;
+    loop {
+        let request_messages: Vec<AiChatRequestMessage> =
+            messages.iter().map(|value| value.request.clone()).collect();
+        let result = ai
+            .stream_chat(
+                Some(&model.id),
+                &request_messages,
+                extra_body_selections,
+                cancellation,
+                |delta| {
+                    output_started |= !delta.is_empty();
+                    on_delta(delta)
+                },
+            )
+            .await;
+        match result {
+            Err(error)
+                if error.code == "ai.context_length_exceeded" && retries < 2 && !output_started =>
+            {
+                retries += 1;
+                let removed = trim_one_turn(&mut messages);
+                if removed == 0 {
+                    return Err(error);
+                }
+                trimmed += removed;
+                on_trimmed(trimmed).await?;
+            }
+            Ok(mut result) => {
+                fill_missing_usage(&mut result.usage, &messages, &result.text);
+                return Ok((result, trimmed));
+            }
+            Err(error) => return Err(error),
+        }
     }
 }
 

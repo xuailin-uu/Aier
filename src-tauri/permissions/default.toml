@@ -33,6 +33,8 @@ permissions = [
   "allow-start-ai-chat-generation",
   "allow-subscribe-ai-chat-task",
   "allow-cancel-ai-chat-task",
+  "allow-start-ai-transient-chat",
+  "allow-cancel-ai-transient-chat",
   "allow-list-terminal-profiles",
   "allow-restore-terminal-workspace",
   "allow-save-terminal-workspace",

@@ -15,12 +15,9 @@ use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult};
 use crate::modules::ai::chat::{
     AiChatRole, AiChatTaskStatus, AiChatUsage, RequestHistoryMessage, estimate_parts,
-    fill_missing_usage, normalized_attachment_media_type, trim_one_turn, trim_to_context,
-    valid_file_name, validate_attachment,
+    normalized_attachment_media_type, stream_chat_history, valid_file_name, validate_attachment,
 };
-use crate::modules::ai::domain::{
-    ExtraBodySelection, SemanticAiOptions, render_extra_body_with_selections,
-};
+use crate::modules::ai::domain::ExtraBodySelection;
 use crate::modules::ai::service::{
     AiChatRequestMessage, AiChatRequestPart, AiService, AiStreamResult,
 };
@@ -354,6 +351,15 @@ impl AiTransientChatService {
                 send_active(&active, AiTransientChatStreamPayload::Cancelled { content });
             }
             Err(error) => {
+                tracing::warn!(
+                    target: "ai::task",
+                    task_id = %active.task.task_id,
+                    session_id = %active.task.session_id,
+                    error_code = %error.code,
+                    request_id = %error.request_id,
+                    retryable = error.retryable,
+                    "transient AI chat generation failed"
+                );
                 self.finish_task(&active, AiChatTaskStatus::Failed);
                 send_active(
                     &active,
@@ -373,75 +379,51 @@ impl AiTransientChatService {
         active: &ActiveTransientChatTask,
         request: StartAiTransientChatRequest,
     ) -> AppResult<(AiStreamResult, u32)> {
-        let model = ai
-            .resolve_chat_model(request.model_config_id.as_deref())
+        let StartAiTransientChatRequest {
+            model_config_id,
+            messages,
+            extra_body_selections,
+            ..
+        } = request;
+        let messages = self
+            .prepare_request_history(messages, &active.cancellation)
             .await?;
-        render_extra_body_with_selections(
-            &model.config,
-            &SemanticAiOptions::default(),
-            &request.extra_body_selections,
-        )?;
-        let mut messages = self
-            .prepare_request_history(request.messages, &active.cancellation)
-            .await?;
-        let mut trimmed = trim_to_context(&mut messages, model.config.context_window)?;
-        if trimmed > 0 {
-            send_active(
-                active,
-                AiTransientChatStreamPayload::ContextTrimmed { turns: trimmed },
-            );
-        }
-        let mut retries = 0;
-        loop {
-            let request_messages: Vec<AiChatRequestMessage> =
-                messages.iter().map(|value| value.request.clone()).collect();
-            let active_for_delta = active.clone();
-            let result = ai
-                .stream_chat(
-                    Some(&model.id),
-                    &request_messages,
-                    &request.extra_body_selections,
-                    &active.cancellation,
-                    move |delta| {
-                        {
-                            let mut text = active_for_delta.text.lock();
-                            text.push_str(delta);
-                            if text.len() > MAX_ASSISTANT_MESSAGE_BYTES {
-                                return Err(AppErrorDto::new(
-                                    "ai.response_too_large",
-                                    "模型回复超过 2MB 上限",
-                                ));
-                            }
-                        }
-                        active_for_delta.text_updates.notify_one();
-                        Ok(())
-                    },
-                )
-                .await;
-            match result {
-                Err(error)
-                    if error.code == "ai.context_length_exceeded"
-                        && retries < 2
-                        && active.text.lock().is_empty() =>
-                {
-                    retries += 1;
-                    let removed = trim_one_turn(&mut messages);
-                    if removed == 0 {
-                        return Err(error);
-                    }
-                    trimmed += removed;
+        // Hand the in-memory history to the exact same model resolution,
+        // context trimming, retry and stream path as the main chat.
+        let trim_active = active.clone();
+        let delta_active = active.clone();
+        stream_chat_history(
+            ai,
+            model_config_id.as_deref(),
+            messages,
+            &extra_body_selections,
+            &active.cancellation,
+            move |trimmed| {
+                let active = trim_active.clone();
+                async move {
                     send_active(
-                        active,
+                        &active,
                         AiTransientChatStreamPayload::ContextTrimmed { turns: trimmed },
                     );
+                    Ok(())
                 }
-                Ok(mut result) => {
-                    fill_missing_usage(&mut result.usage, &messages, &result.text);
-                    return Ok((result, trimmed));
+            },
+            move |delta| {
+                {
+                    let mut text = delta_active.text.lock();
+                    text.push_str(delta);
+                    if text.len() > MAX_ASSISTANT_MESSAGE_BYTES {
+                        return Err(AppErrorDto::new(
+                            "ai.response_too_large",
+                            "模型回复超过 2MB 上限",
+                        ));
+                    }
                 }
-                Err(error) => return Err(error),
-            }
-        }
+                delta_active.text_updates.notify_one();
+                Ok(())
+            },
+        )
+        .await
     }
 
     async fn prepare_request_history(

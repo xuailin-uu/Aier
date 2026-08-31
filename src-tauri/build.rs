@@ -32,6 +32,8 @@ fn main() {
         "start_ai_chat_generation",
         "subscribe_ai_chat_task",
         "cancel_ai_chat_task",
+        "start_ai_transient_chat",
+        "cancel_ai_transient_chat",
         "list_terminal_profiles",
         "restore_terminal_workspace",
         "save_terminal_workspace",
