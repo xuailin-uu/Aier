@@ -222,9 +222,28 @@ impl WebSearchService {
     }
 
     pub async fn search_with_sources(&self, query: &str) -> AppResult<WebSearchOutput> {
-        let query = validate_query(query)?;
+        self.search_queries_with_sources(&[query.to_string()]).await
+    }
+
+    pub async fn search_queries_with_sources(
+        &self,
+        queries: &[String],
+    ) -> AppResult<WebSearchOutput> {
+        let queries = queries
+            .iter()
+            .take(MAX_ACTIVE_SEARCHES)
+            .map(|query| validate_query(query).map(str::to_string))
+            .collect::<AppResult<Vec<_>>>()?;
+        if queries.is_empty() {
+            return Err(AppErrorDto::new(
+                "web_search.invalid_query",
+                "搜索内容不能为空",
+            ));
+        }
         let settings = self.repository.get_settings().await?;
-        let results = self.search_with_settings(query, &settings).await?;
+        let results = self
+            .search_queries_with_settings(&queries, &settings)
+            .await?;
         let source_limit = llm_source_limit(&settings, results.len());
         let candidates = results[..source_limit].to_vec();
         let Some(credentials) = self.repository.firecrawl_credentials(true).await? else {
@@ -235,6 +254,41 @@ impl WebSearchService {
         };
         let sources = self.scrape_sources(candidates, credentials).await;
         Ok(WebSearchOutput { results, sources })
+    }
+
+    async fn search_queries_with_settings(
+        &self,
+        queries: &[String],
+        settings: &WebSearchSettings,
+    ) -> AppResult<Vec<UnifiedWebSearchResult>> {
+        let provider = settings.default_provider.ok_or_else(|| {
+            AppErrorDto::new(
+                "web_search.default_provider_missing",
+                "请先在设置中选择默认搜索引擎",
+            )
+        })?;
+        let credentials = self.repository.provider_credentials(provider, true).await?;
+        let timeout = Duration::from_millis(u64::from(settings.search_timeout_ms));
+        let first = self.search_provider(&credentials, &queries[0], settings.result_limit, timeout);
+        let Some(second_query) = queries.get(1) else {
+            return first.await;
+        };
+        let second =
+            self.search_provider(&credentials, second_query, settings.result_limit, timeout);
+        let (first, second) = tokio::join!(first, second);
+        let mut combined = match (first, second) {
+            (Ok(mut first), Ok(second)) => {
+                first.extend(second);
+                first
+            }
+            (Ok(first), Err(error)) | (Err(error), Ok(first)) => {
+                tracing::warn!(code = %error.code, "one concurrent web search query failed");
+                first
+            }
+            (Err(error), Err(_)) => return Err(error),
+        };
+        combined = normalize_and_limit(combined, usize::from(settings.result_limit));
+        Ok(combined)
     }
 
     pub fn shutdown(&self) {
@@ -941,6 +995,48 @@ mod tests {
         (format!("http://{address}/v2/scrape"), task)
     }
 
+    async fn serve_search_batch(
+        expected_requests: usize,
+    ) -> (String, JoinHandle<(usize, Vec<String>)>) {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind search mock server");
+        let address = listener.local_addr().expect("search mock address");
+        let task = tokio::spawn(async move {
+            let active = Arc::new(AtomicUsize::new(0));
+            let maximum = Arc::new(AtomicUsize::new(0));
+            let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut tasks = JoinSet::new();
+            for _ in 0..expected_requests {
+                let (mut socket, _) = listener.accept().await.expect("accept search request");
+                let active = active.clone();
+                let maximum = maximum.clone();
+                let requests = requests.clone();
+                tasks.spawn(async move {
+                    let request = read_http_request(&mut socket).await;
+                    requests.lock().expect("request lock").push(request);
+                    let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    maximum.fetch_max(current, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        TAVILY_FIXTURE.len(),
+                        TAVILY_FIXTURE
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    active.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+            while tasks.join_next().await.is_some() {}
+            let requests = Arc::try_unwrap(requests)
+                .expect("all request owners released")
+                .into_inner()
+                .expect("request lock");
+            (maximum.load(Ordering::SeqCst), requests)
+        });
+        (format!("http://{address}/search"), task)
+    }
+
     #[test]
     fn three_provider_shapes_normalize_to_the_same_contract() {
         let tavily =
@@ -1102,6 +1198,65 @@ mod tests {
         assert_eq!(sources[1].parse_status, WebSourceParseStatus::Failed);
         assert_eq!(sources[1].content, "snippet-failed");
         assert_eq!(sources[0].parse_status, WebSourceParseStatus::Success);
+    }
+
+    #[tokio::test]
+    async fn configured_queries_search_concurrently_and_deduplicate_results() {
+        let (test_endpoint, test_request) =
+            serve_once("200 OK", TAVILY_FIXTURE, Duration::ZERO).await;
+        let (_directory, mut service) = service_with_endpoint(&test_endpoint).await;
+        service
+            .update_provider(UpdateWebSearchProviderRequest {
+                provider: WebSearchProviderKind::Tavily,
+                enabled: false,
+                api_key_change: crate::modules::web_search::domain::WebSearchApiKeyChange::Replace {
+                    value: "test-secret".into(),
+                },
+            })
+            .await
+            .expect("save provider key");
+        service
+            .test_provider(TestWebSearchProviderRequest {
+                provider: WebSearchProviderKind::Tavily,
+            })
+            .await
+            .expect("test provider");
+        test_request.await.expect("capture provider test");
+        service
+            .update_provider(UpdateWebSearchProviderRequest {
+                provider: WebSearchProviderKind::Tavily,
+                enabled: true,
+                api_key_change: crate::modules::web_search::domain::WebSearchApiKeyChange::Unchanged,
+            })
+            .await
+            .expect("enable provider");
+        service
+            .update_preferences(UpdateWebSearchPreferencesRequest {
+                default_provider: Some(WebSearchProviderKind::Tavily),
+                result_limit: 10,
+                search_timeout_ms: 1_000,
+            })
+            .await
+            .expect("save search preferences");
+
+        let (search_endpoint, batch) = serve_search_batch(2).await;
+        service.endpoints.tavily = search_endpoint;
+        let output = service
+            .search_queries_with_sources(&[
+                "OpenAI latest news".into(),
+                "OpenAI recent updates".into(),
+            ])
+            .await
+            .expect("concurrent search succeeds");
+        let (maximum, requests) = batch.await.expect("search batch");
+
+        assert_eq!(maximum, 2);
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().any(|request| request.contains("OpenAI latest news")));
+        assert!(requests.iter().any(|request| request.contains("OpenAI recent updates")));
+        assert_eq!(output.results.len(), 1, "duplicate URLs must collapse");
+        assert_eq!(output.sources.len(), 1);
+        assert_eq!(output.sources[0].content, output.results[0].snippet);
     }
 
     #[tokio::test]

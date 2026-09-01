@@ -1,4 +1,4 @@
-export type ComposerCommandId = "imageGeneration";
+export type ComposerCommandId = "imageGeneration" | "webSearch";
 
 export type ComposerCommand = {
   id: ComposerCommandId;
@@ -13,6 +13,16 @@ export type ComposerCommand = {
 
 export const composerCommands: readonly ComposerCommand[] = [
   {
+    id: "webSearch",
+    trigger: "search",
+    label: "网络搜索",
+    description: "搜索网页、提取正文，并结合来源回答当前问题",
+    keywords: ["search", "搜索", "联网", "网络", "网页", "新闻"],
+    generationKind: "chat",
+    allowsAttachments: true,
+    promptPlaceholder: "输入需要联网搜索的问题…",
+  },
+  {
     id: "imageGeneration",
     trigger: "image",
     label: "生图",
@@ -23,6 +33,23 @@ export const composerCommands: readonly ComposerCommand[] = [
     promptPlaceholder: "描述你想生成的图片…",
   },
 ];
+
+const webSearchPrefix = /^\/(?:search(?=$|\s)|搜索)/iu;
+
+export function webSearchCommandInput(input: string): {
+  content: string;
+  webSearchEnabled: boolean;
+} {
+  const trimmed = input.trim();
+  const match = webSearchPrefix.exec(trimmed);
+  if (!match) {
+    return { content: trimmed, webSearchEnabled: false };
+  }
+  return {
+    content: trimmed.slice(match[0].length).trim(),
+    webSearchEnabled: true,
+  };
+}
 
 export function composerCommandQuery(input: string): string | null {
   if (!input.startsWith("/")) return null;

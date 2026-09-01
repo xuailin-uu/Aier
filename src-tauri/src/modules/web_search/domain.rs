@@ -198,7 +198,7 @@ pub enum WebSourceContentOrigin {
     FirecrawlMarkdown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum WebSourceParseStatus {
     NotRequested,

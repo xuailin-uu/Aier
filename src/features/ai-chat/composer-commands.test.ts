@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   composerCommandQuery,
   matchingComposerCommands,
+  webSearchCommandInput,
 } from "./composer-commands";
 
 describe("composer commands", () => {
@@ -25,5 +26,37 @@ describe("composer commands", () => {
 
   it("allows reference images for image editing", () => {
     expect(matchingComposerCommands("image")[0]?.allowsAttachments).toBe(true);
+  });
+
+  it("matches the one-shot web search command", () => {
+    expect(matchingComposerCommands("search").map((command) => command.id)).toEqual([
+      "webSearch",
+    ]);
+    expect(matchingComposerCommands("联网").map((command) => command.id)).toEqual([
+      "webSearch",
+    ]);
+  });
+
+  it("strips only supported web search prefixes from the final question", () => {
+    expect(webSearchCommandInput("/search OpenAI 最新新闻")).toEqual({
+      content: "OpenAI 最新新闻",
+      webSearchEnabled: true,
+    });
+    expect(webSearchCommandInput("/搜索OpenAI 最新新闻")).toEqual({
+      content: "OpenAI 最新新闻",
+      webSearchEnabled: true,
+    });
+    expect(webSearchCommandInput("/search")).toEqual({
+      content: "",
+      webSearchEnabled: true,
+    });
+    expect(webSearchCommandInput("/searching is not a command")).toEqual({
+      content: "/searching is not a command",
+      webSearchEnabled: false,
+    });
+    expect(webSearchCommandInput("普通消息")).toEqual({
+      content: "普通消息",
+      webSearchEnabled: false,
+    });
   });
 });

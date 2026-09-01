@@ -90,6 +90,7 @@ import {
 import { maxCompanionTabs, type CompanionTabKind } from "./companion-panel-model";
 import { ComposerCommandIcon, ComposerCommandMenu } from "./ComposerCommandMenu";
 import { GeneratedImageGallery } from "./GeneratedImageGallery";
+import { WebSearchCitationLinks, WebSearchSources } from "./WebSearchSources";
 import {
   keepConversationAtBottomAfterSend,
   type ConversationScrollContext,
@@ -114,6 +115,7 @@ import {
   composerCommand,
   composerCommandQuery,
   matchingComposerCommands,
+  webSearchCommandInput,
   type ComposerCommand as ComposerCommandDefinition,
   type ComposerCommandId,
 } from "./composer-commands";
@@ -163,6 +165,7 @@ type PendingMessage = {
   content: string;
   attachments: AiChatAttachment[];
   generationKind: AiChatGenerationKind;
+  webSearchEnabled: boolean;
 };
 type PendingTextUpdate = {
   assistantMessageId: string;
@@ -811,6 +814,7 @@ export function AiChatPage() {
           generationKind: pending.generationKind,
           content: pending.content,
           attachments: pending.attachments,
+          webSearch: null,
           usage: emptyUsage(),
           createdAt: now,
           updatedAt: now,
@@ -826,6 +830,9 @@ export function AiChatPage() {
           generationKind: payload.task.generationKind,
           content: "",
           attachments: [],
+          webSearch: pending?.webSearchEnabled
+            ? { query: pending.content, status: "searching", results: [] }
+            : null,
           usage: emptyUsage(),
           createdAt: now,
           updatedAt: now,
@@ -866,6 +873,16 @@ export function AiChatPage() {
       if (!assistantId) return;
       mapCachedMessages(queryClient, conversationId, (message) =>
         message.id === assistantId ? { ...message, usage: payload.usage } : message,
+      );
+      return;
+    }
+    if (payload.type === "webSearchUpdate") {
+      const task = activeTasksRef.current[conversationId];
+      if (!task || task.taskId !== event.taskId) return;
+      mapCachedMessages(queryClient, conversationId, (message) =>
+        message.id === task.assistantMessageId
+          ? { ...message, webSearch: payload.search }
+          : message,
       );
       return;
     }
@@ -1286,7 +1303,15 @@ export function AiChatPage() {
     setNotice(null);
     mapCachedMessages(queryClient, selected.id, (candidate) =>
       candidate.id === message.id
-        ? { ...candidate, content: "", status: "streaming", usage: emptyUsage() }
+        ? {
+            ...candidate,
+            content: "",
+            status: "streaming",
+            usage: emptyUsage(),
+            webSearch: message.webSearch
+              ? { query: message.webSearch.query, status: "searching", results: [] }
+              : null,
+          }
         : candidate,
     );
     try {
@@ -1295,6 +1320,7 @@ export function AiChatPage() {
         content: "",
         attachmentIds: [],
         regenerateAssistantMessageId: message.id,
+        webSearchEnabled: message.webSearch !== null,
         generationKind: "chat",
         extraBodySelections: buildExtraBodySelections(extraBodyControls, extraBodySelectionState),
         imageGenerationOptions: null,
@@ -1415,8 +1441,17 @@ export function AiChatPage() {
       setNotice("当前模型不支持图片，请更换多模态模型或移除图片附件。");
       return;
     }
-    const content = input.trim();
+    const commandInput = generationKind === "chat"
+      ? webSearchCommandInput(input)
+      : { content: input.trim(), webSearchEnabled: false };
+    const webSearchEnabled = generationKind === "chat"
+      && (activeCommand?.id === "webSearch" || commandInput.webSearchEnabled);
+    const content = commandInput.content;
     const remoteAttachments = attachments.flatMap((item) => (item.remote ? [item.remote] : []));
+    if (webSearchEnabled && !content) {
+      setNotice("请在网络搜索命令后补充问题。");
+      return;
+    }
     if (!content && remoteAttachments.length === 0) return;
     const channel = new Channel<AiChatStreamEvent>();
     channel.onmessage = handleStreamEvent;
@@ -1424,6 +1459,7 @@ export function AiChatPage() {
       content,
       attachments: remoteAttachments,
       generationKind,
+      webSearchEnabled,
     };
     setStartingConversationId(selected.id);
     setInput("");
@@ -1442,6 +1478,7 @@ export function AiChatPage() {
             content,
             attachmentIds: remoteAttachments.map((attachment) => attachment.id),
             regenerateAssistantMessageId: null,
+            webSearchEnabled,
             generationKind,
             extraBodySelections,
             imageGenerationOptions:
@@ -1879,7 +1916,11 @@ export function AiChatPage() {
                 disabled={
                   (isImageCommand
                     ? !imageModel || !input.trim()
-                    : !model || (!input.trim() && attachments.length === 0)) ||
+                    : !model || (
+                      !input.trim()
+                      && attachments.length === 0
+                      && activeCommand?.id !== "webSearch"
+                    )) ||
                   isUploading ||
                   attachmentLimitExceeded ||
                   hasInvalidImageEditAttachment ||
@@ -2032,6 +2073,12 @@ export function AiChatPage() {
                           ))}
                         </Attachments>
                       ) : null}
+                      {message.role === "assistant"
+                      && message.status !== "cancelled"
+                      && !(message.status === "failed" && message.webSearch?.status === "searching")
+                      && message.webSearch && (
+                        <WebSearchSources search={message.webSearch} />
+                      )}
                       <MessageContent>
                         {message.generationKind === "imageGeneration" && message.role === "user" ? (
                           <div className="ai-chat-command-message">
@@ -2051,6 +2098,9 @@ export function AiChatPage() {
                           </Shimmer>
                         ) : null}
                       </MessageContent>
+                      {message.role === "assistant" && message.webSearch && (
+                        <WebSearchCitationLinks search={message.webSearch} />
+                      )}
                       <MessageToolbar>
                         <MessageActions>
                           <MessageAction
@@ -2096,6 +2146,14 @@ export function AiChatPage() {
                 <Message from="assistant">
                   {pendingRef.current[selected.id]?.generationKind === "imageGeneration" ? (
                     <GeneratedImageGallery attachments={[]} generating />
+                  ) : pendingRef.current[selected.id]?.webSearchEnabled ? (
+                    <WebSearchSources
+                      search={{
+                        query: pendingRef.current[selected.id]?.content ?? "",
+                        status: "searching",
+                        results: [],
+                      }}
+                    />
                   ) : (
                     <MessageContent>
                       <Shimmer as="span" className="ai-chat-thinking">
