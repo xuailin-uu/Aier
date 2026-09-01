@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,66 @@ const MAX_URL_BYTES: usize = 2 * 1024;
 const MAX_TEST_EXCERPT_BYTES: usize = 1_024;
 const MAX_ACTIVE_SEARCHES: usize = 2;
 const MAX_ACTIVE_SCRAPES: usize = 10;
+const MAX_ADAPTIVE_SEARCH_QUERIES: usize = 6;
+const MIN_SIMPLE_FULL_TEXT_SOURCES: usize = 2;
+const PIPELINE_PREFETCH_SOURCES: usize = 2;
+
+struct FirecrawlRuntime {
+    api_key: Arc<Zeroizing<String>>,
+    concurrency: usize,
+    scrape_timeout_ms: u32,
+}
+
+impl From<FirecrawlCredentials> for FirecrawlRuntime {
+    fn from(credentials: FirecrawlCredentials) -> Self {
+        Self {
+            api_key: Arc::new(credentials.api_key),
+            concurrency: usize::from(credentials.concurrency.clamp(1, 10)),
+            scrape_timeout_ms: credentials.scrape_timeout_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SearchCoverage {
+    unique_results: usize,
+    independent_hosts: usize,
+    usable_snippets: usize,
+}
+
+struct AdaptiveSearchOutput {
+    results: Vec<UnifiedWebSearchResult>,
+    raw_result_count: usize,
+    attempted_queries: usize,
+    successful_queries: usize,
+    rounds: usize,
+    stop_reason: &'static str,
+    elapsed_ms: u64,
+}
+
+struct AdaptiveSearchContext<'a> {
+    credentials: &'a WebSearchProviderCredentials,
+    queries: &'a [String],
+    result_limit: u8,
+    source_target: usize,
+    deep_search: bool,
+    operation_id: &'a str,
+    search_started: Instant,
+    search_deadline: Instant,
+}
+
+struct AdaptiveSearchProgress {
+    query_results: Vec<Vec<UnifiedWebSearchResult>>,
+    attempted_queries: usize,
+    last_error: Option<AppErrorDto>,
+}
+
+struct AggregatedSearchResult {
+    result: UnifiedWebSearchResult,
+    reciprocal_rank_score: f64,
+    query_hits: usize,
+    first_seen: usize,
+}
 
 #[derive(Clone)]
 struct WebSearchEndpoints {
@@ -222,16 +282,21 @@ impl WebSearchService {
     }
 
     pub async fn search_with_sources(&self, query: &str) -> AppResult<WebSearchOutput> {
-        self.search_queries_with_sources(&[query.to_string()]).await
+        self.search_queries_with_sources(&[query.to_string()], None, false)
+            .await
     }
 
     pub async fn search_queries_with_sources(
         &self,
         queries: &[String],
+        operation_id: Option<&str>,
+        deep_search: bool,
     ) -> AppResult<WebSearchOutput> {
+        let operation_id = operation_id.unwrap_or("standalone");
+        let pipeline_started = Instant::now();
         let queries = queries
             .iter()
-            .take(MAX_ACTIVE_SEARCHES)
+            .take(MAX_ADAPTIVE_SEARCH_QUERIES)
             .map(|query| validate_query(query).map(str::to_string))
             .collect::<AppResult<Vec<_>>>()?;
         if queries.is_empty() {
@@ -240,27 +305,39 @@ impl WebSearchService {
                 "搜索内容不能为空",
             ));
         }
-        let settings = self.repository.get_settings().await?;
-        let results = self
-            .search_queries_with_settings(&queries, &settings)
-            .await?;
-        let source_limit = llm_source_limit(&settings, results.len());
-        let candidates = results[..source_limit].to_vec();
-        let Some(credentials) = self.repository.firecrawl_credentials(true).await? else {
-            return Ok(WebSearchOutput {
-                results,
-                sources: candidates.into_iter().map(source_not_requested).collect(),
-            });
+        let settings_started = Instant::now();
+        let settings = match self.repository.get_settings().await {
+            Ok(settings) => settings,
+            Err(error) => {
+                tracing::warn!(
+                    target: "web_search::performance",
+                    operation_id,
+                    stage = "settings",
+                    elapsed_ms = elapsed_millis(settings_started),
+                    total_elapsed_ms = elapsed_millis(pipeline_started),
+                    code = %error.code,
+                    "web search settings could not be loaded"
+                );
+                return Err(error);
+            }
         };
-        let sources = self.scrape_sources(candidates, credentials).await;
-        Ok(WebSearchOutput { results, sources })
-    }
-
-    async fn search_queries_with_settings(
-        &self,
-        queries: &[String],
-        settings: &WebSearchSettings,
-    ) -> AppResult<Vec<UnifiedWebSearchResult>> {
+        tracing::info!(
+            target: "web_search::performance",
+            operation_id,
+            stage = "settings",
+            elapsed_ms = elapsed_millis(settings_started),
+            query_candidate_count = queries.len(),
+            deep_search,
+            max_query_concurrency = MAX_ACTIVE_SEARCHES,
+            provider = settings.default_provider.map(WebSearchProviderKind::label).unwrap_or("none"),
+            result_limit = settings.result_limit,
+            search_timeout_ms = settings.search_timeout_ms,
+            max_sources_for_llm = settings.max_sources_for_llm,
+            firecrawl_ready = settings.firecrawl.is_ready(),
+            scrape_concurrency = settings.firecrawl.concurrency,
+            scrape_timeout_ms = settings.firecrawl.scrape_timeout_ms,
+            "web search settings loaded"
+        );
         let provider = settings.default_provider.ok_or_else(|| {
             AppErrorDto::new(
                 "web_search.default_provider_missing",
@@ -268,27 +345,349 @@ impl WebSearchService {
             )
         })?;
         let credentials = self.repository.provider_credentials(provider, true).await?;
-        let timeout = Duration::from_millis(u64::from(settings.search_timeout_ms));
-        let first = self.search_provider(&credentials, &queries[0], settings.result_limit, timeout);
-        let Some(second_query) = queries.get(1) else {
-            return first.await;
-        };
-        let second =
-            self.search_provider(&credentials, second_query, settings.result_limit, timeout);
-        let (first, second) = tokio::join!(first, second);
-        let mut combined = match (first, second) {
-            (Ok(mut first), Ok(second)) => {
-                first.extend(second);
-                first
+        let search_started = Instant::now();
+        let search_timeout = Duration::from_millis(u64::from(settings.search_timeout_ms));
+        let search_deadline = search_started
+            .checked_add(search_timeout)
+            .unwrap_or(search_started);
+        let first_timeout = remaining_duration(search_deadline).unwrap_or(Duration::from_millis(1));
+        let first_search = self.timed_provider_search(
+            &credentials,
+            &queries[0],
+            settings.result_limit,
+            first_timeout,
+            operation_id,
+            1,
+        );
+        let firecrawl_lookup = self.repository.firecrawl_credentials(true);
+        let (first_result, firecrawl_lookup) = tokio::join!(first_search, firecrawl_lookup);
+        let firecrawl_runtime = match firecrawl_lookup {
+            Ok(credentials) => credentials.map(FirecrawlRuntime::from),
+            Err(error) => {
+                tracing::warn!(
+                    target: "web_search::performance",
+                    operation_id,
+                    stage = "firecrawl_settings",
+                    code = %error.code,
+                    "Firecrawl credentials could not be loaded; using search snippets"
+                );
+                None
             }
-            (Ok(first), Err(error)) | (Err(error), Ok(first)) => {
-                tracing::warn!(code = %error.code, "one concurrent web search query failed");
-                first
-            }
-            (Err(error), Err(_)) => return Err(error),
         };
-        combined = normalize_and_limit(combined, usize::from(settings.result_limit));
-        Ok(combined)
+        let mut query_results = Vec::new();
+        let mut last_error = None;
+        match first_result {
+            Ok(results) => query_results.push(results),
+            Err(error) => last_error = Some(error),
+        }
+        let initial_aggregated = aggregate_query_results(&query_results, usize::MAX);
+        let initial_coverage = search_coverage(&initial_aggregated);
+        let initial_results = initial_aggregated
+            .into_iter()
+            .take(usize::from(settings.result_limit))
+            .collect::<Vec<_>>();
+        let source_target = llm_source_limit(&settings, usize::from(settings.result_limit));
+        let (next_wave_size, _) = next_search_wave_size(
+            initial_coverage,
+            source_target,
+            deep_search,
+            1,
+            queries.len().saturating_sub(1),
+        );
+        let should_prefetch =
+            next_wave_size > 0 && firecrawl_runtime.is_some() && !initial_results.is_empty();
+        let prefetch_candidates = if should_prefetch {
+            select_diverse_sources(
+                &initial_results,
+                source_target.min(PIPELINE_PREFETCH_SOURCES),
+            )
+        } else {
+            Vec::new()
+        };
+        let search_future = self.continue_adaptive_search(
+            AdaptiveSearchContext {
+                credentials: &credentials,
+                queries: &queries,
+                result_limit: settings.result_limit,
+                source_target,
+                deep_search,
+                operation_id,
+                search_started,
+                search_deadline,
+            },
+            AdaptiveSearchProgress {
+                query_results,
+                attempted_queries: 1,
+                last_error,
+            },
+        );
+        let mut prefetched_sources = Vec::new();
+        let mut scrape_started = None;
+        let search_output = if let Some(runtime) = firecrawl_runtime.as_ref()
+            && !prefetch_candidates.is_empty()
+        {
+            let started = Instant::now();
+            scrape_started = Some(started);
+            tracing::info!(
+                target: "web_search::performance",
+                operation_id,
+                stage = "pipeline_overlap",
+                prefetched_source_count = prefetch_candidates.len(),
+                "Firecrawl prefetch started while supplemental searches were running"
+            );
+            let scrape_future = self.scrape_sources(
+                prefetch_candidates,
+                runtime,
+                PIPELINE_PREFETCH_SOURCES,
+                operation_id,
+            );
+            let (search_output, sources) = tokio::join!(search_future, scrape_future);
+            prefetched_sources = sources;
+            search_output
+        } else {
+            search_future.await
+        };
+        let search_output = match search_output {
+            Ok(output) => output,
+            Err(error) => {
+                tracing::warn!(
+                    target: "web_search::performance",
+                    operation_id,
+                    stage = "provider_search",
+                    elapsed_ms = elapsed_millis(search_started),
+                    total_elapsed_ms = elapsed_millis(pipeline_started),
+                    code = %error.code,
+                    "web search provider stage failed"
+                );
+                return Err(error);
+            }
+        };
+        let results = search_output.results;
+        let source_limit = llm_source_limit(&settings, results.len());
+        let candidates = select_diverse_sources(&results, source_limit);
+        let sources = if let Some(runtime) = firecrawl_runtime.as_ref() {
+            let started = *scrape_started.get_or_insert_with(Instant::now);
+            let sources = self
+                .complete_scraped_sources(
+                    candidates,
+                    prefetched_sources,
+                    runtime,
+                    deep_search,
+                    operation_id,
+                )
+                .await;
+            tracing::info!(
+                target: "web_search::performance",
+                operation_id,
+                stage = "firecrawl",
+                elapsed_ms = elapsed_millis(started),
+                "adaptive Firecrawl stage completed"
+            );
+            sources
+        } else {
+            candidates.into_iter().map(source_not_requested).collect()
+        };
+        let scrape_elapsed_ms = scrape_started.map(elapsed_millis).unwrap_or(0);
+        let scrape_success_count = sources
+            .iter()
+            .filter(|source| source.parse_status == WebSourceParseStatus::Success)
+            .count();
+        let scrape_failure_count = sources
+            .iter()
+            .filter(|source| source.parse_status == WebSourceParseStatus::Failed)
+            .count();
+        let scrape_not_requested_count = sources
+            .iter()
+            .filter(|source| source.parse_status == WebSourceParseStatus::NotRequested)
+            .count();
+        tracing::info!(
+            target: "web_search::performance",
+            operation_id,
+            stage = "pipeline",
+            search_elapsed_ms = search_output.elapsed_ms,
+            scrape_elapsed_ms,
+            total_elapsed_ms = elapsed_millis(pipeline_started),
+            result_count = results.len(),
+            source_count = sources.len(),
+            raw_result_count = search_output.raw_result_count,
+            attempted_queries = search_output.attempted_queries,
+            successful_queries = search_output.successful_queries,
+            search_rounds = search_output.rounds,
+            search_stop_reason = search_output.stop_reason,
+            deep_search,
+            search_scrape_overlapped = should_prefetch,
+            scrape_success_count,
+            scrape_failure_count,
+            scrape_not_requested_count,
+            dominant_stage = if search_output.elapsed_ms >= scrape_elapsed_ms { "provider_search" } else { "firecrawl" },
+            optimization_hint = if search_output.elapsed_ms >= scrape_elapsed_ms {
+                "review_query_count_search_timeout_and_provider_latency"
+            } else if scrape_failure_count > 0 {
+                "review_firecrawl_timeout_failed_hosts_and_source_count"
+            } else {
+                "review_firecrawl_source_count_and_configured_concurrency"
+            },
+            "web search pipeline completed"
+        );
+        Ok(WebSearchOutput { results, sources })
+    }
+
+    async fn continue_adaptive_search(
+        &self,
+        context: AdaptiveSearchContext<'_>,
+        mut progress: AdaptiveSearchProgress,
+    ) -> AppResult<AdaptiveSearchOutput> {
+        let mut raw_result_count = progress.query_results.iter().map(Vec::len).sum::<usize>();
+        let mut rounds = 1usize;
+        let stop_reason = loop {
+            let aggregated = aggregate_query_results(&progress.query_results, usize::MAX);
+            let coverage = search_coverage(&aggregated);
+            let remaining_queries = context
+                .queries
+                .len()
+                .saturating_sub(progress.attempted_queries);
+            let (wave_size, decision) = next_search_wave_size(
+                coverage,
+                context.source_target,
+                context.deep_search,
+                progress.attempted_queries,
+                remaining_queries,
+            );
+            tracing::info!(
+                target: "web_search::performance",
+                operation_id = context.operation_id,
+                stage = "search_decision",
+                round = rounds,
+                attempted_queries = progress.attempted_queries,
+                successful_queries = progress.query_results.len(),
+                raw_result_count,
+                unique_result_count = coverage.unique_results,
+                duplicate_count = raw_result_count.saturating_sub(coverage.unique_results),
+                independent_host_count = coverage.independent_hosts,
+                usable_snippet_count = coverage.usable_snippets,
+                source_target = context.source_target,
+                deep_search = context.deep_search,
+                next_concurrency = wave_size,
+                decision,
+                "adaptive web search decision completed"
+            );
+            if wave_size == 0 {
+                break decision;
+            }
+            let Some(timeout) = remaining_duration(context.search_deadline) else {
+                break "search_deadline_reached";
+            };
+            let next_query_index = progress.attempted_queries;
+            let first = self.timed_provider_search(
+                context.credentials,
+                &context.queries[next_query_index],
+                context.result_limit,
+                timeout,
+                context.operation_id,
+                u8::try_from(next_query_index.saturating_add(1)).unwrap_or(u8::MAX),
+            );
+            if wave_size == 1 {
+                progress.attempted_queries = progress.attempted_queries.saturating_add(1);
+                match first.await {
+                    Ok(results) => {
+                        raw_result_count = raw_result_count.saturating_add(results.len());
+                        progress.query_results.push(results);
+                    }
+                    Err(error) => progress.last_error = Some(error),
+                }
+            } else {
+                let second_query_index = next_query_index.saturating_add(1);
+                let second = self.timed_provider_search(
+                    context.credentials,
+                    &context.queries[second_query_index],
+                    context.result_limit,
+                    timeout,
+                    context.operation_id,
+                    u8::try_from(second_query_index.saturating_add(1)).unwrap_or(u8::MAX),
+                );
+                progress.attempted_queries = progress.attempted_queries.saturating_add(2);
+                let (first, second) = tokio::join!(first, second);
+                for result in [first, second] {
+                    match result {
+                        Ok(results) => {
+                            raw_result_count = raw_result_count.saturating_add(results.len());
+                            progress.query_results.push(results);
+                        }
+                        Err(error) => progress.last_error = Some(error),
+                    }
+                }
+            }
+            rounds = rounds.saturating_add(1);
+            if remaining_duration(context.search_deadline).is_none() {
+                tracing::warn!(
+                    target: "web_search::performance",
+                    operation_id = context.operation_id,
+                    stage = "provider_search",
+                    attempted_queries = progress.attempted_queries,
+                    "adaptive search deadline reached; using partial results"
+                );
+                break "search_deadline_reached";
+            }
+        };
+        if progress.query_results.is_empty() {
+            return Err(progress.last_error.unwrap_or_else(|| {
+                AppErrorDto::new("web_search.timeout", "联网搜索超时，请稍后重试")
+            }));
+        }
+        let successful_queries = progress.query_results.len();
+        let results =
+            aggregate_query_results(&progress.query_results, usize::from(context.result_limit));
+        Ok(AdaptiveSearchOutput {
+            results,
+            raw_result_count,
+            attempted_queries: progress.attempted_queries,
+            successful_queries,
+            rounds,
+            stop_reason,
+            elapsed_ms: elapsed_millis(context.search_started),
+        })
+    }
+
+    async fn timed_provider_search(
+        &self,
+        credentials: &WebSearchProviderCredentials,
+        query: &str,
+        result_limit: u8,
+        timeout: Duration,
+        operation_id: &str,
+        query_index: u8,
+    ) -> AppResult<Vec<UnifiedWebSearchResult>> {
+        let started = Instant::now();
+        let result = self
+            .search_provider(credentials, query, result_limit, timeout)
+            .await;
+        match &result {
+            Ok(results) => tracing::info!(
+                target: "web_search::performance",
+                operation_id,
+                stage = "provider_query",
+                query_index,
+                query_bytes = query.len(),
+                provider = credentials.provider.label(),
+                elapsed_ms = elapsed_millis(started),
+                result_count = results.len(),
+                status = "success",
+                "web search provider query completed"
+            ),
+            Err(error) => tracing::warn!(
+                target: "web_search::performance",
+                operation_id,
+                stage = "provider_query",
+                query_index,
+                query_bytes = query.len(),
+                provider = credentials.provider.label(),
+                elapsed_ms = elapsed_millis(started),
+                code = %error.code,
+                status = "failed",
+                "web search provider query failed"
+            ),
+        }
+        result
     }
 
     pub fn shutdown(&self) {
@@ -361,37 +760,155 @@ impl WebSearchService {
         Ok(normalize_and_limit(parsed, usize::from(result_limit)))
     }
 
+    async fn complete_scraped_sources(
+        &self,
+        candidates: Vec<UnifiedWebSearchResult>,
+        prefetched_sources: Vec<WebSearchSource>,
+        runtime: &FirecrawlRuntime,
+        deep_search: bool,
+        operation_id: &str,
+    ) -> Vec<WebSearchSource> {
+        let prefetched_source_count = prefetched_sources.len();
+        let mut prefetched = prefetched_sources
+            .into_iter()
+            .filter_map(|source| canonical_url(&source.result.url).map(|url| (url, source)))
+            .collect::<HashMap<_, _>>();
+        let mut output: Vec<Option<WebSearchSource>> = vec![None; candidates.len()];
+        let mut missing = Vec::new();
+        for (index, candidate) in candidates.iter().cloned().enumerate() {
+            let source = canonical_url(&candidate.url)
+                .and_then(|url| prefetched.remove(&url))
+                .map(|mut source| {
+                    source.result = candidate.clone();
+                    source
+                });
+            if let Some(source) = source {
+                output[index] = Some(source);
+            } else {
+                missing.push((index, candidate));
+            }
+        }
+        let successful_prefetches = output
+            .iter()
+            .flatten()
+            .filter(|source| source.parse_status == WebSourceParseStatus::Success)
+            .count();
+        let reused_prefetches = output.iter().flatten().count();
+        let desired_successes = if deep_search {
+            candidates.len()
+        } else {
+            MIN_SIMPLE_FULL_TEXT_SOURCES.min(candidates.len())
+        };
+        let remaining_success_goal = desired_successes
+            .saturating_sub(successful_prefetches)
+            .min(missing.len());
+        tracing::info!(
+            target: "web_search::performance",
+            operation_id,
+            stage = "firecrawl_plan",
+            deep_search,
+            candidate_count = candidates.len(),
+            desired_full_text_sources = desired_successes,
+            prefetched_source_count,
+            reused_prefetch_count = reused_prefetches,
+            discarded_prefetch_count = prefetched_source_count.saturating_sub(reused_prefetches),
+            successful_prefetch_count = successful_prefetches,
+            remaining_source_count = missing.len(),
+            remaining_success_goal,
+            max_concurrency = runtime.concurrency,
+            "adaptive Firecrawl plan prepared"
+        );
+        let missing_results = missing
+            .iter()
+            .map(|(_, result)| result.clone())
+            .collect::<Vec<_>>();
+        let scraped = self
+            .scrape_sources(
+                missing_results,
+                runtime,
+                remaining_success_goal,
+                operation_id,
+            )
+            .await;
+        for ((index, _), source) in missing.into_iter().zip(scraped) {
+            output[index] = Some(source);
+        }
+        output
+            .into_iter()
+            .enumerate()
+            .map(|(index, source)| {
+                source.unwrap_or_else(|| source_not_requested(candidates[index].clone()))
+            })
+            .collect()
+    }
+
     async fn scrape_sources(
         &self,
         candidates: Vec<UnifiedWebSearchResult>,
-        credentials: FirecrawlCredentials,
+        runtime: &FirecrawlRuntime,
+        success_goal: usize,
+        operation_id: &str,
     ) -> Vec<WebSearchSource> {
-        let concurrency = usize::from(credentials.concurrency.clamp(1, 10));
-        let api_key = Arc::new(credentials.api_key);
+        let success_goal = success_goal.min(candidates.len());
+        if success_goal == 0 {
+            tracing::info!(
+                target: "web_search::performance",
+                operation_id,
+                stage = "firecrawl_early_stop",
+                skipped_source_count = candidates.len(),
+                reason = "enough_prefetched_sources",
+                "Firecrawl skipped remaining sources after reaching the evidence target"
+            );
+            return candidates.into_iter().map(source_not_requested).collect();
+        }
         let mut tasks = JoinSet::new();
         let mut output: Vec<Option<WebSearchSource>> = vec![None; candidates.len()];
         let mut next = 0usize;
+        let mut success_count = 0usize;
+        let adaptive_tail = success_goal < candidates.len();
 
         while next < candidates.len() || !tasks.is_empty() {
-            while next < candidates.len() && tasks.len() < concurrency {
+            let desired_in_flight = if adaptive_tail {
+                success_goal
+                    .saturating_sub(success_count)
+                    .saturating_add(1)
+                    .min(runtime.concurrency)
+            } else {
+                runtime.concurrency
+            };
+            while next < candidates.len() && tasks.len() < desired_in_flight {
                 let index = next;
                 next += 1;
                 let result = candidates[index].clone();
+                let source_host = source_host_for_log(&result.url);
                 let permit = match self.scrape_slots.clone().try_acquire_owned() {
                     Ok(permit) => permit,
                     Err(error) => {
-                        output[index] =
-                            Some(source_failed(result, scrape_capacity_error(error).code));
+                        let error = scrape_capacity_error(error);
+                        tracing::warn!(
+                            target: "web_search::performance",
+                            operation_id,
+                            stage = "firecrawl_source",
+                            source_index = result.position,
+                            source_host,
+                            elapsed_ms = 0_u64,
+                            code = %error.code,
+                            status = "failed",
+                            "Firecrawl source capacity was unavailable"
+                        );
+                        output[index] = Some(source_failed(result, error.code));
                         continue;
                     }
                 };
                 let client = self.client.clone();
                 let endpoint = self.endpoints.firecrawl.clone();
                 let cancellation = self.cancellation.clone();
-                let key = api_key.clone();
-                let timeout_ms = credentials.scrape_timeout_ms;
+                let key = runtime.api_key.clone();
+                let timeout_ms = runtime.scrape_timeout_ms;
+                let operation_id = operation_id.to_string();
                 tasks.spawn(async move {
                     let _permit = permit;
+                    let started = Instant::now();
                     let response = scrape_url_with(
                         client,
                         endpoint,
@@ -401,17 +918,77 @@ impl WebSearchService {
                         timeout_ms,
                     )
                     .await;
-                    (index, result, response)
+                    (
+                        index,
+                        result,
+                        source_host,
+                        operation_id,
+                        elapsed_millis(started),
+                        response,
+                    )
                 });
             }
 
-            if let Some(joined) = tasks.join_next().await
-                && let Ok((index, result, response)) = joined
-            {
-                output[index] = Some(match response {
-                    Ok(content) => source_success(result, content),
-                    Err(error) => source_failed(result, error.code),
-                });
+            if let Some(joined) = tasks.join_next().await {
+                match joined {
+                    Ok((index, result, source_host, operation_id, elapsed_ms, response)) => {
+                        output[index] = Some(match response {
+                            Ok(content) => {
+                                success_count = success_count.saturating_add(1);
+                                tracing::info!(
+                                    target: "web_search::performance",
+                                    operation_id,
+                                    stage = "firecrawl_source",
+                                    source_index = result.position,
+                                    source_host,
+                                    elapsed_ms,
+                                    content_bytes = content.len(),
+                                    status = "success",
+                                    "Firecrawl source extraction completed"
+                                );
+                                source_success(result, content)
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    target: "web_search::performance",
+                                    operation_id,
+                                    stage = "firecrawl_source",
+                                    source_index = result.position,
+                                    source_host,
+                                    elapsed_ms,
+                                    code = %error.code,
+                                    status = "failed",
+                                    "Firecrawl source extraction failed; using search snippet"
+                                );
+                                source_failed(result, error.code)
+                            }
+                        });
+                    }
+                    Err(error) => tracing::warn!(
+                        target: "web_search::performance",
+                        operation_id,
+                        stage = "firecrawl_source",
+                        error = %error,
+                        status = "worker_failed",
+                        "Firecrawl extraction worker terminated unexpectedly"
+                    ),
+                }
+            }
+            if adaptive_tail && success_count >= success_goal {
+                let skipped_source_count = output.iter().filter(|source| source.is_none()).count();
+                tasks.abort_all();
+                while tasks.join_next().await.is_some() {}
+                tracing::info!(
+                    target: "web_search::performance",
+                    operation_id,
+                    stage = "firecrawl_early_stop",
+                    success_goal,
+                    success_count,
+                    skipped_source_count,
+                    reason = "full_text_target_reached",
+                    "Firecrawl cancelled its tail after enough full-text sources completed"
+                );
+                break;
             }
         }
 
@@ -419,12 +996,7 @@ impl WebSearchService {
             .into_iter()
             .enumerate()
             .map(|(index, source)| {
-                source.unwrap_or_else(|| {
-                    source_failed(
-                        candidates[index].clone(),
-                        "web_search.scrape_task_failed".into(),
-                    )
-                })
+                source.unwrap_or_else(|| source_not_requested(candidates[index].clone()))
             })
             .collect()
     }
@@ -748,10 +1320,177 @@ fn normalize_and_limit(
     normalized
 }
 
+fn aggregate_query_results(
+    query_results: &[Vec<UnifiedWebSearchResult>],
+    limit: usize,
+) -> Vec<UnifiedWebSearchResult> {
+    let mut indexes: HashMap<String, usize> = HashMap::new();
+    let mut aggregated: Vec<AggregatedSearchResult> = Vec::new();
+    let mut first_seen = 0usize;
+    for results in query_results {
+        for result in results {
+            let Some(key) = canonical_url(&result.url) else {
+                continue;
+            };
+            let reciprocal_rank_score = 1.0 / (60.0 + f64::from(result.position.max(1)));
+            if let Some(index) = indexes.get(&key).copied() {
+                let existing = &mut aggregated[index];
+                existing.reciprocal_rank_score += reciprocal_rank_score;
+                existing.query_hits = existing.query_hits.saturating_add(1);
+                if existing.result.snippet.is_empty() && !result.snippet.is_empty() {
+                    existing.result.snippet = result.snippet.clone();
+                }
+                if existing.result.published_at.is_none() {
+                    existing.result.published_at = result.published_at.clone();
+                }
+            } else {
+                indexes.insert(key, aggregated.len());
+                aggregated.push(AggregatedSearchResult {
+                    result: result.clone(),
+                    reciprocal_rank_score,
+                    query_hits: 1,
+                    first_seen,
+                });
+                first_seen = first_seen.saturating_add(1);
+            }
+        }
+    }
+    aggregated.sort_by(|left, right| {
+        right
+            .query_hits
+            .cmp(&left.query_hits)
+            .then_with(|| {
+                right
+                    .reciprocal_rank_score
+                    .total_cmp(&left.reciprocal_rank_score)
+            })
+            .then_with(|| left.first_seen.cmp(&right.first_seen))
+    });
+    aggregated
+        .into_iter()
+        .take(limit)
+        .enumerate()
+        .map(|(index, mut aggregated)| {
+            aggregated.result.position = u16::try_from(index.saturating_add(1)).unwrap_or(u16::MAX);
+            aggregated.result
+        })
+        .collect()
+}
+
+fn search_coverage(results: &[UnifiedWebSearchResult]) -> SearchCoverage {
+    let independent_hosts = results
+        .iter()
+        .filter_map(|result| {
+            Url::parse(&result.url)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+        })
+        .collect::<HashSet<_>>()
+        .len();
+    SearchCoverage {
+        unique_results: results.len(),
+        independent_hosts,
+        usable_snippets: results
+            .iter()
+            .filter(|result| !result.snippet.trim().is_empty())
+            .count(),
+    }
+}
+
+fn next_search_wave_size(
+    coverage: SearchCoverage,
+    source_target: usize,
+    deep_search: bool,
+    attempted_queries: usize,
+    remaining_queries: usize,
+) -> (usize, &'static str) {
+    if remaining_queries == 0 {
+        return (0, "query_candidates_exhausted");
+    }
+    if deep_search && attempted_queries < 2 {
+        return (
+            remaining_queries.min(MAX_ACTIVE_SEARCHES),
+            "expand_deep_minimum",
+        );
+    }
+    let host_target = source_target.min(3);
+    let snippet_target = source_target.saturating_mul(3).div_ceil(4);
+    if coverage.unique_results >= source_target
+        && coverage.independent_hosts >= host_target
+        && coverage.usable_snippets >= snippet_target
+    {
+        return (0, "coverage_sufficient");
+    }
+    let missing_evidence = source_target
+        .saturating_sub(coverage.unique_results)
+        .max(host_target.saturating_sub(coverage.independent_hosts))
+        .max(snippet_target.saturating_sub(coverage.usable_snippets))
+        .max(1);
+    (
+        missing_evidence
+            .min(remaining_queries)
+            .min(MAX_ACTIVE_SEARCHES),
+        "expand_insufficient_coverage",
+    )
+}
+
+fn select_diverse_sources(
+    results: &[UnifiedWebSearchResult],
+    limit: usize,
+) -> Vec<UnifiedWebSearchResult> {
+    let mut selected = Vec::new();
+    let mut selected_urls = HashSet::new();
+    let mut selected_hosts = HashSet::new();
+    for result in results {
+        let Some(host) = Url::parse(&result.url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+        else {
+            continue;
+        };
+        if !selected_hosts.insert(host) {
+            continue;
+        }
+        if let Some(url) = canonical_url(&result.url) {
+            selected_urls.insert(url);
+        }
+        selected.push(result.clone());
+        if selected.len() == limit {
+            return selected;
+        }
+    }
+    for result in results {
+        let Some(url) = canonical_url(&result.url) else {
+            continue;
+        };
+        if !selected_urls.insert(url) {
+            continue;
+        }
+        selected.push(result.clone());
+        if selected.len() == limit {
+            break;
+        }
+    }
+    selected
+}
+
+fn remaining_duration(deadline: Instant) -> Option<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|remaining| !remaining.is_zero())
+}
+
 fn canonical_url(value: &str) -> Option<String> {
     let mut url = Url::parse(value).ok()?;
     url.set_fragment(None);
     Some(url.to_string())
+}
+
+fn source_host_for_log(value: &str) -> String {
+    Url::parse(value)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 fn source_not_requested(result: UnifiedWebSearchResult) -> WebSearchSource {
@@ -1176,15 +1915,13 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
+        let runtime = FirecrawlRuntime::from(FirecrawlCredentials {
+            api_key: Zeroizing::new("firecrawl-secret".into()),
+            concurrency: 2,
+            scrape_timeout_ms: 1_000,
+        });
         let sources = service
-            .scrape_sources(
-                candidates,
-                FirecrawlCredentials {
-                    api_key: Zeroizing::new("firecrawl-secret".into()),
-                    concurrency: 2,
-                    scrape_timeout_ms: 1_000,
-                },
-            )
+            .scrape_sources(candidates, &runtime, 4, "test-firecrawl-concurrency")
             .await;
 
         assert_eq!(maximum_concurrency.await.expect("server result"), 2);
@@ -1201,7 +1938,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn configured_queries_search_concurrently_and_deduplicate_results() {
+    async fn simple_firecrawl_stops_after_two_successful_sources() {
+        let (endpoint, maximum_concurrency) = serve_scrape_batch(3).await;
+        let (_directory, service) = service_with_endpoint(&endpoint).await;
+        let candidates = ["one", "two", "three"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, path)| {
+                result_from_fields(
+                    WebSearchProviderKind::Tavily,
+                    index,
+                    Some(path),
+                    Some(&format!("https://example.com/{path}")),
+                    Some(&format!("snippet-{path}")),
+                    None,
+                    None,
+                )
+                .expect("candidate")
+            })
+            .collect::<Vec<_>>();
+        let runtime = FirecrawlRuntime::from(FirecrawlCredentials {
+            api_key: Zeroizing::new("firecrawl-secret".into()),
+            concurrency: 3,
+            scrape_timeout_ms: 1_000,
+        });
+
+        let sources = service
+            .scrape_sources(candidates, &runtime, 2, "test-firecrawl-early-stop")
+            .await;
+
+        assert_eq!(maximum_concurrency.await.expect("server result"), 3);
+        assert_eq!(
+            sources
+                .iter()
+                .filter(|source| source.parse_status == WebSourceParseStatus::Success)
+                .count(),
+            2
+        );
+        assert_eq!(
+            sources
+                .iter()
+                .filter(|source| source.parse_status == WebSourceParseStatus::NotRequested)
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn deep_queries_expand_concurrently_and_deduplicate_results() {
         let (test_endpoint, test_request) =
             serve_once("200 OK", TAVILY_FIXTURE, Duration::ZERO).await;
         let (_directory, mut service) = service_with_endpoint(&test_endpoint).await;
@@ -1209,9 +1993,10 @@ mod tests {
             .update_provider(UpdateWebSearchProviderRequest {
                 provider: WebSearchProviderKind::Tavily,
                 enabled: false,
-                api_key_change: crate::modules::web_search::domain::WebSearchApiKeyChange::Replace {
-                    value: "test-secret".into(),
-                },
+                api_key_change:
+                    crate::modules::web_search::domain::WebSearchApiKeyChange::Replace {
+                        value: "test-secret".into(),
+                    },
             })
             .await
             .expect("save provider key");
@@ -1226,7 +2011,8 @@ mod tests {
             .update_provider(UpdateWebSearchProviderRequest {
                 provider: WebSearchProviderKind::Tavily,
                 enabled: true,
-                api_key_change: crate::modules::web_search::domain::WebSearchApiKeyChange::Unchanged,
+                api_key_change:
+                    crate::modules::web_search::domain::WebSearchApiKeyChange::Unchanged,
             })
             .await
             .expect("enable provider");
@@ -1239,21 +2025,34 @@ mod tests {
             .await
             .expect("save search preferences");
 
-        let (search_endpoint, batch) = serve_search_batch(2).await;
+        let (search_endpoint, batch) = serve_search_batch(3).await;
         service.endpoints.tavily = search_endpoint;
         let output = service
-            .search_queries_with_sources(&[
-                "OpenAI latest news".into(),
-                "OpenAI recent updates".into(),
-            ])
+            .search_queries_with_sources(
+                &[
+                    "OpenAI latest news".into(),
+                    "OpenAI recent updates".into(),
+                    "OpenAI official updates".into(),
+                ],
+                None,
+                true,
+            )
             .await
             .expect("concurrent search succeeds");
         let (maximum, requests) = batch.await.expect("search batch");
 
         assert_eq!(maximum, 2);
-        assert_eq!(requests.len(), 2);
-        assert!(requests.iter().any(|request| request.contains("OpenAI latest news")));
-        assert!(requests.iter().any(|request| request.contains("OpenAI recent updates")));
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.contains("OpenAI latest news"))
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.contains("OpenAI recent updates"))
+        );
         assert_eq!(output.results.len(), 1, "duplicate URLs must collapse");
         assert_eq!(output.sources.len(), 1);
         assert_eq!(output.sources[0].content, output.results[0].snippet);
@@ -1393,6 +2192,15 @@ mod tests {
     }
 
     #[test]
+    fn performance_logs_reduce_source_urls_to_hosts() {
+        assert_eq!(
+            source_host_for_log("https://news.example.com/path?token=secret#section"),
+            "news.example.com"
+        );
+        assert_eq!(source_host_for_log("not a url"), "unknown");
+    }
+
+    #[test]
     fn normalization_deduplicates_fragment_variants_and_preserves_order() {
         let results = vec![
             result_from_fields(
@@ -1420,6 +2228,90 @@ mod tests {
         assert_eq!(normalized.len(), 1);
         assert_eq!(normalized[0].title, "First");
         assert_eq!(normalized[0].position, 1);
+    }
+
+    #[test]
+    fn adaptive_search_stops_on_coverage_and_expands_deep_requests() {
+        let complete = SearchCoverage {
+            unique_results: 3,
+            independent_hosts: 3,
+            usable_snippets: 3,
+        };
+        assert_eq!(
+            next_search_wave_size(complete, 3, false, 1, 4),
+            (0, "coverage_sufficient")
+        );
+        assert_eq!(
+            next_search_wave_size(complete, 3, true, 1, 4),
+            (2, "expand_deep_minimum")
+        );
+
+        let incomplete = SearchCoverage {
+            unique_results: 1,
+            independent_hosts: 1,
+            usable_snippets: 1,
+        };
+        assert_eq!(
+            next_search_wave_size(incomplete, 3, false, 1, 4),
+            (2, "expand_insufficient_coverage")
+        );
+    }
+
+    #[test]
+    fn aggregate_ranking_rewards_cross_query_hits_and_sources_are_domain_diverse() {
+        let first = vec![
+            result_from_fields(
+                WebSearchProviderKind::Tavily,
+                0,
+                Some("A"),
+                Some("https://same.example/a"),
+                Some("a"),
+                None,
+                None,
+            )
+            .expect("A"),
+            result_from_fields(
+                WebSearchProviderKind::Tavily,
+                1,
+                Some("B"),
+                Some("https://same.example/b"),
+                Some("b"),
+                None,
+                None,
+            )
+            .expect("B"),
+        ];
+        let second = vec![
+            result_from_fields(
+                WebSearchProviderKind::Tavily,
+                0,
+                Some("B"),
+                Some("https://same.example/b"),
+                Some("b"),
+                None,
+                None,
+            )
+            .expect("B again"),
+            result_from_fields(
+                WebSearchProviderKind::Tavily,
+                1,
+                Some("C"),
+                Some("https://other.example/c"),
+                Some("c"),
+                None,
+                None,
+            )
+            .expect("C"),
+        ];
+
+        let aggregated = aggregate_query_results(&[first, second], 3);
+        assert_eq!(aggregated[0].title, "B");
+        let selected = select_diverse_sources(&aggregated, 2);
+        assert_eq!(selected.len(), 2);
+        assert_ne!(
+            source_host_for_log(&selected[0].url),
+            source_host_for_log(&selected[1].url)
+        );
     }
 
     #[test]

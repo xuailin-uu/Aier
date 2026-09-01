@@ -12,8 +12,6 @@ use std::path::Path;
 #[cfg(feature = "binding-export")]
 use specta_typescript::Typescript;
 #[cfg(feature = "desktop")]
-use std::io::{self, Write};
-#[cfg(feature = "desktop")]
 use tauri::Manager;
 use tauri::Runtime;
 use tauri_specta::{Builder, collect_commands, collect_events};
@@ -222,7 +220,6 @@ pub fn export_bindings(path: &Path) -> Result<(), String> {
 
 #[cfg(feature = "desktop")]
 pub fn run() -> tauri::Result<()> {
-    init_tracing();
     let bindings = specta_builder::<tauri::Wry>();
     let event_bindings = bindings.clone();
     let app = tauri::Builder::default()
@@ -232,6 +229,9 @@ pub fn run() -> tauri::Result<()> {
             event_bindings.mount_events(app);
             let app_data = app.path().app_data_dir()?;
             std::fs::create_dir_all(&app_data)?;
+            if let Some(log_runtime) = infrastructure::logging::initialize(&app_data.join("logs")) {
+                app.manage(log_runtime);
+            }
             let persistence = tauri::async_runtime::block_on(Persistence::initialize(
                 &app_data.join("tools-desktop.sqlite3"),
             ));
@@ -262,33 +262,4 @@ pub fn run() -> tauri::Result<()> {
         }
     });
     Ok(())
-}
-
-#[cfg(feature = "desktop")]
-struct ImmediateStderr;
-
-#[cfg(feature = "desktop")]
-impl Write for ImmediateStderr {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let mut stderr = io::stderr().lock();
-        let written = stderr.write(bytes)?;
-        stderr.flush()?;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        io::stderr().lock().flush()
-    }
-}
-
-#[cfg(feature = "desktop")]
-fn init_tracing() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(true)
-        .with_writer(|| ImmediateStderr)
-        .compact()
-        .try_init();
 }

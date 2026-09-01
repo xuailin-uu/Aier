@@ -1,5 +1,7 @@
 pub mod ai_repository;
 pub mod database;
+#[cfg(any(feature = "desktop", test))]
+pub mod logging;
 pub mod network_site_repository;
 pub mod platform;
 pub mod port_marker_repository;
