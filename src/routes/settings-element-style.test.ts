@@ -180,14 +180,17 @@ describe("设置页 Element 组件与视觉规范", () => {
     );
   });
 
-  it("模型池列表固定列宽且每行最多显示两个能力标签", () => {
+  it("模型池表格每行显示两个能力标签，卡片每行显示三个", () => {
     expect(modelsSource).toContain("<colgroup>");
     expect(modelsSource).toContain('model-table-column--capabilities');
     expect(appStyles).toMatch(
       /\.settings-table--models\s*\{[^}]*min-width:\s*78rem;[^}]*table-layout:\s*fixed;/s,
     );
     expect(appStyles).toMatch(
-      /\.model-capabilities\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(2, max-content\);/s,
+      /\.settings-table--models \.model-capabilities\s*\{[^}]*grid-template-columns:\s*repeat\(2, max-content\);/s,
+    );
+    expect(appStyles).toMatch(
+      /\.model-card \.model-capabilities\s*\{[^}]*grid-template-columns:\s*repeat\(3, max-content\);/s,
     );
     expect(appStyles).toMatch(
       /\.settings-table--models \.model-provider-cell small\s*\{[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s,

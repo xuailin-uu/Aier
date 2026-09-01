@@ -2441,8 +2441,15 @@ a:focus-visible {
 .model-capabilities {
   display: grid;
   min-width: 0;
-  grid-template-columns: repeat(2, max-content);
   gap: var(--space-1);
+}
+
+.settings-table--models .model-capabilities {
+  grid-template-columns: repeat(2, max-content);
+}
+
+.model-card .model-capabilities {
+  grid-template-columns: repeat(3, max-content);
 }
 
 .model-capabilities > span {
