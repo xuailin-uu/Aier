@@ -15,6 +15,19 @@ const modelsSource = readFileSync(
   new URL("../features/ai-settings/AiModelsPage.tsx", import.meta.url),
   "utf8",
 );
+const webSearchSource = readFileSync(
+  new URL("../features/ai-settings/WebSearchSettingsPage.tsx", import.meta.url),
+  "utf8",
+);
+const webSearchFormSource = readFileSync(
+  new URL("../features/ai-settings/web-search-form.ts", import.meta.url),
+  "utf8",
+);
+const switchSource = readFileSync(
+  new URL("../components/ui/Switch.tsx", import.meta.url),
+  "utf8",
+);
+const appSource = readFileSync(new URL("../app/App.tsx", import.meta.url), "utf8");
 const remoteModelsSource = readFileSync(
   new URL("../features/ai-settings/RemoteModelDialog.tsx", import.meta.url),
   "utf8",
@@ -54,6 +67,8 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(settingsSource).toContain("ElementRadio as Radio");
     expect(providersSource).toContain("ElementButton as Button");
     expect(modelsSource).toContain("ElementButton as Button");
+    expect(webSearchSource).toContain("ElementButton as Button");
+    expect(webSearchSource).toContain("ElementCard as Card");
     expect(elementAdapterSource).toContain("src/button/Button.js");
     expect(elementAdapterSource).toContain("src/card/Card.js");
     expect(elementAdapterSource).toContain("src/radio/Radio.js");
@@ -62,6 +77,37 @@ describe("设置页 Element 组件与视觉规范", () => {
     );
     expect(elementAdapterSource).not.toMatch(/ElementReact(?:Alert|Input|Tag)/);
     expect(elementAdapterSource).not.toContain("function ElementButton");
+  });
+
+  it("联网搜索设置使用懒加载路由、固定供应商和 Radix 开关", () => {
+    expect(settingsSource).toContain('label: "联网搜索"');
+    expect(settingsSource).toContain('path: "/settings/ai/web-search"');
+    expect(appSource).toContain("const WebSearchSettingsPage = lazy");
+    expect(appSource).toContain('path="ai/web-search"');
+    expect(webSearchFormSource).toContain('provider: "tavily"');
+    expect(webSearchFormSource).toContain('provider: "serpApi"');
+    expect(webSearchFormSource).toContain('provider: "exa"');
+    expect(switchSource).toContain('Switch as SwitchPrimitive } from "radix-ui"');
+    expect(webSearchSource).toContain("<Switch");
+    expect(webSearchSource).not.toContain("useUiStore");
+  });
+
+  it("联网搜索设置覆盖加载、错误、密钥保护、测试和范围边界", () => {
+    expect(webSearchSource).toContain("settingsQuery.isLoading");
+    expect(webSearchSource).toContain("settingsQuery.isError");
+    expect(webSearchSource).toContain('type="password"');
+    expect(webSearchSource).toContain("API Key 已保存");
+    expect(webSearchSource).toContain("eligibleDefaultProviders");
+    expect(webSearchSource).toContain("commands.testWebSearchProvider");
+    expect(webSearchSource).toContain("commands.testFirecrawl");
+    expect(webSearchSource).toContain("parseBoundedInteger(generalDraft.resultLimit, 1, 20)");
+    expect(webSearchSource).toContain("firecrawlDraft.concurrency, 1, 10");
+    expect(webSearchSource).toContain("firecrawlDraft.maxSourcesForLlm");
+    expect(appStyles).toContain(".web-search-settings__content");
+    expect(appStyles).toContain('.ui-switch[data-state="checked"]');
+    expect(appStyles).toMatch(
+      /web-search-notice--error[\s\S]*color:\s*var\(--destructive\);/,
+    );
   });
 
   it("模型供应商与模型池复用固定十条的分页组件", () => {

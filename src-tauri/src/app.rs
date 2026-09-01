@@ -13,6 +13,7 @@ use crate::infrastructure::network_site_repository::NetworkSiteRepository;
 use crate::infrastructure::port_marker_repository::PortMarkerRepository;
 use crate::infrastructure::prompt_repository::PromptRepository;
 use crate::infrastructure::quick_draft_repository::QuickDraftRepository;
+use crate::infrastructure::web_search_repository::WebSearchRepository;
 use crate::modules::ai::AiService;
 use crate::modules::ai::chat::AiChatService;
 use crate::modules::ai::transient_chat::AiTransientChatService;
@@ -24,6 +25,7 @@ use crate::modules::port_processes::PortProcessService;
 use crate::modules::prompts::PromptService;
 use crate::modules::quick_drafts::QuickDraftService;
 use crate::modules::terminal::TerminalService;
+use crate::modules::web_search::WebSearchService;
 use crate::tasks::TaskRegistry;
 
 const APP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -44,6 +46,7 @@ pub struct AppState {
     pub ai: Arc<AiService>,
     pub ai_chat: AiChatService,
     pub ai_transient_chat: AiTransientChatService,
+    pub web_search: Arc<WebSearchService>,
     pub terminal: TerminalService,
     pub files: FileBrowserService,
     pub everything: EverythingSearchService,
@@ -78,6 +81,9 @@ impl AppState {
         let ai = Arc::new(AiService::new(AiRepository::from_persistence(
             &persistence,
         ))?);
+        let web_search = Arc::new(WebSearchService::new(
+            WebSearchRepository::from_persistence(&persistence),
+        )?);
         let ai_chat = AiChatService::new(
             &persistence,
             app_data,
@@ -95,6 +101,7 @@ impl AppState {
             ai,
             ai_chat,
             ai_transient_chat,
+            web_search,
             terminal,
             files,
             everything,
@@ -129,6 +136,7 @@ impl AppState {
         self.files.shutdown();
         self.ai_chat.shutdown();
         self.ai_transient_chat.shutdown();
+        self.web_search.shutdown();
         self.ai.shutdown();
         self.terminal.shutdown();
         self.tasks.cancel_all();

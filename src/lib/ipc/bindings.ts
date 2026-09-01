@@ -144,6 +144,12 @@ export const commands = {
 	deleteNetworkLatencySite: (request: DeleteNetworkLatencySiteRequest) => typedError<NetworkLatencySite[], AppErrorDto>(__TAURI_INVOKE("delete_network_latency_site", { request })),
 	listSavedWifiProfiles: () => typedError<SavedWifiProfile[], AppErrorDto>(__TAURI_INVOKE("list_saved_wifi_profiles")),
 	showSavedWifiPassword: (request: ShowWifiPasswordRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("show_saved_wifi_password", { request })),
+	getWebSearchSettings: () => typedError<WebSearchSettings, AppErrorDto>(__TAURI_INVOKE("get_web_search_settings")),
+	updateWebSearchProvider: (request: UpdateWebSearchProviderRequest) => typedError<WebSearchSettings, AppErrorDto>(__TAURI_INVOKE("update_web_search_provider", { request })),
+	testWebSearchProvider: (request: TestWebSearchProviderRequest) => typedError<WebSearchProviderTestResult, AppErrorDto>(__TAURI_INVOKE("test_web_search_provider", { request })),
+	updateWebSearchPreferences: (request: UpdateWebSearchPreferencesRequest) => typedError<WebSearchSettings, AppErrorDto>(__TAURI_INVOKE("update_web_search_preferences", { request })),
+	updateFirecrawlConfig: (request: UpdateFirecrawlConfigRequest) => typedError<WebSearchSettings, AppErrorDto>(__TAURI_INVOKE("update_firecrawl_config", { request })),
+	testFirecrawl: () => typedError<FirecrawlTestResult, AppErrorDto>(__TAURI_INVOKE("test_firecrawl")),
 };
 
 /** Events */
@@ -835,6 +841,20 @@ export type FileSearchResult = {
 	modifiedAt: string | null,
 };
 
+export type FirecrawlConfig = {
+	hasApiKey: boolean,
+	enabled: boolean,
+	testStatus: WebSearchTestStatus,
+	lastTestedAt: string | null,
+	concurrency: number,
+	scrapeTimeoutMs: number,
+};
+
+export type FirecrawlTestResult = {
+	latencyMs: number,
+	contentExcerpt: string,
+};
+
 export type FormatEntryForTerminalRequest = {
 	entryRef: string,
 	sessionId: string,
@@ -1462,6 +1482,10 @@ export type TerminalWorkspaceSnapshot = {
 	tabs: TerminalTabSnapshot[],
 };
 
+export type TestWebSearchProviderRequest = {
+	provider: WebSearchProviderKind,
+};
+
 export type TextFileContent = {
 	content: string,
 	encoding: TextFileEncoding,
@@ -1483,6 +1507,16 @@ export type TransferEntriesRequest = {
 };
 
 export type TransportProtocol = "tcp" | "udp";
+
+export type UnifiedWebSearchResult = {
+	provider: WebSearchProviderKind,
+	position: number,
+	title: string,
+	url: string,
+	snippet: string,
+	publishedAt: string | null,
+	score: number | null,
+};
 
 export type UpdateAiModelRequest = UpdateAiModelRequest_Serialize | UpdateAiModelRequest_Deserialize;
 
@@ -1517,6 +1551,14 @@ export type UpdateAiProviderRequest = {
 	apiKeyChange: ApiKeyChange,
 };
 
+export type UpdateFirecrawlConfigRequest = {
+	enabled: boolean,
+	apiKeyChange: WebSearchApiKeyChange,
+	concurrency: number,
+	scrapeTimeoutMs: number,
+	maxSourcesForLlm: number,
+};
+
 export type UpdatePromptCategoryRequest = {
 	categoryId: string,
 	name: string,
@@ -1541,12 +1583,55 @@ export type UpdateQuickDraftRequest = {
 	content: string,
 };
 
+export type UpdateWebSearchPreferencesRequest = {
+	defaultProvider: WebSearchProviderKind | null,
+	resultLimit: number,
+	searchTimeoutMs: number,
+};
+
+export type UpdateWebSearchProviderRequest = {
+	provider: WebSearchProviderKind,
+	enabled: boolean,
+	apiKeyChange: WebSearchApiKeyChange,
+};
+
 export type UploadAiChatAttachmentRequest = {
 	conversationId: string,
 	fileName: string,
 	mediaType: string,
 	dataBase64: string,
 };
+
+export type WebSearchApiKeyChange = { type: "unchanged" } | { type: "replace"; value: string } | { type: "clear" };
+
+export type WebSearchProviderConfig = {
+	provider: WebSearchProviderKind,
+	hasApiKey: boolean,
+	enabled: boolean,
+	testStatus: WebSearchTestStatus,
+	lastTestedAt: string | null,
+	updatedAt: string,
+};
+
+export type WebSearchProviderKind = "tavily" | "serpApi" | "exa";
+
+export type WebSearchProviderTestResult = {
+	provider: WebSearchProviderKind,
+	latencyMs: number,
+	sample: UnifiedWebSearchResult,
+};
+
+export type WebSearchSettings = {
+	providers: WebSearchProviderConfig[],
+	defaultProvider: WebSearchProviderKind | null,
+	resultLimit: number,
+	searchTimeoutMs: number,
+	maxSourcesForLlm: number,
+	firecrawl: FirecrawlConfig,
+	updatedAt: string,
+};
+
+export type WebSearchTestStatus = "untested" | "success" | "failed";
 
 export type WriteTerminalInputRequest = {
 	sessionId: string,

@@ -106,6 +106,12 @@ fn main() {
         "delete_network_latency_site",
         "list_saved_wifi_profiles",
         "show_saved_wifi_password",
+        "get_web_search_settings",
+        "update_web_search_provider",
+        "test_web_search_provider",
+        "update_web_search_preferences",
+        "update_firecrawl_config",
+        "test_firecrawl",
     ];
 
     let attributes = tauri_build::Attributes::new()

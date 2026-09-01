@@ -25,6 +25,12 @@ const AiModelsPage = lazy(() =>
   })),
 );
 
+const WebSearchSettingsPage = lazy(() =>
+  import("../features/ai-settings").then((module) => ({
+    default: module.WebSearchSettingsPage,
+  })),
+);
+
 function SettingsRouteFallback() {
   return <div className="route-loading">正在加载设置…</div>;
 }
@@ -78,6 +84,14 @@ export function App() {
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
                   <AiModelsPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="ai/web-search"
+              element={
+                <Suspense fallback={<SettingsRouteFallback />}>
+                  <WebSearchSettingsPage />
                 </Suspense>
               }
             />

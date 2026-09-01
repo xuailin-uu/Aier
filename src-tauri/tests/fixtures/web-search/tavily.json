@@ -1,0 +1,12 @@
+{
+  "query": "OpenAI official website",
+  "results": [
+    {
+      "title": "OpenAI",
+      "url": "https://openai.com/",
+      "content": "OpenAI develops and deploys artificial intelligence systems.",
+      "score": 0.98,
+      "published_date": "2026-08-01"
+    }
+  ]
+}

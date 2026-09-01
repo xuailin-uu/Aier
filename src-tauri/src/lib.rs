@@ -76,6 +76,10 @@ use commands::terminal::{
     save_terminal_command_blocks, save_terminal_workspace, start_terminal_session,
     write_terminal_input,
 };
+use commands::web_search::{
+    get_web_search_settings, test_firecrawl, test_web_search_provider, update_firecrawl_config,
+    update_web_search_preferences, update_web_search_provider,
+};
 use contracts::EverythingStatusChanged;
 #[cfg(feature = "desktop")]
 use infrastructure::database::Persistence;
@@ -196,6 +200,12 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             delete_network_latency_site,
             list_saved_wifi_profiles,
             show_saved_wifi_password,
+            get_web_search_settings,
+            update_web_search_provider,
+            test_web_search_provider,
+            update_web_search_preferences,
+            update_firecrawl_config,
+            test_firecrawl,
         ])
         // Durations and file sizes are bounded well below JavaScript's safe integer range.
         .dangerously_cast_bigints_to_number()

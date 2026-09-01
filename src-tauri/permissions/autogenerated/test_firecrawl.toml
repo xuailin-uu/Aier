@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-test-firecrawl"
+description = "Enables the test_firecrawl command without any pre-configured scope."
+commands.allow = ["test_firecrawl"]
+
+[[permission]]
+identifier = "deny-test-firecrawl"
+description = "Denies the test_firecrawl command without any pre-configured scope."
+commands.deny = ["test_firecrawl"]

@@ -1,6 +1,7 @@
 import {
   ChevronLeft,
   Cpu,
+  Globe2,
   Monitor,
   Moon,
   Paintbrush,
@@ -92,6 +93,7 @@ const settingsNavigationGroups = [
     items: [
       { icon: ServerCog, label: "模型供应商", path: "/settings/ai/providers" },
       { icon: Cpu, label: "模型池", path: "/settings/ai/models" },
+      { icon: Globe2, label: "联网搜索", path: "/settings/ai/web-search" },
     ],
   },
 ] as const;

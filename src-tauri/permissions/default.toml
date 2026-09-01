@@ -1,5 +1,5 @@
 [default]
-description = "Allows the main window to use typed AI, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
+description = "Allows the main window to use typed AI, web search settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
 permissions = [
   "allow-list-ai-providers",
   "allow-create-ai-provider",
@@ -110,4 +110,10 @@ permissions = [
   "allow-delete-network-latency-site",
   "allow-list-saved-wifi-profiles",
   "allow-show-saved-wifi-password",
+  "allow-get-web-search-settings",
+  "allow-update-web-search-provider",
+  "allow-test-web-search-provider",
+  "allow-update-web-search-preferences",
+  "allow-update-firecrawl-config",
+  "allow-test-firecrawl",
 ]
