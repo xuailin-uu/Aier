@@ -4404,15 +4404,33 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 }
 
 .ai-chat-composer__input {
-  display: flex;
+  position: relative;
+  display: block;
   width: 100%;
   min-width: 0;
-  align-items: flex-start;
 }
 
 .ai-chat-composer__input textarea {
   min-width: 0;
-  flex: 1;
+}
+
+.ai-chat-composer__input[data-command] textarea {
+  text-indent: calc(
+    1.125rem + var(--space-1) + var(--ai-chat-command-label-width) + var(--space-2)
+  );
+}
+
+.ai-chat-composer__input[data-command] > .ai-chat-command-token {
+  position: absolute;
+  z-index: 1;
+  top: var(--space-2);
+  left: var(--space-2);
+  padding: 0;
+  pointer-events: none;
+}
+
+.ai-chat-composer__input[data-command][data-scrolled] > .ai-chat-command-token {
+  visibility: hidden;
 }
 
 .ai-chat-command-token {
@@ -4431,16 +4449,16 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 }
 
 .ai-chat-command-message {
-  display: flex;
+  display: block;
   min-width: 0;
-  flex-direction: row;
-  align-items: center;
-  gap: var(--space-2);
+  text-align: left;
   overflow-wrap: anywhere;
 }
 
 .ai-chat-command-message .ai-chat-command-token {
+  margin-right: var(--space-2);
   padding: 0;
+  vertical-align: middle;
 }
 
 .ai-chat-command-menu {

@@ -29,6 +29,7 @@ import {
 import {
   type ChangeEvent,
   type ClipboardEvent,
+  type CSSProperties,
   type DragEvent,
   type FormEvent,
   type KeyboardEvent,
@@ -1907,6 +1908,7 @@ export function AiChatPage() {
     ) ?? null;
     const translationTargetLanguages =
       selectedTranslationConfig?.capabilities.targetLanguages ?? [];
+    const commandLabel = translationMode ? "翻译" : activeCommand?.label ?? null;
     return (
       <form
         className="ai-chat-composer"
@@ -1977,25 +1979,29 @@ export function AiChatPage() {
           open={surfaceComposerMenuOpen}
           selectedId={selectedCommandId}
         >
-          <div className="ai-chat-composer__input">
+          <div
+            className="ai-chat-composer__input"
+            data-command={commandLabel ?? undefined}
+            style={commandLabel
+              ? {
+                  "--ai-chat-command-label-width": `${[...commandLabel].length}em`,
+                } as CSSProperties
+              : undefined}
+          >
             {(activeCommand || translationMode) && (
               <span className="ai-chat-command-token">
                 {translationMode ? (
-                  <>
-                    <Languages aria-hidden="true" size={18} />
-                    翻译
-                  </>
+                  <Languages aria-hidden="true" size={18} />
                 ) : activeCommand ? (
-                  <>
-                    <ComposerCommandIcon id={activeCommand.id} />
-                    {activeCommand.label}
-                  </>
+                  <ComposerCommandIcon id={activeCommand.id} />
                 ) : null}
+                {commandLabel}
               </span>
             )}
             <textarea
               ref={(node) => {
                 composerTextareaRefs.current[surface] = node;
+                node?.parentElement?.toggleAttribute("data-scrolled", node.scrollTop > 0);
               }}
               aria-autocomplete={surfaceComposerMenuOpen ? "list" : undefined}
               aria-controls={surfaceComposerMenuOpen ? commandMenuListId : undefined}
@@ -2010,6 +2016,12 @@ export function AiChatPage() {
                 setPromptPickerOpen(false);
               }}
               onPaste={(event) => void pasteAttachments(event)}
+              onScroll={(event) => {
+                event.currentTarget.parentElement?.toggleAttribute(
+                  "data-scrolled",
+                  event.currentTarget.scrollTop > 0,
+                );
+              }}
               placeholder={translationMode
                 ? "输入需要翻译的原文…"
                 : activeCommand
