@@ -31,6 +31,7 @@ export const commands = {
 	setAiChatConversationModel: (request: SetAiChatConversationModelRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_model", { request })),
 	deleteAiChatConversation: (request: AiChatConversationIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_conversation", { request })),
 	listAiChatMessages: (request: ListAiChatMessagesRequest) => typedError<AiChatMessagePage, AppErrorDto>(__TAURI_INVOKE("list_ai_chat_messages", { request })),
+	listAiGeneratedImages: (request: ListAiGeneratedImagesRequest) => typedError<AiGeneratedImagePage, AppErrorDto>(__TAURI_INVOKE("list_ai_generated_images", { request })),
 	appendAiChatMessage: (request: AppendAiChatMessageRequest) => typedError<AiChatMessage, AppErrorDto>(__TAURI_INVOKE("append_ai_chat_message", { request })),
 	uploadAiChatAttachment: (request: UploadAiChatAttachmentRequest) => typedError<AiChatAttachment, AppErrorDto>(__TAURI_INVOKE("upload_ai_chat_attachment", { request })),
 	removeAiChatAttachment: (request: RemoveAiChatAttachmentRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("remove_ai_chat_attachment", { request })),
@@ -296,6 +297,23 @@ export type AiChatWebSearchResult = {
 };
 
 export type AiChatWebSearchStatus = "searching" | "completed" | "failed";
+
+export type AiGeneratedImage = {
+	attachment: AiChatAttachment,
+	conversation: AiChatConversation,
+	prompt: string,
+	quality: AiImageGenerationQuality | null,
+};
+
+export type AiGeneratedImagePage = {
+	items: AiGeneratedImage[],
+	page: number,
+	pageSize: number,
+	pageCount: number,
+	total: number,
+};
+
+export type AiGeneratedImageQualityFilter = "auto" | "low" | "medium" | "high" | "unknown";
 
 export type AiIcon = {
 	source: AiIconSource,
@@ -911,6 +929,15 @@ export type ListAiChatMessagesRequest = {
 	conversationId: string,
 	beforeSequence: number | null,
 	limit: number,
+};
+
+export type ListAiGeneratedImagesRequest = {
+	page: number,
+	pageSize: number,
+	createdAtFrom: string | null,
+	createdAtBefore: string | null,
+	outputFormat: AiImageGenerationFormat | null,
+	quality: AiGeneratedImageQualityFilter | null,
 };
 
 export type ListDirectoryEntriesRequest = {

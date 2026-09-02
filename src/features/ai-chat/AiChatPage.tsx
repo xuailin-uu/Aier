@@ -98,6 +98,10 @@ import {
 import { maxCompanionTabs, type CompanionTabKind } from "./companion-panel-model";
 import { ComposerCommandIcon, ComposerCommandMenu } from "./ComposerCommandMenu";
 import { GeneratedImageGallery } from "./GeneratedImageGallery";
+import {
+  GeneratedImageHistory,
+  generatedImageHistoryQueryKey,
+} from "./GeneratedImageHistory";
 import { WebSearchCitationLinks, WebSearchSources } from "./WebSearchSources";
 import {
   keepConversationAtBottomAfterSend,
@@ -446,6 +450,9 @@ export function AiChatPage() {
   const [loadingConversations, setLoadingConversations] = useState(true);
   const [loadingMoreConversations, setLoadingMoreConversations] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [workspaceView, setWorkspaceView] = useState<"conversation" | "creations">(
+    "conversation",
+  );
   const [input, setInput] = useState("");
   const [activeCommandId, setActiveCommandId] = useState<ComposerCommandId | null>(null);
   const [translationMode, setTranslationMode] = useState(false);
@@ -972,6 +979,7 @@ export function AiChatPage() {
     if (payload.type === "imageProgress") {
       if (activeTasksRef.current[conversationId]?.taskId !== event.taskId) return;
       upsertCachedMessage(queryClient, conversationId, payload.message);
+      void queryClient.invalidateQueries({ queryKey: generatedImageHistoryQueryKey });
       return;
     }
     if (payload.type === "completed" || payload.type === "cancelled") {
@@ -992,6 +1000,12 @@ export function AiChatPage() {
       );
       delete pendingRef.current[conversationId];
       releaseActiveTask(conversationId);
+      if (
+        payload.type === "completed" &&
+        payload.message.generationKind === "imageGeneration"
+      ) {
+        void queryClient.invalidateQueries({ queryKey: generatedImageHistoryQueryKey });
+      }
       if (payload.type === "completed" && wasRegeneration) {
         toast.success("已重新生成");
       }
@@ -1182,6 +1196,7 @@ export function AiChatPage() {
   const deleteSession = async (session: AiChatConversation) => {
     await commandData(commands.deleteAiChatConversation({ conversationId: session.id }));
     queryClient.removeQueries({ queryKey: messageQueryKey(session.id), exact: true });
+    void queryClient.invalidateQueries({ queryKey: generatedImageHistoryQueryKey });
     removeConversationMetadata(session.id);
     const remaining = sessions.filter((item) => item.id !== session.id);
     setSessions((current) => current.filter((item) => item.id !== session.id));
@@ -2335,9 +2350,15 @@ export function AiChatPage() {
         hasMoreConversations={conversationHasMore}
         loadingConversations={loadingConversations}
         loadingMoreConversations={loadingMoreConversations}
-        onSelect={selectSession}
+        onSelect={(conversation) => {
+          setWorkspaceView("conversation");
+          selectSession(conversation);
+        }}
         onLoadMoreConversations={loadMoreConversations}
-        onCreateConversation={createSession}
+        onCreateConversation={async (groupId) => {
+          setWorkspaceView("conversation");
+          return createSession(groupId);
+        }}
         onRenameConversation={renameSession}
         onDeleteConversation={deleteSession}
         onSetConversationPinned={setPinned}
@@ -2346,9 +2367,19 @@ export function AiChatPage() {
         onRenameGroup={renameGroup}
         onDeleteGroup={deleteGroup}
         onRefresh={refreshConversations}
+        onOpenCreations={() => setWorkspaceView("creations")}
+        creationsActive={workspaceView === "creations"}
         onError={reportSidebarError}
       />
       <main className="ai-chat-main">
+        {workspaceView === "creations" ? (
+          <GeneratedImageHistory
+            onOpenConversation={(conversation) => {
+              setWorkspaceView("conversation");
+              selectSession(conversation);
+            }}
+          />
+        ) : (
         <ResizablePanelGroup className="ai-chat-main__panels" orientation="horizontal">
           <ResizablePanel defaultSize="62%" minSize="28.25rem">
             <section className="ai-chat-primary-pane" aria-label="文本对话">
@@ -2607,6 +2638,7 @@ export function AiChatPage() {
             </>
           )}
         </ResizablePanelGroup>
+        )}
       </main>
     </div>
   );

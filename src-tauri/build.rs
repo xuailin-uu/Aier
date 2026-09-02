@@ -26,6 +26,7 @@ fn main() {
         "set_ai_chat_conversation_model",
         "delete_ai_chat_conversation",
         "list_ai_chat_messages",
+        "list_ai_generated_images",
         "append_ai_chat_message",
         "upload_ai_chat_attachment",
         "remove_ai_chat_attachment",

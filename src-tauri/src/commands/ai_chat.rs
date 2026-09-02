@@ -159,6 +159,14 @@ pub async fn list_ai_chat_messages(
 }
 #[tauri::command]
 #[specta::specta]
+pub async fn list_ai_generated_images(
+    state: State<'_, AppState>,
+    request: ListAiGeneratedImagesRequest,
+) -> AppResult<AiGeneratedImagePage> {
+    state.ai_chat.generated_images(request).await
+}
+#[tauri::command]
+#[specta::specta]
 pub async fn append_ai_chat_message(
     state: State<'_, AppState>,
     request: AppendAiChatMessageRequest,

@@ -29,6 +29,7 @@ import {
   FolderMinus,
   FolderPlus,
   LoaderCircle,
+  MessageSquarePlus,
   MoreHorizontal,
   Palette,
   PanelLeftClose,
@@ -90,6 +91,7 @@ import {
   ungroupedContainerId,
 } from "./sidebar-model";
 import { useAiChatSidebarStore } from "./sidebar-store";
+import { GeneratedImageSidebarSection } from "./GeneratedImageHistory";
 
 const colorValues: readonly SessionColor[] = [
   "none",
@@ -188,6 +190,8 @@ export type AiChatSidebarProps = {
   onRenameGroup: (group: AiChatGroup, name: string) => Promise<void>;
   onDeleteGroup: (group: AiChatGroup) => Promise<void>;
   onRefresh: () => Promise<void>;
+  onOpenCreations: () => void;
+  creationsActive: boolean;
   onError: (error: unknown) => void;
 };
 
@@ -273,6 +277,8 @@ export function AiChatSidebar({
   onRenameGroup,
   onDeleteGroup,
   onRefresh,
+  onOpenCreations,
+  creationsActive,
   onError,
 }: AiChatSidebarProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -280,6 +286,7 @@ export function AiChatSidebar({
   const focusSearchOnExpandRef = useRef(false);
   const expandedForSelectionRef = useRef<string | null>(null);
   const [search, setSearch] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropBusy, setDropBusy] = useState(false);
@@ -293,10 +300,10 @@ export function AiChatSidebar({
   const collapsed = useAiChatSidebarStore((state) => state.collapsed);
   const setCollapsed = useAiChatSidebarStore((state) => state.setCollapsed);
   useEffect(() => {
-    if (collapsed || !focusSearchOnExpandRef.current) return;
+    if (collapsed || (!focusSearchOnExpandRef.current && !searchOpen)) return;
     focusSearchOnExpandRef.current = false;
     searchInputRef.current?.focus();
-  }, [collapsed]);
+  }, [collapsed, searchOpen]);
   const expandedGroups = useAiChatSidebarStore((state) => state.expandedGroups);
   const setGroupExpanded = useAiChatSidebarStore((state) => state.setGroupExpanded);
   const expandedDates = useAiChatSidebarStore((state) => state.expandedDates);
@@ -731,11 +738,11 @@ export function AiChatSidebar({
           <button className="icon-button ai-chat-sidebar__expand" type="button" onClick={() => setCollapsed(false)} aria-label="展开会话面板" title="展开会话面板">
             <PanelLeftOpen size={17} aria-hidden="true" />
           </button>
-          <button className="icon-button" type="button" onClick={() => { focusSearchOnExpandRef.current = true; setCollapsed(false); }} aria-label="展开并搜索会话" title="搜索会话">
+          <button className="icon-button" type="button" onClick={() => { focusSearchOnExpandRef.current = true; setSearchOpen(true); setCollapsed(false); }} aria-label="展开并搜索会话" title="搜索会话">
             <Search size={16} aria-hidden="true" />
           </button>
           <button className="icon-button" type="button" onClick={() => void onCreateConversation(null)} disabled={creatingConversation} aria-label="新建会话" title="新建会话">
-            {creatingConversation ? <LoaderCircle className="is-spinning" size={16} aria-hidden="true" /> : <Plus size={17} aria-hidden="true" />}
+            {creatingConversation ? <LoaderCircle className="is-spinning" size={16} aria-hidden="true" /> : <MessageSquarePlus size={17} aria-hidden="true" />}
           </button>
         </div>
         <nav className="ai-chat-sidebar__collapsed-groups" aria-label="会话分组">
@@ -769,16 +776,28 @@ export function AiChatSidebar({
         </button>
       </header>
       <div className="ai-chat-sidebar__controls">
-        <label className="search-field ai-chat-search">
-          <Search size={14} aria-hidden="true" />
-          <input ref={searchInputRef} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索会话" aria-label="搜索会话标题、分组、模型和消息正文" />
-          {search && <button type="button" onClick={() => setSearch("")} aria-label="清空会话搜索"><X size={13} /></button>}
-          {backendSearch.isFetching && <LoaderCircle className="is-spinning" size={13} aria-label="正在搜索消息正文" />}
-        </label>
-        <button className="ai-chat-new" type="button" onClick={() => void onCreateConversation(null)} disabled={creatingConversation}>
-          {creatingConversation ? <LoaderCircle className="is-spinning" size={15} /> : <Plus size={15} />}
+        <button className="ai-chat-sidebar-action" type="button" onClick={() => void onCreateConversation(null)} disabled={creatingConversation}>
+          {creatingConversation ? <LoaderCircle className="is-spinning" size={16} /> : <MessageSquarePlus size={17} />}
           新建会话
         </button>
+        <button
+          aria-expanded={searchOpen}
+          className={`ai-chat-sidebar-action${searchOpen ? " is-active" : ""}`}
+          onClick={() => setSearchOpen(true)}
+          type="button"
+        >
+          <Search aria-hidden="true" size={16} />
+          搜索会话
+        </button>
+        {searchOpen && (
+          <label className="search-field ai-chat-search">
+            <Search size={14} aria-hidden="true" />
+            <input ref={searchInputRef} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索会话" aria-label="搜索会话标题、分组、模型和消息正文" />
+            {(search || searchOpen) && <button type="button" onClick={() => { setSearch(""); setSearchOpen(false); }} aria-label="清空并收起会话搜索"><X size={13} /></button>}
+            {backendSearch.isFetching && <LoaderCircle className="is-spinning" size={13} aria-label="正在搜索消息正文" />}
+          </label>
+        )}
+        <GeneratedImageSidebarSection active={creationsActive} onOpen={onOpenCreations} />
       </div>
       <DndContext sensors={sensors} collisionDetection={sidebarCollisionDetection} onDragStart={handleDragStart} onDragCancel={() => setDraggedId(null)} onDragEnd={(event) => void handleDragEnd(event)}>
         <div

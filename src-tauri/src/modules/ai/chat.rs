@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -50,6 +50,7 @@ const MAX_ATTACHMENTS_PER_MESSAGE: i64 = 8;
 const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
 const MAX_GENERATED_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_IMAGE_GENERATION_COUNT: u8 = 4;
+const MAX_GENERATED_IMAGE_PAGE_SIZE: u16 = 24;
 const MAX_IMAGE_EDIT_ATTACHMENTS: usize = 4;
 const MAX_IMAGE_EDIT_ATTACHMENT_BYTES: i64 = 20 * 1024 * 1024;
 const DEFAULT_IMAGE_GENERATION_SIZE: &str = "1024x1024";
@@ -497,7 +498,7 @@ pub struct StartAiChatGenerationRequest {
     pub image_generation_options: Option<AiImageGenerationOptions>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AiImageGenerationQuality {
     #[default]
@@ -516,9 +517,22 @@ impl AiImageGenerationQuality {
             Self::High => "high",
         }
     }
+
+    fn parse(value: &str) -> AppResult<Self> {
+        match value {
+            "auto" => Ok(Self::Auto),
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            _ => Err(AppErrorDto::new(
+                "ai.image_history_invalid_data",
+                "生图质量记录无效",
+            )),
+        }
+    }
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AiImageGenerationFormat {
     #[default]
@@ -533,6 +547,14 @@ impl AiImageGenerationFormat {
             Self::Png => "png",
             Self::Jpeg => "jpeg",
             Self::Webp => "webp",
+        }
+    }
+
+    fn media_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Webp => "image/webp",
         }
     }
 }
@@ -572,6 +594,58 @@ impl AiImageGenerationOptions {
         }
         Ok(self)
     }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AiGeneratedImageQualityFilter {
+    Auto,
+    Low,
+    Medium,
+    High,
+    Unknown,
+}
+
+impl AiGeneratedImageQualityFilter {
+    fn stored_value(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => Some("auto"),
+            Self::Low => Some("low"),
+            Self::Medium => Some("medium"),
+            Self::High => Some("high"),
+            Self::Unknown => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ListAiGeneratedImagesRequest {
+    pub page: u32,
+    pub page_size: u16,
+    pub created_at_from: Option<String>,
+    pub created_at_before: Option<String>,
+    pub output_format: Option<AiImageGenerationFormat>,
+    pub quality: Option<AiGeneratedImageQualityFilter>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiGeneratedImage {
+    pub attachment: AiChatAttachment,
+    pub conversation: AiChatConversation,
+    pub prompt: String,
+    pub quality: Option<AiImageGenerationQuality>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiGeneratedImagePage {
+    pub items: Vec<AiGeneratedImage>,
+    pub page: u32,
+    pub page_size: u16,
+    pub page_count: u32,
+    pub total: u32,
 }
 
 #[derive(Debug, Clone, Deserialize, Type)]
@@ -1157,6 +1231,183 @@ impl AiChatService {
             items,
             next_before_sequence,
             has_more,
+        })
+    }
+
+    pub async fn generated_images(
+        &self,
+        request: ListAiGeneratedImagesRequest,
+    ) -> AppResult<AiGeneratedImagePage> {
+        let created_at_from = generated_image_boundary(request.created_at_from.as_deref())?;
+        let created_at_before = generated_image_boundary(request.created_at_before.as_deref())?;
+        if created_at_from
+            .zip(created_at_before)
+            .is_some_and(|(from, before)| from >= before)
+        {
+            return Err(AppErrorDto::new(
+                "ai.image_history_invalid_date_range",
+                "生图历史的开始日期必须早于结束日期",
+            ));
+        }
+        let created_at_from = created_at_from.map(|value| value.to_rfc3339());
+        let created_at_before = created_at_before.map(|value| value.to_rfc3339());
+        let output_media_type = request
+            .output_format
+            .map(AiImageGenerationFormat::media_type);
+        let quality_filter_enabled = i64::from(request.quality.is_some());
+        let quality_filter_unknown = i64::from(matches!(
+            request.quality,
+            Some(AiGeneratedImageQualityFilter::Unknown)
+        ));
+        let quality_value = request
+            .quality
+            .and_then(AiGeneratedImageQualityFilter::stored_value);
+        let page_size = request.page_size.clamp(1, MAX_GENERATED_IMAGE_PAGE_SIZE);
+
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) \
+             FROM ai_chat_attachments a \
+             JOIN ai_chat_messages m ON m.id=a.message_id \
+             WHERE a.state='attached' AND a.kind='image' \
+               AND m.role='assistant' AND m.generation_kind='imageGeneration' \
+               AND (? IS NULL OR a.created_at>=?) \
+               AND (? IS NULL OR a.created_at<?) \
+               AND (? IS NULL OR a.media_type=?) \
+               AND (?=0 OR (?=1 AND a.generation_quality IS NULL) \
+                    OR (?=0 AND a.generation_quality=?))",
+        )
+        .bind(created_at_from.as_deref())
+        .bind(created_at_from.as_deref())
+        .bind(created_at_before.as_deref())
+        .bind(created_at_before.as_deref())
+        .bind(output_media_type)
+        .bind(output_media_type)
+        .bind(quality_filter_enabled)
+        .bind(quality_filter_unknown)
+        .bind(quality_filter_unknown)
+        .bind(quality_value)
+        .fetch_one(self.pool()?)
+        .await
+        .app_error("ai.image_history_read_failed", "无法读取生图历史")?;
+        let total = u32::try_from(total)
+            .map_err(|_| AppErrorDto::new("ai.image_history_invalid_data", "生图历史数量无效"))?;
+        let page_count = total.div_ceil(u32::from(page_size)).max(1);
+        let page = request.page.max(1).min(page_count);
+        let offset = i64::from(page.saturating_sub(1)) * i64::from(page_size);
+        let rows = sqlx::query(
+            "SELECT \
+               a.id attachment_id,a.message_id,a.file_name,a.media_type,a.byte_size, \
+               a.created_at,a.generation_quality, \
+               c.id,c.group_id,c.title,c.model_config_id,c.is_pinned,c.created_at conversation_created_at, \
+               c.updated_at, \
+               (SELECT COUNT(*) FROM ai_chat_messages cm WHERE cm.conversation_id=c.id) message_count, \
+               COALESCE(( \
+                 SELECT prompt.content FROM ai_chat_messages prompt \
+                 WHERE prompt.conversation_id=m.conversation_id \
+                   AND prompt.role='user' AND prompt.sequence<m.sequence \
+                 ORDER BY prompt.sequence DESC LIMIT 1 \
+               ),'') prompt \
+             FROM ai_chat_attachments a \
+             JOIN ai_chat_messages m ON m.id=a.message_id \
+             JOIN ai_chat_conversations c ON c.id=a.conversation_id \
+             WHERE a.state='attached' AND a.kind='image' \
+               AND m.role='assistant' AND m.generation_kind='imageGeneration' \
+               AND (? IS NULL OR a.created_at>=?) \
+               AND (? IS NULL OR a.created_at<?) \
+               AND (? IS NULL OR a.media_type=?) \
+               AND (?=0 OR (?=1 AND a.generation_quality IS NULL) \
+                    OR (?=0 AND a.generation_quality=?)) \
+             ORDER BY a.created_at DESC,a.id DESC LIMIT ? OFFSET ?",
+        )
+        .bind(created_at_from.as_deref())
+        .bind(created_at_from.as_deref())
+        .bind(created_at_before.as_deref())
+        .bind(created_at_before.as_deref())
+        .bind(output_media_type)
+        .bind(output_media_type)
+        .bind(quality_filter_enabled)
+        .bind(quality_filter_unknown)
+        .bind(quality_filter_unknown)
+        .bind(quality_value)
+        .bind(i64::from(page_size))
+        .bind(offset)
+        .fetch_all(self.pool()?)
+        .await
+        .app_error("ai.image_history_read_failed", "无法读取生图历史")?;
+        let mut items = Vec::with_capacity(rows.len());
+        for row in rows {
+            let byte_size: i64 = row
+                .try_get("byte_size")
+                .app_error("ai.image_history_invalid_data", "生图历史无效")?;
+            let stored_quality: Option<String> = row
+                .try_get("generation_quality")
+                .app_error("ai.image_history_invalid_data", "生图历史无效")?;
+            items.push(AiGeneratedImage {
+                attachment: AiChatAttachment {
+                    id: row
+                        .try_get("attachment_id")
+                        .app_error("ai.image_history_invalid_data", "生图历史无效")?,
+                    message_id: row
+                        .try_get("message_id")
+                        .app_error("ai.image_history_invalid_data", "生图历史无效")?,
+                    file_name: row
+                        .try_get("file_name")
+                        .app_error("ai.image_history_invalid_data", "生图历史无效")?,
+                    media_type: row
+                        .try_get("media_type")
+                        .app_error("ai.image_history_invalid_data", "生图历史无效")?,
+                    byte_size: u64::try_from(byte_size).map_err(|_| {
+                        AppErrorDto::new("ai.image_history_invalid_data", "生图历史无效")
+                    })?,
+                    kind: AiChatAttachmentKind::Image,
+                    created_at: row
+                        .try_get("created_at")
+                        .app_error("ai.image_history_invalid_data", "生图历史无效")?,
+                },
+                conversation: AiChatConversation {
+                    id: row
+                        .try_get("id")
+                        .app_error("ai.image_history_invalid_data", "生图历史无效")?,
+                    group_id: row
+                        .try_get("group_id")
+                        .app_error("ai.image_history_invalid_data", "生图历史无效")?,
+                    title: row
+                        .try_get("title")
+                        .app_error("ai.image_history_invalid_data", "生图历史无效")?,
+                    model_config_id: row
+                        .try_get("model_config_id")
+                        .app_error("ai.image_history_invalid_data", "生图历史无效")?,
+                    is_pinned: row
+                        .try_get::<i64, _>("is_pinned")
+                        .app_error("ai.image_history_invalid_data", "生图历史无效")?
+                        != 0,
+                    message_count: bounded_u32(
+                        row.try_get("message_count")
+                            .app_error("ai.image_history_invalid_data", "生图历史无效")?,
+                    )?,
+                    created_at: row
+                        .try_get("conversation_created_at")
+                        .app_error("ai.image_history_invalid_data", "生图历史无效")?,
+                    updated_at: row
+                        .try_get("updated_at")
+                        .app_error("ai.image_history_invalid_data", "生图历史无效")?,
+                },
+                prompt: row
+                    .try_get("prompt")
+                    .app_error("ai.image_history_invalid_data", "生图历史无效")?,
+                quality: stored_quality
+                    .as_deref()
+                    .map(AiImageGenerationQuality::parse)
+                    .transpose()?,
+            });
+        }
+
+        Ok(AiGeneratedImagePage {
+            items,
+            page,
+            page_size,
+            page_count,
+            total,
         })
     }
 
@@ -2237,8 +2488,8 @@ impl AiChatService {
         let persisted = async {
             sqlx::query(
                 "INSERT INTO ai_chat_attachments(\
-                 id,conversation_id,message_id,storage_key,file_name,media_type,byte_size,kind,state,created_at\
-                 ) VALUES(?,?,?,?,?,?,?,'image','attached',?)",
+                 id,conversation_id,message_id,storage_key,file_name,media_type,byte_size,kind,state,created_at,generation_quality\
+                 ) VALUES(?,?,?,?,?,?,?,'image','attached',?,?)",
             )
             .bind(&attachment_id)
             .bind(&active.task.conversation_id)
@@ -2248,6 +2499,7 @@ impl AiChatService {
             .bind(&media_type)
             .bind(byte_size)
             .bind(&now)
+            .bind(active.image_generation_options.quality.api_value())
             .execute(&mut *transaction)
             .await
             .app_error("ai.chat_write_failed", "无法保存生成图片元数据")?;
@@ -4036,6 +4288,18 @@ fn bounded_u32(value: i64) -> AppResult<u32> {
     u32::try_from(value).map_err(|_| AppErrorDto::new("ai.chat_invalid_data", "聊天记录数值无效"))
 }
 
+fn generated_image_boundary(value: Option<&str>) -> AppResult<Option<DateTime<Utc>>> {
+    value
+        .map(|value| {
+            DateTime::parse_from_rfc3339(value)
+                .map(|date| date.with_timezone(&Utc))
+                .map_err(|_| {
+                    AppErrorDto::new("ai.image_history_invalid_date", "生图历史日期格式无效")
+                })
+        })
+        .transpose()
+}
+
 fn group_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiChatGroup> {
     Ok(AiChatGroup {
         id: row
@@ -4748,6 +5012,57 @@ mod tests {
             .await
             .expect("read generated preview");
         assert!(!preview.data_base64.is_empty());
+
+        let first_page = service
+            .generated_images(ListAiGeneratedImagesRequest {
+                page: 1,
+                page_size: 1,
+                created_at_from: None,
+                created_at_before: None,
+                output_format: Some(AiImageGenerationFormat::Png),
+                quality: Some(AiGeneratedImageQualityFilter::Auto),
+            })
+            .await
+            .expect("list generated images");
+        assert_eq!(first_page.total, 2);
+        assert_eq!(first_page.page_count, 2);
+        assert_eq!(first_page.items.len(), 1);
+        assert_eq!(first_page.items[0].prompt, "蓝色机械鸟");
+        assert_eq!(
+            first_page.items[0].quality,
+            Some(AiImageGenerationQuality::Auto)
+        );
+        assert_eq!(first_page.items[0].conversation.title, "新会话");
+
+        let second_page = service
+            .generated_images(ListAiGeneratedImagesRequest {
+                page: 2,
+                page_size: 1,
+                created_at_from: None,
+                created_at_before: None,
+                output_format: None,
+                quality: None,
+            })
+            .await
+            .expect("list second generated image page");
+        assert_eq!(second_page.page, 2);
+        assert_ne!(
+            second_page.items[0].attachment.id,
+            first_page.items[0].attachment.id
+        );
+
+        let unknown_quality = service
+            .generated_images(ListAiGeneratedImagesRequest {
+                page: 1,
+                page_size: 12,
+                created_at_from: None,
+                created_at_before: None,
+                output_format: None,
+                quality: Some(AiGeneratedImageQualityFilter::Unknown),
+            })
+            .await
+            .expect("filter unknown image quality");
+        assert_eq!(unknown_quality.total, 0);
     }
 
     #[test]
