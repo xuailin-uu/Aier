@@ -1,5 +1,5 @@
 [default]
-description = "Allows the main window to use typed AI, web search settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
+description = "Allows the main window to use typed AI, web search and translation settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
 permissions = [
   "allow-list-ai-providers",
   "allow-create-ai-provider",
@@ -46,6 +46,11 @@ permissions = [
   "allow-close-terminal-session",
   "allow-list-recent-terminal-commands",
   "allow-record-terminal-command",
+  "allow-get-translation-settings",
+  "allow-update-translation-provider",
+  "allow-update-translation-preferences",
+  "allow-test-translation-provider",
+  "allow-translate-text",
   "allow-open-directory-scope",
   "allow-list-directory-entries",
   "allow-resolve-directory-path",

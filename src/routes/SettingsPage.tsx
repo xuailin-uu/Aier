@@ -10,6 +10,7 @@ import {
   Search,
   ServerCog,
   Sun,
+  Languages,
   type LucideIcon,
 } from "lucide-react";
 import { useState } from "react";
@@ -94,6 +95,7 @@ const settingsNavigationGroups = [
       { icon: ServerCog, label: "模型供应商", path: "/settings/ai/providers" },
       { icon: Cpu, label: "模型池", path: "/settings/ai/models" },
       { icon: Globe2, label: "联网搜索", path: "/settings/ai/web-search" },
+      { icon: Languages, label: "翻译配置", path: "/settings/ai/translation" },
     ],
   },
 ] as const;

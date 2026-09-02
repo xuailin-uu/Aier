@@ -37,6 +37,16 @@ describe("composer commands", () => {
     ]);
   });
 
+  it("matches the translation slash command in Chinese and English", () => {
+    expect(matchingComposerCommands("翻译").map((command) => command.id)).toEqual([
+      "translation",
+    ]);
+    expect(matchingComposerCommands("translate").map((command) => command.id)).toEqual([
+      "translation",
+    ]);
+    expect(matchingComposerCommands("翻译")[0]?.allowsAttachments).toBe(false);
+  });
+
   it("strips only supported web search prefixes from the final question", () => {
     expect(webSearchCommandInput("/search OpenAI 最新新闻")).toEqual({
       content: "OpenAI 最新新闻",

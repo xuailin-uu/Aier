@@ -1,5 +1,5 @@
 import { Command } from "cmdk";
-import { Globe2, ImagePlus } from "lucide-react";
+import { Globe2, ImagePlus, Languages } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Popover, PopoverAnchor, PopoverContent } from "../../components/ui";
@@ -22,6 +22,8 @@ export function ComposerCommandIcon({ id }: { id: ComposerCommandId }) {
       return <Globe2 aria-hidden="true" size={18} />;
     case "imageGeneration":
       return <ImagePlus aria-hidden="true" size={18} />;
+    case "translation":
+      return <Languages aria-hidden="true" size={18} />;
   }
 }
 

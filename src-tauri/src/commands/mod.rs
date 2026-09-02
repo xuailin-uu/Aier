@@ -8,4 +8,5 @@ pub mod port_processes;
 pub mod prompts;
 pub mod quick_drafts;
 pub mod terminal;
+pub mod translation;
 pub mod web_search;

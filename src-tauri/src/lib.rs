@@ -74,6 +74,10 @@ use commands::terminal::{
     save_terminal_command_blocks, save_terminal_workspace, start_terminal_session,
     write_terminal_input,
 };
+use commands::translation::{
+    get_translation_settings, test_translation_provider, translate_text,
+    update_translation_preferences, update_translation_provider,
+};
 use commands::web_search::{
     get_web_search_settings, test_firecrawl, test_web_search_provider, update_firecrawl_config,
     update_web_search_preferences, update_web_search_provider,
@@ -140,6 +144,11 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             list_terminal_command_blocks,
             list_recent_terminal_commands,
             record_terminal_command,
+            get_translation_settings,
+            update_translation_provider,
+            update_translation_preferences,
+            test_translation_provider,
+            translate_text,
             open_directory_scope,
             list_directory_entries,
             resolve_directory_path,

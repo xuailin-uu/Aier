@@ -13,6 +13,7 @@ use crate::infrastructure::network_site_repository::NetworkSiteRepository;
 use crate::infrastructure::port_marker_repository::PortMarkerRepository;
 use crate::infrastructure::prompt_repository::PromptRepository;
 use crate::infrastructure::quick_draft_repository::QuickDraftRepository;
+use crate::infrastructure::translation_repository::TranslationRepository;
 use crate::infrastructure::web_search_repository::WebSearchRepository;
 use crate::modules::ai::AiService;
 use crate::modules::ai::chat::AiChatService;
@@ -25,6 +26,7 @@ use crate::modules::port_processes::PortProcessService;
 use crate::modules::prompts::PromptService;
 use crate::modules::quick_drafts::QuickDraftService;
 use crate::modules::terminal::TerminalService;
+use crate::modules::translation::TranslationService;
 use crate::modules::web_search::WebSearchService;
 use crate::tasks::TaskRegistry;
 
@@ -46,6 +48,7 @@ pub struct AppState {
     pub ai: Arc<AiService>,
     pub ai_chat: AiChatService,
     pub ai_transient_chat: AiTransientChatService,
+    pub translation: Arc<TranslationService>,
     pub web_search: Arc<WebSearchService>,
     pub terminal: TerminalService,
     pub files: FileBrowserService,
@@ -84,6 +87,9 @@ impl AppState {
         let web_search = Arc::new(WebSearchService::new(
             WebSearchRepository::from_persistence(&persistence),
         )?);
+        let translation = Arc::new(TranslationService::new(
+            TranslationRepository::from_persistence(&persistence),
+        )?);
         let ai_chat = AiChatService::new(
             &persistence,
             app_data,
@@ -101,6 +107,7 @@ impl AppState {
             ai,
             ai_chat,
             ai_transient_chat,
+            translation,
             web_search,
             terminal,
             files,
@@ -136,6 +143,7 @@ impl AppState {
         self.files.shutdown();
         self.ai_chat.shutdown();
         self.ai_transient_chat.shutdown();
+        self.translation.shutdown();
         self.web_search.shutdown();
         self.ai.shutdown();
         self.terminal.shutdown();

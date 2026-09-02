@@ -64,6 +64,11 @@ export const commands = {
 	listTerminalCommandBlocks: (request: ListTerminalCommandBlocksRequest) => typedError<CommandBlock[], AppErrorDto>(__TAURI_INVOKE("list_terminal_command_blocks", { request })),
 	listRecentTerminalCommands: () => typedError<RecentTerminalCommand[], AppErrorDto>(__TAURI_INVOKE("list_recent_terminal_commands")),
 	recordTerminalCommand: (request: RecordTerminalCommandRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("record_terminal_command", { request })),
+	getTranslationSettings: () => typedError<TranslationSettings, AppErrorDto>(__TAURI_INVOKE("get_translation_settings")),
+	updateTranslationProvider: (request: UpdateTranslationProviderRequest) => typedError<TranslationSettings, AppErrorDto>(__TAURI_INVOKE("update_translation_provider", { request })),
+	updateTranslationPreferences: (request: UpdateTranslationPreferencesRequest) => typedError<TranslationSettings, AppErrorDto>(__TAURI_INVOKE("update_translation_preferences", { request })),
+	testTranslationProvider: (request: TestTranslationProviderRequest) => typedError<TranslationProviderTestResult, AppErrorDto>(__TAURI_INVOKE("test_translation_provider", { request })),
+	translateText: (request: TranslateTextRequest) => typedError<TranslationResult, AppErrorDto>(__TAURI_INVOKE("translate_text", { request })),
 	openDirectoryScope: (request: OpenDirectoryScopeRequest) => typedError<DirectoryScope, AppErrorDto>(__TAURI_INVOKE("open_directory_scope", { request })),
 	listDirectoryEntries: (request: ListDirectoryEntriesRequest) => typedError<DirectoryListing, AppErrorDto>(__TAURI_INVOKE("list_directory_entries", { request })),
 	resolveDirectoryPath: (request: ResolveDirectoryPathRequest) => typedError<DirectoryLocation, AppErrorDto>(__TAURI_INVOKE("resolve_directory_path", { request })),
@@ -1503,6 +1508,10 @@ export type TerminalWorkspaceSnapshot = {
 	tabs: TerminalTabSnapshot[],
 };
 
+export type TestTranslationProviderRequest = {
+	provider: TranslationProviderKind,
+};
+
 export type TestWebSearchProviderRequest = {
 	provider: WebSearchProviderKind,
 };
@@ -1525,6 +1534,86 @@ export type TransferEntriesRequest = {
 	sourceRefs: string[],
 	targetDirectoryRef: string,
 	conflictStrategy: FileConflictStrategy,
+};
+
+export type TranslateTextRequest = {
+	provider: TranslationProviderKind,
+	targetLanguage: string,
+	text: string,
+};
+
+export type TranslationConfigurationStatus = "unconfigured" | "pendingTest" | "ready" | "error";
+
+export type TranslationCredentialChange = {
+	field: TranslationCredentialField,
+	valueChange: TranslationCredentialValueChange,
+};
+
+export type TranslationCredentialField = "secretId" | "secretKey" | "appId" | "appKey" | "accessKeyId" | "accessKeySecret" | "region";
+
+export type TranslationCredentialFieldConfig = {
+	field: TranslationCredentialField,
+	label: string,
+	configured: boolean,
+	maskedValue: string | null,
+};
+
+export type TranslationCredentialValueChange = { type: "replace"; value: string } | { type: "clear" };
+
+export type TranslationLanguage = {
+	code: string,
+	label: string,
+};
+
+export type TranslationProviderCapabilities = {
+	supportsAutoDetect: boolean,
+	sourceLanguages: TranslationLanguage[],
+	targetLanguages: TranslationLanguage[],
+	maxTextLength: number,
+};
+
+export type TranslationProviderConfig = {
+	provider: TranslationProviderKind,
+	enabled: boolean,
+	configured: boolean,
+	configurationStatus: TranslationConfigurationStatus,
+	credentialFields: TranslationCredentialFieldConfig[],
+	capabilities: TranslationProviderCapabilities,
+	testStatus: TranslationProviderTestStatus,
+	lastTestedAt: string | null,
+	lastTestLatencyMs: number | null,
+	lastTestError: string | null,
+	updatedAt: string,
+};
+
+export type TranslationProviderKind = "tencent" | "baidu" | "youdao" | "aliyun";
+
+export type TranslationProviderTestResult = {
+	provider: TranslationProviderKind,
+	status: TranslationProviderTestStatus,
+	latencyMs: number,
+	errorMessage: string | null,
+};
+
+export type TranslationProviderTestStatus = "untested" | "success" | "authenticationFailed" | "quotaExceeded" | "timeout" | "unsupportedLanguage" | "unavailable";
+
+export type TranslationResult = {
+	provider: TranslationProviderKind,
+	sourceLanguage: string,
+	targetLanguage: string,
+	translatedText: string,
+	latencyMs: number,
+	fallbackUsed: boolean,
+};
+
+export type TranslationSettings = {
+	providers: TranslationProviderConfig[],
+	defaultProvider: TranslationProviderKind | null,
+	defaultTargetLanguage: string,
+	requestTimeoutMs: number,
+	autoDetectSource: boolean,
+	fallbackEnabled: boolean,
+	updatedAt: string,
 };
 
 export type TransportProtocol = "tcp" | "udp";
@@ -1602,6 +1691,20 @@ export type UpdateQuickDraftRequest = {
 	draftId: string,
 	name: string,
 	content: string,
+};
+
+export type UpdateTranslationPreferencesRequest = {
+	defaultProvider: TranslationProviderKind | null,
+	defaultTargetLanguage: string,
+	requestTimeoutMs: number,
+	autoDetectSource: boolean,
+	fallbackEnabled: boolean,
+};
+
+export type UpdateTranslationProviderRequest = {
+	provider: TranslationProviderKind,
+	enabled: boolean,
+	credentialChanges: TranslationCredentialChange[],
 };
 
 export type UpdateWebSearchPreferencesRequest = {

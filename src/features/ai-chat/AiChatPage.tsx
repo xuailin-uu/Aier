@@ -14,6 +14,7 @@ import {
   Code2,
   Globe2,
   ImagePlus,
+  Languages,
   LoaderCircle,
   MessageSquareText,
   PanelRightOpen,
@@ -44,6 +45,11 @@ import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
 } from "../../components/ui";
 
 import {
@@ -96,6 +102,11 @@ import {
   type ConversationScrollContext,
 } from "./conversation-scroll";
 import { AiEntityIcon } from "../ai-settings";
+import {
+  eligibleTranslationProviders,
+  translationProviderLabel,
+  translationSettingsQueryKey,
+} from "../ai-settings/translation-form";
 import { CurrentResponseToc, UserMessageLineNav } from "./ConversationNavigation";
 import { ComposerParameterControls } from "./ComposerParameterControls";
 import { inferAttachmentMediaType } from "./attachment-media-type";
@@ -139,6 +150,7 @@ import {
 } from "./image-generation-options";
 import { restoreConversationId } from "./sidebar-model";
 import { useAiChatSidebarStore } from "./sidebar-store";
+import { appendTranslationExchange } from "./translation-conversation";
 import { AppCommandError, commandData, errorMessage } from "../local-terminal/ipc";
 import {
   commands,
@@ -152,6 +164,7 @@ import {
   type AiChatStreamEvent,
   type AiChatTask,
   type AiModel,
+  type TranslationProviderKind,
 } from "../../lib/ipc/bindings";
 
 type DraftAttachment = {
@@ -440,6 +453,11 @@ export function AiChatPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [activeCommandId, setActiveCommandId] = useState<ComposerCommandId | null>(null);
+  const [translationMode, setTranslationMode] = useState(false);
+  const [translationProvider, setTranslationProvider] =
+    useState<TranslationProviderKind | null>(null);
+  const [translationTargetLanguage, setTranslationTargetLanguage] = useState("");
+  const [translating, setTranslating] = useState(false);
   const [commandMenuDismissed, setCommandMenuDismissed] = useState(false);
   const [selectedCommandId, setSelectedCommandId] = useState<ComposerCommandId | null>(null);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
@@ -492,11 +510,20 @@ export function AiChatPage() {
     queryKey: ["ai", "models"],
     queryFn: () => commandData(commands.listAiModels()),
   });
+  const translationSettingsQuery = useQuery({
+    queryKey: translationSettingsQueryKey,
+    queryFn: () => commandData(commands.getTranslationSettings()),
+    staleTime: 30_000,
+  });
   const chatModels = useMemo(
     () => selectableChatModels(modelsQuery.data ?? []),
     [modelsQuery.data],
   );
   const groupedModels = useMemo(() => groupModelsByProvider(chatModels), [chatModels]);
+  const eligibleTranslationProviderConfigs = useMemo(
+    () => eligibleTranslationProviders(translationSettingsQuery.data?.providers ?? []),
+    [translationSettingsQuery.data?.providers],
+  );
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
   const messagesQuery = useInfiniteQuery({
     queryKey: messageQueryKey(selectedId ?? "none"),
@@ -533,7 +560,7 @@ export function AiChatPage() {
     null;
   const activeCommand = composerCommand(activeCommandId);
   const isImageCommand = activeCommand?.generationKind === "imageGeneration";
-  const commandQuery = activeCommand ? null : composerCommandQuery(input);
+  const commandQuery = activeCommand || translationMode ? null : composerCommandQuery(input);
   const commandMatches = useMemo(
     () => matchingComposerCommands(commandQuery ?? ""),
     [commandQuery],
@@ -573,7 +600,11 @@ export function AiChatPage() {
   const isGenerating = Boolean(activeTask)
     || startingConversationId === selectedId;
   const commandMenuOpen =
-    commandQuery !== null && !commandMenuDismissed && !isGenerating && Boolean(selected);
+    commandQuery !== null
+    && !commandMenuDismissed
+    && !isGenerating
+    && !translating
+    && Boolean(selected);
 
   useEffect(() => {
     attachmentsRef.current = attachments;
@@ -582,6 +613,40 @@ export function AiChatPage() {
   useEffect(() => {
     selectedIdRef.current = selectedId;
   }, [selectedId]);
+
+  useEffect(() => {
+    const settings = translationSettingsQuery.data;
+    if (!settings) return;
+    const current = eligibleTranslationProviderConfigs.find(
+      (provider) => provider.provider === translationProvider,
+    );
+    const preferred = eligibleTranslationProviderConfigs.find(
+      (provider) => provider.provider === settings.defaultProvider,
+    );
+    const nextProvider = current ?? preferred ?? eligibleTranslationProviderConfigs[0] ?? null;
+    if (nextProvider?.provider !== translationProvider) {
+      setTranslationProvider(nextProvider?.provider ?? null);
+    }
+    const supportedTargets = nextProvider?.capabilities.targetLanguages ?? [];
+    const configuredTarget = translationTargetLanguage || settings.defaultTargetLanguage;
+    if (!supportedTargets.some((language) => language.code === configuredTarget)) {
+      const defaultTarget = supportedTargets.some(
+        (language) => language.code === settings.defaultTargetLanguage,
+      )
+        ? settings.defaultTargetLanguage
+        : supportedTargets[0]?.code ?? "";
+      if (defaultTarget !== translationTargetLanguage) {
+        setTranslationTargetLanguage(defaultTarget);
+      }
+    } else if (!translationTargetLanguage) {
+      setTranslationTargetLanguage(configuredTarget);
+    }
+  }, [
+    eligibleTranslationProviderConfigs,
+    translationProvider,
+    translationSettingsQuery.data,
+    translationTargetLanguage,
+  ]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -1354,7 +1419,34 @@ export function AiChatPage() {
     }
   };
 
+  const selectTranslationMode = () => {
+    const settings = translationSettingsQuery.data;
+    const preferred = eligibleTranslationProviderConfigs.find(
+      (provider) => provider.provider === settings?.defaultProvider,
+    ) ?? eligibleTranslationProviderConfigs[0] ?? null;
+    const preferredTarget = preferred?.capabilities.targetLanguages.find(
+      (language) => language.code === settings?.defaultTargetLanguage,
+    )?.code ?? preferred?.capabilities.targetLanguages[0]?.code ?? "";
+    setActiveCommandId(null);
+    setCommandMenuDismissed(true);
+    setSelectedCommandId(null);
+    setTranslationMode(true);
+    setTranslationProvider(preferred?.provider ?? null);
+    setTranslationTargetLanguage(preferredTarget);
+    if (eligibleTranslationProviderConfigs.length === 0) {
+      setNotice("请先在设置 > AI > 翻译配置中启用一个测试成功的供应商。");
+    } else {
+      setNotice(null);
+    }
+  };
+
   const selectComposerCommand = (command: ComposerCommandDefinition) => {
+    if (command.id === "translation") {
+      selectTranslationMode();
+      setInput("");
+      return;
+    }
+    setTranslationMode(false);
     setActiveCommandId(command.id);
     setCommandMenuDismissed(false);
     setSelectedCommandId(null);
@@ -1394,12 +1486,13 @@ export function AiChatPage() {
         return;
       }
     }
-    if (activeCommand && !input && event.key === "Backspace") {
+    if ((activeCommand || translationMode) && !input && event.key === "Backspace") {
       event.preventDefault();
       setActiveCommandId(null);
+      setTranslationMode(false);
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey && !isGenerating) {
+    if (event.key === "Enter" && !event.shiftKey && !isGenerating && !translating) {
       event.preventDefault();
       event.currentTarget.form?.requestSubmit();
     }
@@ -1407,6 +1500,74 @@ export function AiChatPage() {
 
   const send = async (event: FormEvent) => {
     event.preventDefault();
+    if (translationMode) {
+      if (!selected) {
+        void createSession(null);
+        setNotice("正在创建会话，请稍后再次翻译。");
+        return;
+      }
+      const provider = eligibleTranslationProviderConfigs.find(
+        (candidate) => candidate.provider === translationProvider,
+      );
+      const content = input.trim();
+      if (!provider) {
+        setNotice("没有可用的翻译供应商，请先完成配置、测试并启用供应商。");
+        return;
+      }
+      if (!translationTargetLanguage) {
+        setNotice("请选择目标语言。");
+        return;
+      }
+      if (!content) return;
+      if ([...content].length > provider.capabilities.maxTextLength) {
+        setNotice(
+          `原文超过${translationProviderLabel(provider.provider)}的单次最大长度 ${provider.capabilities.maxTextLength} 个字符。`,
+        );
+        return;
+      }
+      setTranslating(true);
+      setNotice(null);
+      setInput("");
+      keepConversationAtBottomAfterSend(conversationScrollContextRef.current);
+      let userMessageStored = false;
+      try {
+        await appendTranslationExchange(
+          {
+            appendMessage: (request) => commandData(commands.appendAiChatMessage(request)),
+            translateText: (request) => commandData(commands.translateText(request)),
+          },
+          {
+            conversationId: selected.id,
+            provider: provider.provider,
+            targetLanguage: translationTargetLanguage,
+            text: content,
+          },
+          (message) => {
+            if (message.role === "user") userMessageStored = true;
+            appendCachedMessages(queryClient, selected.id, [message]);
+            setSessions((current) =>
+              current.map((session) =>
+                session.id === selected.id
+                  ? {
+                      ...session,
+                      messageCount: Math.max(session.messageCount, message.sequence + 1),
+                      updatedAt: message.updatedAt,
+                    }
+                  : session,
+              ),
+            );
+          },
+        );
+      } catch (error) {
+        if (!userMessageStored) {
+          setInput(content);
+        }
+        setNotice(errorMessage(error));
+      } finally {
+        setTranslating(false);
+      }
+      return;
+    }
     if (!selected || isGenerating || isUploading) {
       if (!selected) void createSession(null);
       return;
@@ -1464,6 +1625,7 @@ export function AiChatPage() {
     setStartingConversationId(selected.id);
     setInput("");
     setActiveCommandId(null);
+    setTranslationMode(false);
     clearDraftAttachments(false);
     setNotice(null);
     keepConversationAtBottomAfterSend(conversationScrollContextRef.current);
@@ -1606,6 +1768,11 @@ export function AiChatPage() {
       commandMenuOpen && activeComposerSurface === surface;
     const commandMenuListId = `ai-chat-command-menu-list-${surface}`;
     const surfaceFileInputRef = primaryFileInputRef;
+    const selectedTranslationConfig = eligibleTranslationProviderConfigs.find(
+      (provider) => provider.provider === translationProvider,
+    ) ?? null;
+    const translationTargetLanguages =
+      selectedTranslationConfig?.capabilities.targetLanguages ?? [];
     return (
       <form
         className="ai-chat-composer"
@@ -1670,10 +1837,19 @@ export function AiChatPage() {
           selectedId={selectedCommandId}
         >
           <div className="ai-chat-composer__input">
-            {activeCommand && (
+            {(activeCommand || translationMode) && (
               <span className="ai-chat-command-token">
-                <ComposerCommandIcon id={activeCommand.id} />
-                {activeCommand.label}
+                {translationMode ? (
+                  <>
+                    <Languages aria-hidden="true" size={18} />
+                    翻译
+                  </>
+                ) : activeCommand ? (
+                  <>
+                    <ComposerCommandIcon id={activeCommand.id} />
+                    {activeCommand.label}
+                  </>
+                ) : null}
               </span>
             )}
             <textarea
@@ -1688,7 +1864,9 @@ export function AiChatPage() {
                 setInput(event.target.value);
                 setCommandMenuDismissed(false);
               }}
-              placeholder={activeCommand
+              placeholder={translationMode
+                ? "输入需要翻译的原文…"
+                : activeCommand
                 ? isImageCommand && attachments.length > 0
                   ? "描述你想如何修改这些图片…"
                   : activeCommand.promptPlaceholder
@@ -1708,6 +1886,7 @@ export function AiChatPage() {
               disabled={
                 activeCommand?.allowsAttachments === false ||
                 isGenerating ||
+                translating ||
                 isUploading ||
                 attachments.length >= maxAttachments ||
                 attachmentBytes >= maxAttachmentBytes
@@ -1726,8 +1905,78 @@ export function AiChatPage() {
                 : "image/png,image/jpeg,image/webp,image/gif,text/plain,text/markdown,application/json"}
               onChange={(event) => void changeAttachments(event)}
             />
-            <div className="ai-chat-model">
-              {isImageCommand ? (
+            <div className={translationMode ? "ai-chat-translation-controls" : "ai-chat-model"}>
+              {translationMode ? (
+                <>
+                  <Select
+                    disabled={isGenerating || translating || eligibleTranslationProviderConfigs.length === 0}
+                    {...(translationProvider ? { value: translationProvider } : {})}
+                    onValueChange={(value) => {
+                      const provider = value as TranslationProviderKind;
+                      const config = eligibleTranslationProviderConfigs.find(
+                        (candidate) => candidate.provider === provider,
+                      );
+                      setTranslationProvider(provider);
+                      if (
+                        config
+                        && !config.capabilities.targetLanguages.some(
+                          (language) => language.code === translationTargetLanguage,
+                        )
+                      ) {
+                        const defaultTarget = translationSettingsQuery.data?.defaultTargetLanguage;
+                        setTranslationTargetLanguage(
+                          config.capabilities.targetLanguages.find(
+                            (language) => language.code === defaultTarget,
+                          )?.code
+                            ?? config.capabilities.targetLanguages[0]?.code
+                            ?? "",
+                        );
+                      }
+                    }}
+                  >
+                    <SelectTrigger
+                      aria-label="翻译供应商"
+                      className="ai-chat-translation-select"
+                      size="sm"
+                      title={
+                        selectedTranslationConfig
+                          ? `${translationProviderLabel(selectedTranslationConfig.provider)}；自动检测${selectedTranslationConfig.capabilities.supportsAutoDetect ? "可用" : "不可用"}`
+                          : "没有已启用且配置成功的翻译供应商"
+                      }
+                    >
+                      <SelectValue placeholder="选择供应商" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {eligibleTranslationProviderConfigs.map((provider) => (
+                        <SelectItem key={provider.provider} value={provider.provider}>
+                          {translationProviderLabel(provider.provider)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Select
+                    disabled={isGenerating || translating || translationTargetLanguages.length === 0}
+                    {...(translationTargetLanguage ? { value: translationTargetLanguage } : {})}
+                    onValueChange={setTranslationTargetLanguage}
+                  >
+                    <SelectTrigger
+                      aria-label="目标语言"
+                      className="ai-chat-translation-select"
+                      size="sm"
+                      title="目标语言"
+                    >
+                      <SelectValue placeholder="目标语言" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {translationTargetLanguages.map((language) => (
+                        <SelectItem key={language.code} value={language.code}>
+                          {language.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </>
+              ) : isImageCommand ? (
                 <button
                   disabled
                   type="button"
@@ -1831,7 +2080,7 @@ export function AiChatPage() {
                 </ModelSelector>
               )}
             </div>
-            {isImageCommand ? (
+            {translationMode ? null : isImageCommand ? (
               <ComposerParameterControls
                 controls={imageGenerationControls}
                 selectedItemIds={(control) => selectedImageGenerationOption(
@@ -1873,7 +2122,7 @@ export function AiChatPage() {
                 }}
               />
             )}
-            {!isImageCommand && model?.config.builtInTools.map((tool) => (
+            {!translationMode && !isImageCommand && model?.config.builtInTools.map((tool) => (
               <span className="ai-chat-tool" key={tool}>
                 {tool === "webSearch" ? <Globe2 size={13} /> : <Code2 size={13} />}
                 {toolLabel(tool)}
@@ -1881,7 +2130,7 @@ export function AiChatPage() {
             ))}
           </div>
           <div className="ai-chat-composer__actions">
-            {!isImageCommand && (
+            {!translationMode && !isImageCommand && (
               <Context
                 maxTokens={contextLimit}
                 trimmedTurns={usageMessage?.usage.trimmedTurns}
@@ -1913,8 +2162,11 @@ export function AiChatPage() {
               <button
                 className="ai-chat-send"
                 type="submit"
+                aria-label={translationMode ? "翻译原文" : "发送消息"}
                 disabled={
-                  (isImageCommand
+                  (translationMode
+                    ? !translationProvider || !translationTargetLanguage || !input.trim()
+                    : isImageCommand
                     ? !imageModel || !input.trim()
                     : !model || (
                       !input.trim()
@@ -1922,6 +2174,7 @@ export function AiChatPage() {
                       && activeCommand?.id !== "webSearch"
                     )) ||
                   isUploading ||
+                  translating ||
                   attachmentLimitExceeded ||
                   hasInvalidImageEditAttachment ||
                   hasUnsupportedImage
