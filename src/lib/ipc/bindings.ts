@@ -69,6 +69,7 @@ export const commands = {
 	updateTranslationPreferences: (request: UpdateTranslationPreferencesRequest) => typedError<TranslationSettings, AppErrorDto>(__TAURI_INVOKE("update_translation_preferences", { request })),
 	testTranslationProvider: (request: TestTranslationProviderRequest) => typedError<TranslationProviderTestResult, AppErrorDto>(__TAURI_INVOKE("test_translation_provider", { request })),
 	translateText: (request: TranslateTextRequest) => typedError<TranslationResult, AppErrorDto>(__TAURI_INVOKE("translate_text", { request })),
+	regenerateAiChatTranslation: (request: RegenerateAiChatTranslationRequest) => typedError<AiChatMessage, AppErrorDto>(__TAURI_INVOKE("regenerate_ai_chat_translation", { request })),
 	openDirectoryScope: (request: OpenDirectoryScopeRequest) => typedError<DirectoryScope, AppErrorDto>(__TAURI_INVOKE("open_directory_scope", { request })),
 	listDirectoryEntries: (request: ListDirectoryEntriesRequest) => typedError<DirectoryListing, AppErrorDto>(__TAURI_INVOKE("list_directory_entries", { request })),
 	resolveDirectoryPath: (request: ResolveDirectoryPathRequest) => typedError<DirectoryLocation, AppErrorDto>(__TAURI_INVOKE("resolve_directory_path", { request })),
@@ -212,7 +213,7 @@ export type AiChatConversationPage = {
 	hasMore: boolean,
 };
 
-export type AiChatGenerationKind = "chat" | "imageGeneration";
+export type AiChatGenerationKind = "chat" | "imageGeneration" | "translation";
 
 export type AiChatGroup = {
 	id: string,
@@ -460,6 +461,7 @@ export type AppErrorDto = {
 export type AppendAiChatMessageRequest = {
 	conversationId: string,
 	role: AiChatRole,
+	generationKind: AiChatGenerationKind,
 	content: string,
 };
 
@@ -1204,6 +1206,13 @@ export type RecentTerminalCommand = {
 export type RecordTerminalCommandRequest = {
 	shellKind: ShellKind,
 	command: string,
+};
+
+export type RegenerateAiChatTranslationRequest = {
+	conversationId: string,
+	assistantMessageId: string,
+	provider: TranslationProviderKind,
+	targetLanguage: string,
 };
 
 export type RemoteAiModel = {

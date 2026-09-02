@@ -4,8 +4,13 @@ import type {
   AiChatMessage,
   AiChatRole,
   AppendAiChatMessageRequest,
+  TranslationProviderConfig,
+  TranslationProviderKind,
 } from "../../lib/ipc/bindings";
-import { appendTranslationExchange } from "./translation-conversation";
+import {
+  appendTranslationExchange,
+  resolveTranslationRegenerationConfig,
+} from "./translation-conversation";
 
 function message(role: AiChatRole, content: string, sequence: number): AiChatMessage {
   return {
@@ -14,7 +19,7 @@ function message(role: AiChatRole, content: string, sequence: number): AiChatMes
     sequence,
     role,
     status: "completed",
-    generationKind: "chat",
+    generationKind: "translation",
     content,
     attachments: [],
     webSearch: null,
@@ -25,6 +30,30 @@ function message(role: AiChatRole, content: string, sequence: number): AiChatMes
       trimmedTurns: 0,
     },
     createdAt: "2026-09-02T00:00:00Z",
+    updatedAt: "2026-09-02T00:00:00Z",
+  };
+}
+
+function provider(
+  value: TranslationProviderKind,
+  targetLanguages: string[],
+): TranslationProviderConfig {
+  return {
+    provider: value,
+    enabled: true,
+    configured: true,
+    configurationStatus: "ready",
+    credentialFields: [],
+    capabilities: {
+      supportsAutoDetect: true,
+      sourceLanguages: [],
+      targetLanguages: targetLanguages.map((code) => ({ code, label: code })),
+      maxTextLength: 5_000,
+    },
+    testStatus: "success",
+    lastTestedAt: null,
+    lastTestLatencyMs: null,
+    lastTestError: null,
     updatedAt: "2026-09-02T00:00:00Z",
   };
 }
@@ -69,6 +98,7 @@ describe("translation conversation", () => {
     expect(appendMessage).toHaveBeenLastCalledWith({
       conversationId: "conversation-1",
       role: "assistant",
+      generationKind: "translation",
       content: "Hello",
     });
   });
@@ -93,5 +123,25 @@ describe("translation conversation", () => {
       ),
     ).rejects.toThrow("translation failed");
     expect(stored.map((item) => item.role)).toEqual(["user"]);
+  });
+
+  it("regenerates with the current provider and target when they remain available", () => {
+    expect(resolveTranslationRegenerationConfig(
+      [provider("baidu", ["zh-Hans", "en"]), provider("youdao", ["ja", "en"])],
+      "youdao",
+      "ja",
+      "baidu",
+      "zh-Hans",
+    )).toEqual({ provider: "youdao", targetLanguage: "ja" });
+  });
+
+  it("falls back to the default provider and target when the current selection is unavailable", () => {
+    expect(resolveTranslationRegenerationConfig(
+      [provider("baidu", ["zh-Hans", "en"])],
+      "youdao",
+      "ja",
+      "baidu",
+      "en",
+    )).toEqual({ provider: "baidu", targetLanguage: "en" });
   });
 });

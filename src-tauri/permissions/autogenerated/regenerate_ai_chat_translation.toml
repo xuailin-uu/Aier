@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-regenerate-ai-chat-translation"
+description = "Enables the regenerate_ai_chat_translation command without any pre-configured scope."
+commands.allow = ["regenerate_ai_chat_translation"]
+
+[[permission]]
+identifier = "deny-regenerate-ai-chat-translation"
+description = "Denies the regenerate_ai_chat_translation command without any pre-configured scope."
+commands.deny = ["regenerate_ai_chat_translation"]

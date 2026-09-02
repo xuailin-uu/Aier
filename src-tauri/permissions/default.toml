@@ -51,6 +51,7 @@ permissions = [
   "allow-update-translation-preferences",
   "allow-test-translation-provider",
   "allow-translate-text",
+  "allow-regenerate-ai-chat-translation",
   "allow-open-directory-scope",
   "allow-list-directory-entries",
   "allow-resolve-directory-path",

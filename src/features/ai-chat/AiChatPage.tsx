@@ -40,6 +40,7 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
+import { toast } from "sonner";
 
 import {
   ResizableHandle,
@@ -150,7 +151,10 @@ import {
 } from "./image-generation-options";
 import { restoreConversationId } from "./sidebar-model";
 import { useAiChatSidebarStore } from "./sidebar-store";
-import { appendTranslationExchange } from "./translation-conversation";
+import {
+  appendTranslationExchange,
+  resolveTranslationRegenerationConfig,
+} from "./translation-conversation";
 import { AppCommandError, commandData, errorMessage } from "../local-terminal/ipc";
 import {
   commands,
@@ -458,6 +462,8 @@ export function AiChatPage() {
     useState<TranslationProviderKind | null>(null);
   const [translationTargetLanguage, setTranslationTargetLanguage] = useState("");
   const [translating, setTranslating] = useState(false);
+  const [regeneratingTranslationMessageId, setRegeneratingTranslationMessageId] =
+    useState<string | null>(null);
   const [commandMenuDismissed, setCommandMenuDismissed] = useState(false);
   const [selectedCommandId, setSelectedCommandId] = useState<ComposerCommandId | null>(null);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
@@ -490,6 +496,7 @@ export function AiChatPage() {
   const pendingRef = useRef<Record<string, PendingMessage>>({});
   const pendingStopConversationIdsRef = useRef<Set<string>>(new Set());
   const stoppedTaskIdsRef = useRef<Set<string>>(new Set());
+  const regeneratingMessageIdsRef = useRef<Set<string>>(new Set());
   const activeTasksRef = useRef<Record<string, AiChatTask>>({});
   const conversationPageLoadingRef = useRef(false);
   const pendingTextUpdatesRef = useRef<Map<string, PendingTextUpdate>>(new Map());
@@ -690,6 +697,7 @@ export function AiChatPage() {
         streamRenderFrameRef.current = null;
       }
       pendingTextUpdatesRef.current.clear();
+      regeneratingMessageIdsRef.current.clear();
       if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
       for (const attachment of attachmentsRef.current) {
         discardedDraftsRef.current.add(attachment.localId);
@@ -768,7 +776,7 @@ export function AiChatPage() {
   const settleCancelledTask = useCallback((
     conversationId: string,
     taskId?: string,
-    _assistantMessageId?: string,
+    assistantMessageId?: string,
   ) => {
     if (taskId) {
       stoppedTaskIdsRef.current.add(taskId);
@@ -776,6 +784,11 @@ export function AiChatPage() {
         const oldest = stoppedTaskIdsRef.current.values().next().value;
         if (oldest) stoppedTaskIdsRef.current.delete(oldest);
       }
+    }
+    const settledAssistantMessageId = assistantMessageId
+      ?? activeTasksRef.current[conversationId]?.assistantMessageId;
+    if (settledAssistantMessageId) {
+      regeneratingMessageIdsRef.current.delete(settledAssistantMessageId);
     }
     pendingTextUpdatesRef.current.delete(conversationId);
     delete pendingRef.current[conversationId];
@@ -958,6 +971,7 @@ export function AiChatPage() {
     }
     if (payload.type === "completed" || payload.type === "cancelled") {
       if (activeTasksRef.current[conversationId]?.taskId !== event.taskId) return;
+      const wasRegeneration = regeneratingMessageIdsRef.current.delete(payload.message.id);
       pendingTextUpdatesRef.current.delete(conversationId);
       pendingStopConversationIdsRef.current.delete(conversationId);
       upsertCachedMessage(queryClient, conversationId, payload.message);
@@ -973,6 +987,9 @@ export function AiChatPage() {
       );
       delete pendingRef.current[conversationId];
       releaseActiveTask(conversationId);
+      if (payload.type === "completed" && wasRegeneration) {
+        toast.success("已重新生成");
+      }
       return;
     }
     if (payload.type === "failed") {
@@ -981,6 +998,9 @@ export function AiChatPage() {
       pendingStopConversationIdsRef.current.delete(conversationId);
       setNotice(payload.message);
       const failedAssistantId = activeTasksRef.current[conversationId]?.assistantMessageId;
+      if (failedAssistantId) {
+        regeneratingMessageIdsRef.current.delete(failedAssistantId);
+      }
       mapCachedMessages(queryClient, conversationId, (message) =>
         message.id === failedAssistantId ? { ...message, status: "failed" } : message,
       );
@@ -1354,16 +1374,65 @@ export function AiChatPage() {
   };
 
   const regenerateMessage = async (message: AiChatMessage) => {
+    if (message.generationKind === "translation") {
+      if (
+        !selected ||
+        isGenerating ||
+        translating ||
+        message.role !== "assistant"
+      ) return;
+      const settings = translationSettingsQuery.data;
+      const config = resolveTranslationRegenerationConfig(
+        eligibleTranslationProviderConfigs,
+        translationProvider,
+        translationTargetLanguage,
+        settings?.defaultProvider ?? null,
+        settings?.defaultTargetLanguage ?? "",
+      );
+      if (!config) {
+        setNotice("没有可用的翻译供应商，请先完成配置、测试并启用供应商。");
+        return;
+      }
+      setTranslating(true);
+      setRegeneratingTranslationMessageId(message.id);
+      setNotice(null);
+      try {
+        const updated = await commandData(
+          commands.regenerateAiChatTranslation({
+            conversationId: selected.id,
+            assistantMessageId: message.id,
+            provider: config.provider,
+            targetLanguage: config.targetLanguage,
+          }),
+        );
+        upsertCachedMessage(queryClient, selected.id, updated);
+        setSessions((current) =>
+          current.map((session) =>
+            session.id === selected.id
+              ? { ...session, updatedAt: updated.updatedAt }
+              : session,
+          ),
+        );
+        toast.success("已重新生成");
+      } catch (error) {
+        setNotice(errorMessage(error));
+      } finally {
+        setTranslating(false);
+        setRegeneratingTranslationMessageId(null);
+      }
+      return;
+    }
+    const generationKind = message.generationKind;
     if (
       !selected ||
-      !model ||
       isGenerating ||
       message.role !== "assistant" ||
-      message.generationKind !== "chat"
+      (generationKind === "chat" ? !model : !imageModel)
     ) return;
     const original = message;
     const channel = new Channel<AiChatStreamEvent>();
     channel.onmessage = handleStreamEvent;
+    regeneratingMessageIdsRef.current.add(message.id);
     setStartingConversationId(selected.id);
     setNotice(null);
     mapCachedMessages(queryClient, selected.id, (candidate) =>
@@ -1371,9 +1440,10 @@ export function AiChatPage() {
         ? {
             ...candidate,
             content: "",
+            attachments: generationKind === "imageGeneration" ? [] : candidate.attachments,
             status: "streaming",
             usage: emptyUsage(),
-            webSearch: message.webSearch
+            webSearch: generationKind === "chat" && message.webSearch
               ? { query: message.webSearch.query, status: "searching", results: [] }
               : null,
           }
@@ -1385,10 +1455,14 @@ export function AiChatPage() {
         content: "",
         attachmentIds: [],
         regenerateAssistantMessageId: message.id,
-        webSearchEnabled: message.webSearch !== null,
-        generationKind: "chat",
-        extraBodySelections: buildExtraBodySelections(extraBodyControls, extraBodySelectionState),
-        imageGenerationOptions: null,
+        webSearchEnabled: generationKind === "chat" && message.webSearch !== null,
+        generationKind,
+        extraBodySelections: generationKind === "chat"
+          ? buildExtraBodySelections(extraBodyControls, extraBodySelectionState)
+          : [],
+        imageGenerationOptions: generationKind === "imageGeneration"
+          ? imageGenerationOptions
+          : null,
       }, channel));
       if (!stoppedTaskIdsRef.current.has(task.taskId)) {
         activeTasksRef.current = { ...activeTasksRef.current, [selected.id]: task };
@@ -1406,6 +1480,7 @@ export function AiChatPage() {
           });
       }
     } catch (error) {
+      regeneratingMessageIdsRef.current.delete(message.id);
       setStartingConversationId(null);
       pendingStopConversationIdsRef.current.delete(selected.id);
       if (isCancellationError(error)) {
@@ -2368,14 +2443,29 @@ export function AiChatPage() {
                             <MessageAction
                               disabled={
                                 isGenerating ||
-                                !message.content ||
-                                message.generationKind !== "chat"
+                                translating ||
+                                (message.generationKind === "imageGeneration"
+                                  ? message.attachments.length === 0
+                                  : !message.content)
                               }
-                              label="重新生成消息"
+                              label={message.generationKind === "translation"
+                                ? "重新翻译消息"
+                                : message.generationKind === "imageGeneration"
+                                  ? "重新生成图片"
+                                  : "重新生成消息"}
                               onClick={() => void regenerateMessage(message)}
-                              tooltip="重新生成"
+                              tooltip={message.generationKind === "translation"
+                                ? "重新翻译"
+                                : message.generationKind === "imageGeneration"
+                                  ? "重新生图"
+                                  : "重新生成"}
                             >
-                              <RotateCcw size={14} />
+                              <RotateCcw
+                                className={regeneratingTranslationMessageId === message.id
+                                  ? "is-spinning"
+                                  : undefined}
+                                size={14}
+                              />
                             </MessageAction>
                           )}
                         </MessageActions>
@@ -2386,8 +2476,8 @@ export function AiChatPage() {
                               本次回复已终止
                             </small>
                           )}
-                          <time dateTime={message.createdAt}>
-                            {formatMessageDateTime(message.createdAt)}
+                          <time dateTime={message.updatedAt}>
+                            {formatMessageDateTime(message.updatedAt)}
                           </time>
                         </div>
                       </MessageToolbar>

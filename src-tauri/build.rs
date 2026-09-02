@@ -53,6 +53,7 @@ fn main() {
         "update_translation_preferences",
         "test_translation_provider",
         "translate_text",
+        "regenerate_ai_chat_translation",
         "open_directory_scope",
         "list_directory_entries",
         "resolve_directory_path",

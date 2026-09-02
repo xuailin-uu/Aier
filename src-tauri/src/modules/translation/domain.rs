@@ -273,6 +273,15 @@ pub struct TranslateTextRequest {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RegenerateAiChatTranslationRequest {
+    pub conversation_id: String,
+    pub assistant_message_id: String,
+    pub provider: TranslationProviderKind,
+    pub target_language: String,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TranslationProviderTestResult {

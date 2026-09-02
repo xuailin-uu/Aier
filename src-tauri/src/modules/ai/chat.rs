@@ -153,6 +153,7 @@ pub enum AiChatGenerationKind {
     #[default]
     Chat,
     ImageGeneration,
+    Translation,
 }
 
 impl AiChatGenerationKind {
@@ -160,6 +161,7 @@ impl AiChatGenerationKind {
         match self {
             Self::Chat => "chat",
             Self::ImageGeneration => "imageGeneration",
+            Self::Translation => "translation",
         }
     }
 
@@ -167,6 +169,7 @@ impl AiChatGenerationKind {
         match value {
             "chat" => Ok(Self::Chat),
             "imageGeneration" => Ok(Self::ImageGeneration),
+            "translation" => Ok(Self::Translation),
             _ => Err(AppErrorDto::new("ai.chat_invalid_data", "消息生成类型无效")),
         }
     }
@@ -452,6 +455,7 @@ pub struct AiChatMessagePage {
 pub struct AppendAiChatMessageRequest {
     pub conversation_id: String,
     pub role: AiChatRole,
+    pub generation_kind: AiChatGenerationKind,
     pub content: String,
 }
 
@@ -1160,6 +1164,12 @@ impl AiChatService {
         &self,
         request: AppendAiChatMessageRequest,
     ) -> AppResult<AiChatMessage> {
+        if request.generation_kind == AiChatGenerationKind::ImageGeneration {
+            return Err(AppErrorDto::new(
+                "ai.chat_invalid_generation_kind",
+                "生图消息只能由生图任务创建",
+            ));
+        }
         let limit = if matches!(request.role, AiChatRole::Assistant) {
             MAX_ASSISTANT_MESSAGE_BYTES
         } else {
@@ -1169,10 +1179,86 @@ impl AiChatService {
         self.insert_message(
             &request.conversation_id,
             request.role,
+            request.generation_kind,
             &request.content,
             "completed",
         )
         .await
+    }
+
+    pub async fn translation_regeneration_source(
+        &self,
+        conversation_id: &str,
+        assistant_id: &str,
+    ) -> AppResult<String> {
+        let content = sqlx::query_scalar(
+            "SELECT u.content FROM ai_chat_messages a \
+             JOIN ai_chat_messages u ON u.conversation_id = a.conversation_id \
+               AND u.sequence = a.sequence - 1 AND u.role = 'user' \
+               AND u.generation_kind = 'translation' \
+             WHERE a.id = ? AND a.conversation_id = ? AND a.role = 'assistant' \
+               AND a.generation_kind = 'translation' \
+               AND a.sequence = (SELECT MAX(sequence) FROM ai_chat_messages WHERE conversation_id = ?)",
+        )
+        .bind(assistant_id)
+        .bind(conversation_id)
+        .bind(conversation_id)
+        .fetch_optional(self.pool()?)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取待重新翻译的消息")?
+        .ok_or_else(|| {
+            AppErrorDto::new(
+                "ai.translation_regeneration_not_latest",
+                "只能重新翻译会话中的最后一条翻译结果",
+            )
+        })?;
+        Ok(content)
+    }
+
+    pub async fn complete_translation_regeneration(
+        &self,
+        conversation_id: &str,
+        assistant_id: &str,
+        content: &str,
+    ) -> AppResult<AiChatMessage> {
+        validate_message(content, MAX_ASSISTANT_MESSAGE_BYTES)?;
+        let mut transaction = self
+            .pool()?
+            .begin()
+            .await
+            .app_error("ai.chat_write_failed", "无法开始保存重新翻译结果")?;
+        let now = Utc::now().to_rfc3339();
+        let result = sqlx::query(
+            "UPDATE ai_chat_messages SET content = ?, status = 'completed', updated_at = ? \
+             WHERE id = ? AND conversation_id = ? AND role = 'assistant' \
+               AND generation_kind = 'translation' \
+               AND sequence = (SELECT MAX(sequence) FROM ai_chat_messages WHERE conversation_id = ?)",
+        )
+        .bind(content)
+        .bind(&now)
+        .bind(assistant_id)
+        .bind(conversation_id)
+        .bind(conversation_id)
+        .execute(&mut *transaction)
+        .await
+        .app_error("ai.chat_write_failed", "无法保存重新翻译结果")?;
+        if result.rows_affected() == 0 {
+            return Err(AppErrorDto::new(
+                "ai.translation_regeneration_not_latest",
+                "只能重新翻译会话中的最后一条翻译结果",
+            ));
+        }
+        sqlx::query("UPDATE ai_chat_conversations SET updated_at = ? WHERE id = ?")
+            .bind(&now)
+            .bind(conversation_id)
+            .execute(&mut *transaction)
+            .await
+            .app_error("ai.chat_write_failed", "无法更新会话")?;
+        transaction
+            .commit()
+            .await
+            .app_error("ai.chat_write_failed", "无法提交重新翻译结果")?;
+        self.message(assistant_id).await
     }
 
     pub async fn upload_attachment(
@@ -1380,6 +1466,12 @@ impl AiChatService {
         request: StartAiChatGenerationRequest,
         channel: Channel<AiChatStreamEvent>,
     ) -> AppResult<AiChatTask> {
+        if request.generation_kind == AiChatGenerationKind::Translation {
+            return Err(AppErrorDto::new(
+                "ai.translation_invalid_request",
+                "翻译消息不能通过模型生成任务创建",
+            ));
+        }
         let image_generation_options =
             if request.generation_kind == AiChatGenerationKind::ImageGeneration {
                 request
@@ -1396,16 +1488,22 @@ impl AiChatService {
                 AiImageGenerationOptions::default()
             };
         if request.generation_kind == AiChatGenerationKind::ImageGeneration {
-            if request.web_search_enabled
-                || request.regenerate_assistant_message_id.is_some()
-                || !request.extra_body_selections.is_empty()
-            {
+            if request.web_search_enabled || !request.extra_body_selections.is_empty() {
                 return Err(AppErrorDto::new(
                     "ai.image_invalid_request",
-                    "生图命令不支持联网搜索、重新生成或对话扩展参数",
+                    "生图命令不支持联网搜索或对话扩展参数",
                 ));
             }
-            validate_message(&request.content, MAX_USER_MESSAGE_BYTES)?;
+            if request.regenerate_assistant_message_id.is_some() {
+                if !request.content.trim().is_empty() || !request.attachment_ids.is_empty() {
+                    return Err(AppErrorDto::new(
+                        "ai.image_invalid_regeneration",
+                        "重新生图不能同时提交新消息或附件",
+                    ));
+                }
+            } else {
+                validate_message(&request.content, MAX_USER_MESSAGE_BYTES)?;
+            }
         } else if request.regenerate_assistant_message_id.is_some() {
             if !request.content.trim().is_empty() || !request.attachment_ids.is_empty() {
                 return Err(AppErrorDto::new(
@@ -1450,6 +1548,12 @@ impl AiChatService {
                     }
                     Err(error) => return Err(error),
                 },
+                AiChatGenerationKind::Translation => {
+                    return Err(AppErrorDto::new(
+                        "ai.translation_invalid_request",
+                        "翻译消息不能通过模型生成任务创建",
+                    ));
+                }
             };
             let attachments = if request.regenerate_assistant_message_id.is_some() {
                 Vec::new()
@@ -1498,8 +1602,12 @@ impl AiChatService {
         .await?;
         let (user, assistant) = cancellable_chat_start(&startup_cancellation, async {
             if let Some(assistant_id) = request.regenerate_assistant_message_id.as_deref() {
-                self.prepare_regeneration_message(&request.conversation_id, assistant_id)
-                    .await
+                self.prepare_regeneration_message(
+                    &request.conversation_id,
+                    assistant_id,
+                    request.generation_kind,
+                )
+                .await
             } else {
                 self.create_generation_messages(&request, &attachments)
                     .await
@@ -2820,7 +2928,15 @@ impl AiChatService {
         &self,
         conversation_id: &str,
         assistant_id: &str,
+        generation_kind: AiChatGenerationKind,
     ) -> AppResult<(AiChatMessage, AiChatMessage)> {
+        if generation_kind == AiChatGenerationKind::Translation {
+            return Err(AppErrorDto::new(
+                "ai.translation_invalid_request",
+                "翻译结果必须通过翻译服务重新生成",
+            ));
+        }
+        let _attachment_guard = self.inner.attachment_lock.lock().await;
         let mut transaction = self
             .pool()?
             .begin()
@@ -2830,12 +2946,15 @@ impl AiChatService {
             "SELECT u.id AS user_id FROM ai_chat_messages a \
              JOIN ai_chat_messages u ON u.conversation_id = a.conversation_id \
                AND u.sequence = a.sequence - 1 AND u.role = 'user' \
+               AND u.generation_kind = ? \
              WHERE a.id = ? AND a.conversation_id = ? AND a.role = 'assistant' \
-               AND a.generation_kind = 'chat' \
+               AND a.generation_kind = ? \
                AND a.sequence = (SELECT MAX(sequence) FROM ai_chat_messages WHERE conversation_id = ?)",
         )
+        .bind(generation_kind.key())
         .bind(assistant_id)
         .bind(conversation_id)
+        .bind(generation_kind.key())
         .bind(conversation_id)
         .fetch_optional(&mut *transaction)
         .await
@@ -2849,6 +2968,24 @@ impl AiChatService {
         let user_id: String = row
             .try_get("user_id")
             .app_error("ai.chat_invalid_data", "聊天记录无效")?;
+        let generated_storage_keys: Vec<String> = if generation_kind
+            == AiChatGenerationKind::ImageGeneration
+        {
+            sqlx::query_scalar("SELECT storage_key FROM ai_chat_attachments WHERE message_id = ?")
+                .bind(assistant_id)
+                .fetch_all(&mut *transaction)
+                .await
+                .app_error("ai.chat_read_failed", "无法读取待替换的生成图片")?
+        } else {
+            Vec::new()
+        };
+        if generation_kind == AiChatGenerationKind::ImageGeneration {
+            sqlx::query("DELETE FROM ai_chat_attachments WHERE message_id = ?")
+                .bind(assistant_id)
+                .execute(&mut *transaction)
+                .await
+                .app_error("ai.chat_write_failed", "无法移除待替换的生成图片")?;
+        }
         let now = Utc::now().to_rfc3339();
         sqlx::query(
             "UPDATE ai_chat_messages SET status = 'streaming', content = '', model_snapshot = NULL, \
@@ -2870,6 +3007,14 @@ impl AiChatService {
             .commit()
             .await
             .app_error("ai.chat_write_failed", "无法提交重新生成任务")?;
+        for storage_key in generated_storage_keys {
+            if let Ok(path) = self.attachment_path(&storage_key)
+                && let Err(error) = tokio::fs::remove_file(path).await
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(%error, "failed to remove replaced generated image");
+            }
+        }
         Ok((
             self.message(&user_id).await?,
             self.message(assistant_id).await?,
@@ -2880,6 +3025,7 @@ impl AiChatService {
         &self,
         conversation_id: &str,
         role: AiChatRole,
+        generation_kind: AiChatGenerationKind,
         content: &str,
         status: &str,
     ) -> AppResult<AiChatMessage> {
@@ -2898,8 +3044,8 @@ impl AiChatService {
         }
         let now = Utc::now().to_rfc3339();
         let id = uuid::Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO ai_chat_messages(id,conversation_id,sequence,role,status,content,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)")
-            .bind(&id).bind(conversation_id).bind(count).bind(role.key()).bind(status).bind(content).bind(&now).bind(&now)
+        sqlx::query("INSERT INTO ai_chat_messages(id,conversation_id,sequence,role,status,generation_kind,content,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)")
+            .bind(&id).bind(conversation_id).bind(count).bind(role.key()).bind(status).bind(generation_kind.key()).bind(content).bind(&now).bind(&now)
             .execute(self.pool()?).await.app_error("ai.chat_write_failed", "无法保存消息")?;
         sqlx::query("UPDATE ai_chat_conversations SET updated_at=? WHERE id=?")
             .bind(&now)
@@ -4194,7 +4340,13 @@ mod tests {
             .await
             .expect("create conversation");
         let message = service
-            .insert_message(&conversation.id, AiChatRole::Assistant, "", "streaming")
+            .insert_message(
+                &conversation.id,
+                AiChatRole::Assistant,
+                AiChatGenerationKind::Chat,
+                "",
+                "streaming",
+            )
             .await
             .expect("create streaming message");
         service
@@ -4740,6 +4892,77 @@ mod tests {
         assert_eq!(indexed_message_bytes, 32_768);
     }
 
+    #[tokio::test]
+    async fn translation_message_migration_backfills_legacy_exchanges_and_preserves_search() {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(":memory:")
+            .foreign_keys(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("connect sqlite");
+        for migration in [
+            include_str!("../../../migrations/0003_ai_chat.sql"),
+            include_str!("../../../migrations/0004_ai_chat_search.sql"),
+            include_str!("../../../migrations/0009_ai_chat_image_generation.sql"),
+            include_str!("../../../migrations/0012_ai_chat_web_search.sql"),
+        ] {
+            sqlx::raw_sql(migration)
+                .execute(&pool)
+                .await
+                .expect("apply legacy chat schema");
+        }
+        sqlx::query(
+            "INSERT INTO ai_chat_conversations(\
+             id,title,title_source,is_pinned,created_at,updated_at\
+             ) VALUES('conversation-1','翻译记录','manual',0,'2026-01-01','2026-01-01')",
+        )
+        .execute(&pool)
+        .await
+        .expect("insert conversation");
+        sqlx::raw_sql(
+            "INSERT INTO ai_chat_messages(\
+             id,conversation_id,sequence,role,status,generation_kind,content,model_snapshot,created_at,updated_at\
+             ) VALUES
+             ('translation-user','conversation-1',0,'user','completed','chat','你好',NULL,'2026-01-01','2026-01-01'),
+             ('translation-assistant','conversation-1',1,'assistant','completed','chat','Hello',NULL,'2026-01-01','2026-01-01'),
+             ('chat-user','conversation-1',2,'user','completed','chat','问题',NULL,'2026-01-01','2026-01-01'),
+             ('chat-assistant','conversation-1',3,'assistant','completed','chat','回答','{}','2026-01-01','2026-01-01');",
+        )
+        .execute(&pool)
+        .await
+        .expect("insert legacy messages");
+
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/0014_ai_chat_translation_messages.sql"
+        ))
+        .execute(&pool)
+        .await
+        .expect("apply translation message migration");
+
+        let kinds: Vec<String> =
+            sqlx::query_scalar("SELECT generation_kind FROM ai_chat_messages ORDER BY sequence")
+                .fetch_all(&pool)
+                .await
+                .expect("read migrated message kinds");
+        assert_eq!(kinds, vec!["translation", "translation", "chat", "chat"]);
+        sqlx::query(
+            "UPDATE ai_chat_messages SET content='Hello again' WHERE id='translation-assistant'",
+        )
+        .execute(&pool)
+        .await
+        .expect("update migrated message");
+        let indexed: String = sqlx::query_scalar(
+            "SELECT content FROM ai_chat_search_documents \
+             WHERE document_id='message:translation-assistant'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("read migrated search document");
+        assert_eq!(indexed, "Hello again");
+    }
+
     #[test]
     fn context_trimming_rejects_an_oversized_current_message() {
         let mut messages = vec![RequestHistoryMessage {
@@ -4817,6 +5040,7 @@ mod tests {
                 .insert_message(
                     &conversations[0].id,
                     AiChatRole::User,
+                    AiChatGenerationKind::Chat,
                     &format!("消息 {index}"),
                     "completed",
                 )
@@ -5079,6 +5303,7 @@ mod tests {
             .insert_message(
                 &conversation.id,
                 AiChatRole::User,
+                AiChatGenerationKind::Chat,
                 "请再回答一次",
                 "completed",
             )
@@ -5088,6 +5313,7 @@ mod tests {
             .insert_message(
                 &conversation.id,
                 AiChatRole::Assistant,
+                AiChatGenerationKind::Chat,
                 "旧回复",
                 "completed",
             )
@@ -5095,7 +5321,11 @@ mod tests {
             .expect("insert assistant");
 
         let (regeneration_user, regeneration_assistant) = service
-            .prepare_regeneration_message(&conversation.id, &assistant.id)
+            .prepare_regeneration_message(
+                &conversation.id,
+                &assistant.id,
+                AiChatGenerationKind::Chat,
+            )
             .await
             .expect("prepare regeneration");
         let messages = service
@@ -5115,6 +5345,158 @@ mod tests {
             regeneration_assistant.status,
             AiChatMessageStatus::Streaming
         ));
+    }
+
+    #[tokio::test]
+    async fn image_regeneration_reuses_the_image_exchange_in_place() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
+        let persistence = Persistence::for_test(
+            &directory.path().join("image-regeneration.sqlite"),
+            protector,
+        )
+        .await;
+        let service = AiChatService::new(
+            &persistence,
+            directory.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+        );
+        let conversation = service
+            .create_conversation(CreateAiChatConversationRequest {
+                title: None,
+                group_id: None,
+                model_config_id: None,
+            })
+            .await
+            .expect("create conversation");
+        let user = service
+            .insert_message(
+                &conversation.id,
+                AiChatRole::User,
+                AiChatGenerationKind::ImageGeneration,
+                "一只戴帽子的猫",
+                "completed",
+            )
+            .await
+            .expect("insert image prompt");
+        let assistant = service
+            .insert_message(
+                &conversation.id,
+                AiChatRole::Assistant,
+                AiChatGenerationKind::ImageGeneration,
+                "",
+                "completed",
+            )
+            .await
+            .expect("insert image result");
+        tokio::fs::create_dir_all(&service.inner.attachment_root)
+            .await
+            .expect("create attachment directory");
+        let replaced_image_path = service
+            .attachment_path("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+            .expect("resolve generated image path");
+        tokio::fs::write(&replaced_image_path, b"old image")
+            .await
+            .expect("write generated image");
+        sqlx::query(
+            "INSERT INTO ai_chat_attachments(\
+             id,conversation_id,message_id,storage_key,file_name,media_type,byte_size,kind,state,created_at\
+             ) VALUES('generated-image',?,?,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','old.png','image/png',9,'image','attached','2026-01-01')",
+        )
+        .bind(&conversation.id)
+        .bind(&assistant.id)
+        .execute(service.pool().expect("chat database"))
+        .await
+        .expect("insert generated image metadata");
+
+        let (regeneration_user, regeneration_assistant) = service
+            .prepare_regeneration_message(
+                &conversation.id,
+                &assistant.id,
+                AiChatGenerationKind::ImageGeneration,
+            )
+            .await
+            .expect("prepare image regeneration");
+
+        assert_eq!(regeneration_user.id, user.id);
+        assert_eq!(regeneration_assistant.id, assistant.id);
+        assert_eq!(
+            regeneration_assistant.generation_kind,
+            AiChatGenerationKind::ImageGeneration
+        );
+        assert!(matches!(
+            regeneration_assistant.status,
+            AiChatMessageStatus::Streaming
+        ));
+        assert!(regeneration_assistant.attachments.is_empty());
+        assert!(!replaced_image_path.exists());
+    }
+
+    #[tokio::test]
+    async fn translation_regeneration_replaces_the_latest_result_in_place() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
+        let persistence = Persistence::for_test(
+            &directory.path().join("translation-regeneration.sqlite"),
+            protector,
+        )
+        .await;
+        let service = AiChatService::new(
+            &persistence,
+            directory.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+        );
+        let conversation = service
+            .create_conversation(CreateAiChatConversationRequest {
+                title: None,
+                group_id: None,
+                model_config_id: None,
+            })
+            .await
+            .expect("create conversation");
+        let user = service
+            .append_message(AppendAiChatMessageRequest {
+                conversation_id: conversation.id.clone(),
+                role: AiChatRole::User,
+                generation_kind: AiChatGenerationKind::Translation,
+                content: "你好".into(),
+            })
+            .await
+            .expect("append translation source");
+        let assistant = service
+            .append_message(AppendAiChatMessageRequest {
+                conversation_id: conversation.id.clone(),
+                role: AiChatRole::Assistant,
+                generation_kind: AiChatGenerationKind::Translation,
+                content: "Hello".into(),
+            })
+            .await
+            .expect("append translation result");
+
+        let source = service
+            .translation_regeneration_source(&conversation.id, &assistant.id)
+            .await
+            .expect("read translation source");
+        let updated = service
+            .complete_translation_regeneration(&conversation.id, &assistant.id, "Hello again")
+            .await
+            .expect("replace translation result");
+        let messages = service
+            .messages(ListAiChatMessagesRequest {
+                conversation_id: conversation.id,
+                before_sequence: None,
+                limit: 100,
+            })
+            .await
+            .expect("list messages");
+
+        assert_eq!(source, user.content);
+        assert_eq!(updated.id, assistant.id);
+        assert_eq!(updated.content, "Hello again");
+        assert_eq!(updated.generation_kind, AiChatGenerationKind::Translation);
+        assert_eq!(messages.items.len(), 2);
     }
 
     #[tokio::test]
@@ -5141,6 +5523,7 @@ mod tests {
             .append_message(AppendAiChatMessageRequest {
                 conversation_id: conversation.id.clone(),
                 role: AiChatRole::User,
+                generation_kind: AiChatGenerationKind::Chat,
                 content: "讨论中文异步任务以及流式通道".into(),
             })
             .await
@@ -5183,7 +5566,13 @@ mod tests {
         assert_eq!(escaped[0].id, conversation.id);
 
         let assistant = service
-            .insert_message(&conversation.id, AiChatRole::Assistant, "", "streaming")
+            .insert_message(
+                &conversation.id,
+                AiChatRole::Assistant,
+                AiChatGenerationKind::Chat,
+                "",
+                "streaming",
+            )
             .await
             .expect("insert assistant");
         service
@@ -5207,6 +5596,7 @@ mod tests {
             .append_message(AppendAiChatMessageRequest {
                 conversation_id: conversation.id.clone(),
                 role: AiChatRole::User,
+                generation_kind: AiChatGenerationKind::Chat,
                 content: long,
             })
             .await
@@ -5260,7 +5650,13 @@ mod tests {
             .await
             .expect("create conversation");
         let assistant = service
-            .insert_message(&conversation.id, AiChatRole::Assistant, "", "streaming")
+            .insert_message(
+                &conversation.id,
+                AiChatRole::Assistant,
+                AiChatGenerationKind::Chat,
+                "",
+                "streaming",
+            )
             .await
             .expect("insert streaming assistant");
         let registration = service
@@ -5585,7 +5981,13 @@ mod tests {
             .await
             .expect("create conversation");
         let assistant = service
-            .insert_message(&conversation.id, AiChatRole::Assistant, "", "streaming")
+            .insert_message(
+                &conversation.id,
+                AiChatRole::Assistant,
+                AiChatGenerationKind::Chat,
+                "",
+                "streaming",
+            )
             .await
             .expect("insert streaming assistant");
         let reservation = service
