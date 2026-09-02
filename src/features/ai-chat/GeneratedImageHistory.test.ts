@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
+  creationDateLabel,
   generatedImageHistoryQueryKey,
   generatedImagePageSize,
 } from "./GeneratedImageHistory";
@@ -12,6 +13,10 @@ import {
 const historySource = readFileSync(new URL("./GeneratedImageHistory.tsx", import.meta.url), "utf8");
 const sidebarSource = readFileSync(new URL("./AiChatSidebar.tsx", import.meta.url), "utf8");
 const appCss = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
+
+function localIso(year: number, month: number, day: number, hour: number, minute: number): string {
+  return new Date(year, month - 1, day, hour, minute).toISOString();
+}
 
 describe("我的创作", () => {
   it("在侧栏提供左对齐入口、右箭头和三张最新作品预览", () => {
@@ -40,20 +45,59 @@ describe("我的创作", () => {
 
   it("使用真实分页查询并支持日期、格式和质量筛选", () => {
     expect(generatedImageHistoryQueryKey).toEqual(["ai", "chat", "generated-images"]);
-    expect(generatedImagePageSize).toBe(12);
+    expect(generatedImagePageSize).toBe(15);
     expect(historySource).toContain("commands.listAiGeneratedImages");
     expect(historySource).toContain('type="date"');
     expect(historySource).toContain('aria-label="图片格式"');
     expect(historySource).toContain('aria-label="生成质量"');
     expect(historySource).toContain("<ElementPagination");
-    expect(historySource).toContain('layout="prev, pager, next, total"');
+    expect(historySource).toContain('layout="prev, pager, next"');
+    expect(historySource).not.toContain('layout="prev, pager, next, total"');
+    expect(appCss).not.toContain(
+      ".ai-chat-creations__pagination .el-pagination__total",
+    );
   });
 
-  it("用响应式网格替换对话正文并保留查看原对话入口", () => {
+  it("卡片和筛选器只使用生图质量选择器中的质量", () => {
+    expect(historySource).toContain("imageGenerationQualityOptions.map");
+    expect(historySource).toContain(
+      "image.quality ?? defaultImageGenerationOptions.quality",
+    );
+    expect(historySource).not.toContain("未知质量");
+    expect(historySource).not.toContain('<SelectItem value="unknown">');
+  });
+
+  it("仅显示图片，并通过右键菜单提供下载和查看会话操作", () => {
     expect(historySource).toContain('className="ai-chat-creations__grid"');
-    expect(historySource).toContain("onOpenConversation(image.conversation)");
+    expect(historySource).toContain("<ContextMenu");
+    expect(historySource).toContain("<ContextMenuTrigger asChild>");
+    expect(historySource).toContain("<ContextMenuItem disabled>");
+    expect(historySource).toContain("下载");
+    expect(historySource).toContain(
+      "<ContextMenuItem onSelect={() => onOpenConversation(image.conversation)}>",
+    );
+    expect(historySource).not.toContain('className="ai-chat-creation-card__content"');
     expect(appCss).toMatch(
       /\.ai-chat-creations__grid\s*\{[^}]*grid-template-columns:repeat\(auto-fill,minmax\(13rem,1fr\)\);/s,
+    );
+  });
+
+  it("按今天、最近七天和更早日期精简悬停时间", () => {
+    const now = new Date(2024, 11, 13, 12, 0);
+    expect(creationDateLabel(localIso(2024, 12, 13, 9, 5), now)).toBe("09:05");
+    expect(creationDateLabel(localIso(2024, 12, 12, 23, 43), now)).toBe("星期四");
+    expect(creationDateLabel(localIso(2024, 12, 6, 23, 43), now)).toBe("星期五");
+    expect(creationDateLabel(localIso(2024, 12, 5, 23, 43), now)).toBe("12月5日");
+  });
+
+  it("在图片悬停层两端使用毛玻璃信息背景", () => {
+    expect(historySource).toContain('className="ai-chat-creation-card__overlay"');
+    expect(historySource).toContain('className="ai-chat-creation-card__details"');
+    expect(appCss).toMatch(
+      /\.ai-chat-creation-card__overlay\s*\{[^}]*opacity:0;[^}]*transition:/s,
+    );
+    expect(appCss).toMatch(
+      /\.ai-chat-creation-card__overlay > time,.ai-chat-creation-card__details\s*\{[^}]*background:var\(--overlay\);[^}]*backdrop-filter:blur\(8px\) saturate\(135%\);/s,
     );
   });
 

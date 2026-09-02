@@ -13,17 +13,22 @@ export const defaultImageGenerationOptions: Required<AiImageGenerationOptions> =
   count: 1,
 };
 
+export const imageGenerationQualityOptions: Array<{
+  id: AiImageGenerationQuality;
+  label: string;
+}> = [
+  { id: "auto", label: "自动" },
+  { id: "low", label: "低" },
+  { id: "medium", label: "中" },
+  { id: "high", label: "高" },
+];
+
 export const imageGenerationControls: readonly ExtraBodyControl[] = [
   {
     controlId: "quality",
     label: "质量",
     mode: "single",
-    options: [
-      { id: "auto", label: "自动" },
-      { id: "low", label: "低" },
-      { id: "medium", label: "中" },
-      { id: "high", label: "高" },
-    ],
+    options: imageGenerationQualityOptions,
     defaultSelectedItemIds: [defaultImageGenerationOptions.quality],
   },
   {

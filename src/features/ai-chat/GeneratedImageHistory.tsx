@@ -4,6 +4,7 @@ import Skeleton from "antd/es/skeleton";
 import {
   CalendarDays,
   ChevronRight,
+  Download,
   ImageOff,
   Images,
   LoaderCircle,
@@ -22,6 +23,10 @@ import "element-theme-default/lib/icon.css";
 import "element-theme-default/lib/pagination.css";
 
 import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
   ElementPagination,
   Select,
   SelectContent,
@@ -33,15 +38,18 @@ import {
   commands,
   type AiChatConversation,
   type AiGeneratedImage,
-  type AiGeneratedImageQualityFilter,
   type AiImageGenerationFormat,
   type AiImageGenerationQuality,
 } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import { observeElementNearViewport } from "./image-lazy-visibility";
+import {
+  defaultImageGenerationOptions,
+  imageGenerationQualityOptions,
+} from "./image-generation-options";
 
 export const generatedImageHistoryQueryKey = ["ai", "chat", "generated-images"] as const;
-export const generatedImagePageSize = 12;
+export const generatedImagePageSize = 15;
 
 const maxConcurrentThumbnailLoads = 3;
 const maxQueuedThumbnailLoads = generatedImagePageSize + 3;
@@ -343,7 +351,7 @@ export function GeneratedImageSidebarSection({
 }
 
 type FormatFilter = "all" | AiImageGenerationFormat;
-type QualityFilter = "all" | AiGeneratedImageQualityFilter;
+type QualityFilter = "all" | AiImageGenerationQuality;
 
 const formatLabels: Record<AiImageGenerationFormat, string> = {
   png: "PNG",
@@ -351,12 +359,20 @@ const formatLabels: Record<AiImageGenerationFormat, string> = {
   webp: "WebP",
 };
 
-const qualityLabels: Record<AiImageGenerationQuality, string> = {
-  auto: "自动",
-  low: "低",
-  medium: "中",
-  high: "高",
-};
+const qualityLabels = new Map<AiImageGenerationQuality, string>(
+  imageGenerationQualityOptions.map(({ id, label }) => [id, label]),
+);
+const recentCreationDayLimit = 7;
+const millisecondsPerDay = 86_400_000;
+const weekdayLabels = [
+  "星期日",
+  "星期一",
+  "星期二",
+  "星期三",
+  "星期四",
+  "星期五",
+  "星期六",
+] as const;
 
 function localDateBoundary(value: string, nextDay = false): string | null {
   if (!value) return null;
@@ -371,17 +387,22 @@ function imageFormatLabel(mediaType: string): string {
   return "PNG";
 }
 
-function creationDateLabel(value: string): string {
+function localDayOrdinal(date: Date): number {
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / millisecondsPerDay;
+}
+
+export function creationDateLabel(value: string, now: Date = new Date()): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? value
-    : new Intl.DateTimeFormat("zh-CN", {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      }).format(date);
+  if (Number.isNaN(date.getTime()) || Number.isNaN(now.getTime())) return "";
+
+  const dayDifference = localDayOrdinal(now) - localDayOrdinal(date);
+  if (dayDifference === 0) {
+    return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  }
+  if (dayDifference > 0 && dayDifference <= recentCreationDayLimit) {
+    return weekdayLabels[date.getDay()] ?? `${date.getMonth() + 1}月${date.getDate()}日`;
+  }
+  return `${date.getMonth() + 1}月${date.getDate()}日`;
 }
 
 export function GeneratedImageHistory({
@@ -485,11 +506,9 @@ export function GeneratedImageHistory({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">全部质量</SelectItem>
-            <SelectItem value="auto">自动</SelectItem>
-            <SelectItem value="low">低</SelectItem>
-            <SelectItem value="medium">中</SelectItem>
-            <SelectItem value="high">高</SelectItem>
-            <SelectItem value="unknown">未知</SelectItem>
+            {imageGenerationQualityOptions.map(({ id, label }) => (
+              <SelectItem key={id} value={id}>{label}</SelectItem>
+            ))}
           </SelectContent>
         </Select>
         {filtersActive && (
@@ -527,25 +546,40 @@ export function GeneratedImageHistory({
         ) : (
           <div className="ai-chat-creations__grid">
             {query.data.items.map((image) => (
-              <article className="ai-chat-creation-card" key={image.attachment.id}>
-                <GeneratedImagePreview image={image} preview />
-                <div className="ai-chat-creation-card__content">
-                  <strong title={image.prompt || image.attachment.fileName}>
-                    {image.prompt || image.attachment.fileName}
-                  </strong>
-                  <div className="ai-chat-creation-card__meta">
-                    <span>{imageFormatLabel(image.attachment.mediaType)}</span>
-                    <span>{image.quality ? qualityLabels[image.quality] : "未知质量"}</span>
-                    <time dateTime={image.attachment.createdAt}>
-                      {creationDateLabel(image.attachment.createdAt)}
-                    </time>
-                  </div>
-                  <button type="button" onClick={() => onOpenConversation(image.conversation)}>
+              <ContextMenu key={image.attachment.id}>
+                <ContextMenuTrigger asChild>
+                  <article
+                    aria-label={image.prompt || image.attachment.fileName}
+                    className="ai-chat-creation-card"
+                    tabIndex={0}
+                  >
+                    <GeneratedImagePreview image={image} preview />
+                    <div className="ai-chat-creation-card__overlay">
+                      <time dateTime={image.attachment.createdAt}>
+                        {creationDateLabel(image.attachment.createdAt)}
+                      </time>
+                      <div className="ai-chat-creation-card__details">
+                        <span>{imageFormatLabel(image.attachment.mediaType)}</span>
+                        <span>
+                          {qualityLabels.get(
+                            image.quality ?? defaultImageGenerationOptions.quality,
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  </article>
+                </ContextMenuTrigger>
+                <ContextMenuContent>
+                  <ContextMenuItem disabled>
+                    <Download aria-hidden="true" size={14} />
+                    下载
+                  </ContextMenuItem>
+                  <ContextMenuItem onSelect={() => onOpenConversation(image.conversation)}>
                     <MessageSquareText aria-hidden="true" size={14} />
                     查看对话
-                  </button>
-                </div>
-              </article>
+                  </ContextMenuItem>
+                </ContextMenuContent>
+              </ContextMenu>
             ))}
           </div>
         )}
@@ -555,7 +589,7 @@ export function GeneratedImageHistory({
           <Suspense fallback={null}>
             <ElementPagination
               currentPage={query.data.page}
-              layout="prev, pager, next, total"
+              layout="prev, pager, next"
               pageSize={generatedImagePageSize}
               total={query.data.total}
               onCurrentChange={setPage}
