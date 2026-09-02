@@ -1,4 +1,8 @@
-export type ComposerCommandId = "imageGeneration" | "translation" | "webSearch";
+export type ComposerCommandId =
+  | "imageGeneration"
+  | "promptLibrary"
+  | "translation"
+  | "webSearch";
 
 export type ComposerCommand = {
   id: ComposerCommandId;
@@ -31,6 +35,16 @@ export const composerCommands: readonly ComposerCommand[] = [
     generationKind: "imageGeneration",
     allowsAttachments: true,
     promptPlaceholder: "描述你想生成的图片…",
+  },
+  {
+    id: "promptLibrary",
+    trigger: "prompt",
+    label: "提示词",
+    description: "搜索提示词库并将内容插入输入框",
+    keywords: ["prompt", "prompts", "提示词", "模板", "指令"],
+    generationKind: "chat",
+    allowsAttachments: true,
+    promptPlaceholder: "输入消息…",
   },
   {
     id: "translation",

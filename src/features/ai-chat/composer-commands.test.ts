@@ -47,6 +47,15 @@ describe("composer commands", () => {
     expect(matchingComposerCommands("翻译")[0]?.allowsAttachments).toBe(false);
   });
 
+  it("matches the prompt library command in Chinese and English", () => {
+    expect(matchingComposerCommands("提示词").map((command) => command.id)).toEqual([
+      "promptLibrary",
+    ]);
+    expect(matchingComposerCommands("prompt").map((command) => command.id)).toEqual([
+      "promptLibrary",
+    ]);
+  });
+
   it("strips only supported web search prefixes from the final question", () => {
     expect(webSearchCommandInput("/search OpenAI 最新新闻")).toEqual({
       content: "OpenAI 最新新闻",

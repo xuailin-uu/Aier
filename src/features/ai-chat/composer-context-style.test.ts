@@ -9,6 +9,15 @@ const contextSource = readFileSync(
   new URL("../../components/ai-elements/context.tsx", import.meta.url),
   "utf8",
 );
+const aiChatPageSource = readFileSync(new URL("./AiChatPage.tsx", import.meta.url), "utf8");
+const commandMenuSource = readFileSync(
+  new URL("./ComposerCommandMenu.tsx", import.meta.url),
+  "utf8",
+);
+const promptPickerSource = readFileSync(
+  new URL("../prompts/PromptPicker.tsx", import.meta.url),
+  "utf8",
+);
 
 describe("输入面板工具按钮样式", () => {
   it("默认背景透明并保留悬停与展开反馈", () => {
@@ -48,5 +57,31 @@ describe("输入面板工具按钮样式", () => {
     expect(appStyles).toMatch(
       /\.ai-chat-composer \{[^}]*box-shadow: var\(--chat-composer-shadow\);[^}]*\}/s,
     );
+  });
+
+  it("提示词面板匹配完整输入面板宽度", () => {
+    expect(aiChatPageSource).toContain("matchComposerWidth={surfacePromptPickerOpen}");
+    expect(commandMenuSource).toContain("ai-chat-command-menu--composer-width");
+    expect(appStyles).toMatch(
+      /\.ai-chat-command-menu--composer-width \{\s*width: calc\(var\(--radix-popover-trigger-width\) \+ var\(--space-4\) \+ 2px\);\s*margin-left: calc\(0px - var\(--space-2\) - 1px\);\s*\}/,
+    );
+  });
+
+  it("提示词搜索与分类标签筛选保持在同一行", () => {
+    expect(appStyles).toMatch(
+      /\.prompt-picker__header \{[^}]*display: flex;[^}]*align-items: center;[^}]*\}/s,
+    );
+    expect(appStyles).toMatch(
+      /\.prompt-picker__search \{[^}]*flex: 1 1 auto;[^}]*\}/s,
+    );
+    expect(appStyles).toMatch(
+      /\.prompt-picker__filters \{[^}]*flex: 0 0 auto;[^}]*grid-template-columns: repeat\(2, 7\.5rem\);[^}]*\}/s,
+    );
+  });
+
+  it("提示词列表项不显示标签并收紧为两行高度", () => {
+    expect(promptPickerSource).toContain("const promptRowHeight = 60;");
+    expect(promptPickerSource).not.toContain('className="prompt-picker__tags"');
+    expect(appStyles).not.toContain(".prompt-picker__tags");
   });
 });

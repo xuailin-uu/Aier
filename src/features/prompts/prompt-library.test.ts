@@ -53,6 +53,18 @@ describe("filterPrompts", () => {
       }),
     ).toEqual([]);
   });
+
+  it("preserves the persisted library order while filtering", () => {
+    const secondPrompt = {
+      ...prompt,
+      id: "prompt-2",
+      title: "第二条",
+    };
+    expect(
+      filterPrompts([secondPrompt, prompt], { query: "", categoryId: "", tagId: "" })
+        .map((item) => item.id),
+    ).toEqual(["prompt-2", "prompt-1"]);
+  });
 });
 
 describe("promptContentExcerpt", () => {

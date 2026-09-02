@@ -1,5 +1,5 @@
 import { Command } from "cmdk";
-import { Globe2, ImagePlus, Languages } from "lucide-react";
+import { BookOpenText, Globe2, ImagePlus, Languages } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Popover, PopoverAnchor, PopoverContent } from "../../components/ui";
@@ -7,7 +7,9 @@ import type { ComposerCommand, ComposerCommandId } from "./composer-commands";
 
 type ComposerCommandMenuProps = {
   commands: readonly ComposerCommand[];
+  content?: ReactNode;
   listId?: string;
+  matchComposerWidth?: boolean;
   open: boolean;
   selectedId: ComposerCommandId | null;
   children: ReactNode;
@@ -22,6 +24,8 @@ export function ComposerCommandIcon({ id }: { id: ComposerCommandId }) {
       return <Globe2 aria-hidden="true" size={18} />;
     case "imageGeneration":
       return <ImagePlus aria-hidden="true" size={18} />;
+    case "promptLibrary":
+      return <BookOpenText aria-hidden="true" size={18} />;
     case "translation":
       return <Languages aria-hidden="true" size={18} />;
   }
@@ -30,7 +34,9 @@ export function ComposerCommandIcon({ id }: { id: ComposerCommandId }) {
 export function ComposerCommandMenu({
   children,
   commands,
+  content,
   listId = "ai-chat-command-menu-list",
+  matchComposerWidth = false,
   onOpenChange,
   onSelect,
   onSelectedIdChange,
@@ -42,46 +48,50 @@ export function ComposerCommandMenu({
       <PopoverAnchor asChild>{children}</PopoverAnchor>
       <PopoverContent
         align="start"
-        className="ai-chat-command-menu"
-        onOpenAutoFocus={(event) => event.preventDefault()}
+        className={`ai-chat-command-menu${
+          matchComposerWidth ? " ai-chat-command-menu--composer-width" : ""
+        }`}
+        onOpenAutoFocus={content ? undefined : (event) => event.preventDefault()}
         side="top"
         sideOffset={8}
       >
-        <Command
-          className="ai-chat-command-menu__command"
-          label="输入命令"
-          onValueChange={(value) => {
-            const command = commands.find((item) => item.id === value);
-            if (command) onSelectedIdChange(command.id);
-          }}
-          shouldFilter={false}
-          value={selectedId ?? ""}
-        >
-          <Command.List className="ai-chat-command-menu__list" id={listId}>
-            {commands.length === 0 ? (
-              <Command.Empty className="ai-chat-command-menu__empty">
-                没有匹配命令
-              </Command.Empty>
-            ) : (
-              commands.map((command) => (
-                <Command.Item
-                  className="ai-chat-command-menu__item"
-                  key={command.id}
-                  onSelect={() => onSelect(command)}
-                  value={command.id}
-                >
-                  <span className="ai-chat-command-menu__icon">
-                    <ComposerCommandIcon id={command.id} />
-                  </span>
-                  <span className="ai-chat-command-menu__name">{command.label}</span>
-                  <span className="ai-chat-command-menu__description">
-                    {command.description}
-                  </span>
-                </Command.Item>
-              ))
-            )}
-          </Command.List>
-        </Command>
+        {content ?? (
+          <Command
+            className="ai-chat-command-menu__command"
+            label="输入命令"
+            onValueChange={(value) => {
+              const command = commands.find((item) => item.id === value);
+              if (command) onSelectedIdChange(command.id);
+            }}
+            shouldFilter={false}
+            value={selectedId ?? ""}
+          >
+            <Command.List className="ai-chat-command-menu__list" id={listId}>
+              {commands.length === 0 ? (
+                <Command.Empty className="ai-chat-command-menu__empty">
+                  没有匹配命令
+                </Command.Empty>
+              ) : (
+                commands.map((command) => (
+                  <Command.Item
+                    className="ai-chat-command-menu__item"
+                    key={command.id}
+                    onSelect={() => onSelect(command)}
+                    value={command.id}
+                  >
+                    <span className="ai-chat-command-menu__icon">
+                      <ComposerCommandIcon id={command.id} />
+                    </span>
+                    <span className="ai-chat-command-menu__name">{command.label}</span>
+                    <span className="ai-chat-command-menu__description">
+                      {command.description}
+                    </span>
+                  </Command.Item>
+                ))
+              )}
+            </Command.List>
+          </Command>
+        )}
       </PopoverContent>
     </Popover>
   );

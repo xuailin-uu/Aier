@@ -103,6 +103,7 @@ import {
   type ConversationScrollContext,
 } from "./conversation-scroll";
 import { AiEntityIcon } from "../ai-settings";
+import { PromptPicker } from "../prompts";
 import {
   eligibleTranslationProviders,
   translationProviderLabel,
@@ -168,6 +169,7 @@ import {
   type AiChatStreamEvent,
   type AiChatTask,
   type AiModel,
+  type PromptEntry,
   type TranslationProviderKind,
 } from "../../lib/ipc/bindings";
 
@@ -466,6 +468,7 @@ export function AiChatPage() {
     useState<string | null>(null);
   const [commandMenuDismissed, setCommandMenuDismissed] = useState(false);
   const [selectedCommandId, setSelectedCommandId] = useState<ComposerCommandId | null>(null);
+  const [promptPickerOpen, setPromptPickerOpen] = useState(false);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [activeTasks, setActiveTasks] = useState<Record<string, AiChatTask>>({});
   const [creatingSession, setCreatingSession] = useState(false);
@@ -490,6 +493,8 @@ export function AiChatPage() {
   const [conversationStage, setConversationStage] = useState<HTMLDivElement | null>(null);
   const conversationScrollContextRef = useRef<ConversationScrollContext>(null);
   const primaryFileInputRef = useRef<HTMLInputElement>(null);
+  const composerTextareaRefs = useRef<Partial<Record<ComposerSurface, HTMLTextAreaElement | null>>>({});
+  const pendingComposerFocusRef = useRef<ComposerSurface | null>(null);
   const loadEarlierRef = useRef<HTMLDivElement>(null);
   const pendingScrollAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const attachmentsRef = useRef<DraftAttachment[]>([]);
@@ -613,12 +618,23 @@ export function AiChatPage() {
     && !translating
     && Boolean(selected);
 
+  useLayoutEffect(() => {
+    const surface = pendingComposerFocusRef.current;
+    if (!surface) return;
+    const textarea = composerTextareaRefs.current[surface];
+    pendingComposerFocusRef.current = null;
+    if (!textarea) return;
+    textarea.focus();
+    textarea.setSelectionRange(input.length, input.length);
+  }, [input, promptPickerOpen]);
+
   useEffect(() => {
     attachmentsRef.current = attachments;
   }, [attachments]);
 
   useEffect(() => {
     selectedIdRef.current = selectedId;
+    setPromptPickerOpen(false);
   }, [selectedId]);
 
   useEffect(() => {
@@ -1516,6 +1532,17 @@ export function AiChatPage() {
   };
 
   const selectComposerCommand = (command: ComposerCommandDefinition) => {
+    if (command.id === "promptLibrary") {
+      setActiveCommandId(null);
+      setTranslationMode(false);
+      setCommandMenuDismissed(true);
+      setSelectedCommandId(null);
+      setInput("");
+      setPromptPickerOpen(true);
+      setNotice(null);
+      return;
+    }
+    setPromptPickerOpen(false);
     if (command.id === "translation") {
       selectTranslationMode();
       setInput("");
@@ -1526,6 +1553,16 @@ export function AiChatPage() {
     setCommandMenuDismissed(false);
     setSelectedCommandId(null);
     setInput("");
+  };
+
+  const selectPrompt = (prompt: PromptEntry) => {
+    setActiveCommandId(null);
+    setTranslationMode(false);
+    setCommandMenuDismissed(true);
+    setPromptPickerOpen(false);
+    pendingComposerFocusRef.current = activeComposerSurface;
+    setInput(prompt.content);
+    setNotice(null);
   };
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1750,6 +1787,7 @@ export function AiChatPage() {
   const showCompanionTab = (kind: CompanionTabKind, reuseExisting: boolean) => {
     setModelMenuSurface(null);
     setCommandMenuDismissed(true);
+    setPromptPickerOpen(false);
     if (!openCompanionTab(kind, reuseExisting)) {
       setNotice(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
     }
@@ -1841,6 +1879,9 @@ export function AiChatPage() {
   const renderComposer = (surface: ComposerSurface) => {
     const surfaceCommandMenuOpen =
       commandMenuOpen && activeComposerSurface === surface;
+    const surfacePromptPickerOpen =
+      promptPickerOpen && activeComposerSurface === surface;
+    const surfaceComposerMenuOpen = surfaceCommandMenuOpen || surfacePromptPickerOpen;
     const commandMenuListId = `ai-chat-command-menu-list-${surface}`;
     const surfaceFileInputRef = primaryFileInputRef;
     const selectedTranslationConfig = eligibleTranslationProviderConfigs.find(
@@ -1901,14 +1942,21 @@ export function AiChatPage() {
         {notice && <p className="ai-chat-notice">{notice}</p>}
         <ComposerCommandMenu
           commands={commandMatches}
+          content={surfacePromptPickerOpen ? (
+            <PromptPicker listId={commandMenuListId} onSelect={selectPrompt} />
+          ) : undefined}
           listId={commandMenuListId}
+          matchComposerWidth={surfacePromptPickerOpen}
           onOpenChange={(open) => {
             if (open) setActiveComposerSurface(surface);
-            if (!open) setCommandMenuDismissed(true);
+            if (!open) {
+              setCommandMenuDismissed(true);
+              setPromptPickerOpen(false);
+            }
           }}
           onSelect={selectComposerCommand}
           onSelectedIdChange={setSelectedCommandId}
-          open={surfaceCommandMenuOpen}
+          open={surfaceComposerMenuOpen}
           selectedId={selectedCommandId}
         >
           <div className="ai-chat-composer__input">
@@ -1928,9 +1976,12 @@ export function AiChatPage() {
               </span>
             )}
             <textarea
-              aria-autocomplete={surfaceCommandMenuOpen ? "list" : undefined}
-              aria-controls={surfaceCommandMenuOpen ? commandMenuListId : undefined}
-              aria-expanded={surfaceCommandMenuOpen}
+              ref={(node) => {
+                composerTextareaRefs.current[surface] = node;
+              }}
+              aria-autocomplete={surfaceComposerMenuOpen ? "list" : undefined}
+              aria-controls={surfaceComposerMenuOpen ? commandMenuListId : undefined}
+              aria-expanded={surfaceComposerMenuOpen}
               aria-haspopup="listbox"
               role="combobox"
               value={input}
@@ -1938,6 +1989,7 @@ export function AiChatPage() {
                 setActiveComposerSurface(surface);
                 setInput(event.target.value);
                 setCommandMenuDismissed(false);
+                setPromptPickerOpen(false);
               }}
               placeholder={translationMode
                 ? "输入需要翻译的原文…"
@@ -2535,12 +2587,14 @@ export function AiChatPage() {
                   onActiveTabChange={(tabId) => {
                     setModelMenuSurface(null);
                     setCommandMenuDismissed(true);
+                    setPromptPickerOpen(false);
                     setActiveCompanionTabId(tabId);
                   }}
                   onAddTab={(kind) => showCompanionTab(kind, false)}
                   onCloseTab={(tabId) => {
                     setModelMenuSurface(null);
                     setCommandMenuDismissed(true);
+                    setPromptPickerOpen(false);
                     closeCompanionTab(tabId);
                   }}
                   onUpdateTab={updateCompanionTab}
