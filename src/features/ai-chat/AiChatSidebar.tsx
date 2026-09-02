@@ -283,7 +283,9 @@ export function AiChatSidebar({
 }: AiChatSidebarProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const focusSearchOnExpandRef = useRef(false);
+  const restoreSearchTriggerFocusRef = useRef(false);
   const expandedForSelectionRef = useRef<string | null>(null);
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -304,6 +306,11 @@ export function AiChatSidebar({
     focusSearchOnExpandRef.current = false;
     searchInputRef.current?.focus();
   }, [collapsed, searchOpen]);
+  useLayoutEffect(() => {
+    if (searchOpen || !restoreSearchTriggerFocusRef.current) return;
+    restoreSearchTriggerFocusRef.current = false;
+    searchTriggerRef.current?.focus();
+  }, [searchOpen]);
   const expandedGroups = useAiChatSidebarStore((state) => state.expandedGroups);
   const setGroupExpanded = useAiChatSidebarStore((state) => state.setGroupExpanded);
   const expandedDates = useAiChatSidebarStore((state) => state.expandedDates);
@@ -509,6 +516,12 @@ export function AiChatSidebar({
   const closeMenuAndRun = (action: () => void | Promise<unknown>) => {
     setOpenMenu(null);
     void Promise.resolve(action()).catch(onError);
+  };
+
+  const closeSearch = () => {
+    restoreSearchTriggerFocusRef.current = true;
+    setSearch("");
+    setSearchOpen(false);
   };
 
   const updateOrdersAfterMove = (
@@ -738,11 +751,11 @@ export function AiChatSidebar({
           <button className="icon-button ai-chat-sidebar__expand" type="button" onClick={() => setCollapsed(false)} aria-label="展开会话面板" title="展开会话面板">
             <PanelLeftOpen size={17} aria-hidden="true" />
           </button>
-          <button className="icon-button" type="button" onClick={() => { focusSearchOnExpandRef.current = true; setSearchOpen(true); setCollapsed(false); }} aria-label="展开并搜索会话" title="搜索会话">
-            <Search size={16} aria-hidden="true" />
-          </button>
           <button className="icon-button" type="button" onClick={() => void onCreateConversation(null)} disabled={creatingConversation} aria-label="新建会话" title="新建会话">
             {creatingConversation ? <LoaderCircle className="is-spinning" size={16} aria-hidden="true" /> : <MessageSquarePlus size={17} aria-hidden="true" />}
+          </button>
+          <button className="icon-button" type="button" onClick={() => { focusSearchOnExpandRef.current = true; setSearchOpen(true); setCollapsed(false); }} aria-label="展开并搜索会话" title="搜索会话">
+            <Search size={16} aria-hidden="true" />
           </button>
         </div>
         <nav className="ai-chat-sidebar__collapsed-groups" aria-label="会话分组">
@@ -780,24 +793,37 @@ export function AiChatSidebar({
           {creatingConversation ? <LoaderCircle className="is-spinning" size={16} /> : <MessageSquarePlus size={17} />}
           新建会话
         </button>
-        <button
-          aria-expanded={searchOpen}
-          className={`ai-chat-sidebar-action${searchOpen ? " is-active" : ""}`}
-          onClick={() => setSearchOpen(true)}
-          type="button"
-        >
-          <Search aria-hidden="true" size={16} />
-          搜索会话
-        </button>
-        {searchOpen && (
-          <label className="search-field ai-chat-search">
+        <div className={`ai-chat-sidebar__search-row${searchOpen ? " is-open" : ""}`}>
+          <button
+            aria-hidden={searchOpen}
+            className="ai-chat-sidebar-action ai-chat-sidebar__search-trigger"
+            onClick={() => setSearchOpen(true)}
+            ref={searchTriggerRef}
+            tabIndex={searchOpen ? -1 : undefined}
+            type="button"
+          >
+            <Search aria-hidden="true" size={16} />
+            搜索会话
+          </button>
+          <label
+            aria-hidden={!searchOpen}
+            className="search-field ai-chat-search"
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              closeSearch();
+            }}
+          >
             <Search size={14} aria-hidden="true" />
-            <input ref={searchInputRef} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索会话" aria-label="搜索会话标题、分组、模型和消息正文" />
-            {(search || searchOpen) && <button type="button" onClick={() => { setSearch(""); setSearchOpen(false); }} aria-label="清空并收起会话搜索"><X size={13} /></button>}
+            <input ref={searchInputRef} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索会话" aria-label="搜索会话标题、分组、模型和消息正文" tabIndex={searchOpen ? undefined : -1} />
+            <button type="button" onClick={closeSearch} aria-label="关闭会话搜索" title="关闭会话搜索" tabIndex={searchOpen ? undefined : -1}><X size={13} /></button>
             {backendSearch.isFetching && <LoaderCircle className="is-spinning" size={13} aria-label="正在搜索消息正文" />}
           </label>
-        )}
-        <GeneratedImageSidebarSection active={creationsActive} onOpen={onOpenCreations} />
+        </div>
+        <GeneratedImageSidebarSection
+          active={creationsActive}
+          onOpen={onOpenCreations}
+          onOpenConversation={onSelect}
+        />
       </div>
       <DndContext sensors={sensors} collisionDetection={sidebarCollisionDetection} onDragStart={handleDragStart} onDragCancel={() => setDraggedId(null)} onDragEnd={(event) => void handleDragEnd(event)}>
         <div

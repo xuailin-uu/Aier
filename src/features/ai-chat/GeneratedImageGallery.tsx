@@ -39,10 +39,6 @@ type GeneratedImageThumbnailProps = {
 const imagePreviewClassNames = {
   popup: {
     root: "ai-chat-image-preview",
-    mask: "ai-chat-image-preview__mask",
-    footer: "ai-chat-image-preview__footer",
-    actions: "ai-chat-image-preview__actions",
-    close: "ai-chat-image-preview__close",
   },
 };
 

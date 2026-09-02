@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 const appCss = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
 const tokensCss = readFileSync(new URL("../../styles/tokens.css", import.meta.url), "utf8");
+const sidebarSource = readFileSync(new URL("./AiChatSidebar.tsx", import.meta.url), "utf8");
 
 describe("AI 会话侧栏操作样式", () => {
   it("为浅色模式会话列表使用指定的面板背景", () => {
@@ -32,6 +33,50 @@ describe("AI 会话侧栏操作样式", () => {
     );
     expect(appCss).toContain(
       ".ai-chat-sidebar__header > .icon-button:hover:not(:disabled) { background:var(--conversation-list-panel-action-hover); }",
+    );
+  });
+
+  it("折叠后保持展开、新建、搜索的操作顺序", () => {
+    const collapsedStart = sidebarSource.indexOf('if (collapsed) {');
+    const collapsedEnd = sidebarSource.indexOf('<nav className="ai-chat-sidebar__collapsed-groups"');
+    const collapsedActions = sidebarSource.slice(collapsedStart, collapsedEnd);
+    const expandIndex = collapsedActions.indexOf("<PanelLeftOpen");
+    const createIndex = collapsedActions.indexOf("<MessageSquarePlus");
+    const searchIndex = collapsedActions.indexOf("<Search");
+
+    expect(expandIndex).toBeGreaterThanOrEqual(0);
+    expect(createIndex).toBeGreaterThanOrEqual(0);
+    expect(searchIndex).toBeGreaterThanOrEqual(0);
+    expect(expandIndex).toBeLessThan(createIndex);
+    expect(createIndex).toBeLessThan(searchIndex);
+  });
+
+  it("点击搜索会话后在原位置切换为搜索输入框", () => {
+    const controlsStart = sidebarSource.indexOf('<div className="ai-chat-sidebar__controls">');
+    const controlsEnd = sidebarSource.indexOf("<GeneratedImageSidebarSection", controlsStart);
+    const controlsSource = sidebarSource.slice(controlsStart, controlsEnd);
+
+    expect(controlsSource).toContain('className={`ai-chat-sidebar__search-row${searchOpen ? " is-open" : ""}`}');
+    expect(controlsSource).toContain('aria-hidden={searchOpen}');
+    expect(controlsSource).toContain('tabIndex={searchOpen ? -1 : undefined}');
+    expect(controlsSource).toContain('className="search-field ai-chat-search"');
+    expect(controlsSource).toContain('aria-label="关闭会话搜索"');
+    expect(controlsSource).toContain('className="ai-chat-sidebar-action ai-chat-sidebar__search-trigger"');
+    expect(appCss).toContain(".ai-chat-sidebar__search-row { display:grid; width:100%; min-width:0; height:var(--control-height); }");
+  });
+
+  it("用可降级的淡入淡出衔接搜索按钮和输入框", () => {
+    expect(appCss).toContain(
+      "transition:opacity var(--duration-normal) var(--ease-standard),visibility 0s linear var(--duration-normal);",
+    );
+    expect(appCss).toContain(
+      ".ai-chat-sidebar__search-row.is-open .ai-chat-sidebar__search-trigger { opacity:0; visibility:hidden; pointer-events:none;",
+    );
+    expect(appCss).toContain(
+      ".ai-chat-sidebar__search-row.is-open .ai-chat-search { opacity:1; visibility:visible; pointer-events:auto;",
+    );
+    expect(appCss).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*transition-duration: 0\.01ms !important;/,
     );
   });
 

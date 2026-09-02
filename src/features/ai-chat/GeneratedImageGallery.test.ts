@@ -90,4 +90,11 @@ describe("生成图片画廊", () => {
       /\.ai-chat-image-preview \.ant-image-preview-switch-next\s*\{[^}]*calc\(var\(--ai-chat-image-preview-image-right\) \+ var\(--ai-chat-image-preview-switch-gap\)\)/s,
     );
   });
+
+  it("让会话图片预览沿用我的创作的默认工具栏样式", () => {
+    expect(gallerySource).toContain('root: "ai-chat-image-preview"');
+    expect(gallerySource).not.toContain('actions: "ai-chat-image-preview__actions"');
+    expect(attachmentsSource).not.toContain("imagePreviewClassNames");
+    expect(appCss).not.toContain(".ai-chat-image-preview__actions");
+  });
 });

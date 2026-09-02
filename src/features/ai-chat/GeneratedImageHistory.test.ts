@@ -28,6 +28,16 @@ describe("我的创作", () => {
     );
   });
 
+  it("从侧栏创作缩略图打开作品所属会话", () => {
+    const sectionStart = historySource.indexOf("export function GeneratedImageSidebarSection");
+    const sectionEnd = historySource.indexOf("type FormatFilter", sectionStart);
+    const sectionSource = historySource.slice(sectionStart, sectionEnd);
+
+    expect(sectionSource).toContain("onOpenConversation: (conversation: AiChatConversation) => void;");
+    expect(sectionSource).toContain("onClick={() => onOpenConversation(image.conversation)}");
+    expect(sidebarSource).toContain("onOpenConversation={onSelect}");
+  });
+
   it("使用真实分页查询并支持日期、格式和质量筛选", () => {
     expect(generatedImageHistoryQueryKey).toEqual(["ai", "chat", "generated-images"]);
     expect(generatedImagePageSize).toBe(12);

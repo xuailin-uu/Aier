@@ -278,9 +278,11 @@ function GeneratedImagePreview({
 export function GeneratedImageSidebarSection({
   active,
   onOpen,
+  onOpenConversation,
 }: {
   active: boolean;
   onOpen: () => void;
+  onOpenConversation: (conversation: AiChatConversation) => void;
 }) {
   const query = useQuery({
     queryKey: [...generatedImageHistoryQueryKey, "sidebar"],
@@ -316,9 +318,9 @@ export function GeneratedImageSidebarSection({
         <div className="ai-chat-sidebar__creation-grid">
           {images.map((image) => (
             <button
-              aria-label={`浏览创作：${image.prompt || image.attachment.fileName}`}
+              aria-label={`打开创作所在会话：${image.prompt || image.attachment.fileName}`}
               key={image.attachment.id}
-              onClick={onOpen}
+              onClick={() => onOpenConversation(image.conversation)}
               type="button"
             >
               <GeneratedImagePreview image={image} />

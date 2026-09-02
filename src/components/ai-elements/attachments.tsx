@@ -33,15 +33,6 @@ type AttachmentContextValue = {
 
 const AttachmentsContext = createContext<AttachmentsContextValue>({ variant: "inline" });
 const AttachmentContext = createContext<AttachmentContextValue | null>(null);
-const imagePreviewClassNames = {
-  popup: {
-    root: "ai-chat-image-preview",
-    mask: "ai-chat-image-preview__mask",
-    footer: "ai-chat-image-preview__footer",
-    actions: "ai-chat-image-preview__actions",
-    close: "ai-chat-image-preview__close",
-  },
-};
 
 function getImagePreviewContainer(): HTMLElement {
   return document.body;
@@ -129,7 +120,6 @@ export function AttachmentPreview({
       <div className={clsx("ai-element-attachment__preview", className)} {...props}>
         <AntImage
           alt={data.filename ?? "图片附件"}
-          classNames={imagePreviewClassNames}
           preview={{
             getContainer: getImagePreviewContainer,
             src: data.previewUrl ?? data.url,
