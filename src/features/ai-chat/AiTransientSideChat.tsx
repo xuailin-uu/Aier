@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   type ChangeEvent,
+  type ClipboardEvent,
   type DragEvent,
   type FormEvent,
   type KeyboardEvent,
@@ -67,7 +68,12 @@ import {
 } from "../../lib/ipc/bindings";
 import { AiEntityIcon } from "../ai-settings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
-import { inferAttachmentMediaType } from "./attachment-media-type";
+import {
+  attachmentMediaKind,
+  CHAT_ATTACHMENT_INPUT_ACCEPT,
+  inferAttachmentMediaType,
+  pastedImageFiles,
+} from "./attachment-media-type";
 import { ComposerParameterControls } from "./ComposerParameterControls";
 import {
   activeExtraBodyControls,
@@ -85,17 +91,6 @@ const maxAttachments = 8;
 const maxAttachmentBytes = 5 * 1024 * 1024;
 const maxSessionAttachmentBytes = 40 * 1024 * 1024;
 const maxTransientMessages = 100;
-const acceptedImages = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-const acceptedText = new Set([
-  "text/plain",
-  "text/markdown",
-  "text/javascript",
-  "text/css",
-  "application/json",
-  "application/typescript",
-  "application/javascript",
-  "application/yaml",
-]);
 
 type LocalAttachment = {
   id: string;
@@ -126,11 +121,6 @@ function emptyUsage(): AiChatUsage {
 function usedTokens(usage: AiChatUsage): number | null {
   if (usage.inputTokens === null && usage.outputTokens === null) return null;
   return (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
-}
-
-function isTextFile(file: File): boolean {
-  return acceptedText.has(file.type)
-    || /\.(txt|md|json|ts|tsx|js|jsx|css|rs|py|java|go|yaml|yml)$/i.test(file.name);
 }
 
 async function fileBase64(file: File): Promise<string> {
@@ -271,8 +261,10 @@ export function AiTransientSideChat({
     0,
   );
   const isUploading = attachments.some((attachment) => attachment.uploading);
-  const hasUnsupportedImage = attachments.some((attachment) => acceptedImages.has(attachment.mediaType))
-    && !model?.config.capabilities.supportsVision;
+  const hasUnsupportedImage = attachments.some(
+    (attachment) =>
+      attachmentMediaKind(attachment.fileName, attachment.mediaType) === "image",
+  ) && !model?.config.capabilities.supportsVision;
   const usageMessage = [...messages].reverse().find(
     (message) => message.role === "assistant" && usedTokens(message.usage) !== null,
   );
@@ -368,7 +360,8 @@ export function AiTransientSideChat({
     let nextBytes = historicalAttachmentBytes + draftAttachmentBytes;
     for (const file of files) {
       const mediaType = inferAttachmentMediaType(file.name, file.type);
-      if ((!acceptedImages.has(mediaType) && !isTextFile(file)) || file.size > maxAttachmentBytes) {
+      const mediaKind = attachmentMediaKind(file.name, file.type);
+      if (mediaKind === null || file.size > maxAttachmentBytes) {
         setNotice(`“${file.name}”不是支持的图片/文本文件，或超过 5MB。`);
         continue;
       }
@@ -379,7 +372,7 @@ export function AiTransientSideChat({
       nextCount += 1;
       nextBytes += file.size;
       const id = crypto.randomUUID();
-      const previewUrl = acceptedImages.has(mediaType) ? URL.createObjectURL(file) : null;
+      const previewUrl = mediaKind === "image" ? URL.createObjectURL(file) : null;
       if (previewUrl) previewUrlsRef.current.add(previewUrl);
       const draft: DraftAttachment = {
         id,
@@ -417,6 +410,14 @@ export function AiTransientSideChat({
   const dropAttachments = async (event: DragEvent<HTMLFormElement>) => {
     event.preventDefault();
     await addFiles(Array.from(event.dataTransfer.files));
+  };
+
+  const pasteAttachments = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (sending || isUploading) return;
+    const files = pastedImageFiles(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    await addFiles(files);
   };
 
   const removeAttachment = (attachment: DraftAttachment) => {
@@ -595,6 +596,7 @@ export function AiTransientSideChat({
           <textarea
             value={input}
             onChange={(event) => setInput(event.target.value)}
+            onPaste={(event) => void pasteAttachments(event)}
             placeholder={model ? "输入消息，或输入 / 使用命令…" : "请先配置对话模型"}
             onKeyDown={handleKeyDown}
           />
@@ -615,7 +617,7 @@ export function AiTransientSideChat({
               type="file"
               multiple
               hidden
-              accept="image/png,image/jpeg,image/webp,image/gif,text/plain,text/markdown,application/json"
+              accept={CHAT_ATTACHMENT_INPUT_ACCEPT}
               onChange={(event) => void changeAttachments(event)}
             />
             <div className="ai-chat-model">

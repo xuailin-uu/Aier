@@ -3900,21 +3900,34 @@ pub(super) fn validate_attachment(
     if let Some(detected_media_type) = detect_image_media_type(bytes) {
         return Ok((AiChatAttachmentKind::Image, detected_media_type.to_string()));
     }
-    let text_type = media_type.starts_with("text/")
-        || matches!(
-            media_type.as_str(),
-            "application/json"
-                | "application/typescript"
-                | "application/javascript"
-                | "application/yaml"
-        );
-    if text_type && std::str::from_utf8(bytes).is_ok() {
+    if is_supported_text_attachment_media_type(&media_type) && std::str::from_utf8(bytes).is_ok() {
         return Ok((AiChatAttachmentKind::Text, media_type));
     }
     Err(AppErrorDto::new(
         "ai.attachment_invalid_type",
         "附件 MIME、文件签名或 UTF-8 内容无效",
     ))
+}
+
+fn is_supported_image_attachment_media_type(media_type: &str) -> bool {
+    matches!(
+        media_type,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    )
+}
+
+fn is_supported_text_attachment_media_type(media_type: &str) -> bool {
+    matches!(
+        media_type,
+        "text/plain"
+            | "text/markdown"
+            | "text/javascript"
+            | "text/css"
+            | "application/json"
+            | "application/typescript"
+            | "application/javascript"
+            | "application/yaml"
+    )
 }
 
 fn detect_image_media_type(bytes: &[u8]) -> Option<&'static str> {
@@ -3936,21 +3949,9 @@ pub(super) fn normalized_attachment_media_type(
     reported_media_type: &str,
 ) -> String {
     let reported = reported_media_type.trim().to_ascii_lowercase();
-    if matches!(
-        reported.as_str(),
-        "image/png"
-            | "image/jpeg"
-            | "image/gif"
-            | "image/webp"
-            | "text/plain"
-            | "text/markdown"
-            | "text/javascript"
-            | "text/css"
-            | "application/json"
-            | "application/typescript"
-            | "application/javascript"
-            | "application/yaml"
-    ) {
+    if is_supported_image_attachment_media_type(&reported)
+        || is_supported_text_attachment_media_type(&reported)
+    {
         return reported;
     }
 
@@ -3967,7 +3968,8 @@ pub(super) fn normalized_attachment_media_type(
         Some("js" | "jsx") => Some("application/javascript"),
         Some("yaml" | "yml") => Some("application/yaml"),
         Some("css") => Some("text/css"),
-        Some("txt" | "md" | "rs" | "py" | "java" | "go") => Some("text/plain"),
+        Some("md") => Some("text/markdown"),
+        Some("txt" | "rs" | "py" | "java" | "go") => Some("text/plain"),
         _ => None,
     };
     inferred
@@ -4389,6 +4391,7 @@ mod tests {
             Ok((AiChatAttachmentKind::Text, "text/plain".into()))
         );
         assert!(validate_attachment("text/plain", &[0xff]).is_err());
+        assert!(validate_attachment("text/html", b"<p>unsupported</p>").is_err());
     }
 
     #[test]
@@ -4749,6 +4752,34 @@ mod tests {
 
     #[test]
     fn normalizes_browser_attachment_media_types_before_validation() {
+        let supported_extensions = [
+            ("css", "text/css"),
+            ("gif", "image/gif"),
+            ("go", "text/plain"),
+            ("java", "text/plain"),
+            ("jpeg", "image/jpeg"),
+            ("jpg", "image/jpeg"),
+            ("js", "application/javascript"),
+            ("json", "application/json"),
+            ("jsx", "application/javascript"),
+            ("md", "text/markdown"),
+            ("png", "image/png"),
+            ("py", "text/plain"),
+            ("rs", "text/plain"),
+            ("ts", "application/typescript"),
+            ("tsx", "application/typescript"),
+            ("txt", "text/plain"),
+            ("webp", "image/webp"),
+            ("yaml", "application/yaml"),
+            ("yml", "application/yaml"),
+        ];
+        for (extension, expected_media_type) in supported_extensions {
+            assert_eq!(
+                normalized_attachment_media_type(&format!("file.{extension}"), ""),
+                expected_media_type
+            );
+        }
+
         assert_eq!(
             normalized_attachment_media_type("message.ts", "video/mp2t"),
             "application/typescript"
@@ -4756,10 +4787,6 @@ mod tests {
         assert_eq!(
             normalized_attachment_media_type("config.yaml", "application/x-yaml"),
             "application/yaml"
-        );
-        assert_eq!(
-            normalized_attachment_media_type("image.webp", ""),
-            "image/webp"
         );
         assert_eq!(
             normalized_attachment_media_type("archive.exe", "application/x-msdownload"),

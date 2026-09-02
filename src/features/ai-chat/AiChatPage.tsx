@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import {
   type ChangeEvent,
+  type ClipboardEvent,
   type DragEvent,
   type FormEvent,
   type KeyboardEvent,
@@ -111,7 +112,13 @@ import {
 } from "../ai-settings/translation-form";
 import { CurrentResponseToc, UserMessageLineNav } from "./ConversationNavigation";
 import { ComposerParameterControls } from "./ComposerParameterControls";
-import { inferAttachmentMediaType } from "./attachment-media-type";
+import {
+  attachmentMediaKind,
+  CHAT_ATTACHMENT_INPUT_ACCEPT,
+  IMAGE_ATTACHMENT_INPUT_ACCEPT,
+  inferAttachmentMediaType,
+  pastedImageFiles,
+} from "./attachment-media-type";
 import { messageAnchorId } from "./chat-navigation";
 import { observeElementNearViewport } from "./image-lazy-visibility";
 import {
@@ -205,17 +212,6 @@ const maxCachedPagesPerConversation = 5;
 const maxFileBytes = 5 * 1024 * 1024;
 const attachmentWarningRatio = 0.8;
 const maxExtraBodySelectionScopes = 64;
-const acceptedImage = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-const acceptedText = new Set([
-  "text/plain",
-  "text/markdown",
-  "text/javascript",
-  "text/css",
-  "application/json",
-  "application/typescript",
-  "application/javascript",
-  "application/yaml",
-]);
 
 function toolLabel(tool: AiModel["config"]["builtInTools"][number]): string {
   return {
@@ -238,13 +234,6 @@ function ModelCapabilityIcon({ kind }: { kind: ModelCapabilityKind }) {
     <ModelSelectorCapability aria-label={value.label} title={value.label}>
       {value.icon}
     </ModelSelectorCapability>
-  );
-}
-
-function isTextFile(file: File): boolean {
-  return (
-    acceptedText.has(file.type) ||
-    /\.(txt|md|json|ts|tsx|js|jsx|css|rs|py|java|go|yaml|yml)$/i.test(file.name)
   );
 }
 
@@ -599,13 +588,13 @@ export function AiChatPage() {
   const isUploading = attachments.some((item) => item.uploading);
   const hasInvalidImageEditAttachment =
     isImageCommand &&
-    attachments.some((item) => !acceptedImage.has(
-      inferAttachmentMediaType(item.file.name, item.file.type),
-    ));
+    attachments.some(
+      (item) => attachmentMediaKind(item.file.name, item.file.type) !== "image",
+    );
   const hasUnsupportedImage =
     !isImageCommand &&
     attachments.some((item) =>
-      acceptedImage.has(inferAttachmentMediaType(item.file.name, item.file.type)),
+      attachmentMediaKind(item.file.name, item.file.type) === "image",
     ) &&
     !model?.config.capabilities.supportsVision;
   const activeTask = selected ? activeTasks[selected.id] : undefined;
@@ -1280,9 +1269,8 @@ export function AiChatPage() {
     let total = attachmentsRef.current.reduce((sum, item) => sum + item.file.size, 0);
     for (const file of files) {
       const mediaType = inferAttachmentMediaType(file.name, file.type);
-      const supported = isImageCommand
-        ? acceptedImage.has(mediaType)
-        : acceptedImage.has(mediaType) || isTextFile(file);
+      const mediaKind = attachmentMediaKind(file.name, file.type);
+      const supported = isImageCommand ? mediaKind === "image" : mediaKind !== null;
       if (!supported || file.size > maxFileBytes) {
         setNotice(
           isImageCommand
@@ -1304,7 +1292,7 @@ export function AiChatPage() {
       const draft: DraftAttachment = {
         localId: crypto.randomUUID(),
         file,
-        previewUrl: acceptedImage.has(mediaType) ? URL.createObjectURL(file) : null,
+        previewUrl: mediaKind === "image" ? URL.createObjectURL(file) : null,
         remote: null,
         uploading: true,
       };
@@ -1358,6 +1346,21 @@ export function AiChatPage() {
   const dropAttachments = async (event: DragEvent<HTMLFormElement>) => {
     event.preventDefault();
     await uploadFiles(Array.from(event.dataTransfer.files));
+  };
+
+  const pasteAttachments = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (
+      activeCommand?.allowsAttachments === false ||
+      isGenerating ||
+      translating ||
+      isUploading
+    ) {
+      return;
+    }
+    const files = pastedImageFiles(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    await uploadFiles(files);
   };
 
   const removeAttachment = async (attachment: DraftAttachment) => {
@@ -1703,9 +1706,9 @@ export function AiChatPage() {
     }
     if (
       generationKind === "imageGeneration" &&
-      attachments.some((item) => !acceptedImage.has(
-        inferAttachmentMediaType(item.file.name, item.file.type),
-      ))
+      attachments.some(
+        (item) => attachmentMediaKind(item.file.name, item.file.type) !== "image",
+      )
     ) {
       setNotice("图片编辑仅支持 PNG、JPEG、WebP 或 GIF 图片。");
       return;
@@ -1991,6 +1994,7 @@ export function AiChatPage() {
                 setCommandMenuDismissed(false);
                 setPromptPickerOpen(false);
               }}
+              onPaste={(event) => void pasteAttachments(event)}
               placeholder={translationMode
                 ? "输入需要翻译的原文…"
                 : activeCommand
@@ -2028,8 +2032,8 @@ export function AiChatPage() {
               multiple
               hidden
               accept={isImageCommand
-                ? "image/png,image/jpeg,image/webp,image/gif"
-                : "image/png,image/jpeg,image/webp,image/gif,text/plain,text/markdown,application/json"}
+                ? IMAGE_ATTACHMENT_INPUT_ACCEPT
+                : CHAT_ATTACHMENT_INPUT_ACCEPT}
               onChange={(event) => void changeAttachments(event)}
             />
             <div className={translationMode ? "ai-chat-translation-controls" : "ai-chat-model"}>
