@@ -10,7 +10,7 @@ import {
   NavigationMenuList,
   NavigationMenuTrigger,
 } from "../ui";
-import { navigationGroups, workbenchItem } from "../../lib/workspace-navigation";
+import { navigationGroups } from "../../lib/workspace-navigation";
 import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 
@@ -28,25 +28,6 @@ export function HorizontalNavigation() {
         viewport={false}
       >
         <NavigationMenuList className="horizontal-navigation__main">
-          <NavigationMenuItem>
-            <NavigationMenuLink asChild>
-              <NavLink
-                className={
-                  location.pathname === workbenchItem.path
-                    ? "horizontal-navigation__item is-active"
-                    : "horizontal-navigation__item"
-                }
-                to={workbenchItem.path}
-                viewTransition
-              >
-                <span className="horizontal-navigation__item-content">
-                  <workbenchItem.icon size={16} aria-hidden="true" />
-                  <span>{workbenchItem.label}</span>
-                </span>
-              </NavLink>
-            </NavigationMenuLink>
-          </NavigationMenuItem>
-
           {navigationGroups.map((group) => {
             const containsActiveRoute = group.children.some(
               (item) => item.path === location.pathname,

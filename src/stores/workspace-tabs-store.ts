@@ -1,7 +1,6 @@
 import { create } from "zustand";
 
 import {
-  workbenchItem,
   workspaceEmptyPath,
   workspaceNavigationItem,
 } from "../lib/workspace-navigation";
@@ -72,9 +71,9 @@ type WorkspaceTabsState = {
 };
 
 export const useWorkspaceTabsStore = create<WorkspaceTabsState>((set) => ({
-  lastWorkPath: workbenchItem.path,
+  lastWorkPath: workspaceEmptyPath,
   split: null,
-  tabPaths: [workbenchItem.path],
+  tabPaths: [],
   closeAllTabs: () => {
     set({ lastWorkPath: workspaceEmptyPath, split: null, tabPaths: [] });
   },

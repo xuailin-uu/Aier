@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import "@fontsource-variable/jetbrains-mono/wght.css";
 
 import { App } from "./app/App";
+import { workspaceEmptyPath } from "./lib/workspace-navigation";
 import "./styles/tokens.css";
 import "./styles/app.css";
 
@@ -26,7 +27,7 @@ if (!rootElement) {
 createRoot(rootElement).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/workbench"]}>
+      <MemoryRouter initialEntries={[workspaceEmptyPath]}>
         <App />
       </MemoryRouter>
     </QueryClientProvider>

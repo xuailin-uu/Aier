@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { workbenchItem, workspaceEmptyPath } from "../lib/workspace-navigation";
+import { workspaceEmptyPath } from "../lib/workspace-navigation";
 import {
   addWorkspaceTab,
   normalizeWorkspaceSplitRatio,
@@ -12,43 +12,43 @@ import {
 
 afterEach(() => {
   useWorkspaceTabsStore.setState({
-    lastWorkPath: workbenchItem.path,
+    lastWorkPath: workspaceEmptyPath,
     split: null,
-    tabPaths: [workbenchItem.path],
+    tabPaths: [],
   });
 });
 
 describe("工作页面标签", () => {
   it("同一路由只打开一个标签", () => {
-    expect(addWorkspaceTab(["/workbench"], "/ai/chat")).toEqual([
-      "/workbench",
+    expect(addWorkspaceTab(["/files/drafts"], "/ai/chat")).toEqual([
+      "/files/drafts",
       "/ai/chat",
     ]);
-    expect(addWorkspaceTab(["/workbench", "/ai/chat"], "/ai/chat")).toEqual([
-      "/workbench",
+    expect(addWorkspaceTab(["/files/drafts", "/ai/chat"], "/ai/chat")).toEqual([
+      "/files/drafts",
       "/ai/chat",
     ]);
   });
 
   it("关闭活动标签后优先选择右侧相邻标签", () => {
-    const tabs = ["/workbench", "/ai/chat", "/terminal/local"];
+    const tabs = ["/files/drafts", "/ai/chat", "/terminal/local"];
     expect(workspacePathAfterClose(tabs, "/ai/chat")).toBe("/terminal/local");
     expect(workspacePathAfterClose(tabs, "/terminal/local")).toBe("/ai/chat");
   });
 
   it("按拖拽目标重排标签并忽略无效目标", () => {
-    const tabs = ["/workbench", "/ai/chat", "/terminal/local"];
-    expect(reorderWorkspaceTabs(tabs, "/workbench", "/terminal/local")).toEqual([
+    const tabs = ["/files/drafts", "/ai/chat", "/terminal/local"];
+    expect(reorderWorkspaceTabs(tabs, "/files/drafts", "/terminal/local")).toEqual([
       "/ai/chat",
       "/terminal/local",
-      "/workbench",
+      "/files/drafts",
     ]);
     expect(reorderWorkspaceTabs(tabs, "/missing", "/ai/chat")).toEqual(tabs);
   });
 
   it("关闭最后一个标签后进入空工作区", () => {
-    expect(removeWorkspaceTab(["/workbench"], "/workbench")).toEqual([]);
-    expect(workspacePathAfterClose(["/workbench"], "/workbench")).toBe(
+    expect(removeWorkspaceTab(["/files/drafts"], "/files/drafts")).toEqual([]);
+    expect(workspacePathAfterClose(["/files/drafts"], "/files/drafts")).toBe(
       workspaceEmptyPath,
     );
   });
@@ -80,14 +80,15 @@ describe("工作页面标签", () => {
     useWorkspaceTabsStore.getState().setSplitRatio(82);
     expect(useWorkspaceTabsStore.getState().split?.ratio).toBe(75);
 
-    useWorkspaceTabsStore.getState().splitTab("/workbench", "down");
+    useWorkspaceTabsStore.getState().openTab("/files/drafts");
+    useWorkspaceTabsStore.getState().splitTab("/files/drafts", "down");
     expect(useWorkspaceTabsStore.getState().split).toEqual({
       direction: "down",
-      path: "/workbench",
+      path: "/files/drafts",
       ratio: 50,
     });
 
-    useWorkspaceTabsStore.getState().closeTab("/workbench");
+    useWorkspaceTabsStore.getState().closeTab("/files/drafts");
     expect(useWorkspaceTabsStore.getState().split).toBeNull();
   });
 

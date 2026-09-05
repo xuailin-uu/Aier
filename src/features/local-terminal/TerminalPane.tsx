@@ -10,7 +10,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { Channel } from "@tauri-apps/api/core";
-import { History, ScrollText } from "lucide-react";
+import { History } from "lucide-react";
 import { HoverCard } from "radix-ui";
 
 import { commands } from "../../lib/ipc/bindings";
@@ -112,12 +112,10 @@ export function TerminalPane({
   const terminalWheelHandlerRef = useRef<((event: WheelEvent) => boolean) | null>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
-  const [status, setStatus] = useState<"starting" | "running" | "exited" | "failed">("starting");
   const [capabilities, setCapabilities] = useState(FALLBACK_CAPABILITIES);
   const [pasteValue, setPasteValue] = useState("");
   const [pasteOpen, setPasteOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [screenHistoryAvailable, setScreenHistoryAvailable] = useState(false);
   const [terminalHistoryView, setTerminalHistoryView] = useState<TerminalHistoryView | null>(null);
   const terminalHistoryVisible = terminalHistoryView !== null;
   const queryClient = useQueryClient();
@@ -148,7 +146,6 @@ export function TerminalPane({
         }
       } catch (error) {
         outboundInputRef.current = "";
-        setStatus("failed");
         terminalRef.current?.writeln(`\r\n终端输入失败：${errorMessage(error)}`);
       } finally {
         writeInFlightRef.current = false;
@@ -214,7 +211,6 @@ export function TerminalPane({
       expectedSequenceRef.current = event.sequence;
       switch (event.type) {
         case "started":
-          setStatus("running");
           if (event.cwd && event.cwd !== latestCwdRef.current) {
             latestCwdRef.current = event.cwd;
             onCwdChange(event.cwd);
@@ -238,13 +234,11 @@ export function TerminalPane({
           }
           break;
         case "exited":
-          setStatus("exited");
           terminalRef.current?.writeln(
             event.exitCode === null ? "\r\nShell 已退出" : `\r\nShell 已退出（${event.exitCode}）`,
           );
           break;
         case "failed":
-          setStatus("failed");
           terminalRef.current?.writeln(`\r\n[${event.error.code}] ${event.error.message}`);
           break;
       }
@@ -284,7 +278,6 @@ export function TerminalPane({
       const next = alternateHistory.hasScrollableHistory(terminal.rows);
       if (next === screenHistoryIsAvailable) return;
       screenHistoryIsAvailable = next;
-      if (!cancelled) setScreenHistoryAvailable(next);
     };
     const closeTerminalHistory = () => {
       screenHistoryOffsetRef.current = null;
@@ -307,7 +300,6 @@ export function TerminalPane({
       confirmedScrollSeen = false;
       flowWarmupLineFeeds = 0;
       screenHistoryIsAvailable = false;
-      if (!cancelled) setScreenHistoryAvailable(false);
       closeTerminalHistory();
     };
     const captureAlternateScreen = () => {
@@ -539,7 +531,6 @@ export function TerminalPane({
         onSessionReady(pane.id, result.sessionId, result.capabilities);
       } catch (error) {
         if (!cancelled) {
-          setStatus("failed");
           terminal.writeln(`\r\n无法启动终端：${errorMessage(error)}`);
         }
       }
@@ -742,7 +733,6 @@ export function TerminalPane({
     return () => cancelAnimationFrame(frame);
   }, [active, terminalHistoryVisible, visible]);
 
-  const statusClass = `terminal-pane__status terminal-pane__status--${status}`;
   const paneClasses = `terminal-pane${active ? " is-active" : ""}${visible ? "" : " is-hidden"}`;
 
   const onDrop = async (event: DragEvent) => {
@@ -769,70 +759,58 @@ export function TerminalPane({
       onDragOver={(event) => event.preventDefault()}
       onDrop={onDrop}
     >
-      <header className="terminal-pane__header">
-        <span className={statusClass} aria-hidden="true" />
-        <strong>{shellLabel(pane.shellKind)}</strong>
-        {screenHistoryAvailable && (
-          <button
-            className="icon-button"
-            type="button"
-            title="查看只读屏幕捕获（Shift + 滚轮）"
-            aria-label="查看只读屏幕捕获"
-            aria-pressed={terminalHistoryVisible}
-            onClick={() => screenHistoryControlsRef.current?.open()}
-          >
-            <ScrollText size={15} />
-          </button>
-        )}
-        <HoverCard.Root
-          open={historyOpen}
-          openDelay={180}
-          closeDelay={120}
-          onOpenChange={setHistoryOpen}
-        >
-          <HoverCard.Trigger asChild>
-            <button
-              className="icon-button"
-              type="button"
-              title="最近历史命令"
-              aria-label="最近历史命令"
-            >
-              <History size={15} />
-            </button>
-          </HoverCard.Trigger>
-          <HoverCard.Portal>
-            <HoverCard.Content
-              className="terminal-history-popover"
-              align="end"
-              sideOffset={6}
-            >
-              <div className="terminal-history-popover__heading">
-                <strong>最近历史命令</strong>
-                <span>{visibleRecentCommands.length} / 20</span>
-              </div>
-              <div className="terminal-history-popover__list">
-                {visibleRecentCommands.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    title={item.command}
-                    onClick={() => {
-                      insertText(encodeCommandInsertion(item.command, capabilities.bracketedPaste));
-                      setHistoryOpen(false);
-                    }}
-                  >
-                    <code>{item.command}</code>
-                  </button>
-                ))}
-                {visibleRecentCommands.length === 0 && (
-                  <div className="empty-compact">当前 Shell 暂无历史命令</div>
-                )}
-              </div>
-            </HoverCard.Content>
-          </HoverCard.Portal>
-        </HoverCard.Root>
-      </header>
       <div className="terminal-pane__surface">
+        {active && (
+          <div className="terminal-pane__history-float">
+            <HoverCard.Root
+              open={historyOpen}
+              openDelay={180}
+              closeDelay={120}
+              onOpenChange={setHistoryOpen}
+            >
+              <HoverCard.Trigger asChild>
+                <button
+                  className="icon-button"
+                  type="button"
+                  title="最近历史命令"
+                  aria-label="最近历史命令"
+                >
+                  <History size={15} />
+                </button>
+              </HoverCard.Trigger>
+              <HoverCard.Portal>
+                <HoverCard.Content
+                  className="terminal-history-popover"
+                  align="end"
+                  sideOffset={6}
+                >
+                  <div className="terminal-history-popover__heading">
+                    <strong>最近历史命令</strong>
+                    <span>{visibleRecentCommands.length} / 20</span>
+                  </div>
+                  <div className="terminal-history-popover__list">
+                    {visibleRecentCommands.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={item.command}
+                        onClick={() => {
+                          insertText(encodeCommandInsertion(item.command, capabilities.bracketedPaste));
+                          setHistoryOpen(false);
+                        }}
+                      >
+                        <code>{item.command}</code>
+                      </button>
+                    ))}
+                    {visibleRecentCommands.length === 0 && (
+                      <div className="empty-compact">当前 Shell 暂无历史命令</div>
+                    )}
+                  </div>
+                </HoverCard.Content>
+              </HoverCard.Portal>
+            </HoverCard.Root>
+          </div>
+        )}
         <div
           className="terminal-pane__xterm"
           ref={hostRef}

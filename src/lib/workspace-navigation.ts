@@ -5,7 +5,6 @@ import {
   FileText,
   FolderSearch2,
   Image,
-  LayoutDashboard,
   MessageSquare,
   Network,
   Server,
@@ -25,12 +24,6 @@ export type NavigationGroup = {
   icon: LucideIcon;
   id: "ai" | "files" | "terminal" | "system";
   label: string;
-};
-
-export const workbenchItem: NavigationItem = {
-  icon: LayoutDashboard,
-  label: "工作台",
-  path: "/workbench",
 };
 
 export const navigationGroups: readonly NavigationGroup[] = [
@@ -76,10 +69,8 @@ export const navigationGroups: readonly NavigationGroup[] = [
 
 export const workspaceEmptyPath = "/workspace/empty";
 
-export const workspaceNavigationItems: readonly NavigationItem[] = [
-  workbenchItem,
-  ...navigationGroups.flatMap((group) => group.children),
-];
+export const workspaceNavigationItems: readonly NavigationItem[] =
+  navigationGroups.flatMap((group) => group.children);
 
 export function workspaceNavigationItem(path: string): NavigationItem | undefined {
   return workspaceNavigationItems.find((item) => item.path === path);

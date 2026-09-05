@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
-import { navigationGroups, workbenchItem } from "../../lib/workspace-navigation";
+import { navigationGroups } from "../../lib/workspace-navigation";
 import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
 import { useUiStore, type NavigationLayout } from "../../stores/ui-store";
 import {
@@ -98,19 +98,6 @@ function VerticalNavigation() {
             <SidebarGroupContent>
               <nav aria-label="主功能">
                 <SidebarMenu>
-                  <SidebarMenuItem className="home-sidebar__workbench">
-                    <SidebarMenuButton
-                      asChild
-                      isActive={location.pathname === workbenchItem.path}
-                      title={sidebarCollapsed ? workbenchItem.label : undefined}
-                    >
-                      <NavLink to={workbenchItem.path} viewTransition>
-                        <workbenchItem.icon size={17} aria-hidden="true" />
-                        {!sidebarCollapsed && <span>{workbenchItem.label}</span>}
-                      </NavLink>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-
                   {navigationGroups.map((group) => {
                     const isExpanded = Boolean(expandedGroups[group.id]);
                     const containsActiveRoute = group.children.some(

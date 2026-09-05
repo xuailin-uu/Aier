@@ -125,7 +125,7 @@ export function App() {
             />
           </Route>
         </Route>
-        <Route path="*" element={<Navigate to="/workbench" replace />} />
+        <Route path="*" element={<Navigate to={workspaceEmptyPath} replace />} />
       </Routes>
       <Toaster />
     </>

@@ -2,7 +2,7 @@ import { lazy, memo, Suspense } from "react";
 
 import { workspaceEmptyPath } from "../lib/workspace-navigation";
 import { loadPromptFeature } from "../lib/workspace-preload";
-import { PlaceholderPage, WorkbenchPage, WorkspaceEmptyPage } from "../routes";
+import { PlaceholderPage, WorkspaceEmptyPage } from "../routes";
 
 const LocalTerminalPage = lazy(() =>
   import("../features/local-terminal").then((module) => ({
@@ -54,8 +54,6 @@ type WorkspaceRouteViewProps = {
 
 export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: WorkspaceRouteViewProps) {
   switch (path) {
-    case "/workbench":
-      return <WorkbenchPage />;
     case "/ai/chat":
       return (
         <Suspense fallback={<div className="route-loading">正在加载 AI 对话…</div>}>
