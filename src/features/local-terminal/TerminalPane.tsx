@@ -61,6 +61,7 @@ const WRITE_CHUNK_CHARS = 4 * 1024;
 const MIN_TERMINAL_FONT_SIZE = 9;
 const MAX_TERMINAL_FONT_SIZE = 24;
 const DEFAULT_TERMINAL_FONT_SIZE = 13;
+const TERMINAL_SCROLLBAR_WIDTH = 6;
 // Bound every pane independently: MAX_SESSIONS is 8 on the backend, so normal
 // terminal history can retain at most 40,000 rendered lines application-wide.
 const TERMINAL_SCROLLBACK_LINES = 5_000;
@@ -241,6 +242,8 @@ export function TerminalPane({
       fontSize: DEFAULT_TERMINAL_FONT_SIZE,
       lineHeight: 1.25,
       minimumContrastRatio: 4.5,
+      // xterm 6 derives its custom vertical scrollbar width from this option.
+      overviewRuler: { width: TERMINAL_SCROLLBAR_WIDTH },
       scrollback: TERMINAL_SCROLLBACK_LINES,
       theme: terminalTheme(),
     });

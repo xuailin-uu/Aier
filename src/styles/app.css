@@ -5732,7 +5732,8 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 
 .terminal-pane__history-float {
   position: absolute;
-  z-index: 2;
+  /* xterm 6 gives its custom scrollbar z-index: 11. */
+  z-index: 12;
   top: var(--space-2);
   right: var(--space-2);
 }
@@ -5740,7 +5741,7 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 .terminal-pane__history-float > .icon-button {
   border: 1px solid var(--border);
   color: var(--foreground);
-  background: color-mix(in oklch, var(--card) 86%, transparent);
+  background: var(--card);
   box-shadow: var(--shadow-popover);
 }
 
@@ -5752,7 +5753,7 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 .terminal-pane__xterm {
   position: absolute;
   inset: 0;
-  padding: var(--space-2);
+  padding: var(--space-2) 0 var(--space-2) var(--space-2);
   overflow: hidden;
   background: var(--terminal-background);
 }
@@ -5768,32 +5769,52 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   overflow-x: hidden;
   overflow-y: auto;
   background-color: var(--terminal-background);
-  scrollbar-color: color-mix(in oklch, var(--muted-foreground) 55%, transparent) transparent;
-  scrollbar-width: thin;
 }
 
-.terminal-pane__xterm .xterm .xterm-viewport::-webkit-scrollbar {
-  width: 6px;
-  height: 0;
+.terminal-pane__xterm .xterm .xterm-scrollable-element > .scrollbar.vertical {
+  /* xterm writes the position and widths inline, so these scoped overrides must outrank them. */
+  right: 2px !important;
+  width: 6px !important;
+  min-width: 6px;
+  max-width: 6px;
 }
 
-.terminal-pane__xterm .xterm .xterm-viewport::-webkit-scrollbar-track,
-.terminal-pane__xterm .xterm .xterm-viewport::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
-.terminal-pane__xterm .xterm .xterm-viewport::-webkit-scrollbar-thumb {
+.terminal-pane__xterm .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  left: 0 !important;
+  width: 6px !important;
+  min-width: 6px;
+  max-width: 6px;
   border-radius: var(--radius-full);
-  background: color-mix(in oklch, var(--muted-foreground) 55%, transparent);
+  opacity: 0.65;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+}
+
+.terminal-pane__xterm .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider:hover,
+.terminal-pane__xterm .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+  opacity: 1;
 }
 
 .panel-resizer {
+  position: relative;
   z-index: 3;
   width: 0.25rem;
   flex: 0 0 auto;
   background: var(--border);
   cursor: col-resize;
   touch-action: none;
+}
+
+.terminal-workspace__body > .panel-resizer {
+  width: 1px;
+}
+
+.terminal-workspace__body > .panel-resizer::before {
+  position: absolute;
+  inset-block: 0;
+  left: 50%;
+  width: var(--space-2);
+  content: "";
+  transform: translateX(-50%);
 }
 
 .terminal-pane-slot > .panel-resizer {
