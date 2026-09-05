@@ -1,0 +1,51 @@
+/// <reference types="node" />
+
+import { readFileSync } from "node:fs";
+
+import { describe, expect, it } from "vitest";
+
+const confirmDialog = readFileSync(new URL("../../components/ui/ConfirmDialog.tsx", import.meta.url), "utf8");
+const terminalDialogs = readFileSync(new URL("./TerminalDialogs.tsx", import.meta.url), "utf8");
+const assetEditor = readFileSync(new URL("./AssetEditor.tsx", import.meta.url), "utf8");
+const fileTree = readFileSync(new URL("./FileTree.tsx", import.meta.url), "utf8");
+const terminalAssets = readFileSync(new URL("./TerminalAssets.tsx", import.meta.url), "utf8");
+const textEditorDialog = readFileSync(new URL("./TextEditorDialog.tsx", import.meta.url), "utf8");
+const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
+const tokens = readFileSync(new URL("../../styles/tokens.css", import.meta.url), "utf8");
+
+describe("终端弹窗操作按钮", () => {
+  it("使用统一的弹窗操作按钮尺寸", () => {
+    expect(appStyles).toMatch(/\.terminal-dialog \.dialog-actions \.button \{[^}]*min-width: 80px;[^}]*height: 32px;[^}]*padding: 4px 11px;[^}]*border-radius: 6px;[^}]*font-size: 14px;[^}]*line-height: 22px;/s);
+  });
+
+  it("仅在终端弹窗内应用确认、取消和删除配色", () => {
+    expect(appStyles).toMatch(/\.terminal-dialog \.dialog-actions \.button--primary \{[^}]*color: var\(--dialog-action-foreground\);[^}]*background: var\(--primary\);/s);
+    expect(appStyles).toMatch(/\.terminal-dialog \.dialog-actions \.button--secondary \{[^}]*border-color: var\(--dialog-cancel-border\);[^}]*color: var\(--dialog-cancel-foreground\);[^}]*background: var\(--dialog-cancel-background\);/s);
+    expect(appStyles).toMatch(/\.terminal-dialog \.dialog-actions \.button--destructive \{[^}]*color: var\(--dialog-action-foreground\);[^}]*background: var\(--dialog-delete-background\);/s);
+    expect(tokens).toContain("--dialog-action-foreground: #ffffff;");
+    expect(tokens).toMatch(/:root,[\s\S]*?--dialog-cancel-border: #d0d7de;/);
+    expect(tokens).toMatch(/\[data-theme="dark"\][\s\S]*?--dialog-cancel-border: #505050;/);
+    expect(tokens.match(/--dialog-cancel-background: transparent;/g)).toHaveLength(2);
+    expect(tokens).toMatch(/:root,[\s\S]*?--dialog-cancel-foreground: #000000;/);
+    expect(tokens).toMatch(/\[data-theme="dark"\][\s\S]*?--dialog-cancel-foreground: #ffffff;/);
+    expect(tokens).toContain("--dialog-delete-background: #e7594a;");
+  });
+
+  it("普通确认使用蓝色按钮，破坏性确认使用删除按钮", () => {
+    expect(terminalDialogs).not.toContain("button button--warning");
+    expect(terminalDialogs.match(/button button--primary/g)).toHaveLength(2);
+    expect(assetEditor).toContain('className="button button--primary" type="submit"');
+    expect(fileTree).toContain('confirmLabel="确认替换"');
+    expect(fileTree).toContain('confirmVariant="primary"');
+    expect(confirmDialog).toContain('confirmVariant = "destructive"');
+  });
+
+  it("终端弹窗显式限定样式范围且不修改右键菜单", () => {
+    expect(terminalDialogs.match(/terminal-dialog/g)).toHaveLength(3);
+    expect(assetEditor).toContain("terminal-asset-editor terminal-dialog");
+    expect(fileTree.match(/contentClassName="terminal-dialog"/g)).toHaveLength(2);
+    expect(terminalAssets).toContain('contentClassName="terminal-dialog"');
+    expect(textEditorDialog.match(/terminal-dialog/g)).toHaveLength(2);
+    expect(appStyles).not.toMatch(/terminal-dialog[^\n]*menu/i);
+  });
+});

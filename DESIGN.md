@@ -94,6 +94,11 @@
 
   --destructive: oklch(0.552 0.205 24.5);
   --destructive-foreground: oklch(0.985 0 0);
+  --dialog-action-foreground: #ffffff;
+  --dialog-cancel-border: #d0d7de;
+  --dialog-cancel-background: transparent;
+  --dialog-cancel-foreground: #000000;
+  --dialog-delete-background: #e7594a;
   --success: oklch(0.524 0.14 148);
   --success-foreground: oklch(0.99 0 0);
   --warning: oklch(0.75 0.14 80);
@@ -188,6 +193,11 @@
 
   --destructive: oklch(0.665 0.205 27);
   --destructive-foreground: var(--background);
+  --dialog-action-foreground: #ffffff;
+  --dialog-cancel-border: #505050;
+  --dialog-cancel-background: transparent;
+  --dialog-cancel-foreground: #ffffff;
+  --dialog-delete-background: #e7594a;
   --success: oklch(0.622 0.166 146);
   --success-foreground: oklch(0.16 0.03 146);
   --warning: oklch(0.72 0.14 80);

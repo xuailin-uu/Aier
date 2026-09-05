@@ -790,6 +790,7 @@ export function FileTree({
       />
       <ConfirmDialog
         open={deleteEntry !== null}
+        contentClassName="terminal-dialog"
         title="删除项目"
         description={
           scope.providerKind === "windows"
@@ -820,9 +821,11 @@ export function FileTree({
       />
       <ConfirmDialog
         open={replaceTarget !== null}
+        contentClassName="terminal-dialog"
         title="替换冲突项目"
         description="目标目录中的同名文件或目录会被明确替换；此操作不会静默发生。"
         confirmLabel="确认替换"
+        confirmVariant="primary"
         onOpenChange={(open) => !open && setReplaceTarget(null)}
         onConfirm={() => {
           const target = replaceTarget;

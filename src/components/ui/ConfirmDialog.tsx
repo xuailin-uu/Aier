@@ -5,7 +5,9 @@ type ConfirmDialogProps = {
   open: boolean;
   title: ReactNode;
   description: ReactNode;
+  contentClassName?: string;
   confirmLabel?: string;
+  confirmVariant?: "primary" | "destructive";
   pending?: boolean;
   pendingLabel?: string;
   onOpenChange: (open: boolean) => void;
@@ -16,7 +18,9 @@ export function ConfirmDialog({
   open,
   title,
   description,
+  contentClassName,
   confirmLabel = "删除",
+  confirmVariant = "destructive",
   pending = false,
   pendingLabel = "处理中…",
   onOpenChange,
@@ -31,7 +35,9 @@ export function ConfirmDialog({
     >
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="dialog-overlay" />
-        <AlertDialog.Content className="dialog-content dialog-content--small">
+        <AlertDialog.Content
+          className={`dialog-content dialog-content--small${contentClassName ? ` ${contentClassName}` : ""}`}
+        >
           <AlertDialog.Title>{title}</AlertDialog.Title>
           <AlertDialog.Description>{description}</AlertDialog.Description>
           <div className="dialog-actions">
@@ -39,7 +45,7 @@ export function ConfirmDialog({
               取消
             </AlertDialog.Cancel>
             <AlertDialog.Action
-              className="button button--destructive"
+              className={`button button--${confirmVariant}`}
               disabled={pending}
               onClick={(event) => {
                 const result = onConfirm();

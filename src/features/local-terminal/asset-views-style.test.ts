@@ -11,14 +11,24 @@ const terminalAssets = readFileSync(new URL("./TerminalAssets.tsx", import.meta.
 
 describe("资产列表选择与菜单交互", () => {
   it("用中性灰背景和前景文本显示选中项", () => {
-    expect(assetViews).toContain('nodeSelectedBg: "var(--table-row-selected)"');
+    expect(assetViews).toContain('nodeSelectedBg: "var(--muted)"');
     expect(assetViews).toContain('nodeSelectedColor: "var(--foreground)"');
     expect(assetStyles).toMatch(
-      /\.terminal-asset-tree-context \.ant-tree \.ant-tree-node-content-wrapper\.ant-tree-node-selected \{[^}]*background: var\(--table-row-selected\);[^}]*color: var\(--foreground\);/s,
+      /\.terminal-asset-tree-context \.ant-tree \.ant-tree-node-content-wrapper\.ant-tree-node-selected \{[^}]*background: var\(--muted\);[^}]*color: var\(--foreground\);/s,
     );
     expect(assetStyles).toMatch(
-      /\.terminal-asset-table tbody tr\[data-state="selected"\] \{[^}]*color: var\(--foreground\);[^}]*background: var\(--table-row-selected\);/s,
+      /\.terminal-asset-table tbody tr\[data-state="selected"\] \{[^}]*color: var\(--foreground\);[^}]*background: var\(--muted\);/s,
     );
+  });
+
+  it("页面按钮、编辑操作和拖拽反馈使用中性灰背景与前景色", () => {
+    expect(assetStyles).toMatch(
+      /\.terminal-assets-workspace \.icon-button:hover:not\(:disabled\),\s*\.terminal-asset-editor \.icon-button:hover:not\(:disabled\) \{[^}]*color: var\(--foreground\);[^}]*background: var\(--muted\);/s,
+    );
+    expect(assetEditor).toContain('className="button button--primary" type="submit"');
+    expect(assetEditor).not.toContain("button--edit");
+    expect(assetStyles).not.toContain("--edit-action-background");
+    expect(assetStyles).not.toContain("--edit-action-foreground");
   });
 
   it("仅在键盘聚焦资产树时显示活动节点焦点框", () => {
@@ -61,12 +71,18 @@ describe("资产列表选择与菜单交互", () => {
     expect(assetViews).toContain("useDroppable");
     expect(assetViews).toContain("拖到这里移出目录");
     expect(assetViews).toContain("移到此目录");
+    expect(assetViews).toContain('const assetRootDropId = "asset-root";');
+    expect(assetViews).toContain("const rootCollision = pointerCollisions.find((collision) => collision.id === assetRootDropId);");
+    expect(assetViews).toContain('data-visible={visible ? "true" : "false"}');
+    expect(assetViews).not.toContain("if (!visible) return null;");
     expect(assetViews).toContain("const movableDirectoryIds = useMemo");
     expect(assetViews).toContain("canReceive={movableDirectoryIds.has(node.asset.id)}");
     expect(terminalAssets).toContain('run({ type: "update", id: asset.id, input: { ...asset.input, parentId } })');
     expect(terminalAssets).not.toContain("request={editor} assets={assets}");
-    expect(assetStyles).toMatch(/\.terminal-asset-tree-title\.is-drop-target \{[^}]*outline: 1px solid var\(--ring\);[^}]*background: var\(--table-row-selected\);/s);
-    expect(assetStyles).toMatch(/\.terminal-asset-root-drop\.is-drop-target \{[^}]*border-color: var\(--ring\);[^}]*background: var\(--table-row-selected\);/s);
+    expect(assetStyles).toMatch(/\.terminal-asset-tree-title\.is-drop-target \{[^}]*outline: 1px solid var\(--ring\);[^}]*background: var\(--muted\);/s);
+    expect(assetStyles).toMatch(/\.terminal-asset-root-drop\.is-drop-target \{[^}]*border-color: var\(--ring\);[^}]*background: var\(--muted\);/s);
+    expect(assetStyles).toMatch(/\.terminal-asset-root-drop \{[^}]*opacity: 0;[^}]*pointer-events: none;[^}]*visibility: hidden;/s);
+    expect(assetStyles).toMatch(/\.terminal-asset-root-drop\[data-visible="true"\] \{[^}]*opacity: 1;[^}]*pointer-events: auto;[^}]*visibility: visible;/s);
   });
 
   it("在目录右键菜单中提供绑定当前目录的新建资产二级菜单", () => {

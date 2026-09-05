@@ -64,8 +64,12 @@ export function CreateAssetMenu({ onCreate, disabled = false, compact = false }:
 
 type AssetTreeNode = { key: string; title: string; asset: TerminalAsset; isLeaf: boolean; children: AssetTreeNode[] };
 
+const assetRootDropId = "asset-root";
+
 const assetCollisionDetection: CollisionDetection = (args) => {
   const pointerCollisions = pointerWithin(args);
+  const rootCollision = pointerCollisions.find((collision) => collision.id === assetRootDropId);
+  if (rootCollision) return [rootCollision];
   return pointerCollisions.length > 0 ? pointerCollisions : closestCenter(args);
 };
 
@@ -87,9 +91,8 @@ function AssetTreeTitle({ node, expanded, canReceive, disabled, actions, onCreat
 }
 
 function AssetRootDrop({ visible, disabled }: { visible: boolean; disabled: boolean }) {
-  const droppable = useDroppable({ id: "asset-root", data: { kind: "root", parentId: null }, disabled: disabled || !visible });
-  if (!visible) return null;
-  return <div ref={droppable.setNodeRef} className={`terminal-asset-root-drop${droppable.isOver ? " is-drop-target" : ""}`}>{droppable.isOver ? "释放以移到根目录" : "拖到这里移出目录"}</div>;
+  const droppable = useDroppable({ id: assetRootDropId, data: { kind: "root", parentId: null }, disabled: disabled || !visible });
+  return <div ref={droppable.setNodeRef} className={`terminal-asset-root-drop${droppable.isOver ? " is-drop-target" : ""}`} data-visible={visible ? "true" : "false"} aria-hidden={!visible}>{droppable.isOver ? "释放以移到根目录" : "拖到这里移出目录"}</div>;
 }
 
 export function AssetSidebar({ assets, selectedId, onSelect, onCreate, onRoot, actions }: {
@@ -171,7 +174,7 @@ export function AssetSidebar({ assets, selectedId, onSelect, onCreate, onRoot, a
     <div className="terminal-asset-sidebar__tree" ref={containerRef}>
       <DndContext sensors={sensors} collisionDetection={assetCollisionDetection} measuring={{ droppable: { strategy: MeasuringStrategy.Always } }} onDragStart={({ active }) => { const assetId = active.data.current?.assetId; setDraggedId(typeof assetId === "string" ? assetId : null); }} onDragCancel={() => setDraggedId(null)} onDragEnd={(event) => void finishDrag(event)}>
         <AssetRootDrop visible={Boolean(draggedAsset?.input.parentId)} disabled={dragDisabled} />
-        {data.length ? <ConfigProvider theme={{ token: { motion: false, fontSize: 13, fontFamily: "var(--font-sans)", colorText: "var(--foreground)", colorBgContainer: "var(--sidebar)" }, components: { Tree: { titleHeight: 32, indentSize: 16, nodeHoverBg: "var(--muted)", nodeSelectedBg: "var(--table-row-selected)", nodeSelectedColor: "var(--foreground)" } } }}>
+        {data.length ? <ConfigProvider theme={{ token: { motion: false, fontSize: 13, fontFamily: "var(--font-sans)", colorText: "var(--foreground)", colorBgContainer: "var(--sidebar)" }, components: { Tree: { titleHeight: 32, indentSize: 16, nodeHoverBg: "var(--muted)", nodeSelectedBg: "var(--muted)", nodeSelectedColor: "var(--foreground)" } } }}>
           <div className="terminal-asset-tree-context"><Tree<AssetTreeNode> ref={treeRef} treeData={data} height={height} virtual blockNode motion={null} switcherIcon={({ expanded: isExpanded }) => <ChevronRight className="terminal-asset-tree-switcher-icon" size={14} data-expanded={isExpanded ? "true" : "false"} aria-hidden="true" />} expandedKeys={keys} selectedKeys={selectedId ? [selectedId] : []} onExpand={(next) => setExpanded(next.map(String))} onSelect={(_, info) => onSelect(info.node.asset)} onRightClick={({ node }) => onSelect(node.asset)} onDoubleClick={(_, node) => actions.onOpen(node.asset)} titleRender={(node) => <AssetTreeTitle node={node} expanded={keys.includes(node.key)} canReceive={movableDirectoryIds.has(node.asset.id)} disabled={dragDisabled} actions={actions} onCreate={onCreate} />} /></div>
         </ConfigProvider> : <p className="terminal-asset-empty">{search ? "没有匹配的资产" : "点击 + 创建第一个资产"}</p>}
         <DragOverlay dropAnimation={null}>{draggedAsset ? <div className="terminal-asset-drag-overlay"><AssetIcon asset={draggedAsset} /><span>{draggedAsset.input.name}</span></div> : null}</DragOverlay>

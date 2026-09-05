@@ -6447,6 +6447,45 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   margin-top: var(--space-4);
 }
 
+.terminal-dialog .dialog-actions .button {
+  min-width: 80px;
+  height: 32px;
+  padding: 4px 11px;
+  border-radius: 6px;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.terminal-dialog .dialog-actions .button--primary {
+  border-color: transparent;
+  color: var(--dialog-action-foreground);
+  background: var(--primary);
+}
+
+.terminal-dialog .dialog-actions .button--primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.terminal-dialog .dialog-actions .button--secondary {
+  border-color: var(--dialog-cancel-border);
+  color: var(--dialog-cancel-foreground);
+  background: var(--dialog-cancel-background);
+}
+
+.terminal-dialog .dialog-actions .button--secondary:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--dialog-cancel-background) 94%, var(--dialog-cancel-foreground));
+}
+
+.terminal-dialog .dialog-actions .button--destructive {
+  border-color: transparent;
+  color: var(--dialog-action-foreground);
+  background: var(--dialog-delete-background);
+}
+
+.terminal-dialog .dialog-actions .button--destructive:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--dialog-delete-background) 90%, #000000);
+}
+
 .text-editor-dialog {
   display: grid;
   grid-template-rows: auto 2rem auto minmax(0, 1fr) auto;

@@ -398,7 +398,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
       >
         <Dialog.Portal>
           <Dialog.Content
-            className="dialog-content text-editor-dialog"
+            className="dialog-content text-editor-dialog terminal-dialog"
             onOpenAutoFocus={(event) => event.preventDefault()}
             onInteractOutside={(event) => event.preventDefault()}
           >
@@ -498,6 +498,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
       </Dialog.Root>
       <ConfirmDialog
         open={pendingClose !== null}
+        contentClassName="terminal-dialog"
         title="放弃未保存的更改？"
         description={pendingClose?.type === "window" ? "编辑器中仍有未保存文件，关闭后更改将丢失。" : "该文件仍有未保存更改，关闭标签后将无法恢复。"}
         confirmLabel="放弃更改"

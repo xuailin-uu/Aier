@@ -35,6 +35,11 @@
   --popover-border: var(--border);
   --destructive: oklch(0.552 0.205 24.5);
   --destructive-foreground: oklch(0.985 0 0);
+  --dialog-action-foreground: #ffffff;
+  --dialog-cancel-border: #d0d7de;
+  --dialog-cancel-background: transparent;
+  --dialog-cancel-foreground: #000000;
+  --dialog-delete-background: #e7594a;
   --delete-action-background: #fae8ea;
   --delete-action-foreground: oklch(0.48 0.18 25);
   --edit-action-background: #e0f6ff;
@@ -203,6 +208,11 @@
   --popover-border: var(--border);
   --destructive: oklch(0.665 0.205 27);
   --destructive-foreground: var(--background);
+  --dialog-action-foreground: #ffffff;
+  --dialog-cancel-border: #505050;
+  --dialog-cancel-background: transparent;
+  --dialog-cancel-foreground: #ffffff;
+  --dialog-delete-background: #e7594a;
   --delete-action-background: color-mix(in oklab, var(--destructive) 18%, var(--card));
   --delete-action-foreground: color-mix(in oklab, var(--destructive) 58%, var(--foreground));
   --edit-action-background: color-mix(in oklab, var(--primary) 18%, var(--card));

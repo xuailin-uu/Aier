@@ -56,6 +56,12 @@
   gap: var(--space-1);
 }
 
+.terminal-assets-workspace .icon-button:hover:not(:disabled),
+.terminal-asset-editor .icon-button:hover:not(:disabled) {
+  color: var(--foreground);
+  background: var(--muted);
+}
+
 .terminal-asset-sidebar .icon-button {
   width: var(--control-height-sm);
   height: var(--control-height-sm);
@@ -108,7 +114,7 @@
 }
 
 .terminal-asset-tree-context .ant-tree .ant-tree-node-content-wrapper.ant-tree-node-selected {
-  background: var(--table-row-selected);
+  background: var(--muted);
   color: var(--foreground);
 }
 
@@ -184,7 +190,7 @@
 .terminal-asset-tree-title.is-drop-target {
   outline: 1px solid var(--ring);
   outline-offset: -1px;
-  background: var(--table-row-selected);
+  background: var(--muted);
 }
 
 .terminal-asset-tree-title > span,
@@ -217,12 +223,21 @@
   background: var(--popover);
   box-shadow: var(--shadow-popover);
   font-size: var(--text-xs);
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.terminal-asset-root-drop[data-visible="true"] {
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
 }
 
 .terminal-asset-root-drop.is-drop-target {
   border-color: var(--ring);
   color: var(--foreground);
-  background: var(--table-row-selected);
+  background: var(--muted);
 }
 
 .terminal-asset-drag-overlay {
@@ -389,7 +404,7 @@
 .terminal-asset-table tbody tr:active,
 .terminal-asset-table tbody tr[data-state="selected"] {
   color: var(--foreground);
-  background: var(--table-row-selected);
+  background: var(--muted);
 }
 .terminal-asset-table tbody tr:focus-visible { outline: 1px solid var(--ring); outline-offset: -1px; }
 .terminal-asset-table .terminal-asset-table-spacer td { padding: 0; }
@@ -452,7 +467,4 @@
   outline: 0;
 }
 .terminal-asset-editor__connection { display: grid; grid-template-columns: minmax(0, 1fr) 6rem; gap: var(--space-3); }
-.terminal-asset-editor .button--edit { background: var(--edit-action-background); color: var(--edit-action-foreground); }
-.terminal-asset-editor .button--edit:hover:not(:disabled),
-.terminal-asset-editor .button--edit:active:not(:disabled) { background: color-mix(in oklab, var(--edit-action-background) 90%, var(--edit-action-foreground)); }
 .terminal-asset-editor button:disabled { opacity: var(--control-disabled-opacity); cursor: not-allowed; }

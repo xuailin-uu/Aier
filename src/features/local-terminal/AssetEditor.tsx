@@ -31,7 +31,7 @@ export function AssetEditor({ request, profiles, pending, error, onClose, onSave
   return <Dialog.Root open onOpenChange={(open) => !open && !pending && onClose()}>
     <Dialog.Portal>
       <Dialog.Overlay className="dialog-overlay" />
-      <Dialog.Content className="dialog-content terminal-asset-editor" onEscapeKeyDown={(event) => pending && event.preventDefault()} onPointerDownOutside={(event) => pending && event.preventDefault()}>
+      <Dialog.Content className="dialog-content terminal-asset-editor terminal-dialog" onEscapeKeyDown={(event) => pending && event.preventDefault()} onPointerDownOutside={(event) => pending && event.preventDefault()}>
         <form onSubmit={submit}>
           <div className="dialog-heading">
             <div><Dialog.Title>{title}</Dialog.Title><Dialog.Description>{request.kind === "ssh" ? "保存连接信息；SSH 连接功能将在下一步接入。目录归属可在左侧资产树中拖拽调整。" : "资产保存在当前目录，之后可在左侧资产树中拖拽移动。"}</Dialog.Description></div>
@@ -58,7 +58,7 @@ export function AssetEditor({ request, profiles, pending, error, onClose, onSave
             </>}
           </fieldset>
           {error && <p className="terminal-asset-error" role="alert">{error}</p>}
-          <div className="dialog-actions"><Dialog.Close className="button button--secondary" disabled={pending}>取消</Dialog.Close><button className={request.asset ? "button button--edit" : "button button--primary"} type="submit" disabled={pending || !name.trim()}>{pending ? "保存中…" : "保存"}</button></div>
+          <div className="dialog-actions"><Dialog.Close className="button button--secondary" disabled={pending}>取消</Dialog.Close><button className="button button--primary" type="submit" disabled={pending || !name.trim()}>{pending ? "保存中…" : "保存"}</button></div>
         </form>
       </Dialog.Content>
     </Dialog.Portal>

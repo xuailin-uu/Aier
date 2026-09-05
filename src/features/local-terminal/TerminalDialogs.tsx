@@ -29,7 +29,7 @@ export function NewSessionDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content dialog-content--small">
+        <Dialog.Content className="dialog-content dialog-content--small terminal-dialog">
           <div className="dialog-heading">
             <div>
               <Dialog.Title>{title}</Dialog.Title>
@@ -92,7 +92,7 @@ export function PastePreviewDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content paste-dialog">
+        <Dialog.Content className="dialog-content paste-dialog terminal-dialog">
           <div className="dialog-heading">
             <div>
               <Dialog.Title>多行粘贴预览</Dialog.Title>
@@ -120,7 +120,7 @@ export function PastePreviewDialog({
           <div className="dialog-actions">
             <Dialog.Close className="button button--secondary">取消</Dialog.Close>
             <button
-              className={decision.requiresExecution ? "button button--warning" : "button button--primary"}
+              className="button button--primary"
               type="button"
               onClick={() => onConfirm(decision)}
             >
@@ -162,7 +162,7 @@ export function TextPromptDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content dialog-content--small">
+        <Dialog.Content className="dialog-content dialog-content--small terminal-dialog">
           <form onSubmit={submit}>
             <Dialog.Title>{title}</Dialog.Title>
             <label className="field-label">
