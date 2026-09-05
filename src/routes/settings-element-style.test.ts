@@ -216,6 +216,19 @@ describe("设置页 Element 组件与视觉规范", () => {
     );
   });
 
+  it("设置页编辑输入框统一使用单层 1px 聚焦边框", () => {
+    expect(appStyles).toMatch(
+      /\.settings-page \.settings-field-control,[\s\S]*?border:\s*1px solid var\(--input\);/,
+    );
+    expect(appStyles).toMatch(
+      /\.settings-page \.settings-field-control:focus,[^}]*border-color:\s*var\(--ring\);[^}]*outline:\s*0;/s,
+    );
+    expect(appStyles).toMatch(
+      /\.search-field:focus-within\s*\{[^}]*border-color:\s*var\(--ring\);[^}]*outline:\s*0;/s,
+    );
+    expect(appStyles).not.toMatch(/settings-field-control:hover/);
+  });
+
   it("设置弹窗右上角统一使用无边框 SVG 关闭按钮", () => {
     for (const source of [providersSource, modelsSource, remoteModelsSource, entityIconSource]) {
       expect(source).toContain('className="settings-dialog-close"');

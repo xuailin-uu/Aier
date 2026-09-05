@@ -10256,16 +10256,10 @@ button.settings-action.settings-action--primary.el-button {
   box-shadow: none;
 }
 
-.settings-page .settings-field-control:hover:not(:disabled),
-.dialog-content .settings-field-control:hover:not(:disabled) {
-  border-color: var(--border-strong);
-}
-
 .settings-page .settings-field-control:focus,
 .dialog-content .settings-field-control:focus {
   border-color: var(--ring);
-  outline: var(--focus-ring-width) solid var(--ring);
-  outline-offset: var(--focus-ring-inset-offset);
+  outline: 0;
 }
 
 .settings-page .settings-field-control[aria-invalid="true"],
