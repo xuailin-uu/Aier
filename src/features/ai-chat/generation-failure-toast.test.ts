@@ -1,0 +1,77 @@
+import { readFileSync } from "node:fs";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { error, warning } = vi.hoisted(() => ({
+  error: vi.fn(),
+  warning: vi.fn(),
+}));
+
+vi.mock("sonner", () => ({
+  Toaster: () => null,
+  toast: { error, warning },
+}));
+
+import {
+  aiTextGenerationFailurePresentation,
+  showAiTextGenerationFailureToast,
+} from "./generation-failure-toast";
+
+const pageSource = readFileSync(new URL("./AiChatPage.tsx", import.meta.url), "utf8");
+
+describe("AI 文本生成失败 Toast", () => {
+  beforeEach(() => {
+    error.mockReset();
+    warning.mockReset();
+  });
+
+  it("按可恢复原因显示不同的警告用语", () => {
+    expect(aiTextGenerationFailurePresentation({
+      code: "ai.rate_limited",
+      message: "供应商请求频率受限",
+      retryable: true,
+    })).toEqual({ title: "模型请求频率受限", tone: "warning" });
+    expect(aiTextGenerationFailurePresentation({
+      code: "ai.stream_timeout",
+      message: "等待模型响应超时",
+      retryable: true,
+    })).toEqual({ title: "生成响应超时", tone: "warning" });
+  });
+
+  it("可重试失败使用警告 Toast", () => {
+    showAiTextGenerationFailureToast({
+      code: "ai.network_failed",
+      message: "无法连接模型供应商",
+      retryable: true,
+    });
+
+    expect(warning).toHaveBeenCalledWith("模型服务连接失败", {
+      description: "无法连接模型供应商",
+    });
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("不可恢复失败使用带严重侧边条的错误 Toast", () => {
+    showAiTextGenerationFailureToast({
+      code: "ai.authentication_failed",
+      message: "供应商鉴权失败，请检查 API Key",
+      retryable: false,
+    });
+
+    expect(error).toHaveBeenCalledWith("模型鉴权失败", {
+      description: "供应商鉴权失败，请检查 API Key",
+      className: "app-toast--severe",
+    });
+    expect(warning).not.toHaveBeenCalled();
+  });
+
+  it("仅在文本对话发送或重新生成失败时接入 Toast", () => {
+    expect(pageSource).toContain(
+      'failedTask.generationKind === "chat" && payload.code !== "ai.cancelled"',
+    );
+    expect(pageSource).toContain('generationKind === "chat"');
+    expect(pageSource).toContain("showAiTextGenerationFailureToast(payload)");
+    expect(pageSource).not.toContain(
+      "setNotice(payload.message);\n      if (failedTask.generationKind",
+    );
+  });
+});

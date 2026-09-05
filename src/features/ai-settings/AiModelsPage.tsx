@@ -70,6 +70,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  showSaveSuccessToast,
   Slider,
   ToggleGroup,
   ToggleGroupItem,
@@ -338,13 +339,15 @@ export function AiModelsPage() {
     config: AiModelConfig;
   }) => {
     if (!editor) return;
-    if (editor.kind === "new") {
+    const creating = editor.kind === "new";
+    if (creating) {
       await commandData(commands.createAiModel(value));
     } else {
       await commandData(commands.updateAiModel({ id: editor.model.id, ...value }));
     }
     setEditor(null);
     await invalidateModels();
+    showSaveSuccessToast(creating ? "模型已创建。" : "模型配置已保存。");
   };
 
   const handleSortEnd = ({ active, over }: DragEndEvent) => {

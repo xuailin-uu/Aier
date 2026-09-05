@@ -23,6 +23,14 @@ const aiGeneralSource = readFileSync(
   new URL("../features/ai-settings/AiGeneralSettingsPage.tsx", import.meta.url),
   "utf8",
 );
+const translationSource = readFileSync(
+  new URL("../features/ai-settings/TranslationSettingsPage.tsx", import.meta.url),
+  "utf8",
+);
+const sonnerSource = readFileSync(
+  new URL("../components/ui/Sonner.tsx", import.meta.url),
+  "utf8",
+);
 const webSearchFormSource = readFileSync(
   new URL("../features/ai-settings/web-search-form.ts", import.meta.url),
   "utf8",
@@ -123,9 +131,33 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(webSearchSource).toContain("firecrawlDraft.concurrency, 1, 10");
     expect(webSearchSource).toContain("firecrawlDraft.maxSourcesForLlm");
     expect(appStyles).toContain(".web-search-settings__content");
-    expect(appStyles).toContain('.ui-switch[data-state="checked"]');
+    expect(appStyles).toMatch(
+      /\.ui-switch\[data-state="checked"\]\s*\{[^}]*border-color:\s*var\(--settings-primary\);[^}]*color:\s*var\(--settings-primary-foreground\);[^}]*background:\s*var\(--settings-primary\);/s,
+    );
+    expect(appStyles).toMatch(
+      /\.ui-switch__thumb\[data-state="checked"\]\s*\{[^}]*background:\s*var\(--settings-primary-foreground\);/s,
+    );
     expect(appStyles).toMatch(
       /web-search-notice--error[\s\S]*color:\s*var\(--destructive\);/,
+    );
+  });
+
+  it("设置保存成功统一复用顶部居中的简约 Sonner Toast", () => {
+    for (const source of [
+      aiGeneralSource,
+      providersSource,
+      modelsSource,
+      webSearchSource,
+      translationSource,
+    ]) {
+      expect(source).toContain("showSaveSuccessToast");
+    }
+    expect(sonnerSource).toContain('position="top-center"');
+    expect(sonnerSource).toContain("closeButton: false");
+    expect(sonnerSource).toContain("duration: 1_800");
+    expect(sonnerSource).toContain('toastOptions={{ ...toastOptions, className: toastClassName }}');
+    expect(appStyles).toContain(
+      '.app-toaster [data-sonner-toast].app-toast[data-styled="true"]',
     );
   });
 
@@ -138,7 +170,7 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(paginationSource).toContain("<ElementPagination");
     expect(paginationSource).not.toContain('from "antd"');
     expect(appStyles).toMatch(
-      /settings-pagination \.el-pager li\.active[\s\S]*background:\s*var\(--settings-primary\);/,
+      /settings-pagination \.el-pager li\.active,[^}]*color:\s*var\(--settings-primary-foreground\);[^}]*background:\s*var\(--settings-primary\);/s,
     );
     expect(appStyles).toMatch(
       /settings-pagination \.el-pagination button:focus-visible[\s\S]*outline:[^;]*var\(--foreground\);/,
@@ -160,7 +192,7 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(settingsSource).not.toContain("settings-navigation__children");
   });
 
-  it("菜单悬停与主操作使用设置页中性色令牌", () => {
+  it("菜单悬停保持中性且新建、保存等主操作使用蓝色令牌", () => {
     expect(tokens).toMatch(/--settings-navigation-background:\s*#f4f2f5;/);
     expect(tokens).toMatch(/--settings-navigation-hover:\s*#e9ebf1;/);
     expect(tokens).toMatch(/--settings-navigation-active:\s*#e9ebf1;/);
@@ -168,6 +200,9 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(tokens).toMatch(
       /\[data-theme="dark"\][\s\S]*--settings-navigation-hover:\s*var\(--muted\);/,
     );
+    expect(tokens).toMatch(/--settings-primary:\s*var\(--primary\);/);
+    expect(tokens).toMatch(/--settings-primary-hover:\s*var\(--primary-hover\);/);
+    expect(tokens).toMatch(/--settings-primary-foreground:\s*var\(--primary-foreground\);/);
     expect(appStyles).toMatch(
       /\.settings-page \.settings-navigation__item\.el-button:hover,[\s\S]*background:\s*var\(--settings-navigation-hover\);/,
     );
@@ -303,6 +338,7 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(agentRules).toContain("设置页面的基础控件优先使用 [Element React]");
     expect(agentRules).toContain("设置页面不得直接沿用 Element 默认蓝色主题");
     expect(agentRules).toContain("设置页左侧功能区固定使用 `--sidebar-width`");
+    expect(agentRules).toContain("Switch 开启态和分页当前页统一使用 `--settings-primary`");
     expect(agentRules).toContain("`#eceaed`");
     expect(agentRules).toContain("禁止在 Windows CMD 与 WSL 之间复用或交替修改 `node_modules/`");
   });

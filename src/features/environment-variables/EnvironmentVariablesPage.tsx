@@ -23,6 +23,7 @@ import {
 import { AlertDialog, Dialog } from "radix-ui";
 import { toast } from "sonner";
 
+import { showSaveSuccessToast } from "../../components/ui";
 import { commands } from "../../lib/ipc/bindings";
 import type {
   EnvironmentSource,
@@ -357,7 +358,7 @@ function VariableDialog({
         pathEntries: null,
       }));
       onSaved(next);
-      toast.success(target === "new" ? `已新建 ${name.trim()}` : `已保存 ${name.trim()}`);
+      showSaveSuccessToast(target === "new" ? `已新建 ${name.trim()}` : `已保存 ${name.trim()}`);
     } catch (caught) {
       setError(environmentErrorMessage(caught));
     } finally {
@@ -461,7 +462,7 @@ function PathDialog({
         pathEntries: normalizedEntries,
       }));
       onSaved(next);
-      toast.success(`已保存 ${name.trim()}`);
+      showSaveSuccessToast(`已保存 ${name.trim()}`);
     } catch (caught) {
       setError(environmentErrorMessage(caught));
     } finally {

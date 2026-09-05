@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { MarkdownPreview } from "../../components/markdown";
+import { severeToastClassName } from "../../components/ui";
 import type {
   PromptBackgroundColor,
   PromptTextColor,
@@ -583,6 +584,7 @@ export function PromptMarkdownEditor({
       setLoading(false);
       toast.error("Markdown 编辑器加载失败", {
         description: error instanceof Error ? error.message : "无法初始化 Milkdown",
+        className: severeToastClassName,
       });
     });
 

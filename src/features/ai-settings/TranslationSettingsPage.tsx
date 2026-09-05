@@ -23,6 +23,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  showSaveSuccessToast,
   Switch,
 } from "../../components/ui";
 import {
@@ -201,7 +202,7 @@ export function TranslationSettingsPage() {
         }),
       );
       applySettings(nextSettings);
-      setNotice({ kind: "success", message: "默认翻译设置已保存。" });
+      showSaveSuccessToast("默认翻译设置已保存。");
     });
   };
 
@@ -238,12 +239,7 @@ export function TranslationSettingsPage() {
         credentialDrafts[provider.provider] ?? {},
       ).some((value) => value?.trim());
       await updateProvider(provider, hasReplacement ? false : provider.enabled, true);
-      setNotice({
-        kind: "success",
-        message: hasReplacement
-          ? `${translationProviderLabel(provider.provider)}凭证已加密保存，请重新测试后启用。`
-          : `${translationProviderLabel(provider.provider)}配置已保存。`,
-      });
+      showSaveSuccessToast(`${translationProviderLabel(provider.provider)}配置已保存。`);
     });
   };
 

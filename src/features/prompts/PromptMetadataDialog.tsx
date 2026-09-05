@@ -2,6 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Check, Plus, Trash2, X } from "lucide-react";
 import { AlertDialog, Dialog } from "radix-ui";
 
+import { showSaveSuccessToast } from "../../components/ui";
+
 type MetadataItem = {
   id: string;
   name: string;
@@ -69,6 +71,7 @@ export function PromptMetadataDialog({
     setError(null);
     try {
       await onUpdate(item.id, name);
+      showSaveSuccessToast(`${label}名称已保存。`);
     } catch (updateError) {
       setError(updateError instanceof Error ? updateError.message : `更新${label}失败`);
     } finally {

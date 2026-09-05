@@ -1,0 +1,60 @@
+import { toast } from "sonner";
+
+import { severeToastClassName } from "../../components/ui/Sonner";
+
+export type AiTextGenerationFailure = {
+  code: string;
+  message: string;
+  retryable: boolean;
+};
+
+type AiTextGenerationFailurePresentation = {
+  title: string;
+  tone: "warning" | "error";
+};
+
+const failureTitles: Readonly<Record<string, string>> = {
+  "ai.authentication_failed": "模型鉴权失败",
+  "ai.background_request_deferred": "模型服务繁忙",
+  "ai.client_unavailable": "模型服务尚未就绪",
+  "ai.context_length_exceeded": "对话内容超出上下文限制",
+  "ai.current_message_too_large": "当前消息过长",
+  "ai.empty_response": "模型未返回内容",
+  "ai.invalid_response": "模型返回内容无效",
+  "ai.network_failed": "模型服务连接失败",
+  "ai.provider_stream_failed": "模型响应流中断",
+  "ai.provider_unavailable": "模型服务暂时不可用",
+  "ai.rate_limited": "模型请求频率受限",
+  "ai.request_rejected": "模型拒绝生成",
+  "ai.response_too_large": "模型回复超出大小限制",
+  "ai.stream_timeout": "生成响应超时",
+  "ai.timeout": "生成请求超时",
+  "web_search.unavailable": "联网搜索不可用",
+};
+
+function fallbackFailureTitle(code: string): string {
+  if (code.startsWith("web_search.")) return "联网搜索失败";
+  if (code.includes("context_compression")) return "对话上下文处理失败";
+  return "AI 回复生成失败";
+}
+
+export function aiTextGenerationFailurePresentation(
+  failure: AiTextGenerationFailure,
+): AiTextGenerationFailurePresentation {
+  return {
+    title: failureTitles[failure.code] ?? fallbackFailureTitle(failure.code),
+    tone: failure.retryable ? "warning" : "error",
+  };
+}
+
+export function showAiTextGenerationFailureToast(failure: AiTextGenerationFailure) {
+  const presentation = aiTextGenerationFailurePresentation(failure);
+  const options = { description: failure.message };
+  if (presentation.tone === "warning") {
+    return toast.warning(presentation.title, options);
+  }
+  return toast.error(presentation.title, {
+    ...options,
+    className: severeToastClassName,
+  });
+}

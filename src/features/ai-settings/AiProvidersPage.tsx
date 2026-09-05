@@ -24,6 +24,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  showSaveSuccessToast,
 } from "../../components/ui";
 import {
   commands,
@@ -110,8 +111,9 @@ export function AiProvidersPage() {
 
   const saveProvider = async (value: ProviderFormValue) => {
     if (editingProvider === null) return;
+    const creating = editingProvider === "new";
     let created: AiProvider | null = null;
-    if (editingProvider === "new") {
+    if (creating) {
       created = await commandData(commands.createAiProvider(value));
     } else {
       await commandData(
@@ -130,6 +132,7 @@ export function AiProvidersPage() {
     value.apiKey = "";
     setEditingProvider(null);
     await invalidateAiProviders(queryClient);
+    showSaveSuccessToast(creating ? "模型供应商已创建。" : "模型供应商已保存。");
     if (created) await fetchModels(created);
   };
 

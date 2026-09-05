@@ -129,9 +129,9 @@
   --settings-navigation-hover: #e9ebf1;
   --settings-navigation-active: #e9ebf1;
   --settings-navigation-group-foreground: #b1b0b3;
-  --settings-primary: var(--foreground);
-  --settings-primary-hover: color-mix(in oklab, var(--foreground) 84%, var(--background));
-  --settings-primary-foreground: var(--background);
+  --settings-primary: var(--primary);
+  --settings-primary-hover: var(--primary-hover);
+  --settings-primary-foreground: var(--primary-foreground);
 
   --table-header: var(--secondary);
   --table-row-hover: var(--muted);
@@ -228,9 +228,9 @@
   --settings-navigation-hover: var(--muted);
   --settings-navigation-active: color-mix(in oklab, var(--muted) 72%, var(--foreground));
   --settings-navigation-group-foreground: var(--muted-foreground);
-  --settings-primary: var(--foreground);
-  --settings-primary-hover: color-mix(in oklab, var(--foreground) 84%, var(--background));
-  --settings-primary-foreground: var(--background);
+  --settings-primary: var(--primary);
+  --settings-primary-hover: var(--primary-hover);
+  --settings-primary-foreground: var(--primary-foreground);
 
   --table-header: var(--card);
   --table-row-hover: var(--muted);
@@ -502,6 +502,9 @@ background
 ### 7.10 Toast / Progress / Empty / Error
 
 - Toast 用于短反馈，不承载长错误详情。
+- 所有 Toast 全局固定在顶部居中展示，Toast 顶边固定在窗口高度的 15% 位置（`top: 15vh`），不得由业务调用单独覆盖。所有 Toast 统一使用紧凑的图标加文本样式与中性表面：浅色主题使用白色，深色主题映射为对应的深色 `--popover`；标题统一使用主文本色，说明文字使用 `--muted-foreground`。成功图标固定使用绿色 `--success`，信息、警告和错误也分别使用各自的图标语义色，语义色默认不作用于背景和正文；只有会影响数据保存或核心功能可用性的严重警告、错误，才通过统一严重级别样式额外增加 3px 左侧语义色边框。
+- 用户主动触发表单保存成功后（包括同一保存动作执行的新建或更新），统一复用全局 Sonner 的保存成功反馈入口；保存成功 Toast 仅保留成功图标与单行简短文本，不显示关闭按钮，约 1.8 秒后自动消失。后台自动保存不得反复弹出 Toast，错误、删除、复制等反馈继续按各自语义处理并使用全局顶部居中位置。
+- AI 文本对话的消息已发出或重新生成开始后，除用户主动取消外，所有生成失败都必须保留消息失败状态并显示全局 Toast，不得再在输入面板上方重复显示内嵌失败警告。Toast 标题须按稳定错误码区分超时、网络连接、限流、服务不可用、上下文超限、鉴权失败、请求拒绝、无效响应等原因；`retryable: true` 使用警告语义，不可重试或未知的严重失败使用错误语义及统一的 3px 严重侧边条，后端脱敏消息作为说明文字。
 - 长任务在页面或任务中心显示进度、取消和终态。
 - Empty State 包含原因和一个最相关动作，不展示营销式插画。
 - Error State 显示可操作信息和 request ID；技术详情折叠。

@@ -168,6 +168,7 @@ import {
   appendTranslationExchange,
   resolveTranslationRegenerationConfig,
 } from "./translation-conversation";
+import { showAiTextGenerationFailureToast } from "./generation-failure-toast";
 import { AppCommandError, commandData, errorMessage } from "../local-terminal/ipc";
 import {
   commands,
@@ -1024,11 +1025,16 @@ export function AiChatPage() {
       return;
     }
     if (payload.type === "failed") {
-      if (activeTasksRef.current[conversationId]?.taskId !== event.taskId) return;
+      const failedTask = activeTasksRef.current[conversationId];
+      if (failedTask?.taskId !== event.taskId) return;
       flushPendingTextUpdates();
       pendingStopConversationIdsRef.current.delete(conversationId);
-      setNotice(payload.message);
-      const failedAssistantId = activeTasksRef.current[conversationId]?.assistantMessageId;
+      if (failedTask.generationKind === "chat" && payload.code !== "ai.cancelled") {
+        showAiTextGenerationFailureToast(payload);
+      } else if (payload.code !== "ai.cancelled") {
+        setNotice(payload.message);
+      }
+      const failedAssistantId = failedTask.assistantMessageId;
       if (failedAssistantId) {
         regeneratingMessageIdsRef.current.delete(failedAssistantId);
       }
@@ -1536,7 +1542,16 @@ export function AiChatPage() {
         mapCachedMessages(queryClient, selected.id, (candidate) =>
           candidate.id === original.id ? original : candidate,
         );
-        setNotice(errorMessage(error));
+        const message = errorMessage(error);
+        if (generationKind === "chat") {
+          showAiTextGenerationFailureToast(
+            error instanceof AppCommandError
+              ? error.detail
+              : { code: "ipc.unexpected_error", message, retryable: false },
+          );
+        } else {
+          setNotice(message);
+        }
       }
     }
   };
@@ -1828,7 +1843,18 @@ export function AiChatPage() {
       delete pendingRef.current[selected.id];
       pendingStopConversationIdsRef.current.delete(selected.id);
       setStartingConversationId(null);
-      if (!isCancellationError(error)) setNotice(errorMessage(error));
+      if (!isCancellationError(error)) {
+        const message = errorMessage(error);
+        if (generationKind === "chat") {
+          showAiTextGenerationFailureToast(
+            error instanceof AppCommandError
+              ? error.detail
+              : { code: "ipc.unexpected_error", message, retryable: false },
+          );
+        } else {
+          setNotice(message);
+        }
+      }
     }
   };
 

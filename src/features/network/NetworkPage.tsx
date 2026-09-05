@@ -56,6 +56,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  showSaveSuccessToast,
 } from "../../components/ui";
 import { networkCommandData, networkErrorMessage } from "./ipc";
 import {
@@ -947,7 +948,7 @@ function SpeedSiteDialog({
         }),
       );
       onSaved(value);
-      toast.success(site ? "测速站点已更新" : "测速站点已添加");
+      showSaveSuccessToast(site ? "测速站点已更新。" : "测速站点已添加。");
     } catch (saveError) {
       setError(networkErrorMessage(saveError));
     } finally {
@@ -1055,7 +1056,7 @@ function LatencySiteDialog({
         }),
       );
       onSaved(sites);
-      toast.success(site ? "延迟检测站点已更新" : "延迟检测站点已添加");
+      showSaveSuccessToast(site ? "延迟检测站点已更新。" : "延迟检测站点已添加。");
     } catch (saveError) {
       setError(networkErrorMessage(saveError));
     } finally {

@@ -23,6 +23,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  showSaveSuccessToast,
   Switch,
 } from "../../components/ui";
 import {
@@ -200,7 +201,7 @@ export function WebSearchSettingsPage() {
         }),
       );
       applySettings(nextSettings);
-      setNotice({ kind: "success", message: "通用搜索参数已保存。" });
+      showSaveSuccessToast("通用搜索参数已保存。");
     });
   };
 
@@ -209,6 +210,7 @@ export function WebSearchSettingsPage() {
     enabled: boolean,
     apiKeyChange: ReturnType<typeof apiKeyChangeForDraft> | { type: "clear" },
     successMessage: string,
+    saveFeedback = false,
   ) => {
     await runAction(`update-${provider.provider}`, async () => {
       const nextSettings = await commandData(
@@ -223,7 +225,8 @@ export function WebSearchSettingsPage() {
       setProviderPreview((preview) =>
         preview?.provider === provider.provider ? null : preview,
       );
-      setNotice({ kind: "success", message: successMessage });
+      if (saveFeedback) showSaveSuccessToast(successMessage);
+      else setNotice({ kind: "success", message: successMessage });
     });
   };
 
@@ -233,9 +236,8 @@ export function WebSearchSettingsPage() {
       provider,
       provider.enabled,
       apiKeyChange,
-      apiKeyChange.type === "replace"
-        ? `${providerLabel(provider.provider)} API Key 已保存，请重新测试后启用。`
-        : `${providerLabel(provider.provider)} 配置已保存。`,
+      `${providerLabel(provider.provider)} 配置已保存。`,
+      true,
     );
   };
 
@@ -304,6 +306,7 @@ export function WebSearchSettingsPage() {
     apiKeyChange: ReturnType<typeof apiKeyChangeForDraft> | { type: "clear" },
     values: { concurrency: number; scrapeTimeoutMs: number; maxSourcesForLlm: number },
     successMessage: string,
+    saveFeedback = false,
   ) => {
     await runAction("update-firecrawl", async () => {
       const nextSettings = await commandData(
@@ -312,7 +315,8 @@ export function WebSearchSettingsPage() {
       applySettings(nextSettings);
       setFirecrawlKeyDraft("");
       if (apiKeyChange.type !== "unchanged") setFirecrawlPreview(null);
-      setNotice({ kind: "success", message: successMessage });
+      if (saveFeedback) showSaveSuccessToast(successMessage);
+      else setNotice({ kind: "success", message: successMessage });
     });
   };
 
@@ -325,9 +329,8 @@ export function WebSearchSettingsPage() {
       settings.firecrawl.enabled,
       apiKeyChange,
       values,
-      apiKeyChange.type === "replace"
-        ? "Firecrawl API Key 与解析参数已保存，请重新测试后启用。"
-        : "Firecrawl 解析参数已保存。",
+      "Firecrawl 配置已保存。",
+      true,
     );
   };
 

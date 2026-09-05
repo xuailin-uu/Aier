@@ -2,7 +2,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ConfirmDialog, ResizableHandle, ResizablePanel, ResizablePanelGroup } from "../../components/ui";
+import {
+  ConfirmDialog,
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+  showSaveSuccessToast,
+} from "../../components/ui";
 import { commands, type MutateTerminalAssetRequest, type ShellProfile, type TerminalAsset, type TerminalAssetInput, type TerminalAssetMutation } from "../../lib/ipc/bindings";
 import { AssetEditor, type AssetEditorRequest } from "./AssetEditor";
 import { AssetSidebar, AssetTable, type AssetActions } from "./AssetViews";
@@ -93,6 +99,7 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenLocal,
     if (!result) return;
     const saved = editor.asset ? result.assets.find((asset) => asset.id === editor.asset?.id) : result.assets.find((asset) => !assets.some((old) => old.id === asset.id));
     if (saved) { setSelectedId(saved.id); setDirectoryId(saved.input.parentId); }
+    showSaveSuccessToast(editor.asset ? "资产配置已保存。" : "资产已创建。");
     setEditor(null);
   };
   const actions: AssetActions = {

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  CheckCircle2,
   CircleAlert,
   FileArchive,
   LoaderCircle,
@@ -14,6 +13,7 @@ import "element-theme-default/lib/card.css";
 import {
   ElementButton as Button,
   ElementCard as Card,
+  showSaveSuccessToast,
 } from "../../components/ui";
 import { commands, type AiGeneralSettings } from "../../lib/ipc/bindings";
 import {
@@ -26,7 +26,7 @@ import { commandData, errorMessage } from "./ipc";
 export const aiGeneralSettingsQueryKey = ["ai", "general-settings"] as const;
 
 type Notice = {
-  kind: "error" | "success";
+  kind: "error";
   message: string;
 };
 
@@ -66,7 +66,7 @@ export function AiGeneralSettingsPage() {
       );
       queryClient.setQueryData(aiGeneralSettingsQueryKey, settings);
       setDraft(draftFrom(settings));
-      setNotice({ kind: "success", message: "AI 通用设置已保存。" });
+      showSaveSuccessToast("AI 通用设置已保存。");
     } catch (error) {
       setNotice({ kind: "error", message: errorMessage(error) });
     } finally {
@@ -85,14 +85,10 @@ export function AiGeneralSettingsPage() {
 
       {notice && (
         <div
-          className={`settings-notice ai-general-settings__notice ai-general-settings__notice--${notice.kind}`}
-          role={notice.kind === "error" ? "alert" : "status"}
+          className="settings-notice ai-general-settings__notice ai-general-settings__notice--error"
+          role="alert"
         >
-          {notice.kind === "success" ? (
-            <CheckCircle2 aria-hidden="true" size={16} />
-          ) : (
-            <CircleAlert aria-hidden="true" size={16} />
-          )}
+          <CircleAlert aria-hidden="true" size={16} />
           <span>{notice.message}</span>
         </div>
       )}

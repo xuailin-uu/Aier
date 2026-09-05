@@ -57,6 +57,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  showSaveSuccessToast,
 } from "../../components/ui";
 import {
   commands,
@@ -174,7 +175,7 @@ export function PromptLibraryPage() {
       }
       await refreshLibrary();
       setEditor(null);
-      showNotice({ kind: "success", text: current === "new" ? "提示词已创建" : "提示词已更新" });
+      showSaveSuccessToast(current === "new" ? "提示词已创建。" : "提示词已保存。");
     } catch (error) {
       throw new Error(promptErrorMessage(error));
     } finally {

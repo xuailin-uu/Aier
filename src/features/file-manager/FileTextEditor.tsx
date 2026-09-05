@@ -7,6 +7,10 @@ import {
   TextCodeEditor,
   type TextCodeEditorHandle,
 } from "../../components/editors";
+import {
+  severeToastClassName,
+  showSaveSuccessToast,
+} from "../../components/ui";
 import type {
   DirectoryEntry,
   SaveTextFileResponse,
@@ -68,7 +72,7 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
       }));
       savingRef.current = false;
       onSaved(savingEntryRef, response);
-      toast.success(`已保存 ${entry.name}`);
+      showSaveSuccessToast(`已保存 ${entry.name}`);
       if (activeEntryRef.current !== savingEntryRef) return;
       revisionRef.current = response.revision;
       savedContentRef.current = content;
@@ -76,7 +80,7 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
     } catch (error) {
       savingRef.current = false;
       if (activeEntryRef.current === savingEntryRef) setStatus("error");
-      toast.error(fileErrorMessage(error));
+      toast.error(fileErrorMessage(error), { className: severeToastClassName });
     }
   }, [entry.entryRef, entry.name, onSaved]);
 

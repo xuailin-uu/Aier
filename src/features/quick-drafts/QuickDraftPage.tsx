@@ -43,6 +43,8 @@ import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
+  severeToastClassName,
+  showSaveSuccessToast,
 } from "../../components/ui";
 import type { QuickDraft } from "../../lib/ipc/bindings";
 import { commands } from "../../lib/ipc/bindings";
@@ -135,7 +137,7 @@ export function QuickDraftPage() {
       setActiveId(created.id);
       setSearch("");
     } catch (error) {
-      toast.error(quickDraftErrorMessage(error));
+      toast.error(quickDraftErrorMessage(error), { className: severeToastClassName });
     } finally {
       setBusyAction(null);
     }
@@ -206,7 +208,7 @@ export function QuickDraftPage() {
       return persisted;
     } catch (error) {
       setAutosaveState("error");
-      toast.error(quickDraftErrorMessage(error));
+      toast.error(quickDraftErrorMessage(error), { className: severeToastClassName });
       return null;
     }
   }, []);
@@ -315,9 +317,9 @@ export function QuickDraftPage() {
         latestDraftRef.current = saved;
         setAutosaveState("saved");
       }
-      toast.success(`已保存 ${saved.name}`);
+      showSaveSuccessToast(`已保存 ${saved.name}`);
     } catch (error) {
-      toast.error(quickDraftErrorMessage(error));
+      toast.error(quickDraftErrorMessage(error), { className: severeToastClassName });
     } finally {
       setBusyAction(null);
     }

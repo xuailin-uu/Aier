@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import { Dialog } from "radix-ui";
 
-import { ConfirmDialog } from "../../components/ui";
+import { ConfirmDialog, showSaveSuccessToast } from "../../components/ui";
 import { commands } from "../../lib/ipc/bindings";
 import type {
   DirectoryEntry,
@@ -236,6 +236,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
         message: null,
       });
       onSaved(tab.entry, response);
+      showSaveSuccessToast(`已保存 ${tab.entry.name}`);
     } catch (error) {
       if (!mountedRef.current || buffersRef.current.get(entryRef) !== buffer) return;
       updateTab(entryRef, { status: "error", message: errorMessage(error) });
