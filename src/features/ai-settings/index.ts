@@ -1,4 +1,5 @@
 export { AiModelsPage } from "./AiModelsPage";
+export { AiGeneralSettingsPage } from "./AiGeneralSettingsPage";
 export { AiProvidersPage } from "./AiProvidersPage";
 export { AiEntityIcon, AiIconName } from "./AiEntityIcon";
 export { WebSearchSettingsPage } from "./WebSearchSettingsPage";

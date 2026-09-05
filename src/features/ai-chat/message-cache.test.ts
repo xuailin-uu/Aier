@@ -20,6 +20,7 @@ function message(id: string, sequence: number, content = id): AiChatMessage {
     role: "assistant",
     status: "completed",
     generationKind: "chat",
+    contextCompression: false,
     content,
     attachments: [],
     webSearch: null,

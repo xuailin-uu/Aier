@@ -56,6 +56,16 @@ describe("composer commands", () => {
     ]);
   });
 
+  it("matches context compression in Chinese and English without attachments", () => {
+    expect(matchingComposerCommands("压缩").map((command) => command.id)).toEqual([
+      "contextCompression",
+    ]);
+    expect(matchingComposerCommands("compress").map((command) => command.id)).toEqual([
+      "contextCompression",
+    ]);
+    expect(matchingComposerCommands("压缩")[0]?.allowsAttachments).toBe(false);
+  });
+
   it("strips only supported web search prefixes from the final question", () => {
     expect(webSearchCommandInput("/search OpenAI 最新新闻")).toEqual({
       content: "OpenAI 最新新闻",

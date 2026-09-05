@@ -8,8 +8,9 @@ use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::infrastructure::database::Persistence;
 use crate::infrastructure::protection::DataProtector;
 use crate::modules::ai::domain::{
-    AiApiFormat, AiIcon, AiModel, AiModelCategory, AiModelConfig, AiModelPurpose, AiProvider,
-    MAX_AI_MODELS, MAX_AI_PROVIDERS,
+    AiApiFormat, AiGeneralSettings, AiIcon, AiModel, AiModelCategory, AiModelConfig,
+    AiModelPurpose, AiProvider, MAX_AI_MODELS, MAX_AI_PROVIDERS, UpdateAiGeneralSettingsRequest,
+    validate_ai_general_settings,
 };
 
 #[derive(Clone)]
@@ -45,6 +46,41 @@ impl AiRepository {
         self.pool
             .as_ref()
             .ok_or_else(|| AppErrorDto::new("storage.unavailable", "本地安全存储不可用"))
+    }
+
+    pub async fn get_general_settings(&self) -> AppResult<AiGeneralSettings> {
+        let row = sqlx::query(
+            "SELECT context_compression_max_tokens, updated_at FROM ai_general_settings WHERE id=1",
+        )
+        .fetch_one(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法读取 AI 通用设置")?;
+        let max_tokens: i64 = row
+            .try_get("context_compression_max_tokens")
+            .app_error("ai.invalid_stored_config", "AI 通用设置无效")?;
+        Ok(AiGeneralSettings {
+            context_compression_max_tokens: u32::try_from(max_tokens)
+                .map_err(|_| AppErrorDto::new("ai.invalid_stored_config", "AI 通用设置无效"))?,
+            updated_at: row
+                .try_get("updated_at")
+                .app_error("ai.invalid_stored_config", "AI 通用设置无效")?,
+        })
+    }
+
+    pub async fn update_general_settings(
+        &self,
+        request: &UpdateAiGeneralSettingsRequest,
+    ) -> AppResult<AiGeneralSettings> {
+        validate_ai_general_settings(request)?;
+        sqlx::query(
+            "UPDATE ai_general_settings SET context_compression_max_tokens=?, updated_at=? WHERE id=1",
+        )
+        .bind(request.context_compression_max_tokens)
+        .bind(Utc::now().to_rfc3339())
+        .execute(self.pool()?)
+        .await
+        .app_error("ai.storage_write_failed", "无法更新 AI 通用设置")?;
+        self.get_general_settings().await
     }
 
     pub async fn list_providers(&self) -> AppResult<Vec<AiProvider>> {
@@ -623,6 +659,41 @@ mod tests {
             Persistence::for_test(&directory.path().join("ai.sqlite"), protector).await;
         let repository = AiRepository::from_persistence(&persistence);
         (directory, repository)
+    }
+
+    #[tokio::test]
+    async fn general_settings_use_default_and_validate_updates() {
+        let (_directory, repository) = repository().await;
+
+        let defaults = repository
+            .get_general_settings()
+            .await
+            .expect("default general settings");
+        assert_eq!(defaults.context_compression_max_tokens, 8_000);
+
+        let updated = repository
+            .update_general_settings(&UpdateAiGeneralSettingsRequest {
+                context_compression_max_tokens: 4_096,
+            })
+            .await
+            .expect("update general settings");
+        assert_eq!(updated.context_compression_max_tokens, 4_096);
+        assert_eq!(
+            repository
+                .get_general_settings()
+                .await
+                .expect("persisted general settings")
+                .context_compression_max_tokens,
+            4_096
+        );
+
+        let error = repository
+            .update_general_settings(&UpdateAiGeneralSettingsRequest {
+                context_compression_max_tokens: 255,
+            })
+            .await
+            .expect_err("out-of-range general setting must be rejected");
+        assert_eq!(error.code, "ai.invalid_context_compression_max_tokens");
     }
 
     #[tokio::test]

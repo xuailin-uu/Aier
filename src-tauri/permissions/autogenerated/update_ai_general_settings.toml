@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-ai-general-settings"
+description = "Enables the update_ai_general_settings command without any pre-configured scope."
+commands.allow = ["update_ai_general_settings"]
+
+[[permission]]
+identifier = "deny-update-ai-general-settings"
+description = "Denies the update_ai_general_settings command without any pre-configured scope."
+commands.deny = ["update_ai_general_settings"]

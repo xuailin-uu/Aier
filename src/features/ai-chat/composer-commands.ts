@@ -1,4 +1,5 @@
 export type ComposerCommandId =
+  | "contextCompression"
   | "imageGeneration"
   | "promptLibrary"
   | "translation"
@@ -16,6 +17,16 @@ export type ComposerCommand = {
 };
 
 export const composerCommands: readonly ComposerCommand[] = [
+  {
+    id: "contextCompression",
+    trigger: "压缩",
+    label: "压缩上下文",
+    description: "使用当前模型提取会话关键信息并替代较早上下文",
+    keywords: ["compress", "compact", "压缩", "上下文", "摘要", "记忆"],
+    generationKind: "chat",
+    allowsAttachments: false,
+    promptPlaceholder: "直接发送以压缩当前会话…",
+  },
   {
     id: "webSearch",
     trigger: "search",

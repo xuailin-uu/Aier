@@ -5,6 +5,8 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	getAiGeneralSettings: () => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("get_ai_general_settings")),
+	updateAiGeneralSettings: (request: UpdateAiGeneralSettingsRequest) => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("update_ai_general_settings", { request })),
 	listAiProviders: () => typedError<AiProvider[], AppErrorDto>(__TAURI_INVOKE("list_ai_providers")),
 	createAiProvider: (request: CreateAiProviderRequest) => typedError<AiProvider, AppErrorDto>(__TAURI_INVOKE("create_ai_provider", { request })),
 	updateAiProvider: (request: UpdateAiProviderRequest) => typedError<AiProvider, AppErrorDto>(__TAURI_INVOKE("update_ai_provider", { request })),
@@ -235,6 +237,7 @@ export type AiChatMessage = {
 	role: AiChatRole,
 	status: AiChatMessageStatus,
 	generationKind: AiChatGenerationKind,
+	contextCompression: boolean,
 	content: string,
 	attachments: AiChatAttachment[],
 	webSearch: AiChatWebSearch | null,
@@ -259,7 +262,7 @@ export type AiChatStreamEvent = {
 	payload: AiChatStreamPayload,
 };
 
-export type AiChatStreamPayload = { type: "started"; task: AiChatTask } | { type: "textDelta"; delta: string; snapshot: boolean } | { type: "contextTrimmed"; turns: number } | { type: "usage"; usage: AiChatUsage } | { type: "imageProgress"; message: AiChatMessage; completed: number; total: number } | { type: "webSearchUpdate"; search: AiChatWebSearch } | { type: "completed"; message: AiChatMessage } | { type: "cancelled"; message: AiChatMessage } | { type: "failed"; code: string; message: string; retryable: boolean } | { type: "titleUpdated"; title: string };
+export type AiChatStreamPayload = { type: "started"; task: AiChatTask } | { type: "textDelta"; delta: string; snapshot: boolean } | { type: "contextTrimmed"; turns: number } | { type: "contextCompressed"; messages: number; automatic: boolean } | { type: "usage"; usage: AiChatUsage } | { type: "imageProgress"; message: AiChatMessage; completed: number; total: number } | { type: "webSearchUpdate"; search: AiChatWebSearch } | { type: "completed"; message: AiChatMessage } | { type: "cancelled"; message: AiChatMessage } | { type: "failed"; code: string; message: string; retryable: boolean } | { type: "titleUpdated"; title: string };
 
 export type AiChatTask = {
 	taskId: string,
@@ -297,6 +300,11 @@ export type AiChatWebSearchResult = {
 };
 
 export type AiChatWebSearchStatus = "searching" | "completed" | "failed";
+
+export type AiGeneralSettings = {
+	contextCompressionMaxTokens: number,
+	updatedAt: string,
+};
 
 export type AiGeneratedImage = {
 	attachment: AiChatAttachment,
@@ -1469,6 +1477,7 @@ export type StartAiChatGenerationRequest = {
 	regenerateAssistantMessageId: string | null,
 	webSearchEnabled?: boolean,
 	generationKind?: AiChatGenerationKind,
+	contextCompression?: boolean,
 	extraBodySelections?: ExtraBodySelection[],
 	imageGenerationOptions?: AiImageGenerationOptions | null,
 };
@@ -1662,6 +1671,10 @@ export type UnifiedWebSearchResult = {
 	snippet: string,
 	publishedAt: string | null,
 	score: number | null,
+};
+
+export type UpdateAiGeneralSettingsRequest = {
+	contextCompressionMaxTokens: number,
 };
 
 export type UpdateAiModelRequest = UpdateAiModelRequest_Serialize | UpdateAiModelRequest_Deserialize;

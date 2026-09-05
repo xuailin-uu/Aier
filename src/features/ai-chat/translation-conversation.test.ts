@@ -20,6 +20,7 @@ function message(role: AiChatRole, content: string, sequence: number): AiChatMes
     role,
     status: "completed",
     generationKind: "translation",
+    contextCompression: false,
     content,
     attachments: [],
     webSearch: null,

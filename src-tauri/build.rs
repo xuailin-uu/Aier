@@ -1,5 +1,7 @@
 fn main() {
     const COMMANDS: &[&str] = &[
+        "get_ai_general_settings",
+        "update_ai_general_settings",
         "list_ai_providers",
         "create_ai_provider",
         "update_ai_provider",

@@ -4,11 +4,27 @@ use crate::app::AppState;
 use crate::contracts::EmptyResponse;
 use crate::error::AppResult;
 use crate::modules::ai::domain::{
-    AiModel, AiModelIdRequest, AiProvider, AiProviderIdRequest, AiProviderTestResult,
-    CreateAiModelRequest, CreateAiProviderRequest, DeleteAiProviderPreview,
+    AiGeneralSettings, AiModel, AiModelIdRequest, AiProvider, AiProviderIdRequest,
+    AiProviderTestResult, CreateAiModelRequest, CreateAiProviderRequest, DeleteAiProviderPreview,
     DeleteAiProviderRequest, FetchAiModelsResponse, ReorderAiModelsRequest,
-    RevealedAiProviderApiKey, UpdateAiModelRequest, UpdateAiProviderRequest,
+    RevealedAiProviderApiKey, UpdateAiGeneralSettingsRequest, UpdateAiModelRequest,
+    UpdateAiProviderRequest,
 };
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_ai_general_settings(state: State<'_, AppState>) -> AppResult<AiGeneralSettings> {
+    state.ai.get_general_settings().await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_ai_general_settings(
+    state: State<'_, AppState>,
+    request: UpdateAiGeneralSettingsRequest,
+) -> AppResult<AiGeneralSettings> {
+    state.ai.update_general_settings(request).await
+}
 
 #[tauri::command]
 #[specta::specta]

@@ -369,6 +369,12 @@
           "markdownDescription": "Enables the format_entry_for_terminal command without any pre-configured scope."
         },
         {
+          "description": "Enables the get_ai_general_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-ai-general-settings",
+          "markdownDescription": "Enables the get_ai_general_settings command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_everything_status command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-everything-status",
@@ -855,6 +861,12 @@
           "markdownDescription": "Enables the trash_entries command without any pre-configured scope."
         },
         {
+          "description": "Enables the update_ai_general_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-update-ai-general-settings",
+          "markdownDescription": "Enables the update_ai_general_settings command without any pre-configured scope."
+        },
+        {
           "description": "Enables the update_ai_model command without any pre-configured scope.",
           "type": "string",
           "const": "allow-update-ai-model",
@@ -1117,6 +1129,12 @@
           "type": "string",
           "const": "deny-format-entry-for-terminal",
           "markdownDescription": "Denies the format_entry_for_terminal command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_ai_general_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-ai-general-settings",
+          "markdownDescription": "Denies the get_ai_general_settings command without any pre-configured scope."
         },
         {
           "description": "Denies the get_everything_status command without any pre-configured scope.",
@@ -1603,6 +1621,12 @@
           "type": "string",
           "const": "deny-trash-entries",
           "markdownDescription": "Denies the trash_entries command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the update_ai_general_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-update-ai-general-settings",
+          "markdownDescription": "Denies the update_ai_general_settings command without any pre-configured scope."
         },
         {
           "description": "Denies the update_ai_model command without any pre-configured scope.",

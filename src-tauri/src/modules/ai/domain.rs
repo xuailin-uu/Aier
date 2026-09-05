@@ -745,6 +745,36 @@ pub struct TextInvocationOptions {
     pub use_model_semantic_defaults: bool,
 }
 
+pub const DEFAULT_CONTEXT_COMPRESSION_MAX_TOKENS: u32 = 8_000;
+pub const MIN_CONTEXT_COMPRESSION_MAX_TOKENS: u32 = 256;
+pub const MAX_CONTEXT_COMPRESSION_MAX_TOKENS: u32 = 32_768;
+
+#[derive(Debug, Clone, Serialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiGeneralSettings {
+    pub context_compression_max_tokens: u32,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateAiGeneralSettingsRequest {
+    pub context_compression_max_tokens: u32,
+}
+
+pub fn validate_ai_general_settings(request: &UpdateAiGeneralSettingsRequest) -> AppResult<()> {
+    if !(MIN_CONTEXT_COMPRESSION_MAX_TOKENS..=MAX_CONTEXT_COMPRESSION_MAX_TOKENS)
+        .contains(&request.context_compression_max_tokens)
+    {
+        return Err(field_error(
+            "ai.invalid_context_compression_max_tokens",
+            "压缩摘要最大输出 Tokens 必须在 256 到 32768 之间",
+            "contextCompressionMaxTokens",
+        ));
+    }
+    Ok(())
+}
+
 pub fn normalize_provider_input(
     name: &str,
     base_url: &str,

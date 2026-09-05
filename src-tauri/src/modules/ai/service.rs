@@ -14,14 +14,15 @@ use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult};
 use crate::infrastructure::ai_repository::{AiModelInput, AiProviderCredentials, AiRepository};
 use crate::modules::ai::domain::{
-    AiApiFormat, AiModel, AiModelConfig, AiModelIdRequest, AiModelPurpose, AiProvider,
-    AiProviderIdRequest, AiProviderTestEvidence, AiProviderTestResult, ApiKeyChange,
+    AiApiFormat, AiGeneralSettings, AiModel, AiModelConfig, AiModelIdRequest, AiModelPurpose,
+    AiProvider, AiProviderIdRequest, AiProviderTestEvidence, AiProviderTestResult, ApiKeyChange,
     CreateAiModelRequest, CreateAiProviderRequest, DeleteAiProviderPreview,
-    DeleteAiProviderRequest, ExtraBodySelection, FetchAiModelsResponse, RemoteAiModel,
-    ReorderAiModelsRequest, RevealedAiProviderApiKey, SemanticAiOptions, TextInvocationOptions,
-    UpdateAiModelRequest, UpdateAiProviderRequest, apply_extra_body_with_selections,
-    build_text_request_body, normalize_icon, normalize_provider_input,
-    render_extra_body_with_selections, resolve_semantic_options, validate_model_input,
+    DeleteAiProviderRequest, ExtraBodySelection, FetchAiModelsResponse, GenerationDefaults,
+    RemoteAiModel, ReorderAiModelsRequest, RevealedAiProviderApiKey, SemanticAiOptions,
+    TextInvocationOptions, UpdateAiGeneralSettingsRequest, UpdateAiModelRequest,
+    UpdateAiProviderRequest, apply_extra_body_with_selections, build_text_request_body,
+    normalize_icon, normalize_provider_input, render_extra_body_with_selections,
+    resolve_semantic_options, validate_model_input,
 };
 
 const MAX_CONCURRENT_AI_REQUESTS: usize = 4;
@@ -211,6 +212,17 @@ impl AiInvocationService {
 
     pub async fn list_providers(&self) -> AppResult<Vec<AiProvider>> {
         self.repository.list_providers().await
+    }
+
+    pub async fn get_general_settings(&self) -> AppResult<AiGeneralSettings> {
+        self.repository.get_general_settings().await
+    }
+
+    pub async fn update_general_settings(
+        &self,
+        request: UpdateAiGeneralSettingsRequest,
+    ) -> AppResult<AiGeneralSettings> {
+        self.repository.update_general_settings(&request).await
     }
 
     pub async fn create_provider(&self, request: CreateAiProviderRequest) -> AppResult<AiProvider> {
@@ -803,6 +815,57 @@ impl AiInvocationService {
             StreamCompletionPolicy::CompleteText,
             "stream_chat",
             &mut on_delta,
+        )
+        .await
+    }
+
+    pub async fn summarize_chat_context(
+        &self,
+        configured_model_id: &str,
+        prompt: &str,
+        max_tokens: u32,
+        cancellation: &CancellationToken,
+    ) -> AppResult<AiStreamResult> {
+        let model = self.resolve_chat_model(Some(configured_model_id)).await?;
+        let credentials = self
+            .repository
+            .provider_credentials(&model.provider_id)
+            .await?;
+        let format = credentials.provider.api_format;
+        let endpoint = match format {
+            AiApiFormat::ChatCompletions => {
+                format!("{}/chat/completions", credentials.provider.base_url)
+            }
+            AiApiFormat::Responses => format!("{}/responses", credentials.provider.base_url),
+            AiApiFormat::AnthropicMessages => {
+                format!("{}/messages", credentials.provider.base_url)
+            }
+        };
+        let options = TextInvocationOptions {
+            generation: GenerationDefaults {
+                max_tokens: Some(max_tokens),
+                ..GenerationDefaults::default()
+            },
+            use_model_generation_defaults: true,
+            use_model_semantic_defaults: true,
+            ..TextInvocationOptions::default()
+        };
+        let mut body =
+            build_text_request_body(format, &model.model_id, prompt, &model.config, &options)?;
+        configure_text_stream_body(&mut body, format)?;
+        self.stream_prepared(
+            PreparedTextInvocation {
+                credentials,
+                endpoint,
+                body,
+                format,
+                model,
+            },
+            cancellation,
+            StreamSlotPolicy::Foreground,
+            StreamCompletionPolicy::CompleteText,
+            "summarize_chat_context",
+            |_| Ok(()),
         )
         .await
     }

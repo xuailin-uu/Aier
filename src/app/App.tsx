@@ -19,6 +19,12 @@ const AiProvidersPage = lazy(() =>
   })),
 );
 
+const AiGeneralSettingsPage = lazy(() =>
+  import("../features/ai-settings").then((module) => ({
+    default: module.AiGeneralSettingsPage,
+  })),
+);
+
 const AiModelsPage = lazy(() =>
   import("../features/ai-settings").then((module) => ({
     default: module.AiModelsPage,
@@ -77,6 +83,14 @@ export function App() {
           <Route path="/settings" element={<SettingsPage />}>
             <Route index element={<Navigate to="appearance" replace />} />
             <Route path="appearance" element={<AppearanceSettingsPage />} />
+            <Route
+              path="ai/general"
+              element={
+                <Suspense fallback={<SettingsRouteFallback />}>
+                  <AiGeneralSettingsPage />
+                </Suspense>
+              }
+            />
             <Route
               path="ai/providers"
               element={

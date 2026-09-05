@@ -14,8 +14,9 @@ use tokio_util::sync::CancellationToken;
 use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult};
 use crate::modules::ai::chat::{
-    AiChatRole, AiChatTaskStatus, AiChatUsage, RequestHistoryMessage, estimate_parts,
-    normalized_attachment_media_type, stream_chat_history, valid_file_name, validate_attachment,
+    AiChatRole, AiChatTaskStatus, AiChatUsage, ChatHistoryStreamOptions, RequestHistoryMessage,
+    estimate_parts, normalized_attachment_media_type, stream_chat_history, valid_file_name,
+    validate_attachment,
 };
 use crate::modules::ai::domain::ExtraBodySelection;
 use crate::modules::ai::service::{
@@ -385,7 +386,7 @@ impl AiTransientChatService {
             extra_body_selections,
             ..
         } = request;
-        let messages = self
+        let mut messages = self
             .prepare_request_history(messages, &active.cancellation)
             .await?;
         // Hand the in-memory history to the exact same model resolution,
@@ -395,8 +396,11 @@ impl AiTransientChatService {
         stream_chat_history(
             ai,
             model_config_id.as_deref(),
-            messages,
-            &extra_body_selections,
+            &mut messages,
+            ChatHistoryStreamOptions {
+                extra_body_selections: &extra_body_selections,
+                allow_trimming: true,
+            },
             &active.cancellation,
             move |trimmed| {
                 let active = trim_active.clone();
@@ -510,6 +514,7 @@ impl AiTransientChatService {
                     },
                     token_estimate,
                     is_user,
+                    sequence: None,
                 });
             }
             Ok(output)

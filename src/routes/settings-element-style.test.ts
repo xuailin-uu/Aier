@@ -19,6 +19,10 @@ const webSearchSource = readFileSync(
   new URL("../features/ai-settings/WebSearchSettingsPage.tsx", import.meta.url),
   "utf8",
 );
+const aiGeneralSource = readFileSync(
+  new URL("../features/ai-settings/AiGeneralSettingsPage.tsx", import.meta.url),
+  "utf8",
+);
 const webSearchFormSource = readFileSync(
   new URL("../features/ai-settings/web-search-form.ts", import.meta.url),
   "utf8",
@@ -90,6 +94,21 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(switchSource).toContain('Switch as SwitchPrimitive } from "radix-ui"');
     expect(webSearchSource).toContain("<Switch");
     expect(webSearchSource).not.toContain("useUiStore");
+  });
+
+  it("AI 通用设置使用懒加载路由并提供上下文压缩配置", () => {
+    expect(settingsSource).toContain('label: "通用"');
+    expect(settingsSource).toContain('path: "/settings/ai/general"');
+    expect(appSource).toContain("const AiGeneralSettingsPage = lazy");
+    expect(appSource).toContain('path="ai/general"');
+    expect(aiGeneralSource).toContain("ElementButton as Button");
+    expect(aiGeneralSource).toContain("ElementCard as Card");
+    expect(aiGeneralSource).toContain("commands.getAiGeneralSettings");
+    expect(aiGeneralSource).toContain("commands.updateAiGeneralSettings");
+    expect(aiGeneralSource).toContain("默认 8000");
+    expect(aiGeneralSource).toContain("/压缩");
+    expect(aiGeneralSource).toContain('className="settings-field-control"');
+    expect(appStyles).toContain(".ai-general-settings__card");
   });
 
   it("联网搜索设置覆盖加载、错误、密钥保护、测试和范围边界", () => {
