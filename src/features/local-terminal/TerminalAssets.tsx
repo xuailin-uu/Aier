@@ -1,0 +1,113 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { useLocation } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ConfirmDialog, ResizableHandle, ResizablePanel, ResizablePanelGroup } from "../../components/ui";
+import { commands, type MutateTerminalAssetRequest, type ShellProfile, type TerminalAsset, type TerminalAssetInput, type TerminalAssetMutation } from "../../lib/ipc/bindings";
+import { AssetEditor, type AssetEditorRequest } from "./AssetEditor";
+import { AssetSidebar, AssetTable, type AssetActions } from "./AssetViews";
+import { assetDescendants, assetKindLabels, type AssetKind } from "./asset-model";
+import { AppCommandError, commandData, errorMessage } from "./ipc";
+import "./terminal-assets.css";
+
+const queryKey = ["terminal-assets"] as const;
+const emptyAssets: TerminalAsset[] = [];
+
+export function TerminalAssets({ profiles, listVisible, onShowList, onOpenLocal, children }: {
+  profiles: ShellProfile[]; listVisible: boolean; onShowList: () => void;
+  onOpenLocal: (asset: TerminalAsset) => string | null; children: (list: ReactNode) => ReactNode;
+}) {
+  const queryClient = useQueryClient();
+  const location = useLocation();
+  const query = useQuery({ queryKey, queryFn: () => commandData(commands.listTerminalAssets()), retry: false });
+  const assets = query.data?.assets ?? emptyAssets;
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [directoryId, setDirectoryId] = useState<string | null>(null);
+  const [editor, setEditor] = useState<AssetEditorRequest | null>(null);
+  const [deleting, setDeleting] = useState<TerminalAsset | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [targets, setTargets] = useState<{ left: HTMLElement; right: HTMLElement } | null>(null);
+  const busyRef = useRef(false);
+  const editorRevisionRef = useRef<number | undefined>(undefined);
+  const deleteRevisionRef = useRef<number | undefined>(undefined);
+  const mutation = useMutation({
+    mutationFn: (request: MutateTerminalAssetRequest) => commandData(commands.mutateTerminalAsset(request)),
+    onSuccess: (data) => queryClient.setQueryData(queryKey, data),
+    retry: false,
+  });
+  useEffect(() => {
+    if (location.pathname !== "/terminal/local" || !listVisible) { setTargets(null); return; }
+    const left = document.getElementById("bottom-status-bar-left-slot");
+    const right = document.getElementById("bottom-status-bar-right-slot");
+    setTargets(left && right ? { left, right } : null);
+  }, [listVisible, location.pathname]);
+  useEffect(() => {
+    if (!query.data) return;
+    if (selectedId && !assets.some((asset) => asset.id === selectedId)) setSelectedId(null);
+    if (directoryId && !assets.some((asset) => asset.id === directoryId && asset.input.target.kind === "directory")) setDirectoryId(null);
+  }, [assets, directoryId, query.data, selectedId]);
+  const run = async (operation: TerminalAssetMutation, expectedRevision = query.data?.revision) => {
+    if (busyRef.current) return null;
+    busyRef.current = true; setMessage(null);
+    try {
+      if (expectedRevision === undefined) throw new Error("请先读取资产列表，再保存更改");
+      await queryClient.cancelQueries({ queryKey });
+      return await mutation.mutateAsync({ expectedRevision, mutation: operation });
+    }
+    catch (error) {
+      const conflict = error instanceof AppCommandError && error.detail.code === "terminal.assets_conflict";
+      setMessage(conflict ? "资产已发生变化，请关闭弹窗并刷新列表后重试。" : errorMessage(error));
+      if (!editor && !deleting) onShowList();
+      return null;
+    }
+    finally { busyRef.current = false; }
+  };
+  const selected = assets.find((asset) => asset.id === selectedId);
+  const onCreate = (kind: AssetKind) => {
+    setMessage(null);
+    editorRevisionRef.current = query.data?.revision;
+    setEditor({ kind, parentId: selected?.input.target.kind === "directory" ? selected.id : directoryId });
+  };
+  const onEdit = (asset: TerminalAsset, renameOnly = false) => {
+    editorRevisionRef.current = query.data?.revision;
+    setMessage(null); setEditor({ kind: asset.input.target.kind, parentId: asset.input.parentId, asset, renameOnly });
+  };
+  const onOpen = (asset: TerminalAsset) => {
+    setSelectedId(asset.id);
+    if (asset.input.target.kind === "directory") { setDirectoryId(asset.id); onShowList(); }
+    else if (asset.input.target.kind === "localTerminal") { const error = onOpenLocal(asset); if (error) { setMessage(error); onShowList(); } }
+    else onEdit(asset);
+  };
+  const onSave = async (input: TerminalAssetInput) => {
+    if (!editor) return;
+    const operation: TerminalAssetMutation = editor.asset ? editor.renameOnly ? { type: "rename", id: editor.asset.id, name: input.name } : { type: "update", id: editor.asset.id, input } : { type: "create", input };
+    const result = await run(operation, editorRevisionRef.current);
+    if (!result) return;
+    const saved = editor.asset ? result.assets.find((asset) => asset.id === editor.asset?.id) : result.assets.find((asset) => !assets.some((old) => old.id === asset.id));
+    if (saved) { setSelectedId(saved.id); setDirectoryId(saved.input.parentId); }
+    setEditor(null);
+  };
+  const actions: AssetActions = {
+    pending: mutation.isPending || !query.data,
+    onOpen, onEdit,
+    onRefresh: () => { setMessage(null); void query.refetch(); },
+    onDelete: (asset) => { setMessage(null); deleteRevisionRef.current = query.data?.revision; setDeleting(asset); },
+    onClone: (asset) => { void run({ type: "clone", id: asset.id }).then((result) => {
+      const clone = result?.assets.find((item) => item.input.parentId === asset.input.parentId && !assets.some((old) => old.id === item.id));
+      if (clone) setSelectedId(clone.id);
+    }); },
+  };
+  const onSelect = (asset: TerminalAsset) => setSelectedId(asset.id);
+  const list = <AssetTable assets={assets} directoryId={directoryId} selectedId={selectedId} onSelect={onSelect} onDirectory={(id) => { setDirectoryId(id); setSelectedId(id); }} onCreate={onCreate} actions={actions} error={message ?? (query.isError ? errorMessage(query.error) : null)} loading={query.isFetching} />;
+  return <div className="terminal-assets-workspace">
+    <ResizablePanelGroup orientation="horizontal">
+      <ResizablePanel id="terminal-assets" defaultSize="250px" minSize="210px" maxSize="380px"><AssetSidebar assets={assets} selectedId={selectedId} onSelect={(asset) => { onSelect(asset); if (asset.input.target.kind === "directory") { setDirectoryId(asset.id); onShowList(); } }} onCreate={onCreate} onRoot={() => { setDirectoryId(null); setSelectedId(null); onShowList(); }} actions={actions} /></ResizablePanel>
+      <ResizableHandle className="terminal-assets-resizer" />
+      <ResizablePanel id="terminal-content" minSize="400px">{children(list)}</ResizablePanel>
+    </ResizablePanelGroup>
+    {editor && <AssetEditor key={`${editor.asset?.id ?? "new"}-${editor.kind}-${Boolean(editor.renameOnly)}`} request={editor} assets={assets} profiles={profiles} pending={mutation.isPending} error={message} onClose={() => { setEditor(null); setMessage(null); }} onSave={onSave} />}
+    <ConfirmDialog open={Boolean(deleting)} title={`删除“${deleting?.input.name ?? ""}”？`} description={<>{deleting?.input.target.kind === "directory" ? `将删除此目录及其中 ${assetDescendants(assets, deleting.id).size - 1} 个子项。` : "将删除此资产配置。"}此操作无法撤销，已打开的终端会话不受影响。{message && <span className="terminal-asset-error" role="alert">{message}</span>}</>} pending={mutation.isPending} onOpenChange={(open) => !open && setDeleting(null)} onConfirm={async () => { if (deleting && await run({ type: "delete", id: deleting.id }, deleteRevisionRef.current)) setDeleting(null); }} />
+    {targets && createPortal(<span>{assets.length} 个资产{selected ? ` · 已选择 ${selected.input.name}` : ""}</span>, targets.left)}
+    {targets && selected && createPortal(<span>{assetKindLabels[selected.input.target.kind]}{selected.input.target.kind === "ssh" ? " · 尚未连接" : ""}</span>, targets.right)}
+  </div>;
+}

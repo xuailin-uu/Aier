@@ -13,6 +13,7 @@ use crate::infrastructure::network_site_repository::NetworkSiteRepository;
 use crate::infrastructure::port_marker_repository::PortMarkerRepository;
 use crate::infrastructure::prompt_repository::PromptRepository;
 use crate::infrastructure::quick_draft_repository::QuickDraftRepository;
+use crate::infrastructure::terminal_asset_repository::TerminalAssetRepository;
 use crate::infrastructure::translation_repository::TranslationRepository;
 use crate::infrastructure::web_search_repository::WebSearchRepository;
 use crate::modules::ai::AiService;
@@ -51,6 +52,7 @@ pub struct AppState {
     pub translation: Arc<TranslationService>,
     pub web_search: Arc<WebSearchService>,
     pub terminal: TerminalService,
+    pub terminal_assets: TerminalAssetRepository,
     pub files: FileBrowserService,
     pub everything: EverythingSearchService,
     pub environment_variables: EnvironmentVariableService,
@@ -110,6 +112,7 @@ impl AppState {
             translation,
             web_search,
             terminal,
+            terminal_assets: TerminalAssetRepository::new(app_data),
             files,
             everything,
             environment_variables,

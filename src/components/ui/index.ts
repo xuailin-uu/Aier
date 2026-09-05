@@ -12,4 +12,5 @@ export * from "./Sidebar";
 export * from "./Slider";
 export * from "./Sonner";
 export * from "./Switch";
+export * from "./Table";
 export * from "./ToggleGroup";

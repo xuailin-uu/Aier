@@ -50,6 +50,8 @@ export const commands = {
 	openEnvironmentSettings: () => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("open_environment_settings")),
 	restoreEnvironmentVariableChange: () => typedError<EnvironmentVariableSnapshot, AppErrorDto>(__TAURI_INVOKE("restore_environment_variable_change")),
 	listTerminalProfiles: () => typedError<ShellProfile[], AppErrorDto>(__TAURI_INVOKE("list_terminal_profiles")),
+	listTerminalAssets: () => typedError<TerminalAssetLibrary, AppErrorDto>(__TAURI_INVOKE("list_terminal_assets")),
+	mutateTerminalAsset: (request: MutateTerminalAssetRequest) => typedError<TerminalAssetLibrary, AppErrorDto>(__TAURI_INVOKE("mutate_terminal_asset", { request })),
 	restoreTerminalWorkspace: () => typedError<{
 	schemaVersion: number,
 	activeTabId: string,
@@ -966,6 +968,11 @@ export type MoveAiChatConversationRequest = {
 	groupId: string | null,
 };
 
+export type MutateTerminalAssetRequest = {
+	expectedRevision: number,
+	mutation: TerminalAssetMutation,
+};
+
 export type NetworkAdapterKind = "ethernet" | "wifi" | "virtual" | "tunnel" | "other";
 
 export type NetworkAdapterSnapshot = {
@@ -1517,6 +1524,31 @@ export type SubscribeAiChatTaskRequest = {
 };
 
 export type SystemSourceKind = "windows" | "wsl" | "docker";
+
+export type TerminalAsset = {
+	id: string,
+	createdAt: string,
+	updatedAt: string,
+	input: TerminalAssetInput,
+};
+
+export type TerminalAssetInput = {
+	parentId: string | null,
+	name: string,
+	notes: string,
+	expiresAt: string | null,
+	target: TerminalAssetTarget,
+};
+
+export type TerminalAssetLibrary = {
+	schemaVersion: number,
+	revision: number,
+	assets: TerminalAsset[],
+};
+
+export type TerminalAssetMutation = { type: "create"; input: TerminalAssetInput } | { type: "update"; id: string; input: TerminalAssetInput } | { type: "rename"; id: string; name: string } | { type: "clone"; id: string } | { type: "delete"; id: string };
+
+export type TerminalAssetTarget = { kind: "directory" } | { kind: "localTerminal"; shellKind: ShellKind; startingDirectory: string | null } | { kind: "ssh"; host: string; port: number; username: string };
 
 export type TerminalPaneSnapshot = {
 	id: string,

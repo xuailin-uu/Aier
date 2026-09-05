@@ -7,6 +7,7 @@ pub mod port_processes;
 pub mod prompts;
 pub mod quick_drafts;
 pub mod terminal;
+pub mod terminal_assets;
 pub mod translation;
 pub mod web_search;
 pub(crate) mod windows_path;

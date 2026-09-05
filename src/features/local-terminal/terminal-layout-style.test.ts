@@ -6,18 +6,35 @@ import { describe, expect, it } from "vitest";
 
 const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
 const terminalPaneSource = readFileSync(new URL("./TerminalPane.tsx", import.meta.url), "utf8");
+const commandBlockSource = readFileSync(new URL("./CommandBlockList.tsx", import.meta.url), "utf8");
+const localTerminalPageSource = readFileSync(
+  new URL("./LocalTerminalPage.tsx", import.meta.url),
+  "utf8",
+);
 
 function cssRule(selector: string) {
-  const start = appStyles.indexOf(`${selector} {`);
+  const marker = `${selector} {`;
+  const lineStart = appStyles.indexOf(`\n${marker}`);
+  const start = lineStart >= 0 ? lineStart + 1 : appStyles.indexOf(marker);
   const end = appStyles.indexOf("}", start);
   return start >= 0 && end >= 0 ? appStyles.slice(start, end + 1) : "";
 }
 
 describe("本地终端分割线与滚动条样式", () => {
-  it("将分割线显示为 1px，同时保留更宽的拖拽命中区", () => {
+  it("隐藏分割器的空闲直线，同时保留拖拽命中区和交互反馈", () => {
+    expect(cssRule(".workspace-split-resizer")).toContain("background: transparent;");
+    expect(cssRule(".panel-resizer")).toContain("background: transparent;");
     expect(cssRule(".terminal-workspace__body > .panel-resizer")).toContain("width: 1px;");
     expect(cssRule(".terminal-workspace__body > .panel-resizer::before")).toContain(
       "width: var(--space-2);",
+    );
+    expect(
+      cssRule(
+        ".workspace-split-resizer:hover,\n.workspace-split-resizer:active,\n.workspace-split-resizer:focus-visible",
+      ),
+    ).toContain("background: var(--primary);");
+    expect(cssRule(".panel-resizer:hover,\n.panel-resizer:active")).toContain(
+      "background: var(--primary);",
     );
   });
 
@@ -46,5 +63,36 @@ describe("本地终端分割线与滚动条样式", () => {
     expect(cssRule(".terminal-pane__history-float > .icon-button")).toContain(
       "background: var(--card);",
     );
+  });
+
+  it("等待终端字体与首帧布局就绪后再启动会话", () => {
+    expect(terminalPaneSource).toContain("void ensureTerminalFontLoaded().then");
+    expect(terminalPaneSource).toContain("if (!fontReady) return;");
+
+    const initialFrame = terminalPaneSource.indexOf("const initialFitFrame");
+    const initialFit = terminalPaneSource.indexOf("fit.fit();", initialFrame);
+    const sessionStart = terminalPaneSource.indexOf("startPromise =", initialFit);
+    expect(initialFrame).toBeGreaterThan(-1);
+    expect(initialFit).toBeGreaterThan(initialFrame);
+    expect(sessionStart).toBeGreaterThan(initialFit);
+  });
+
+  it("不在活动终端窗格边缘绘制额外直线", () => {
+    expect(cssRule(".terminal-pane")).not.toContain("outline:");
+    expect(cssRule(".terminal-pane.is-active")).toBe("");
+  });
+
+  it("不把 xterm 概览标尺边框留成默认白色", () => {
+    expect(commandBlockSource).toContain('const background = token("--terminal-background");');
+    expect(commandBlockSource).toContain("overviewRulerBorder: background,");
+  });
+
+  it("拖拽分割线期间推迟终端重排，结束后只重排一次", () => {
+    expect(terminalPaneSource).toContain("if (isLayoutDragActive()) {");
+    expect(terminalPaneSource).toContain("resizeDeferredByDrag = true;");
+    expect(terminalPaneSource).toContain("if (resizeDeferredByDrag) scheduleResize(0);");
+    expect(terminalPaneSource).toContain("releaseDragEndListener();");
+    expect(localTerminalPageSource).toContain("const releaseDrag = beginLayoutDrag();");
+    expect(localTerminalPageSource).toContain("releaseDrag();");
   });
 });

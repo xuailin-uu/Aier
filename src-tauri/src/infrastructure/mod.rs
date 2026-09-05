@@ -9,5 +9,6 @@ pub mod process_job;
 pub mod prompt_repository;
 pub mod protection;
 pub mod quick_draft_repository;
+pub mod terminal_asset_repository;
 pub mod translation_repository;
 pub mod web_search_repository;

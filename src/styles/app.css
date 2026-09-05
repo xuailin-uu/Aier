@@ -626,7 +626,7 @@ a:focus-visible {
 .workspace-split-resizer {
   position: relative;
   z-index: 3;
-  background: var(--border);
+  background: transparent;
   outline: 0;
   touch-action: none;
   transition: background-color var(--duration-fast) var(--ease-standard);
@@ -5645,13 +5645,7 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  outline: 1px solid transparent;
-  outline-offset: -1px;
   background: var(--terminal-background);
-}
-
-.terminal-pane.is-active {
-  outline-color: color-mix(in oklch, var(--primary) 52%, transparent);
 }
 
 .terminal-history-popover {
@@ -5799,7 +5793,7 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   z-index: 3;
   width: 0.25rem;
   flex: 0 0 auto;
-  background: var(--border);
+  background: transparent;
   cursor: col-resize;
   touch-action: none;
 }

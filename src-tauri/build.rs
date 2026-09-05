@@ -39,6 +39,8 @@ fn main() {
         "start_ai_transient_chat",
         "cancel_ai_transient_chat",
         "list_terminal_profiles",
+        "list_terminal_assets",
+        "mutate_terminal_asset",
         "restore_terminal_workspace",
         "save_terminal_workspace",
         "start_terminal_session",

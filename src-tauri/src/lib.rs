@@ -75,6 +75,7 @@ use commands::terminal::{
     save_terminal_command_blocks, save_terminal_workspace, start_terminal_session,
     write_terminal_input,
 };
+use commands::terminal_assets::{list_terminal_assets, mutate_terminal_asset};
 use commands::translation::{
     get_translation_settings, regenerate_ai_chat_translation, test_translation_provider,
     translate_text, update_translation_preferences, update_translation_provider,
@@ -136,6 +137,8 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             open_environment_settings,
             restore_environment_variable_change,
             list_terminal_profiles,
+            list_terminal_assets,
+            mutate_terminal_asset,
             restore_terminal_workspace,
             save_terminal_workspace,
             start_terminal_session,

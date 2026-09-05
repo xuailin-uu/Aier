@@ -70,7 +70,7 @@ export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: Wor
       );
     case "/terminal/local":
       return (
-        <Suspense fallback={<div className="route-loading">正在加载本地终端…</div>}>
+        <Suspense fallback={<div className="route-loading">正在加载终端资产…</div>}>
           <LocalTerminalPage />
         </Suspense>
       );
@@ -86,8 +86,6 @@ export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: Wor
           <QuickDraftPage />
         </Suspense>
       );
-    case "/terminal/ssh":
-      return <PlaceholderPage routeKey="ssh" />;
     case "/system/ports":
       return (
         <Suspense fallback={<div className="route-loading">正在加载端口与进程…</div>}>

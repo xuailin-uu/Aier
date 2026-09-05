@@ -187,8 +187,12 @@ export function CommandBlockList({
 export function terminalTheme(): ITheme {
   const styles = getComputedStyle(document.documentElement);
   const token = (name: string) => styles.getPropertyValue(name).trim();
+  const background = token("--terminal-background");
   return {
-    background: token("--terminal-background"),
+    background,
+    // xterm defaults this to #ffffff and repaints the 1px ruler edge on every
+    // decoration pass, which reads as a white line beside the pane divider.
+    overviewRulerBorder: background,
     foreground: token("--terminal-foreground"),
     cursor: token("--terminal-cursor"),
     selectionBackground: token("--terminal-selection"),

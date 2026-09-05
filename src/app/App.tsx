@@ -80,6 +80,8 @@ export function App() {
             element={<WorkspaceRouteView path={workspaceEmptyPath} />}
           />
           <Route path="/system/processes" element={<Navigate to="/system/ports" replace />} />
+          <Route path="/terminal/ssh" element={<Navigate to="/terminal/local" replace />} />
+          <Route path="/terminal" element={<Navigate to="/terminal/local" replace />} />
           <Route path="/settings" element={<SettingsPage />}>
             <Route index element={<Navigate to="appearance" replace />} />
             <Route path="appearance" element={<AppearanceSettingsPage />} />

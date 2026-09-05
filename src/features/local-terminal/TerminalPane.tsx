@@ -21,6 +21,7 @@ import type {
   TerminalPaneSnapshot,
   TerminalStreamEvent,
 } from "../../lib/ipc/bindings";
+import { isLayoutDragActive, onLayoutDragEnd } from "../../lib/layout-drag";
 import { terminalTheme } from "./CommandBlockList";
 import { commandData, errorMessage } from "./ipc";
 import { encodePaste, isMultilinePaste } from "./paste-policy";
@@ -66,6 +67,33 @@ const TERMINAL_SCROLLBAR_WIDTH = 6;
 // terminal history can retain at most 40,000 rendered lines application-wide.
 const TERMINAL_SCROLLBACK_LINES = 5_000;
 const TERMINAL_FONT_FAMILY = '"JetBrains Mono Variable", "Microsoft YaHei UI", ui-monospace, monospace';
+const TERMINAL_FONT_LOAD_QUERY = `${DEFAULT_TERMINAL_FONT_SIZE}px "JetBrains Mono Variable"`;
+const TERMINAL_FONT_LOAD_SAMPLE = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz@:#~";
+
+let terminalFontReady = false;
+let terminalFontLoadPromise: Promise<void> | null = null;
+
+function ensureTerminalFontLoaded(): Promise<void> {
+  if (terminalFontReady) return Promise.resolve();
+  if (terminalFontLoadPromise) return terminalFontLoadPromise;
+  if (typeof document === "undefined" || !document.fonts) {
+    terminalFontReady = true;
+    return Promise.resolve();
+  }
+
+  terminalFontLoadPromise = document.fonts
+    .load(TERMINAL_FONT_LOAD_QUERY, TERMINAL_FONT_LOAD_SAMPLE)
+    .then(
+      () => {
+        terminalFontReady = true;
+      },
+      () => {
+        // Keep the terminal usable with its declared system-font fallbacks.
+        terminalFontReady = true;
+      },
+    );
+  return terminalFontLoadPromise;
+}
 
 export function TerminalPane({
   pane,
@@ -93,12 +121,24 @@ export function TerminalPane({
   const terminalOutputWriterRef = useRef<((data: string) => void) | null>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const [fontReady, setFontReady] = useState(terminalFontReady);
   const [capabilities, setCapabilities] = useState(FALLBACK_CAPABILITIES);
   const [pasteValue, setPasteValue] = useState("");
   const [pasteOpen, setPasteOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const queryClient = useQueryClient();
   const visibleRecentCommands = recentCommandsForShell(recentCommands, pane.shellKind);
+
+  useEffect(() => {
+    if (fontReady) return;
+    let cancelled = false;
+    void ensureTerminalFontLoaded().then(() => {
+      if (!cancelled) setFontReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [fontReady]);
 
   const sendNow = useCallback((value: string) => {
     const sessionId = sessionIdRef.current;
@@ -231,6 +271,7 @@ export function TerminalPane({
   );
 
   useLayoutEffect(() => {
+    if (!fontReady) return;
     const host = hostRef.current;
     if (!host) return;
     let cancelled = false;
@@ -306,7 +347,6 @@ export function TerminalPane({
       attributes: true,
       attributeFilter: ["data-theme"],
     });
-    const initialFitFrame = requestAnimationFrame(() => fit.fit());
     terminal.focus();
 
     const inputDisposable = terminal.onData((value) => {
@@ -369,18 +409,14 @@ export function TerminalPane({
         }
       }
     };
-    // React Strict Mode runs setup/cleanup once before the real development mount.
-    // Deferring the side effect prevents that probe from spawning a disposable ConPTY.
-    queueMicrotask(() => {
-      if (cancelled) return;
-      startPromise = (async () => {
-        await waitForPaneRelease(pane.id);
-        if (!cancelled) await start();
-      })();
-    });
-
+    let resizeDeferredByDrag = false;
     const scheduleResize = (delay = 60) => {
       if (!visibleRef.current || cancelled) return;
+      if (isLayoutDragActive()) {
+        resizeDeferredByDrag = true;
+        return;
+      }
+      resizeDeferredByDrag = false;
       if (resizeTimerRef.current !== null) window.clearTimeout(resizeTimerRef.current);
       resizeTimerRef.current = window.setTimeout(() => {
         resizeTimerRef.current = null;
@@ -398,13 +434,21 @@ export function TerminalPane({
       }, delay);
     };
     scheduleTerminalResizeRef.current = scheduleResize;
-    void document.fonts
-      .load(`${DEFAULT_TERMINAL_FONT_SIZE}px "JetBrains Mono Variable"`)
-      .then(() => {
-        if (!cancelled) scheduleResize(0);
-      });
+    const releaseDragEndListener = onLayoutDragEnd(() => {
+      if (resizeDeferredByDrag) scheduleResize(0);
+    });
     const resizeObserver = new ResizeObserver(() => scheduleResize());
     resizeObserver.observe(host);
+    // React Strict Mode cleans up its probe before this frame. Waiting for the
+    // real layout also gives both xterm and ConPTY the correct initial grid.
+    const initialFitFrame = requestAnimationFrame(() => {
+      if (cancelled) return;
+      fit.fit();
+      startPromise = (async () => {
+        await waitForPaneRelease(pane.id);
+        if (!cancelled) await start();
+      })();
+    });
     const onTerminalWheel = (event: WheelEvent) => {
       if (event.ctrlKey) {
         if (event.deltaY === 0) return true;
@@ -472,6 +516,7 @@ export function TerminalPane({
       normalHistory?.dispose();
       themeObserver.disconnect();
       resizeObserver.disconnect();
+      releaseDragEndListener();
       cancelAnimationFrame(initialFitFrame);
       if (inputTimerRef.current !== null) window.clearTimeout(inputTimerRef.current);
       if (resizeTimerRef.current !== null) window.clearTimeout(resizeTimerRef.current);
@@ -500,7 +545,7 @@ export function TerminalPane({
     };
     // Pane identity and shell are immutable; cwd updates must not recreate the PTY.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pane.id, pane.shellKind]);
+  }, [fontReady, pane.id, pane.shellKind]);
 
   useEffect(() => {
     if (!visible) {

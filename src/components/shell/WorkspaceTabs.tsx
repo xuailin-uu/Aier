@@ -39,6 +39,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "../ui";
+import { beginLayoutDrag } from "../../lib/layout-drag";
 import {
   workspaceEmptyPath,
   workspaceNavigationItem,
@@ -359,6 +360,7 @@ function WorkspaceSplitResizer({
     const root = document.documentElement;
     const previousCursor = root.style.cursor;
     const previousUserSelect = root.style.userSelect;
+    const releaseDrag = beginLayoutDrag();
     let latestRatio = ratio;
     let animationFrame: number | null = null;
 
@@ -395,6 +397,7 @@ function WorkspaceSplitResizer({
       }
       root.style.cursor = previousCursor;
       root.style.userSelect = previousUserSelect;
+      releaseDrag();
       cleanupRef.current = () => undefined;
     };
 

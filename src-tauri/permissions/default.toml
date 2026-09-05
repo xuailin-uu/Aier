@@ -38,6 +38,8 @@ permissions = [
   "allow-start-ai-transient-chat",
   "allow-cancel-ai-transient-chat",
   "allow-list-terminal-profiles",
+  "allow-list-terminal-assets",
+  "allow-mutate-terminal-asset",
   "allow-restore-terminal-workspace",
   "allow-save-terminal-workspace",
   "allow-start-terminal-session",

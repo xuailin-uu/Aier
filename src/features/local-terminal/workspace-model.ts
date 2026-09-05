@@ -9,7 +9,7 @@ import type {
 export type WorkspaceAction =
   | { type: "activateTab"; tabId: string }
   | { type: "activatePane"; tabId: string; paneId: string }
-  | { type: "addTab"; shellKind: ShellKind; cwd?: string | null }
+  | { type: "addTab"; shellKind: ShellKind; cwd?: string | null; title?: string }
   | { type: "closeTab"; tabId: string }
   | { type: "renameTab"; tabId: string; title: string }
   | { type: "setTabColor"; tabId: string; color: SessionColor }
@@ -140,7 +140,9 @@ export function reduceWorkspace(
         };
       });
     case "addTab": {
+      if (workspace.tabs.length >= 64) return workspace;
       const tab = createTab(action.shellKind, action.cwd);
+      if (action.title?.trim()) { tab.title = action.title.trim().slice(0, 80); tab.customTitle = true; }
       return { ...workspace, activeTabId: tab.id, tabs: [...workspace.tabs, tab] };
     }
     case "closeTab": {

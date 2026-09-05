@@ -7,7 +7,6 @@ import {
   Image,
   MessageSquare,
   Network,
-  Server,
   Sparkles,
   Terminal,
   Variable,
@@ -51,8 +50,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
     label: "终端",
     icon: Terminal,
     children: [
-      { label: "本地终端", path: "/terminal/local", icon: Terminal },
-      { label: "SSH", path: "/terminal/ssh", icon: Server },
+      { label: "终端", path: "/terminal/local", icon: Terminal },
     ],
   },
   {

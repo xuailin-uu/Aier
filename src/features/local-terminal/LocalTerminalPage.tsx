@@ -12,7 +12,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Check,
   Files,
-  LayoutGrid,
+  List,
   PanelRightClose,
   PanelRightOpen,
   Plus,
@@ -40,7 +40,9 @@ import type {
   ShellKind,
   ShellProfile,
   TerminalTabSnapshot,
+  TerminalAsset,
 } from "../../lib/ipc/bindings";
+import { beginLayoutDrag } from "../../lib/layout-drag";
 import { FileTree } from "./FileTree";
 import { commandData, errorMessage } from "./ipc";
 import { ShellIcon } from "./ShellIcon";
@@ -49,11 +51,13 @@ import {
   NewSessionDialog,
   TextPromptDialog,
 } from "./TerminalDialogs";
-import { activeSession, TerminalPane, type PaneSessionState } from "./TerminalPane";
+import type { PaneSessionState } from "./TerminalPane";
 import { useTerminalWorkspaceStore } from "./terminal-store";
-import { shellLabel, type WorkspaceAction } from "./workspace-model";
+import { type WorkspaceAction } from "./workspace-model";
+import { TerminalAssets } from "./TerminalAssets";
 
 const sessionColors: SessionColor[] = ["none", "blue", "cyan", "green", "amber", "purple", "rose"];
+const TerminalPane = lazy(() => import("./TerminalPane").then((module) => ({ default: module.TerminalPane })));
 const TextEditorDialog = lazy(async () => {
   const module = await import("./TextEditorDialog");
   return { default: module.TextEditorDialog };
@@ -88,7 +92,7 @@ export function LocalTerminalPage() {
   });
   const [temporaryMode, setTemporaryMode] = useState(false);
   const [newSessionOpen, setNewSessionOpen] = useState(false);
-  const [overviewOpen, setOverviewOpen] = useState(false);
+  const [overviewOpen, setOverviewOpen] = useState(true);
   const [renameTab, setRenameTab] = useState<TerminalTabSnapshot | null>(null);
   const [fileTreeVisible, setFileTreeVisible] = useState(true);
   const [startedTabs, setStartedTabs] = useState<Set<string>>(() => new Set());
@@ -102,7 +106,7 @@ export function LocalTerminalPage() {
   const fallbackShell = useMemo(() => preferredShell(profiles), [profiles]);
   const activeTab = workspace.tabs.find((tab) => tab.id === workspace.activeTabId) ?? workspace.tabs[0];
   const activePane = activeTab?.panes.find((pane) => pane.id === activeTab.activePaneId) ?? activeTab?.panes[0];
-  const currentSession = activeSession(sessions, activePane?.id);
+  const currentSession = activePane ? sessions.get(activePane.id) ?? null : null;
 
   useEffect(() => {
     if (hydrated || profilesQuery.isPending || restoreQuery.isPending) return;
@@ -122,10 +126,10 @@ export function LocalTerminalPage() {
 
   useEffect(() => {
     if (!hydrated) return;
-    if (workspace.activeTabId) {
+    if (!overviewOpen && workspace.activeTabId) {
       setStartedTabs((current) => new Set(current).add(workspace.activeTabId));
     }
-  }, [hydrated, workspace.activeTabId]);
+  }, [hydrated, overviewOpen, workspace.activeTabId]);
 
   useEffect(() => {
     if (hydrated && workspace.tabs.length === 0) setOverviewOpen(true);
@@ -195,9 +199,16 @@ export function LocalTerminalPage() {
     setEditorRequest({ id: editorRequestIdRef.current, entry });
   }, []);
 
-  if (profilesQuery.isPending || !hydrated) {
-    return <div className="terminal-loading"><TerminalSquare size={22} />正在初始化本地终端…</div>;
-  }
+  const openLocalAsset = (asset: TerminalAsset) => {
+    const target = asset.input.target;
+    if (target.kind !== "localTerminal") return null;
+    if (workspace.tabs.length >= 64) return "终端标签最多 64 个，请先关闭部分标签。";
+    if (!profiles.some((profile) => profile.kind === target.shellKind && profile.available)) return "该资产的 Shell 当前不可用，请编辑资产并选择本机可用的 Shell。";
+    dispatch({ type: "addTab", shellKind: target.shellKind, cwd: target.startingDirectory, title: asset.input.name });
+    setOverviewOpen(false);
+    return null;
+  };
+
   if (profilesQuery.isError) {
     return (
       <div className="terminal-fatal">
@@ -210,22 +221,25 @@ export function LocalTerminalPage() {
       </div>
     );
   }
+  if (profilesQuery.isPending || !hydrated) {
+    return <div className="terminal-loading"><TerminalSquare size={22} />正在初始化终端…</div>;
+  }
 
   return (
+    <TerminalAssets profiles={profiles} listVisible={overviewOpen} onShowList={() => setOverviewOpen(true)} onOpenLocal={openLocalAsset}>
+      {(assetList) => (
     <div className="terminal-workspace">
       <header className="terminal-tabs" aria-label="终端会话标签">
         <div className="terminal-tabs__list">
           <button
             className={overviewOpen ? "terminal-tabs__overview is-active" : "terminal-tabs__overview"}
             type="button"
-            title="会话资产容器"
-            aria-label="会话资产容器"
+            title="资产列表"
+            aria-label="资产列表"
             aria-pressed={overviewOpen}
-            onClick={() =>
-              setOverviewOpen((value) => (workspace.tabs.length === 0 ? true : !value))
-            }
+            onClick={() => setOverviewOpen(true)}
           >
-            <LayoutGrid size={15} />
+            <List size={15} /><span>资产列表</span>
           </button>
           {workspace.tabs.map((tab) => {
             const tabPane = tab.panes.find((pane) => pane.id === tab.activePaneId) ?? tab.panes[0];
@@ -316,7 +330,7 @@ export function LocalTerminalPage() {
               </ContextMenu>
             );
           })}
-          <button className="terminal-tabs__new" type="button" title="新建标签" onClick={() => setNewSessionOpen(true)}>
+          <button className="terminal-tabs__new" type="button" title="新建本地终端标签" aria-label="新建本地终端标签" disabled={workspace.tabs.length >= 64} onClick={() => setNewSessionOpen(true)}>
             <Plus size={15} />
           </button>
         </div>
@@ -330,18 +344,7 @@ export function LocalTerminalPage() {
 
       <div className="terminal-workspace__body">
         <main className="terminal-stage">
-          {overviewOpen && (
-            <SessionOverview
-              tabs={workspace.tabs}
-              profiles={profiles}
-              activeTabId={workspace.activeTabId}
-              onActivate={(tabId) => {
-                dispatch({ type: "activateTab", tabId });
-                setOverviewOpen(false);
-              }}
-              onCreate={createTab}
-            />
-          )}
+          {overviewOpen && assetList}
           {[...startedTabs].map((tabId) => {
             const tab = workspace.tabs.find((item) => item.id === tabId);
             if (!tab) return null;
@@ -364,7 +367,7 @@ export function LocalTerminalPage() {
             );
           })}
         </main>
-        {fileTreeVisible && (
+        {fileTreeVisible && !overviewOpen && (
           <>
             <PanelResizer
               label="调整文件树宽度"
@@ -421,83 +424,11 @@ export function LocalTerminalPage() {
         </Suspense>
       )}
     </div>
+      )}
+    </TerminalAssets>
   );
 }
 
-function SessionOverview({
-  tabs,
-  profiles,
-  activeTabId,
-  onActivate,
-  onCreate,
-}: {
-  tabs: TerminalTabSnapshot[];
-  profiles: ShellProfile[];
-  activeTabId: string;
-  onActivate: (tabId: string) => void;
-  onCreate: (shellKind: ShellKind) => void;
-}) {
-  const availableProfiles = profiles.filter((profile) => profile.available);
-  return (
-    <section className="terminal-session-overview" aria-label="本地终端会话资产">
-      <div className="terminal-session-overview__heading">
-        <div>
-          <h1>本地终端</h1>
-          <p>切换已打开的会话，或从本机可用的 Shell 创建新终端。</p>
-        </div>
-        <span>{tabs.length} 个会话</span>
-      </div>
-      <section className="terminal-session-overview__section">
-        <h2>已打开的会话</h2>
-        {tabs.length > 0 ? (
-          <div className="terminal-session-grid">
-            {tabs.map((tab) => {
-              const pane = tab.panes.find((item) => item.id === tab.activePaneId) ?? tab.panes[0];
-              if (!pane) return null;
-              return (
-                <button
-                  className={tab.id === activeTabId ? "terminal-session-card is-active" : "terminal-session-card"}
-                  type="button"
-                  key={tab.id}
-                  onClick={() => onActivate(tab.id)}
-                >
-                  <span className="terminal-session-card__icon"><ShellIcon kind={pane.shellKind} /></span>
-                  <span className="terminal-session-card__content">
-                    <strong>{tab.title}</strong>
-                    <small>{shellLabel(pane.shellKind)} · {tab.panes.length} 个窗格</small>
-                    <code title={pane.lastKnownCwd ?? undefined}>{pane.lastKnownCwd ?? "等待 Shell 目录"}</code>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="terminal-session-overview__empty">暂无已打开会话，请创建一个本地终端。</div>
-        )}
-      </section>
-      <section className="terminal-session-overview__section">
-        <h2>创建本地终端</h2>
-        <div className="terminal-session-grid terminal-session-grid--create">
-          {availableProfiles.map((profile) => (
-            <button
-              className="terminal-session-card terminal-session-card--create"
-              type="button"
-              key={profile.id}
-              onClick={() => onCreate(profile.kind)}
-            >
-              <span className="terminal-session-card__icon"><ShellIcon kind={profile.kind} /></span>
-              <span className="terminal-session-card__content">
-                <strong>{profile.displayName}</strong>
-                <small>新建本地终端</small>
-              </span>
-              <Plus size={16} aria-hidden="true" />
-            </button>
-          ))}
-        </div>
-      </section>
-    </section>
-  );
-}
 
 type TerminalTabViewProps = {
   tab: TerminalTabSnapshot;
@@ -528,6 +459,7 @@ function TerminalTabView({
           key={pane.id}
           style={{ flexBasis: tab.panes.length === 1 ? "100%" : `${index === 0 ? tab.splitRatio : 100 - tab.splitRatio}%` }}
         >
+          <Suspense fallback={<div className="terminal-loading">正在加载终端…</div>}>
           <TerminalPane
             pane={pane}
             active={visible && pane.id === tab.activePaneId}
@@ -537,6 +469,7 @@ function TerminalTabView({
             onCwdChange={(cwd) => onCwdChange(pane.id, cwd)}
             onSessionReady={onSessionReady}
           />
+          </Suspense>
           {index === 0 && tab.panes.length === 2 && (
             <PanelResizer
               label="调整终端分屏比例"
@@ -562,16 +495,27 @@ function PanelResizer({
   label: string;
   onMove: (delta: number, originWidth: number) => void;
 }) {
+  const cleanupRef = useRef<() => void>(() => undefined);
+
+  useEffect(() => () => cleanupRef.current(), []);
+
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    cleanupRef.current();
     const start = event.clientX;
     const originWidth = event.currentTarget.parentElement?.getBoundingClientRect().width ?? 1;
+    const releaseDrag = beginLayoutDrag();
     const move = (moveEvent: PointerEvent) => onMove(moveEvent.clientX - start, originWidth);
-    const up = () => {
+    const stop = () => {
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+      cleanupRef.current = () => undefined;
+      releaseDrag();
     };
+    cleanupRef.current = stop;
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up, { once: true });
+    window.addEventListener("pointerup", stop, { once: true });
+    window.addEventListener("pointercancel", stop, { once: true });
   };
   return <div className="panel-resizer" role="separator" aria-label={label} onPointerDown={onPointerDown} />;
 }
