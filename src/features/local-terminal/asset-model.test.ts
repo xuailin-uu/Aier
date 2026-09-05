@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TerminalAsset, TerminalAssetTarget } from "../../lib/ipc/bindings";
-import { assetAncestors, assetDescendants, assetDirectoryOptions, compareAssets, filteredTreeAssets, matchesAsset } from "./asset-model";
+import { assetAncestors, assetDescendants, canMoveAsset, compareAssets, filteredTreeAssets, maskAssetValue, matchesAsset } from "./asset-model";
 import { navigationGroups } from "../../lib/workspace-navigation";
 import { createWorkspace, reduceWorkspace } from "./workspace-model";
 
@@ -15,6 +15,17 @@ describe("终端资产目录模型", () => {
     expect(matchesAsset(assets[2]!, "DEPLOY")).toBe(true);
     expect(filteredTreeAssets(assets, "missing")).toEqual([]);
   });
+  it("资产名称与 Host 使用同一脱敏规则并保持原长度", () => {
+    const host = "server.example.test";
+    const masked = maskAssetValue(host);
+    expect(masked[0]).toBe("s");
+    expect(masked.at(-1)).toBe("t");
+    expect(masked.slice(1, -1)).toMatch(/^\*+$/);
+    expect(masked).toHaveLength(host.length);
+    expect(maskAssetValue("生产环境")).toBe("生**境");
+    expect(maskAssetValue("a")).toBe("a");
+    expect(maskAssetValue("ab")).toBe("ab");
+  });
   it("空搜索保留资产且不改变原数组顺序", () => {
     expect(filteredTreeAssets(assets, " ")).toBe(assets);
     expect(assets.map((entry) => entry.id)).toEqual(["root", "child", "ssh", "local"]);
@@ -24,10 +35,13 @@ describe("终端资产目录模型", () => {
     expect([...assetDescendants(assets, "root")]).toEqual(["root", "child", "ssh"]);
     expect([...assetDescendants(assets, "local")]).toEqual(["local"]);
   });
-  it("移动目录时排除自身、子目录与非目录资产", () => {
-    expect(assetDirectoryOptions(assets, "root")).toEqual([]);
-    expect(assetDirectoryOptions(assets, "child")).toEqual([{ value: "root", label: "生产" }]);
-    expect(assetDirectoryOptions(assets, "ssh")).toHaveLength(2);
+  it("拖拽只允许改变目录且阻止同目录、非目录和循环移动", () => {
+    expect(canMoveAsset(assets, "ssh", "root")).toBe(true);
+    expect(canMoveAsset(assets, "ssh", null)).toBe(true);
+    expect(canMoveAsset(assets, "root", "child")).toBe(false);
+    expect(canMoveAsset(assets, "child", "ssh")).toBe(false);
+    expect(canMoveAsset(assets, "child", "root")).toBe(false);
+    expect(canMoveAsset(assets, "missing", null)).toBe(false);
   });
   it("目录优先，并按自然数字顺序排序", () => {
     const rows = [asset("b", "目录 10"), assets[3]!, asset("a", "目录 2")];

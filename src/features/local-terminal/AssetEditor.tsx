@@ -3,17 +3,16 @@ import { Dialog } from "radix-ui";
 import { X } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
 import type { ShellKind, ShellProfile, TerminalAsset, TerminalAssetInput } from "../../lib/ipc/bindings";
-import { assetDirectoryOptions, assetKindLabels, type AssetKind } from "./asset-model";
+import { assetKindLabels, type AssetKind } from "./asset-model";
 
 export type AssetEditorRequest = { kind: AssetKind; parentId: string | null; asset?: TerminalAsset; renameOnly?: boolean };
 
-export function AssetEditor({ request, assets, profiles, pending, error, onClose, onSave }: {
-  request: AssetEditorRequest; assets: TerminalAsset[]; profiles: ShellProfile[]; pending: boolean; error: string | null;
+export function AssetEditor({ request, profiles, pending, error, onClose, onSave }: {
+  request: AssetEditorRequest; profiles: ShellProfile[]; pending: boolean; error: string | null;
   onClose: () => void; onSave: (input: TerminalAssetInput) => Promise<void>;
 }) {
   const initial = request.asset?.input;
   const [name, setName] = useState(initial?.name ?? "");
-  const [parentId, setParentId] = useState(initial?.parentId ?? request.parentId);
   const [notes, setNotes] = useState(initial?.notes ?? "");
   const [shellKind, setShellKind] = useState<ShellKind>(initial?.target.kind === "localTerminal" ? initial.target.shellKind : profiles.find((profile) => profile.available)?.kind ?? "powerShell7");
   const [cwd, setCwd] = useState(initial?.target.kind === "localTerminal" ? initial.target.startingDirectory ?? "" : "");
@@ -21,7 +20,7 @@ export function AssetEditor({ request, assets, profiles, pending, error, onClose
   const [port, setPort] = useState(initial?.target.kind === "ssh" ? String(initial.target.port) : "22");
   const [username, setUsername] = useState(initial?.target.kind === "ssh" ? initial.target.username : "root");
   const [expiresAt, setExpiresAt] = useState(initial?.expiresAt ? localDateTime(initial.expiresAt) : "");
-  const options = assetDirectoryOptions(assets, request.asset?.id);
+  const parentId = initial?.parentId ?? request.parentId;
   const title = `${request.renameOnly ? "重命名" : request.asset ? "编辑" : "创建"}${assetKindLabels[request.kind]}`;
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -35,15 +34,12 @@ export function AssetEditor({ request, assets, profiles, pending, error, onClose
       <Dialog.Content className="dialog-content terminal-asset-editor" onEscapeKeyDown={(event) => pending && event.preventDefault()} onPointerDownOutside={(event) => pending && event.preventDefault()}>
         <form onSubmit={submit}>
           <div className="dialog-heading">
-            <div><Dialog.Title>{title}</Dialog.Title><Dialog.Description>{request.kind === "ssh" ? "保存连接信息；SSH 连接功能将在下一步接入。" : "将资产保存在当前计算机，可通过目录分组管理。"}</Dialog.Description></div>
+            <div><Dialog.Title>{title}</Dialog.Title><Dialog.Description>{request.kind === "ssh" ? "保存连接信息；SSH 连接功能将在下一步接入。目录归属可在左侧资产树中拖拽调整。" : "资产保存在当前目录，之后可在左侧资产树中拖拽移动。"}</Dialog.Description></div>
             <Dialog.Close className="icon-button" aria-label="关闭资产编辑" disabled={pending}><X size={16} /></Dialog.Close>
           </div>
           <fieldset disabled={pending}>
             <label className="field-label">名称<input autoFocus required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} placeholder={request.kind === "directory" ? "例如：开发环境" : "资产名称"} /></label>
             {!request.renameOnly && <>
-              <label className="field-label">所属目录<Select value={parentId ?? "root"} onValueChange={(value) => setParentId(value === "root" ? null : value)} disabled={pending}>
-                <SelectTrigger aria-label="所属目录"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="root">资产根目录</SelectItem>{options.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
-              </Select></label>
               {request.kind === "localTerminal" && <>
                 <label className="field-label">Shell<Select value={shellKind} onValueChange={(value) => setShellKind(value as ShellKind)} disabled={pending}>
                   <SelectTrigger aria-label="本地 Shell"><SelectValue /></SelectTrigger><SelectContent>{profiles.map((profile) => <SelectItem key={profile.kind} value={profile.kind} disabled={!profile.available}>{profile.displayName}{!profile.available && "（不可用）"}</SelectItem>)}</SelectContent>

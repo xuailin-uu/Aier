@@ -28,10 +28,24 @@ export function assetDescendants(assets: TerminalAsset[], id: string): Set<strin
   return ids;
 }
 
+export function canMoveAsset(assets: TerminalAsset[], id: string, parentId: string | null): boolean {
+  const asset = assets.find((entry) => entry.id === id);
+  if (!asset || asset.input.parentId === parentId) return false;
+  if (parentId === null) return true;
+  const parent = assets.find((entry) => entry.id === parentId);
+  return parent?.input.target.kind === "directory" && !assetDescendants(assets, id).has(parentId);
+}
+
 export function matchesAsset(asset: TerminalAsset, search: string): boolean {
   const target = asset.input.target;
   const text = [asset.input.name, asset.input.notes, target.kind === "ssh" ? `${target.host} ${target.username}` : "", assetKindLabels[target.kind]].join(" ");
   return text.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase());
+}
+
+export function maskAssetValue(value: string): string {
+  const characters = Array.from(value);
+  if (characters.length <= 2) return value;
+  return `${characters[0]}${"*".repeat(characters.length - 2)}${characters.at(-1)}`;
 }
 
 export function filteredTreeAssets(assets: TerminalAsset[], search: string): TerminalAsset[] {
@@ -48,13 +62,4 @@ export function filteredTreeAssets(assets: TerminalAsset[], search: string): Ter
 export function compareAssets(left: TerminalAsset, right: TerminalAsset): number {
   const directoryOrder = Number(right.input.target.kind === "directory") - Number(left.input.target.kind === "directory");
   return directoryOrder || left.input.name.localeCompare(right.input.name, "zh-CN", { numeric: true });
-}
-
-export function assetDirectoryOptions(assets: TerminalAsset[], editingId?: string) {
-  const excluded = editingId ? assetDescendants(assets, editingId) : new Set<string>();
-  const byId = new Map(assets.map((asset) => [asset.id, asset]));
-  return assets.filter((asset) => asset.input.target.kind === "directory" && !excluded.has(asset.id)).map((asset) => ({
-    value: asset.id,
-    label: [...ancestorsById(byId, asset.id).map((id) => byId.get(id)?.input.name ?? ""), asset.input.name].join(" / "),
-  })).sort((left, right) => left.label.localeCompare(right.label, "zh-CN", { numeric: true }));
 }

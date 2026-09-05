@@ -1,19 +1,24 @@
-import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
+import { closestCenter, DndContext, DragOverlay, KeyboardSensor, MeasuringStrategy, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors, type CollisionDetection, type DragEndEvent } from "@dnd-kit/core";
+import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { ConfigProvider, Tree } from "antd";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDown, ArrowUp, ChevronRight, Copy, Folder, FolderOpen, FolderPlus, List, LocateFixed, Minimize2, Pencil, Plus, RefreshCw, Search, Server, SquareArrowOutUpRight, TerminalSquare, TextCursorInput, Trash2 } from "lucide-react";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
+import { ArrowDown, ArrowUp, ChevronRight, Copy, Eye, EyeOff, Folder, FolderOpen, FolderPlus, House, List, LocateFixed, Minimize2, Pencil, Plus, RefreshCw, Search, Server, SquareArrowOutUpRight, TerminalSquare, TextCursorInput, Trash2 } from "lucide-react";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
 import type { TerminalAsset } from "../../lib/ipc/bindings";
-import { assetAncestors, assetKindLabels, compareAssets, filteredTreeAssets, matchesAsset, type AssetKind } from "./asset-model";
+import { assetAncestors, assetDescendants, assetKindLabels, canMoveAsset, compareAssets, filteredTreeAssets, maskAssetValue, matchesAsset, type AssetKind } from "./asset-model";
 
 export type AssetActions = {
   onOpen: (asset: TerminalAsset) => void;
   onEdit: (asset: TerminalAsset, renameOnly?: boolean) => void;
   onClone: (asset: TerminalAsset) => void;
   onDelete: (asset: TerminalAsset) => void;
+  onMove: (asset: TerminalAsset, parentId: string | null) => Promise<boolean>;
   onRefresh: () => void;
   pending: boolean;
 };
+
+type AssetCreateAction = (kind: AssetKind, parentId?: string | null) => void;
 
 export function AssetIcon({ asset, expanded = false }: { asset: TerminalAsset; expanded?: boolean }) {
   const kind = asset.input.target.kind;
@@ -21,9 +26,17 @@ export function AssetIcon({ asset, expanded = false }: { asset: TerminalAsset; e
   return <Icon size={16} className={`terminal-asset-icon terminal-asset-icon--${kind}`} aria-hidden="true" />;
 }
 
-function AssetMenu({ asset, actions, children }: { asset: TerminalAsset | null; actions: AssetActions; children: ReactNode }) {
+function AssetMenu({ asset, actions, onCreate, children }: { asset: TerminalAsset | null; actions: AssetActions; onCreate: AssetCreateAction; children: ReactNode }) {
   return <ContextMenu><ContextMenuTrigger asChild>{children}</ContextMenuTrigger><ContextMenuContent>
     <ContextMenuItem disabled={!asset || asset.input.target.kind !== "localTerminal" || actions.pending} onSelect={() => asset && actions.onOpen(asset)} title={asset?.input.target.kind === "ssh" ? "SSH 连接将在下一步接入" : undefined}><SquareArrowOutUpRight size={14} />新标签页打开</ContextMenuItem>
+    {asset?.input.target.kind === "directory" && <ContextMenuSub>
+      <ContextMenuSubTrigger disabled={actions.pending}><FolderPlus size={14} />新建资产</ContextMenuSubTrigger>
+      <ContextMenuSubContent>
+        <ContextMenuItem onSelect={() => onCreate("directory", asset.id)}><FolderPlus size={14} />目录</ContextMenuItem>
+        <ContextMenuItem onSelect={() => onCreate("localTerminal", asset.id)}><TerminalSquare size={14} />本地终端</ContextMenuItem>
+        <ContextMenuItem onSelect={() => onCreate("ssh", asset.id)}><Server size={14} />SSH</ContextMenuItem>
+      </ContextMenuSubContent>
+    </ContextMenuSub>}
     <ContextMenuItem disabled={!asset || actions.pending} onSelect={() => asset && actions.onEdit(asset)}><Pencil size={14} />编辑</ContextMenuItem>
     <ContextMenuItem disabled={!asset || actions.pending} onSelect={() => asset && actions.onClone(asset)}><Copy size={14} />克隆</ContextMenuItem>
     <ContextMenuItem disabled={!asset || actions.pending} onSelect={() => asset && actions.onEdit(asset, true)}><TextCursorInput size={14} />重命名</ContextMenuItem>
@@ -33,7 +46,7 @@ function AssetMenu({ asset, actions, children }: { asset: TerminalAsset | null; 
   </ContextMenuContent></ContextMenu>;
 }
 
-export function CreateAssetMenu({ onCreate, disabled = false, compact = false }: { onCreate: (kind: AssetKind) => void; disabled?: boolean; compact?: boolean }) {
+export function CreateAssetMenu({ onCreate, disabled = false, compact = false }: { onCreate: AssetCreateAction; disabled?: boolean; compact?: boolean }) {
   const [open, setOpen] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clear = () => { if (timerRef.current !== null) clearTimeout(timerRef.current); timerRef.current = null; };
@@ -51,18 +64,52 @@ export function CreateAssetMenu({ onCreate, disabled = false, compact = false }:
 
 type AssetTreeNode = { key: string; title: string; asset: TerminalAsset; isLeaf: boolean; children: AssetTreeNode[] };
 
+const assetCollisionDetection: CollisionDetection = (args) => {
+  const pointerCollisions = pointerWithin(args);
+  return pointerCollisions.length > 0 ? pointerCollisions : closestCenter(args);
+};
+
+function AssetTreeTitle({ node, expanded, canReceive, disabled, actions, onCreate }: {
+  node: AssetTreeNode; expanded: boolean; canReceive: boolean; disabled: boolean;
+  actions: AssetActions; onCreate: AssetCreateAction;
+}) {
+  const draggable = useDraggable({ id: `asset:${node.asset.id}`, data: { kind: "asset", assetId: node.asset.id }, disabled });
+  const droppable = useDroppable({ id: `asset-directory:${node.asset.id}`, data: { kind: "directory", parentId: node.asset.id }, disabled: disabled || !canReceive });
+  const setNodeRef = useCallback((element: HTMLSpanElement | null) => {
+    draggable.setNodeRef(element);
+    droppable.setNodeRef(element);
+  }, [draggable.setNodeRef, droppable.setNodeRef]);
+  return <AssetMenu asset={node.asset} actions={actions} onCreate={onCreate}>
+    <span ref={setNodeRef} className={`terminal-asset-tree-title${draggable.isDragging ? " is-dragging" : ""}${droppable.isOver ? " is-drop-target" : ""}`} title={node.asset.input.name} aria-label={`${node.asset.input.name}，点击选择，拖动移动`} {...draggable.attributes} {...draggable.listeners}>
+      <AssetIcon asset={node.asset} expanded={expanded} /><span>{node.asset.input.name}</span>{droppable.isOver && <span className="terminal-asset-drop-label">移到此目录</span>}
+    </span>
+  </AssetMenu>;
+}
+
+function AssetRootDrop({ visible, disabled }: { visible: boolean; disabled: boolean }) {
+  const droppable = useDroppable({ id: "asset-root", data: { kind: "root", parentId: null }, disabled: disabled || !visible });
+  if (!visible) return null;
+  return <div ref={droppable.setNodeRef} className={`terminal-asset-root-drop${droppable.isOver ? " is-drop-target" : ""}`}>{droppable.isOver ? "释放以移到根目录" : "拖到这里移出目录"}</div>;
+}
+
 export function AssetSidebar({ assets, selectedId, onSelect, onCreate, onRoot, actions }: {
   assets: TerminalAsset[]; selectedId: string | null; onSelect: (asset: TerminalAsset) => void;
-  onCreate: (kind: AssetKind) => void; onRoot: () => void; actions: AssetActions;
+  onCreate: AssetCreateAction; onRoot: () => void; actions: AssetActions;
 }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<string[]>([]);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [movingId, setMovingId] = useState<string | null>(null);
   const [locateRevision, setLocateRevision] = useState(0);
   const searchRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const treeRef = useRef<ComponentRef<typeof Tree>>(null);
   const [height, setHeight] = useState(400);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
   const data = useMemo(() => {
     const nodes = new Map<string, AssetTreeNode>();
     for (const asset of filteredTreeAssets(assets, search).sort(compareAssets)) nodes.set(asset.id, { key: asset.id, title: asset.input.name, asset, isLeaf: asset.input.target.kind !== "directory", children: [] });
@@ -71,6 +118,13 @@ export function AssetSidebar({ assets, selectedId, onSelect, onCreate, onRoot, a
     return roots;
   }, [assets, search]);
   const keys = useMemo(() => search.trim() ? filteredTreeAssets(assets, search).filter((asset) => asset.input.target.kind === "directory").map((asset) => asset.id) : expanded, [assets, expanded, search]);
+  const movableDirectoryIds = useMemo(() => {
+    if (!draggedId) return new Set<string>();
+    const dragged = assets.find((asset) => asset.id === draggedId);
+    if (!dragged) return new Set<string>();
+    const excluded = assetDescendants(assets, draggedId);
+    return new Set(assets.filter((asset) => asset.input.target.kind === "directory" && asset.id !== dragged.input.parentId && !excluded.has(asset.id)).map((asset) => asset.id));
+  }, [assets, draggedId]);
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -88,6 +142,24 @@ export function AssetSidebar({ assets, selectedId, onSelect, onCreate, onRoot, a
     if (!selectedId) return;
     setSearch(""); setExpanded((value) => [...new Set([...value, ...assetAncestors(assets, selectedId)])]); setLocateRevision((value) => value + 1);
   };
+  const draggedAsset = draggedId ? assets.find((asset) => asset.id === draggedId) ?? null : null;
+  const dragDisabled = actions.pending || movingId !== null;
+  const finishDrag = async ({ active, over }: DragEndEvent) => {
+    setDraggedId(null);
+    const sourceId = active.data.current?.assetId;
+    const dropData = over?.data.current;
+    if (typeof sourceId !== "string" || !dropData || (dropData.kind !== "directory" && dropData.kind !== "root")) return;
+    if (dropData.parentId !== null && typeof dropData.parentId !== "string") return;
+    const asset = assets.find((entry) => entry.id === sourceId);
+    const parentId = dropData.parentId;
+    if (!asset || !canMoveAsset(assets, sourceId, parentId)) return;
+    setMovingId(sourceId);
+    try {
+      if (await actions.onMove(asset, parentId) && parentId) setExpanded((value) => [...new Set([...value, parentId])]);
+    } finally {
+      setMovingId(null);
+    }
+  };
   return <aside className="terminal-asset-sidebar" aria-label="终端资产树">
     <header className="terminal-asset-sidebar__header"><button className="terminal-asset-sidebar__title" type="button" onClick={onRoot}>资产列表</button><div className="terminal-asset-tools">
       <button className="icon-button" type="button" title="搜索资产" aria-label="搜索资产树" aria-expanded={searchOpen} onClick={() => { setSearchOpen((value) => !value); setSearch(""); }}><Search size={15} /></button>
@@ -97,9 +169,13 @@ export function AssetSidebar({ assets, selectedId, onSelect, onCreate, onRoot, a
     </div></header>
     {searchOpen && <div className="terminal-asset-sidebar__search"><input ref={searchRef} aria-label="筛选资产树" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="名称、Host、User" onKeyDown={(event) => { if (event.key === "Escape") { setSearch(""); setSearchOpen(false); } }} /></div>}
     <div className="terminal-asset-sidebar__tree" ref={containerRef}>
-      {data.length ? <ConfigProvider theme={{ token: { motion: false, fontSize: 13, fontFamily: "var(--font-sans)", colorText: "var(--foreground)", colorBgContainer: "var(--sidebar)" }, components: { Tree: { titleHeight: 32, indentSize: 16, nodeHoverBg: "var(--muted)", nodeSelectedBg: "var(--muted)", nodeSelectedColor: "var(--foreground)" } } }}>
-        <div className="terminal-asset-tree-context"><Tree<AssetTreeNode> ref={treeRef} treeData={data} height={height} virtual blockNode motion={null} switcherIcon={({ expanded: isExpanded }) => <ChevronRight className="terminal-asset-tree-switcher-icon" size={14} data-expanded={isExpanded ? "true" : "false"} aria-hidden="true" />} expandedKeys={keys} selectedKeys={selectedId ? [selectedId] : []} onExpand={(next) => setExpanded(next.map(String))} onSelect={(_, info) => onSelect(info.node.asset)} onRightClick={({ node }) => onSelect(node.asset)} onDoubleClick={(_, node) => actions.onOpen(node.asset)} titleRender={(node) => <AssetMenu asset={node.asset} actions={actions}><span className="terminal-asset-tree-title" title={node.asset.input.name}><AssetIcon asset={node.asset} expanded={keys.includes(node.key)} /><span>{node.asset.input.name}</span></span></AssetMenu>} /></div>
-      </ConfigProvider> : <p className="terminal-asset-empty">{search ? "没有匹配的资产" : "点击 + 创建第一个资产"}</p>}
+      <DndContext sensors={sensors} collisionDetection={assetCollisionDetection} measuring={{ droppable: { strategy: MeasuringStrategy.Always } }} onDragStart={({ active }) => { const assetId = active.data.current?.assetId; setDraggedId(typeof assetId === "string" ? assetId : null); }} onDragCancel={() => setDraggedId(null)} onDragEnd={(event) => void finishDrag(event)}>
+        <AssetRootDrop visible={Boolean(draggedAsset?.input.parentId)} disabled={dragDisabled} />
+        {data.length ? <ConfigProvider theme={{ token: { motion: false, fontSize: 13, fontFamily: "var(--font-sans)", colorText: "var(--foreground)", colorBgContainer: "var(--sidebar)" }, components: { Tree: { titleHeight: 32, indentSize: 16, nodeHoverBg: "var(--muted)", nodeSelectedBg: "var(--table-row-selected)", nodeSelectedColor: "var(--foreground)" } } }}>
+          <div className="terminal-asset-tree-context"><Tree<AssetTreeNode> ref={treeRef} treeData={data} height={height} virtual blockNode motion={null} switcherIcon={({ expanded: isExpanded }) => <ChevronRight className="terminal-asset-tree-switcher-icon" size={14} data-expanded={isExpanded ? "true" : "false"} aria-hidden="true" />} expandedKeys={keys} selectedKeys={selectedId ? [selectedId] : []} onExpand={(next) => setExpanded(next.map(String))} onSelect={(_, info) => onSelect(info.node.asset)} onRightClick={({ node }) => onSelect(node.asset)} onDoubleClick={(_, node) => actions.onOpen(node.asset)} titleRender={(node) => <AssetTreeTitle node={node} expanded={keys.includes(node.key)} canReceive={movableDirectoryIds.has(node.asset.id)} disabled={dragDisabled} actions={actions} onCreate={onCreate} />} /></div>
+        </ConfigProvider> : <p className="terminal-asset-empty">{search ? "没有匹配的资产" : "点击 + 创建第一个资产"}</p>}
+        <DragOverlay dropAnimation={null}>{draggedAsset ? <div className="terminal-asset-drag-overlay"><AssetIcon asset={draggedAsset} /><span>{draggedAsset.input.name}</span></div> : null}</DragOverlay>
+      </DndContext>
     </div>
   </aside>;
 }
@@ -111,9 +187,10 @@ type SortKey = "name" | "host" | "user" | "createdAt" | "expiresAt";
 export function AssetTable({ assets, directoryId, selectedId, onSelect, onDirectory, onCreate, actions, error, loading }: {
   assets: TerminalAsset[]; directoryId: string | null; selectedId: string | null;
   onSelect: (asset: TerminalAsset) => void; onDirectory: (id: string | null) => void;
-  onCreate: (kind: AssetKind) => void; actions: AssetActions; error: string | null; loading: boolean;
+  onCreate: AssetCreateAction; actions: AssetActions; error: string | null; loading: boolean;
 }) {
   const [search, setSearch] = useState("");
+  const [sensitiveFieldsMasked, setSensitiveFieldsMasked] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; descending: boolean }>({ key: "name", descending: false });
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -134,7 +211,14 @@ export function AssetTable({ assets, directoryId, selectedId, onSelect, onDirect
   return <section className="terminal-asset-list" aria-label="资产列表" onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") { event.preventDefault(); searchRef.current?.focus(); } }}>
     <header className="terminal-asset-list__toolbar">
       <nav className="terminal-asset-breadcrumbs" aria-label="资产目录"><button type="button" onClick={() => { setSearch(""); onDirectory(null); }}><List size={16} />资产列表</button>{[...ancestors, ...(directory ? [directory] : [])].map((asset) => <span key={asset.id}><ChevronRight size={12} /><button type="button" title={asset.input.name} onClick={() => { setSearch(""); onDirectory(asset.id); }}>{asset.input.name}</button></span>)}</nav>
-      <div className="terminal-asset-tools"><label className="terminal-asset-search"><Search size={14} /><input ref={searchRef} aria-label="搜索资产列表" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="名称、Host、User (Ctrl+F)" /></label><button className="icon-button" type="button" title="刷新资产" aria-label="刷新资产" disabled={loading || actions.pending} onClick={actions.onRefresh}><RefreshCw size={16} /></button><CreateAssetMenu onCreate={onCreate} disabled={actions.pending} /><button className="icon-button" type="button" title="添加目录" aria-label="添加目录" disabled={actions.pending} onClick={() => onCreate("directory")}><FolderPlus size={16} /></button></div>
+      <div className="terminal-asset-tools">
+        <label className="terminal-asset-search"><Search size={14} /><input ref={searchRef} aria-label="搜索资产列表" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="名称、Host、User (Ctrl+F)" /></label>
+        <button className="icon-button" type="button" title="返回主目录资产列表" aria-label="返回主目录资产列表" disabled={directoryId === null && !search.trim()} onClick={() => { setSearch(""); onDirectory(null); }}><House size={16} /></button>
+        <button className="icon-button" type="button" title={sensitiveFieldsMasked ? "显示完整名称和 Host" : "脱敏名称和 Host"} aria-label={sensitiveFieldsMasked ? "显示完整名称和 Host" : "脱敏名称和 Host"} aria-pressed={sensitiveFieldsMasked} onClick={() => setSensitiveFieldsMasked((value) => !value)}>{sensitiveFieldsMasked ? <Eye size={16} /> : <EyeOff size={16} />}</button>
+        <button className="icon-button" type="button" title="刷新资产" aria-label="刷新资产" disabled={loading || actions.pending} onClick={actions.onRefresh}><RefreshCw size={16} /></button>
+        <CreateAssetMenu compact onCreate={onCreate} disabled={actions.pending} />
+        <button className="icon-button" type="button" title="添加目录" aria-label="添加目录" disabled={actions.pending} onClick={() => onCreate("directory")}><FolderPlus size={16} /></button>
+      </div>
     </header>
     {error && <div className="terminal-asset-error" role="alert">{error}<button type="button" className="button button--secondary" onClick={actions.onRefresh}>重试</button></div>}
     <div className="terminal-asset-table-scroll" ref={scrollRef} aria-busy={loading}>
@@ -146,9 +230,11 @@ export function AssetTable({ assets, directoryId, selectedId, onSelect, onDirect
           {virtualRows.map((virtualRow) => {
             const asset = rows[virtualRow.index]; if (!asset) return null;
             const target = asset.input.target;
-            return <AssetMenu key={asset.id} asset={asset} actions={actions}><TableRow aria-rowindex={virtualRow.index + 2} aria-selected={asset.id === selectedId} data-state={asset.id === selectedId ? "selected" : undefined} tabIndex={0} onClick={() => onSelect(asset)} onContextMenu={() => onSelect(asset)} onDoubleClick={() => actions.onOpen(asset)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); actions.onOpen(asset); } else if (event.key === " ") { event.preventDefault(); onSelect(asset); } else if (event.key === "F2") { event.preventDefault(); actions.onEdit(asset, true); } }}>
-              <TableCell><span className="terminal-asset-name" title={`${asset.input.name} · ${assetKindLabels[target.kind]}`}><AssetIcon asset={asset} /><span>{asset.input.name}</span></span></TableCell>
-              <TableCell title={target.kind === "ssh" ? "尚未连接" : undefined}>—</TableCell><TableCell title={target.kind === "ssh" ? `${target.host}:${target.port}` : undefined}>{target.kind === "ssh" ? target.host : "—"}</TableCell><TableCell>{target.kind === "ssh" ? target.username : "—"}</TableCell><TableCell>{formatDate(asset.createdAt)}</TableCell><TableCell>{formatDate(asset.input.expiresAt)}</TableCell><TableCell title={asset.input.notes}>{asset.input.notes || "—"}</TableCell>
+            const displayedName = sensitiveFieldsMasked ? maskAssetValue(asset.input.name) : asset.input.name;
+            const displayedHost = target.kind === "ssh" ? sensitiveFieldsMasked ? maskAssetValue(target.host) : target.host : null;
+            return <AssetMenu key={asset.id} asset={asset} actions={actions} onCreate={onCreate}><TableRow aria-rowindex={virtualRow.index + 2} aria-selected={asset.id === selectedId} data-state={asset.id === selectedId ? "selected" : undefined} tabIndex={0} onClick={() => onSelect(asset)} onContextMenu={() => onSelect(asset)} onDoubleClick={() => actions.onOpen(asset)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); actions.onOpen(asset); } else if (event.key === " ") { event.preventDefault(); onSelect(asset); } else if (event.key === "F2") { event.preventDefault(); actions.onEdit(asset, true); } }}>
+              <TableCell><span className="terminal-asset-name" title={`${displayedName} · ${assetKindLabels[target.kind]}`}><AssetIcon asset={asset} /><span>{displayedName}</span></span></TableCell>
+              <TableCell title={target.kind === "ssh" ? "尚未连接" : undefined}>—</TableCell><TableCell title={target.kind === "ssh" ? `${displayedHost}:${target.port}` : undefined}>{displayedHost ?? "—"}</TableCell><TableCell>{target.kind === "ssh" ? target.username : "—"}</TableCell><TableCell>{formatDate(asset.createdAt)}</TableCell><TableCell>{formatDate(asset.input.expiresAt)}</TableCell><TableCell title={asset.input.notes}>{asset.input.notes || "—"}</TableCell>
             </TableRow></AssetMenu>;
           })}
           {virtualRows.length > 0 && <TableRow aria-hidden="true" className="terminal-asset-table-spacer"><TableCell colSpan={7} style={{ height: Math.max(0, virtualizer.getTotalSize() - (virtualRows.at(-1)?.end ?? 0)) }} /></TableRow>}

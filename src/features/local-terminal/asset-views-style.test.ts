@@ -5,17 +5,28 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const assetViews = readFileSync(new URL("./AssetViews.tsx", import.meta.url), "utf8");
+const assetEditor = readFileSync(new URL("./AssetEditor.tsx", import.meta.url), "utf8");
 const assetStyles = readFileSync(new URL("./terminal-assets.css", import.meta.url), "utf8");
+const terminalAssets = readFileSync(new URL("./TerminalAssets.tsx", import.meta.url), "utf8");
 
 describe("资产列表选择与菜单交互", () => {
   it("用中性灰背景和前景文本显示选中项", () => {
-    expect(assetViews).toContain('nodeSelectedBg: "var(--muted)"');
+    expect(assetViews).toContain('nodeSelectedBg: "var(--table-row-selected)"');
     expect(assetViews).toContain('nodeSelectedColor: "var(--foreground)"');
     expect(assetStyles).toMatch(
-      /\.terminal-asset-tree-context \.ant-tree \.ant-tree-node-content-wrapper\.ant-tree-node-selected \{[^}]*background: var\(--muted\);[^}]*color: var\(--foreground\);/s,
+      /\.terminal-asset-tree-context \.ant-tree \.ant-tree-node-content-wrapper\.ant-tree-node-selected \{[^}]*background: var\(--table-row-selected\);[^}]*color: var\(--foreground\);/s,
     );
     expect(assetStyles).toMatch(
-      /\.terminal-asset-table tbody tr\[data-state="selected"\] \{[^}]*color: var\(--foreground\);[^}]*background: var\(--muted\);/s,
+      /\.terminal-asset-table tbody tr\[data-state="selected"\] \{[^}]*color: var\(--foreground\);[^}]*background: var\(--table-row-selected\);/s,
+    );
+  });
+
+  it("仅在键盘聚焦资产树时显示活动节点焦点框", () => {
+    expect(assetStyles).toContain(
+      ".terminal-asset-tree-context .ant-tree .ant-tree-list:focus-visible .ant-tree-treenode-active .ant-tree-node-content-wrapper",
+    );
+    expect(assetStyles).not.toMatch(
+      /\.ant-tree \.ant-tree-treenode-active \.ant-tree-node-content-wrapper \{/,
     );
   });
 
@@ -25,13 +36,72 @@ describe("资产列表选择与菜单交互", () => {
       /\.terminal-asset-tree-context \.ant-tree \.ant-tree-switcher \{[^}]*position: absolute;[^}]*right: var\(--space-1\);/s,
     );
     expect(assetStyles).toMatch(
+      /\.terminal-asset-tree-context \.ant-tree \.ant-tree-switcher::before \{[^}]*inset: 0;[^}]*width: 100%;[^}]*height: 100%;/s,
+    );
+    expect(assetStyles).toMatch(
+      /\.terminal-asset-tree-context \.ant-tree \.ant-tree-switcher \.terminal-asset-tree-switcher-icon \{[^}]*z-index: 1;[^}]*display: block;[^}]*width: 14px;[^}]*height: 14px;[^}]*margin: 0;/s,
+    );
+    expect(assetStyles).toMatch(
       /\.terminal-asset-tree-switcher-icon\[data-expanded="true"\] \{\s*transform: rotate\(90deg\);\s*\}/,
     );
   });
 
   it("为每个树节点绑定对应资产的右键菜单", () => {
-    expect(assetViews).toContain('titleRender={(node) => <AssetMenu asset={node.asset} actions={actions}>');
+    expect(assetViews).toContain("function AssetTreeTitle");
+    expect(assetViews).toContain("<AssetMenu asset={node.asset} actions={actions} onCreate={onCreate}>");
+    expect(assetViews).toContain('titleRender={(node) => <AssetTreeTitle node={node}');
     expect(assetViews).not.toContain("<AssetMenu asset={selected} actions={actions}>");
+  });
+
+  it("创建与编辑不再选择所属目录，目录归属由资产树拖拽调整", () => {
+    expect(assetEditor).not.toContain("所属目录");
+    expect(assetEditor).not.toContain("assetDirectoryOptions");
+    expect(assetEditor).toContain("const parentId = initial?.parentId ?? request.parentId;");
+    expect(assetViews).toContain("useDraggable");
+    expect(assetViews).toContain("useDroppable");
+    expect(assetViews).toContain("拖到这里移出目录");
+    expect(assetViews).toContain("移到此目录");
+    expect(assetViews).toContain("const movableDirectoryIds = useMemo");
+    expect(assetViews).toContain("canReceive={movableDirectoryIds.has(node.asset.id)}");
+    expect(terminalAssets).toContain('run({ type: "update", id: asset.id, input: { ...asset.input, parentId } })');
+    expect(terminalAssets).not.toContain("request={editor} assets={assets}");
+    expect(assetStyles).toMatch(/\.terminal-asset-tree-title\.is-drop-target \{[^}]*outline: 1px solid var\(--ring\);[^}]*background: var\(--table-row-selected\);/s);
+    expect(assetStyles).toMatch(/\.terminal-asset-root-drop\.is-drop-target \{[^}]*border-color: var\(--ring\);[^}]*background: var\(--table-row-selected\);/s);
+  });
+
+  it("在目录右键菜单中提供绑定当前目录的新建资产二级菜单", () => {
+    const menuStart = assetViews.indexOf("function AssetMenu");
+    const menuEnd = assetViews.indexOf("export function CreateAssetMenu", menuStart);
+    const menu = assetViews.slice(menuStart, menuEnd);
+
+    expect(menu).toContain('asset?.input.target.kind === "directory"');
+    expect(menu).toContain("<ContextMenuSub>");
+    expect(menu).toContain("<ContextMenuSubTrigger disabled={actions.pending}><FolderPlus size={14} />新建资产</ContextMenuSubTrigger>");
+    expect(menu).toContain('onCreate("directory", asset.id)');
+    expect(menu).toContain('onCreate("localTerminal", asset.id)');
+    expect(menu).toContain('onCreate("ssh", asset.id)');
+    expect(terminalAssets).toContain("const onCreate = (kind: AssetKind, parentId?: string | null) =>");
+    expect(terminalAssets).toContain("parentId !== undefined ? parentId");
+  });
+
+  it("统一搜索框焦点和顶部图标按钮并同时脱敏名称与 Host", () => {
+    const toolbarStart = assetViews.indexOf('<header className="terminal-asset-list__toolbar">');
+    const toolbarEnd = assetViews.indexOf("</header>", toolbarStart);
+    const toolbar = assetViews.slice(toolbarStart, toolbarEnd);
+
+    expect(assetStyles).toMatch(
+      /\.terminal-asset-search input \{[^}]*border: 0;[^}]*outline: 0;[^}]*box-shadow: none;/s,
+    );
+    expect(toolbar).toContain('<CreateAssetMenu compact onCreate={onCreate}');
+    expect(toolbar).toContain('title="返回主目录资产列表"');
+    expect(toolbar).toContain("<House size={16} />");
+    expect(toolbar).toContain('title={sensitiveFieldsMasked ? "显示完整名称和 Host" : "脱敏名称和 Host"}');
+    expect(toolbar).toContain("aria-pressed={sensitiveFieldsMasked}");
+    expect(toolbar).toContain("sensitiveFieldsMasked ? <Eye size={16} /> : <EyeOff size={16} />");
+    expect(assetViews).toContain("const displayedName = sensitiveFieldsMasked ? maskAssetValue(asset.input.name) : asset.input.name;");
+    expect(assetViews).toContain("const displayedHost = target.kind === \"ssh\" ? sensitiveFieldsMasked ? maskAssetValue(target.host) : target.host : null;");
+    expect(assetViews).toContain('title={`${displayedName} · ${assetKindLabels[target.kind]}`}');
+    expect(assetViews).not.toContain('title={`${asset.input.name} · ${assetKindLabels[target.kind]}`}');
   });
 
   it("编辑项使用普通菜单样式并将删除项置底", () => {

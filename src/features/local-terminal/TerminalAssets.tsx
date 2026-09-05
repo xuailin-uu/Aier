@@ -6,7 +6,7 @@ import { ConfirmDialog, ResizableHandle, ResizablePanel, ResizablePanelGroup } f
 import { commands, type MutateTerminalAssetRequest, type ShellProfile, type TerminalAsset, type TerminalAssetInput, type TerminalAssetMutation } from "../../lib/ipc/bindings";
 import { AssetEditor, type AssetEditorRequest } from "./AssetEditor";
 import { AssetSidebar, AssetTable, type AssetActions } from "./AssetViews";
-import { assetDescendants, assetKindLabels, type AssetKind } from "./asset-model";
+import { assetDescendants, assetKindLabels, canMoveAsset, type AssetKind } from "./asset-model";
 import { AppCommandError, commandData, errorMessage } from "./ipc";
 import "./terminal-assets.css";
 
@@ -63,10 +63,11 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenLocal,
     finally { busyRef.current = false; }
   };
   const selected = assets.find((asset) => asset.id === selectedId);
-  const onCreate = (kind: AssetKind) => {
+  const onCreate = (kind: AssetKind, parentId?: string | null) => {
     setMessage(null);
     editorRevisionRef.current = query.data?.revision;
-    setEditor({ kind, parentId: selected?.input.target.kind === "directory" ? selected.id : directoryId });
+    const targetParentId = parentId !== undefined ? parentId : selected?.input.target.kind === "directory" ? selected.id : directoryId;
+    setEditor({ kind, parentId: targetParentId });
   };
   const onEdit = (asset: TerminalAsset, renameOnly = false) => {
     editorRevisionRef.current = query.data?.revision;
@@ -77,6 +78,13 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenLocal,
     if (asset.input.target.kind === "directory") { setDirectoryId(asset.id); onShowList(); }
     else if (asset.input.target.kind === "localTerminal") { const error = onOpenLocal(asset); if (error) { setMessage(error); onShowList(); } }
     else onEdit(asset);
+  };
+  const onMove = async (asset: TerminalAsset, parentId: string | null) => {
+    if (!canMoveAsset(assets, asset.id, parentId)) return false;
+    const result = await run({ type: "update", id: asset.id, input: { ...asset.input, parentId } });
+    if (!result) return false;
+    setSelectedId(asset.id);
+    return true;
   };
   const onSave = async (input: TerminalAssetInput) => {
     if (!editor) return;
@@ -89,7 +97,7 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenLocal,
   };
   const actions: AssetActions = {
     pending: mutation.isPending || !query.data,
-    onOpen, onEdit,
+    onOpen, onEdit, onMove,
     onRefresh: () => { setMessage(null); void query.refetch(); },
     onDelete: (asset) => { setMessage(null); deleteRevisionRef.current = query.data?.revision; setDeleting(asset); },
     onClone: (asset) => { void run({ type: "clone", id: asset.id }).then((result) => {
@@ -105,7 +113,7 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenLocal,
       <ResizableHandle className="terminal-assets-resizer" />
       <ResizablePanel id="terminal-content" minSize="400px">{children(list)}</ResizablePanel>
     </ResizablePanelGroup>
-    {editor && <AssetEditor key={`${editor.asset?.id ?? "new"}-${editor.kind}-${Boolean(editor.renameOnly)}`} request={editor} assets={assets} profiles={profiles} pending={mutation.isPending} error={message} onClose={() => { setEditor(null); setMessage(null); }} onSave={onSave} />}
+    {editor && <AssetEditor key={`${editor.asset?.id ?? "new"}-${editor.kind}-${Boolean(editor.renameOnly)}`} request={editor} profiles={profiles} pending={mutation.isPending} error={message} onClose={() => { setEditor(null); setMessage(null); }} onSave={onSave} />}
     <ConfirmDialog open={Boolean(deleting)} title={`删除“${deleting?.input.name ?? ""}”？`} description={<>{deleting?.input.target.kind === "directory" ? `将删除此目录及其中 ${assetDescendants(assets, deleting.id).size - 1} 个子项。` : "将删除此资产配置。"}此操作无法撤销，已打开的终端会话不受影响。{message && <span className="terminal-asset-error" role="alert">{message}</span>}</>} pending={mutation.isPending} onOpenChange={(open) => !open && setDeleting(null)} onConfirm={async () => { if (deleting && await run({ type: "delete", id: deleting.id }, deleteRevisionRef.current)) setDeleting(null); }} />
     {targets && createPortal(<span>{assets.length} 个资产{selected ? ` · 已选择 ${selected.input.name}` : ""}</span>, targets.left)}
     {targets && selected && createPortal(<span>{assetKindLabels[selected.input.target.kind]}{selected.input.target.kind === "ssh" ? " · 尚未连接" : ""}</span>, targets.right)}
