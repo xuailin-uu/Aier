@@ -959,7 +959,7 @@ function SpeedSiteDialog({
     <Dialog.Root open onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content network-site-dialog">
+        <Dialog.Content className="dialog-content network-site-dialog workspace-dialog">
           <Dialog.Title>{site ? "编辑测速站点" : "新增测速站点"}</Dialog.Title>
           <Dialog.Description>网址仅允许 HTTPS 公网地址；图标必须填写站点官方发布的 HTTPS SVG 地址。</Dialog.Description>
           <form className="network-site-form" onSubmit={submit}>
@@ -1009,7 +1009,7 @@ function DeleteSpeedSiteDialog({
     <AlertDialog.Root open={Boolean(site)} onOpenChange={onOpenChange}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="dialog-overlay" />
-        <AlertDialog.Content className="dialog-content dialog-content--small">
+        <AlertDialog.Content className="dialog-content dialog-content--small workspace-dialog">
           <AlertDialog.Title>删除测速站点</AlertDialog.Title>
           <AlertDialog.Description>将删除“{site?.name}”的名称、网址和图标设置，不影响历史网络数据。</AlertDialog.Description>
           {error && <p className="form-error" role="alert">{error}</p>}
@@ -1067,7 +1067,7 @@ function LatencySiteDialog({
     <Dialog.Root open onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content network-site-dialog" aria-describedby={undefined}>
+        <Dialog.Content className="dialog-content network-site-dialog workspace-dialog" aria-describedby={undefined}>
           <Dialog.Title>{site ? "编辑延迟检测站点" : "新增延迟检测站点"}</Dialog.Title>
           <form className="network-site-form" onSubmit={submit}>
             <label>名称<input value={name} maxLength={40} required autoFocus onChange={(event) => setName(event.target.value)} /></label>
@@ -1113,7 +1113,7 @@ function DeleteLatencySiteDialog({
     <AlertDialog.Root open={Boolean(site)} onOpenChange={onOpenChange}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="dialog-overlay" />
-        <AlertDialog.Content className="dialog-content dialog-content--small">
+        <AlertDialog.Content className="dialog-content dialog-content--small workspace-dialog">
           <AlertDialog.Title>删除延迟检测站点</AlertDialog.Title>
           <AlertDialog.Description>将删除“{site?.name}”的名称、网址和图标名称。</AlertDialog.Description>
           {error && <p className="form-error" role="alert">{error}</p>}
@@ -1222,7 +1222,7 @@ function WifiPanel() {
       <AlertDialog.Root open={Boolean(target)} onOpenChange={(open) => !open && !revealing && setTarget(null)}>
         <AlertDialog.Portal>
           <AlertDialog.Overlay className="dialog-overlay" />
-          <AlertDialog.Content className="dialog-content dialog-content--small">
+          <AlertDialog.Content className="dialog-content dialog-content--small workspace-dialog">
             <AlertDialog.Title>显示“{target?.name}”的密码</AlertDialog.Title>
             <AlertDialog.Description>
               密码将出现在 Windows 原生窗口中。请先停止不受信任的屏幕共享，并确认附近没有旁观者。
@@ -1230,7 +1230,7 @@ function WifiPanel() {
             {error && <p className="form-error" role="alert">{error}</p>}
             <div className="dialog-actions">
               <AlertDialog.Cancel className="button button--secondary" disabled={revealing}>取消</AlertDialog.Cancel>
-              <AlertDialog.Action className="button button--warning" disabled={revealing} onClick={(event) => { event.preventDefault(); void reveal(); }}>
+              <AlertDialog.Action className="button button--primary" disabled={revealing} onClick={(event) => { event.preventDefault(); void reveal(); }}>
                 {revealing && <LoaderCircle className="is-spinning" size={14} />}{revealing ? "等待关闭密码窗口" : "确认显示"}
               </AlertDialog.Action>
             </div>

@@ -554,6 +554,7 @@ export function QuickDraftPage() {
 
       <ConfirmDialog
         open={deleteTarget !== null}
+        contentClassName="workspace-dialog"
         title="删除快速草稿？"
         description={`将删除“${deleteTarget?.name ?? ""}”的自动恢复副本，不会删除已绑定的磁盘文件。`}
         confirmLabel="删除草稿"

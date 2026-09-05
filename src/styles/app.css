@@ -3282,7 +3282,7 @@ a:focus-visible {
   background: color-mix(in oklab, var(--success) 10%, transparent);
 }
 
-.lobe-icon-dialog__footer {
+.lobe-icon-dialog__footer.dialog-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -6447,7 +6447,8 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   margin-top: var(--space-4);
 }
 
-.terminal-dialog .dialog-actions .button {
+.dialog-content .dialog-actions > .button,
+.dialog-content .dialog-actions > .settings-action.el-button {
   min-width: 80px;
   height: 32px;
   padding: 4px 11px;
@@ -6456,33 +6457,39 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   line-height: 22px;
 }
 
-.terminal-dialog .dialog-actions .button--primary {
+.dialog-content .dialog-actions .button--primary,
+.dialog-content .dialog-actions .settings-action.settings-action--primary.el-button {
   border-color: transparent;
   color: var(--dialog-action-foreground);
   background: var(--primary);
 }
 
-.terminal-dialog .dialog-actions .button--primary:hover:not(:disabled) {
+.dialog-content .dialog-actions .button--primary:hover:not(:disabled),
+.dialog-content .dialog-actions .settings-action.settings-action--primary.el-button:hover:not(:disabled) {
   background: var(--primary-hover);
 }
 
-.terminal-dialog .dialog-actions .button--secondary {
+.dialog-content .dialog-actions .button--secondary,
+.dialog-content .dialog-actions .settings-action.settings-action--quiet.el-button {
   border-color: var(--dialog-cancel-border);
   color: var(--dialog-cancel-foreground);
   background: var(--dialog-cancel-background);
 }
 
-.terminal-dialog .dialog-actions .button--secondary:hover:not(:disabled) {
+.dialog-content .dialog-actions .button--secondary:hover:not(:disabled),
+.dialog-content .dialog-actions .settings-action.settings-action--quiet.el-button:hover:not(:disabled) {
   background: color-mix(in oklab, var(--dialog-cancel-background) 94%, var(--dialog-cancel-foreground));
 }
 
-.terminal-dialog .dialog-actions .button--destructive {
+.dialog-content .dialog-actions .button--destructive,
+.dialog-content .dialog-actions .settings-action.settings-action--delete.el-button {
   border-color: transparent;
   color: var(--dialog-action-foreground);
   background: var(--dialog-delete-background);
 }
 
-.terminal-dialog .dialog-actions .button--destructive:hover:not(:disabled) {
+.dialog-content .dialog-actions .button--destructive:hover:not(:disabled),
+.dialog-content .dialog-actions .settings-action.settings-action--delete.el-button:hover:not(:disabled) {
   background: color-mix(in oklab, var(--dialog-delete-background) 90%, #000000);
 }
 

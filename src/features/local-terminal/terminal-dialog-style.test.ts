@@ -10,18 +10,19 @@ const assetEditor = readFileSync(new URL("./AssetEditor.tsx", import.meta.url), 
 const fileTree = readFileSync(new URL("./FileTree.tsx", import.meta.url), "utf8");
 const terminalAssets = readFileSync(new URL("./TerminalAssets.tsx", import.meta.url), "utf8");
 const textEditorDialog = readFileSync(new URL("./TextEditorDialog.tsx", import.meta.url), "utf8");
+const aiChatSidebar = readFileSync(new URL("../ai-chat/AiChatSidebar.tsx", import.meta.url), "utf8");
 const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
 const tokens = readFileSync(new URL("../../styles/tokens.css", import.meta.url), "utf8");
 
-describe("终端弹窗操作按钮", () => {
+describe("通用弹窗操作按钮", () => {
   it("使用统一的弹窗操作按钮尺寸", () => {
-    expect(appStyles).toMatch(/\.terminal-dialog \.dialog-actions \.button \{[^}]*min-width: 80px;[^}]*height: 32px;[^}]*padding: 4px 11px;[^}]*border-radius: 6px;[^}]*font-size: 14px;[^}]*line-height: 22px;/s);
+    expect(appStyles).toMatch(/\.dialog-content \.dialog-actions > \.button,\s*\.dialog-content \.dialog-actions > \.settings-action\.el-button \{[^}]*min-width: 80px;[^}]*height: 32px;[^}]*padding: 4px 11px;[^}]*border-radius: 6px;[^}]*font-size: 14px;[^}]*line-height: 22px;/s);
   });
 
-  it("仅在终端弹窗内应用确认、取消和删除配色", () => {
-    expect(appStyles).toMatch(/\.terminal-dialog \.dialog-actions \.button--primary \{[^}]*color: var\(--dialog-action-foreground\);[^}]*background: var\(--primary\);/s);
-    expect(appStyles).toMatch(/\.terminal-dialog \.dialog-actions \.button--secondary \{[^}]*border-color: var\(--dialog-cancel-border\);[^}]*color: var\(--dialog-cancel-foreground\);[^}]*background: var\(--dialog-cancel-background\);/s);
-    expect(appStyles).toMatch(/\.terminal-dialog \.dialog-actions \.button--destructive \{[^}]*color: var\(--dialog-action-foreground\);[^}]*background: var\(--dialog-delete-background\);/s);
+  it("在所有弹窗操作区应用确认、取消和删除配色", () => {
+    expect(appStyles).toMatch(/\.dialog-content \.dialog-actions \.button--primary,[^{]*\{[^}]*color: var\(--dialog-action-foreground\);[^}]*background: var\(--primary\);/s);
+    expect(appStyles).toMatch(/\.dialog-content \.dialog-actions \.button--secondary,[^{]*\{[^}]*border-color: var\(--dialog-cancel-border\);[^}]*color: var\(--dialog-cancel-foreground\);[^}]*background: var\(--dialog-cancel-background\);/s);
+    expect(appStyles).toMatch(/\.dialog-content \.dialog-actions \.button--destructive,[^{]*\{[^}]*color: var\(--dialog-action-foreground\);[^}]*background: var\(--dialog-delete-background\);/s);
     expect(tokens).toContain("--dialog-action-foreground: #ffffff;");
     expect(tokens).toMatch(/:root,[\s\S]*?--dialog-cancel-border: #d0d7de;/);
     expect(tokens).toMatch(/\[data-theme="dark"\][\s\S]*?--dialog-cancel-border: #505050;/);
@@ -47,5 +48,12 @@ describe("终端弹窗操作按钮", () => {
     expect(terminalAssets).toContain('contentClassName="terminal-dialog"');
     expect(textEditorDialog.match(/terminal-dialog/g)).toHaveLength(2);
     expect(appStyles).not.toMatch(/terminal-dialog[^\n]*menu/i);
+  });
+
+  it("AI 对话页所有带操作区的弹窗使用统一样式且不修改菜单", () => {
+    expect(aiChatSidebar.match(/dialog-content dialog-content--small ai-chat-dialog/g)).toHaveLength(3);
+    expect(aiChatSidebar.match(/className="button button--primary"/g)).toHaveLength(2);
+    expect(aiChatSidebar).toContain('className="button button--destructive"');
+    expect(appStyles).not.toMatch(/ai-chat-dialog[^\n]*menu/i);
   });
 });

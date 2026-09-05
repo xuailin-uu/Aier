@@ -369,7 +369,7 @@ function VariableDialog({
     <Dialog.Root open={target !== null} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content environment-variable-dialog">
+        <Dialog.Content className="dialog-content environment-variable-dialog workspace-dialog">
           <Dialog.Title>{target === "new" ? "新建环境变量" : "编辑环境变量"}</Dialog.Title>
           <Dialog.Description>变量名和值均可编辑，保存后会刷新对应 Windows 或 WSL 环境。</Dialog.Description>
           <form className="environment-form" onSubmit={(event) => void submit(event)}>
@@ -473,7 +473,7 @@ function PathDialog({
     <Dialog.Root open={row !== null} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content environment-path-dialog">
+        <Dialog.Content className="dialog-content environment-path-dialog workspace-dialog">
           <Dialog.Title>管理 {row?.sourceLabel} Path</Dialog.Title>
           <Dialog.Description>可编辑变量名和每个真实条目，并调整优先级。列表越靠上优先级越高。</Dialog.Description>
           <label className="environment-path-name">
@@ -506,7 +506,7 @@ function PathDialog({
           {error && <p className="environment-form__error" role="alert">{error}</p>}
           <div className="dialog-actions">
             {row && (
-              <button className="environment-delete-confirm environment-path-delete-variable" type="button" disabled={saving} onClick={() => onDelete(row)}>
+              <button className="button button--destructive environment-delete-confirm environment-path-delete-variable" type="button" disabled={saving} onClick={() => onDelete(row)}>
                 <Trash2 size={14} />删除变量
               </button>
             )}
@@ -537,14 +537,14 @@ function DeleteVariableDialog({
     <AlertDialog.Root open={row !== null} onOpenChange={onOpenChange}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="dialog-overlay" />
-        <AlertDialog.Content className="dialog-content dialog-content--small">
+        <AlertDialog.Content className="dialog-content dialog-content--small workspace-dialog">
           <AlertDialog.Title>删除环境变量</AlertDialog.Title>
           <AlertDialog.Description>
             将从 {row?.sourceLabel} 删除“{row?.name}”。保存后可在本页撤销最近一次修改。
           </AlertDialog.Description>
           <div className="dialog-actions">
             <AlertDialog.Cancel className="button button--secondary" disabled={busy}>取消</AlertDialog.Cancel>
-            <AlertDialog.Action className="environment-delete-confirm" disabled={busy} onClick={(event) => { event.preventDefault(); void onConfirm(); }}>
+            <AlertDialog.Action className="button button--destructive environment-delete-confirm" disabled={busy} onClick={(event) => { event.preventDefault(); void onConfirm(); }}>
               {busy && <LoaderCircle className="is-spinning" size={14} />}
               确认删除
             </AlertDialog.Action>

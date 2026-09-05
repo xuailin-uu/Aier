@@ -95,7 +95,7 @@ export function PromptMetadataDialog({
       <Dialog.Root open={open} onOpenChange={onOpenChange}>
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay" />
-          <Dialog.Content className="dialog-content prompt-metadata-dialog">
+          <Dialog.Content className="dialog-content prompt-metadata-dialog workspace-dialog">
             <header className="dialog-header">
               <div>
                 <Dialog.Title>管理{label}</Dialog.Title>
@@ -181,7 +181,7 @@ export function PromptMetadataDialog({
       >
         <AlertDialog.Portal>
           <AlertDialog.Overlay className="dialog-overlay" />
-          <AlertDialog.Content className="dialog-content dialog-content--small">
+          <AlertDialog.Content className="dialog-content dialog-content--small workspace-dialog">
             <AlertDialog.Title>删除{label}</AlertDialog.Title>
             <AlertDialog.Description>
               “{deleteTarget?.name}”当前用于 {deleteTarget ? counts.get(deleteTarget.id) ?? 0 : 0} 条提示词。

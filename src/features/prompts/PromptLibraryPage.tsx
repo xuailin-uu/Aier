@@ -475,7 +475,7 @@ export function PromptLibraryPage() {
       >
         <AlertDialog.Portal>
           <AlertDialog.Overlay className="dialog-overlay" />
-          <AlertDialog.Content className="dialog-content dialog-content--small">
+          <AlertDialog.Content className="dialog-content dialog-content--small workspace-dialog">
             <AlertDialog.Title>删除提示词</AlertDialog.Title>
             <AlertDialog.Description>
               确定删除“{deleteTarget?.title}”吗？此操作不会影响分类和标签。

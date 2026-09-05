@@ -35,7 +35,7 @@ export function TextEntryDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content dialog-content--small file-manager-dialog">
+        <Dialog.Content className="dialog-content dialog-content--small file-manager-dialog workspace-dialog">
           <form onSubmit={submit}>
             <div className="dialog-heading">
               <Dialog.Title>{title}</Dialog.Title>
@@ -77,7 +77,7 @@ export function DeleteEntryDialog({
     <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="dialog-overlay" />
-        <AlertDialog.Content className="dialog-content dialog-content--small">
+        <AlertDialog.Content className="dialog-content dialog-content--small workspace-dialog">
           <AlertDialog.Title>移到回收站</AlertDialog.Title>
           <AlertDialog.Description>
             确定要将“{entryName}”移到 Windows 回收站吗？

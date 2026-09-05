@@ -24,7 +24,7 @@ export function PromptPreviewDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content prompt-preview-dialog">
+        <Dialog.Content className="dialog-content prompt-preview-dialog workspace-dialog">
           <header className="dialog-header">
             <div>
               <Dialog.Title>{prompt?.title ?? "提示词预览"}</Dialog.Title>

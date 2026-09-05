@@ -906,7 +906,7 @@ function StopConfirmationDialog({
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="dialog-overlay" />
         {preview && (
-          <AlertDialog.Content className="dialog-content port-process-stop-dialog">
+          <AlertDialog.Content className="dialog-content port-process-stop-dialog workspace-dialog">
             <AlertDialog.Title>{stopModeLabel(preview.mode)} {preview.processName}</AlertDialog.Title>
             <AlertDialog.Description>{preview.warning}</AlertDialog.Description>
             <dl>

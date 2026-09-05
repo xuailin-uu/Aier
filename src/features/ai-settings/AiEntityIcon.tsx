@@ -351,7 +351,7 @@ function LobeIconPickerDialog({
               </div>
             )}
           </div>
-          <div className="lobe-icon-dialog__footer">
+          <div className="lobe-icon-dialog__footer dialog-actions">
             <span>{filteredIcons.length} 个结果</span>
             <Dialog.Close className="el-button settings-action settings-action--quiet">取消</Dialog.Close>
           </div>
