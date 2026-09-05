@@ -8,6 +8,7 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { FitAddon } from "@xterm/addon-fit";
+import { SerializeAddon } from "@xterm/addon-serialize";
 import { Terminal } from "@xterm/xterm";
 import { Channel } from "@tauri-apps/api/core";
 import { History } from "lucide-react";
@@ -26,15 +27,11 @@ import { encodePaste, isMultilinePaste } from "./paste-policy";
 import { encodeCommandInsertion, recentCommandsForShell } from "./recent-commands";
 import { trackPaneRelease, waitForPaneRelease } from "./session-lifecycle";
 import { PastePreviewDialog } from "./TerminalDialogs";
-import {
-  TerminalScreenHistory,
-  terminalScreenLines,
-  type TerminalScreenHistoryWindow,
-} from "./terminal-screen-history";
+import { nativeScrollbackSequence, TerminalNormalHistory } from "./terminal-normal-history";
+import { TerminalScreenHistory } from "./terminal-screen-history";
 import {
   shouldHandleTerminalHistoryWheel,
   terminalHistoryScrollLines,
-  terminalWheelDeltaLines,
 } from "./terminal-wheel";
 import { shellLabel } from "./workspace-model";
 
@@ -52,18 +49,6 @@ type TerminalPaneProps = {
   ) => void;
 };
 
-type TerminalHistoryView = TerminalScreenHistoryWindow & {
-  fontSize: number;
-  lineHeight: number;
-};
-
-type TerminalHistoryControls = {
-  close: () => void;
-  oldest: () => void;
-  open: () => void;
-  scroll: (lines: number) => void;
-};
-
 const FALLBACK_CAPABILITIES: ShellCapabilities = {
   commandBlocks: false,
   cwdTracking: false,
@@ -76,8 +61,6 @@ const WRITE_CHUNK_CHARS = 4 * 1024;
 const MIN_TERMINAL_FONT_SIZE = 9;
 const MAX_TERMINAL_FONT_SIZE = 24;
 const DEFAULT_TERMINAL_FONT_SIZE = 13;
-const VISIBLE_SCREEN_CAPTURE_INTERVAL_MS = 100;
-const HIDDEN_SCREEN_CAPTURE_INTERVAL_MS = 1_000;
 // Bound every pane independently: MAX_SESSIONS is 8 on the backend, so normal
 // terminal history can retain at most 40,000 rendered lines application-wide.
 const TERMINAL_SCROLLBACK_LINES = 5_000;
@@ -106,18 +89,13 @@ export function TerminalPane({
   const inputTimerRef = useRef<number | null>(null);
   const resizeTimerRef = useRef<number | null>(null);
   const scheduleTerminalResizeRef = useRef<((delay?: number) => void) | null>(null);
-  const screenHistoryOffsetRef = useRef<number | null>(null);
-  const screenHistoryHostRef = useRef<HTMLDivElement>(null);
-  const screenHistoryControlsRef = useRef<TerminalHistoryControls | null>(null);
-  const terminalWheelHandlerRef = useRef<((event: WheelEvent) => boolean) | null>(null);
+  const terminalOutputWriterRef = useRef<((data: string) => void) | null>(null);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const [capabilities, setCapabilities] = useState(FALLBACK_CAPABILITIES);
   const [pasteValue, setPasteValue] = useState("");
   const [pasteOpen, setPasteOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [terminalHistoryView, setTerminalHistoryView] = useState<TerminalHistoryView | null>(null);
-  const terminalHistoryVisible = terminalHistoryView !== null;
   const queryClient = useQueryClient();
   const visibleRecentCommands = recentCommandsForShell(recentCommands, pane.shellKind);
 
@@ -185,9 +163,7 @@ export function TerminalPane({
 
   const insertText = useCallback(
     (value: string) => {
-      const historyControls = screenHistoryControlsRef.current;
-      if (historyControls) historyControls.close();
-      else terminalRef.current?.focus();
+      terminalRef.current?.focus();
       queueInput(value);
     },
     [queueInput],
@@ -205,8 +181,13 @@ export function TerminalPane({
 
   const handleStreamEvent = useCallback(
     (event: TerminalStreamEvent) => {
+      const writeOutput = (data: string) => {
+        const writer = terminalOutputWriterRef.current;
+        if (writer) writer(data);
+        else terminalRef.current?.write(data);
+      };
       if (event.sequence !== expectedSequenceRef.current + 1) {
-        terminalRef.current?.writeln("\r\n终端事件序列不连续，部分输出可能缺失");
+        writeOutput("\r\n终端事件序列不连续，部分输出可能缺失\r\n");
       }
       expectedSequenceRef.current = event.sequence;
       switch (event.type) {
@@ -217,7 +198,7 @@ export function TerminalPane({
           }
           break;
         case "output":
-          terminalRef.current?.write(event.data);
+          writeOutput(event.data);
           break;
         case "shellState":
           if (event.cwd && event.cwd !== latestCwdRef.current) {
@@ -234,12 +215,14 @@ export function TerminalPane({
           }
           break;
         case "exited":
-          terminalRef.current?.writeln(
-            event.exitCode === null ? "\r\nShell 已退出" : `\r\nShell 已退出（${event.exitCode}）`,
+          writeOutput(
+            event.exitCode === null
+              ? "\r\nShell 已退出\r\n"
+              : `\r\nShell 已退出（${event.exitCode}）\r\n`,
           );
           break;
         case "failed":
-          terminalRef.current?.writeln(`\r\n[${event.error.code}] ${event.error.message}`);
+          writeOutput(`\r\n[${event.error.code}] ${event.error.message}\r\n`);
           break;
       }
     },
@@ -262,131 +245,57 @@ export function TerminalPane({
       theme: terminalTheme(),
     });
     const fit = new FitAddon();
+    const serializer = new SerializeAddon();
     terminal.loadAddon(fit);
+    terminal.loadAddon(serializer);
     terminal.open(host);
     terminalRef.current = terminal;
     fitRef.current = fit;
-    const alternateHistory = new TerminalScreenHistory();
+    const redrawHistory = new TerminalScreenHistory();
+    let normalHistory: TerminalNormalHistory | undefined;
     let pixelWheelRemainder = 0;
-    let lastScreenCaptureAt = Number.NEGATIVE_INFINITY;
-    let confirmedScrollSinceParsed = false;
-    let confirmedScrollSeen = false;
-    let flowWarmupLineFeeds = 0;
-    let screenCaptureTimer: number | null = null;
-    let screenHistoryIsAvailable = false;
-    const syncScreenHistoryAvailability = () => {
-      const next = alternateHistory.hasScrollableHistory(terminal.rows);
-      if (next === screenHistoryIsAvailable) return;
-      screenHistoryIsAvailable = next;
-    };
-    const closeTerminalHistory = () => {
-      screenHistoryOffsetRef.current = null;
-      if (!cancelled) setTerminalHistoryView(null);
-    };
-    const returnToLiveTerminal = () => {
-      closeTerminalHistory();
-      terminal.focus();
-    };
-    const focusCurrentSurface = () => {
-      if (screenHistoryOffsetRef.current !== null) {
-        screenHistoryHostRef.current?.focus({ preventScroll: true });
-        return;
-      }
-      terminal.focus();
-    };
-    const clearTerminalHistory = () => {
-      alternateHistory.clear();
-      confirmedScrollSinceParsed = false;
-      confirmedScrollSeen = false;
-      flowWarmupLineFeeds = 0;
-      screenHistoryIsAvailable = false;
-      closeTerminalHistory();
-    };
-    const captureAlternateScreen = () => {
-      const buffer = terminal.buffer.active;
-      if (buffer.type !== "alternate") return null;
-      const now = window.performance.now();
-      const captureInterval = visibleRef.current
-        ? VISIBLE_SCREEN_CAPTURE_INTERVAL_MS
-        : HIDDEN_SCREEN_CAPTURE_INTERVAL_MS;
-      if (now - lastScreenCaptureAt < captureInterval) return null;
-      lastScreenCaptureAt = now;
-      const appendedLines = alternateHistory.capture(terminalScreenLines(buffer, terminal.rows));
-      syncScreenHistoryAvailability();
-      return appendedLines;
-    };
-    const recordConfirmedScroll = (appendedLines: number) => {
-      confirmedScrollSinceParsed = true;
-      if (appendedLines > 0) confirmedScrollSeen = true;
-      syncScreenHistoryAvailability();
-      const offset = screenHistoryOffsetRef.current;
-      if (offset !== null && appendedLines > 0) {
-        screenHistoryOffsetRef.current = offset + appendedLines;
-      }
-    };
-    const renderTerminalHistory = (requestedOffset: number) => {
-      if (!alternateHistory.hasScrollableHistory(terminal.rows)) {
-        syncScreenHistoryAvailability();
-        closeTerminalHistory();
-        return false;
-      }
-      const view = alternateHistory.window(terminal.rows, requestedOffset);
-      if (view.offset === 0) {
-        closeTerminalHistory();
-        return false;
-      }
-      screenHistoryOffsetRef.current = view.offset;
-      if (!cancelled) {
-        setTerminalHistoryView({
-          ...view,
-          fontSize: terminal.options.fontSize ?? DEFAULT_TERMINAL_FONT_SIZE,
-          lineHeight: terminal.options.lineHeight ?? 1,
-        });
-      }
-      return true;
-    };
-    const scrollTerminalHistory = (lines: number) => {
-      const appendedLines = captureAlternateScreen() ?? 0;
-      const offset = screenHistoryOffsetRef.current;
-      const anchoredOffset = (offset ?? 0) + (offset === null ? 0 : appendedLines);
-      const requestedOffset = anchoredOffset - lines;
-      const historyIsOpen = renderTerminalHistory(requestedOffset);
-      if (!historyIsOpen && requestedOffset <= 0) {
-        terminal.focus();
-      }
-      return historyIsOpen;
-    };
-    const historyControls: TerminalHistoryControls = {
-      close: returnToLiveTerminal,
-      oldest: () => {
-        captureAlternateScreen();
-        if (!renderTerminalHistory(Number.MAX_SAFE_INTEGER)) terminal.focus();
-      },
-      open: () => {
-        captureAlternateScreen();
-        if (!renderTerminalHistory(Math.max(1, terminal.rows - 1))) terminal.focus();
-      },
-      scroll: scrollTerminalHistory,
-    };
-    screenHistoryControlsRef.current = historyControls;
-    const scheduleTrailingScreenCapture = () => {
-      if (screenCaptureTimer !== null || cancelled) return;
-      const captureInterval = visibleRef.current
-        ? VISIBLE_SCREEN_CAPTURE_INTERVAL_MS
-        : HIDDEN_SCREEN_CAPTURE_INTERVAL_MS;
-      const delay = Math.max(0, captureInterval - (window.performance.now() - lastScreenCaptureAt));
-      screenCaptureTimer = window.setTimeout(() => {
-        screenCaptureTimer = null;
-        if (cancelled || terminal.buffer.active.type !== "alternate") return;
-        const appendedLines = captureAlternateScreen();
-        if (appendedLines === null) {
-          scheduleTrailingScreenCapture();
-          return;
+    const serializeLine = (line: number) => serializer.serialize({
+      range: { start: line, end: line },
+      excludeModes: true,
+    });
+    const writeRaw = (data: string) => new Promise<void>((resolve) => terminal.write(data, resolve));
+    const appendToNativeScrollback = async (
+      lines: readonly string[],
+      replace: boolean,
+      viewportAnchor: number | null,
+    ) => {
+      if ((!replace && lines.length === 0) || terminal.buffer.active.type !== "normal") return;
+      const liveState = serializer.serialize({ scrollback: 0, excludeAltBuffer: true });
+      const sequence = nativeScrollbackSequence(lines, terminal.rows, liveState, replace);
+      normalHistory?.suspend();
+      try {
+        await writeRaw(sequence);
+        if (viewportAnchor !== null) {
+          terminal.scrollToLine(Math.min(viewportAnchor, terminal.buffer.active.baseY));
         }
-        const offset = screenHistoryOffsetRef.current;
-        if (offset !== null) renderTerminalHistory(offset + appendedLines);
-      }, delay);
+      } finally {
+        normalHistory?.resumeAfterNativeAppend();
+      }
     };
+    let outputWriteTail = Promise.resolve();
+    const enqueueOutput = (data: string) => {
+      outputWriteTail = outputWriteTail.then(async () => {
+        if (cancelled) return;
+        const buffer = terminal.buffer.active;
+        const viewportAnchor =
+          buffer.type === "normal" && buffer.viewportY < buffer.baseY
+            ? buffer.viewportY
+            : null;
+        await writeRaw(data);
+        await new Promise<void>((resolve) => queueMicrotask(resolve));
+        if (cancelled) return;
+        const update = normalHistory?.takeNativeHistoryUpdate();
+        if (update) {
+          await appendToNativeScrollback(update.lines, update.replace, viewportAnchor);
+        }
+      });
+    };
+    terminalOutputWriterRef.current = enqueueOutput;
     const themeObserver = new MutationObserver(() => {
       terminal.options.theme = terminalTheme();
     });
@@ -398,7 +307,8 @@ export function TerminalPane({
     terminal.focus();
 
     const inputDisposable = terminal.onData((value) => {
-      closeTerminalHistory();
+      // onData also carries automatic terminal replies (for example CSI 6n).
+      // A renderer querying cursor position must not dismiss history reading.
       if (isMultilinePaste(value)) {
         setPasteValue(value);
         setPasteOpen(true);
@@ -406,97 +316,18 @@ export function TerminalPane({
       }
       queueInput(value);
     });
-    const bufferDisposable = terminal.buffer.onBufferChange((buffer) => {
+    const bufferDisposable = terminal.buffer.onBufferChange(() => {
       pixelWheelRemainder = 0;
-      clearTerminalHistory();
-      if (buffer.type === "alternate") {
-        alternateHistory.setScrollRegion(0, terminal.rows, terminal.rows);
-        captureAlternateScreen();
-      }
+      normalHistory?.reset();
     });
     const terminalResizeDisposable = terminal.onResize(() => {
-      clearTerminalHistory();
-      if (terminal.buffer.active.type === "alternate") {
-        alternateHistory.setScrollRegion(0, terminal.rows, terminal.rows);
-        captureAlternateScreen();
-      }
+      normalHistory?.reset();
     });
-    const lineFeedDisposable = terminal.onLineFeed(() => {
-      if (
-        terminal.buffer.active.type !== "alternate" ||
-        confirmedScrollSeen ||
-        flowWarmupLineFeeds >= terminal.rows
-      ) {
-        return;
-      }
-      flowWarmupLineFeeds += 1;
-      alternateHistory.observeLineFeed(terminal.buffer.active, terminal.rows);
-    });
-    const scrollDisposable = terminal.onScroll(() => {
-      if (terminal.buffer.active.type !== "alternate") return;
-      const appendedLines = alternateHistory.captureConfirmedScroll(
-        terminal.buffer.active,
-        terminal.rows,
-      );
-      if (!alternateHistory.hasConfirmedScrollRegion) return;
-      recordConfirmedScroll(appendedLines);
-    });
-    const csiParameter = (value: number | number[] | undefined, fallback: number) => {
-      const parameter = Array.isArray(value) ? value[0] : value;
-      return typeof parameter === "number" && parameter > 0 ? parameter : fallback;
-    };
-    const scrollRegionDisposable = terminal.parser.registerCsiHandler(
-      { final: "r" },
-      (parameters) => {
-        if (terminal.buffer.active.type !== "alternate") return false;
-        const top = csiParameter(parameters[0], 1);
-        const bottom = Math.min(csiParameter(parameters[1], terminal.rows), terminal.rows);
-        // Match xterm's DECSTBM validation: an invalid region leaves the
-        // previously active margins unchanged.
-        if (bottom > top) alternateHistory.setScrollRegion(top - 1, bottom, terminal.rows);
-        return false;
-      },
+    normalHistory = new TerminalNormalHistory(
+      terminal,
+      redrawHistory,
+      serializeLine,
     );
-    const explicitScrollDisposable = terminal.parser.registerCsiHandler(
-      { final: "S" },
-      (parameters) => {
-        if (terminal.buffer.active.type !== "alternate") return false;
-        // This runs before xterm applies CSI S, so the outgoing rows are still
-        // available. Returning false preserves xterm's built-in handler.
-        const appendedLines = alternateHistory.captureExplicitScroll(
-          terminal.buffer.active,
-          terminal.rows,
-          csiParameter(parameters[0], 1),
-        );
-        recordConfirmedScroll(appendedLines);
-        return false;
-      },
-    );
-    const parsedDisposable = terminal.onWriteParsed(() => {
-      if (terminal.buffer.active.type !== "alternate") return;
-      if (confirmedScrollSinceParsed) {
-        confirmedScrollSinceParsed = false;
-        if (screenCaptureTimer !== null) {
-          window.clearTimeout(screenCaptureTimer);
-          screenCaptureTimer = null;
-        }
-        lastScreenCaptureAt = window.performance.now();
-        alternateHistory.synchronize(
-          terminalScreenLines(terminal.buffer.active, terminal.rows),
-        );
-        syncScreenHistoryAvailability();
-        const offset = screenHistoryOffsetRef.current;
-        if (offset !== null) renderTerminalHistory(offset);
-        return;
-      }
-      const appendedLines = captureAlternateScreen();
-      if (appendedLines === null) {
-        scheduleTrailingScreenCapture();
-        return;
-      }
-      const offset = screenHistoryOffsetRef.current;
-      if (offset !== null) renderTerminalHistory(offset + appendedLines);
-    });
     const channel = new Channel<TerminalStreamEvent>();
     channel.onmessage = (event) => {
       if (!cancelled) handleStreamEvent(event);
@@ -523,7 +354,7 @@ export function TerminalPane({
         sessionIdRef.current = result.sessionId;
         setCapabilities(result.capabilities);
         flushInput();
-        focusCurrentSurface();
+        terminal.focus();
         if (result.initialCwd && result.initialCwd !== latestCwdRef.current) {
           latestCwdRef.current = result.initialCwd;
           onCwdChange(result.initialCwd);
@@ -597,33 +428,19 @@ export function TerminalPane({
           (terminal.options.fontSize ?? DEFAULT_TERMINAL_FONT_SIZE) *
           (terminal.options.lineHeight ?? 1),
       };
-      const historyWasOpen = screenHistoryOffsetRef.current !== null;
       const scrolledBack = buffer.viewportY < buffer.baseY;
       if (
         !shouldHandleTerminalHistoryWheel({
           bufferType: buffer.type,
           deltaY: event.deltaY,
-          historyOpen: historyWasOpen,
+          historyOpen: false,
           mouseTracking: terminal.modes.mouseTrackingMode !== "none",
           scrolledBack,
           shiftKey: event.shiftKey,
         })
       ) {
+        pixelWheelRemainder = 0;
         return true;
-      }
-      if (buffer.type === "alternate") {
-        const decision = terminalWheelDeltaLines(deltaState, pixelWheelRemainder);
-        pixelWheelRemainder = decision.pixelRemainder;
-        if (decision.lines === null) return true;
-        if (!historyWasOpen && decision.lines >= 0) return true;
-        if (decision.lines !== 0) {
-          const historyIsOpen = scrollTerminalHistory(decision.lines);
-          if (!historyWasOpen && !historyIsOpen) return true;
-        }
-
-        event.preventDefault();
-        event.stopPropagation();
-        return false;
       }
       const decision = terminalHistoryScrollLines(
         {
@@ -641,7 +458,6 @@ export function TerminalPane({
       if (decision.lines !== 0) terminal.scrollLines(decision.lines);
       return false;
     };
-    terminalWheelHandlerRef.current = onTerminalWheel;
     terminal.attachCustomWheelEventHandler(onTerminalWheel);
 
     return () => {
@@ -650,17 +466,12 @@ export function TerminalPane({
       inputDisposable.dispose();
       bufferDisposable.dispose();
       terminalResizeDisposable.dispose();
-      lineFeedDisposable.dispose();
-      scrollDisposable.dispose();
-      scrollRegionDisposable.dispose();
-      explicitScrollDisposable.dispose();
-      parsedDisposable.dispose();
+      normalHistory?.dispose();
       themeObserver.disconnect();
       resizeObserver.disconnect();
       cancelAnimationFrame(initialFitFrame);
       if (inputTimerRef.current !== null) window.clearTimeout(inputTimerRef.current);
       if (resizeTimerRef.current !== null) window.clearTimeout(resizeTimerRef.current);
-      if (screenCaptureTimer !== null) window.clearTimeout(screenCaptureTimer);
       const sessionId = sessionIdRef.current;
       sessionIdRef.current = null;
       onSessionReady(pane.id, null, null);
@@ -675,17 +486,11 @@ export function TerminalPane({
       }
       inputQueueRef.current = "";
       outboundInputRef.current = "";
-      screenHistoryOffsetRef.current = null;
-      if (terminalWheelHandlerRef.current === onTerminalWheel) {
-        terminalWheelHandlerRef.current = null;
-      }
-      if (screenHistoryControlsRef.current === historyControls) {
-        screenHistoryControlsRef.current = null;
-      }
+      if (terminalOutputWriterRef.current === enqueueOutput) terminalOutputWriterRef.current = null;
       if (scheduleTerminalResizeRef.current === scheduleResize) {
         scheduleTerminalResizeRef.current = null;
       }
-      alternateHistory.clear();
+      redrawHistory.clear();
       terminal.dispose();
       terminalRef.current = null;
       fitRef.current = null;
@@ -693,22 +498,6 @@ export function TerminalPane({
     // Pane identity and shell are immutable; cwd updates must not recreate the PTY.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pane.id, pane.shellKind]);
-
-  useEffect(() => {
-    if (!terminalHistoryVisible) return;
-    const historyHost = screenHistoryHostRef.current;
-    if (!historyHost) return;
-    const onHistoryWheel = (event: WheelEvent) => {
-      const shouldContinue = terminalWheelHandlerRef.current?.(event);
-      if (shouldContinue === false) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    };
-    historyHost.addEventListener("wheel", onHistoryWheel, { passive: false });
-    historyHost.focus({ preventScroll: true });
-    return () => historyHost.removeEventListener("wheel", onHistoryWheel);
-  }, [terminalHistoryVisible]);
 
   useEffect(() => {
     if (!visible) {
@@ -724,14 +513,10 @@ export function TerminalPane({
   useEffect(() => {
     if (!active || !visible) return;
     const frame = requestAnimationFrame(() => {
-      if (terminalHistoryVisible) {
-        screenHistoryHostRef.current?.focus({ preventScroll: true });
-      } else {
-        terminalRef.current?.focus();
-      }
+      terminalRef.current?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [active, terminalHistoryVisible, visible]);
+  }, [active, visible]);
 
   const paneClasses = `terminal-pane${active ? " is-active" : ""}${visible ? "" : " is-hidden"}`;
 
@@ -742,9 +527,7 @@ export function TerminalPane({
     if (!entryRef || !sessionId) return;
     try {
       const result = await commandData(commands.formatEntryForTerminal({ entryRef, sessionId }));
-      const historyControls = screenHistoryControlsRef.current;
-      if (historyControls) historyControls.close();
-      else terminalRef.current?.focus();
+      terminalRef.current?.focus();
       queueInput(result.value);
     } catch (error) {
       terminalRef.current?.writeln(`\r\n无法插入文件路径：${errorMessage(error)}`);
@@ -823,67 +606,6 @@ export function TerminalPane({
             setPasteOpen(true);
           }}
         />
-        {terminalHistoryView && (
-          <div
-            ref={screenHistoryHostRef}
-            className="terminal-screen-history"
-            role="region"
-            aria-label="终端只读屏幕捕获"
-            tabIndex={0}
-            onKeyDown={(event) => {
-              const controls = screenHistoryControlsRef.current;
-              if (!controls) return;
-              const page = Math.max(1, terminalHistoryView.lines.length - 1);
-              let handled = true;
-              switch (event.key) {
-                case "Escape":
-                case "End":
-                  controls.close();
-                  break;
-                case "Home":
-                  controls.oldest();
-                  break;
-                case "ArrowUp":
-                  controls.scroll(-1);
-                  break;
-                case "ArrowDown":
-                  controls.scroll(1);
-                  break;
-                case "PageUp":
-                  controls.scroll(-page);
-                  break;
-                case "PageDown":
-                  controls.scroll(page);
-                  break;
-                case " ":
-                  controls.scroll(event.shiftKey ? -page : page);
-                  break;
-                default:
-                  handled = false;
-              }
-              if (handled) {
-                event.preventDefault();
-                event.stopPropagation();
-              }
-            }}
-          >
-            <pre
-              style={{
-                fontSize: terminalHistoryView.fontSize,
-                lineHeight: terminalHistoryView.lineHeight,
-              }}
-            >
-              {terminalHistoryView.lines.join("\n")}
-            </pre>
-            <button
-              className="terminal-screen-history__status"
-              type="button"
-              onClick={() => screenHistoryControlsRef.current?.close()}
-            >
-              屏幕捕获（尽力） · 距实时 {terminalHistoryView.offset} 行 · 返回实时
-            </button>
-          </div>
-        )}
       </div>
       <PastePreviewDialog
         open={pasteOpen}
@@ -893,9 +615,7 @@ export function TerminalPane({
         onOpenChange={setPasteOpen}
         onConfirm={(decision) => {
           setPasteOpen(false);
-          const historyControls = screenHistoryControlsRef.current;
-          if (historyControls) historyControls.close();
-          else terminalRef.current?.focus();
+          terminalRef.current?.focus();
           queueInput(encodePaste(decision));
         }}
       />

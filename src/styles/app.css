@@ -5787,46 +5787,6 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   background: color-mix(in oklch, var(--muted-foreground) 55%, transparent);
 }
 
-.terminal-screen-history {
-  position: absolute;
-  z-index: 2;
-  inset: var(--space-2);
-  overflow: hidden;
-  color: var(--terminal-foreground);
-  background: var(--terminal-background);
-  cursor: text;
-  user-select: text;
-}
-
-.terminal-screen-history:focus-visible {
-  outline: 1px solid var(--ring);
-  outline-offset: -1px;
-}
-
-.terminal-screen-history pre {
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  overflow: hidden;
-  font-family: var(--font-mono);
-  white-space: pre;
-}
-
-.terminal-screen-history__status {
-  position: absolute;
-  right: var(--space-1);
-  bottom: var(--space-1);
-  padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  color: var(--muted-foreground);
-  background: color-mix(in oklch, var(--terminal-background) 92%, transparent);
-  font-family: var(--font-sans);
-  font-size: var(--text-xs);
-  line-height: 1;
-  cursor: pointer;
-}
-
 .panel-resizer {
   z-index: 3;
   width: 0.25rem;

@@ -11,6 +11,7 @@ type ScrollTransition = {
   contentEnd: number;
   contentStart: number;
   outgoing: string[];
+  outgoingStart: number;
   score: number;
 };
 
@@ -20,15 +21,19 @@ const MAX_INFERRED_SCROLL_LINES = 32;
 
 export class TerminalScreenHistory {
   private readonly history: Array<string | undefined>;
+  private readonly historySerialized: Array<string | undefined>;
   private readonly maxLines: number;
   private readonly maxCharacters: number;
   private historyStart = 0;
   private historyLength = 0;
   private historyCharacters = 0;
+  private pendingSerialized: string[] = [];
   private previous: string[] | null = null;
+  private previousSerialized: string[] | null = null;
   private contentStart = 0;
   private contentEnd = 0;
   private flowPrevious: string[] | null = null;
+  private flowPreviousSerialized: string[] | null = null;
   private flowContentStart = 0;
   private flowContentEnd = 0;
   private flowRegionKnown = false;
@@ -37,6 +42,7 @@ export class TerminalScreenHistory {
     this.maxLines = normalizeLimit(maxLines);
     this.maxCharacters = normalizeLimit(maxCharacters);
     this.history = new Array<string | undefined>(this.maxLines);
+    this.historySerialized = new Array<string | undefined>(this.maxLines);
   }
 
   get hasConfirmedScrollRegion(): boolean {
@@ -53,25 +59,32 @@ export class TerminalScreenHistory {
 
   clear(): void {
     this.history.fill(undefined);
+    this.historySerialized.fill(undefined);
     this.historyStart = 0;
     this.historyLength = 0;
     this.historyCharacters = 0;
+    this.pendingSerialized = [];
     this.previous = null;
+    this.previousSerialized = null;
     this.contentStart = 0;
     this.contentEnd = 0;
     this.flowPrevious = null;
+    this.flowPreviousSerialized = null;
     this.flowContentStart = 0;
     this.flowContentEnd = 0;
     this.flowRegionKnown = false;
   }
 
-  capture(lines: readonly string[]): number {
+  capture(lines: readonly string[], serializedLines?: readonly string[]): number {
     // Cursor-addressed redraws expose no explicit scroll event. Keep this
     // inference conservative; confirmed LF/CSI S scrolls use the paths below.
     const current = normalizeLines(lines);
     const previous = this.previous;
+    const previousSerialized = this.previousSerialized;
     this.previous = current;
+    this.previousSerialized = normalizeSerializedLines(current, serializedLines);
     this.flowPrevious = current.slice();
+    this.flowPreviousSerialized = this.previousSerialized.slice();
 
     if (!previous || previous.length !== current.length) {
       this.contentStart = 0;
@@ -89,22 +102,79 @@ export class TerminalScreenHistory {
 
     this.contentStart = transition.contentStart;
     this.contentEnd = transition.contentEnd;
-    return this.appendOutgoing(transition.outgoing);
+    return this.appendOutgoing(
+      transition.outgoing,
+      previousSerialized?.slice(
+        transition.outgoingStart,
+        transition.outgoingStart + transition.outgoing.length,
+      ),
+    );
   }
 
-  observeLineFeed(buffer: IBuffer, rows: number): void {
+  recordLines(
+    lines: readonly string[],
+    replay = false,
+    serializedLines?: readonly string[],
+  ): number {
+    // Full redraws can replay an already recorded transcript after clearing
+    // native scrollback. Match its prefix against our suffix in linear time.
+    let overlap = 0;
+    if (replay && lines.length > 0) {
+      const prefix = new Array<number>(lines.length).fill(0);
+      for (let index = 1, length = 0; index < lines.length; index += 1) {
+        while (length > 0 && lines[index] !== lines[length]) length = prefix[length - 1] ?? 0;
+        if (lines[index] === lines[length]) length += 1;
+        prefix[index] = length;
+      }
+      for (let index = Math.max(0, this.historyLength - lines.length); index < this.historyLength; index += 1) {
+        const line = this.historyLine(index);
+        while (overlap > 0 && (overlap === lines.length || line !== lines[overlap])) {
+          overlap = prefix[overlap - 1] ?? 0;
+        }
+        if (line === lines[overlap]) overlap += 1;
+      }
+    }
+    return this.appendOutgoing(
+      lines.slice(overlap),
+      normalizeSerializedLines(lines, serializedLines).slice(overlap),
+      false,
+    );
+  }
+
+  takePendingSerializedLines(): string[] {
+    const pending = this.pendingSerialized;
+    this.pendingSerialized = [];
+    return pending;
+  }
+
+  serializedHistoryLines(): string[] {
+    return Array.from(
+      { length: this.historyLength },
+      (_, index) => this.historySerializedLine(index) ?? this.historyLine(index) ?? "",
+    );
+  }
+
+  observeLineFeed(buffer: IBuffer, rows: number, serializedLines?: readonly string[]): void {
     if (!this.flowPrevious || this.flowPrevious.length !== rows) {
       this.flowPrevious = terminalScreenLines(buffer, rows);
+      this.flowPreviousSerialized = normalizeSerializedLines(this.flowPrevious, serializedLines);
       return;
     }
     const cursorRow = Math.max(0, Math.min(rows - 1, buffer.cursorY));
     const firstChangedRow = Math.max(0, cursorRow - 1);
     for (let row = firstChangedRow; row <= cursorRow; row += 1) {
       this.flowPrevious[row] = terminalScreenLine(buffer, row);
+      if (this.flowPreviousSerialized) {
+        this.flowPreviousSerialized[row] = serializedLines?.[row] ?? this.flowPrevious[row] ?? "";
+      }
     }
   }
 
-  captureConfirmedScroll(buffer: IBuffer, rows: number): number {
+  captureConfirmedScroll(
+    buffer: IBuffer,
+    rows: number,
+    serializedLines?: readonly string[],
+  ): number {
     const previous = this.flowPrevious;
     if (
       !previous ||
@@ -112,41 +182,59 @@ export class TerminalScreenHistory {
       !this.flowRegionKnown ||
       this.flowContentEnd - this.flowContentStart < 2
     ) {
-      return this.discoverConfirmedScroll(buffer, rows, previous);
+      return this.discoverConfirmedScroll(buffer, rows, previous, serializedLines);
     }
 
     const start = this.flowContentStart;
     const end = this.flowContentEnd;
     const expectedTop = previous[start + 1];
     if (expectedTop === undefined || expectedTop !== terminalScreenLine(buffer, start)) {
-      return this.discoverConfirmedScroll(buffer, rows, previous);
+      return this.discoverConfirmedScroll(buffer, rows, previous, serializedLines);
     }
 
     const outgoing = previous[start];
+    const outgoingSerialized = this.flowPreviousSerialized?.[start];
     for (let row = start; row < end - 2; row += 1) {
       previous[row] = previous[row + 1] ?? "";
+      if (this.flowPreviousSerialized) {
+        this.flowPreviousSerialized[row] = this.flowPreviousSerialized[row + 1] ?? "";
+      }
     }
     for (let row = Math.max(start, end - 2); row < end; row += 1) {
       previous[row] = terminalScreenLine(buffer, row);
+      if (this.flowPreviousSerialized) {
+        this.flowPreviousSerialized[row] = serializedLines?.[row] ?? previous[row] ?? "";
+      }
     }
-    return outgoing === undefined ? 0 : this.appendOutgoing([outgoing]);
+    return outgoing === undefined ? 0 : this.appendOutgoing([outgoing], [outgoingSerialized ?? outgoing]);
   }
 
-  captureExplicitScroll(buffer: IBuffer, rows: number, requestedLines: number): number {
+  captureExplicitScroll(
+    buffer: IBuffer,
+    rows: number,
+    requestedLines: number,
+    serializedLines?: readonly string[],
+  ): number {
     if (!this.flowRegionKnown) this.setScrollRegion(0, rows, rows);
     const regionHeight = this.flowContentEnd - this.flowContentStart;
     const lineCount = Math.max(1, Math.min(regionHeight, Math.trunc(requestedLines) || 1));
     const outgoing: string[] = [];
+    const outgoingSerialized: string[] = [];
     for (let row = 0; row < lineCount; row += 1) {
-      outgoing.push(terminalScreenLine(buffer, this.flowContentStart + row));
+      const screenRow = this.flowContentStart + row;
+      const line = terminalScreenLine(buffer, screenRow);
+      outgoing.push(line);
+      outgoingSerialized.push(serializedLines?.[screenRow] ?? line);
     }
-    return this.appendOutgoing(outgoing);
+    return this.appendOutgoing(outgoing, outgoingSerialized);
   }
 
-  synchronize(lines: readonly string[]): void {
+  synchronize(lines: readonly string[], serializedLines?: readonly string[]): void {
     const current = normalizeLines(lines);
     this.previous = current;
+    this.previousSerialized = normalizeSerializedLines(current, serializedLines);
     this.flowPrevious = current.slice();
+    this.flowPreviousSerialized = this.previousSerialized.slice();
     if (this.flowRegionKnown) {
       this.contentStart = this.flowContentStart;
       this.contentEnd = this.flowContentEnd;
@@ -198,9 +286,12 @@ export class TerminalScreenHistory {
     buffer: IBuffer,
     rows: number,
     previous: readonly string[] | null,
+    serializedLines?: readonly string[],
   ): number {
     const current = terminalScreenLines(buffer, rows);
     this.flowPrevious = current;
+    const previousSerialized = this.flowPreviousSerialized;
+    this.flowPreviousSerialized = normalizeSerializedLines(current, serializedLines);
     this.flowRegionKnown = false;
     if (!previous || previous.length !== current.length) return 0;
 
@@ -209,21 +300,36 @@ export class TerminalScreenHistory {
     this.flowContentStart = transition.contentStart;
     this.flowContentEnd = transition.contentEnd;
     this.flowRegionKnown = true;
-    return this.appendOutgoing(transition.outgoing);
+    return this.appendOutgoing(
+      transition.outgoing,
+      previousSerialized?.slice(
+        transition.outgoingStart,
+        transition.outgoingStart + transition.outgoing.length,
+      ),
+    );
   }
 
-  private appendOutgoing(lines: readonly string[]): number {
+  private appendOutgoing(
+    lines: readonly string[],
+    serializedLines?: readonly string[],
+    materialize = true,
+  ): number {
     if (lines.every((line) => line.trim().length === 0)) return 0;
-    for (const line of lines) this.pushHistory(line);
+    for (const [index, line] of lines.entries()) {
+      const serialized = serializedLines?.[index] ?? line;
+      this.pushHistory(line, serialized);
+      if (materialize) this.pendingSerialized.push(serialized);
+    }
     return lines.length;
   }
 
-  private pushHistory(line: string): void {
+  private pushHistory(line: string, serialized: string): void {
     if (this.historyLength === this.maxLines) this.removeOldestHistoryLine();
     const index = (this.historyStart + this.historyLength) % this.maxLines;
     this.history[index] = line;
+    this.historySerialized[index] = serialized;
     this.historyLength += 1;
-    this.historyCharacters += line.length + 1;
+    this.historyCharacters += Math.max(line.length, serialized.length) + 1;
     while (this.historyLength > 0 && this.historyCharacters > this.maxCharacters) {
       this.removeOldestHistoryLine();
     }
@@ -232,8 +338,12 @@ export class TerminalScreenHistory {
   private removeOldestHistoryLine(): void {
     if (this.historyLength === 0) return;
     const line = this.history[this.historyStart];
-    if (line !== undefined) this.historyCharacters -= line.length + 1;
+    const serialized = this.historySerialized[this.historyStart];
+    if (line !== undefined) {
+      this.historyCharacters -= Math.max(line.length, serialized?.length ?? 0) + 1;
+    }
     this.history[this.historyStart] = undefined;
+    this.historySerialized[this.historyStart] = undefined;
     this.historyStart = (this.historyStart + 1) % this.maxLines;
     this.historyLength -= 1;
   }
@@ -241,6 +351,11 @@ export class TerminalScreenHistory {
   private historyLine(index: number): string | undefined {
     if (index < 0 || index >= this.historyLength) return undefined;
     return this.history[(this.historyStart + index) % this.maxLines];
+  }
+
+  private historySerializedLine(index: number): string | undefined {
+    if (index < 0 || index >= this.historyLength) return undefined;
+    return this.historySerialized[(this.historyStart + index) % this.maxLines];
   }
 }
 
@@ -253,11 +368,20 @@ export function terminalScreenLines(buffer: IBuffer, rows: number): string[] {
 }
 
 function terminalScreenLine(buffer: IBuffer, row: number): string {
-  return buffer.getLine(buffer.viewportY + row)?.translateToString(true).trimEnd() ?? "";
+  // Rendering history must inspect the live screen even while the user reads
+  // older native scrollback; viewportY is the user's reading position.
+  return buffer.getLine(buffer.baseY + row)?.translateToString(true).trimEnd() ?? "";
 }
 
 function normalizeLines(lines: readonly string[]): string[] {
   return lines.map((line) => line.trimEnd());
+}
+
+function normalizeSerializedLines(
+  lines: readonly string[],
+  serializedLines?: readonly string[],
+): string[] {
+  return lines.map((line, index) => serializedLines?.[index] ?? line);
 }
 
 function normalizeLimit(value: number): number {
@@ -300,6 +424,7 @@ function findConfirmedUpwardScroll(
         contentStart,
         contentEnd,
         outgoing: [outgoing],
+        outgoingStart: contentStart,
         score: runLength,
       };
     }
@@ -332,10 +457,11 @@ function findUpwardScroll(
     let runStart = -1;
     let runLength = 0;
     let nonBlankMatches = 0;
+    let movedMatches = 0;
     let distinctNonBlankMatches = new Set<string>();
 
     const considerRun = () => {
-      if (runStart < 0 || distinctNonBlankMatches.size < 2) return;
+      if (runStart < 0 || distinctNonBlankMatches.size < 2 || movedMatches === 0) return;
       const outgoingStart = runStart - shift;
       const outgoing = previous.slice(outgoingStart, runStart);
       if (outgoing.every((line) => line.trim().length === 0)) return;
@@ -349,7 +475,9 @@ function findUpwardScroll(
       ) {
         stableSuffix += 1;
       }
-      const contentEnd = Math.max(newStart + 1, rows - stableSuffix);
+      // Status/input rows may change in the same frame as streaming text.
+      // Bound the body by the matched shift instead of requiring a static footer.
+      const contentEnd = Math.min(rows - stableSuffix, newStart + runLength + shift);
       const enteringLines = contentEnd - (newStart + runLength);
       if (enteringLines < 1 || enteringLines > shift) return;
       const score = nonBlankMatches * rows + runLength;
@@ -358,6 +486,7 @@ function findUpwardScroll(
           contentStart: newStart,
           contentEnd,
           outgoing,
+          outgoingStart,
           score,
         };
         bestIsAmbiguous = false;
@@ -376,6 +505,7 @@ function findUpwardScroll(
         if (previousLine.trim().length > 0) {
           nonBlankMatches += 1;
           distinctNonBlankMatches.add(previousLine);
+          if (previousLine !== previous[oldIndex - shift]) movedMatches += 1;
         }
         continue;
       }
@@ -383,6 +513,7 @@ function findUpwardScroll(
       runStart = -1;
       runLength = 0;
       nonBlankMatches = 0;
+      movedMatches = 0;
       distinctNonBlankMatches = new Set<string>();
     }
   }
