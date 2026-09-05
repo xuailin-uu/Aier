@@ -52,6 +52,16 @@ describe("输入面板工具按钮样式", () => {
     );
   });
 
+  it("上下文用量面板整体缩小并内置压缩按钮", () => {
+    expect(appStyles).toMatch(/\.ai-element-context__content \{[^}]*width:17rem;/);
+    expect(appStyles).toMatch(/\.ai-element-context__compress \{[^}]*border:1px solid var\(--border\);/);
+    expect(appStyles).toMatch(
+      /\.ai-element-context__compress:hover:not\(:disabled\) \{[^}]*background:var\(--chat-composer-control-hover\);/,
+    );
+    expect(aiChatPageSource).toContain("ai-element-context__compress");
+    expect(aiChatPageSource).toContain("forceContextCompression: true");
+  });
+
   it("为输入面板应用轻量语义阴影", () => {
     expect(tokens).toContain("--chat-composer-shadow:");
     expect(appStyles).toMatch(

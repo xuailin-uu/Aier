@@ -18,6 +18,7 @@ describe("chat navigation", () => {
     const items = userMessageNavigationItems([
       { id: "1", role: "assistant", content: "ignored", attachments: [] },
       { id: "2", role: "user", content: "##  修复 **图片**\n缩略图", attachments: [] },
+      { id: "3", role: "user", content: "/压缩", attachments: [], contextCompression: true },
     ]);
 
     expect(items).toEqual([

@@ -12,6 +12,7 @@ import {
   ChevronDown,
   Copy,
   Code2,
+  FileArchive,
   Globe2,
   ImagePlus,
   Languages,
@@ -31,7 +32,6 @@ import {
   type ClipboardEvent,
   type CSSProperties,
   type DragEvent,
-  type FormEvent,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
@@ -475,6 +475,7 @@ export function AiChatPage() {
   const [activeComposerSurface, setActiveComposerSurface] =
     useState<ComposerSurface>("primary");
   const [modelMenuSurface, setModelMenuSurface] = useState<ComposerSurface | null>(null);
+  const [contextPanelOpen, setContextPanelOpen] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const {
     activeTabId: activeCompanionTabId,
@@ -962,11 +963,9 @@ export function AiChatPage() {
     }
     if (payload.type === "contextCompressed") {
       if (activeTasksRef.current[conversationId]?.taskId !== event.taskId) return;
-      setNotice(
-        payload.automatic
-          ? `上下文接近模型上限，已自动压缩 ${payload.messages} 条较早消息。`
-          : `已使用当前模型压缩 ${payload.messages} 条消息。`,
-      );
+      if (payload.automatic) {
+        setNotice(`上下文接近模型上限，已自动压缩 ${payload.messages} 条较早消息。`);
+      }
       return;
     }
     if (payload.type === "usage") {
@@ -1642,8 +1641,11 @@ export function AiChatPage() {
     }
   };
 
-  const send = async (event: FormEvent) => {
-    event.preventDefault();
+  const send = async (
+    event?: { preventDefault?: () => void },
+    override?: { forceContextCompression?: boolean },
+  ) => {
+    event?.preventDefault?.();
     if (translationMode) {
       if (!selected) {
         void createSession(null);
@@ -1716,8 +1718,11 @@ export function AiChatPage() {
       if (!selected) void createSession(null);
       return;
     }
-    const generationKind: AiChatGenerationKind = activeCommand?.generationKind ?? "chat";
-    const contextCompression = activeCommand?.id === "contextCompression";
+    const forcedCompression = override?.forceContextCompression === true;
+    const generationKind: AiChatGenerationKind = forcedCompression
+      ? "chat"
+      : activeCommand?.generationKind ?? "chat";
+    const contextCompression = forcedCompression || activeCommand?.id === "contextCompression";
     if (contextCompression && attachments.length > 0) {
       setNotice("压缩上下文时不能附带文件，请先移除当前附件。");
       return;
@@ -1775,10 +1780,12 @@ export function AiChatPage() {
       contextCompression,
     };
     setStartingConversationId(selected.id);
-    setInput("");
+    if (!forcedCompression) {
+      setInput("");
+      clearDraftAttachments(false);
+    }
     setActiveCommandId(null);
     setTranslationMode(false);
-    clearDraftAttachments(false);
     setNotice(null);
     keepConversationAtBottomAfterSend(conversationScrollContextRef.current);
     try {
@@ -2313,6 +2320,8 @@ export function AiChatPage() {
             {!translationMode && !isImageCommand && (
               <Context
                 maxTokens={contextLimit}
+                open={contextPanelOpen}
+                onOpenChange={setContextPanelOpen}
                 trimmedTurns={usageMessage?.usage.trimmedTurns}
                 usage={usageMessage?.usage}
                 usedTokens={usedTokens}
@@ -2326,6 +2335,20 @@ export function AiChatPage() {
                       <ContextOutputUsage />
                     </ContextContentBody>
                   )}
+                  <div className="ai-element-context__action">
+                    <button
+                      className="ai-element-context__compress"
+                      type="button"
+                      disabled={isGenerating || translating || isUploading || !selected || !model}
+                      onClick={() => {
+                        setContextPanelOpen(false);
+                        void send(undefined, { forceContextCompression: true });
+                      }}
+                    >
+                      <FileArchive aria-hidden="true" size={13} />
+                      压缩上下文
+                    </button>
+                  </div>
                 </ContextContent>
               </Context>
             )}
@@ -2506,6 +2529,7 @@ export function AiChatPage() {
                 />
               ) : (
                 selectedMessages.map((message) => {
+                  if (message.contextCompression && message.role === "user") return null;
                   const generatedImage =
                     message.role === "assistant" &&
                     message.generationKind === "imageGeneration";
@@ -2534,13 +2558,20 @@ export function AiChatPage() {
                         <WebSearchSources search={message.webSearch} />
                       )}
                       <MessageContent>
-                        {message.contextCompression && message.role === "user" ? (
-                          <div className="ai-chat-command-message">
-                            <span className="ai-chat-command-token">
-                              <ComposerCommandIcon id="contextCompression" />
-                              压缩上下文
-                            </span>
-                          </div>
+                        {message.contextCompression && message.role === "assistant" ? (
+                          message.status === "streaming" ? (
+                            <p className="ai-chat-compression-status">
+                              <FileArchive aria-hidden="true" size={14} />
+                              <Shimmer as="span" className="ai-chat-thinking">
+                                正在压缩上下文…
+                              </Shimmer>
+                            </p>
+                          ) : (
+                            <p className="ai-chat-compression-status">
+                              <FileArchive aria-hidden="true" size={14} />
+                              {message.status === "completed" ? "上下文已压缩" : "上下文压缩未完成"}
+                            </p>
+                          )
                         ) : message.generationKind === "imageGeneration" && message.role === "user" ? (
                           <div className="ai-chat-command-message">
                             <span className="ai-chat-command-token">
@@ -2562,6 +2593,7 @@ export function AiChatPage() {
                       {message.role === "assistant" && message.webSearch && (
                         <WebSearchCitationLinks search={message.webSearch} />
                       )}
+                      {!message.contextCompression && (
                       <MessageToolbar>
                         <MessageActions>
                           <MessageAction
@@ -2573,7 +2605,6 @@ export function AiChatPage() {
                             {copiedMessageId === message.id ? <Check size={14} /> : <Copy size={14} />}
                           </MessageAction>
                           {message.role === "assistant"
-                          && !message.contextCompression
                           && message.id === latestAssistantMessageId && (
                             <MessageAction
                               disabled={
@@ -2616,13 +2647,23 @@ export function AiChatPage() {
                           </time>
                         </div>
                       </MessageToolbar>
+                      )}
                     </Message>
                   );
                 })
               )}
               {selected && startingConversationId === selected.id && (
                 <Message from="assistant">
-                  {pendingRef.current[selected.id]?.generationKind === "imageGeneration" ? (
+                  {pendingRef.current[selected.id]?.contextCompression ? (
+                    <MessageContent>
+                      <p className="ai-chat-compression-status">
+                        <FileArchive aria-hidden="true" size={14} />
+                        <Shimmer as="span" className="ai-chat-thinking">
+                          正在压缩上下文…
+                        </Shimmer>
+                      </p>
+                    </MessageContent>
+                  ) : pendingRef.current[selected.id]?.generationKind === "imageGeneration" ? (
                     <GeneratedImageGallery attachments={[]} generating />
                   ) : pendingRef.current[selected.id]?.webSearchEnabled ? (
                     <WebSearchSources

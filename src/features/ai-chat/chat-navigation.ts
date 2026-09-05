@@ -3,6 +3,7 @@ import type { LineNavItem } from "../../components/ai-elements";
 type NavigationMessage = {
   attachments: readonly unknown[];
   content: string;
+  contextCompression?: boolean;
   id: string;
   role: "user" | "assistant" | "system";
 };
@@ -38,7 +39,7 @@ export function userMessageNavigationItems(
   messages: readonly NavigationMessage[],
 ): LineNavItem[] {
   return messages.flatMap((message) => {
-    if (message.role !== "user") return [];
+    if (message.role !== "user" || message.contextCompression) return [];
     const content = plainText(message.content);
     const fallback = message.attachments.length > 0
       ? `附件消息（${message.attachments.length}）`
