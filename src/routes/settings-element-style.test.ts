@@ -225,7 +225,31 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(appStyles).toMatch(/\.settings-dialog-close\s*\{[\s\S]*border:\s*0;/);
   });
 
-  it("删除操作统一消费浅红背景和红色前景令牌", () => {
+  it("设置弹窗底部按钮遵循全局确认、取消和删除语义", () => {
+    expect(appStyles).toMatch(
+      /\.dialog-content \.dialog-actions > \.settings-action\.el-button \{[^}]*min-width:\s*80px;[^}]*height:\s*32px;[^}]*padding:\s*4px 11px;[^}]*border-radius:\s*6px;[^}]*font-size:\s*14px;[^}]*line-height:\s*22px;/s,
+    );
+    expect(appStyles).toMatch(
+      /\.dialog-content \.dialog-actions \.settings-action\.settings-action--primary\.el-button \{[^}]*border-color:\s*transparent;[^}]*color:\s*var\(--dialog-action-foreground\);[^}]*background:\s*var\(--primary\);/s,
+    );
+    expect(appStyles).toMatch(
+      /\.dialog-content \.dialog-actions \.settings-action\.settings-action--quiet\.el-button \{[^}]*border-color:\s*var\(--dialog-cancel-border\);[^}]*color:\s*var\(--dialog-cancel-foreground\);[^}]*background:\s*var\(--dialog-cancel-background\);/s,
+    );
+    expect(appStyles).toMatch(
+      /\.dialog-content \.dialog-actions \.settings-action\.settings-action--delete\.el-button \{[^}]*border-color:\s*transparent;[^}]*color:\s*var\(--dialog-action-foreground\);[^}]*background:\s*var\(--dialog-delete-background\);/s,
+    );
+    for (const source of [providersSource, modelsSource]) {
+      expect(source).toContain("settings-action--primary");
+      expect(source).toContain("settings-action--quiet");
+      expect(source).toContain("settings-action--delete");
+    }
+    expect(remoteModelsSource).toContain("settings-action--primary");
+    expect(remoteModelsSource).toContain("settings-action--quiet");
+    expect(entityIconSource).toContain('className="lobe-icon-dialog__footer dialog-actions"');
+    expect(entityIconSource).toContain("settings-action--quiet");
+  });
+
+  it("设置页非弹窗删除操作继续消费浅红背景和红色前景令牌", () => {
     expect(appStyles).toMatch(
       /settings-action--delete\.el-button[\s\S]*color:\s*var\(--delete-action-foreground\);[\s\S]*background:\s*var\(--delete-action-background\);/,
     );
