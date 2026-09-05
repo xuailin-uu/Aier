@@ -10,14 +10,32 @@ const assetStyles = readFileSync(new URL("./terminal-assets.css", import.meta.ur
 const terminalAssets = readFileSync(new URL("./TerminalAssets.tsx", import.meta.url), "utf8");
 
 describe("资产列表选择与菜单交互", () => {
-  it("用中性灰背景和前景文本显示选中项", () => {
-    expect(assetViews).toContain('nodeSelectedBg: "var(--muted)"');
+  it("背景、悬停和选中态与 AI 会话列表保持一致", () => {
+    expect(assetViews).toContain('colorBgContainer: "var(--conversation-list-background)"');
+    expect(assetViews).toContain('nodeHoverBg: "var(--conversation-list-item-hover)"');
+    expect(assetViews).toContain('nodeSelectedBg: "var(--conversation-list-selected)"');
     expect(assetViews).toContain('nodeSelectedColor: "var(--foreground)"');
     expect(assetStyles).toMatch(
-      /\.terminal-asset-tree-context \.ant-tree \.ant-tree-node-content-wrapper\.ant-tree-node-selected \{[^}]*background: var\(--muted\);[^}]*color: var\(--foreground\);/s,
+      /\.terminal-asset-sidebar \{[^}]*background: var\(--conversation-list-background\);/s,
     );
     expect(assetStyles).toMatch(
-      /\.terminal-asset-table tbody tr\[data-state="selected"\] \{[^}]*color: var\(--foreground\);[^}]*background: var\(--muted\);/s,
+      /\.terminal-asset-tree-context \.ant-tree \.ant-tree-node-content-wrapper:hover \{[^}]*background: var\(--conversation-list-item-hover\);/s,
+    );
+    expect(assetStyles).toMatch(
+      /\.terminal-asset-tree-context \.ant-tree \.ant-tree-node-content-wrapper\.ant-tree-node-selected \{[^}]*background: var\(--conversation-list-selected\);[^}]*color: var\(--foreground\);/s,
+    );
+    expect(assetStyles).toMatch(
+      /\.terminal-asset-list \{[^}]*background: var\(--conversation-list-background\);/s,
+    );
+    expect(assetStyles).toMatch(
+      /\.terminal-asset-table tbody tr \{[^}]*background: transparent;/s,
+    );
+    expect(assetStyles).not.toContain(".terminal-asset-table tbody tr:nth-child(even)");
+    expect(assetStyles).toContain(
+      ".terminal-asset-table tbody tr:hover { background: var(--conversation-list-item-hover); }",
+    );
+    expect(assetStyles).toMatch(
+      /\.terminal-asset-table tbody tr\[data-state="selected"\] \{[^}]*color: var\(--foreground\);[^}]*background: var\(--conversation-list-selected\);/s,
     );
   });
 

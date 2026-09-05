@@ -23,7 +23,7 @@
   height: 100%;
   min-width: 0;
   flex-direction: column;
-  background: var(--sidebar);
+  background: var(--conversation-list-background);
   color: var(--sidebar-foreground);
 }
 
@@ -110,11 +110,11 @@
 }
 
 .terminal-asset-tree-context .ant-tree .ant-tree-node-content-wrapper:hover {
-  background: var(--muted);
+  background: var(--conversation-list-item-hover);
 }
 
 .terminal-asset-tree-context .ant-tree .ant-tree-node-content-wrapper.ant-tree-node-selected {
-  background: var(--muted);
+  background: var(--conversation-list-selected);
   color: var(--foreground);
 }
 
@@ -275,7 +275,7 @@
   display: flex;
   min-width: 0;
   flex-direction: column;
-  background: var(--background);
+  background: var(--conversation-list-background);
 }
 
 .terminal-asset-list__toolbar {
@@ -395,16 +395,15 @@
 
 .terminal-asset-table tbody tr {
   border: 0;
-  background: var(--background);
+  background: transparent;
   cursor: default;
 }
 
-.terminal-asset-table tbody tr:nth-child(even) { background: var(--table-header); }
-.terminal-asset-table tbody tr:hover { background: var(--table-row-hover); }
+.terminal-asset-table tbody tr:hover { background: var(--conversation-list-item-hover); }
 .terminal-asset-table tbody tr:active,
 .terminal-asset-table tbody tr[data-state="selected"] {
   color: var(--foreground);
-  background: var(--muted);
+  background: var(--conversation-list-selected);
 }
 .terminal-asset-table tbody tr:focus-visible { outline: 1px solid var(--ring); outline-offset: -1px; }
 .terminal-asset-table .terminal-asset-table-spacer td { padding: 0; }
