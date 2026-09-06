@@ -198,20 +198,6 @@ export function LocalTerminalPage() {
     setOverviewOpen(false);
   };
 
-  const openTerminalAt = (entry: DirectoryEntry) => {
-    if (!activeTab || !activePane) return;
-    if (activeTab.panes.length === 1) {
-      dispatch({
-        type: "splitTab",
-        tabId: activeTab.id,
-        shellKind: activePane.shellKind,
-        cwd: entry.displayPath,
-      });
-    } else {
-      createTab(activePane.shellKind, entry.displayPath);
-    }
-  };
-
   const openTextEditor = useCallback((entry: DirectoryEntry) => {
     editorRequestIdRef.current += 1;
     setEditorRequest({ id: editorRequestIdRef.current, entry });
@@ -444,7 +430,6 @@ export function LocalTerminalPage() {
                   capabilities={currentSession.capabilities}
                   refreshRevision={fileTreeRevision}
                   onOpenEditor={openTextEditor}
-                  onOpenTerminal={openTerminalAt}
                   onTaskEvent={ignoreFileTaskEvent}
                 />
               ) : (

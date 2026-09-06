@@ -16,11 +16,8 @@ export function PrivateKeyPicker({ library, selectedId, onSelect, onClose, onLib
   const [deleting, setDeleting] = useState<SshPrivateKey | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [page, setPage] = useState(0);
   const revisionRef = useRef(library.revision);
   const keys = library.privateKeys ?? [];
-  const pageCount = Math.max(1, Math.ceil(keys.length / 12));
-  const currentPage = Math.min(page, pageCount - 1);
   const selectedKey = keys.find((key) => key.id === selected);
   const openEditor = (request: KeyEditorRequest) => { revisionRef.current = library.revision; setError(null); setEditor(request); };
   const remove = async () => {
@@ -38,22 +35,23 @@ export function PrivateKeyPicker({ library, selectedId, onSelect, onClose, onLib
       <div className="terminal-key-picker__toolbar"><span>{keys.length} 个私钥</span><button type="button" className="button button--primary" onClick={() => openEditor({})} disabled={pending || keys.length >= 128}><Plus size={14} />新建</button></div>
       <div className="terminal-key-picker__table">
         <Table><TableHeader><TableRow><TableHead>名称</TableHead><TableHead>文件名</TableHead><TableHead>类型</TableHead><TableHead>更新时间</TableHead></TableRow></TableHeader><TableBody>
-          {keys.slice(currentPage * 12, (currentPage + 1) * 12).map((key) => <ContextMenu key={key.id}><ContextMenuTrigger asChild><TableRow tabIndex={0} aria-selected={selected === key.id} data-state={selected === key.id ? "selected" : undefined} onClick={() => setSelected(key.id)} onContextMenu={() => setSelected(key.id)} onDoubleClick={() => onSelect(key)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); onSelect(key); } if (event.key === " ") { event.preventDefault(); setSelected(key.id); } if (event.key === "F2") { event.preventDefault(); openEditor({ key, renameOnly: true }); } }}>
+          {keys.map((key) => <ContextMenu key={key.id}><ContextMenuTrigger asChild><TableRow tabIndex={0} aria-selected={selected === key.id} data-state={selected === key.id ? "selected" : undefined} onClick={() => setSelected(key.id)} onContextMenu={() => setSelected(key.id)} onDoubleClick={() => onSelect(key)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); onSelect(key); } if (event.key === " ") { event.preventDefault(); setSelected(key.id); } if (event.key === "F2") { event.preventDefault(); openEditor({ key, renameOnly: true }); } }}>
             <TableCell><span className="terminal-key-picker__name"><FileKey size={15} /><span title={key.name}>{key.name}</span></span></TableCell><TableCell title={key.fileName}>{key.fileName}</TableCell><TableCell>{key.algorithm}</TableCell><TableCell>{new Date(key.updatedAt).toLocaleString("zh-CN", { hour12: false })}</TableCell>
-          </TableRow></ContextMenuTrigger><ContextMenuContent className="terminal-key-menu">
-            <ContextMenuItem disabled={keys.length >= 128} onSelect={() => openEditor({})}><Plus />新建</ContextMenuItem>
-            <ContextMenuItem className="terminal-key-menu__edit" onSelect={() => openEditor({ key })}><Pencil />编辑</ContextMenuItem>
-            <ContextMenuItem onSelect={() => openEditor({ key, renameOnly: true })}><TextCursorInput />重命名</ContextMenuItem>
-            <ContextMenuSeparator /><ContextMenuItem variant="destructive" onSelect={() => { revisionRef.current = library.revision; setError(null); setDeleting(key); }}><Trash2 />删除</ContextMenuItem>
+          </TableRow></ContextMenuTrigger><ContextMenuContent>
+            <ContextMenuItem disabled={keys.length >= 128} onSelect={() => openEditor({})}><Plus size={14} /><span>新建</span></ContextMenuItem>
+            <ContextMenuItem onSelect={() => openEditor({ key })}><Pencil size={14} /><span>编辑</span></ContextMenuItem>
+            <ContextMenuItem onSelect={() => openEditor({ key, renameOnly: true })}><TextCursorInput size={14} /><span>重命名</span></ContextMenuItem>
+            <ContextMenuSeparator /><ContextMenuItem variant="destructive" onSelect={() => { revisionRef.current = library.revision; setError(null); setDeleting(key); }}><Trash2 size={14} /><span>删除</span></ContextMenuItem>
           </ContextMenuContent></ContextMenu>)}
           {!keys.length && <TableRow><TableCell colSpan={4}><div className="terminal-key-picker__empty"><KeyRound size={24} /><span>还没有私钥</span><span>点击“新建”，选择本地私钥文件并校验。</span></div></TableCell></TableRow>}
         </TableBody></Table>
       </div>
-      <div className="terminal-key-picker__pagination"><button type="button" className="button button--secondary" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>上一页</button><span>{currentPage + 1} / {pageCount}</span><button type="button" className="button button--secondary" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>下一页</button></div>
-      {selectedKey && <p className="terminal-key-picker__fingerprint" title={selectedKey.fingerprint}>{selectedKey.fingerprint}</p>}
       {error && !deleting && <p className="terminal-asset-error" role="alert">{error}</p>}
-      <div className="dialog-actions"><Dialog.Close className="button button--secondary" disabled={pending}>取消</Dialog.Close><button type="button" className="button button--primary" disabled={!selectedKey || pending} onClick={() => selectedKey && onSelect(selectedKey)}>选择私钥</button></div>
-      {editor && <PrivateKeyEditor request={editor} revision={revisionRef.current} onClose={() => setEditor(null)} onSaved={(result, id) => { onLibraryChange(result); if (id) { setSelected(id); const index = (result.privateKeys ?? []).findIndex((key) => key.id === id); setPage(Math.floor(Math.max(0, index) / 12)); } setEditor(null); }} />}
+      <div className="terminal-key-picker__footer">
+        {selectedKey && <p className="terminal-key-picker__fingerprint" title={selectedKey.fingerprint}>{selectedKey.fingerprint}</p>}
+        <div className="dialog-actions"><Dialog.Close className="button button--secondary" disabled={pending}>取消</Dialog.Close><button type="button" className="button button--primary" disabled={!selectedKey || pending} onClick={() => selectedKey && onSelect(selectedKey)}>选择私钥</button></div>
+      </div>
+      {editor && <PrivateKeyEditor request={editor} revision={revisionRef.current} onClose={() => setEditor(null)} onSaved={(result, id) => { onLibraryChange(result); if (id) setSelected(id); setEditor(null); }} />}
       <ConfirmDialog open={Boolean(deleting)} contentClassName="terminal-dialog terminal-key-confirmation" overlayClassName="terminal-key-confirmation-overlay" title={`删除“${deleting?.name ?? ""}”？`} description={<><span>删除已保存的私钥，不影响原始文件。被 SSH 资产引用的私钥无法删除。</span>{error && <span className="terminal-asset-error" role="alert">{error}</span>}</>} pending={pending} onOpenChange={(open) => !open && setDeleting(null)} onConfirm={remove} />
     </Dialog.Content></Dialog.Portal>
   </Dialog.Root>;

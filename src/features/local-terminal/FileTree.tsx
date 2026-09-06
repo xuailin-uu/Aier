@@ -16,18 +16,21 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronsUpDown,
+  ClipboardPaste,
   Clock3,
   Copy,
   FilePlus2,
   FolderOpen,
   FolderPlus,
   LocateFixed,
+  MoreHorizontal,
   MoreVertical,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Scissors,
   Search,
-  TerminalSquare,
+  TextCursorInput,
   Trash2,
 } from "lucide-react";
 import {
@@ -36,6 +39,9 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
   DropdownMenu,
   DropdownMenuContent,
@@ -46,7 +52,6 @@ import { commands } from "../../lib/ipc/bindings";
 import type {
   DirectoryEntry,
   DirectoryScope,
-  FileConflictStrategy,
   FileOperationEvent,
   FileRecoveryEntry,
   ShellCapabilities,
@@ -77,7 +82,6 @@ type FileTreeProps = {
   capabilities: ShellCapabilities;
   refreshRevision: number;
   onOpenEditor: (entry: DirectoryEntry) => void;
-  onOpenTerminal: (entry: DirectoryEntry) => void;
   onTaskEvent: (event: FileOperationEvent) => void;
 };
 
@@ -90,7 +94,6 @@ export function FileTree({
   capabilities,
   refreshRevision,
   onOpenEditor,
-  onOpenTerminal,
   onTaskEvent,
 }: FileTreeProps) {
   const initialLocation = useMemo<DirectoryLocation>(
@@ -116,7 +119,6 @@ export function FileTree({
   const [clipboard, setClipboard] = useState<ClipboardState>(null);
   const [prompt, setPrompt] = useState<PromptState>(null);
   const [deleteEntry, setDeleteEntry] = useState<DirectoryEntry | null>(null);
-  const [replaceTarget, setReplaceTarget] = useState<DirectoryEntry | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [sessionRecoveries, setSessionRecoveries] = useState<FileRecoveryEntry[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -324,13 +326,13 @@ export function FileTree({
     [onTaskEvent],
   );
 
-  const pasteInto = (target: DirectoryEntry, conflictStrategy: FileConflictStrategy) => {
-    if (!clipboard || !target.isDirectory) return;
+  const pasteInto = (targetDirectoryRef: string) => {
+    if (!clipboard) return;
     void mutate(async () => {
       const request = {
         sourceRefs: clipboard.refs,
-        targetDirectoryRef: target.entryRef,
-        conflictStrategy,
+        targetDirectoryRef,
+        conflictStrategy: "keepBoth" as const,
       };
       if (clipboard.mode === "cut") {
         await runFileOperation((channel) => commands.moveEntries(request, channel));
@@ -375,100 +377,131 @@ export function FileTree({
     }
   };
 
-  const contextContent = (entry: DirectoryEntry) => (
-      <ContextMenuContent>
-        {entry.isDirectory && (
-          <>
-            <MenuItem icon={<FolderOpen size={14} />} onSelect={() => enterDirectory(entry)}>
-              进入目录
-            </MenuItem>
-            {!remote && (
-              <MenuItem icon={<TerminalSquare size={14} />} onSelect={() => onOpenTerminal(entry)}>
-                在此处打开终端
+  const contextContent = (entry: DirectoryEntry) => {
+    if (remote) {
+      return (
+        <ContextMenuContent>
+          {entry.isDirectory && (
+            <>
+              <MenuItem icon={<FolderOpen size={14} />} onSelect={() => enterDirectory(entry)}>
+                进入目录
               </MenuItem>
-            )}
+              <MenuItem
+                icon={<LocateFixed size={14} />}
+                disabled={!scope.synchronized || !capabilities.cwdTracking}
+                onSelect={() =>
+                  void mutate(() =>
+                    commandData(commands.changeTerminalDirectory({ entryRef: entry.entryRef, sessionId })),
+                  )
+                }
+              >
+                设为当前目录
+              </MenuItem>
+            </>
+          )}
+          {entry.isDirectory && <ContextMenuSeparator />}
+          <MenuItem onSelect={() => copyPath(entry.displayPath)}>复制路径</MenuItem>
+        </ContextMenuContent>
+      );
+    }
+
+    const targetDirectoryRef = entry.isDirectory && !entry.isSymlink
+      ? entry.entryRef
+      : currentLocation.directoryRef;
+    return (
+      <ContextMenuContent className="file-tree-context-menu">
+        <div className="file-tree-context-menu__shortcuts" role="group" aria-label="常用文件操作">
+          <ContextMenuItem
+            className="file-tree-context-menu__shortcut"
+            title="在资源管理器中定位"
+            aria-label="在资源管理器中定位"
+            onSelect={() => void mutate(() => commandData(commands.revealEntry({ entryRef: entry.entryRef })))}
+          >
+            <LocateFixed size={16} aria-hidden="true" />
+          </ContextMenuItem>
+          <ContextMenuItem
+            className="file-tree-context-menu__shortcut"
+            title="粘贴"
+            aria-label="粘贴"
+            disabled={!clipboard}
+            onSelect={() => pasteInto(targetDirectoryRef)}
+          >
+            <ClipboardPaste size={16} aria-hidden="true" />
+          </ContextMenuItem>
+          <ContextMenuItem
+            className="file-tree-context-menu__shortcut"
+            title="剪切"
+            aria-label="剪切"
+            onSelect={() => setClipboard({ refs: [entry.entryRef], mode: "cut" })}
+          >
+            <Scissors size={16} aria-hidden="true" />
+          </ContextMenuItem>
+          <ContextMenuItem
+            className="file-tree-context-menu__shortcut"
+            title="复制"
+            aria-label="复制"
+            onSelect={() => setClipboard({ refs: [entry.entryRef], mode: "copy" })}
+          >
+            <Copy size={16} aria-hidden="true" />
+          </ContextMenuItem>
+        </div>
+        <ContextMenuSeparator />
+        <MenuItem
+          icon={<FolderOpen size={14} />}
+          disabled={!entry.isDirectory || entry.isSymlink}
+          onSelect={() => enterDirectory(entry)}
+        >
+          打开
+        </MenuItem>
+        <MenuItem
+          icon={<Pencil size={14} />}
+          disabled={entry.isDirectory}
+          onSelect={() => onOpenEditor(entry)}
+        >
+          编辑
+        </MenuItem>
+        <MenuItem icon={<RefreshCw size={14} />} onSelect={() => void refreshCurrent()}>
+          刷新
+        </MenuItem>
+        <MenuItem
+          icon={<TextCursorInput size={14} />}
+          onSelect={() => setPrompt({ type: "rename", entry })}
+        >
+          重命名
+        </MenuItem>
+        <MenuItem
+          destructive
+          icon={<Trash2 size={14} />}
+          onSelect={() => setDeleteEntry(entry)}
+        >
+          删除
+        </MenuItem>
+        <ContextMenuSub>
+          <ContextMenuSubTrigger>
+            <MoreHorizontal size={14} aria-hidden="true" />
+            <span>更多</span>
+          </ContextMenuSubTrigger>
+          <ContextMenuSubContent>
+            <MenuItem icon={<Copy size={14} />} onSelect={() => copyPath(entry.displayPath)}>
+              复制路径
+            </MenuItem>
             <MenuItem
-              icon={<LocateFixed size={14} />}
-              disabled={!scope.synchronized || !capabilities.cwdTracking}
-              onSelect={() =>
-                void mutate(() =>
-                  commandData(commands.changeTerminalDirectory({ entryRef: entry.entryRef, sessionId })),
-                )
-              }
+              icon={<FolderPlus size={14} />}
+              onSelect={() => setPrompt({ type: "createDirectory", parentRef: targetDirectoryRef })}
             >
-              设为当前目录
-            </MenuItem>
-            {!remote && (
-              <>
-                <ContextMenuSeparator />
-                <MenuItem
-                  icon={<FilePlus2 size={14} />}
-                  onSelect={() => setPrompt({ type: "createFile", parentRef: entry.entryRef })}
-                >
-                  新建文件
-                </MenuItem>
-                <MenuItem
-                  icon={<FolderPlus size={14} />}
-                  onSelect={() => setPrompt({ type: "createDirectory", parentRef: entry.entryRef })}
-                >
-                  新建目录
-                </MenuItem>
-              </>
-            )}
-          </>
-        )}
-        {!remote && (
-          <>
-            <ContextMenuSeparator />
-            <MenuItem onSelect={() => setPrompt({ type: "rename", entry })}>重命名</MenuItem>
-            <MenuItem
-              icon={<Copy size={14} />}
-              onSelect={() => setClipboard({ refs: [entry.entryRef], mode: "copy" })}
-            >
-              复制
+              新建文件夹
             </MenuItem>
             <MenuItem
-              icon={<Scissors size={14} />}
-              onSelect={() => setClipboard({ refs: [entry.entryRef], mode: "cut" })}
+              icon={<FilePlus2 size={14} />}
+              onSelect={() => setPrompt({ type: "createFile", parentRef: targetDirectoryRef })}
             >
-              剪切
+              新建文件
             </MenuItem>
-            {entry.isDirectory && (
-              <>
-                <MenuItem disabled={!clipboard} onSelect={() => pasteInto(entry, "keepBoth")}>
-                  粘贴（冲突时保留两份）
-                </MenuItem>
-                <MenuItem disabled={!clipboard} onSelect={() => pasteInto(entry, "skip")}>
-                  粘贴（跳过冲突）
-                </MenuItem>
-                <MenuItem
-                  destructive
-                  disabled={!clipboard}
-                  onSelect={() => setReplaceTarget(entry)}
-                >
-                  粘贴并替换冲突项…
-                </MenuItem>
-              </>
-            )}
-          </>
-        )}
-        {(entry.isDirectory || !remote) && <ContextMenuSeparator />}
-        <MenuItem onSelect={() => copyPath(entry.displayPath)}>复制路径</MenuItem>
-        {!remote && (
-          <>
-            <MenuItem
-              icon={<FolderOpen size={14} />}
-              onSelect={() => void mutate(() => commandData(commands.revealEntry({ entryRef: entry.entryRef })))}
-            >
-              在资源管理器中定位
-            </MenuItem>
-            <MenuItem destructive icon={<Trash2 size={14} />} onSelect={() => setDeleteEntry(entry)}>
-              移到回收站
-            </MenuItem>
-          </>
-        )}
+          </ContextMenuSubContent>
+        </ContextMenuSub>
       </ContextMenuContent>
-  );
+    );
+  };
 
   return (
     <aside className="file-tree" aria-label={remote ? "SSH 远程目录文件浏览器" : "终端目录文件浏览器"}>
@@ -558,7 +591,7 @@ export function FileTree({
                   >
                     新建目录
                   </DropdownItem>
-                  <DropdownItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry, "keepBoth")}>
+                  <DropdownItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry.entryRef)}>
                     粘贴到当前目录
                   </DropdownItem>
                 </>
@@ -799,7 +832,7 @@ export function FileTree({
                   >
                     新建目录
                   </MenuItem>
-                  <MenuItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry, "keepBoth")}>
+                  <MenuItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry.entryRef)}>
                     粘贴到当前目录
                   </MenuItem>
                 </>
@@ -860,20 +893,6 @@ export function FileTree({
             ]);
             await queryClient.invalidateQueries({ queryKey: ["file-recoveries"] });
           });
-        }}
-      />
-      <ConfirmDialog
-        open={replaceTarget !== null}
-        contentClassName="terminal-dialog"
-        title="替换冲突项目"
-        description="目标目录中的同名文件或目录会被明确替换；此操作不会静默发生。"
-        confirmLabel="确认替换"
-        confirmVariant="primary"
-        onOpenChange={(open) => !open && setReplaceTarget(null)}
-        onConfirm={() => {
-          const target = replaceTarget;
-          setReplaceTarget(null);
-          if (target) pasteInto(target, "replace");
         }}
       />
     </aside>

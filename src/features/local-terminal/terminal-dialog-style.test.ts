@@ -10,6 +10,8 @@ const assetEditor = readFileSync(new URL("./AssetEditor.tsx", import.meta.url), 
 const fileTree = readFileSync(new URL("./FileTree.tsx", import.meta.url), "utf8");
 const terminalAssets = readFileSync(new URL("./TerminalAssets.tsx", import.meta.url), "utf8");
 const textEditorDialog = readFileSync(new URL("./TextEditorDialog.tsx", import.meta.url), "utf8");
+const privateKeyPicker = readFileSync(new URL("./PrivateKeyPicker.tsx", import.meta.url), "utf8");
+const privateKeyPickerStyles = readFileSync(new URL("./private-key-picker.css", import.meta.url), "utf8");
 const aiChatSidebar = readFileSync(new URL("../ai-chat/AiChatSidebar.tsx", import.meta.url), "utf8");
 const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
 const tokens = readFileSync(new URL("../../styles/tokens.css", import.meta.url), "utf8");
@@ -36,8 +38,6 @@ describe("通用弹窗操作按钮", () => {
     expect(terminalDialogs).not.toContain("button button--warning");
     expect(terminalDialogs.match(/button button--primary/g)).toHaveLength(2);
     expect(assetEditor).toContain('className="button button--primary" type="submit"');
-    expect(fileTree).toContain('confirmLabel="确认替换"');
-    expect(fileTree).toContain('confirmVariant="primary"');
     expect(confirmDialog).toContain('confirmVariant = "destructive"');
   });
 
@@ -45,7 +45,7 @@ describe("通用弹窗操作按钮", () => {
     expect(terminalDialogs.match(/terminal-dialog/g)).toHaveLength(2);
     expect(terminalDialogs).not.toContain("NewSessionDialog");
     expect(assetEditor).toContain("terminal-asset-editor terminal-dialog");
-    expect(fileTree.match(/contentClassName="terminal-dialog"/g)).toHaveLength(2);
+    expect(fileTree.match(/contentClassName="terminal-dialog"/g)).toHaveLength(1);
     expect(terminalAssets).toContain('contentClassName="terminal-dialog"');
     expect(textEditorDialog.match(/terminal-dialog/g)).toHaveLength(2);
     expect(appStyles).not.toMatch(/terminal-dialog[^\n]*menu/i);
@@ -56,5 +56,28 @@ describe("通用弹窗操作按钮", () => {
     expect(aiChatSidebar.match(/className="button button--primary"/g)).toHaveLength(2);
     expect(aiChatSidebar).toContain('className="button button--destructive"');
     expect(appStyles).not.toMatch(/ai-chat-dialog[^\n]*menu/i);
+  });
+
+  it("私钥选择弹窗复用通用右键菜单并在列表内滚动", () => {
+    expect(privateKeyPicker).toContain("{keys.map((key) => <ContextMenu");
+    expect(privateKeyPicker).toContain("<ContextMenuContent>");
+    expect(privateKeyPicker).not.toMatch(/terminal-key-menu|currentPage|pageCount|setPage/);
+    expect(privateKeyPickerStyles).not.toMatch(/terminal-key-menu|terminal-key-picker__pagination/);
+    expect(privateKeyPickerStyles).toMatch(/\.terminal-key-picker__table \{[^}]*max-height: 22rem;[^}]*overflow: auto;/s);
+  });
+
+  it("私钥指纹与弹窗操作按钮保持水平对齐", () => {
+    expect(privateKeyPicker).toContain('className="terminal-key-picker__footer"');
+    expect(privateKeyPickerStyles).toMatch(/\.terminal-key-picker__footer \{[^}]*display: flex;[^}]*align-items: center;/s);
+    expect(privateKeyPickerStyles).toMatch(/\.terminal-key-picker__footer > \.dialog-actions \{[^}]*margin: 0 0 0 auto;/s);
+    expect(privateKeyPickerStyles).toMatch(/\.terminal-key-picker__fingerprint \{[^}]*flex: 1;[^}]*margin: 0;/s);
+  });
+
+  it("文件树右键菜单只保留自动处理冲突的粘贴操作", () => {
+    expect(fileTree).toContain('conflictStrategy: "keepBoth" as const');
+    expect(fileTree).toContain('className="file-tree-context-menu__shortcuts"');
+    expect(fileTree).toContain("<ContextMenuSub>");
+    expect(fileTree).not.toMatch(/粘贴（冲突时保留两份）|粘贴（跳过冲突）|粘贴并替换冲突项|replaceTarget/);
+    expect(appStyles).toMatch(/\.file-tree-context-menu__shortcuts \{[^}]*grid-template-columns: repeat\(4, minmax\(0, 1fr\)\);/s);
   });
 });

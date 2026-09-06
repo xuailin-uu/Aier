@@ -15,15 +15,11 @@
 .terminal-key-picker__name { display: flex; align-items: center; gap: var(--space-2); }
 .terminal-key-picker__name > svg { flex-shrink: 0; color: var(--muted-foreground); }
 .terminal-key-picker__name > span { overflow: hidden; text-overflow: ellipsis; }
-.terminal-key-picker__pagination { display: flex; justify-content: flex-end; align-items: center; gap: var(--space-2); margin-top: var(--space-3); font-size: var(--text-xs); }
 .terminal-key-picker__empty { display: flex; min-height: 10rem; align-items: center; justify-content: center; flex-direction: column; gap: var(--space-2); color: var(--muted-foreground); }
-.terminal-key-picker__fingerprint { margin-top: var(--space-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--muted-foreground); font-size: var(--text-xs); }
+.terminal-key-picker__footer { display: flex; min-width: 0; align-items: center; gap: var(--space-3); margin-top: var(--space-3); }
+.terminal-key-picker__footer > .dialog-actions { flex: 0 0 auto; margin: 0 0 0 auto; }
+.terminal-key-picker__fingerprint { min-width: 0; flex: 1; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--muted-foreground); font-size: var(--text-xs); }
 .terminal-key-picker button:disabled { opacity: var(--control-disabled-opacity); cursor: not-allowed; }
-
-.terminal-key-menu [data-variant="destructive"] { background: var(--delete-action-background); color: var(--delete-action-foreground); }
-.terminal-key-menu .terminal-key-menu__edit { background: var(--edit-action-background); color: var(--edit-action-foreground); }
-.terminal-key-menu :is([data-variant="destructive"], .terminal-key-menu__edit):is(:hover, :focus, [data-highlighted]) { filter: brightness(.96); }
-.terminal-key-menu :is([data-variant="destructive"], .terminal-key-menu__edit):active { filter: brightness(.92); }
 
 .terminal-key-picker.dialog-content { z-index: calc(var(--z-dialog) + 2); }
 .terminal-key-picker-overlay { z-index: calc(var(--z-dialog) + 1); }
