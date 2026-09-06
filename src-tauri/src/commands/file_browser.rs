@@ -12,7 +12,10 @@ use crate::contracts::{
     EntryRefsRequest, FileMutationResult, FileOperationEvent, FileOperationKind,
     FileOperationPayload, FileOperationResponse, FileRecoveryEntry, FormatEntryForTerminalRequest,
     FormattedTerminalPath, ListDirectoryEntriesRequest, OpenDirectoryScopeRequest,
-    ReadTextFileRequest, RemoteDirectoryRequest, RenameEntryRequest, ResolveDirectoryPathRequest,
+    ReadTextFileRequest, RemoteArchiveRequest, RemoteCreateEntryRequest, RemoteDirectoryRequest,
+    RemoteEntryOperationRequest, RemoteFileOperationResult, RemoteReadTextFileRequest,
+    RemoteRenameEntryRequest, RemoteSaveTextFileRequest, RemoteTransferEntryRequest,
+    RemoteUploadRequest, RenameEntryRequest, ResolveDirectoryPathRequest,
     ResolveRemoteDirectoryPathRequest, RestoreTrashedEntryRequest, SaveTextFileRequest,
     SaveTextFileResponse, TextFileContent, TransferEntriesRequest,
 };
@@ -117,6 +120,174 @@ pub async fn resolve_remote_directory_path(
     state
         .terminal_connections
         .resolve_remote_directory(&request.session_id, &request.directory_ref, &request.path)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn download_remote_entry(
+    state: State<'_, AppState>,
+    request: RemoteEntryOperationRequest,
+) -> AppResult<Option<RemoteFileOperationResult>> {
+    state
+        .terminal_connections
+        .download_remote_entry(request, false)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn upload_remote_files(
+    state: State<'_, AppState>,
+    request: RemoteUploadRequest,
+) -> AppResult<Option<RemoteFileOperationResult>> {
+    state
+        .terminal_connections
+        .upload_remote_entries(request, false, false)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn upload_remote_directory(
+    state: State<'_, AppState>,
+    request: RemoteUploadRequest,
+) -> AppResult<Option<RemoteFileOperationResult>> {
+    state
+        .terminal_connections
+        .upload_remote_entries(request, true, false)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn scp_download_remote_entry(
+    state: State<'_, AppState>,
+    request: RemoteEntryOperationRequest,
+) -> AppResult<Option<RemoteFileOperationResult>> {
+    state
+        .terminal_connections
+        .download_remote_entry(request, true)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn scp_upload_remote_file(
+    state: State<'_, AppState>,
+    request: RemoteUploadRequest,
+) -> AppResult<Option<RemoteFileOperationResult>> {
+    state
+        .terminal_connections
+        .upload_remote_entries(request, false, true)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn compress_remote_entry(
+    state: State<'_, AppState>,
+    request: RemoteArchiveRequest,
+) -> AppResult<RemoteFileOperationResult> {
+    state
+        .terminal_connections
+        .archive_remote_entry(request, false)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn extract_remote_archive(
+    state: State<'_, AppState>,
+    request: RemoteArchiveRequest,
+) -> AppResult<RemoteFileOperationResult> {
+    state
+        .terminal_connections
+        .archive_remote_entry(request, true)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn create_remote_entry(
+    state: State<'_, AppState>,
+    request: RemoteCreateEntryRequest,
+) -> AppResult<RemoteFileOperationResult> {
+    state
+        .terminal_connections
+        .create_remote_entry(request)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_remote_entry(
+    state: State<'_, AppState>,
+    request: RemoteRenameEntryRequest,
+) -> AppResult<RemoteFileOperationResult> {
+    state
+        .terminal_connections
+        .rename_remote_entry(request)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_remote_entry(
+    state: State<'_, AppState>,
+    request: RemoteEntryOperationRequest,
+) -> AppResult<RemoteFileOperationResult> {
+    state
+        .terminal_connections
+        .delete_remote_entry(request)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn copy_remote_entry(
+    state: State<'_, AppState>,
+    request: RemoteTransferEntryRequest,
+) -> AppResult<RemoteFileOperationResult> {
+    state
+        .terminal_connections
+        .transfer_remote_entry(request, false)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn move_remote_entry(
+    state: State<'_, AppState>,
+    request: RemoteTransferEntryRequest,
+) -> AppResult<RemoteFileOperationResult> {
+    state
+        .terminal_connections
+        .transfer_remote_entry(request, true)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_remote_text_file(
+    state: State<'_, AppState>,
+    request: RemoteReadTextFileRequest,
+) -> AppResult<TextFileContent> {
+    state
+        .terminal_connections
+        .read_remote_text_file(request)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_remote_text_file(
+    state: State<'_, AppState>,
+    request: RemoteSaveTextFileRequest,
+) -> AppResult<SaveTextFileResponse> {
+    state
+        .terminal_connections
+        .save_remote_text_file(request)
         .await
 }
 

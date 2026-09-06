@@ -6210,16 +6210,22 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 }
 
 .file-table {
+  --file-table-columns: minmax(8rem, 1fr) 9.5rem 5rem;
+  --file-table-min-width: 22.5rem;
+
   display: flex;
   min-height: 0;
   flex: 1;
   flex-direction: column;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
 .file-table__header,
 .file-row {
   display: grid;
-  grid-template-columns: minmax(8rem, 1fr) 9.5rem 5rem;
+  min-width: var(--file-table-min-width);
+  grid-template-columns: var(--file-table-columns);
 }
 
 .file-table__header {
@@ -6230,7 +6236,8 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   background: var(--table-header);
 }
 
-.file-table__sort {
+.file-table__sort,
+.file-table__column-header {
   display: flex;
   min-width: 0;
   align-items: center;
@@ -6248,6 +6255,10 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   cursor: pointer;
 }
 
+.file-table__column-header {
+  cursor: default;
+}
+
 .file-table__sort:hover,
 .file-table__sort:focus-visible,
 .file-table__sort.is-active {
@@ -6259,11 +6270,21 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   border-right: 0;
 }
 
+.file-table__column-header.is-end {
+  border-right: 0;
+}
+
 .file-tree__scroll {
+  min-width: var(--file-table-min-width);
   min-height: 0;
   flex: 1;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   outline: none;
+}
+
+.file-table .file-tree__virtual {
+  min-width: var(--file-table-min-width);
 }
 
 .file-tree__scroll--loading {
@@ -6280,8 +6301,9 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 
 .file-tree__skeleton-row {
   display: grid;
+  min-width: var(--file-table-min-width);
   min-height: 2rem;
-  grid-template-columns: minmax(8rem, 1fr) 9.5rem 5rem;
+  grid-template-columns: var(--file-table-columns);
   align-items: center;
   border-bottom: 1px solid color-mix(in oklch, var(--border) 55%, transparent);
 }
@@ -6362,7 +6384,9 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 
 .file-row__name,
 .file-row__modified,
-.file-row__size {
+.file-row__size,
+.file-row__permissions,
+.file-row__user-group {
   min-width: 0;
   padding: 0 var(--space-2);
 }
@@ -6382,9 +6406,13 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 }
 
 .file-row__modified,
-.file-row__size {
+.file-row__size,
+.file-row__permissions,
+.file-row__user-group {
+  overflow: hidden;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -6486,6 +6514,24 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   font-family: var(--font-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.file-tree__visibility-option > span[aria-hidden="true"] {
+  box-sizing: border-box;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  color: var(--primary-foreground);
+  background: transparent;
+}
+
+.file-tree__visibility-option[data-state="checked"] > span[aria-hidden="true"] {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+
+.file-tree__visibility-option > span[aria-hidden="true"] svg {
+  width: 0.75rem;
+  height: 0.75rem;
 }
 
 .file-tree-context-menu {
@@ -9810,10 +9856,9 @@ span.port-process-application-icon {
     max-width: 52vw;
   }
 
-  .file-table__header,
-  .file-tree__skeleton-row,
-  .file-row {
-    grid-template-columns: minmax(7rem, 1fr) 8rem 4rem;
+  .file-table {
+    --file-table-columns: minmax(7rem, 1fr) 8rem 4rem;
+    --file-table-min-width: 19rem;
   }
 
   .terminal-session-overview {

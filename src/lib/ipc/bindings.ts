@@ -92,6 +92,35 @@ export const commands = {
 	listRemoteDirectoryEntries: (request: RemoteDirectoryRequest) => typedError<DirectoryListing, AppErrorDto>(__TAURI_INVOKE("list_remote_directory_entries", { request })),
 	resolveDirectoryPath: (request: ResolveDirectoryPathRequest) => typedError<DirectoryLocation, AppErrorDto>(__TAURI_INVOKE("resolve_directory_path", { request })),
 	resolveRemoteDirectoryPath: (request: ResolveRemoteDirectoryPathRequest) => typedError<DirectoryLocation, AppErrorDto>(__TAURI_INVOKE("resolve_remote_directory_path", { request })),
+	downloadRemoteEntry: (request: RemoteEntryOperationRequest) => typedError<{
+	changedEntries: number,
+	outputPath: string | null,
+} | null, AppErrorDto>(__TAURI_INVOKE("download_remote_entry", { request })),
+	uploadRemoteFiles: (request: RemoteUploadRequest) => typedError<{
+	changedEntries: number,
+	outputPath: string | null,
+} | null, AppErrorDto>(__TAURI_INVOKE("upload_remote_files", { request })),
+	uploadRemoteDirectory: (request: RemoteUploadRequest) => typedError<{
+	changedEntries: number,
+	outputPath: string | null,
+} | null, AppErrorDto>(__TAURI_INVOKE("upload_remote_directory", { request })),
+	scpDownloadRemoteEntry: (request: RemoteEntryOperationRequest) => typedError<{
+	changedEntries: number,
+	outputPath: string | null,
+} | null, AppErrorDto>(__TAURI_INVOKE("scp_download_remote_entry", { request })),
+	scpUploadRemoteFile: (request: RemoteUploadRequest) => typedError<{
+	changedEntries: number,
+	outputPath: string | null,
+} | null, AppErrorDto>(__TAURI_INVOKE("scp_upload_remote_file", { request })),
+	compressRemoteEntry: (request: RemoteArchiveRequest) => typedError<RemoteFileOperationResult, AppErrorDto>(__TAURI_INVOKE("compress_remote_entry", { request })),
+	extractRemoteArchive: (request: RemoteArchiveRequest) => typedError<RemoteFileOperationResult, AppErrorDto>(__TAURI_INVOKE("extract_remote_archive", { request })),
+	createRemoteEntry: (request: RemoteCreateEntryRequest) => typedError<RemoteFileOperationResult, AppErrorDto>(__TAURI_INVOKE("create_remote_entry", { request })),
+	renameRemoteEntry: (request: RemoteRenameEntryRequest) => typedError<RemoteFileOperationResult, AppErrorDto>(__TAURI_INVOKE("rename_remote_entry", { request })),
+	deleteRemoteEntry: (request: RemoteEntryOperationRequest) => typedError<RemoteFileOperationResult, AppErrorDto>(__TAURI_INVOKE("delete_remote_entry", { request })),
+	copyRemoteEntry: (request: RemoteTransferEntryRequest) => typedError<RemoteFileOperationResult, AppErrorDto>(__TAURI_INVOKE("copy_remote_entry", { request })),
+	moveRemoteEntry: (request: RemoteTransferEntryRequest) => typedError<RemoteFileOperationResult, AppErrorDto>(__TAURI_INVOKE("move_remote_entry", { request })),
+	readRemoteTextFile: (request: RemoteReadTextFileRequest) => typedError<TextFileContent, AppErrorDto>(__TAURI_INVOKE("read_remote_text_file", { request })),
+	saveRemoteTextFile: (request: RemoteSaveTextFileRequest) => typedError<SaveTextFileResponse, AppErrorDto>(__TAURI_INVOKE("save_remote_text_file", { request })),
 	calculateDirectorySize: (request: CalculateDirectorySizeRequest) => typedError<DirectorySize, AppErrorDto>(__TAURI_INVOKE("calculate_directory_size", { request })),
 	readTextFile: (request: ReadTextFileRequest) => typedError<TextFileContent, AppErrorDto>(__TAURI_INVOKE("read_text_file", { request })),
 	saveTextFile: (request: SaveTextFileRequest) => typedError<SaveTextFileResponse, AppErrorDto>(__TAURI_INVOKE("save_text_file", { request })),
@@ -659,8 +688,12 @@ export type DirectoryEntry = {
 	displayPath: string,
 	isDirectory: boolean,
 	isSymlink: boolean,
+	isHidden: boolean,
 	sizeBytes: number | null,
 	modifiedAt: string | null,
+	permissions: number | null,
+	userId: number | null,
+	groupId: number | null,
 };
 
 export type DirectoryListing = {
@@ -1297,9 +1330,64 @@ export type RemoteAiModel = {
 	id: string,
 };
 
+export type RemoteArchiveRequest = {
+	sessionId: string,
+	entryPath: string,
+	isDirectory: boolean,
+};
+
+export type RemoteCreateEntryRequest = {
+	sessionId: string,
+	targetDirectory: string,
+	name: string,
+	isDirectory: boolean,
+};
+
 export type RemoteDirectoryRequest = {
 	sessionId: string,
 	path: string,
+};
+
+export type RemoteEntryOperationRequest = {
+	sessionId: string,
+	entryPath: string,
+	isDirectory: boolean,
+};
+
+export type RemoteFileOperationResult = {
+	changedEntries: number,
+	outputPath: string | null,
+};
+
+export type RemoteReadTextFileRequest = {
+	sessionId: string,
+	entryPath: string,
+};
+
+export type RemoteRenameEntryRequest = {
+	sessionId: string,
+	entryPath: string,
+	newName: string,
+};
+
+export type RemoteSaveTextFileRequest = {
+	sessionId: string,
+	entryPath: string,
+	content: string,
+	encoding: TextFileEncoding,
+	expectedRevision: string,
+};
+
+export type RemoteTransferEntryRequest = {
+	sessionId: string,
+	entryPath: string,
+	isDirectory: boolean,
+	targetDirectory: string,
+};
+
+export type RemoteUploadRequest = {
+	sessionId: string,
+	targetDirectory: string,
 };
 
 export type RemoveAiChatAttachmentRequest = {

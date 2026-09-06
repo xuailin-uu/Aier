@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-compress-remote-entry"
+description = "Enables the compress_remote_entry command without any pre-configured scope."
+commands.allow = ["compress_remote_entry"]
+
+[[permission]]
+identifier = "deny-compress-remote-entry"
+description = "Denies the compress_remote_entry command without any pre-configured scope."
+commands.deny = ["compress_remote_entry"]

@@ -1,5 +1,8 @@
 use crate::{
-    contracts::{DirectoryEntry, DirectoryListing, DirectoryLocation},
+    contracts::{
+        DirectoryEntry, DirectoryListing, DirectoryLocation, SaveTextFileResponse, TextFileContent,
+        TextFileEncoding,
+    },
     error::{AppErrorDto, AppResult},
     modules::terminal_connections::{
         ConnectionTestResult, PreparedAuthentication, PreparedSshAsset,
@@ -10,8 +13,11 @@ use russh::{
     ChannelMsg, ChannelStream, client,
     keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate},
 };
+use sha2::{Digest, Sha256};
 use std::{
+    future::Future,
     net::Shutdown,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -32,14 +38,20 @@ const SFTP_INIT: u8 = 1;
 const SFTP_VERSION: u8 = 2;
 const SFTP_OPEN: u8 = 3;
 const SFTP_CLOSE: u8 = 4;
+const SFTP_READ: u8 = 5;
 const SFTP_WRITE: u8 = 6;
+const SFTP_LSTAT: u8 = 7;
 const SFTP_OPENDIR: u8 = 11;
 const SFTP_READDIR: u8 = 12;
 const SFTP_REMOVE: u8 = 13;
+const SFTP_MKDIR: u8 = 14;
+const SFTP_RMDIR: u8 = 15;
 const SFTP_REALPATH: u8 = 16;
 const SFTP_STAT: u8 = 17;
+const SFTP_RENAME: u8 = 18;
 const SFTP_STATUS: u8 = 101;
 const SFTP_HANDLE: u8 = 102;
+const SFTP_DATA: u8 = 103;
 const SFTP_NAME: u8 = 104;
 const SFTP_ATTRS: u8 = 105;
 
@@ -49,9 +61,11 @@ const SFTP_STATUS_NO_SUCH_FILE: u32 = 2;
 const SFTP_STATUS_PERMISSION_DENIED: u32 = 3;
 const SFTP_STATUS_UNSUPPORTED: u32 = 8;
 
+const SFTP_OPEN_READ: u32 = 0x0000_0001;
 const SFTP_OPEN_WRITE: u32 = 0x0000_0002;
 const SFTP_OPEN_CREATE: u32 = 0x0000_0008;
 const SFTP_OPEN_TRUNCATE: u32 = 0x0000_0010;
+const SFTP_OPEN_EXCLUSIVE: u32 = 0x0000_0020;
 
 const SFTP_ATTR_SIZE: u32 = 0x0000_0001;
 const SFTP_ATTR_UID_GID: u32 = 0x0000_0002;
@@ -60,7 +74,14 @@ const SFTP_ATTR_ACMODTIME: u32 = 0x0000_0008;
 const SFTP_ATTR_EXTENDED: u32 = 0x8000_0000;
 const SFTP_MODE_TYPE_MASK: u32 = 0o170000;
 const SFTP_MODE_DIRECTORY: u32 = 0o040000;
+const SFTP_MODE_REGULAR: u32 = 0o100000;
 const SFTP_MODE_SYMLINK: u32 = 0o120000;
+const REMOTE_TRANSFER_CHUNK_BYTES: usize = 64 * 1024;
+const MAX_REMOTE_TRANSFER_ENTRIES: u32 = 10_000;
+const MAX_REMOTE_TRANSFER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_REMOTE_TRANSFER_DEPTH: usize = 64;
+const MAX_SCP_LINE_BYTES: usize = 4096;
+const MAX_REMOTE_TEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 pub fn cancelled() -> AppErrorDto {
     AppErrorDto::new("connection.cancelled", "连接测试已取消")
@@ -89,7 +110,7 @@ pub async fn probe_ssh_latency(
     Ok(started.elapsed().as_millis().min(u32::MAX as u128) as u32)
 }
 
-struct HostVerifier {
+pub(crate) struct HostVerifier {
     expected: Option<String>,
     observed: Arc<Mutex<Option<String>>>,
 }
@@ -299,6 +320,8 @@ impl SftpError {
 #[derive(Default)]
 struct SftpAttributes {
     size: Option<u64>,
+    user_id: Option<u32>,
+    group_id: Option<u32>,
     permissions: Option<u32>,
     modified_at: Option<u32>,
 }
@@ -312,6 +335,10 @@ impl SftpAttributes {
     fn is_symlink(&self) -> bool {
         self.permissions
             .is_some_and(|value| value & SFTP_MODE_TYPE_MASK == SFTP_MODE_SYMLINK)
+    }
+
+    fn is_regular_file(&self) -> bool {
+        remote_permissions_are_regular(self.permissions)
     }
 }
 
@@ -378,10 +405,11 @@ impl<'a> SftpReader<'a> {
         let size = (flags & SFTP_ATTR_SIZE != 0)
             .then(|| self.read_u64())
             .transpose()?;
-        if flags & SFTP_ATTR_UID_GID != 0 {
-            let _ = self.read_u32()?;
-            let _ = self.read_u32()?;
-        }
+        let (user_id, group_id) = if flags & SFTP_ATTR_UID_GID != 0 {
+            (Some(self.read_u32()?), Some(self.read_u32()?))
+        } else {
+            (None, None)
+        };
         let permissions = (flags & SFTP_ATTR_PERMISSIONS != 0)
             .then(|| self.read_u32())
             .transpose()?;
@@ -403,6 +431,8 @@ impl<'a> SftpReader<'a> {
         }
         Ok(SftpAttributes {
             size,
+            user_id,
+            group_id,
             permissions,
             modified_at,
         })
@@ -517,6 +547,81 @@ where
         reader.read_attributes()
     }
 
+    async fn lstat(&mut self, path: &str) -> Result<SftpAttributes, SftpError> {
+        let (id, response) = self
+            .send_request(SFTP_LSTAT, |payload| put_string(payload, path.as_bytes()))
+            .await?;
+        let mut reader = response_reader(&response, id, SFTP_ATTRS)?;
+        reader.read_attributes()
+    }
+
+    async fn open_file(
+        &mut self,
+        path: &str,
+        flags: u32,
+        permissions: u32,
+    ) -> Result<Vec<u8>, SftpError> {
+        let (id, response) = self
+            .send_request(SFTP_OPEN, |payload| {
+                put_string(payload, path.as_bytes())?;
+                put_u32(payload, flags);
+                if flags & SFTP_OPEN_CREATE != 0 {
+                    put_u32(payload, SFTP_ATTR_PERMISSIONS);
+                    put_u32(payload, permissions);
+                } else {
+                    put_u32(payload, 0);
+                }
+                Ok(())
+            })
+            .await?;
+        let mut reader = response_reader(&response, id, SFTP_HANDLE)?;
+        Ok(reader.read_string_bytes()?.to_vec())
+    }
+
+    async fn read_file_chunk(
+        &mut self,
+        handle: &[u8],
+        offset: u64,
+        length: u32,
+    ) -> Result<Option<Vec<u8>>, SftpError> {
+        let (id, response) = self
+            .send_request(SFTP_READ, |payload| {
+                put_string(payload, handle)?;
+                put_u64(payload, offset);
+                put_u32(payload, length);
+                Ok(())
+            })
+            .await?;
+        let mut status_reader = SftpReader::new(&response);
+        if status_reader.read_u8()? == SFTP_STATUS {
+            if status_reader.read_u32()? != id {
+                return Err(SftpError::Protocol);
+            }
+            return match status_reader.read_u32()? {
+                SFTP_STATUS_EOF => Ok(None),
+                status => Err(SftpError::Status(status)),
+            };
+        }
+        let mut reader = response_reader(&response, id, SFTP_DATA)?;
+        Ok(Some(reader.read_string_bytes()?.to_vec()))
+    }
+
+    async fn write_file_chunk(
+        &mut self,
+        handle: &[u8],
+        offset: u64,
+        data: &[u8],
+    ) -> Result<(), SftpError> {
+        let (id, response) = self
+            .send_request(SFTP_WRITE, |payload| {
+                put_string(payload, handle)?;
+                put_u64(payload, offset);
+                put_string(payload, data)
+            })
+            .await?;
+        expect_status(&response, id)
+    }
+
     async fn open_directory(&mut self, path: &str) -> Result<Vec<u8>, SftpError> {
         let (id, response) = self
             .send_request(SFTP_OPENDIR, |payload| put_string(payload, path.as_bytes()))
@@ -591,9 +696,38 @@ where
         close_result
     }
 
+    async fn create_directory(&mut self, path: &str) -> Result<(), SftpError> {
+        let (id, response) = self
+            .send_request(SFTP_MKDIR, |payload| {
+                put_string(payload, path.as_bytes())?;
+                put_u32(payload, SFTP_ATTR_PERMISSIONS);
+                put_u32(payload, 0o755);
+                Ok(())
+            })
+            .await?;
+        expect_status(&response, id)
+    }
+
+    async fn rename(&mut self, source: &str, target: &str) -> Result<(), SftpError> {
+        let (id, response) = self
+            .send_request(SFTP_RENAME, |payload| {
+                put_string(payload, source.as_bytes())?;
+                put_string(payload, target.as_bytes())
+            })
+            .await?;
+        expect_status(&response, id)
+    }
+
     async fn remove_file(&mut self, path: &str) -> Result<(), SftpError> {
         let (id, response) = self
             .send_request(SFTP_REMOVE, |payload| put_string(payload, path.as_bytes()))
+            .await?;
+        expect_status(&response, id)
+    }
+
+    async fn remove_directory(&mut self, path: &str) -> Result<(), SftpError> {
+        let (id, response) = self
+            .send_request(SFTP_RMDIR, |payload| put_string(payload, path.as_bytes()))
             .await?;
         expect_status(&response, id)
     }
@@ -657,6 +791,35 @@ pub struct SshRemoteFiles {
 
 pub type SharedSshRemoteFiles = Arc<tokio::sync::Mutex<SshRemoteFiles>>;
 
+struct RemoteTransferBudget {
+    entries: u32,
+    bytes: u64,
+}
+
+impl RemoteTransferBudget {
+    fn record_entry(&mut self) -> AppResult<()> {
+        self.entries = self.entries.saturating_add(1);
+        if self.entries > MAX_REMOTE_TRANSFER_ENTRIES {
+            return Err(AppErrorDto::new(
+                "ssh.transfer_entry_limit",
+                "传输项目过多，请缩小选择范围",
+            ));
+        }
+        Ok(())
+    }
+
+    fn record_bytes(&mut self, bytes: u64) -> AppResult<()> {
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.bytes > MAX_REMOTE_TRANSFER_BYTES {
+            return Err(AppErrorDto::new(
+                "ssh.transfer_size_limit",
+                "传输内容超过 4 GiB 上限",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl SshRemoteFiles {
     async fn connect(session: &mut client::Handle<HostVerifier>) -> AppResult<Self> {
         let channel = session.channel_open_session().await.map_err(|_| {
@@ -693,6 +856,70 @@ impl SshRemoteFiles {
             ));
         }
         Ok(canonical)
+    }
+
+    pub async fn validate_entry(&mut self, path: &str, expected_directory: bool) -> AppResult<()> {
+        validate_remote_path(path, true)?;
+        let attributes = self
+            .client
+            .lstat(path)
+            .await
+            .map_err(|error| error.app_error("无法读取远程项目属性"))?;
+        validate_remote_entry_attributes(&attributes, expected_directory)
+    }
+
+    pub async fn validate_download_tree(
+        &mut self,
+        path: &str,
+        expected_directory: bool,
+        cancellation: &CancellationToken,
+    ) -> AppResult<()> {
+        validate_canonical_remote_directory_path(remote_parent(path).as_deref().unwrap_or("/"))?;
+        self.validate_entry(path, expected_directory).await?;
+        if !expected_directory {
+            return Ok(());
+        }
+
+        let mut budget = RemoteTransferBudget {
+            entries: 1,
+            bytes: 0,
+        };
+        let mut pending = vec![(path.to_string(), 0_usize)];
+        while let Some((directory, depth)) = pending.pop() {
+            check_transfer_cancelled(cancellation)?;
+            if depth >= MAX_REMOTE_TRANSFER_DEPTH {
+                return Err(AppErrorDto::new(
+                    "ssh.transfer_depth_limit",
+                    "远程目录层级过深",
+                ));
+            }
+            let listing = self.list_directory(&directory).await?;
+            for entry in listing.entries {
+                check_transfer_cancelled(cancellation)?;
+                if entry.is_symlink {
+                    return Err(AppErrorDto::new(
+                        "ssh.remote_symlink_unsupported",
+                        "传输目录中包含符号链接，操作已停止",
+                    ));
+                }
+                if !entry.is_directory && !remote_permissions_are_regular(entry.permissions) {
+                    return Err(AppErrorDto::new(
+                        "ssh.remote_entry_unsupported",
+                        "传输目录中包含特殊文件，操作已停止",
+                    ));
+                }
+                validate_local_file_name(&entry.name)?;
+                budget.record_entry()?;
+                if entry.is_directory {
+                    pending.push((entry.entry_ref, depth + 1));
+                } else if let Some(size) =
+                    entry.size_bytes.and_then(|size| u64::try_from(size).ok())
+                {
+                    budget.record_bytes(size)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub async fn resolve_directory(&mut self, current: &str, requested: &str) -> AppResult<String> {
@@ -749,6 +976,7 @@ impl SshRemoteFiles {
                     let is_directory = entry.attributes.is_directory() && !is_symlink;
                     entries.push(DirectoryEntry {
                         entry_ref: join_remote_path(&canonical, &entry.name),
+                        is_hidden: entry.name.starts_with('.'),
                         name: entry.name,
                         display_path: String::new(),
                         is_directory,
@@ -767,6 +995,9 @@ impl SshRemoteFiles {
                             )
                             .to_rfc3339()
                         }),
+                        permissions: entry.attributes.permissions,
+                        user_id: entry.attributes.user_id,
+                        group_id: entry.attributes.group_id,
                     });
                 }
             }
@@ -802,6 +1033,871 @@ impl SshRemoteFiles {
         })
     }
 
+    pub async fn download_entry(
+        &mut self,
+        remote_path: &str,
+        expected_directory: bool,
+        local_parent: &Path,
+        cancellation: &CancellationToken,
+    ) -> AppResult<(u32, PathBuf)> {
+        validate_canonical_remote_directory_path(
+            remote_parent(remote_path).as_deref().unwrap_or("/"),
+        )?;
+        let name = remote_file_name(remote_path)?;
+        validate_local_file_name(name)?;
+        let attributes = self
+            .client
+            .lstat(remote_path)
+            .await
+            .map_err(|error| error.app_error("无法读取远程项目属性"))?;
+        validate_remote_entry_attributes(&attributes, expected_directory)?;
+        let local_parent = validate_local_directory(local_parent).await?;
+        let local_target = available_local_path(&local_parent, name).await?;
+        let mut budget = RemoteTransferBudget {
+            entries: 0,
+            bytes: 0,
+        };
+
+        let transfer_result = async {
+            if attributes.is_directory() {
+                tokio::fs::create_dir(&local_target).await.map_err(|_| {
+                    AppErrorDto::new("ssh.local_create_failed", "无法创建本地保存目录")
+                })?;
+                budget.record_entry()?;
+                let mut pending = vec![(remote_path.to_string(), local_target.clone(), 0_usize)];
+                while let Some((remote_directory, local_directory, depth)) = pending.pop() {
+                    check_transfer_cancelled(cancellation)?;
+                    if depth >= MAX_REMOTE_TRANSFER_DEPTH {
+                        return Err(AppErrorDto::new(
+                            "ssh.transfer_depth_limit",
+                            "远程目录层级过深",
+                        ));
+                    }
+                    let listing = self.list_directory(&remote_directory).await?;
+                    for entry in listing.entries {
+                        check_transfer_cancelled(cancellation)?;
+                        if entry.is_symlink {
+                            return Err(AppErrorDto::new(
+                                "ssh.remote_symlink_unsupported",
+                                "传输目录中包含符号链接，操作已停止",
+                            ));
+                        }
+                        if !entry.is_directory && !remote_permissions_are_regular(entry.permissions)
+                        {
+                            return Err(AppErrorDto::new(
+                                "ssh.remote_entry_unsupported",
+                                "传输目录中包含特殊文件，操作已停止",
+                            ));
+                        }
+                        validate_local_file_name(&entry.name)?;
+                        budget.record_entry()?;
+                        let local_path = local_directory.join(&entry.name);
+                        if entry.is_directory {
+                            tokio::fs::create_dir(&local_path).await.map_err(|_| {
+                                AppErrorDto::new("ssh.local_create_failed", "无法创建本地保存目录")
+                            })?;
+                            pending.push((entry.entry_ref, local_path, depth + 1));
+                        } else {
+                            self.download_file(
+                                &entry.entry_ref,
+                                &local_path,
+                                cancellation,
+                                &mut budget,
+                            )
+                            .await?;
+                        }
+                    }
+                }
+            } else {
+                budget.record_entry()?;
+                self.download_file(remote_path, &local_target, cancellation, &mut budget)
+                    .await?;
+            }
+            Ok(())
+        }
+        .await;
+        if transfer_result.is_err() && attributes.is_directory() {
+            let _ = tokio::fs::remove_dir_all(&local_target).await;
+        }
+        transfer_result?;
+        Ok((budget.entries, local_target))
+    }
+
+    pub async fn upload_paths(
+        &mut self,
+        target_directory: &str,
+        local_paths: &[PathBuf],
+        cancellation: &CancellationToken,
+    ) -> AppResult<u32> {
+        let target_directory = self.canonical_directory(target_directory).await?;
+        if local_paths.is_empty() {
+            return Ok(0);
+        }
+        let mut budget = RemoteTransferBudget {
+            entries: 0,
+            bytes: 0,
+        };
+        let mut pending = Vec::new();
+
+        for local_path in local_paths {
+            check_transfer_cancelled(cancellation)?;
+            let metadata = tokio::fs::symlink_metadata(local_path)
+                .await
+                .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "无法读取所选本地项目"))?;
+            if metadata.file_type().is_symlink() || (!metadata.is_file() && !metadata.is_dir()) {
+                return Err(AppErrorDto::new(
+                    "ssh.local_entry_unsupported",
+                    "不支持上传符号链接或特殊文件",
+                ));
+            }
+            let name = local_file_name(local_path)?;
+            let remote_path = self.available_remote_path(&target_directory, name).await?;
+            budget.record_entry()?;
+            if metadata.is_dir() {
+                self.create_remote_directory(&remote_path).await?;
+                pending.push((local_path.clone(), remote_path, 0_usize));
+            } else {
+                self.upload_file(local_path, &remote_path, cancellation, &mut budget)
+                    .await?;
+            }
+        }
+
+        while let Some((local_directory, remote_directory, depth)) = pending.pop() {
+            check_transfer_cancelled(cancellation)?;
+            if depth >= MAX_REMOTE_TRANSFER_DEPTH {
+                return Err(AppErrorDto::new(
+                    "ssh.transfer_depth_limit",
+                    "本地目录层级过深",
+                ));
+            }
+            let mut entries = tokio::fs::read_dir(&local_directory)
+                .await
+                .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "无法读取所选本地目录"))?;
+            while let Some(entry) = entries
+                .next_entry()
+                .await
+                .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "无法读取所选本地目录"))?
+            {
+                check_transfer_cancelled(cancellation)?;
+                let local_path = entry.path();
+                let metadata = tokio::fs::symlink_metadata(&local_path)
+                    .await
+                    .map_err(|_| {
+                        AppErrorDto::new("ssh.local_read_failed", "无法读取本地项目属性")
+                    })?;
+                if metadata.file_type().is_symlink() || (!metadata.is_file() && !metadata.is_dir())
+                {
+                    return Err(AppErrorDto::new(
+                        "ssh.local_entry_unsupported",
+                        "上传目录中包含符号链接或特殊文件，操作已停止",
+                    ));
+                }
+                let name = local_file_name(&local_path)?;
+                let remote_path = join_remote_path(&remote_directory, name);
+                budget.record_entry()?;
+                if metadata.is_dir() {
+                    self.create_remote_directory(&remote_path).await?;
+                    pending.push((local_path, remote_path, depth + 1));
+                } else {
+                    self.upload_file(&local_path, &remote_path, cancellation, &mut budget)
+                        .await?;
+                }
+            }
+        }
+        Ok(budget.entries)
+    }
+
+    pub async fn create_entry(
+        &mut self,
+        target_directory: &str,
+        name: &str,
+        is_directory: bool,
+    ) -> AppResult<String> {
+        let target_directory = self.canonical_directory(target_directory).await?;
+        validate_remote_child_name(name)?;
+        let target = join_remote_path(&target_directory, name);
+        self.ensure_path_missing(&target).await?;
+        if is_directory {
+            self.create_remote_directory(&target).await?;
+        } else {
+            let handle = self
+                .client
+                .open_file(
+                    &target,
+                    SFTP_OPEN_WRITE | SFTP_OPEN_CREATE | SFTP_OPEN_EXCLUSIVE,
+                    0o644,
+                )
+                .await
+                .map_err(|error| error.app_error("无法新建远程文件"))?;
+            if let Err(error) = self.client.close_handle(&handle).await {
+                let _ = self.client.remove_file(&target).await;
+                return Err(error.app_error("无法完成远程文件创建"));
+            }
+        }
+        Ok(target)
+    }
+
+    pub async fn rename_entry(&mut self, entry_path: &str, new_name: &str) -> AppResult<String> {
+        let parent = remote_parent(entry_path)
+            .ok_or_else(|| AppErrorDto::new("ssh.remote_path_invalid", "远程项目路径无效"))?;
+        validate_canonical_remote_directory_path(&parent)?;
+        validate_remote_child_name(new_name)?;
+        self.client
+            .lstat(entry_path)
+            .await
+            .map_err(|error| error.app_error("无法读取远程项目属性"))?;
+        let target = join_remote_path(&parent, new_name);
+        if target == entry_path {
+            return Ok(target);
+        }
+        self.ensure_path_missing(&target).await?;
+        self.client
+            .rename(entry_path, &target)
+            .await
+            .map_err(|error| error.app_error("无法重命名远程项目"))?;
+        Ok(target)
+    }
+
+    pub async fn delete_entry(
+        &mut self,
+        entry_path: &str,
+        expected_directory: bool,
+        cancellation: &CancellationToken,
+    ) -> AppResult<u32> {
+        let parent = remote_parent(entry_path)
+            .ok_or_else(|| AppErrorDto::new("ssh.remote_path_invalid", "远程项目路径无效"))?;
+        validate_canonical_remote_directory_path(&parent)?;
+        let attributes = self
+            .client
+            .lstat(entry_path)
+            .await
+            .map_err(|error| error.app_error("无法读取远程项目属性"))?;
+        if attributes.is_symlink() {
+            if expected_directory {
+                return Err(AppErrorDto::new(
+                    "ssh.remote_entry_changed",
+                    "远程项目类型已变化，请刷新后重试",
+                ));
+            }
+            self.client
+                .remove_file(entry_path)
+                .await
+                .map_err(|error| error.app_error("无法删除远程符号链接"))?;
+            return Ok(1);
+        }
+        if attributes.is_directory() != expected_directory {
+            return Err(AppErrorDto::new(
+                "ssh.remote_entry_changed",
+                "远程项目类型已变化，请刷新后重试",
+            ));
+        }
+        if !expected_directory {
+            self.client
+                .remove_file(entry_path)
+                .await
+                .map_err(|error| error.app_error("无法删除远程文件"))?;
+            return Ok(1);
+        }
+
+        let mut budget = RemoteTransferBudget {
+            entries: 1,
+            bytes: 0,
+        };
+        let mut pending = vec![(entry_path.to_string(), false, 0_usize)];
+        while let Some((path, children_visited, depth)) = pending.pop() {
+            check_transfer_cancelled(cancellation)?;
+            if children_visited {
+                self.client
+                    .remove_directory(&path)
+                    .await
+                    .map_err(|error| error.app_error("无法删除远程目录"))?;
+                continue;
+            }
+            if depth >= MAX_REMOTE_TRANSFER_DEPTH {
+                return Err(AppErrorDto::new(
+                    "ssh.transfer_depth_limit",
+                    "远程目录层级过深",
+                ));
+            }
+            let listing = self.list_directory(&path).await?;
+            pending.push((path, true, depth));
+            for entry in listing.entries {
+                budget.record_entry()?;
+                if entry.is_directory && !entry.is_symlink {
+                    pending.push((entry.entry_ref, false, depth + 1));
+                } else {
+                    self.client
+                        .remove_file(&entry.entry_ref)
+                        .await
+                        .map_err(|error| error.app_error("无法删除远程文件"))?;
+                }
+            }
+        }
+        Ok(budget.entries)
+    }
+
+    pub async fn transfer_entry(
+        &mut self,
+        entry_path: &str,
+        expected_directory: bool,
+        target_directory: &str,
+        move_entry: bool,
+        cancellation: &CancellationToken,
+    ) -> AppResult<(u32, String)> {
+        let parent = remote_parent(entry_path)
+            .ok_or_else(|| AppErrorDto::new("ssh.remote_path_invalid", "远程项目路径无效"))?;
+        validate_canonical_remote_directory_path(&parent)?;
+        let target_directory = self.canonical_directory(target_directory).await?;
+        if expected_directory
+            && (target_directory == entry_path
+                || target_directory.starts_with(&format!("{}/", entry_path.trim_end_matches('/'))))
+        {
+            return Err(AppErrorDto::new(
+                "ssh.remote_target_invalid",
+                "不能将远程目录粘贴到自身或其子目录",
+            ));
+        }
+        let attributes = self
+            .client
+            .lstat(entry_path)
+            .await
+            .map_err(|error| error.app_error("无法读取远程项目属性"))?;
+        if attributes.is_symlink() {
+            if !move_entry || expected_directory {
+                return Err(AppErrorDto::new(
+                    "ssh.remote_symlink_unsupported",
+                    "远程符号链接仅支持移动、重命名或删除",
+                ));
+            }
+            let target = self
+                .available_remote_path(&target_directory, remote_file_name(entry_path)?)
+                .await?;
+            self.client
+                .rename(entry_path, &target)
+                .await
+                .map_err(|error| error.app_error("无法移动远程符号链接"))?;
+            return Ok((1, target));
+        }
+        validate_remote_entry_attributes(&attributes, expected_directory)?;
+        let target = self
+            .available_remote_path(&target_directory, remote_file_name(entry_path)?)
+            .await?;
+        if move_entry {
+            self.client
+                .rename(entry_path, &target)
+                .await
+                .map_err(|error| error.app_error("无法移动远程项目"))?;
+            return Ok((1, target));
+        }
+
+        let mut budget = RemoteTransferBudget {
+            entries: 1,
+            bytes: 0,
+        };
+        let result = async {
+            if expected_directory {
+                self.create_remote_directory(&target).await?;
+                let mut pending = vec![(entry_path.to_string(), target.clone(), 0_usize)];
+                while let Some((source_directory, target_directory, depth)) = pending.pop() {
+                    check_transfer_cancelled(cancellation)?;
+                    if depth >= MAX_REMOTE_TRANSFER_DEPTH {
+                        return Err(AppErrorDto::new(
+                            "ssh.transfer_depth_limit",
+                            "远程目录层级过深",
+                        ));
+                    }
+                    let listing = self.list_directory(&source_directory).await?;
+                    for entry in listing.entries {
+                        check_transfer_cancelled(cancellation)?;
+                        if entry.is_symlink {
+                            return Err(AppErrorDto::new(
+                                "ssh.remote_symlink_unsupported",
+                                "复制目录中包含符号链接，操作已停止",
+                            ));
+                        }
+                        if !entry.is_directory && !remote_permissions_are_regular(entry.permissions)
+                        {
+                            return Err(AppErrorDto::new(
+                                "ssh.remote_entry_unsupported",
+                                "复制目录中包含特殊文件，操作已停止",
+                            ));
+                        }
+                        budget.record_entry()?;
+                        let child_target = join_remote_path(&target_directory, &entry.name);
+                        if entry.is_directory {
+                            self.create_remote_directory(&child_target).await?;
+                            pending.push((entry.entry_ref, child_target, depth + 1));
+                        } else {
+                            self.copy_remote_file(
+                                &entry.entry_ref,
+                                &child_target,
+                                cancellation,
+                                &mut budget,
+                            )
+                            .await?;
+                        }
+                    }
+                }
+            } else {
+                self.copy_remote_file(entry_path, &target, cancellation, &mut budget)
+                    .await?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(error) = result {
+            let cleanup = CancellationToken::new();
+            let _ = self
+                .delete_entry(&target, expected_directory, &cleanup)
+                .await;
+            return Err(error);
+        }
+        Ok((budget.entries, target))
+    }
+
+    pub async fn read_text_file(
+        &mut self,
+        entry_path: &str,
+        cancellation: &CancellationToken,
+    ) -> AppResult<TextFileContent> {
+        validate_canonical_remote_directory_path(
+            remote_parent(entry_path).as_deref().unwrap_or("/"),
+        )?;
+        let attributes = self
+            .client
+            .lstat(entry_path)
+            .await
+            .map_err(|error| error.app_error("无法读取远程文本文件属性"))?;
+        validate_remote_entry_attributes(&attributes, false)?;
+        if attributes
+            .size
+            .is_some_and(|size| size > MAX_REMOTE_TEXT_FILE_BYTES)
+        {
+            return Err(remote_text_too_large());
+        }
+        let bytes = self
+            .read_remote_file_bytes(entry_path, MAX_REMOTE_TEXT_FILE_BYTES, cancellation)
+            .await?;
+        decode_remote_text_file(bytes)
+    }
+
+    pub async fn save_text_file(
+        &mut self,
+        entry_path: &str,
+        content: &str,
+        encoding: TextFileEncoding,
+        expected_revision: &str,
+        cancellation: &CancellationToken,
+    ) -> AppResult<SaveTextFileResponse> {
+        if content.contains('\0') {
+            return Err(AppErrorDto::new(
+                "file.binary_not_supported",
+                "文本内容不能包含二进制空字符",
+            ));
+        }
+        let mut bytes = Vec::with_capacity(content.len().saturating_add(3));
+        if encoding == TextFileEncoding::Utf8Bom {
+            bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
+        }
+        bytes.extend_from_slice(content.as_bytes());
+        if bytes.len() as u64 > MAX_REMOTE_TEXT_FILE_BYTES {
+            return Err(remote_text_too_large());
+        }
+        let current = self.read_text_file(entry_path, cancellation).await?;
+        if current.revision != expected_revision {
+            return Err(AppErrorDto::new(
+                "file.save_conflict",
+                "远程文件已被其他程序修改，请重新打开后再保存",
+            ));
+        }
+        let handle = self
+            .client
+            .open_file(entry_path, SFTP_OPEN_WRITE | SFTP_OPEN_TRUNCATE, 0)
+            .await
+            .map_err(|error| error.app_error("无法打开远程文本文件进行保存"))?;
+        let result = async {
+            for (index, chunk) in bytes.chunks(REMOTE_TRANSFER_CHUNK_BYTES).enumerate() {
+                check_transfer_cancelled(cancellation)?;
+                let offset = u64::try_from(index)
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(REMOTE_TRANSFER_CHUNK_BYTES as u64);
+                self.client
+                    .write_file_chunk(&handle, offset, chunk)
+                    .await
+                    .map_err(|error| error.app_error("无法写入远程文本文件"))?;
+            }
+            Ok(())
+        }
+        .await;
+        let close_result = self.client.close_handle(&handle).await;
+        result?;
+        close_result.map_err(|error| error.app_error("无法完成远程文本文件保存"))?;
+        let saved = self
+            .client
+            .lstat(entry_path)
+            .await
+            .map_err(|error| error.app_error("无法读取保存后的远程文件属性"))?;
+        Ok(SaveTextFileResponse {
+            revision: remote_text_revision(&bytes),
+            modified_at: saved.modified_at.map(remote_modified_at),
+            size_bytes: i64::try_from(bytes.len()).unwrap_or(i64::MAX),
+        })
+    }
+
+    pub async fn available_remote_path(&mut self, parent: &str, name: &str) -> AppResult<String> {
+        validate_canonical_remote_directory_path(parent)?;
+        if !valid_remote_name(name) {
+            return Err(AppErrorDto::new(
+                "ssh.remote_name_invalid",
+                "远程文件名无效",
+            ));
+        }
+        for index in 0..=999_u16 {
+            let candidate_name = numbered_file_name(name, index);
+            let candidate = join_remote_path(parent, &candidate_name);
+            match self.client.lstat(&candidate).await {
+                Err(SftpError::Status(SFTP_STATUS_NO_SUCH_FILE)) => return Ok(candidate),
+                Ok(_) => {}
+                Err(error) => return Err(error.app_error("无法检查远程目标路径")),
+            }
+        }
+        Err(AppErrorDto::new(
+            "ssh.remote_name_conflict",
+            "远程目录中同名项目过多",
+        ))
+    }
+
+    pub async fn prepare_compress_command(
+        &mut self,
+        entry_path: &str,
+        expected_directory: bool,
+    ) -> AppResult<(String, String)> {
+        let parent = remote_parent(entry_path)
+            .ok_or_else(|| AppErrorDto::new("ssh.remote_path_invalid", "远程项目路径无效"))?;
+        validate_canonical_remote_directory_path(&parent)?;
+        let name = remote_file_name(entry_path)?;
+        let attributes = self
+            .client
+            .lstat(entry_path)
+            .await
+            .map_err(|error| error.app_error("无法读取远程项目属性"))?;
+        validate_remote_entry_attributes(&attributes, expected_directory)?;
+        let output_path = self
+            .available_remote_path(&parent, &format!("{name}.tar.gz"))
+            .await?;
+        let command = format!(
+            "tar -czf {} -C {} -- {}",
+            shell_single_quote(&output_path),
+            shell_single_quote(&parent),
+            shell_single_quote(name),
+        );
+        Ok((command, output_path))
+    }
+
+    pub async fn prepare_extract_command(
+        &mut self,
+        entry_path: &str,
+        expected_directory: bool,
+    ) -> AppResult<(String, String)> {
+        if expected_directory {
+            return Err(AppErrorDto::new(
+                "ssh.archive_invalid",
+                "请选择压缩文件进行解压",
+            ));
+        }
+        let parent = remote_parent(entry_path)
+            .ok_or_else(|| AppErrorDto::new("ssh.remote_path_invalid", "远程项目路径无效"))?;
+        validate_canonical_remote_directory_path(&parent)?;
+        let name = remote_file_name(entry_path)?;
+        let attributes = self
+            .client
+            .lstat(entry_path)
+            .await
+            .map_err(|error| error.app_error("无法读取远程压缩文件属性"))?;
+        validate_remote_entry_attributes(&attributes, false)?;
+        let (stem, format) = extraction_format(name)?;
+        let output_path = self.available_remote_path(&parent, stem).await?;
+        let extraction = archive_extraction_command(format, entry_path, &output_path);
+        let command = format!(
+            "mkdir -- {target} && ( {extraction} ) || ( rmdir -- {target} 2>/dev/null; exit 1 )",
+            target = shell_single_quote(&output_path),
+        );
+        Ok((command, output_path))
+    }
+
+    async fn ensure_path_missing(&mut self, path: &str) -> AppResult<()> {
+        match self.client.lstat(path).await {
+            Err(SftpError::Status(SFTP_STATUS_NO_SUCH_FILE)) => Ok(()),
+            Ok(_) => Err(AppErrorDto::new(
+                "ssh.remote_name_conflict",
+                "远程目录中已存在同名项目",
+            )),
+            Err(error) => Err(error.app_error("无法检查远程目标路径")),
+        }
+    }
+
+    async fn copy_remote_file(
+        &mut self,
+        source: &str,
+        target: &str,
+        cancellation: &CancellationToken,
+        budget: &mut RemoteTransferBudget,
+    ) -> AppResult<()> {
+        let source_handle = self
+            .client
+            .open_file(source, SFTP_OPEN_READ, 0)
+            .await
+            .map_err(|error| error.app_error("无法打开远程源文件"))?;
+        let parent = remote_parent(target)
+            .ok_or_else(|| AppErrorDto::new("ssh.remote_path_invalid", "远程目标路径无效"))?;
+        let temporary = join_remote_path(
+            &parent,
+            &format!(".tools-desktop-copy-{}", uuid::Uuid::new_v4().simple()),
+        );
+        let target_handle_result = self
+            .client
+            .open_file(
+                &temporary,
+                SFTP_OPEN_WRITE | SFTP_OPEN_CREATE | SFTP_OPEN_TRUNCATE | SFTP_OPEN_EXCLUSIVE,
+                0o644,
+            )
+            .await;
+        let target_handle = match target_handle_result {
+            Ok(handle) => handle,
+            Err(error) => {
+                let _ = self.client.close_handle(&source_handle).await;
+                return Err(error.app_error("无法创建远程目标文件"));
+            }
+        };
+        let result = async {
+            let mut offset = 0_u64;
+            loop {
+                check_transfer_cancelled(cancellation)?;
+                let Some(data) = self
+                    .client
+                    .read_file_chunk(&source_handle, offset, REMOTE_TRANSFER_CHUNK_BYTES as u32)
+                    .await
+                    .map_err(|error| error.app_error("读取远程源文件失败"))?
+                else {
+                    break;
+                };
+                if data.is_empty() {
+                    return Err(AppErrorDto::new(
+                        "ssh.sftp_failed",
+                        "远程源文件返回了无效数据",
+                    ));
+                }
+                budget.record_bytes(data.len() as u64)?;
+                self.client
+                    .write_file_chunk(&target_handle, offset, &data)
+                    .await
+                    .map_err(|error| error.app_error("写入远程目标文件失败"))?;
+                offset = offset.saturating_add(data.len() as u64);
+            }
+            Ok(())
+        }
+        .await;
+        let source_close = self.client.close_handle(&source_handle).await;
+        let target_close = self.client.close_handle(&target_handle).await;
+        if let Err(error) = result {
+            let _ = self.client.remove_file(&temporary).await;
+            return Err(error);
+        }
+        if let Err(error) = source_close {
+            let _ = self.client.remove_file(&temporary).await;
+            return Err(error.app_error("无法关闭远程源文件"));
+        }
+        if let Err(error) = target_close {
+            let _ = self.client.remove_file(&temporary).await;
+            return Err(error.app_error("无法关闭远程目标文件"));
+        }
+        if let Err(error) = self.client.rename(&temporary, target).await {
+            let _ = self.client.remove_file(&temporary).await;
+            return Err(error.app_error("无法完成远程文件复制"));
+        }
+        Ok(())
+    }
+
+    async fn read_remote_file_bytes(
+        &mut self,
+        path: &str,
+        limit: u64,
+        cancellation: &CancellationToken,
+    ) -> AppResult<Vec<u8>> {
+        let handle = self
+            .client
+            .open_file(path, SFTP_OPEN_READ, 0)
+            .await
+            .map_err(|error| error.app_error("无法打开远程文本文件"))?;
+        let result = async {
+            let mut bytes = Vec::new();
+            let mut offset = 0_u64;
+            loop {
+                check_transfer_cancelled(cancellation)?;
+                let Some(data) = self
+                    .client
+                    .read_file_chunk(&handle, offset, REMOTE_TRANSFER_CHUNK_BYTES as u32)
+                    .await
+                    .map_err(|error| error.app_error("无法读取远程文本文件"))?
+                else {
+                    break;
+                };
+                if data.is_empty() {
+                    return Err(AppErrorDto::new(
+                        "ssh.sftp_failed",
+                        "远程文本文件返回了无效数据",
+                    ));
+                }
+                if offset.saturating_add(data.len() as u64) > limit {
+                    return Err(remote_text_too_large());
+                }
+                bytes.extend_from_slice(&data);
+                offset = offset.saturating_add(data.len() as u64);
+            }
+            Ok(bytes)
+        }
+        .await;
+        let close_result = self.client.close_handle(&handle).await;
+        let bytes = result?;
+        close_result.map_err(|error| error.app_error("无法关闭远程文本文件"))?;
+        Ok(bytes)
+    }
+
+    async fn create_remote_directory(&mut self, path: &str) -> AppResult<()> {
+        validate_remote_path(path, true)?;
+        self.client
+            .create_directory(path)
+            .await
+            .map_err(|error| error.app_error("无法创建远程目录"))
+    }
+
+    async fn download_file(
+        &mut self,
+        remote_path: &str,
+        local_path: &Path,
+        cancellation: &CancellationToken,
+        budget: &mut RemoteTransferBudget,
+    ) -> AppResult<()> {
+        validate_remote_path(remote_path, true)?;
+        let temporary = temporary_local_path(local_path);
+        let handle = self
+            .client
+            .open_file(remote_path, SFTP_OPEN_READ, 0)
+            .await
+            .map_err(|error| error.app_error("无法打开远程文件"))?;
+        let result = async {
+            let mut file = tokio::fs::File::create(&temporary)
+                .await
+                .map_err(|_| AppErrorDto::new("ssh.local_create_failed", "无法创建本地文件"))?;
+            let mut offset = 0_u64;
+            loop {
+                check_transfer_cancelled(cancellation)?;
+                let Some(data) = self
+                    .client
+                    .read_file_chunk(&handle, offset, REMOTE_TRANSFER_CHUNK_BYTES as u32)
+                    .await
+                    .map_err(|error| error.app_error("读取远程文件失败"))?
+                else {
+                    break;
+                };
+                if data.is_empty() {
+                    return Err(AppErrorDto::new(
+                        "ssh.sftp_failed",
+                        "远程文件返回了无效数据",
+                    ));
+                }
+                budget.record_bytes(data.len() as u64)?;
+                file.write_all(&data)
+                    .await
+                    .map_err(|_| AppErrorDto::new("ssh.local_write_failed", "写入本地文件失败"))?;
+                offset = offset.saturating_add(data.len() as u64);
+            }
+            file.flush()
+                .await
+                .map_err(|_| AppErrorDto::new("ssh.local_write_failed", "写入本地文件失败"))?;
+            Ok(())
+        }
+        .await;
+        let close_result = self.client.close_handle(&handle).await;
+        if let Err(error) = result {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            return Err(error);
+        }
+        close_result.map_err(|error| error.app_error("无法关闭远程文件"))?;
+        tokio::fs::rename(&temporary, local_path)
+            .await
+            .map_err(|_| AppErrorDto::new("ssh.local_write_failed", "无法完成本地文件保存"))
+    }
+
+    async fn upload_file(
+        &mut self,
+        local_path: &Path,
+        remote_path: &str,
+        cancellation: &CancellationToken,
+        budget: &mut RemoteTransferBudget,
+    ) -> AppResult<()> {
+        validate_remote_path(remote_path, true)?;
+        let metadata = tokio::fs::symlink_metadata(local_path)
+            .await
+            .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "无法读取本地文件"))?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err(AppErrorDto::new(
+                "ssh.local_entry_unsupported",
+                "所选项目不是普通文件",
+            ));
+        }
+        budget.record_bytes(metadata.len())?;
+        let parent = remote_parent(remote_path)
+            .ok_or_else(|| AppErrorDto::new("ssh.remote_path_invalid", "远程目标路径无效"))?;
+        let temporary = join_remote_path(
+            &parent,
+            &format!(".tools-desktop-upload-{}", uuid::Uuid::new_v4().simple()),
+        );
+        let handle = self
+            .client
+            .open_file(
+                &temporary,
+                SFTP_OPEN_WRITE | SFTP_OPEN_CREATE | SFTP_OPEN_TRUNCATE,
+                0o644,
+            )
+            .await
+            .map_err(|error| error.app_error("无法创建远程文件"))?;
+        let result = async {
+            let mut file = tokio::fs::File::open(local_path)
+                .await
+                .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "无法读取本地文件"))?;
+            let mut buffer = vec![0_u8; REMOTE_TRANSFER_CHUNK_BYTES];
+            let mut offset = 0_u64;
+            loop {
+                check_transfer_cancelled(cancellation)?;
+                let count = file
+                    .read(&mut buffer)
+                    .await
+                    .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "读取本地文件失败"))?;
+                if count == 0 {
+                    break;
+                }
+                self.client
+                    .write_file_chunk(&handle, offset, &buffer[..count])
+                    .await
+                    .map_err(|error| error.app_error("写入远程文件失败"))?;
+                offset = offset.saturating_add(count as u64);
+            }
+            Ok(())
+        }
+        .await;
+        let close_result = self.client.close_handle(&handle).await;
+        if let Err(error) = result {
+            let _ = self.client.remove_file(&temporary).await;
+            return Err(error);
+        }
+        close_result.map_err(|error| error.app_error("无法关闭远程文件"))?;
+        self.client
+            .rename(&temporary, remote_path)
+            .await
+            .map_err(|error| error.app_error("无法完成远程文件上传"))
+    }
+
     async fn write_private_file(&mut self, path: &str, data: &[u8]) -> AppResult<()> {
         validate_remote_path(path, true)?;
         self.client
@@ -816,6 +1912,261 @@ impl SshRemoteFiles {
 
     async fn close(&mut self) {
         self.client.close().await;
+    }
+}
+
+fn check_transfer_cancelled(cancellation: &CancellationToken) -> AppResult<()> {
+    if cancellation.is_cancelled() {
+        Err(AppErrorDto::new("ssh.transfer_cancelled", "文件传输已取消"))
+    } else {
+        Ok(())
+    }
+}
+
+fn remote_permissions_are_regular(permissions: Option<u32>) -> bool {
+    permissions.is_none_or(|value| value & SFTP_MODE_TYPE_MASK == SFTP_MODE_REGULAR)
+}
+
+fn validate_remote_child_name(name: &str) -> AppResult<()> {
+    if valid_remote_name(name) {
+        Ok(())
+    } else {
+        Err(AppErrorDto::new(
+            "ssh.remote_name_invalid",
+            "远程项目名称无效",
+        ))
+    }
+}
+
+fn remote_text_too_large() -> AppErrorDto {
+    AppErrorDto::new("file.text_too_large", "文本编辑器仅支持不超过 4MB 的文件")
+}
+
+fn remote_text_revision(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn decode_remote_text_file(bytes: Vec<u8>) -> AppResult<TextFileContent> {
+    let revision = remote_text_revision(&bytes);
+    let (encoding, content_bytes) = if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+        (TextFileEncoding::Utf8Bom, &bytes[3..])
+    } else {
+        (TextFileEncoding::Utf8, bytes.as_slice())
+    };
+    if content_bytes.contains(&0) {
+        return Err(AppErrorDto::new(
+            "file.binary_not_supported",
+            "该文件包含二进制内容，无法使用文本编辑器打开",
+        ));
+    }
+    let content = String::from_utf8(content_bytes.to_vec()).map_err(|_| {
+        AppErrorDto::new("file.encoding_not_supported", "当前仅支持 UTF-8 文本文件")
+    })?;
+    Ok(TextFileContent {
+        content,
+        encoding,
+        revision,
+    })
+}
+
+fn remote_modified_at(seconds: u32) -> String {
+    chrono::DateTime::<chrono::Utc>::from(
+        std::time::UNIX_EPOCH + Duration::from_secs(u64::from(seconds)),
+    )
+    .to_rfc3339()
+}
+
+fn validate_remote_entry_attributes(
+    attributes: &SftpAttributes,
+    expected_directory: bool,
+) -> AppResult<()> {
+    if attributes.is_symlink() {
+        return Err(AppErrorDto::new(
+            "ssh.remote_symlink_unsupported",
+            "不支持传输远程符号链接",
+        ));
+    }
+    if attributes.is_directory() != expected_directory {
+        return Err(AppErrorDto::new(
+            "ssh.remote_entry_changed",
+            "远程项目类型已变化，请刷新后重试",
+        ));
+    }
+    if !expected_directory && !attributes.is_regular_file() {
+        return Err(AppErrorDto::new(
+            "ssh.remote_entry_unsupported",
+            "不支持操作远程特殊文件",
+        ));
+    }
+    Ok(())
+}
+
+async fn validate_local_directory(path: &Path) -> AppResult<PathBuf> {
+    let metadata = tokio::fs::symlink_metadata(path)
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.local_path_invalid", "所选本地保存目录无效"))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(AppErrorDto::new(
+            "ssh.local_path_invalid",
+            "所选本地保存位置不是普通目录",
+        ));
+    }
+    tokio::fs::canonicalize(path)
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.local_path_invalid", "无法解析本地保存目录"))
+}
+
+async fn available_local_path(parent: &Path, name: &str) -> AppResult<PathBuf> {
+    for index in 0..=999_u16 {
+        let candidate = parent.join(numbered_file_name(name, index));
+        match tokio::fs::symlink_metadata(&candidate).await {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+            Ok(_) => {}
+            Err(_) => {
+                return Err(AppErrorDto::new(
+                    "ssh.local_path_invalid",
+                    "无法检查本地保存位置",
+                ));
+            }
+        }
+    }
+    Err(AppErrorDto::new(
+        "ssh.local_name_conflict",
+        "本地保存目录中同名项目过多",
+    ))
+}
+
+fn temporary_local_path(target: &Path) -> PathBuf {
+    let name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("download");
+    target.with_file_name(format!(
+        ".{name}.tools-desktop-{}.part",
+        uuid::Uuid::new_v4().simple()
+    ))
+}
+
+fn local_file_name(path: &Path) -> AppResult<&str> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            AppErrorDto::new(
+                "ssh.local_name_invalid",
+                "本地文件名不是有效的 Unicode 文本",
+            )
+        })?;
+    if valid_remote_name(name) {
+        Ok(name)
+    } else {
+        Err(AppErrorDto::new(
+            "ssh.local_name_invalid",
+            "本地文件名不能用于远程上传",
+        ))
+    }
+}
+
+fn validate_local_file_name(name: &str) -> AppResult<()> {
+    let windows_reserved = [
+        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    ];
+    let base = name.split('.').next().unwrap_or("").to_ascii_lowercase();
+    let valid = valid_remote_name(name)
+        && !name.contains(['\\', ':'])
+        && !name.ends_with(['.', ' '])
+        && !windows_reserved.contains(&base.as_str());
+    if valid {
+        Ok(())
+    } else {
+        Err(AppErrorDto::new(
+            "ssh.local_name_invalid",
+            "远程文件名不能安全地保存到本地",
+        ))
+    }
+}
+
+fn remote_file_name(path: &str) -> AppResult<&str> {
+    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    if valid_remote_name(name) {
+        Ok(name)
+    } else {
+        Err(AppErrorDto::new(
+            "ssh.remote_path_invalid",
+            "远程项目路径无效",
+        ))
+    }
+}
+
+fn numbered_file_name(name: &str, index: u16) -> String {
+    if index == 0 {
+        return name.to_string();
+    }
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => {
+            (stem, Some(extension))
+        }
+        _ => (name, None),
+    };
+    match extension {
+        Some(extension) => format!("{stem} ({index}).{extension}"),
+        None => format!("{stem} ({index})"),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ArchiveFormat {
+    Tar,
+    TarGzip,
+    TarBzip2,
+    TarXz,
+    Zip,
+}
+
+fn extraction_format(name: &str) -> AppResult<(&str, ArchiveFormat)> {
+    let lower = name.to_ascii_lowercase();
+    for (suffix, format) in [
+        (".tar.gz", ArchiveFormat::TarGzip),
+        (".tgz", ArchiveFormat::TarGzip),
+        (".tar.bz2", ArchiveFormat::TarBzip2),
+        (".tbz2", ArchiveFormat::TarBzip2),
+        (".tar.xz", ArchiveFormat::TarXz),
+        (".txz", ArchiveFormat::TarXz),
+        (".tar", ArchiveFormat::Tar),
+        (".zip", ArchiveFormat::Zip),
+    ] {
+        if lower.ends_with(suffix) {
+            let stem_length = name.len().saturating_sub(suffix.len());
+            let stem = &name[..stem_length];
+            if valid_remote_name(stem) {
+                return Ok((stem, format));
+            }
+        }
+    }
+    Err(AppErrorDto::new(
+        "ssh.archive_format_unsupported",
+        "仅支持 zip、tar、tar.gz、tar.bz2 和 tar.xz 压缩文件",
+    ))
+}
+
+fn archive_extraction_command(format: ArchiveFormat, archive: &str, target: &str) -> String {
+    let archive = shell_single_quote(archive);
+    let target = shell_single_quote(target);
+    match format {
+        ArchiveFormat::Zip => format!("unzip -q -n -- {archive} -d {target}"),
+        ArchiveFormat::Tar => {
+            format!("tar --no-same-owner --no-same-permissions -xf {archive} -C {target}")
+        }
+        ArchiveFormat::TarGzip => {
+            format!("tar --no-same-owner --no-same-permissions -xzf {archive} -C {target}")
+        }
+        ArchiveFormat::TarBzip2 => {
+            format!("tar --no-same-owner --no-same-permissions -xjf {archive} -C {target}")
+        }
+        ArchiveFormat::TarXz => {
+            format!("tar --no-same-owner --no-same-permissions -xJf {archive} -C {target}")
+        }
     }
 }
 
@@ -890,6 +2241,462 @@ pub fn bash_change_directory_input(path: &str) -> AppResult<Vec<u8>> {
     Ok(format!("builtin cd -- {}\r", shell_single_quote(path)).into_bytes())
 }
 
+async fn open_exec_stream(
+    session: &SharedSshSession,
+    command: &str,
+    cancellation: &CancellationToken,
+) -> AppResult<ChannelStream<client::Msg>> {
+    if command.is_empty() || command.len() > 16 * 1024 || command.chars().any(|value| value == '\0')
+    {
+        return Err(AppErrorDto::new("ssh.command_invalid", "远程文件命令无效"));
+    }
+    let mut channel = session
+        .channel_open_session()
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.exec_unavailable", "服务器拒绝创建远程文件命令通道"))?;
+    channel
+        .exec(true, command.as_bytes())
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.exec_unavailable", "服务器拒绝执行远程文件命令"))?;
+    wait_for_channel_success(
+        &mut channel,
+        tokio::time::Instant::now() + Duration::from_secs(10),
+        cancellation,
+        AppErrorDto::new("ssh.exec_unavailable", "服务器拒绝执行远程文件命令"),
+    )
+    .await?;
+    Ok(channel.into_stream())
+}
+
+pub(crate) async fn execute_remote_command(
+    session: &SharedSshSession,
+    command: &str,
+    cancellation: &CancellationToken,
+) -> AppResult<()> {
+    if command.is_empty() || command.len() > 16 * 1024 || command.chars().any(|value| value == '\0')
+    {
+        return Err(AppErrorDto::new("ssh.command_invalid", "远程文件命令无效"));
+    }
+    let mut channel = session
+        .channel_open_session()
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.exec_unavailable", "服务器拒绝创建远程文件命令通道"))?;
+    channel
+        .exec(true, command.as_bytes())
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.exec_unavailable", "服务器拒绝执行远程文件命令"))?;
+    wait_for_channel_success(
+        &mut channel,
+        tokio::time::Instant::now() + Duration::from_secs(10),
+        cancellation,
+        AppErrorDto::new("ssh.exec_unavailable", "服务器拒绝执行远程文件命令"),
+    )
+    .await?;
+    let _ = channel.eof().await;
+    let mut exit_status = None;
+    let mut output_bytes = 0_usize;
+    loop {
+        let message = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => {
+                let _ = channel.close().await;
+                return Err(AppErrorDto::new("ssh.transfer_cancelled", "远程文件操作已取消"));
+            }
+            message = channel.wait() => message,
+        };
+        match message {
+            Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                output_bytes = output_bytes.saturating_add(data.len());
+                if output_bytes > 64 * 1024 {
+                    let _ = channel.close().await;
+                    return Err(AppErrorDto::new(
+                        "ssh.command_output_limit",
+                        "远程文件命令输出过多",
+                    ));
+                }
+            }
+            Some(ChannelMsg::ExitStatus {
+                exit_status: status,
+            }) => exit_status = Some(status),
+            Some(ChannelMsg::Eof | ChannelMsg::Close) | None => break,
+            Some(_) => {}
+        }
+    }
+    if exit_status == Some(0) {
+        Ok(())
+    } else {
+        Err(AppErrorDto::new(
+            "ssh.command_failed",
+            "远程文件命令执行失败",
+        ))
+    }
+}
+
+pub(crate) async fn scp_download_entry(
+    session: &SharedSshSession,
+    remote_path: &str,
+    expected_directory: bool,
+    local_parent: &Path,
+    cancellation: &CancellationToken,
+) -> AppResult<PathBuf> {
+    validate_remote_path(remote_path, true)?;
+    validate_canonical_remote_directory_path(remote_parent(remote_path).as_deref().unwrap_or("/"))?;
+    let name = remote_file_name(remote_path)?;
+    validate_local_file_name(name)?;
+    let local_parent = validate_local_directory(local_parent).await?;
+    let target = available_local_path(&local_parent, name).await?;
+    let command = format!(
+        "scp -f {}-- {}",
+        if expected_directory { "-r " } else { "" },
+        shell_single_quote(remote_path)
+    );
+    let mut stream = open_exec_stream(session, &command, cancellation).await?;
+    stream
+        .write_all(&[0])
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.scp_failed", "无法启动 SCP 下载"))?;
+
+    let mut budget = RemoteTransferBudget {
+        entries: 0,
+        bytes: 0,
+    };
+    let result = async {
+        let record = read_scp_record(&mut stream).await?;
+        let record_matches = match &record {
+            ScpRecord::File {
+                name: server_name, ..
+            } => !expected_directory && server_name == name,
+            ScpRecord::Directory { name: server_name } => expected_directory && server_name == name,
+            ScpRecord::End => false,
+        };
+        if !record_matches {
+            return Err(AppErrorDto::new(
+                "ssh.scp_entry_changed",
+                "SCP 下载项目类型或名称已变化，请刷新后重试",
+            ));
+        }
+        receive_scp_record(
+            &mut stream,
+            &local_parent,
+            record,
+            Some(target.clone()),
+            &mut budget,
+            cancellation,
+            0,
+        )
+        .await
+    }
+    .await;
+    let _ = stream.shutdown().await;
+    if let Err(error) = result {
+        if expected_directory {
+            let _ = tokio::fs::remove_dir_all(&target).await;
+        } else {
+            let _ = tokio::fs::remove_file(&target).await;
+        }
+        return Err(error);
+    }
+    Ok(target)
+}
+
+enum ScpRecord {
+    File { name: String, size: u64 },
+    Directory { name: String },
+    End,
+}
+
+fn receive_scp_record<'a, S>(
+    stream: &'a mut S,
+    parent: &'a Path,
+    record: ScpRecord,
+    target_override: Option<PathBuf>,
+    budget: &'a mut RemoteTransferBudget,
+    cancellation: &'a CancellationToken,
+    depth: usize,
+) -> Pin<Box<dyn Future<Output = AppResult<PathBuf>> + Send + 'a>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'a,
+{
+    Box::pin(async move {
+        if depth > MAX_REMOTE_TRANSFER_DEPTH {
+            return Err(AppErrorDto::new(
+                "ssh.transfer_depth_limit",
+                "远程目录层级过深",
+            ));
+        }
+        check_transfer_cancelled(cancellation)?;
+        let (name, size, is_directory) = match record {
+            ScpRecord::File { name, size } => (name, Some(size), false),
+            ScpRecord::Directory { name } => (name, None, true),
+            ScpRecord::End => {
+                return Err(AppErrorDto::new("ssh.scp_protocol", "SCP 目录响应无效"));
+            }
+        };
+        budget.record_entry()?;
+        if let Some(size) = size {
+            budget.record_bytes(size)?;
+        }
+        let target = target_override.unwrap_or_else(|| parent.join(&name));
+        if target.parent() != Some(parent) {
+            return Err(AppErrorDto::new(
+                "ssh.local_path_invalid",
+                "SCP 下载目标路径无效",
+            ));
+        }
+        match tokio::fs::symlink_metadata(&target).await {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(AppErrorDto::new(
+                    "ssh.scp_protocol",
+                    "SCP 下载包含重复项目名",
+                ));
+            }
+            Err(_) => {
+                return Err(AppErrorDto::new(
+                    "ssh.local_path_invalid",
+                    "无法检查本地保存位置",
+                ));
+            }
+        }
+
+        if is_directory {
+            tokio::fs::create_dir(&target)
+                .await
+                .map_err(|_| AppErrorDto::new("ssh.local_create_failed", "无法创建本地目录"))?;
+            if let Err(error) = write_scp_ack(stream).await {
+                let _ = tokio::fs::remove_dir(&target).await;
+                return Err(error);
+            }
+            loop {
+                check_transfer_cancelled(cancellation)?;
+                let child = read_scp_record(stream).await?;
+                if matches!(&child, ScpRecord::End) {
+                    write_scp_ack(stream).await?;
+                    break;
+                }
+                receive_scp_record(
+                    stream,
+                    &target,
+                    child,
+                    None,
+                    budget,
+                    cancellation,
+                    depth + 1,
+                )
+                .await?;
+            }
+            return Ok(target);
+        }
+
+        let size = size.unwrap_or(0);
+        let temporary = temporary_local_path(&target);
+        write_scp_ack(stream).await?;
+        let result = async {
+            let mut file = tokio::fs::File::create(&temporary)
+                .await
+                .map_err(|_| AppErrorDto::new("ssh.local_create_failed", "无法创建本地文件"))?;
+            let mut remaining = size;
+            let mut buffer = vec![0_u8; REMOTE_TRANSFER_CHUNK_BYTES];
+            while remaining > 0 {
+                check_transfer_cancelled(cancellation)?;
+                let count =
+                    usize::try_from(remaining.min(buffer.len() as u64)).unwrap_or(buffer.len());
+                stream
+                    .read_exact(&mut buffer[..count])
+                    .await
+                    .map_err(|_| AppErrorDto::new("ssh.scp_failed", "SCP 文件数据不完整"))?;
+                file.write_all(&buffer[..count])
+                    .await
+                    .map_err(|_| AppErrorDto::new("ssh.local_write_failed", "写入本地文件失败"))?;
+                remaining -= count as u64;
+            }
+            let mut terminator = [0_u8; 1];
+            stream
+                .read_exact(&mut terminator)
+                .await
+                .map_err(|_| AppErrorDto::new("ssh.scp_failed", "SCP 下载未正常结束"))?;
+            if terminator[0] != 0 {
+                return Err(AppErrorDto::new(
+                    "ssh.scp_failed",
+                    "远程服务器报告 SCP 下载失败",
+                ));
+            }
+            file.flush()
+                .await
+                .map_err(|_| AppErrorDto::new("ssh.local_write_failed", "写入本地文件失败"))?;
+            write_scp_ack(stream).await?;
+            tokio::fs::rename(&temporary, &target)
+                .await
+                .map_err(|_| AppErrorDto::new("ssh.local_write_failed", "无法完成本地文件保存"))?;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = result {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            return Err(error);
+        }
+        Ok(target)
+    })
+}
+
+pub(crate) async fn scp_upload_file(
+    session: &SharedSshSession,
+    local_path: &Path,
+    remote_path: &str,
+    cancellation: &CancellationToken,
+) -> AppResult<()> {
+    validate_remote_path(remote_path, true)?;
+    let metadata = tokio::fs::symlink_metadata(local_path)
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "无法读取所选本地文件"))?;
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() > MAX_REMOTE_TRANSFER_BYTES
+    {
+        return Err(AppErrorDto::new(
+            "ssh.local_entry_unsupported",
+            "所选项目不是可上传的普通文件",
+        ));
+    }
+    let remote_parent = remote_parent(remote_path)
+        .ok_or_else(|| AppErrorDto::new("ssh.remote_path_invalid", "远程目标路径无效"))?;
+    let remote_name = remote_file_name(remote_path)?;
+    let command = format!("scp -t -- {}", shell_single_quote(&remote_parent));
+    let mut stream = open_exec_stream(session, &command, cancellation).await?;
+    read_scp_ack(&mut stream).await?;
+    let header = format!("C0644 {} {remote_name}\n", metadata.len());
+    stream
+        .write_all(header.as_bytes())
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.scp_failed", "无法发送 SCP 文件信息"))?;
+    read_scp_ack(&mut stream).await?;
+    let mut file = tokio::fs::File::open(local_path)
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "无法读取所选本地文件"))?;
+    let mut buffer = vec![0_u8; REMOTE_TRANSFER_CHUNK_BYTES];
+    loop {
+        check_transfer_cancelled(cancellation)?;
+        let count = file
+            .read(&mut buffer)
+            .await
+            .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "读取本地文件失败"))?;
+        if count == 0 {
+            break;
+        }
+        stream
+            .write_all(&buffer[..count])
+            .await
+            .map_err(|_| AppErrorDto::new("ssh.scp_failed", "写入 SCP 文件数据失败"))?;
+    }
+    stream
+        .write_all(&[0])
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.scp_failed", "无法结束 SCP 文件上传"))?;
+    read_scp_ack(&mut stream).await?;
+    let _ = stream.shutdown().await;
+    Ok(())
+}
+
+async fn read_scp_line<S: AsyncRead + Unpin>(stream: &mut S) -> AppResult<Vec<u8>> {
+    let mut line = Vec::new();
+    while line.len() < MAX_SCP_LINE_BYTES {
+        let mut byte = [0_u8; 1];
+        stream
+            .read_exact(&mut byte)
+            .await
+            .map_err(|_| AppErrorDto::new("ssh.scp_failed", "SCP 连接意外关闭"))?;
+        line.push(byte[0]);
+        if byte[0] == b'\n' {
+            return Ok(line);
+        }
+    }
+    Err(AppErrorDto::new("ssh.scp_protocol", "SCP 响应行过长"))
+}
+
+async fn write_scp_ack<S: AsyncWrite + Unpin>(stream: &mut S) -> AppResult<()> {
+    stream
+        .write_all(&[0])
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.scp_failed", "SCP 下载握手失败"))
+}
+
+async fn read_scp_record<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+) -> AppResult<ScpRecord> {
+    loop {
+        let line = read_scp_line(stream).await?;
+        match line.first().copied() {
+            Some(b'T') => {
+                write_scp_ack(stream).await?;
+            }
+            Some(1 | 2) => {
+                return Err(AppErrorDto::new(
+                    "ssh.scp_failed",
+                    "远程服务器拒绝 SCP 下载",
+                ));
+            }
+            Some(b'E') if line == b"E\n" => return Ok(ScpRecord::End),
+            Some(kind @ (b'C' | b'D')) => {
+                let header = std::str::from_utf8(&line[1..])
+                    .map_err(|_| AppErrorDto::new("ssh.scp_protocol", "SCP 下载响应无效"))?;
+                let mut parts = header.trim_end_matches('\n').splitn(3, ' ');
+                let mode = parts.next().unwrap_or_default();
+                let size = parts
+                    .next()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .ok_or_else(|| AppErrorDto::new("ssh.scp_protocol", "SCP 项目大小无效"))?;
+                let name = parts
+                    .next()
+                    .ok_or_else(|| AppErrorDto::new("ssh.scp_protocol", "SCP 项目名无效"))?;
+                if mode.len() != 4 || !mode.bytes().all(|value| matches!(value, b'0'..=b'7')) {
+                    return Err(AppErrorDto::new("ssh.scp_protocol", "SCP 项目权限信息无效"));
+                }
+                validate_local_file_name(name)?;
+                if kind == b'D' {
+                    if size != 0 {
+                        return Err(AppErrorDto::new("ssh.scp_protocol", "SCP 目录响应无效"));
+                    }
+                    return Ok(ScpRecord::Directory {
+                        name: name.to_string(),
+                    });
+                }
+                if size > MAX_REMOTE_TRANSFER_BYTES {
+                    return Err(AppErrorDto::new(
+                        "ssh.transfer_size_limit",
+                        "传输内容超过 4 GiB 上限",
+                    ));
+                }
+                return Ok(ScpRecord::File {
+                    name: name.to_string(),
+                    size,
+                });
+            }
+            _ => {
+                return Err(AppErrorDto::new("ssh.scp_protocol", "SCP 下载响应无效"));
+            }
+        }
+    }
+}
+
+async fn read_scp_ack<S: AsyncRead + Unpin>(stream: &mut S) -> AppResult<()> {
+    let mut status = [0_u8; 1];
+    stream
+        .read_exact(&mut status)
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.scp_failed", "SCP 连接意外关闭"))?;
+    match status[0] {
+        0 => Ok(()),
+        1 | 2 => {
+            let _ = read_scp_line(stream).await;
+            Err(AppErrorDto::new(
+                "ssh.scp_failed",
+                "远程服务器报告 SCP 操作失败",
+            ))
+        }
+        _ => Err(AppErrorDto::new("ssh.scp_protocol", "SCP 响应无效")),
+    }
+}
+
 fn remote_bash_integration_script(nonce: &str, initial_cwd: &str) -> String {
     let cwd = shell_single_quote(initial_cwd);
     format!(
@@ -912,7 +2719,7 @@ PS1="${{PS1-}}"'\[\033]633;B;{nonce}\007\]'
 }
 
 pub struct SshShell {
-    session: client::Handle<HostVerifier>,
+    session: SharedSshSession,
     channel: russh::Channel<client::Msg>,
     remote_files: Option<SharedSshRemoteFiles>,
     initial_cwd: Option<String>,
@@ -921,6 +2728,8 @@ pub struct SshShell {
     socket_guard: Option<SocketGuard>,
     released: Arc<tokio::sync::Notify>,
 }
+
+pub(crate) type SharedSshSession = Arc<client::Handle<HostVerifier>>;
 
 async fn wait_for_channel_success(
     channel: &mut russh::Channel<client::Msg>,
@@ -988,6 +2797,10 @@ impl SshShell {
 
     pub fn remote_files(&self) -> Option<SharedSshRemoteFiles> {
         self.remote_files.clone()
+    }
+
+    pub(crate) fn session_handle(&self) -> SharedSshSession {
+        Arc::clone(&self.session)
     }
 
     pub async fn write(&self, data: Vec<u8>) -> AppResult<()> {
@@ -1261,7 +3074,7 @@ pub async fn open_ssh_shell(
     match result {
         Ok((session, channel, remote_files, initial_cwd, integration_nonce, integration_file)) => {
             Ok(SshShell {
-                session,
+                session: Arc::new(session),
                 channel,
                 remote_files,
                 initial_cwd,
@@ -1351,6 +3164,29 @@ mod tests {
     fn key(seed: u8) -> PrivateKey {
         Ed25519Keypair::from_seed(&[seed; 32]).into()
     }
+
+    #[test]
+    fn sftp_attributes_preserve_remote_identity_and_permissions() {
+        let mut payload = Vec::new();
+        put_u32(
+            &mut payload,
+            SFTP_ATTR_SIZE | SFTP_ATTR_UID_GID | SFTP_ATTR_PERMISSIONS | SFTP_ATTR_ACMODTIME,
+        );
+        put_u64(&mut payload, 42);
+        put_u32(&mut payload, 1000);
+        put_u32(&mut payload, 100);
+        put_u32(&mut payload, 0o100750);
+        put_u32(&mut payload, 1_700_000_000);
+        put_u32(&mut payload, 1_700_000_100);
+
+        let attributes = SftpReader::new(&payload).read_attributes().unwrap();
+        assert_eq!(attributes.size, Some(42));
+        assert_eq!(attributes.user_id, Some(1000));
+        assert_eq!(attributes.group_id, Some(100));
+        assert_eq!(attributes.permissions, Some(0o100750));
+        assert_eq!(attributes.modified_at, Some(1_700_000_100));
+    }
+
     #[tokio::test]
     async fn ssh_latency_probe_measures_a_reachable_endpoint_without_authenticating() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1783,6 +3619,118 @@ mod tests {
         assert_eq!(
             String::from_utf8(bash_change_directory_input("/tmp/a'b").unwrap()).unwrap(),
             "builtin cd -- '/tmp/a'\\''b'\r"
+        );
+        assert_eq!(numbered_file_name("report.txt", 2), "report (2).txt");
+        assert_eq!(numbered_file_name("archive", 1), "archive (1)");
+        assert!(validate_local_file_name("report.txt").is_ok());
+        assert!(validate_local_file_name("..\\escape.txt").is_err());
+        assert!(validate_local_file_name("CON.txt").is_err());
+        assert!(matches!(
+            extraction_format("backup.tar.gz"),
+            Ok(("backup", ArchiveFormat::TarGzip))
+        ));
+        assert_eq!(
+            extraction_format("payload.exe").err().unwrap().code,
+            "ssh.archive_format_unsupported"
+        );
+        let command = archive_extraction_command(ArchiveFormat::Zip, "/tmp/a'b.zip", "/tmp/output");
+        assert_eq!(
+            command,
+            "unzip -q -n -- '/tmp/a'\\''b.zip' -d '/tmp/output'"
+        );
+    }
+
+    #[test]
+    fn remote_text_files_preserve_utf8_bom_and_reject_binary_content() {
+        let content = decode_remote_text_file(b"\xef\xbb\xbfhello".to_vec()).unwrap();
+        assert_eq!(content.content, "hello");
+        assert_eq!(content.encoding, TextFileEncoding::Utf8Bom);
+        assert_eq!(content.revision, remote_text_revision(b"\xef\xbb\xbfhello"));
+        assert_eq!(
+            decode_remote_text_file(b"bad\0data".to_vec())
+                .err()
+                .unwrap()
+                .code,
+            "file.binary_not_supported"
+        );
+        assert!(validate_remote_child_name("new file.txt").is_ok());
+        assert!(validate_remote_child_name("../escape").is_err());
+    }
+
+    #[tokio::test]
+    async fn scp_recursive_receiver_writes_a_bounded_directory_tree() {
+        let temporary = tempfile::tempdir().unwrap();
+        let target = temporary.path().join("folder");
+        let (mut receiver, mut sender) = tokio::io::duplex(256);
+        let sender_task = tokio::spawn(async move {
+            let mut ack = [1_u8; 1];
+            sender.write_all(b"D0755 0 folder\n").await.unwrap();
+            sender.read_exact(&mut ack).await.unwrap();
+            assert_eq!(ack, [0]);
+            sender.write_all(b"C0644 5 first.txt\n").await.unwrap();
+            sender.read_exact(&mut ack).await.unwrap();
+            assert_eq!(ack, [0]);
+            sender.write_all(b"hello\0").await.unwrap();
+            sender.read_exact(&mut ack).await.unwrap();
+            assert_eq!(ack, [0]);
+            sender.write_all(b"D0755 0 nested\n").await.unwrap();
+            sender.read_exact(&mut ack).await.unwrap();
+            assert_eq!(ack, [0]);
+            sender.write_all(b"C0644 5 second.txt\n").await.unwrap();
+            sender.read_exact(&mut ack).await.unwrap();
+            assert_eq!(ack, [0]);
+            sender.write_all(b"world\0").await.unwrap();
+            sender.read_exact(&mut ack).await.unwrap();
+            assert_eq!(ack, [0]);
+            sender.write_all(b"E\n").await.unwrap();
+            sender.read_exact(&mut ack).await.unwrap();
+            assert_eq!(ack, [0]);
+            sender.write_all(b"E\n").await.unwrap();
+            sender.read_exact(&mut ack).await.unwrap();
+            assert_eq!(ack, [0]);
+        });
+
+        let record = read_scp_record(&mut receiver).await.unwrap();
+        let mut budget = RemoteTransferBudget {
+            entries: 0,
+            bytes: 0,
+        };
+        let output = receive_scp_record(
+            &mut receiver,
+            temporary.path(),
+            record,
+            Some(target.clone()),
+            &mut budget,
+            &CancellationToken::new(),
+            0,
+        )
+        .await
+        .unwrap();
+        sender_task.await.unwrap();
+
+        assert_eq!(output, target);
+        assert_eq!(budget.entries, 4);
+        assert_eq!(budget.bytes, 10);
+        assert_eq!(
+            tokio::fs::read(target.join("first.txt")).await.unwrap(),
+            b"hello"
+        );
+        assert_eq!(
+            tokio::fs::read(target.join("nested/second.txt"))
+                .await
+                .unwrap(),
+            b"world"
+        );
+    }
+
+    #[tokio::test]
+    async fn scp_receiver_rejects_unsafe_local_names() {
+        let (mut receiver, mut sender) = tokio::io::duplex(64);
+        sender.write_all(b"C0644 1 ..\\escape.txt\n").await.unwrap();
+
+        assert_eq!(
+            read_scp_record(&mut receiver).await.err().unwrap().code,
+            "ssh.local_name_invalid"
         );
     }
 

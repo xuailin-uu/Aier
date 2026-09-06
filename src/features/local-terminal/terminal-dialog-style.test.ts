@@ -80,4 +80,59 @@ describe("通用弹窗操作按钮", () => {
     expect(fileTree).not.toMatch(/粘贴（冲突时保留两份）|粘贴（跳过冲突）|粘贴并替换冲突项|replaceTarget/);
     expect(appStyles).toMatch(/\.file-tree-context-menu__shortcuts \{[^}]*grid-template-columns: repeat\(4, minmax\(0, 1fr\)\);/s);
   });
+
+  it("SSH 文件树菜单提供原生选择器驱动的传输与归档操作", () => {
+    for (const label of ["下载到", "上传文件", "上传文件夹", "SCP下载", "SCP文件上传", "压缩", "解压"]) {
+      expect(fileTree).toContain(label);
+    }
+    expect(fileTree).toContain("commands.downloadRemoteEntry");
+    expect(fileTree).toContain("commands.uploadRemoteFiles");
+    expect(fileTree).toContain("commands.uploadRemoteDirectory");
+    expect(fileTree).toContain("commands.scpDownloadRemoteEntry");
+    expect(fileTree).toContain("commands.scpUploadRemoteFile");
+    expect(fileTree).toContain("commands.compressRemoteEntry");
+    expect(fileTree).toContain("commands.extractRemoteArchive");
+  });
+
+  it("SSH 文件树继承本地右键菜单并使用对应的远程文件操作", () => {
+    for (const label of ["打开", "编辑", "刷新", "重命名", "删除", "复制路径", "新建文件夹", "新建文件"]) {
+      expect(fileTree).toContain(label);
+    }
+    expect(fileTree).toContain('className="file-tree-context-menu__shortcuts"');
+    expect(fileTree).toContain("commands.copyRemoteEntry");
+    expect(fileTree).toContain("commands.moveRemoteEntry");
+    expect(fileTree).toContain("commands.createRemoteEntry");
+    expect(fileTree).toContain("commands.renameRemoteEntry");
+    expect(fileTree).toContain("commands.deleteRemoteEntry");
+    expect(fileTree).toContain("remote ? sessionId : undefined");
+    expect(textEditorDialog).toContain("commands.readRemoteTextFile");
+    expect(textEditorDialog).toContain("commands.saveRemoteTextFile");
+  });
+
+  it("SSH 当前目录操作仅保留在快捷列且删除项位于菜单底部", () => {
+    const contextMenuStart = fileTree.indexOf("const contextContent");
+    const contextMenu = fileTree.slice(contextMenuStart, fileTree.indexOf("const parentCell", contextMenuStart));
+
+    expect(contextMenu).toContain('title={remote ? "设为当前目录" : "在资源管理器中定位"}');
+    expect(contextMenu).toContain("commands.changeTerminalDirectory");
+    expect(contextMenu).not.toContain(">\n            设为当前目录\n");
+    expect(contextMenu.lastIndexOf("destructive")).toBeGreaterThan(contextMenu.lastIndexOf("</ContextMenuSub>"));
+  });
+
+  it("文件树更多菜单支持隐藏文件开关和远程显示列多选", () => {
+    const topMoreMenuStart = fileTree.indexOf('title="更多操作"');
+    const topMoreMenu = fileTree.slice(
+      topMoreMenuStart,
+      fileTree.indexOf('<div className="file-tree__summary"', topMoreMenuStart),
+    );
+    expect(fileTree).toContain("显示隐藏文件");
+    expect(fileTree).toContain("远程显示列");
+    expect(fileTree.match(/DropdownMenuCheckboxItem/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(topMoreMenu).toContain('className="file-tree__visibility-option"');
+    expect(topMoreMenu).not.toMatch(/新建文件|新建目录|粘贴到当前目录/);
+    for (const label of ["名称", "修改时间", "大小", "权限", "用户组"]) {
+      expect(fileTree).toContain(`label: \"${label}\"`);
+    }
+    expect(fileTree).toContain("remoteVisibleColumns.size === 1");
+  });
 });

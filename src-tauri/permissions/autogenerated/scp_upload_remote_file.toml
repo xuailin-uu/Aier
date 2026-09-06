@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scp-upload-remote-file"
+description = "Enables the scp_upload_remote_file command without any pre-configured scope."
+commands.allow = ["scp_upload_remote_file"]
+
+[[permission]]
+identifier = "deny-scp-upload-remote-file"
+description = "Denies the scp_upload_remote_file command without any pre-configured scope."
+commands.deny = ["scp_upload_remote_file"]

@@ -47,6 +47,36 @@ export function summarizeDirectory(entries: DirectoryEntry[]) {
   );
 }
 
+export function isHiddenDirectoryEntry(entry: DirectoryEntry): boolean {
+  return entry.isHidden || entry.name.startsWith(".");
+}
+
+export function formatUnixPermissions(entry: DirectoryEntry): string {
+  if (entry.permissions === null) return "—";
+  const permissions = entry.permissions;
+  const type = entry.isSymlink ? "l" : entry.isDirectory ? "d" : "-";
+  const triplet = (
+    read: number,
+    write: number,
+    execute: number,
+    special: number,
+    specialExecute: string,
+    specialNoExecute: string,
+  ) => `${permissions & read ? "r" : "-"}${permissions & write ? "w" : "-"}${
+    permissions & special
+      ? permissions & execute ? specialExecute : specialNoExecute
+      : permissions & execute ? "x" : "-"
+  }`;
+  return `${type}${triplet(0o400, 0o200, 0o100, 0o4000, "s", "S")}${
+    triplet(0o040, 0o020, 0o010, 0o2000, "s", "S")
+  }${triplet(0o004, 0o002, 0o001, 0o1000, "t", "T")}`;
+}
+
+export function formatUserGroup(entry: DirectoryEntry): string {
+  if (entry.userId === null && entry.groupId === null) return "—";
+  return `${entry.userId ?? "—"}:${entry.groupId ?? "—"}`;
+}
+
 export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return bytes === 0 ? "0B" : "—";
   const units = ["B", "KB", "MB", "GB", "TB"];

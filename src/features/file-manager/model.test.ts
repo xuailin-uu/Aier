@@ -45,9 +45,9 @@ describe("file manager model", () => {
 
   it("sorts files without mutating the directory-first source list", () => {
     const entries = [
-      { entryRef: "small", name: "small.txt", displayPath: "C:\\small.txt", isDirectory: false, isSymlink: false, sizeBytes: 10, modifiedAt: "2026-01-01T00:00:00Z" },
-      { entryRef: "folder", name: "Folder", displayPath: "C:\\Folder", isDirectory: true, isSymlink: false, sizeBytes: null, modifiedAt: "2025-01-01T00:00:00Z" },
-      { entryRef: "large", name: "large.txt", displayPath: "C:\\large.txt", isDirectory: false, isSymlink: false, sizeBytes: 20, modifiedAt: "2026-02-01T00:00:00Z" },
+      { entryRef: "small", name: "small.txt", displayPath: "C:\\small.txt", isDirectory: false, isSymlink: false, isHidden: false, sizeBytes: 10, modifiedAt: "2026-01-01T00:00:00Z", permissions: null, userId: null, groupId: null },
+      { entryRef: "folder", name: "Folder", displayPath: "C:\\Folder", isDirectory: true, isSymlink: false, isHidden: false, sizeBytes: null, modifiedAt: "2025-01-01T00:00:00Z", permissions: null, userId: null, groupId: null },
+      { entryRef: "large", name: "large.txt", displayPath: "C:\\large.txt", isDirectory: false, isSymlink: false, isHidden: false, sizeBytes: 20, modifiedAt: "2026-02-01T00:00:00Z", permissions: null, userId: null, groupId: null },
     ];
 
     expect(sortFileEntries(entries, "sizeDesc").map((entry) => entry.entryRef)).toEqual([

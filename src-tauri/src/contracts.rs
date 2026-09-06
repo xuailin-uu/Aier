@@ -342,6 +342,79 @@ pub struct ResolveRemoteDirectoryPathRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteEntryOperationRequest {
+    pub session_id: String,
+    pub entry_path: String,
+    pub is_directory: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteUploadRequest {
+    pub session_id: String,
+    pub target_directory: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteArchiveRequest {
+    pub session_id: String,
+    pub entry_path: String,
+    pub is_directory: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteCreateEntryRequest {
+    pub session_id: String,
+    pub target_directory: String,
+    pub name: String,
+    pub is_directory: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteRenameEntryRequest {
+    pub session_id: String,
+    pub entry_path: String,
+    pub new_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteTransferEntryRequest {
+    pub session_id: String,
+    pub entry_path: String,
+    pub is_directory: bool,
+    pub target_directory: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteReadTextFileRequest {
+    pub session_id: String,
+    pub entry_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteSaveTextFileRequest {
+    pub session_id: String,
+    pub entry_path: String,
+    pub content: String,
+    pub encoding: TextFileEncoding,
+    pub expected_revision: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFileOperationResult {
+    pub changed_entries: u32,
+    pub output_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectoryLocation {
     pub directory_ref: String,
@@ -407,8 +480,12 @@ pub struct DirectoryEntry {
     pub display_path: String,
     pub is_directory: bool,
     pub is_symlink: bool,
+    pub is_hidden: bool,
     pub size_bytes: Option<i64>,
     pub modified_at: Option<String>,
+    pub permissions: Option<u32>,
+    pub user_id: Option<u32>,
+    pub group_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

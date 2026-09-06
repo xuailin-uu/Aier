@@ -1030,17 +1030,35 @@ impl FileBrowserService {
             .file_name()
             .map(|value| value.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let is_hidden = is_hidden_entry(&metadata, &name);
         Ok(DirectoryEntry {
             entry_ref: self.insert_entry(scope_id, path.clone())?,
             name,
             display_path: path.to_string_lossy().into_owned(),
             is_directory: metadata.is_dir(),
             is_symlink,
+            is_hidden,
             size_bytes: (!metadata.is_dir())
                 .then(|| i64::try_from(metadata.len()).unwrap_or(i64::MAX)),
             modified_at,
+            permissions: None,
+            user_id: None,
+            group_id: None,
         })
     }
+}
+
+#[cfg(windows)]
+fn is_hidden_entry(metadata: &fs::Metadata, name: &str) -> bool {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+    name.starts_with('.') || metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
+}
+
+#[cfg(not(windows))]
+fn is_hidden_entry(_metadata: &fs::Metadata, name: &str) -> bool {
+    name.starts_with('.')
 }
 
 fn provider_for(path: &Path) -> FileProviderKind {

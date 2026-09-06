@@ -39,12 +39,15 @@ import { commandData, errorMessage } from "./ipc";
 export type TextEditorOpenRequest = {
   id: number;
   entry: DirectoryEntry;
+  remoteSessionId?: string | undefined;
 };
 
 type EditorStatus = "loading" | "saved" | "dirty" | "saving" | "error";
 
 type EditorTab = {
+  key: string;
   entry: DirectoryEntry;
+  remoteSessionId?: string | undefined;
   status: EditorStatus;
   message: string | null;
 };
@@ -67,6 +70,9 @@ type TextEditorDialogProps = {
 };
 
 const MAX_OPEN_TEXT_FILES = 12;
+
+const editorTabKey = (entryRef: string, remoteSessionId?: string) =>
+  remoteSessionId ? `ssh:${remoteSessionId}:${entryRef}` : `local:${entryRef}`;
 
 const editorTheme = EditorView.theme({
   "&": {
@@ -126,7 +132,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
     (entryRef: string, patch: Partial<Pick<EditorTab, "status" | "message">>) => {
       setTabs((current) =>
         current.map((tab) =>
-          tab.entry.entryRef === entryRef ? { ...tab, ...patch } : tab,
+          tab.key === entryRef ? { ...tab, ...patch } : tab,
         ),
       );
     },
@@ -134,7 +140,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
   );
 
   const createEditorState = useCallback(
-    (entry: DirectoryEntry, content: string) =>
+    (entry: DirectoryEntry, content: string, tabKey: string) =>
       EditorState.create({
         doc: content,
         extensions: [
@@ -167,10 +173,10 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
           ]),
           EditorView.updateListener.of((update) => {
             if (!update.docChanged) return;
-            const buffer = buffersRef.current.get(entry.entryRef);
+            const buffer = buffersRef.current.get(tabKey);
             if (!buffer) return;
             buffer.state = update.state;
-            updateTab(entry.entryRef, {
+            updateTab(tabKey, {
               status: update.state.doc.eq(buffer.savedDocument) ? "saved" : "dirty",
               message: null,
             });
@@ -208,7 +214,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
   const saveActive = useCallback(async () => {
     const entryRef = activeEntryRefRef.current;
     const buffer = entryRef ? buffersRef.current.get(entryRef) : undefined;
-    const tab = tabsRef.current.find((item) => item.entry.entryRef === entryRef);
+    const tab = tabsRef.current.find((item) => item.key === entryRef);
     if (!entryRef || !buffer || !tab || tab.status === "loading" || tab.status === "saving") {
       return;
     }
@@ -220,12 +226,20 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
     updateTab(entryRef, { status: "saving", message: null });
     try {
       const response = await commandData(
-        commands.saveTextFile({
-          entryRef,
-          content: savingDocument.toString(),
-          encoding: buffer.encoding,
-          expectedRevision: buffer.revision,
-        }),
+        tab.remoteSessionId
+          ? commands.saveRemoteTextFile({
+              sessionId: tab.remoteSessionId,
+              entryPath: tab.entry.entryRef,
+              content: savingDocument.toString(),
+              encoding: buffer.encoding,
+              expectedRevision: buffer.revision,
+            })
+          : commands.saveTextFile({
+              entryRef: tab.entry.entryRef,
+              content: savingDocument.toString(),
+              encoding: buffer.encoding,
+              expectedRevision: buffer.revision,
+            }),
       );
       const current = buffersRef.current.get(entryRef);
       if (!mountedRef.current || current !== buffer) return;
@@ -249,11 +263,10 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
     handledRequestRef.current = request.id;
     setOpen(true);
     setMessage(null);
-    const existing = tabsRef.current.find(
-      (tab) => tab.entry.entryRef === request.entry.entryRef,
-    );
+    const tabKey = editorTabKey(request.entry.entryRef, request.remoteSessionId);
+    const existing = tabsRef.current.find((tab) => tab.key === tabKey);
     if (existing) {
-      setActiveEntryRef(existing.entry.entryRef);
+      setActiveEntryRef(existing.key);
       return;
     }
     if (tabsRef.current.length >= MAX_OPEN_TEXT_FILES) {
@@ -261,35 +274,50 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
       return;
     }
     const entry = request.entry;
-    const nextTabs = [...tabsRef.current, { entry, status: "loading" as const, message: null }];
+    const nextTabs = [
+      ...tabsRef.current,
+      {
+        key: tabKey,
+        entry,
+        remoteSessionId: request.remoteSessionId,
+        status: "loading" as const,
+        message: null,
+      },
+    ];
     tabsRef.current = nextTabs;
     setTabs(nextTabs);
-    setActiveEntryRef(entry.entryRef);
+    setActiveEntryRef(tabKey);
     const loadGeneration = loadGenerationRef.current;
-    void commandData(commands.readTextFile({ entryRef: entry.entryRef }))
+    const readCommand = request.remoteSessionId
+      ? commands.readRemoteTextFile({
+          sessionId: request.remoteSessionId,
+          entryPath: entry.entryRef,
+        })
+      : commands.readTextFile({ entryRef: entry.entryRef });
+    void commandData(readCommand)
       .then((content) => {
         if (
           !mountedRef.current
           || loadGenerationRef.current !== loadGeneration
-          || !tabsRef.current.some((tab) => tab.entry.entryRef === entry.entryRef)
+          || !tabsRef.current.some((tab) => tab.key === tabKey)
         ) return;
-        const state = createEditorState(entry, content.content);
-        buffersRef.current.set(entry.entryRef, {
+        const state = createEditorState(entry, content.content, tabKey);
+        buffersRef.current.set(tabKey, {
           state,
           savedDocument: state.doc,
           encoding: content.encoding,
           revision: content.revision,
         });
         setBufferRevision((current) => current + 1);
-        updateTab(entry.entryRef, { status: "saved", message: null });
+        updateTab(tabKey, { status: "saved", message: null });
       })
       .catch((error) => {
         if (
           mountedRef.current
           && loadGenerationRef.current === loadGeneration
-          && tabsRef.current.some((tab) => tab.entry.entryRef === entry.entryRef)
+          && tabsRef.current.some((tab) => tab.key === tabKey)
         ) {
-          updateTab(entry.entryRef, { status: "error", message: errorMessage(error) });
+          updateTab(tabKey, { status: "error", message: errorMessage(error) });
         }
       });
   }, [createEditorState, request, updateTab]);
@@ -337,14 +365,14 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
   const closeTab = useCallback(
     (entryRef: string) => {
       const currentTabs = tabsRef.current;
-      const index = currentTabs.findIndex((tab) => tab.entry.entryRef === entryRef);
+      const index = currentTabs.findIndex((tab) => tab.key === entryRef);
       if (index < 0) return;
       if (viewEntryRef.current === entryRef && viewRef.current) {
         const buffer = buffersRef.current.get(entryRef);
         if (buffer) buffer.state = viewRef.current.state;
       }
       buffersRef.current.delete(entryRef);
-      const nextTabs = currentTabs.filter((tab) => tab.entry.entryRef !== entryRef);
+      const nextTabs = currentTabs.filter((tab) => tab.key !== entryRef);
       if (nextTabs.length === 0) {
         closeWindow();
         return;
@@ -353,7 +381,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
       setTabs(nextTabs);
       if (activeEntryRefRef.current === entryRef) {
         const next = nextTabs[Math.min(index, nextTabs.length - 1)];
-        setActiveEntryRef(next?.entry.entryRef ?? null);
+        setActiveEntryRef(next?.key ?? null);
       }
     },
     [closeWindow],
@@ -379,14 +407,14 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
     closeWindow();
   };
 
-  const activeTab = tabs.find((tab) => tab.entry.entryRef === activeEntryRef) ?? null;
+  const activeTab = tabs.find((tab) => tab.key === activeEntryRef) ?? null;
   const hasActiveBuffer = Boolean(
     activeEntryRef && buffersRef.current.has(activeEntryRef),
   );
   const activeCanSave = hasActiveBuffer
     && (activeTab?.status === "dirty" || activeTab?.status === "error");
   const activeBufferError = activeTab?.message
-    && buffersRef.current.has(activeTab.entry.entryRef)
+    && buffersRef.current.has(activeTab.key)
     ? activeTab.message
     : null;
 
@@ -446,16 +474,16 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
             <div className="text-editor__tabs" role="tablist" aria-label="已打开的文本文件">
               {tabs.map((tab) => (
                 <div
-                  className={`text-editor-tab${tab.entry.entryRef === activeEntryRef ? " is-active" : ""}`}
-                  key={tab.entry.entryRef}
+                  className={`text-editor-tab${tab.key === activeEntryRef ? " is-active" : ""}`}
+                  key={tab.key}
                   title={tab.entry.displayPath}
                 >
                   <button
                     className="text-editor-tab__select"
                     type="button"
                     role="tab"
-                    aria-selected={tab.entry.entryRef === activeEntryRef}
-                    onClick={() => setActiveEntryRef(tab.entry.entryRef)}
+                    aria-selected={tab.key === activeEntryRef}
+                    onClick={() => setActiveEntryRef(tab.key)}
                   >
                     <EditorStatusIcon status={tab.status} />
                     <span>{tab.entry.name}</span>
@@ -464,7 +492,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
                     className="text-editor-tab__close"
                     type="button"
                     aria-label={`关闭 ${tab.entry.name}`}
-                    onClick={() => requestCloseTab(tab.entry.entryRef)}
+                    onClick={() => requestCloseTab(tab.key)}
                   >
                     <X size={13} />
                   </button>
@@ -482,7 +510,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
               {activeTab?.status === "loading" && (
                 <div className="text-editor__state"><LoaderCircle className="is-spinning" />正在读取文件…</div>
               )}
-              {activeTab?.status === "error" && !buffersRef.current.has(activeTab.entry.entryRef) && (
+              {activeTab?.status === "error" && !buffersRef.current.has(activeTab.key) && (
                 <div className="text-editor__state is-error">
                   <AlertTriangle />
                   <strong>无法打开文件</strong>

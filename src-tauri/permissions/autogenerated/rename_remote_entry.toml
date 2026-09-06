@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rename-remote-entry"
+description = "Enables the rename_remote_entry command without any pre-configured scope."
+commands.allow = ["rename_remote_entry"]
+
+[[permission]]
+identifier = "deny-rename-remote-entry"
+description = "Denies the rename_remote_entry command without any pre-configured scope."
+commands.deny = ["rename_remote_entry"]

@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
   type ReactNode,
 } from "react";
@@ -12,15 +13,20 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Channel } from "@tauri-apps/api/core";
 import Skeleton from "antd/es/skeleton";
+import { toast } from "sonner";
 import {
   ArrowDown,
   ArrowUp,
+  Archive,
+  ArchiveRestore,
+  Cable,
   ChevronLeft,
   ChevronRight,
   ChevronsUpDown,
   ClipboardPaste,
   Clock3,
   Copy,
+  Download,
   FilePlus2,
   FolderOpen,
   FolderPlus,
@@ -34,6 +40,7 @@ import {
   Search,
   TextCursorInput,
   Trash2,
+  Upload,
 } from "lucide-react";
 import {
   ConfirmDialog,
@@ -46,8 +53,13 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "../../components/ui";
 import { commands } from "../../lib/ipc/bindings";
@@ -56,11 +68,15 @@ import type {
   DirectoryScope,
   FileOperationEvent,
   FileRecoveryEntry,
+  RemoteFileOperationResult,
   ShellCapabilities,
 } from "../../lib/ipc/bindings";
 import {
   displayBrowserPath,
   formatFileSize,
+  formatUnixPermissions,
+  formatUserGroup,
+  isHiddenDirectoryEntry,
   sortDirectoryEntries,
   summarizeDirectory,
   type FileSortKey,
@@ -74,16 +90,24 @@ type PromptState =
   | { type: "createFile" | "createDirectory"; parentRef: string }
   | { type: "rename"; entry: DirectoryEntry }
   | null;
-type ClipboardState = { refs: string[]; mode: "copy" | "cut" } | null;
+type ClipboardState = { entries: DirectoryEntry[]; mode: "copy" | "cut" } | null;
 type DirectoryLocation = { directoryRef: string; displayPath: string };
 type CalculatedDirectorySize = { sizeBytes: number; skippedEntries: number };
+type FileTableColumnKey = "name" | "modifiedAt" | "sizeBytes" | "permissions" | "userGroup";
+type FileTableColumn = {
+  key: FileTableColumnKey;
+  label: string;
+  gridTrack: string;
+  minWidthRem: number;
+  sortKey?: FileSortKey;
+};
 
 type FileTreeProps = {
   scope: DirectoryScope;
   sessionId: string;
   capabilities: ShellCapabilities;
   refreshRevision: number;
-  onOpenEditor: (entry: DirectoryEntry) => void;
+  onOpenEditor: (entry: DirectoryEntry, remoteSessionId?: string) => void;
   onTaskEvent: (event: FileOperationEvent) => void;
 };
 
@@ -92,6 +116,15 @@ const FILE_ROW_HEIGHT = 32;
 const FILE_TREE_SKELETON_MIN_ROWS = 8;
 const FILE_TREE_SKELETON_INITIAL_ROWS = 16;
 const FILE_TREE_SKELETON_MAX_ROWS = 48;
+const FILE_TABLE_COLUMNS: readonly FileTableColumn[] = [
+  { key: "name", label: "名称", gridTrack: "minmax(8rem, 1fr)", minWidthRem: 8, sortKey: "name" },
+  { key: "modifiedAt", label: "修改时间", gridTrack: "9.5rem", minWidthRem: 9.5, sortKey: "modifiedAt" },
+  { key: "sizeBytes", label: "大小", gridTrack: "5rem", minWidthRem: 5, sortKey: "sizeBytes" },
+  { key: "permissions", label: "权限", gridTrack: "7rem", minWidthRem: 7 },
+  { key: "userGroup", label: "用户组", gridTrack: "7rem", minWidthRem: 7 },
+];
+const DEFAULT_FILE_TABLE_COLUMNS = FILE_TABLE_COLUMNS.slice(0, 3);
+const DEFAULT_REMOTE_COLUMN_KEYS = DEFAULT_FILE_TABLE_COLUMNS.map((column) => column.key);
 const FILE_TREE_SKELETON_WIDTHS = [
   ["74%", "76%", "48%"],
   ["58%", "82%", "62%"],
@@ -103,7 +136,11 @@ const FILE_TREE_SKELETON_WIDTHS = [
   ["61%", "80%", "40%"],
 ] as const;
 
-function FileTreeRowsSkeleton() {
+function FileTreeRowsSkeleton({
+  columns = DEFAULT_FILE_TABLE_COLUMNS,
+}: {
+  columns?: readonly FileTableColumn[];
+}) {
   const skeletonRef = useRef<HTMLDivElement>(null);
   const [rowCount, setRowCount] = useState(FILE_TREE_SKELETON_INITIAL_ROWS);
 
@@ -135,19 +172,22 @@ function FileTreeRowsSkeleton() {
     <div className="file-tree__skeleton" ref={skeletonRef} role="status">
       <span className="sr-only">正在读取目录</span>
       {Array.from({ length: rowCount }, (_, index) => {
-        const [nameWidth, modifiedWidth, sizeWidth] =
-          FILE_TREE_SKELETON_WIDTHS[index % FILE_TREE_SKELETON_WIDTHS.length]!;
+        const widths = FILE_TREE_SKELETON_WIDTHS[index % FILE_TREE_SKELETON_WIDTHS.length]!;
         return (
           <div className="file-tree__skeleton-row" key={`skeleton-${index}`}>
-            <div className="file-tree__skeleton-cell">
-              <Skeleton.Input active block size="small" style={{ width: nameWidth }} />
-            </div>
-            <div className="file-tree__skeleton-cell">
-              <Skeleton.Input active block size="small" style={{ width: modifiedWidth }} />
-            </div>
-            <div className="file-tree__skeleton-cell file-tree__skeleton-cell--size">
-              <Skeleton.Input active block size="small" style={{ width: sizeWidth }} />
-            </div>
+            {columns.map((column, columnIndex) => (
+              <div
+                className={`file-tree__skeleton-cell${column.key === "sizeBytes" ? " file-tree__skeleton-cell--size" : ""}`}
+                key={column.key}
+              >
+                <Skeleton.Input
+                  active
+                  block
+                  size="small"
+                  style={{ width: widths[columnIndex % widths.length] }}
+                />
+              </div>
+            ))}
           </div>
         );
       })}
@@ -202,6 +242,10 @@ export function FileTree({
   const [selectedRef, setSelectedRef] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<FileSortKey>("name");
   const [sortDirection, setSortDirection] = useState<SortDirection>("ascending");
+  const [showHiddenFiles, setShowHiddenFiles] = useState(false);
+  const [remoteVisibleColumns, setRemoteVisibleColumns] = useState<Set<FileTableColumnKey>>(
+    () => new Set(DEFAULT_REMOTE_COLUMN_KEYS),
+  );
   const [directorySizes, setDirectorySizes] = useState<Map<string, CalculatedDirectorySize>>(
     () => new Map(),
   );
@@ -210,6 +254,7 @@ export function FileTree({
   const [prompt, setPrompt] = useState<PromptState>(null);
   const [deleteEntry, setDeleteEntry] = useState<DirectoryEntry | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [remoteOperation, setRemoteOperation] = useState<string | null>(null);
   const [sessionRecoveries, setSessionRecoveries] = useState<FileRecoveryEntry[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const requestSequenceRef = useRef(0);
@@ -231,15 +276,32 @@ export function FileTree({
     return [...byId.values()].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   }, [recoveriesQuery.data, sessionRecoveries]);
 
+  const filteredEntries = useMemo(
+    () => showHiddenFiles ? entries : entries.filter((entry) => !isHiddenDirectoryEntry(entry)),
+    [entries, showHiddenFiles],
+  );
   const sortedEntries = useMemo(
-    () => sortDirectoryEntries(entries, sortKey, sortDirection),
-    [entries, sortDirection, sortKey],
+    () => sortDirectoryEntries(filteredEntries, sortKey, sortDirection),
+    [filteredEntries, sortDirection, sortKey],
   );
   const visibleEntries = useMemo<(DirectoryEntry | null)[]>(
     () => parentLocation ? [null, ...sortedEntries] : sortedEntries,
     [parentLocation, sortedEntries],
   );
-  const summary = useMemo(() => summarizeDirectory(entries), [entries]);
+  const summary = useMemo(() => summarizeDirectory(filteredEntries), [filteredEntries]);
+  const tableColumns = useMemo(
+    () => remote
+      ? FILE_TABLE_COLUMNS.filter((column) => remoteVisibleColumns.has(column.key))
+      : DEFAULT_FILE_TABLE_COLUMNS,
+    [remote, remoteVisibleColumns],
+  );
+  const tableLayoutStyle = useMemo(() => ({
+    "--file-table-columns": tableColumns.map((column) => column.gridTrack).join(" "),
+    "--file-table-min-width": `${tableColumns.reduce(
+      (width, column) => width + column.minWidthRem,
+      0,
+    )}rem`,
+  }) as CSSProperties, [tableColumns]);
   const virtualizer = useVirtualizer({
     count: visibleEntries.length,
     getScrollElement: () => scrollRef.current,
@@ -284,6 +346,9 @@ export function FileTree({
     setHistory([initialLocation]);
     setHistoryIndex(0);
     setPathDraft(initialLocation.displayPath);
+    setClipboard(null);
+    setPrompt(null);
+    setDeleteEntry(null);
     void loadLocation(initialLocation);
     return () => {
       requestSequenceRef.current += 1;
@@ -418,9 +483,34 @@ export function FileTree({
 
   const pasteInto = (targetDirectoryRef: string) => {
     if (!clipboard) return;
+    if (remote) {
+      void runRemoteOperation(
+        clipboard.mode === "cut" ? "移动" : "复制",
+        async () => {
+          let result: RemoteFileOperationResult | null = null;
+          for (const entry of clipboard.entries) {
+            const request = {
+              sessionId,
+              entryPath: entry.entryRef,
+              isDirectory: entry.isDirectory,
+              targetDirectory: targetDirectoryRef,
+            };
+            result = await commandData(
+              clipboard.mode === "cut"
+                ? commands.moveRemoteEntry(request)
+                : commands.copyRemoteEntry(request),
+            );
+          }
+          if (clipboard.mode === "cut") setClipboard(null);
+          return result;
+        },
+        true,
+      );
+      return;
+    }
     void mutate(async () => {
       const request = {
-        sourceRefs: clipboard.refs,
+        sourceRefs: clipboard.entries.map((entry) => entry.entryRef),
         targetDirectoryRef,
         conflictStrategy: "keepBoth" as const,
       };
@@ -448,8 +538,12 @@ export function FileTree({
       displayPath: currentLocation.displayPath,
       isDirectory: true,
       isSymlink: false,
+      isHidden: false,
       sizeBytes: null,
       modifiedAt: null,
+      permissions: null,
+      userId: null,
+      groupId: null,
     }),
     [currentLocation],
   );
@@ -467,45 +561,66 @@ export function FileTree({
     }
   };
 
-  const contextContent = (entry: DirectoryEntry) => {
-    if (remote) {
-      return (
-        <ContextMenuContent>
-          {entry.isDirectory && (
-            <>
-              <MenuItem icon={<FolderOpen size={14} />} onSelect={() => enterDirectory(entry)}>
-                进入目录
-              </MenuItem>
-              <MenuItem
-                icon={<LocateFixed size={14} />}
-                disabled={!scope.synchronized || !capabilities.cwdTracking}
-                onSelect={() =>
-                  void mutate(() =>
-                    commandData(commands.changeTerminalDirectory({ entryRef: entry.entryRef, sessionId })),
-                  )
-                }
-              >
-                设为当前目录
-              </MenuItem>
-            </>
-          )}
-          {entry.isDirectory && <ContextMenuSeparator />}
-          <MenuItem onSelect={() => copyPath(entry.displayPath)}>复制路径</MenuItem>
-        </ContextMenuContent>
-      );
-    }
+  const setRemoteColumnVisibility = (key: FileTableColumnKey, visible: boolean) => {
+    setRemoteVisibleColumns((current) => {
+      if (visible === current.has(key) || (!visible && current.size === 1)) return current;
+      const next = new Set(current);
+      if (visible) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
 
+  const runRemoteOperation = useCallback(
+    async (
+      label: string,
+      operation: () => Promise<RemoteFileOperationResult | null>,
+      refreshAfter = false,
+    ) => {
+      if (remoteOperation) return;
+      setRemoteOperation(label);
+      try {
+        const result = await operation();
+        if (!result) return;
+        if (refreshAfter) await refreshCurrent();
+        setMessage(null);
+        toast.success(`${label}完成`, result.outputPath ? { description: result.outputPath } : undefined);
+      } catch (error) {
+        setMessage(errorMessage(error));
+      } finally {
+        setRemoteOperation(null);
+      }
+    },
+    [refreshCurrent, remoteOperation],
+  );
+
+  const contextContent = (entry: DirectoryEntry) => {
     const targetDirectoryRef = entry.isDirectory && !entry.isSymlink
       ? entry.entryRef
       : currentLocation.directoryRef;
+    const operationRequest = {
+      sessionId,
+      entryPath: entry.entryRef,
+      isDirectory: entry.isDirectory,
+    };
+    const busy = remote && remoteOperation !== null;
     return (
       <ContextMenuContent className="file-tree-context-menu">
         <div className="file-tree-context-menu__shortcuts" role="group" aria-label="常用文件操作">
           <ContextMenuItem
             className="file-tree-context-menu__shortcut"
-            title="在资源管理器中定位"
-            aria-label="在资源管理器中定位"
-            onSelect={() => void mutate(() => commandData(commands.revealEntry({ entryRef: entry.entryRef })))}
+            title={remote ? "设为当前目录" : "在资源管理器中定位"}
+            aria-label={remote ? "设为当前目录" : "在资源管理器中定位"}
+            disabled={busy || (remote && (!entry.isDirectory || !scope.synchronized || !capabilities.cwdTracking))}
+            onSelect={() => {
+              if (remote) {
+                void mutate(() =>
+                  commandData(commands.changeTerminalDirectory({ entryRef: entry.entryRef, sessionId })),
+                );
+                return;
+              }
+              void mutate(() => commandData(commands.revealEntry({ entryRef: entry.entryRef })));
+            }}
           >
             <LocateFixed size={16} aria-hidden="true" />
           </ContextMenuItem>
@@ -513,7 +628,7 @@ export function FileTree({
             className="file-tree-context-menu__shortcut"
             title="粘贴"
             aria-label="粘贴"
-            disabled={!clipboard}
+            disabled={!clipboard || busy}
             onSelect={() => pasteInto(targetDirectoryRef)}
           >
             <ClipboardPaste size={16} aria-hidden="true" />
@@ -522,7 +637,8 @@ export function FileTree({
             className="file-tree-context-menu__shortcut"
             title="剪切"
             aria-label="剪切"
-            onSelect={() => setClipboard({ refs: [entry.entryRef], mode: "cut" })}
+            disabled={busy}
+            onSelect={() => setClipboard({ entries: [entry], mode: "cut" })}
           >
             <Scissors size={16} aria-hidden="true" />
           </ContextMenuItem>
@@ -530,44 +646,130 @@ export function FileTree({
             className="file-tree-context-menu__shortcut"
             title="复制"
             aria-label="复制"
-            onSelect={() => setClipboard({ refs: [entry.entryRef], mode: "copy" })}
+            disabled={busy || (remote && entry.isSymlink)}
+            onSelect={() => setClipboard({ entries: [entry], mode: "copy" })}
           >
             <Copy size={16} aria-hidden="true" />
           </ContextMenuItem>
         </div>
         <ContextMenuSeparator />
+        {remote && (
+          <>
+            <MenuItem
+              icon={<Download size={14} />}
+              disabled={busy || entry.isSymlink}
+              onSelect={() => void runRemoteOperation(
+                "下载",
+                () => commandData(commands.downloadRemoteEntry(operationRequest)),
+              )}
+            >
+              下载到
+            </MenuItem>
+            <MenuItem
+              icon={<Upload size={14} />}
+              disabled={busy}
+              onSelect={() => void runRemoteOperation(
+                "上传文件",
+                () => commandData(commands.uploadRemoteFiles({ sessionId, targetDirectory: targetDirectoryRef })),
+                true,
+              )}
+            >
+              上传文件
+            </MenuItem>
+            <MenuItem
+              icon={<FolderOpen size={14} />}
+              disabled={busy}
+              onSelect={() => void runRemoteOperation(
+                "上传文件夹",
+                () => commandData(commands.uploadRemoteDirectory({ sessionId, targetDirectory: targetDirectoryRef })),
+                true,
+              )}
+            >
+              上传文件夹
+            </MenuItem>
+            <ContextMenuSub>
+              <ContextMenuSubTrigger disabled={busy}>
+                <Cable size={14} aria-hidden="true" />
+                <span>SCP</span>
+              </ContextMenuSubTrigger>
+              <ContextMenuSubContent>
+                <MenuItem
+                  icon={<Download size={14} />}
+                  disabled={busy || entry.isSymlink}
+                  onSelect={() => void runRemoteOperation(
+                    "SCP 下载",
+                    () => commandData(commands.scpDownloadRemoteEntry(operationRequest)),
+                  )}
+                >
+                  SCP下载
+                </MenuItem>
+                <MenuItem
+                  icon={<Upload size={14} />}
+                  disabled={busy}
+                  onSelect={() => void runRemoteOperation(
+                    "SCP 文件上传",
+                    () => commandData(commands.scpUploadRemoteFile({
+                      sessionId,
+                      targetDirectory: targetDirectoryRef,
+                    })),
+                    true,
+                  )}
+                >
+                  SCP文件上传
+                </MenuItem>
+              </ContextMenuSubContent>
+            </ContextMenuSub>
+            <MenuItem
+              icon={<Archive size={14} />}
+              disabled={busy || entry.isSymlink}
+              onSelect={() => void runRemoteOperation(
+                "压缩",
+                () => commandData(commands.compressRemoteEntry(operationRequest)),
+                true,
+              )}
+            >
+              压缩
+            </MenuItem>
+            <MenuItem
+              icon={<ArchiveRestore size={14} />}
+              disabled={busy || entry.isDirectory || entry.isSymlink || !isExtractableArchive(entry.name)}
+              onSelect={() => void runRemoteOperation(
+                "解压",
+                () => commandData(commands.extractRemoteArchive(operationRequest)),
+                true,
+              )}
+            >
+              解压
+            </MenuItem>
+            <ContextMenuSeparator />
+          </>
+        )}
         <MenuItem
           icon={<FolderOpen size={14} />}
-          disabled={!entry.isDirectory || entry.isSymlink}
+          disabled={busy || !entry.isDirectory || entry.isSymlink}
           onSelect={() => enterDirectory(entry)}
         >
           打开
         </MenuItem>
         <MenuItem
           icon={<Pencil size={14} />}
-          disabled={entry.isDirectory}
-          onSelect={() => onOpenEditor(entry)}
+          disabled={busy || entry.isDirectory || entry.isSymlink}
+          onSelect={() => onOpenEditor(entry, remote ? sessionId : undefined)}
         >
           编辑
         </MenuItem>
-        <MenuItem icon={<RefreshCw size={14} />} onSelect={() => void refreshCurrent()}>
+        <MenuItem disabled={busy} icon={<RefreshCw size={14} />} onSelect={() => void refreshCurrent()}>
           刷新
         </MenuItem>
         <MenuItem
           icon={<TextCursorInput size={14} />}
+          disabled={busy}
           onSelect={() => setPrompt({ type: "rename", entry })}
         >
           重命名
         </MenuItem>
-        <MenuItem
-          destructive
-          icon={<Trash2 size={14} />}
-          onSelect={() => setDeleteEntry(entry)}
-        >
-          删除
-        </MenuItem>
         <ContextMenuSub>
-          <ContextMenuSubTrigger>
+          <ContextMenuSubTrigger disabled={busy}>
             <MoreHorizontal size={14} aria-hidden="true" />
             <span>更多</span>
           </ContextMenuSubTrigger>
@@ -589,8 +791,115 @@ export function FileTree({
             </MenuItem>
           </ContextMenuSubContent>
         </ContextMenuSub>
+        <ContextMenuSeparator />
+        <MenuItem
+          destructive
+          icon={<Trash2 size={14} />}
+          disabled={busy}
+          onSelect={() => setDeleteEntry(entry)}
+        >
+          删除
+        </MenuItem>
       </ContextMenuContent>
     );
+  };
+
+  const parentCell = (column: FileTableColumn) => {
+    if (column.key === "name") {
+      return (
+        <div className="file-row__name" key={column.key} role="cell">
+          <FileTypeIcon name=".." isDirectory />
+          <span title={parentLocation?.displayPath ?? "返回上一级目录"}>..</span>
+        </div>
+      );
+    }
+    return (
+      <span className={`file-row__${fileColumnClass(column.key)}`} key={column.key} role="cell">
+        —
+      </span>
+    );
+  };
+
+  const entryCell = (
+    entry: DirectoryEntry,
+    column: FileTableColumn,
+    calculatedSize: CalculatedDirectorySize | undefined,
+    calculatingSize: boolean,
+    sizeTitle: string,
+  ) => {
+    switch (column.key) {
+      case "name":
+        return (
+          <div className="file-row__name" key={column.key} role="cell">
+            <FileTypeIcon name={entry.name} isDirectory={entry.isDirectory} />
+            <span title={entry.displayPath}>{entry.name}</span>
+          </div>
+        );
+      case "modifiedAt":
+        return (
+          <time
+            className="file-row__modified"
+            dateTime={entry.modifiedAt ?? undefined}
+            key={column.key}
+            role="cell"
+          >
+            {formatModifiedTime(entry.modifiedAt)}
+          </time>
+        );
+      case "sizeBytes":
+        return (
+          <div className="file-row__size" key={column.key} role="cell">
+            {entry.isDirectory && remote ? (
+              "—"
+            ) : entry.isDirectory ? (
+              <button
+                className={`file-row__size-action${calculatedSize ? " is-calculated" : ""}`}
+                type="button"
+                title={sizeTitle}
+                aria-label={`${sizeTitle}：${entry.name}`}
+                disabled={
+                  entry.isSymlink
+                  || loading
+                  || (sizeLoadingRef !== null && !calculatingSize)
+                }
+                aria-busy={calculatingSize}
+                onPointerDown={(event) => event.stopPropagation()}
+                onDoubleClick={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void calculateFolderSize(entry);
+                }}
+              >
+                {calculatingSize ? (
+                  <><RefreshCw className="is-spinning" size={14} /><span>计算中</span></>
+                ) : calculatedSize ? (
+                  formatFileSize(calculatedSize.sizeBytes)
+                ) : (
+                  <><FolderOpen size={17} /><Search size={11} /></>
+                )}
+              </button>
+            ) : (
+              formatFileSize(entry.sizeBytes ?? 0)
+            )}
+          </div>
+        );
+      case "permissions": {
+        const permissions = formatUnixPermissions(entry);
+        return (
+          <span className="file-row__permissions" key={column.key} role="cell" title={permissions}>
+            {permissions}
+          </span>
+        );
+      }
+      case "userGroup": {
+        const userGroup = formatUserGroup(entry);
+        return (
+          <span className="file-row__user-group" key={column.key} role="cell" title={`UID:GID ${userGroup}`}>
+            {userGroup}
+          </span>
+        );
+      }
+    }
   };
 
   return (
@@ -667,24 +976,37 @@ export function FileTree({
               <DropdownItem icon={<RefreshCw size={14} />} onSelect={() => void refreshCurrent()}>
                 刷新
               </DropdownItem>
-              {!remote && (
-                <>
-                  <DropdownItem
-                    icon={<FilePlus2 size={14} />}
-                    onSelect={() => setPrompt({ type: "createFile", parentRef: currentLocation.directoryRef })}
-                  >
-                    新建文件
-                  </DropdownItem>
-                  <DropdownItem
-                    icon={<FolderPlus size={14} />}
-                    onSelect={() => setPrompt({ type: "createDirectory", parentRef: currentLocation.directoryRef })}
-                  >
-                    新建目录
-                  </DropdownItem>
-                  <DropdownItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry.entryRef)}>
-                    粘贴到当前目录
-                  </DropdownItem>
-                </>
+              <DropdownMenuSeparator />
+              <DropdownMenuCheckboxItem
+                checked={showHiddenFiles}
+                className="file-tree__visibility-option"
+                onCheckedChange={(checked) => setShowHiddenFiles(checked === true)}
+                onSelect={(event) => event.preventDefault()}
+              >
+                显示隐藏文件
+              </DropdownMenuCheckboxItem>
+              {remote && (
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>远程显示列</DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent>
+                    {FILE_TABLE_COLUMNS.map((column) => {
+                      const checked = remoteVisibleColumns.has(column.key);
+                      return (
+                        <DropdownMenuCheckboxItem
+                          checked={checked}
+                          disabled={checked && remoteVisibleColumns.size === 1}
+                          key={column.key}
+                          onCheckedChange={(nextChecked) =>
+                            setRemoteColumnVisibility(column.key, nextChecked === true)
+                          }
+                          onSelect={(event) => event.preventDefault()}
+                        >
+                          {column.label}
+                        </DropdownMenuCheckboxItem>
+                      );
+                    })}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
               )}
             </DropdownMenuContent>
         </DropdownMenu>
@@ -709,9 +1031,9 @@ export function FileTree({
         </div>
       )}
       {message && <div className="file-tree__error" role="status">{message}</div>}
-      {!remote && clipboard && (
+      {clipboard && (
         <div className="file-tree__clipboard">
-          {clipboard.mode === "cut" ? "已剪切" : "已复制"} {clipboard.refs.length} 个项目
+          {clipboard.mode === "cut" ? "已剪切" : "已复制"} {clipboard.entries.length} 个项目
           <button type="button" onClick={() => setClipboard(null)}>取消</button>
         </div>
       )}
@@ -727,33 +1049,32 @@ export function FileTree({
       <div
         className="file-table"
         role="table"
+        style={tableLayoutStyle}
         aria-busy={loading}
         aria-label="当前目录内容"
+        aria-colcount={tableColumns.length}
         aria-rowcount={loading ? undefined : visibleEntries.length}
       >
         <div className="file-table__header" role="row">
-          <SortButton
-            label="名称"
-            sortKey="name"
-            activeKey={sortKey}
-            direction={sortDirection}
-            onSelect={changeSort}
-          />
-          <SortButton
-            label="修改时间"
-            sortKey="modifiedAt"
-            activeKey={sortKey}
-            direction={sortDirection}
-            onSelect={changeSort}
-          />
-          <SortButton
-            label="大小"
-            sortKey="sizeBytes"
-            activeKey={sortKey}
-            direction={sortDirection}
-            onSelect={changeSort}
-            end
-          />
+          {tableColumns.map((column, index) => column.sortKey ? (
+            <SortButton
+              key={column.key}
+              label={column.label}
+              sortKey={column.sortKey}
+              activeKey={sortKey}
+              direction={sortDirection}
+              onSelect={changeSort}
+              end={index === tableColumns.length - 1}
+            />
+          ) : (
+            <span
+              className={`file-table__column-header${index === tableColumns.length - 1 ? " is-end" : ""}`}
+              key={column.key}
+              role="columnheader"
+            >
+              {column.label}
+            </span>
+          ))}
         </div>
         <ContextMenu>
           <ContextMenuTrigger asChild>
@@ -779,7 +1100,7 @@ export function FileTree({
               }}
             >
               {loading ? (
-                <FileTreeRowsSkeleton />
+                <FileTreeRowsSkeleton columns={tableColumns} />
               ) : (
               <div className="file-tree__virtual" style={{ height: virtualizer.getTotalSize() }}>
                 {virtualizer.getVirtualItems().map((item) => {
@@ -795,6 +1116,7 @@ export function FileTree({
                         key="parent-directory"
                         className={`${classNames} file-row--parent`}
                         role="row"
+                        aria-label="返回上一级目录"
                         aria-rowindex={item.index + 1}
                         style={{ transform: `translateY(${item.start}px)` }}
                         onClick={(event) => {
@@ -805,12 +1127,7 @@ export function FileTree({
                           if (parentLocation) void commitLocation(parentLocation);
                         }}
                       >
-                        <div className="file-row__name" role="cell">
-                          <FileTypeIcon name=".." isDirectory />
-                          <span title={parentLocation?.displayPath ?? "返回上一级目录"}>..</span>
-                        </div>
-                        <span className="file-row__modified" role="cell">—</span>
-                        <span className="file-row__size" role="cell">—</span>
+                        {tableColumns.map(parentCell)}
                       </div>
                     );
                   }
@@ -825,6 +1142,7 @@ export function FileTree({
                         <div
                           className={classNames}
                           role="row"
+                          aria-label={entry.name}
                           aria-rowindex={item.index + 1}
                           draggable={!remote && !entry.isSymlink}
                           style={{ transform: `translateY(${item.start}px)` }}
@@ -834,7 +1152,7 @@ export function FileTree({
                           }}
                           onDoubleClick={() => {
                             if (entry.isDirectory) enterDirectory(entry);
-                            else if (!remote) onOpenEditor(entry);
+                            else onOpenEditor(entry, remote ? sessionId : undefined);
                           }}
                           onDragStart={(event) => {
                             event.dataTransfer.effectAllowed = "copyMove";
@@ -860,47 +1178,13 @@ export function FileTree({
                             );
                           }}
                         >
-                          <div className="file-row__name" role="cell">
-                            <FileTypeIcon name={entry.name} isDirectory={entry.isDirectory} />
-                            <span title={entry.displayPath}>{entry.name}</span>
-                          </div>
-                          <time className="file-row__modified" role="cell" dateTime={entry.modifiedAt ?? undefined}>
-                            {formatModifiedTime(entry.modifiedAt)}
-                          </time>
-                          <div className="file-row__size" role="cell">
-                            {entry.isDirectory && remote ? (
-                              "—"
-                            ) : entry.isDirectory ? (
-                              <button
-                                className={`file-row__size-action${calculatedSize ? " is-calculated" : ""}`}
-                                type="button"
-                                title={sizeTitle}
-                                aria-label={`${sizeTitle}：${entry.name}`}
-                                disabled={
-                                  entry.isSymlink
-                                  || loading
-                                  || (sizeLoadingRef !== null && !calculatingSize)
-                                }
-                                aria-busy={calculatingSize}
-                                onPointerDown={(event) => event.stopPropagation()}
-                                onDoubleClick={(event) => event.stopPropagation()}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  void calculateFolderSize(entry);
-                                }}
-                              >
-                                {calculatingSize ? (
-                                  <><RefreshCw className="is-spinning" size={14} /><span>计算中</span></>
-                                ) : calculatedSize ? (
-                                  formatFileSize(calculatedSize.sizeBytes)
-                                ) : (
-                                  <><FolderOpen size={17} /><Search size={11} /></>
-                                )}
-                              </button>
-                            ) : (
-                              formatFileSize(entry.sizeBytes ?? 0)
-                            )}
-                          </div>
+                          {tableColumns.map((column) => entryCell(
+                            entry,
+                            column,
+                            calculatedSize,
+                            calculatingSize,
+                            sizeTitle,
+                          ))}
                         </div>
                       </ContextMenuTrigger>
                       {contextContent(entry)}
@@ -908,7 +1192,9 @@ export function FileTree({
                   );
                 })}
                 {visibleEntries.length === 0 && (
-                  <div className="file-tree__empty">当前目录为空</div>
+                  <div className="file-tree__empty">
+                    {!showHiddenFiles && entries.length > 0 ? "当前目录没有可见项目" : "当前目录为空"}
+                  </div>
                 )}
               </div>
               )}
@@ -918,25 +1204,21 @@ export function FileTree({
               <MenuItem icon={<RefreshCw size={14} />} onSelect={() => void refreshCurrent()}>
                 刷新
               </MenuItem>
-              {!remote && (
-                <>
-                  <MenuItem
-                    icon={<FilePlus2 size={14} />}
-                    onSelect={() => setPrompt({ type: "createFile", parentRef: currentLocation.directoryRef })}
-                  >
-                    新建文件
-                  </MenuItem>
-                  <MenuItem
-                    icon={<FolderPlus size={14} />}
-                    onSelect={() => setPrompt({ type: "createDirectory", parentRef: currentLocation.directoryRef })}
-                  >
-                    新建目录
-                  </MenuItem>
-                  <MenuItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry.entryRef)}>
-                    粘贴到当前目录
-                  </MenuItem>
-                </>
-              )}
+              <MenuItem
+                icon={<FilePlus2 size={14} />}
+                onSelect={() => setPrompt({ type: "createFile", parentRef: currentLocation.directoryRef })}
+              >
+                新建文件
+              </MenuItem>
+              <MenuItem
+                icon={<FolderPlus size={14} />}
+                onSelect={() => setPrompt({ type: "createDirectory", parentRef: currentLocation.directoryRef })}
+              >
+                新建目录
+              </MenuItem>
+              <MenuItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry.entryRef)}>
+                粘贴到当前目录
+              </MenuItem>
               <ContextMenuSeparator />
               <MenuItem onSelect={() => copyPath(currentLocation.displayPath)}>复制当前路径</MenuItem>
             </ContextMenuContent>
@@ -953,6 +1235,29 @@ export function FileTree({
           const action = prompt;
           setPrompt(null);
           if (!action) return;
+          if (remote) {
+            void runRemoteOperation(
+              action.type === "rename"
+                ? "重命名"
+                : action.type === "createDirectory"
+                  ? "新建目录"
+                  : "新建文件",
+              () => action.type === "rename"
+                ? commandData(commands.renameRemoteEntry({
+                  sessionId,
+                  entryPath: action.entry.entryRef,
+                  newName: name,
+                }))
+                : commandData(commands.createRemoteEntry({
+                    sessionId,
+                    targetDirectory: action.parentRef,
+                    name,
+                    isDirectory: action.type === "createDirectory",
+                  })),
+              true,
+            );
+            return;
+          }
           void mutate(() => {
             if (action.type === "rename") {
               return commandData(commands.renameEntry({ entryRef: action.entry.entryRef, newName: name }));
@@ -969,7 +1274,9 @@ export function FileTree({
         contentClassName="terminal-dialog"
         title="删除项目"
         description={
-          scope.providerKind === "windows"
+          remote
+            ? `“${deleteEntry?.name ?? ""}”将从远程服务器永久删除，此操作无法撤销。`
+            : scope.providerKind === "windows"
             ? `“${deleteEntry?.name ?? ""}”将移入 Windows 回收站。`
             : `“${deleteEntry?.name ?? ""}”将移入 WSL 应用恢复区。`
         }
@@ -978,6 +1285,18 @@ export function FileTree({
           const entry = deleteEntry;
           setDeleteEntry(null);
           if (!entry) return;
+          if (remote) {
+            void runRemoteOperation(
+              "删除",
+              () => commandData(commands.deleteRemoteEntry({
+                sessionId,
+                entryPath: entry.entryRef,
+                isDirectory: entry.isDirectory,
+              })),
+              true,
+            );
+            return;
+          }
           void mutate(async () => {
             const result = await commandData(commands.trashEntries({ entryRefs: [entry.entryRef] }));
             if (result.recoveryIds.length === 0) return;
@@ -1047,9 +1366,25 @@ function formatModifiedTime(value: string | null): string {
   }).format(date).replaceAll("/", "-");
 }
 
+function fileColumnClass(key: FileTableColumnKey): string {
+  switch (key) {
+    case "name": return "name";
+    case "modifiedAt": return "modified";
+    case "sizeBytes": return "size";
+    case "permissions": return "permissions";
+    case "userGroup": return "user-group";
+  }
+}
+
 function directoryName(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts.at(-1) ?? path;
+}
+
+function isExtractableArchive(name: string): boolean {
+  const lower = name.toLocaleLowerCase("en-US");
+  return [".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz"]
+    .some((extension) => lower.endsWith(extension));
 }
 
 function MenuItem({

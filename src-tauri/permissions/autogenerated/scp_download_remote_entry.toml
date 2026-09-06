@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-scp-download-remote-entry"
+description = "Enables the scp_download_remote_entry command without any pre-configured scope."
+commands.allow = ["scp_download_remote_entry"]
+
+[[permission]]
+identifier = "deny-scp-download-remote-entry"
+description = "Denies the scp_download_remote_entry command without any pre-configured scope."
+commands.deny = ["scp_download_remote_entry"]

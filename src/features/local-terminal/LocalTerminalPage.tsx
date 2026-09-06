@@ -193,9 +193,9 @@ export function LocalTerminalPage() {
     [dispatch],
   );
   const ignoreFileTaskEvent = useCallback(() => undefined, []);
-  const openTextEditor = useCallback((entry: DirectoryEntry) => {
+  const openTextEditor = useCallback((entry: DirectoryEntry, remoteSessionId?: string) => {
     editorRequestIdRef.current += 1;
-    setEditorRequest({ id: editorRequestIdRef.current, entry });
+    setEditorRequest({ id: editorRequestIdRef.current, entry, remoteSessionId });
   }, []);
 
   const openAsset = (asset: TerminalAsset) => {

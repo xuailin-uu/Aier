@@ -14,7 +14,7 @@ const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url),
 describe("终端文件树加载过渡", () => {
   it("复用 Ant Design Skeleton 显示目录列表与目录范围加载状态", () => {
     expect(fileTreeSource).toContain('import Skeleton from "antd/es/skeleton";');
-    expect(fileTreeSource).toContain("function FileTreeRowsSkeleton()");
+    expect(fileTreeSource).toContain("function FileTreeRowsSkeleton({");
     expect(fileTreeSource).toContain("export function FileTreeLoadingPlaceholder()");
     expect(fileTreeSource).toContain('<Skeleton.Input active block size="small"');
     expect(fileTreeSource).toContain("aria-busy={loading}");
@@ -29,9 +29,9 @@ describe("终端文件树加载过渡", () => {
     expect(fileTreeSource).toContain("file-tree__scroll--loading");
   });
 
-  it("骨架行沿用文件表格三列布局并约束每列内容宽度", () => {
+  it("骨架行沿用文件表格动态列布局并约束每列内容宽度", () => {
     expect(appStyles).toMatch(
-      /\.file-tree__skeleton-row \{[^}]*grid-template-columns: minmax\(8rem, 1fr\) 9\.5rem 5rem;/s,
+      /\.file-tree__skeleton-row \{[^}]*grid-template-columns: var\(--file-table-columns\);/s,
     );
     expect(appStyles).toMatch(
       /\.file-tree__skeleton-cell > \.ant-skeleton \{[^}]*width: 100%;[^}]*box-sizing: border-box;/s,

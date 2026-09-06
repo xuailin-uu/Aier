@@ -5,9 +5,12 @@ use super::{
 use crate::{
     contracts::{
         AcknowledgeTerminalOutputRequest, DirectoryListing, DirectoryLocation, DirectoryScope,
-        EmptyResponse, FileProviderKind, ResizeTerminalSessionRequest, ShellCapabilities,
+        EmptyResponse, FileProviderKind, RemoteArchiveRequest, RemoteCreateEntryRequest,
+        RemoteEntryOperationRequest, RemoteFileOperationResult, RemoteReadTextFileRequest,
+        RemoteRenameEntryRequest, RemoteSaveTextFileRequest, RemoteTransferEntryRequest,
+        RemoteUploadRequest, ResizeTerminalSessionRequest, SaveTextFileResponse, ShellCapabilities,
         StartTerminalSessionRequest, StartTerminalSessionResponse, TerminalRendererTraits,
-        TerminalSessionRequest, TerminalStreamEvent, TerminalStreamPayload,
+        TerminalSessionRequest, TerminalStreamEvent, TerminalStreamPayload, TextFileContent,
         WriteTerminalInputRequest,
     },
     error::{AppErrorDto, AppResult},
@@ -27,8 +30,9 @@ use crate::{
 use parking_lot::{Mutex, RwLock};
 use std::{
     collections::HashMap,
+    future::Future,
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -46,6 +50,8 @@ use zeroize::Zeroizing;
 const MAX_CONCURRENT_ASSET_LATENCY_PROBES: usize = 4;
 const ASSET_LATENCY_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
 const REMOTE_FILE_OPERATION_TIMEOUT: Duration = Duration::from_secs(8);
+const REMOTE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const REMOTE_ARCHIVE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const MAX_CONCURRENT_REMOTE_FILE_OPERATIONS: usize = 2;
 
 #[derive(Clone)]
@@ -79,6 +85,7 @@ struct SshTerminalSession {
     sequence: AtomicU32,
     channel_connected: AtomicBool,
     output_flow: OutputFlowControl,
+    ssh_session: ssh::SharedSshSession,
     remote_files: Option<ssh::SharedSshRemoteFiles>,
     cwd: RwLock<Option<String>>,
     cwd_synchronized: bool,
@@ -391,6 +398,520 @@ impl TerminalConnectionService {
         Ok(EmptyResponse { ok: true })
     }
 
+    pub async fn download_remote_entry(
+        &self,
+        request: RemoteEntryOperationRequest,
+        scp: bool,
+    ) -> AppResult<Option<RemoteFileOperationResult>> {
+        let session = self.remote_session(&request.session_id)?;
+        let Some(local_parent) = self.pick_local_folder("选择下载保存位置").await? else {
+            return Ok(None);
+        };
+        let (_, remote_files, permit) = self.remote_file_context(&request.session_id).await?;
+        let ssh_session = Arc::clone(&session.ssh_session);
+        let entry_path = request.entry_path;
+        let expected_directory = request.is_directory;
+        let result = self
+            .run_remote_task(
+                &session,
+                if scp { "scp-download" } else { "sftp-download" },
+                REMOTE_TRANSFER_TIMEOUT,
+                move |cancellation| async move {
+                    let _permit = permit;
+                    if scp {
+                        {
+                            let mut files = remote_files.lock().await;
+                            files
+                                .validate_download_tree(
+                                    &entry_path,
+                                    expected_directory,
+                                    &cancellation,
+                                )
+                                .await?;
+                        }
+                        let output = ssh::scp_download_entry(
+                            &ssh_session,
+                            &entry_path,
+                            expected_directory,
+                            &local_parent,
+                            &cancellation,
+                        )
+                        .await?;
+                        Ok(RemoteFileOperationResult {
+                            changed_entries: 1,
+                            output_path: Some(output.to_string_lossy().into_owned()),
+                        })
+                    } else {
+                        let (changed_entries, output) = remote_files
+                            .lock()
+                            .await
+                            .download_entry(
+                                &entry_path,
+                                expected_directory,
+                                &local_parent,
+                                &cancellation,
+                            )
+                            .await?;
+                        Ok(RemoteFileOperationResult {
+                            changed_entries,
+                            output_path: Some(output.to_string_lossy().into_owned()),
+                        })
+                    }
+                },
+            )
+            .await?;
+        Ok(Some(result))
+    }
+
+    pub async fn upload_remote_entries(
+        &self,
+        request: RemoteUploadRequest,
+        directory: bool,
+        scp: bool,
+    ) -> AppResult<Option<RemoteFileOperationResult>> {
+        let session = self.remote_session(&request.session_id)?;
+        let local_paths = if directory {
+            self.pick_local_folder("选择要上传的文件夹")
+                .await?
+                .into_iter()
+                .collect::<Vec<_>>()
+        } else if scp {
+            self.pick_local_file("选择要通过 SCP 上传的文件")
+                .await?
+                .into_iter()
+                .collect::<Vec<_>>()
+        } else {
+            self.pick_local_files("选择要上传的文件").await?
+        };
+        if local_paths.is_empty() {
+            return Ok(None);
+        }
+        let (_, remote_files, permit) = self.remote_file_context(&request.session_id).await?;
+        let ssh_session = Arc::clone(&session.ssh_session);
+        let target_directory = request.target_directory;
+        let result = self
+            .run_remote_task(
+                &session,
+                if scp { "scp-upload" } else { "sftp-upload" },
+                REMOTE_TRANSFER_TIMEOUT,
+                move |cancellation| async move {
+                    let _permit = permit;
+                    if scp {
+                        let local_path = local_paths.first().ok_or_else(|| {
+                            AppErrorDto::new("ssh.local_path_invalid", "未选择上传文件")
+                        })?;
+                        let name = selected_file_name(local_path)?;
+                        let remote_path = {
+                            let mut files = remote_files.lock().await;
+                            let directory = files.canonical_directory(&target_directory).await?;
+                            files.available_remote_path(&directory, name).await?
+                        };
+                        ssh::scp_upload_file(&ssh_session, local_path, &remote_path, &cancellation)
+                            .await?;
+                        Ok(RemoteFileOperationResult {
+                            changed_entries: 1,
+                            output_path: Some(remote_path),
+                        })
+                    } else {
+                        let changed_entries = remote_files
+                            .lock()
+                            .await
+                            .upload_paths(&target_directory, &local_paths, &cancellation)
+                            .await?;
+                        Ok(RemoteFileOperationResult {
+                            changed_entries,
+                            output_path: Some(target_directory),
+                        })
+                    }
+                },
+            )
+            .await?;
+        Ok(Some(result))
+    }
+
+    pub async fn archive_remote_entry(
+        &self,
+        request: RemoteArchiveRequest,
+        extract: bool,
+    ) -> AppResult<RemoteFileOperationResult> {
+        let session = self.remote_session(&request.session_id)?;
+        let (_, remote_files, permit) = self.remote_file_context(&request.session_id).await?;
+        let ssh_session = Arc::clone(&session.ssh_session);
+        let result = self
+            .run_remote_task(
+                &session,
+                if extract {
+                    "remote-extract"
+                } else {
+                    "remote-compress"
+                },
+                REMOTE_ARCHIVE_TIMEOUT,
+                move |cancellation| async move {
+                    let _permit = permit;
+                    let (command, output_path) = {
+                        let mut files = remote_files.lock().await;
+                        if extract {
+                            files
+                                .prepare_extract_command(&request.entry_path, request.is_directory)
+                                .await?
+                        } else {
+                            files
+                                .prepare_compress_command(&request.entry_path, request.is_directory)
+                                .await?
+                        }
+                    };
+                    ssh::execute_remote_command(&ssh_session, &command, &cancellation).await?;
+                    Ok(RemoteFileOperationResult {
+                        changed_entries: 1,
+                        output_path: Some(output_path),
+                    })
+                },
+            )
+            .await?;
+        Ok(result)
+    }
+
+    pub async fn create_remote_entry(
+        &self,
+        request: RemoteCreateEntryRequest,
+    ) -> AppResult<RemoteFileOperationResult> {
+        let session = self.remote_session(&request.session_id)?;
+        let (_, remote_files, permit) = self.remote_file_context(&request.session_id).await?;
+        self.run_remote_task(
+            &session,
+            "remote-create-entry",
+            REMOTE_FILE_OPERATION_TIMEOUT,
+            move |_cancellation| async move {
+                let _permit = permit;
+                let output_path = remote_files
+                    .lock()
+                    .await
+                    .create_entry(
+                        &request.target_directory,
+                        &request.name,
+                        request.is_directory,
+                    )
+                    .await?;
+                Ok(RemoteFileOperationResult {
+                    changed_entries: 1,
+                    output_path: Some(output_path),
+                })
+            },
+        )
+        .await
+    }
+
+    pub async fn rename_remote_entry(
+        &self,
+        request: RemoteRenameEntryRequest,
+    ) -> AppResult<RemoteFileOperationResult> {
+        let session = self.remote_session(&request.session_id)?;
+        let (_, remote_files, permit) = self.remote_file_context(&request.session_id).await?;
+        self.run_remote_task(
+            &session,
+            "remote-rename-entry",
+            REMOTE_FILE_OPERATION_TIMEOUT,
+            move |_cancellation| async move {
+                let _permit = permit;
+                let output_path = remote_files
+                    .lock()
+                    .await
+                    .rename_entry(&request.entry_path, &request.new_name)
+                    .await?;
+                Ok(RemoteFileOperationResult {
+                    changed_entries: 1,
+                    output_path: Some(output_path),
+                })
+            },
+        )
+        .await
+    }
+
+    pub async fn delete_remote_entry(
+        &self,
+        request: RemoteEntryOperationRequest,
+    ) -> AppResult<RemoteFileOperationResult> {
+        let session = self.remote_session(&request.session_id)?;
+        let (_, remote_files, permit) = self.remote_file_context(&request.session_id).await?;
+        self.run_remote_task(
+            &session,
+            "remote-delete-entry",
+            REMOTE_TRANSFER_TIMEOUT,
+            move |cancellation| async move {
+                let _permit = permit;
+                let changed_entries = remote_files
+                    .lock()
+                    .await
+                    .delete_entry(&request.entry_path, request.is_directory, &cancellation)
+                    .await?;
+                Ok(RemoteFileOperationResult {
+                    changed_entries,
+                    output_path: None,
+                })
+            },
+        )
+        .await
+    }
+
+    pub async fn transfer_remote_entry(
+        &self,
+        request: RemoteTransferEntryRequest,
+        move_entry: bool,
+    ) -> AppResult<RemoteFileOperationResult> {
+        let session = self.remote_session(&request.session_id)?;
+        let (_, remote_files, permit) = self.remote_file_context(&request.session_id).await?;
+        self.run_remote_task(
+            &session,
+            if move_entry {
+                "remote-move-entry"
+            } else {
+                "remote-copy-entry"
+            },
+            REMOTE_TRANSFER_TIMEOUT,
+            move |cancellation| async move {
+                let _permit = permit;
+                let (changed_entries, output_path) = remote_files
+                    .lock()
+                    .await
+                    .transfer_entry(
+                        &request.entry_path,
+                        request.is_directory,
+                        &request.target_directory,
+                        move_entry,
+                        &cancellation,
+                    )
+                    .await?;
+                Ok(RemoteFileOperationResult {
+                    changed_entries,
+                    output_path: Some(output_path),
+                })
+            },
+        )
+        .await
+    }
+
+    pub async fn read_remote_text_file(
+        &self,
+        request: RemoteReadTextFileRequest,
+    ) -> AppResult<TextFileContent> {
+        let session = self.remote_session(&request.session_id)?;
+        let (_, remote_files, permit) = self.remote_file_context(&request.session_id).await?;
+        self.run_remote_task(
+            &session,
+            "remote-read-text-file",
+            REMOTE_TRANSFER_TIMEOUT,
+            move |cancellation| async move {
+                let _permit = permit;
+                remote_files
+                    .lock()
+                    .await
+                    .read_text_file(&request.entry_path, &cancellation)
+                    .await
+            },
+        )
+        .await
+    }
+
+    pub async fn save_remote_text_file(
+        &self,
+        request: RemoteSaveTextFileRequest,
+    ) -> AppResult<SaveTextFileResponse> {
+        let session = self.remote_session(&request.session_id)?;
+        let (_, remote_files, permit) = self.remote_file_context(&request.session_id).await?;
+        self.run_remote_task(
+            &session,
+            "remote-save-text-file",
+            REMOTE_TRANSFER_TIMEOUT,
+            move |cancellation| async move {
+                let _permit = permit;
+                remote_files
+                    .lock()
+                    .await
+                    .save_text_file(
+                        &request.entry_path,
+                        &request.content,
+                        request.encoding,
+                        &request.expected_revision,
+                        &cancellation,
+                    )
+                    .await
+            },
+        )
+        .await
+    }
+
+    async fn run_remote_task<T, F, Fut>(
+        &self,
+        session: &Arc<SshTerminalSession>,
+        task_type: &'static str,
+        timeout: Duration,
+        operation: F,
+    ) -> AppResult<T>
+    where
+        F: FnOnce(CancellationToken) -> Fut,
+        Fut: Future<Output = AppResult<T>>,
+    {
+        let task = self.0.tasks.register(&session.id, task_type);
+        self.0.tasks.set_state(&task.id, TaskState::Running);
+        let cancellation = CancellationToken::new();
+        let relay_cancellation = cancellation.clone();
+        let session_cancellation = session.cancellation.clone();
+        let task_cancellation = task.cancellation.clone();
+        let relay = tokio::spawn(async move {
+            tokio::select! {
+                _ = session_cancellation.cancelled() => relay_cancellation.cancel(),
+                _ = task_cancellation.cancelled() => relay_cancellation.cancel(),
+            }
+        });
+        let result = tokio::time::timeout(timeout, operation(cancellation))
+            .await
+            .map_err(|_| AppErrorDto::new("ssh.transfer_timeout", "远程文件操作超时"))
+            .and_then(|result| result);
+        relay.abort();
+        let _ = relay.await;
+        self.0.tasks.set_state(
+            &task.id,
+            match &result {
+                Ok(_) => TaskState::Completed,
+                Err(error) if error.code == "ssh.transfer_cancelled" => TaskState::Cancelled,
+                Err(_) => TaskState::Failed,
+            },
+        );
+        self.0.tasks.remove(&task.id);
+        result
+    }
+
+    #[cfg(feature = "desktop")]
+    async fn pick_local_folder(&self, title: &'static str) -> AppResult<Option<PathBuf>> {
+        use tauri_plugin_dialog::DialogExt;
+        let _picker = self
+            .0
+            .picker
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| AppErrorDto::new("ssh.dialog_busy", "已有文件选择窗口打开"))?;
+        let app = self.dialog_app()?;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .file()
+            .set_title(title)
+            .pick_folder(move |path| {
+                let _ = sender.send(path);
+            });
+        let selected = tokio::select! {
+            biased;
+            _ = self.0.stopped.cancelled() => {
+                return Err(AppErrorDto::new("ssh.dialog_cancelled", "应用退出，文件选择已取消"));
+            }
+            selected = receiver => selected
+                .map_err(|_| AppErrorDto::new("ssh.dialog_failed", "文件选择窗口已关闭"))?,
+        };
+        selected
+            .map(|path| {
+                path.into_path()
+                    .map_err(|_| AppErrorDto::new("ssh.local_path_invalid", "所选本地目录无效"))
+            })
+            .transpose()
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    async fn pick_local_folder(&self, _title: &'static str) -> AppResult<Option<PathBuf>> {
+        Err(AppErrorDto::new(
+            "ssh.dialog_unavailable",
+            "当前环境不支持文件选择窗口",
+        ))
+    }
+
+    #[cfg(feature = "desktop")]
+    async fn pick_local_file(&self, title: &'static str) -> AppResult<Option<PathBuf>> {
+        use tauri_plugin_dialog::DialogExt;
+        let _picker = self
+            .0
+            .picker
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| AppErrorDto::new("ssh.dialog_busy", "已有文件选择窗口打开"))?;
+        let app = self.dialog_app()?;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        app.dialog().file().set_title(title).pick_file(move |path| {
+            let _ = sender.send(path);
+        });
+        let selected = tokio::select! {
+            biased;
+            _ = self.0.stopped.cancelled() => {
+                return Err(AppErrorDto::new("ssh.dialog_cancelled", "应用退出，文件选择已取消"));
+            }
+            selected = receiver => selected
+                .map_err(|_| AppErrorDto::new("ssh.dialog_failed", "文件选择窗口已关闭"))?,
+        };
+        selected
+            .map(|path| {
+                path.into_path()
+                    .map_err(|_| AppErrorDto::new("ssh.local_path_invalid", "所选本地文件无效"))
+            })
+            .transpose()
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    async fn pick_local_file(&self, _title: &'static str) -> AppResult<Option<PathBuf>> {
+        Err(AppErrorDto::new(
+            "ssh.dialog_unavailable",
+            "当前环境不支持文件选择窗口",
+        ))
+    }
+
+    #[cfg(feature = "desktop")]
+    async fn pick_local_files(&self, title: &'static str) -> AppResult<Vec<PathBuf>> {
+        use tauri_plugin_dialog::DialogExt;
+        let _picker = self
+            .0
+            .picker
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| AppErrorDto::new("ssh.dialog_busy", "已有文件选择窗口打开"))?;
+        let app = self.dialog_app()?;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .file()
+            .set_title(title)
+            .pick_files(move |paths| {
+                let _ = sender.send(paths);
+            });
+        let selected = tokio::select! {
+            biased;
+            _ = self.0.stopped.cancelled() => {
+                return Err(AppErrorDto::new("ssh.dialog_cancelled", "应用退出，文件选择已取消"));
+            }
+            selected = receiver => selected
+                .map_err(|_| AppErrorDto::new("ssh.dialog_failed", "文件选择窗口已关闭"))?,
+        };
+        selected
+            .unwrap_or_default()
+            .into_iter()
+            .map(|path| {
+                path.into_path()
+                    .map_err(|_| AppErrorDto::new("ssh.local_path_invalid", "所选本地文件无效"))
+            })
+            .collect()
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    async fn pick_local_files(&self, _title: &'static str) -> AppResult<Vec<PathBuf>> {
+        Err(AppErrorDto::new(
+            "ssh.dialog_unavailable",
+            "当前环境不支持文件选择窗口",
+        ))
+    }
+
+    #[cfg(feature = "desktop")]
+    fn dialog_app(&self) -> AppResult<tauri::AppHandle> {
+        self.0
+            .dialog_app
+            .lock()
+            .clone()
+            .ok_or_else(|| AppErrorDto::new("ssh.dialog_unavailable", "文件选择窗口尚未就绪"))
+    }
+
     pub async fn start_terminal(
         &self,
         request: StartTerminalSessionRequest,
@@ -472,6 +993,7 @@ impl TerminalConnectionService {
         }
         let session_id = uuid::Uuid::new_v4().to_string();
         let initial_cwd = shell.initial_cwd();
+        let ssh_session = shell.session_handle();
         let remote_files = shell.remote_files();
         let cwd_synchronized = shell.integration_nonce().is_some();
         let (sender, receiver) = mpsc::channel(64);
@@ -485,6 +1007,7 @@ impl TerminalConnectionService {
             sequence: AtomicU32::new(0),
             channel_connected: AtomicBool::new(true),
             output_flow: OutputFlowControl::default(),
+            ssh_session,
             remote_files,
             cwd: RwLock::new(initial_cwd.clone()),
             cwd_synchronized,
@@ -1220,6 +1743,28 @@ fn validate_key_path(path: PathBuf) -> AppResult<PathBuf> {
         ));
     }
     Ok(canonical)
+}
+
+fn selected_file_name(path: &Path) -> AppResult<&str> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| AppErrorDto::new("ssh.local_name_invalid", "所选本地文件名无效"))?;
+    let valid = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= 1024
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.chars().any(char::is_control);
+    if valid {
+        Ok(name)
+    } else {
+        Err(AppErrorDto::new(
+            "ssh.local_name_invalid",
+            "所选本地文件名不能用于远程上传",
+        ))
+    }
 }
 
 fn local_test_command(
