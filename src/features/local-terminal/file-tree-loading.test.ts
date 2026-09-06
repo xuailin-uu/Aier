@@ -1,0 +1,43 @@
+/// <reference types="node" />
+
+import { readFileSync } from "node:fs";
+
+import { describe, expect, it } from "vitest";
+
+const fileTreeSource = readFileSync(new URL("./FileTree.tsx", import.meta.url), "utf8");
+const localTerminalPageSource = readFileSync(
+  new URL("./LocalTerminalPage.tsx", import.meta.url),
+  "utf8",
+);
+const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
+
+describe("终端文件树加载过渡", () => {
+  it("复用 Ant Design Skeleton 显示目录列表与目录范围加载状态", () => {
+    expect(fileTreeSource).toContain('import Skeleton from "antd/es/skeleton";');
+    expect(fileTreeSource).toContain("function FileTreeRowsSkeleton()");
+    expect(fileTreeSource).toContain("export function FileTreeLoadingPlaceholder()");
+    expect(fileTreeSource).toContain('<Skeleton.Input active block size="small"');
+    expect(fileTreeSource).toContain("aria-busy={loading}");
+    expect(localTerminalPageSource).toContain("<FileTreeLoadingPlaceholder />");
+  });
+
+  it("骨架行根据文件树可视高度生成并在卸载时释放尺寸监听", () => {
+    expect(fileTreeSource).toContain("Math.ceil(scrollContainer.clientHeight / FILE_ROW_HEIGHT)");
+    expect(fileTreeSource).toContain("resizeObserver.observe(scrollContainer)");
+    expect(fileTreeSource).toContain("return () => resizeObserver.disconnect()");
+    expect(fileTreeSource).toContain("FILE_TREE_SKELETON_MAX_ROWS = 48");
+    expect(fileTreeSource).toContain("file-tree__scroll--loading");
+  });
+
+  it("骨架行沿用文件表格三列布局并约束每列内容宽度", () => {
+    expect(appStyles).toMatch(
+      /\.file-tree__skeleton-row \{[^}]*grid-template-columns: minmax\(8rem, 1fr\) 9\.5rem 5rem;/s,
+    );
+    expect(appStyles).toMatch(
+      /\.file-tree__skeleton-cell > \.ant-skeleton \{[^}]*width: 100%;[^}]*box-sizing: border-box;/s,
+    );
+    expect(appStyles).toMatch(
+      /\.file-tree__skeleton-row \.ant-skeleton-input,[^}]*max-width: 100%;[^}]*height: 0\.75rem;/s,
+    );
+  });
+});

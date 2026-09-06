@@ -10,7 +10,10 @@ const MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const RETAINED_LOG_FILES: usize = 5;
 
 fn should_write_to_file(target: &str) -> bool {
-    matches!(target, "web_search::performance" | "app::logging")
+    matches!(
+        target,
+        "web_search::performance" | "file_browser::performance" | "app::logging"
+    )
 }
 
 struct SizeRotatingLogWriter {
@@ -288,6 +291,7 @@ mod tests {
     #[test]
     fn file_target_filter_excludes_general_ai_request_logs() {
         assert!(should_write_to_file("web_search::performance"));
+        assert!(should_write_to_file("file_browser::performance"));
         assert!(should_write_to_file("app::logging"));
         assert!(!should_write_to_file("ai::request"));
         assert!(!should_write_to_file("web_search::provider_response"));

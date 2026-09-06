@@ -100,6 +100,14 @@ describe("本地终端分割线与滚动条样式", () => {
     expect(commandBlockSource).toContain("overviewRulerBorder: background,");
   });
 
+  it("浅色主题下以更高优先级覆盖 xterm 延迟加载样式的黑色视口背景", () => {
+    expect(
+      cssRule(
+        ".terminal-pane__xterm .xterm:not(.allow-transparency) .xterm-viewport",
+      ),
+    ).toContain("background-color: var(--terminal-background);");
+  });
+
   it("长缓冲立即调整行数并把水平重排延迟 100ms", () => {
     expect(terminalResizeSource).toContain("START_DEBOUNCING_THRESHOLD = 200");
     expect(terminalResizeSource).toContain("DEBOUNCE_RESIZE_X_DELAY = 100");

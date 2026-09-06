@@ -264,7 +264,9 @@ impl TerminalConnectionService {
     }
 
     pub async fn open_remote_directory_scope(&self, session_id: &str) -> AppResult<DirectoryScope> {
+        let started = Instant::now();
         let (session, remote_files, _permit) = self.remote_file_context(session_id).await?;
+        let context_ms = elapsed_millis(started);
         let current = session.cwd.read().clone();
         let cancellation = session.cancellation.clone();
         let operation = async {
@@ -274,16 +276,30 @@ impl TerminalConnectionService {
                 None => remote_files.canonical_directory(".").await,
             }
         };
-        let display_path = tokio::select! {
+        let operation_started = Instant::now();
+        let result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => {
-                return Err(AppErrorDto::new("terminal.closed", "SSH 终端会话已关闭"));
+                Err(AppErrorDto::new("terminal.closed", "SSH 终端会话已关闭"))
             }
             result = tokio::time::timeout(REMOTE_FILE_OPERATION_TIMEOUT, operation) => {
-                result
-                    .map_err(|_| AppErrorDto::new("ssh.sftp_timeout", "读取远程目录超时"))??
+                match result {
+                    Ok(result) => result,
+                    Err(_) => Err(AppErrorDto::new("ssh.sftp_timeout", "读取远程目录超时")),
+                }
             }
         };
+        tracing::info!(
+            target: "file_browser::performance",
+            operation = "open_remote_scope",
+            context_ms,
+            sftp_ms = elapsed_millis(operation_started),
+            total_ms = elapsed_millis(started),
+            success = result.is_ok(),
+            error_code = result.as_ref().err().map(|error| error.code.as_str()).unwrap_or(""),
+            "remote directory scope completed"
+        );
+        let display_path = result?;
         Ok(DirectoryScope {
             id: session.id.clone(),
             root_ref: "/".to_string(),
@@ -299,14 +315,17 @@ impl TerminalConnectionService {
         session_id: &str,
         path: &str,
     ) -> AppResult<DirectoryListing> {
+        let started = Instant::now();
         let (session, remote_files, _permit) = self.remote_file_context(session_id).await?;
+        let context_ms = elapsed_millis(started);
         let cancellation = session.cancellation.clone();
         let path = path.to_string();
         let operation = async {
             let mut remote_files = remote_files.lock().await;
             remote_files.list_directory(&path).await
         };
-        tokio::select! {
+        let operation_started = Instant::now();
+        let result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => {
                 Err(AppErrorDto::new("terminal.closed", "SSH 终端会话已关闭"))
@@ -314,7 +333,19 @@ impl TerminalConnectionService {
             result = tokio::time::timeout(REMOTE_FILE_OPERATION_TIMEOUT, operation) => {
                 result.map_err(|_| AppErrorDto::new("ssh.sftp_timeout", "读取远程目录超时"))?
             }
-        }
+        };
+        tracing::info!(
+            target: "file_browser::performance",
+            operation = "list_remote_directory",
+            entries = result.as_ref().map(|listing| listing.entries.len()).unwrap_or(0),
+            context_ms,
+            sftp_ms = elapsed_millis(operation_started),
+            total_ms = elapsed_millis(started),
+            success = result.is_ok(),
+            error_code = result.as_ref().err().map(|error| error.code.as_str()).unwrap_or(""),
+            "remote directory listing completed"
+        );
+        result
     }
 
     pub async fn resolve_remote_directory(
@@ -1278,6 +1309,10 @@ async fn test_local(
         elapsed_ms: started.elapsed().as_millis().min(u32::MAX as u128) as u32,
         fingerprint: None,
     })
+}
+
+fn elapsed_millis(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

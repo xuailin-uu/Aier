@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -10,6 +11,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Channel } from "@tauri-apps/api/core";
+import Skeleton from "antd/es/skeleton";
 import {
   ArrowDown,
   ArrowUp,
@@ -87,6 +89,94 @@ type FileTreeProps = {
 
 const MAX_DIRECTORY_HISTORY = 50;
 const FILE_ROW_HEIGHT = 32;
+const FILE_TREE_SKELETON_MIN_ROWS = 8;
+const FILE_TREE_SKELETON_INITIAL_ROWS = 16;
+const FILE_TREE_SKELETON_MAX_ROWS = 48;
+const FILE_TREE_SKELETON_WIDTHS = [
+  ["74%", "76%", "48%"],
+  ["58%", "82%", "62%"],
+  ["86%", "68%", "42%"],
+  ["66%", "88%", "54%"],
+  ["79%", "72%", "68%"],
+  ["52%", "84%", "46%"],
+  ["71%", "64%", "58%"],
+  ["61%", "80%", "40%"],
+] as const;
+
+function FileTreeRowsSkeleton() {
+  const skeletonRef = useRef<HTMLDivElement>(null);
+  const [rowCount, setRowCount] = useState(FILE_TREE_SKELETON_INITIAL_ROWS);
+
+  useLayoutEffect(() => {
+    const scrollContainer = skeletonRef.current?.parentElement;
+    if (!scrollContainer) return;
+
+    const updateRowCount = () => {
+      const nextRowCount = Math.max(
+        FILE_TREE_SKELETON_MIN_ROWS,
+        Math.min(
+          FILE_TREE_SKELETON_MAX_ROWS,
+          Math.ceil(scrollContainer.clientHeight / FILE_ROW_HEIGHT),
+        ),
+      );
+      setRowCount((currentRowCount) => (
+        currentRowCount === nextRowCount ? currentRowCount : nextRowCount
+      ));
+    };
+
+    updateRowCount();
+    if (typeof ResizeObserver === "undefined") return;
+    const resizeObserver = new ResizeObserver(updateRowCount);
+    resizeObserver.observe(scrollContainer);
+    return () => resizeObserver.disconnect();
+  }, []);
+
+  return (
+    <div className="file-tree__skeleton" ref={skeletonRef} role="status">
+      <span className="sr-only">正在读取目录</span>
+      {Array.from({ length: rowCount }, (_, index) => {
+        const [nameWidth, modifiedWidth, sizeWidth] =
+          FILE_TREE_SKELETON_WIDTHS[index % FILE_TREE_SKELETON_WIDTHS.length]!;
+        return (
+          <div className="file-tree__skeleton-row" key={`skeleton-${index}`}>
+            <div className="file-tree__skeleton-cell">
+              <Skeleton.Input active block size="small" style={{ width: nameWidth }} />
+            </div>
+            <div className="file-tree__skeleton-cell">
+              <Skeleton.Input active block size="small" style={{ width: modifiedWidth }} />
+            </div>
+            <div className="file-tree__skeleton-cell file-tree__skeleton-cell--size">
+              <Skeleton.Input active block size="small" style={{ width: sizeWidth }} />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function FileTreeLoadingPlaceholder() {
+  return (
+    <aside className="file-tree file-tree--loading" aria-busy="true" aria-label="正在加载终端目录文件浏览器">
+      <div className="file-tree__navigation file-tree__navigation--skeleton">
+        <Skeleton.Input active block size="small" />
+      </div>
+      <div className="file-tree__summary">
+        <Skeleton.Input active block size="small" style={{ width: "14rem" }} />
+      </div>
+      <div className="file-table" role="table" aria-label="正在读取当前目录内容">
+        <div className="file-table__header" role="row">
+          <span>名称</span>
+          <span>修改时间</span>
+          <span>大小</span>
+        </div>
+        <div className="file-tree__scroll file-tree__scroll--loading">
+          <FileTreeRowsSkeleton />
+        </div>
+      </div>
+    </aside>
+  );
+}
 
 export function FileTree({
   scope,
@@ -634,7 +724,13 @@ export function FileTree({
         </div>
       )}
 
-      <div className="file-table" role="table" aria-label="当前目录内容" aria-rowcount={visibleEntries.length}>
+      <div
+        className="file-table"
+        role="table"
+        aria-busy={loading}
+        aria-label="当前目录内容"
+        aria-rowcount={loading ? undefined : visibleEntries.length}
+      >
         <div className="file-table__header" role="row">
           <SortButton
             label="名称"
@@ -662,7 +758,7 @@ export function FileTree({
         <ContextMenu>
           <ContextMenuTrigger asChild>
             <div
-              className="file-tree__scroll"
+              className={`file-tree__scroll${loading ? " file-tree__scroll--loading" : ""}`}
               ref={scrollRef}
               onClick={() => setSelectedRef(null)}
               onDragOver={(event) => { if (!remote) event.preventDefault(); }}
@@ -682,6 +778,9 @@ export function FileTree({
                 );
               }}
             >
+              {loading ? (
+                <FileTreeRowsSkeleton />
+              ) : (
               <div className="file-tree__virtual" style={{ height: virtualizer.getTotalSize() }}>
                 {virtualizer.getVirtualItems().map((item) => {
                   const entry = visibleEntries[item.index];
@@ -808,10 +907,11 @@ export function FileTree({
                     </ContextMenu>
                   );
                 })}
-                {!loading && visibleEntries.length === 0 && (
+                {visibleEntries.length === 0 && (
                   <div className="file-tree__empty">当前目录为空</div>
                 )}
               </div>
+              )}
             </div>
           </ContextMenuTrigger>
             <ContextMenuContent>

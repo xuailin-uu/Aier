@@ -97,18 +97,42 @@ impl FileBrowserService {
     }
 
     pub fn open_scope(&self, session_id: &str) -> AppResult<DirectoryScope> {
+        let started = Instant::now();
         let directory = self.terminal.session_directory(session_id)?;
+        let initial_started = Instant::now();
         let initial = validate_existing_directory(&directory.path)?;
+        let initial_ms = elapsed_millis(initial_started);
         let provider = provider_for(&initial);
-        let root = browser_scope_root(&initial, provider)?;
-        self.open_rooted_scope(
+        let root_started = Instant::now();
+        let reusable_root = self.reusable_scope_root(session_id, &initial, provider);
+        let root_reused = reusable_root.is_some();
+        let root = match reusable_root {
+            Some(root) => root,
+            None => browser_scope_root(&initial, provider)?,
+        };
+        let root_ms = elapsed_millis(root_started);
+        let register_started = Instant::now();
+        let result = self.open_rooted_scope(
             session_id,
             initial.clone(),
             root,
             initial,
             provider,
             directory.synchronized,
-        )
+        );
+        tracing::info!(
+            target: "file_browser::performance",
+            operation = "open_local_scope",
+            provider = ?provider,
+            initial_ms,
+            root_ms,
+            register_ms = elapsed_millis(register_started),
+            total_ms = elapsed_millis(started),
+            root_reused,
+            success = result.is_ok(),
+            "local directory scope completed"
+        );
+        result
     }
 
     pub(crate) fn list_computer_drives(&self) -> Vec<ComputerDrive> {
@@ -253,17 +277,26 @@ impl FileBrowserService {
     }
 
     pub fn list_entries(&self, directory_ref: &str) -> AppResult<DirectoryListing> {
+        let started = Instant::now();
+        let setup_started = Instant::now();
         let (handle, scope) = self.resolve(directory_ref)?;
-        let directory = validate_in_scope(&scope, &handle.path, true)?;
-        let metadata =
-            fs::metadata(&directory).app_error("file.metadata_failed", "无法读取目录信息")?;
+        let (directory, metadata) = validate_in_scope_with_metadata(&scope, &handle.path, true)?;
         if !metadata.is_dir() {
             return Err(AppErrorDto::new("file.not_directory", "所选项目不是目录"));
         }
+        let mut reader =
+            fs::read_dir(&directory).app_error("file.read_failed", "无法读取目录内容")?;
+        let setup_ms = elapsed_millis(setup_started);
 
         let mut result = Vec::new();
-        for item in fs::read_dir(&directory).app_error("file.read_failed", "无法读取目录内容")?
-        {
+        let mut enumeration_duration = Duration::ZERO;
+        let mut metadata_duration = Duration::ZERO;
+        loop {
+            let enumeration_started = Instant::now();
+            let item = reader.next();
+            enumeration_duration =
+                enumeration_duration.saturating_add(enumeration_started.elapsed());
+            let Some(item) = item else { break };
             if result.len() >= MAX_DIRECTORY_ENTRIES {
                 return Err(AppErrorDto::new(
                     "file.directory_entry_limit",
@@ -276,8 +309,16 @@ impl FileBrowserService {
                 continue;
             }
             ensure_lexically_within(&scope.root, &path)?;
-            result.push(self.describe(&handle.scope_id, path)?);
+            let metadata_started = Instant::now();
+            // DirEntry preserves no-follow symlink semantics and reuses directory
+            // enumeration metadata on Windows instead of issuing another path lookup.
+            let metadata = item
+                .metadata()
+                .app_error("file.metadata_failed", "无法读取项目属性")?;
+            metadata_duration = metadata_duration.saturating_add(metadata_started.elapsed());
+            result.push(self.describe_with_metadata(&handle.scope_id, path, metadata)?);
         }
+        let finalize_started = Instant::now();
         result.sort_by(|left, right| {
             right
                 .is_directory
@@ -293,6 +334,18 @@ impl FileBrowserService {
                 })
             })
             .transpose()?;
+        tracing::info!(
+            target: "file_browser::performance",
+            operation = "list_local_directory",
+            provider = ?scope.provider,
+            entries = result.len(),
+            setup_ms,
+            enumerate_ms = duration_millis(enumeration_duration),
+            metadata_ms = duration_millis(metadata_duration),
+            finalize_ms = elapsed_millis(finalize_started),
+            total_ms = elapsed_millis(started),
+            "local directory listing completed"
+        );
         Ok(DirectoryListing {
             entries: result,
             parent,
@@ -911,6 +964,23 @@ impl FileBrowserService {
             .ok_or_else(|| AppErrorDto::new("file.scope_invalid", "目录访问范围无效或已过期"))
     }
 
+    fn reusable_scope_root(
+        &self,
+        owner_id: &str,
+        initial: &Path,
+        provider: FileProviderKind,
+    ) -> Option<PathBuf> {
+        self.scopes
+            .read()
+            .values()
+            .find(|scope| {
+                scope.session_id == owner_id
+                    && scope.provider == provider
+                    && initial.starts_with(&scope.root)
+            })
+            .map(|scope| scope.root.clone())
+    }
+
     fn insert_entry(&self, scope_id: &str, path: PathBuf) -> AppResult<String> {
         let key = (scope_id.to_string(), path.clone());
         let mut entries = self.entries.write();
@@ -945,6 +1015,15 @@ impl FileBrowserService {
     fn describe(&self, scope_id: &str, path: PathBuf) -> AppResult<DirectoryEntry> {
         let metadata =
             fs::symlink_metadata(&path).app_error("file.metadata_failed", "无法读取项目属性")?;
+        self.describe_with_metadata(scope_id, path, metadata)
+    }
+
+    fn describe_with_metadata(
+        &self,
+        scope_id: &str,
+        path: PathBuf,
+        metadata: fs::Metadata,
+    ) -> AppResult<DirectoryEntry> {
         let is_symlink = is_reparse_point(&metadata);
         let modified_at = metadata.modified().ok().map(system_time_to_string);
         let name = path
@@ -1239,6 +1318,14 @@ fn validate_in_scope(
     path: &Path,
     allow_scope_root: bool,
 ) -> AppResult<PathBuf> {
+    validate_in_scope_with_metadata(scope, path, allow_scope_root).map(|(path, _)| path)
+}
+
+fn validate_in_scope_with_metadata(
+    scope: &DirectoryScopeState,
+    path: &Path,
+    allow_scope_root: bool,
+) -> AppResult<(PathBuf, fs::Metadata)> {
     let candidate = normalize_wsl_unc_path(path).unwrap_or_else(|| path.to_path_buf());
     reject_device_or_remote_path(&candidate)?;
     let metadata =
@@ -1260,7 +1347,15 @@ fn validate_in_scope(
             "不能修改目录范围根节点",
         ));
     }
-    Ok(canonical)
+    Ok((canonical, metadata))
+}
+
+fn elapsed_millis(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn duration_millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn ensure_lexically_within(root: &Path, candidate: &Path) -> AppResult<()> {

@@ -49,7 +49,7 @@ import type {
   TerminalAsset,
 } from "../../lib/ipc/bindings";
 import { beginLayoutDrag } from "../../lib/layout-drag";
-import { FileTree } from "./FileTree";
+import { FileTree, FileTreeLoadingPlaceholder } from "./FileTree";
 import { commandData, errorMessage } from "./ipc";
 import { ShellIcon } from "./ShellIcon";
 import type { TextEditorOpenRequest } from "./TextEditorDialog";
@@ -193,11 +193,6 @@ export function LocalTerminalPage() {
     [dispatch],
   );
   const ignoreFileTaskEvent = useCallback(() => undefined, []);
-  const createTab = (shellKind: ShellKind, cwd?: string | null) => {
-    dispatch(cwd === undefined ? { type: "addTab", shellKind } : { type: "addTab", shellKind, cwd });
-    setOverviewOpen(false);
-  };
-
   const openTextEditor = useCallback((entry: DirectoryEntry) => {
     editorRequestIdRef.current += 1;
     setEditorRequest({ id: editorRequestIdRef.current, entry });
@@ -432,6 +427,8 @@ export function LocalTerminalPage() {
                   onOpenEditor={openTextEditor}
                   onTaskEvent={ignoreFileTaskEvent}
                 />
+              ) : currentSession && activePane && scopeQuery.isPending ? (
+                <FileTreeLoadingPlaceholder />
               ) : (
                 <div className="file-tree-placeholder">
                   <Files size={20} />

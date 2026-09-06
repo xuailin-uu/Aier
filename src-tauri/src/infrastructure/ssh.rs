@@ -712,17 +712,29 @@ impl SshRemoteFiles {
     }
 
     pub async fn list_directory(&mut self, path: &str) -> AppResult<DirectoryListing> {
-        let canonical = self.canonical_directory(path).await?;
+        let started = Instant::now();
+        validate_canonical_remote_directory_path(path)?;
+        // File-tree paths originate from a canonical scope or resolve_directory.
+        // Avoid repeating REALPATH + STAT before every OPENDIR; both are network
+        // round trips and the SFTP handle still authoritatively validates the path.
+        let canonical = path.to_string();
+        let open_started = Instant::now();
         let handle = self
             .client
             .open_directory(&canonical)
             .await
             .map_err(|error| error.app_error("无法打开远程目录"))?;
+        let open_ms = elapsed_millis(open_started);
+        let read_started = Instant::now();
+        let mut batches = 0_usize;
         let result = async {
             let mut entries = Vec::new();
             loop {
                 let batch = match self.client.read_directory(&handle).await {
-                    Ok(batch) => batch,
+                    Ok(batch) => {
+                        batches = batches.saturating_add(1);
+                        batch
+                    }
                     Err(SftpError::Status(SFTP_STATUS_EOF)) => break,
                     Err(error) => return Err(error),
                 };
@@ -761,12 +773,26 @@ impl SshRemoteFiles {
             Ok::<_, SftpError>(entries)
         }
         .await;
+        let read_ms = elapsed_millis(read_started);
+        let close_started = Instant::now();
         let close_result = self.client.close_handle(&handle).await;
+        let close_ms = elapsed_millis(close_started);
         let mut entries = result.map_err(|error| error.app_error("无法读取远程目录"))?;
         close_result.map_err(|error| error.app_error("无法关闭远程目录读取句柄"))?;
         for entry in &mut entries {
             entry.display_path = entry.entry_ref.clone();
         }
+        tracing::info!(
+            target: "file_browser::performance",
+            operation = "sftp_list_directory",
+            entries = entries.len(),
+            batches,
+            open_ms,
+            read_ms,
+            close_ms,
+            total_ms = elapsed_millis(started),
+            "SFTP directory listing completed"
+        );
         Ok(DirectoryListing {
             entries,
             parent: remote_parent(&canonical).map(|display_path| DirectoryLocation {
@@ -806,6 +832,28 @@ fn validate_remote_path(path: &str, absolute: bool) -> AppResult<()> {
             "远程目录路径无效",
         ))
     }
+}
+
+fn validate_canonical_remote_directory_path(path: &str) -> AppResult<()> {
+    validate_remote_path(path, true)?;
+    let canonical_shape = path == "/"
+        || (!path.ends_with('/')
+            && path
+                .split('/')
+                .skip(1)
+                .all(|component| !component.is_empty() && component != "." && component != ".."));
+    if canonical_shape {
+        Ok(())
+    } else {
+        Err(AppErrorDto::new(
+            "ssh.remote_path_invalid",
+            "远程目录路径无效",
+        ))
+    }
+}
+
+fn elapsed_millis(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 fn valid_remote_name(name: &str) -> bool {
@@ -1725,6 +1773,11 @@ mod tests {
         assert!(validate_remote_path("/home/test/project", true).is_ok());
         assert!(validate_remote_path("relative", true).is_err());
         assert!(validate_remote_path("/home/test\nproject", true).is_err());
+        assert!(validate_canonical_remote_directory_path("/home/test/project").is_ok());
+        assert!(validate_canonical_remote_directory_path("/").is_ok());
+        assert!(validate_canonical_remote_directory_path("/home/../etc").is_err());
+        assert!(validate_canonical_remote_directory_path("/home//test").is_err());
+        assert!(validate_canonical_remote_directory_path("/home/test/").is_err());
         assert_eq!(remote_parent("/home/test"), Some("/home".into()));
         assert_eq!(remote_parent("/"), None);
         assert_eq!(
