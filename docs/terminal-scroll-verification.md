@@ -23,12 +23,6 @@
   切换只改变旧、新两个 Tab 的可见性。
 - `Started` 事件携带 ConPTY 特征。本地 Windows 会话读取 `CurrentBuildNumber`，失败时为 `null`；
   SSH 不设置 Windows PTY 特征。项目未捆绑 ConPTY DLL，因此 `reflowCursorLine` 为 `false`。
-- 本地 PTY 参照 VS Code 的终端环境注入方式，显式设置 `TERM_PROGRAM=tools-desktop`、
-  `TERM_PROGRAM_VERSION`、`TERM=xterm-256color` 与 `COLORTERM=truecolor`，并移除从启动器继承的
-  `WT_SESSION`/`WT_PROFILE_ID`。WSL 在 Linux Bash 启动脚本内重复设置同一组环境，避免 Windows 到
-  Linux 的环境传递缺口。这样 Codex 等 TUI 不会把当前 xterm.js 会话误判为 Windows Terminal，
-  从而不会选用不兼容的整屏历史插入路径。该逻辑只位于本地 `resolve_shell` 路径，SSH 资产连接的
-  环境协商和渲染链保持不变。
 - xterm 解析完成后按 JavaScript UTF-16 code unit 确认输出。ACK 为 5,000 的倍数、单次最多
   100,000 且最多一个 IPC 在途；后端未确认量大于 100,000 时暂停，小于 5,000 时恢复。
   本地暂停 PTY 管道读取；SSH 仅暂停 output 分支，输入、resize 和取消仍可处理。
@@ -55,7 +49,7 @@ pnpm --package=playwright@1.62.1 dlx -c 'node scripts/verify-terminal-scroll.mjs
 ```
 
 - 前端：74 个测试文件、354 项通过、0 失败；类型检查与生产构建通过。
-- Rust：246 项通过、0 失败；格式、bindings、一项既有 Clippy 告警豁免后的严格 Clippy、
+- Rust：245 项通过、0 失败；格式、bindings、一项既有 Clippy 告警豁免后的严格 Clippy、
   Windows GNU 目标编译检查通过。
 - Chromium 页面回归：6 项通过、0 失败、0 页面异常。覆盖原始输出只写一次、原生滚轮在继续输出时
   保持 viewport、resize 不回灌、隐藏时继续解析/ACK 且不产生 render event、重新显示后刷新视口，

@@ -8,11 +8,6 @@ use crate::contracts::{ShellCapabilities, ShellKind, ShellProfile};
 use crate::error::{AppErrorDto, AppResult};
 use crate::modules::windows_path::{is_unc_path, normalize_wsl_unc_path};
 
-const TERMINAL_PROGRAM: &str = "tools-desktop";
-const TERMINAL_PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
-const TERMINAL_TYPE: &str = "xterm-256color";
-const COLOR_TERMINAL: &str = "truecolor";
-
 pub struct ResolvedShell {
     pub command: CommandBuilder,
     pub capabilities: ShellCapabilities,
@@ -85,7 +80,6 @@ pub fn resolve_shell(kind: ShellKind, requested_cwd: Option<&str>) -> AppResult<
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let initial_cwd = resolve_initial_cwd(kind, requested_cwd, &executable)?;
     let mut command = CommandBuilder::new(executable);
-    configure_terminal_environment(&mut command);
 
     match kind {
         ShellKind::PowerShell7 | ShellKind::WindowsPowerShell => {
@@ -147,20 +141,6 @@ pub fn resolve_shell(kind: ShellKind, requested_cwd: Option<&str>) -> AppResult<
         initial_cwd,
         nonce,
     })
-}
-
-fn configure_terminal_environment(command: &mut CommandBuilder) {
-    // VS Code gives terminal applications an explicit host identity. Without
-    // one, a desktop app started from Windows Terminal can leak WT_SESSION to
-    // its child PTYs. Codex then selects its Windows Terminal-only full-screen
-    // scrollback strategy even though the real renderer is xterm.js, causing
-    // cursor-addressed output to replace history instead of growing it.
-    command.env("TERM_PROGRAM", TERMINAL_PROGRAM);
-    command.env("TERM_PROGRAM_VERSION", TERMINAL_PROGRAM_VERSION);
-    command.env("TERM", TERMINAL_TYPE);
-    command.env("COLORTERM", COLOR_TERMINAL);
-    command.env_remove("WT_SESSION");
-    command.env_remove("WT_PROFILE_ID");
 }
 
 fn profile(kind: ShellKind, display_name: &str, available: bool) -> ShellProfile {
@@ -352,11 +332,6 @@ fn wsl_bash_integration_script(nonce: &str) -> String {
     format!(
         r#"
 rm -f -- "${{BASH_SOURCE[0]}}"
-export TERM='{TERMINAL_TYPE}'
-export TERM_PROGRAM='{TERMINAL_PROGRAM}'
-export TERM_PROGRAM_VERSION='{TERMINAL_PROGRAM_VERSION}'
-export COLORTERM='{COLOR_TERMINAL}'
-unset WT_SESSION WT_PROFILE_ID
 if [[ -r "$HOME/.bashrc" ]]; then
   source "$HOME/.bashrc"
 fi
@@ -376,12 +351,10 @@ PS1="${{PS1-}}"'\[\033]633;B;{nonce}\007\]'
 #[cfg(test)]
 mod tests {
     use super::{
-        COLOR_TERMINAL, TERMINAL_PROGRAM, TERMINAL_PROGRAM_VERSION, TERMINAL_TYPE, capabilities,
-        configure_terminal_environment, path_for_wsl_argument, powershell_integration_script,
+        capabilities, path_for_wsl_argument, powershell_integration_script,
         wsl_bash_integration_script,
     };
     use crate::contracts::ShellKind;
-    use portable_pty::CommandBuilder;
 
     #[test]
     fn converts_valid_windows_locations_for_wsl() {
@@ -417,37 +390,8 @@ mod tests {
         assert!(wsl_script.contains("633;W;trusted"));
         assert!(wsl_script.contains("PROMPT_COMMAND"));
         assert!(wsl_script.contains("WSL_DISTRO_NAME"));
-        assert!(wsl_script.contains(&format!("export TERM='{TERMINAL_TYPE}'")));
-        assert!(wsl_script.contains(&format!("export TERM_PROGRAM='{TERMINAL_PROGRAM}'")));
-        assert!(wsl_script.contains(&format!(
-            "export TERM_PROGRAM_VERSION='{TERMINAL_PROGRAM_VERSION}'"
-        )));
-        assert!(wsl_script.contains(&format!("export COLORTERM='{COLOR_TERMINAL}'")));
-        assert!(wsl_script.contains("unset WT_SESSION WT_PROFILE_ID"));
         assert!(
             wsl_script.find("rm -f").expect("cleanup") < wsl_script.find("source").expect("bashrc")
         );
-    }
-
-    #[test]
-    fn local_ptys_do_not_inherit_windows_terminal_identity() {
-        let mut command = CommandBuilder::new("shell");
-        command.env("WT_SESSION", "parent-session");
-        command.env("WT_PROFILE_ID", "parent-profile");
-
-        configure_terminal_environment(&mut command);
-
-        assert_eq!(
-            command.get_env("TERM_PROGRAM"),
-            Some(TERMINAL_PROGRAM.as_ref())
-        );
-        assert_eq!(
-            command.get_env("TERM_PROGRAM_VERSION"),
-            Some(TERMINAL_PROGRAM_VERSION.as_ref())
-        );
-        assert_eq!(command.get_env("COLORTERM"), Some(COLOR_TERMINAL.as_ref()));
-        assert_eq!(command.get_env("WT_SESSION"), None);
-        assert_eq!(command.get_env("WT_PROFILE_ID"), None);
-        assert_eq!(command.get_env("TERM"), Some(TERMINAL_TYPE.as_ref()));
     }
 }
