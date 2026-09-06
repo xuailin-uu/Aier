@@ -645,6 +645,12 @@ impl FileBrowserService {
                     );
                     recovery_ids.push(recovery_id);
                 }
+                FileProviderKind::Ssh => {
+                    return Err(AppErrorDto::new(
+                        "file.provider_invalid",
+                        "SSH 文件不能通过本地文件服务删除",
+                    ));
+                }
             }
             self.remove_entry(entry_ref);
         }
@@ -1071,6 +1077,12 @@ fn browser_scope_root(directory: &Path, provider: FileProviderKind) -> AppResult
             .filter(|root| !root.as_os_str().is_empty())
             .map(Path::to_path_buf)
             .ok_or_else(|| AppErrorDto::new("file.path_invalid", "无法解析磁盘根目录"))?,
+        FileProviderKind::Ssh => {
+            return Err(AppErrorDto::new(
+                "file.provider_invalid",
+                "SSH 路径不能作为本地文件范围",
+            ));
+        }
     };
     validate_existing_directory(&candidate)
 }

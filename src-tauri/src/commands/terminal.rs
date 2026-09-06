@@ -125,6 +125,15 @@ pub async fn change_terminal_directory(
     state: State<'_, AppState>,
     request: ChangeTerminalDirectoryRequest,
 ) -> AppResult<EmptyResponse> {
+    if state
+        .terminal_connections
+        .owns_terminal_session(&request.session_id)
+    {
+        return state
+            .terminal_connections
+            .change_remote_directory(&request.session_id, &request.entry_ref)
+            .await;
+    }
     let files = state.files.clone();
     let permit = state
         .blocking_slots

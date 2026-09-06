@@ -636,6 +636,7 @@ fn provider_storage_key(provider: FileProviderKind) -> &'static str {
     match provider {
         FileProviderKind::Windows => "windows",
         FileProviderKind::Wsl => "wsl",
+        FileProviderKind::Ssh => "ssh",
     }
 }
 
@@ -643,6 +644,7 @@ fn parse_provider_kind(value: &str) -> AppResult<FileProviderKind> {
     match value {
         "windows" => Ok(FileProviderKind::Windows),
         "wsl" => Ok(FileProviderKind::Wsl),
+        "ssh" => Ok(FileProviderKind::Ssh),
         _ => Err(AppErrorDto::new("storage.invalid_data", "文件系统类型无效")),
     }
 }

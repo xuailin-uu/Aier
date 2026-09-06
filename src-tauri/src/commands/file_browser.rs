@@ -12,9 +12,9 @@ use crate::contracts::{
     EntryRefsRequest, FileMutationResult, FileOperationEvent, FileOperationKind,
     FileOperationPayload, FileOperationResponse, FileRecoveryEntry, FormatEntryForTerminalRequest,
     FormattedTerminalPath, ListDirectoryEntriesRequest, OpenDirectoryScopeRequest,
-    ReadTextFileRequest, RenameEntryRequest, ResolveDirectoryPathRequest,
-    RestoreTrashedEntryRequest, SaveTextFileRequest, SaveTextFileResponse, TextFileContent,
-    TransferEntriesRequest,
+    ReadTextFileRequest, RemoteDirectoryRequest, RenameEntryRequest, ResolveDirectoryPathRequest,
+    ResolveRemoteDirectoryPathRequest, RestoreTrashedEntryRequest, SaveTextFileRequest,
+    SaveTextFileResponse, TextFileContent, TransferEntriesRequest,
 };
 use crate::error::{AppErrorDto, AppResult};
 use crate::tasks::TaskState;
@@ -56,6 +56,18 @@ pub async fn open_directory_scope(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn open_remote_directory_scope(
+    state: State<'_, AppState>,
+    request: OpenDirectoryScopeRequest,
+) -> AppResult<DirectoryScope> {
+    state
+        .terminal_connections
+        .open_remote_directory_scope(&request.session_id)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn list_directory_entries(
     state: State<'_, AppState>,
     request: ListDirectoryEntriesRequest,
@@ -71,6 +83,18 @@ pub async fn list_directory_entries(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn list_remote_directory_entries(
+    state: State<'_, AppState>,
+    request: RemoteDirectoryRequest,
+) -> AppResult<DirectoryListing> {
+    state
+        .terminal_connections
+        .list_remote_directory(&request.session_id, &request.path)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn resolve_directory_path(
     state: State<'_, AppState>,
     request: ResolveDirectoryPathRequest,
@@ -82,6 +106,18 @@ pub async fn resolve_directory_path(
         move || service.resolve_directory_path(&request.directory_ref, &request.path),
     )
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn resolve_remote_directory_path(
+    state: State<'_, AppState>,
+    request: ResolveRemoteDirectoryPathRequest,
+) -> AppResult<DirectoryLocation> {
+    state
+        .terminal_connections
+        .resolve_remote_directory(&request.session_id, &request.directory_ref, &request.path)
+        .await
 }
 
 #[tauri::command]

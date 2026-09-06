@@ -159,11 +159,16 @@ export function LocalTerminalPage() {
     queryKey: [
       "directory-scope",
       currentSession?.sessionId,
+      activePaneIsRemote,
       activePane ? cwdRevision.get(activePane.id) ?? 0 : 0,
     ],
     queryFn: () =>
-      commandData(commands.openDirectoryScope({ sessionId: currentSession?.sessionId ?? "" })),
-    enabled: Boolean(currentSession && activePane && !activePaneIsRemote),
+      commandData(
+        activePaneIsRemote
+          ? commands.openRemoteDirectoryScope({ sessionId: currentSession?.sessionId ?? "" })
+          : commands.openDirectoryScope({ sessionId: currentSession?.sessionId ?? "" }),
+      ),
+    enabled: Boolean(currentSession && activePane),
     gcTime: 0,
   });
 
@@ -398,7 +403,7 @@ export function LocalTerminalPage() {
         )}
         <div className="terminal-toolbar">
           {temporaryMode && <span className="badge badge--warning">临时模式</span>}
-          <button className="icon-button" type="button" disabled={activePaneIsRemote} title={activePaneIsRemote ? "SSH 文件浏览将在 SFTP 接入后提供" : fileTreeVisible ? "隐藏文件树" : "显示文件树"} onClick={() => setFileTreeVisible((value) => !value)}>
+          <button className="icon-button" type="button" title={fileTreeVisible ? "隐藏文件树" : "显示文件树"} onClick={() => setFileTreeVisible((value) => !value)}>
             {fileTreeVisible ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
           </button>
         </div>
@@ -424,7 +429,7 @@ export function LocalTerminalPage() {
             );
           })}
         </main>
-        {fileTreeVisible && !overviewOpen && !activePaneIsRemote && (
+        {fileTreeVisible && !overviewOpen && (
           <>
             <PanelResizer
               label="调整文件树宽度"
@@ -445,7 +450,7 @@ export function LocalTerminalPage() {
               ) : (
                 <div className="file-tree-placeholder">
                   <Files size={20} />
-                  <strong>{scopeQuery.isError ? "目录不可用" : "等待终端目录"}</strong>
+                  <strong>{scopeQuery.isError ? (activePaneIsRemote ? "远程目录不可用" : "目录不可用") : "等待终端目录"}</strong>
                   <span>{scopeQuery.isError ? errorMessage(scopeQuery.error) : "Shell 启动后会加载活动窗格目录"}</span>
                 </div>
               )}

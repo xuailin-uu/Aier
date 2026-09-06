@@ -31,5 +31,6 @@ describe("文件浏览表格模型", () => {
   it("将 WSL UNC 转换为用户可读路径", () => {
     expect(displayBrowserPath(String.raw`\\wsl.localhost\Ubuntu\root\project`, "wsl")).toBe("/root/project");
     expect(displayBrowserPath(String.raw`C:\work`, "windows")).toBe(String.raw`C:\work`);
+    expect(displayBrowserPath("/home/user/project", "ssh")).toBe("/home/user/project");
   });
 });

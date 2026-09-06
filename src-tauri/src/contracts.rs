@@ -293,6 +293,7 @@ pub struct RecentTerminalCommand {
 pub enum FileProviderKind {
     Windows,
     Wsl,
+    Ssh,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -321,6 +322,21 @@ pub struct ListDirectoryEntriesRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolveDirectoryPathRequest {
+    pub directory_ref: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDirectoryRequest {
+    pub session_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveRemoteDirectoryPathRequest {
+    pub session_id: String,
     pub directory_ref: String,
     pub path: String,
 }

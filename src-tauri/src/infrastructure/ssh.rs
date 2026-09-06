@@ -1,4 +1,5 @@
 use crate::{
+    contracts::{DirectoryEntry, DirectoryListing, DirectoryLocation},
     error::{AppErrorDto, AppResult},
     modules::terminal_connections::{
         ConnectionTestResult, PreparedAuthentication, PreparedSshAsset,
@@ -6,7 +7,7 @@ use crate::{
 };
 use parking_lot::Mutex;
 use russh::{
-    ChannelMsg, client,
+    ChannelMsg, ChannelStream, client,
     keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate},
 };
 use std::{
@@ -16,11 +17,50 @@ use std::{
     task::{Context, Poll},
     time::{Duration, Instant},
 };
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio_util::sync::CancellationToken;
 
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+const SFTP_START_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_SFTP_PACKET_BYTES: usize = 256 * 1024;
+const MAX_REMOTE_DIRECTORY_ENTRIES: usize = 4096;
+const MAX_REMOTE_PATH_BYTES: usize = 4096;
+const MAX_REMOTE_NAME_BYTES: usize = 1024;
+
+const SFTP_INIT: u8 = 1;
+const SFTP_VERSION: u8 = 2;
+const SFTP_OPEN: u8 = 3;
+const SFTP_CLOSE: u8 = 4;
+const SFTP_WRITE: u8 = 6;
+const SFTP_OPENDIR: u8 = 11;
+const SFTP_READDIR: u8 = 12;
+const SFTP_REMOVE: u8 = 13;
+const SFTP_REALPATH: u8 = 16;
+const SFTP_STAT: u8 = 17;
+const SFTP_STATUS: u8 = 101;
+const SFTP_HANDLE: u8 = 102;
+const SFTP_NAME: u8 = 104;
+const SFTP_ATTRS: u8 = 105;
+
+const SFTP_STATUS_OK: u32 = 0;
+const SFTP_STATUS_EOF: u32 = 1;
+const SFTP_STATUS_NO_SUCH_FILE: u32 = 2;
+const SFTP_STATUS_PERMISSION_DENIED: u32 = 3;
+const SFTP_STATUS_UNSUPPORTED: u32 = 8;
+
+const SFTP_OPEN_WRITE: u32 = 0x0000_0002;
+const SFTP_OPEN_CREATE: u32 = 0x0000_0008;
+const SFTP_OPEN_TRUNCATE: u32 = 0x0000_0010;
+
+const SFTP_ATTR_SIZE: u32 = 0x0000_0001;
+const SFTP_ATTR_UID_GID: u32 = 0x0000_0002;
+const SFTP_ATTR_PERMISSIONS: u32 = 0x0000_0004;
+const SFTP_ATTR_ACMODTIME: u32 = 0x0000_0008;
+const SFTP_ATTR_EXTENDED: u32 = 0x8000_0000;
+const SFTP_MODE_TYPE_MASK: u32 = 0o170000;
+const SFTP_MODE_DIRECTORY: u32 = 0o040000;
+const SFTP_MODE_SYMLINK: u32 = 0o120000;
 
 pub fn cancelled() -> AppErrorDto {
     AppErrorDto::new("connection.cancelled", "连接测试已取消")
@@ -225,9 +265,611 @@ pub enum SshShellEvent {
     Closed,
 }
 
+#[derive(Debug)]
+enum SftpError {
+    Io,
+    Status(u32),
+    Protocol,
+    Limit,
+}
+
+impl SftpError {
+    fn app_error(&self, fallback: &'static str) -> AppErrorDto {
+        match self {
+            Self::Status(SFTP_STATUS_NO_SUCH_FILE) => {
+                AppErrorDto::new("ssh.remote_path_not_found", "远程路径不存在")
+            }
+            Self::Status(SFTP_STATUS_PERMISSION_DENIED) => {
+                AppErrorDto::new("ssh.remote_permission_denied", "没有权限访问该远程路径")
+            }
+            Self::Status(SFTP_STATUS_UNSUPPORTED) => {
+                AppErrorDto::new("ssh.sftp_unsupported", "SSH 服务器不支持此文件操作")
+            }
+            Self::Limit => AppErrorDto::new(
+                "ssh.remote_directory_too_large",
+                "远程目录项目过多，请进入更小的目录",
+            ),
+            Self::Io | Self::Protocol | Self::Status(_) => {
+                AppErrorDto::new("ssh.sftp_failed", fallback)
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct SftpAttributes {
+    size: Option<u64>,
+    permissions: Option<u32>,
+    modified_at: Option<u32>,
+}
+
+impl SftpAttributes {
+    fn is_directory(&self) -> bool {
+        self.permissions
+            .is_some_and(|value| value & SFTP_MODE_TYPE_MASK == SFTP_MODE_DIRECTORY)
+    }
+
+    fn is_symlink(&self) -> bool {
+        self.permissions
+            .is_some_and(|value| value & SFTP_MODE_TYPE_MASK == SFTP_MODE_SYMLINK)
+    }
+}
+
+struct SftpDirectoryEntry {
+    name: String,
+    attributes: SftpAttributes,
+}
+
+struct SftpReader<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> SftpReader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.offset)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, SftpError> {
+        let value = *self.bytes.get(self.offset).ok_or(SftpError::Protocol)?;
+        self.offset += 1;
+        Ok(value)
+    }
+
+    fn read_u32(&mut self) -> Result<u32, SftpError> {
+        let bytes = self.read_bytes(4)?;
+        Ok(u32::from_be_bytes(
+            bytes.try_into().map_err(|_| SftpError::Protocol)?,
+        ))
+    }
+
+    fn read_u64(&mut self) -> Result<u64, SftpError> {
+        let bytes = self.read_bytes(8)?;
+        Ok(u64::from_be_bytes(
+            bytes.try_into().map_err(|_| SftpError::Protocol)?,
+        ))
+    }
+
+    fn read_bytes(&mut self, length: usize) -> Result<&'a [u8], SftpError> {
+        let end = self.offset.checked_add(length).ok_or(SftpError::Protocol)?;
+        let bytes = self
+            .bytes
+            .get(self.offset..end)
+            .ok_or(SftpError::Protocol)?;
+        self.offset = end;
+        Ok(bytes)
+    }
+
+    fn read_string_bytes(&mut self) -> Result<&'a [u8], SftpError> {
+        let length = usize::try_from(self.read_u32()?).map_err(|_| SftpError::Protocol)?;
+        self.read_bytes(length)
+    }
+
+    fn read_string(&mut self) -> Result<String, SftpError> {
+        String::from_utf8(self.read_string_bytes()?.to_vec()).map_err(|_| SftpError::Protocol)
+    }
+
+    fn read_attributes(&mut self) -> Result<SftpAttributes, SftpError> {
+        let flags = self.read_u32()?;
+        let size = (flags & SFTP_ATTR_SIZE != 0)
+            .then(|| self.read_u64())
+            .transpose()?;
+        if flags & SFTP_ATTR_UID_GID != 0 {
+            let _ = self.read_u32()?;
+            let _ = self.read_u32()?;
+        }
+        let permissions = (flags & SFTP_ATTR_PERMISSIONS != 0)
+            .then(|| self.read_u32())
+            .transpose()?;
+        let modified_at = if flags & SFTP_ATTR_ACMODTIME != 0 {
+            let _ = self.read_u32()?;
+            Some(self.read_u32()?)
+        } else {
+            None
+        };
+        if flags & SFTP_ATTR_EXTENDED != 0 {
+            let count = usize::try_from(self.read_u32()?).map_err(|_| SftpError::Protocol)?;
+            if count > self.remaining() / 8 {
+                return Err(SftpError::Protocol);
+            }
+            for _ in 0..count {
+                let _ = self.read_string_bytes()?;
+                let _ = self.read_string_bytes()?;
+            }
+        }
+        Ok(SftpAttributes {
+            size,
+            permissions,
+            modified_at,
+        })
+    }
+}
+
+struct SftpClient<S> {
+    stream: S,
+    next_request_id: u32,
+}
+
+impl<S> SftpClient<S>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    fn new(stream: S) -> Self {
+        Self {
+            stream,
+            next_request_id: 1,
+        }
+    }
+
+    async fn initialize(&mut self) -> Result<(), SftpError> {
+        let mut payload = vec![SFTP_INIT];
+        put_u32(&mut payload, 3);
+        self.send_packet(&payload).await?;
+        let response = self.read_packet().await?;
+        let mut reader = SftpReader::new(&response);
+        if reader.read_u8()? != SFTP_VERSION || reader.read_u32()? != 3 {
+            return Err(SftpError::Protocol);
+        }
+        Ok(())
+    }
+
+    fn next_id(&mut self) -> u32 {
+        let id = self.next_request_id;
+        self.next_request_id = self.next_request_id.checked_add(1).unwrap_or(1);
+        id
+    }
+
+    async fn send_request(
+        &mut self,
+        kind: u8,
+        fields: impl FnOnce(&mut Vec<u8>) -> Result<(), SftpError>,
+    ) -> Result<(u32, Vec<u8>), SftpError> {
+        let id = self.next_id();
+        let mut payload = Vec::with_capacity(128);
+        payload.push(kind);
+        put_u32(&mut payload, id);
+        fields(&mut payload)?;
+        self.send_packet(&payload).await?;
+        let response = self.read_packet().await?;
+        Ok((id, response))
+    }
+
+    async fn send_packet(&mut self, payload: &[u8]) -> Result<(), SftpError> {
+        if payload.len() > MAX_SFTP_PACKET_BYTES {
+            return Err(SftpError::Limit);
+        }
+        let length = u32::try_from(payload.len()).map_err(|_| SftpError::Limit)?;
+        self.stream
+            .write_all(&length.to_be_bytes())
+            .await
+            .map_err(|_| SftpError::Io)?;
+        self.stream
+            .write_all(payload)
+            .await
+            .map_err(|_| SftpError::Io)?;
+        self.stream.flush().await.map_err(|_| SftpError::Io)
+    }
+
+    async fn read_packet(&mut self) -> Result<Vec<u8>, SftpError> {
+        let mut length = [0u8; 4];
+        self.stream
+            .read_exact(&mut length)
+            .await
+            .map_err(|_| SftpError::Io)?;
+        let length = usize::try_from(u32::from_be_bytes(length)).map_err(|_| SftpError::Limit)?;
+        if length == 0 || length > MAX_SFTP_PACKET_BYTES {
+            return Err(SftpError::Limit);
+        }
+        let mut payload = vec![0u8; length];
+        self.stream
+            .read_exact(&mut payload)
+            .await
+            .map_err(|_| SftpError::Io)?;
+        Ok(payload)
+    }
+
+    async fn real_path(&mut self, path: &str) -> Result<String, SftpError> {
+        let (id, response) = self
+            .send_request(SFTP_REALPATH, |payload| {
+                put_string(payload, path.as_bytes())
+            })
+            .await?;
+        let mut reader = response_reader(&response, id, SFTP_NAME)?;
+        let count = reader.read_u32()?;
+        if count == 0 || count > 16 {
+            return Err(SftpError::Protocol);
+        }
+        let path = reader.read_string()?;
+        let _ = reader.read_string_bytes()?;
+        let _ = reader.read_attributes()?;
+        Ok(path)
+    }
+
+    async fn stat(&mut self, path: &str) -> Result<SftpAttributes, SftpError> {
+        let (id, response) = self
+            .send_request(SFTP_STAT, |payload| put_string(payload, path.as_bytes()))
+            .await?;
+        let mut reader = response_reader(&response, id, SFTP_ATTRS)?;
+        reader.read_attributes()
+    }
+
+    async fn open_directory(&mut self, path: &str) -> Result<Vec<u8>, SftpError> {
+        let (id, response) = self
+            .send_request(SFTP_OPENDIR, |payload| put_string(payload, path.as_bytes()))
+            .await?;
+        let mut reader = response_reader(&response, id, SFTP_HANDLE)?;
+        Ok(reader.read_string_bytes()?.to_vec())
+    }
+
+    async fn read_directory(
+        &mut self,
+        handle: &[u8],
+    ) -> Result<Vec<SftpDirectoryEntry>, SftpError> {
+        let (id, response) = self
+            .send_request(SFTP_READDIR, |payload| put_string(payload, handle))
+            .await?;
+        let mut reader = response_reader(&response, id, SFTP_NAME)?;
+        let count = usize::try_from(reader.read_u32()?).map_err(|_| SftpError::Protocol)?;
+        if count > MAX_REMOTE_DIRECTORY_ENTRIES || count > reader.remaining() / 12 {
+            return Err(SftpError::Limit);
+        }
+        let mut entries = Vec::with_capacity(count);
+        for _ in 0..count {
+            let name = reader.read_string_bytes()?.to_vec();
+            let _ = reader.read_string_bytes()?;
+            let attributes = reader.read_attributes()?;
+            let Ok(name) = String::from_utf8(name) else {
+                continue;
+            };
+            entries.push(SftpDirectoryEntry { name, attributes });
+        }
+        Ok(entries)
+    }
+
+    async fn close_handle(&mut self, handle: &[u8]) -> Result<(), SftpError> {
+        let (id, response) = self
+            .send_request(SFTP_CLOSE, |payload| put_string(payload, handle))
+            .await?;
+        expect_status(&response, id)
+    }
+
+    async fn write_private_file(&mut self, path: &str, data: &[u8]) -> Result<(), SftpError> {
+        if data.len() > 16 * 1024 {
+            return Err(SftpError::Limit);
+        }
+        let (id, response) = self
+            .send_request(SFTP_OPEN, |payload| {
+                put_string(payload, path.as_bytes())?;
+                put_u32(
+                    payload,
+                    SFTP_OPEN_WRITE | SFTP_OPEN_CREATE | SFTP_OPEN_TRUNCATE,
+                );
+                put_u32(payload, SFTP_ATTR_PERMISSIONS);
+                put_u32(payload, 0o600);
+                Ok(())
+            })
+            .await?;
+        let mut reader = response_reader(&response, id, SFTP_HANDLE)?;
+        let handle = reader.read_string_bytes()?.to_vec();
+        let write_result = async {
+            let (id, response) = self
+                .send_request(SFTP_WRITE, |payload| {
+                    put_string(payload, &handle)?;
+                    put_u64(payload, 0);
+                    put_string(payload, data)
+                })
+                .await?;
+            expect_status(&response, id)
+        }
+        .await;
+        let close_result = self.close_handle(&handle).await;
+        write_result?;
+        close_result
+    }
+
+    async fn remove_file(&mut self, path: &str) -> Result<(), SftpError> {
+        let (id, response) = self
+            .send_request(SFTP_REMOVE, |payload| put_string(payload, path.as_bytes()))
+            .await?;
+        expect_status(&response, id)
+    }
+
+    async fn close(&mut self) {
+        let _ = self.stream.shutdown().await;
+    }
+}
+
+fn response_reader<'a>(
+    response: &'a [u8],
+    expected_id: u32,
+    expected_kind: u8,
+) -> Result<SftpReader<'a>, SftpError> {
+    let mut reader = SftpReader::new(response);
+    let kind = reader.read_u8()?;
+    let id = reader.read_u32()?;
+    if id != expected_id {
+        return Err(SftpError::Protocol);
+    }
+    if kind == SFTP_STATUS {
+        return Err(SftpError::Status(reader.read_u32()?));
+    }
+    if kind != expected_kind {
+        return Err(SftpError::Protocol);
+    }
+    Ok(reader)
+}
+
+fn expect_status(response: &[u8], expected_id: u32) -> Result<(), SftpError> {
+    let mut reader = SftpReader::new(response);
+    if reader.read_u8()? != SFTP_STATUS || reader.read_u32()? != expected_id {
+        return Err(SftpError::Protocol);
+    }
+    let status = reader.read_u32()?;
+    if status == SFTP_STATUS_OK {
+        Ok(())
+    } else {
+        Err(SftpError::Status(status))
+    }
+}
+
+fn put_u32(payload: &mut Vec<u8>, value: u32) {
+    payload.extend_from_slice(&value.to_be_bytes());
+}
+
+fn put_u64(payload: &mut Vec<u8>, value: u64) {
+    payload.extend_from_slice(&value.to_be_bytes());
+}
+
+fn put_string(payload: &mut Vec<u8>, value: &[u8]) -> Result<(), SftpError> {
+    let length = u32::try_from(value.len()).map_err(|_| SftpError::Limit)?;
+    put_u32(payload, length);
+    payload.extend_from_slice(value);
+    Ok(())
+}
+
+pub struct SshRemoteFiles {
+    client: SftpClient<ChannelStream<client::Msg>>,
+}
+
+pub type SharedSshRemoteFiles = Arc<tokio::sync::Mutex<SshRemoteFiles>>;
+
+impl SshRemoteFiles {
+    async fn connect(session: &mut client::Handle<HostVerifier>) -> AppResult<Self> {
+        let channel = session.channel_open_session().await.map_err(|_| {
+            AppErrorDto::new("ssh.sftp_unavailable", "SSH 服务器拒绝创建远程文件通道")
+        })?;
+        channel.request_subsystem(true, "sftp").await.map_err(|_| {
+            AppErrorDto::new("ssh.sftp_unavailable", "SSH 服务器不支持 SFTP 文件浏览")
+        })?;
+        let mut client = SftpClient::new(channel.into_stream());
+        client
+            .initialize()
+            .await
+            .map_err(|error| error.app_error("无法初始化 SSH 远程文件浏览"))?;
+        Ok(Self { client })
+    }
+
+    pub async fn canonical_directory(&mut self, path: &str) -> AppResult<String> {
+        validate_remote_path(path, false)?;
+        let canonical = self
+            .client
+            .real_path(path)
+            .await
+            .map_err(|error| error.app_error("无法解析远程目录"))?;
+        validate_remote_path(&canonical, true)?;
+        let attributes = self
+            .client
+            .stat(&canonical)
+            .await
+            .map_err(|error| error.app_error("无法读取远程目录属性"))?;
+        if !attributes.is_directory() {
+            return Err(AppErrorDto::new(
+                "ssh.remote_not_directory",
+                "所选远程路径不是目录",
+            ));
+        }
+        Ok(canonical)
+    }
+
+    pub async fn resolve_directory(&mut self, current: &str, requested: &str) -> AppResult<String> {
+        validate_remote_path(current, true)?;
+        validate_remote_path(requested, false)?;
+        let candidate = if requested == "~" {
+            ".".to_string()
+        } else if let Some(relative) = requested.strip_prefix("~/") {
+            let home = self.canonical_directory(".").await?;
+            join_remote_path(&home, relative)
+        } else if requested.starts_with('/') {
+            requested.to_string()
+        } else {
+            join_remote_path(current, requested)
+        };
+        self.canonical_directory(&candidate).await
+    }
+
+    pub async fn list_directory(&mut self, path: &str) -> AppResult<DirectoryListing> {
+        let canonical = self.canonical_directory(path).await?;
+        let handle = self
+            .client
+            .open_directory(&canonical)
+            .await
+            .map_err(|error| error.app_error("无法打开远程目录"))?;
+        let result = async {
+            let mut entries = Vec::new();
+            loop {
+                let batch = match self.client.read_directory(&handle).await {
+                    Ok(batch) => batch,
+                    Err(SftpError::Status(SFTP_STATUS_EOF)) => break,
+                    Err(error) => return Err(error),
+                };
+                for entry in batch {
+                    if !valid_remote_name(&entry.name) {
+                        continue;
+                    }
+                    if entries.len() >= MAX_REMOTE_DIRECTORY_ENTRIES {
+                        return Err(SftpError::Limit);
+                    }
+                    let is_symlink = entry.attributes.is_symlink();
+                    let is_directory = entry.attributes.is_directory() && !is_symlink;
+                    entries.push(DirectoryEntry {
+                        entry_ref: join_remote_path(&canonical, &entry.name),
+                        name: entry.name,
+                        display_path: String::new(),
+                        is_directory,
+                        is_symlink,
+                        size_bytes: (!is_directory)
+                            .then(|| {
+                                entry
+                                    .attributes
+                                    .size
+                                    .and_then(|size| i64::try_from(size).ok())
+                            })
+                            .flatten(),
+                        modified_at: entry.attributes.modified_at.map(|seconds| {
+                            chrono::DateTime::<chrono::Utc>::from(
+                                std::time::UNIX_EPOCH + Duration::from_secs(u64::from(seconds)),
+                            )
+                            .to_rfc3339()
+                        }),
+                    });
+                }
+            }
+            Ok::<_, SftpError>(entries)
+        }
+        .await;
+        let close_result = self.client.close_handle(&handle).await;
+        let mut entries = result.map_err(|error| error.app_error("无法读取远程目录"))?;
+        close_result.map_err(|error| error.app_error("无法关闭远程目录读取句柄"))?;
+        for entry in &mut entries {
+            entry.display_path = entry.entry_ref.clone();
+        }
+        Ok(DirectoryListing {
+            entries,
+            parent: remote_parent(&canonical).map(|display_path| DirectoryLocation {
+                directory_ref: display_path.clone(),
+                display_path,
+            }),
+        })
+    }
+
+    async fn write_private_file(&mut self, path: &str, data: &[u8]) -> AppResult<()> {
+        validate_remote_path(path, true)?;
+        self.client
+            .write_private_file(path, data)
+            .await
+            .map_err(|error| error.app_error("无法准备 SSH Shell 集成"))
+    }
+
+    async fn remove_file_best_effort(&mut self, path: &str) {
+        let _ = self.client.remove_file(path).await;
+    }
+
+    async fn close(&mut self) {
+        self.client.close().await;
+    }
+}
+
+fn validate_remote_path(path: &str, absolute: bool) -> AppResult<()> {
+    let valid = !path.is_empty()
+        && path.len() <= MAX_REMOTE_PATH_BYTES
+        && (!absolute || path.starts_with('/'))
+        && !path.chars().any(char::is_control);
+    if valid {
+        Ok(())
+    } else {
+        Err(AppErrorDto::new(
+            "ssh.remote_path_invalid",
+            "远程目录路径无效",
+        ))
+    }
+}
+
+fn valid_remote_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= MAX_REMOTE_NAME_BYTES
+        && !name.contains('/')
+        && !name.chars().any(char::is_control)
+}
+
+fn join_remote_path(parent: &str, child: &str) -> String {
+    if parent == "/" {
+        format!("/{child}")
+    } else {
+        format!("{}/{child}", parent.trim_end_matches('/'))
+    }
+}
+
+fn remote_parent(path: &str) -> Option<String> {
+    if path == "/" {
+        return None;
+    }
+    let parent = path.trim_end_matches('/').rsplit_once('/')?.0;
+    Some(if parent.is_empty() { "/" } else { parent }.to_string())
+}
+
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+pub fn bash_change_directory_input(path: &str) -> AppResult<Vec<u8>> {
+    validate_remote_path(path, true)?;
+    Ok(format!("builtin cd -- {}\r", shell_single_quote(path)).into_bytes())
+}
+
+fn remote_bash_integration_script(nonce: &str, initial_cwd: &str) -> String {
+    let cwd = shell_single_quote(initial_cwd);
+    format!(
+        r#"rm -f -- "${{BASH_SOURCE[0]}}"
+if [[ -r "$HOME/.bashrc" ]]; then
+  source "$HOME/.bashrc"
+fi
+builtin cd -- {cwd} 2>/dev/null || builtin cd -- "$HOME"
+__tools_desktop_emit_cwd() {{
+  builtin printf '\033]633;R;{nonce};%s\007' "$PWD"
+}}
+if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
+  PROMPT_COMMAND+=(__tools_desktop_emit_cwd)
+else
+  PROMPT_COMMAND="${{PROMPT_COMMAND:+$PROMPT_COMMAND; }}__tools_desktop_emit_cwd"
+fi
+PS1="${{PS1-}}"'\[\033]633;B;{nonce}\007\]'
+"#,
+    )
+}
+
 pub struct SshShell {
     session: client::Handle<HostVerifier>,
     channel: russh::Channel<client::Msg>,
+    remote_files: Option<SharedSshRemoteFiles>,
+    initial_cwd: Option<String>,
+    integration_nonce: Option<String>,
+    integration_file: Option<String>,
     socket_guard: Option<SocketGuard>,
     released: Arc<tokio::sync::Notify>,
 }
@@ -254,7 +896,52 @@ async fn wait_for_channel_success(
     }
 }
 
+async fn open_pty_channel(
+    session: &mut client::Handle<HostVerifier>,
+    columns: u16,
+    rows: u16,
+    deadline: tokio::time::Instant,
+    cancellation: &CancellationToken,
+) -> AppResult<russh::Channel<client::Msg>> {
+    let mut channel = session
+        .channel_open_session()
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.session_rejected", "服务器拒绝创建 SSH 终端会话"))?;
+    channel
+        .request_pty(
+            true,
+            "xterm-256color",
+            u32::from(columns),
+            u32::from(rows),
+            0,
+            0,
+            &[],
+        )
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.pty_rejected", "服务器拒绝分配 SSH PTY"))?;
+    wait_for_channel_success(
+        &mut channel,
+        deadline,
+        cancellation,
+        AppErrorDto::new("ssh.pty_rejected", "服务器拒绝分配 SSH PTY"),
+    )
+    .await?;
+    Ok(channel)
+}
+
 impl SshShell {
+    pub fn initial_cwd(&self) -> Option<String> {
+        self.initial_cwd.clone()
+    }
+
+    pub fn integration_nonce(&self) -> Option<String> {
+        self.integration_nonce.clone()
+    }
+
+    pub fn remote_files(&self) -> Option<SharedSshRemoteFiles> {
+        self.remote_files.clone()
+    }
+
     pub async fn write(&self, data: Vec<u8>) -> AppResult<()> {
         self.channel
             .data_bytes(data)
@@ -288,6 +975,17 @@ impl SshShell {
     }
 
     pub async fn close(mut self) -> AppResult<()> {
+        if let Some(remote_files) = self.remote_files.take() {
+            let integration_file = self.integration_file.take();
+            let _ = tokio::time::timeout(CLEANUP_TIMEOUT, async {
+                let mut remote_files = remote_files.lock().await;
+                if let Some(path) = integration_file {
+                    remote_files.remove_file_best_effort(&path).await;
+                }
+                remote_files.close().await;
+            })
+            .await;
+        }
         let _ = tokio::time::timeout(Duration::from_millis(100), self.channel.eof()).await;
         let _ = tokio::time::timeout(Duration::from_millis(100), self.channel.close()).await;
         let _ = tokio::time::timeout(
@@ -311,6 +1009,7 @@ impl SshShell {
 
 pub async fn open_ssh_shell(
     connection: PreparedSshAsset,
+    starting_directory: Option<String>,
     columns: u16,
     rows: u16,
     cancellation: CancellationToken,
@@ -345,98 +1044,147 @@ pub async fn open_ssh_shell(
     let observed = Arc::new(Mutex::new(None));
     let fingerprint = observed.clone();
     let expected = expected_fingerprint.clone();
-    let exchange =
-        async {
-            let config = client::Config {
-                inactivity_timeout: None,
-                keepalive_interval: Some(Duration::from_secs(30)),
-                keepalive_max: 3,
-                window_size: 1024 * 1024,
-                maximum_packet_size: 32768,
-                channel_buffer_size: 8,
-                nodelay: true,
-                ..Default::default()
-            };
-            let mut session = client::connect_stream(
-                Arc::new(config),
-                stream,
-                HostVerifier {
-                    expected: Some(expected.clone()),
-                    observed,
-                },
-            )
-            .await
-            .map_err(|_| {
-                if fingerprint
-                    .lock()
-                    .as_ref()
-                    .is_some_and(|actual| actual != &expected)
-                {
-                    AppErrorDto::new(
-                        "ssh.host_key_changed",
-                        "服务器主机指纹与已确认值不一致，连接已阻止",
-                    )
-                } else {
-                    AppErrorDto::new(
-                        "ssh.handshake_failed",
-                        "SSH 握手失败，请确认服务和算法兼容性",
-                    )
-                }
-            })?;
-            let authenticated = match authentication {
-                PreparedAuthentication::None => session.authenticate_none(&username).await,
-                PreparedAuthentication::Password(password) => {
-                    session
-                        .authenticate_password(&username, password.as_str())
-                        .await
-                }
-                PreparedAuthentication::PrivateKey(key) => {
-                    let hash = session
-                        .best_supported_rsa_hash()
-                        .await
-                        .map_err(|_| {
-                            AppErrorDto::new("ssh.authentication_failed", "无法协商私钥签名算法")
-                        })?
-                        .flatten();
-                    session
-                        .authenticate_publickey(&username, PrivateKeyWithHashAlg::new(key, hash))
-                        .await
-                }
-            }
-            .map_err(|_| {
+    let exchange = async {
+        let config = client::Config {
+            inactivity_timeout: None,
+            keepalive_interval: Some(Duration::from_secs(30)),
+            keepalive_max: 3,
+            window_size: 1024 * 1024,
+            maximum_packet_size: 32768,
+            channel_buffer_size: 8,
+            nodelay: true,
+            ..Default::default()
+        };
+        let mut session = client::connect_stream(
+            Arc::new(config),
+            stream,
+            HostVerifier {
+                expected: Some(expected.clone()),
+                observed,
+            },
+        )
+        .await
+        .map_err(|_| {
+            if fingerprint
+                .lock()
+                .as_ref()
+                .is_some_and(|actual| actual != &expected)
+            {
                 AppErrorDto::new(
-                    "ssh.authentication_failed",
-                    "SSH 认证失败，请检查用户名与凭据",
+                    "ssh.host_key_changed",
+                    "服务器主机指纹与已确认值不一致，连接已阻止",
                 )
-            })?;
-            if !authenticated.success() {
-                return Err(AppErrorDto::new(
-                    "ssh.authentication_rejected",
-                    "服务器拒绝认证，请检查用户名、密码或私钥",
-                ));
+            } else {
+                AppErrorDto::new(
+                    "ssh.handshake_failed",
+                    "SSH 握手失败，请确认服务和算法兼容性",
+                )
             }
-            let mut channel = session.channel_open_session().await.map_err(|_| {
-                AppErrorDto::new("ssh.session_rejected", "服务器拒绝创建 SSH 终端会话")
-            })?;
-            channel
-                .request_pty(
-                    true,
-                    "xterm-256color",
-                    u32::from(columns),
-                    u32::from(rows),
-                    0,
-                    0,
-                    &[],
+        })?;
+        let authenticated = match authentication {
+            PreparedAuthentication::None => session.authenticate_none(&username).await,
+            PreparedAuthentication::Password(password) => {
+                session
+                    .authenticate_password(&username, password.as_str())
+                    .await
+            }
+            PreparedAuthentication::PrivateKey(key) => {
+                let hash = session
+                    .best_supported_rsa_hash()
+                    .await
+                    .map_err(|_| {
+                        AppErrorDto::new("ssh.authentication_failed", "无法协商私钥签名算法")
+                    })?
+                    .flatten();
+                session
+                    .authenticate_publickey(&username, PrivateKeyWithHashAlg::new(key, hash))
+                    .await
+            }
+        }
+        .map_err(|_| {
+            AppErrorDto::new(
+                "ssh.authentication_failed",
+                "SSH 认证失败，请检查用户名与凭据",
+            )
+        })?;
+        if !authenticated.success() {
+            return Err(AppErrorDto::new(
+                "ssh.authentication_rejected",
+                "服务器拒绝认证，请检查用户名、密码或私钥",
+            ));
+        }
+        let mut remote_files =
+            match tokio::time::timeout(SFTP_START_TIMEOUT, SshRemoteFiles::connect(&mut session))
+                .await
+            {
+                Ok(Ok(remote_files)) => Some(remote_files),
+                Ok(Err(error)) => {
+                    tracing::debug!(code = %error.code, "SSH server has no usable SFTP subsystem");
+                    None
+                }
+                Err(_) => {
+                    tracing::debug!("SSH SFTP initialization timed out");
+                    None
+                }
+            };
+        let mut initial_cwd = None;
+        let mut integration_nonce = None;
+        let mut integration_file = None;
+        if let Some(files) = remote_files.as_mut()
+            && let Ok(home) = files.canonical_directory(".").await
+        {
+            let requested = starting_directory.as_deref().unwrap_or(&home);
+            let directory = files
+                .resolve_directory(&home, requested)
+                .await
+                .unwrap_or_else(|_| home.clone());
+            initial_cwd = Some(directory.clone());
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let bootstrap_path = join_remote_path(&home, &format!(".tools-desktop-{nonce}.bash"));
+            let bootstrap = remote_bash_integration_script(&nonce, &directory);
+            if files
+                .write_private_file(&bootstrap_path, bootstrap.as_bytes())
+                .await
+                .is_ok()
+            {
+                integration_nonce = Some(nonce);
+                integration_file = Some(bootstrap_path);
+            }
+        }
+
+        let mut channel =
+            open_pty_channel(&mut session, columns, rows, deadline, &cancellation).await?;
+        let integrated = if let Some(path) = integration_file.as_deref() {
+            let command = format!(
+                "exec bash --noprofile --rcfile {} -i",
+                shell_single_quote(path),
+            );
+            let requested = channel.exec(true, command.as_bytes()).await.is_ok();
+            requested
+                && wait_for_channel_success(
+                    &mut channel,
+                    deadline,
+                    &cancellation,
+                    AppErrorDto::new(
+                        "ssh.shell_integration_rejected",
+                        "服务器拒绝启动带目录同步的 SSH Shell",
+                    ),
                 )
                 .await
-                .map_err(|_| AppErrorDto::new("ssh.pty_rejected", "服务器拒绝分配 SSH PTY"))?;
-            wait_for_channel_success(
-                &mut channel,
-                deadline,
-                &cancellation,
-                AppErrorDto::new("ssh.pty_rejected", "服务器拒绝分配 SSH PTY"),
-            )
-            .await?;
+                .is_ok()
+        } else {
+            false
+        };
+        if !integrated {
+            if let Some(path) = integration_file.take()
+                && let Some(files) = remote_files.as_mut()
+            {
+                files.remove_file_best_effort(&path).await;
+            }
+            integration_nonce = None;
+            let _ = channel.close().await;
+            channel =
+                open_pty_channel(&mut session, columns, rows, deadline, &cancellation).await?;
             channel.request_shell(true).await.map_err(|_| {
                 AppErrorDto::new("ssh.shell_rejected", "服务器拒绝启动交互式 Shell")
             })?;
@@ -447,20 +1195,34 @@ pub async fn open_ssh_shell(
                 AppErrorDto::new("ssh.shell_rejected", "服务器拒绝启动交互式 Shell"),
             )
             .await?;
-            Ok((session, channel))
-        };
+        }
+        Ok((
+            session,
+            channel,
+            remote_files.map(|files| Arc::new(tokio::sync::Mutex::new(files))),
+            initial_cwd,
+            integration_nonce,
+            integration_file,
+        ))
+    };
     let result = tokio::select! {
         biased;
         _ = cancellation.cancelled() => Err(cancelled()),
         value = tokio::time::timeout_at(deadline, exchange) => value.unwrap_or_else(|_| Err(timed_out())),
     };
     match result {
-        Ok((session, channel)) => Ok(SshShell {
-            session,
-            channel,
-            socket_guard: Some(guard),
-            released,
-        }),
+        Ok((session, channel, remote_files, initial_cwd, integration_nonce, integration_file)) => {
+            Ok(SshShell {
+                session,
+                channel,
+                remote_files,
+                initial_cwd,
+                integration_nonce,
+                integration_file,
+                socket_guard: Some(guard),
+                released,
+            })
+        }
         Err(error) => {
             drop(guard);
             tokio::time::timeout(CLEANUP_TIMEOUT, released.notified())
@@ -847,6 +1609,7 @@ mod tests {
                 host_key_fingerprint: fingerprint,
                 authentication: PreparedAuthentication::None,
             },
+            None,
             100,
             30,
             CancellationToken::new(),
@@ -955,5 +1718,45 @@ mod tests {
         assert!(decode_private_key(&key(9).public_key().to_openssh().unwrap(), None).is_err());
         assert!(decode_private_key("invalid", None).is_err());
         assert!(decode_private_key(&"x".repeat(256 * 1024 + 1), None).is_err());
+    }
+
+    #[test]
+    fn remote_paths_and_bash_commands_are_bounded_and_quoted() {
+        assert!(validate_remote_path("/home/test/project", true).is_ok());
+        assert!(validate_remote_path("relative", true).is_err());
+        assert!(validate_remote_path("/home/test\nproject", true).is_err());
+        assert_eq!(remote_parent("/home/test"), Some("/home".into()));
+        assert_eq!(remote_parent("/"), None);
+        assert_eq!(
+            String::from_utf8(bash_change_directory_input("/tmp/a'b").unwrap()).unwrap(),
+            "builtin cd -- '/tmp/a'\\''b'\r"
+        );
+    }
+
+    #[test]
+    fn remote_bash_integration_emits_nonce_scoped_cwd_markers() {
+        let script = remote_bash_integration_script("trusted", "/home/a'b");
+        assert!(script.contains("633;R;trusted"));
+        assert!(script.contains("PROMPT_COMMAND"));
+        assert!(script.contains("builtin cd -- '/home/a'\\''b'"));
+        assert!(script.starts_with("rm -f"));
+    }
+
+    #[tokio::test]
+    async fn sftp_reader_rejects_oversized_packets_before_allocation() {
+        let (stream, mut server) = tokio::io::duplex(16);
+        let server_task = tokio::spawn(async move {
+            server
+                .write_all(
+                    &u32::try_from(MAX_SFTP_PACKET_BYTES + 1)
+                        .unwrap()
+                        .to_be_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+        let mut client = SftpClient::new(stream);
+        assert!(matches!(client.read_packet().await, Err(SftpError::Limit)));
+        server_task.await.unwrap();
     }
 }

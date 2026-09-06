@@ -87,8 +87,11 @@ export const commands = {
 	translateText: (request: TranslateTextRequest) => typedError<TranslationResult, AppErrorDto>(__TAURI_INVOKE("translate_text", { request })),
 	regenerateAiChatTranslation: (request: RegenerateAiChatTranslationRequest) => typedError<AiChatMessage, AppErrorDto>(__TAURI_INVOKE("regenerate_ai_chat_translation", { request })),
 	openDirectoryScope: (request: OpenDirectoryScopeRequest) => typedError<DirectoryScope, AppErrorDto>(__TAURI_INVOKE("open_directory_scope", { request })),
+	openRemoteDirectoryScope: (request: OpenDirectoryScopeRequest) => typedError<DirectoryScope, AppErrorDto>(__TAURI_INVOKE("open_remote_directory_scope", { request })),
 	listDirectoryEntries: (request: ListDirectoryEntriesRequest) => typedError<DirectoryListing, AppErrorDto>(__TAURI_INVOKE("list_directory_entries", { request })),
+	listRemoteDirectoryEntries: (request: RemoteDirectoryRequest) => typedError<DirectoryListing, AppErrorDto>(__TAURI_INVOKE("list_remote_directory_entries", { request })),
 	resolveDirectoryPath: (request: ResolveDirectoryPathRequest) => typedError<DirectoryLocation, AppErrorDto>(__TAURI_INVOKE("resolve_directory_path", { request })),
+	resolveRemoteDirectoryPath: (request: ResolveRemoteDirectoryPathRequest) => typedError<DirectoryLocation, AppErrorDto>(__TAURI_INVOKE("resolve_remote_directory_path", { request })),
 	calculateDirectorySize: (request: CalculateDirectorySizeRequest) => typedError<DirectorySize, AppErrorDto>(__TAURI_INVOKE("calculate_directory_size", { request })),
 	readTextFile: (request: ReadTextFileRequest) => typedError<TextFileContent, AppErrorDto>(__TAURI_INVOKE("read_text_file", { request })),
 	saveTextFile: (request: SaveTextFileRequest) => typedError<SaveTextFileResponse, AppErrorDto>(__TAURI_INVOKE("save_text_file", { request })),
@@ -885,7 +888,7 @@ export type FilePreview = {
 
 export type FilePreviewKind = "directory" | "text" | "webpage" | "image" | "pdf" | "audio" | "video" | "unsupported";
 
-export type FileProviderKind = "windows" | "wsl";
+export type FileProviderKind = "windows" | "wsl" | "ssh";
 
 export type FileRecoveryEntry = {
 	id: string,
@@ -1294,6 +1297,11 @@ export type RemoteAiModel = {
 	id: string,
 };
 
+export type RemoteDirectoryRequest = {
+	sessionId: string,
+	path: string,
+};
+
 export type RemoveAiChatAttachmentRequest = {
 	attachmentId: string,
 };
@@ -1329,6 +1337,12 @@ export type ResizeTerminalSessionRequest = {
 };
 
 export type ResolveDirectoryPathRequest = {
+	directoryRef: string,
+	path: string,
+};
+
+export type ResolveRemoteDirectoryPathRequest = {
+	sessionId: string,
 	directoryRef: string,
 	path: string,
 };

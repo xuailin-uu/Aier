@@ -124,6 +124,7 @@ export function FileTree({
   const handledRefreshRevisionRef = useRef(refreshRevision);
   const queryClient = useQueryClient();
   const currentLocation = history[historyIndex] ?? initialLocation;
+  const remote = scope.providerKind === "ssh";
 
   const recoveriesQuery = useQuery({
     queryKey: ["file-recoveries"],
@@ -160,7 +161,12 @@ export function FileTree({
     setLoading(true);
     try {
       const listing = await commandData(
-        commands.listDirectoryEntries({ directoryRef: location.directoryRef }),
+        remote
+          ? commands.listRemoteDirectoryEntries({
+              sessionId,
+              path: location.directoryRef,
+            })
+          : commands.listDirectoryEntries({ directoryRef: location.directoryRef }),
       );
       if (requestSequenceRef.current !== sequence) return false;
       setEntries(listing.entries);
@@ -180,7 +186,7 @@ export function FileTree({
     } finally {
       if (requestSequenceRef.current === sequence) setLoading(false);
     }
-  }, [scope.providerKind]);
+  }, [remote, scope.providerKind, sessionId]);
 
   useEffect(() => {
     setHistory([initialLocation]);
@@ -231,10 +237,16 @@ export function FileTree({
       if (loading) return;
       try {
         const location = await commandData(
-          commands.resolveDirectoryPath({
-            directoryRef: currentLocation.directoryRef,
-            path,
-          }),
+          remote
+            ? commands.resolveRemoteDirectoryPath({
+                sessionId,
+                directoryRef: currentLocation.directoryRef,
+                path,
+              })
+            : commands.resolveDirectoryPath({
+                directoryRef: currentLocation.directoryRef,
+                path,
+              }),
         );
         await commitLocation({
           directoryRef: location.directoryRef,
@@ -244,7 +256,7 @@ export function FileTree({
         setMessage(errorMessage(error));
       }
     },
-    [commitLocation, currentLocation.directoryRef, loading, scope.providerKind],
+    [commitLocation, currentLocation.directoryRef, loading, remote, scope.providerKind, sessionId],
   );
 
   const submitPath = async (event: FormEvent<HTMLFormElement>) => {
@@ -370,9 +382,11 @@ export function FileTree({
             <MenuItem icon={<FolderOpen size={14} />} onSelect={() => enterDirectory(entry)}>
               进入目录
             </MenuItem>
-            <MenuItem icon={<TerminalSquare size={14} />} onSelect={() => onOpenTerminal(entry)}>
-              在此处打开终端
-            </MenuItem>
+            {!remote && (
+              <MenuItem icon={<TerminalSquare size={14} />} onSelect={() => onOpenTerminal(entry)}>
+                在此处打开终端
+              </MenuItem>
+            )}
             <MenuItem
               icon={<LocateFixed size={14} />}
               disabled={!scope.synchronized || !capabilities.cwdTracking}
@@ -384,68 +398,80 @@ export function FileTree({
             >
               设为当前目录
             </MenuItem>
-            <ContextMenuSeparator />
-            <MenuItem
-              icon={<FilePlus2 size={14} />}
-              onSelect={() => setPrompt({ type: "createFile", parentRef: entry.entryRef })}
-            >
-              新建文件
-            </MenuItem>
-            <MenuItem
-              icon={<FolderPlus size={14} />}
-              onSelect={() => setPrompt({ type: "createDirectory", parentRef: entry.entryRef })}
-            >
-              新建目录
-            </MenuItem>
+            {!remote && (
+              <>
+                <ContextMenuSeparator />
+                <MenuItem
+                  icon={<FilePlus2 size={14} />}
+                  onSelect={() => setPrompt({ type: "createFile", parentRef: entry.entryRef })}
+                >
+                  新建文件
+                </MenuItem>
+                <MenuItem
+                  icon={<FolderPlus size={14} />}
+                  onSelect={() => setPrompt({ type: "createDirectory", parentRef: entry.entryRef })}
+                >
+                  新建目录
+                </MenuItem>
+              </>
+            )}
           </>
         )}
-        <ContextMenuSeparator />
-        <MenuItem onSelect={() => setPrompt({ type: "rename", entry })}>重命名</MenuItem>
-        <MenuItem
-          icon={<Copy size={14} />}
-          onSelect={() => setClipboard({ refs: [entry.entryRef], mode: "copy" })}
-        >
-          复制
-        </MenuItem>
-        <MenuItem
-          icon={<Scissors size={14} />}
-          onSelect={() => setClipboard({ refs: [entry.entryRef], mode: "cut" })}
-        >
-          剪切
-        </MenuItem>
-        {entry.isDirectory && (
+        {!remote && (
           <>
-            <MenuItem disabled={!clipboard} onSelect={() => pasteInto(entry, "keepBoth")}>
-              粘贴（冲突时保留两份）
-            </MenuItem>
-            <MenuItem disabled={!clipboard} onSelect={() => pasteInto(entry, "skip")}>
-              粘贴（跳过冲突）
+            <ContextMenuSeparator />
+            <MenuItem onSelect={() => setPrompt({ type: "rename", entry })}>重命名</MenuItem>
+            <MenuItem
+              icon={<Copy size={14} />}
+              onSelect={() => setClipboard({ refs: [entry.entryRef], mode: "copy" })}
+            >
+              复制
             </MenuItem>
             <MenuItem
-              destructive
-              disabled={!clipboard}
-              onSelect={() => setReplaceTarget(entry)}
+              icon={<Scissors size={14} />}
+              onSelect={() => setClipboard({ refs: [entry.entryRef], mode: "cut" })}
             >
-              粘贴并替换冲突项…
+              剪切
+            </MenuItem>
+            {entry.isDirectory && (
+              <>
+                <MenuItem disabled={!clipboard} onSelect={() => pasteInto(entry, "keepBoth")}>
+                  粘贴（冲突时保留两份）
+                </MenuItem>
+                <MenuItem disabled={!clipboard} onSelect={() => pasteInto(entry, "skip")}>
+                  粘贴（跳过冲突）
+                </MenuItem>
+                <MenuItem
+                  destructive
+                  disabled={!clipboard}
+                  onSelect={() => setReplaceTarget(entry)}
+                >
+                  粘贴并替换冲突项…
+                </MenuItem>
+              </>
+            )}
+          </>
+        )}
+        {(entry.isDirectory || !remote) && <ContextMenuSeparator />}
+        <MenuItem onSelect={() => copyPath(entry.displayPath)}>复制路径</MenuItem>
+        {!remote && (
+          <>
+            <MenuItem
+              icon={<FolderOpen size={14} />}
+              onSelect={() => void mutate(() => commandData(commands.revealEntry({ entryRef: entry.entryRef })))}
+            >
+              在资源管理器中定位
+            </MenuItem>
+            <MenuItem destructive icon={<Trash2 size={14} />} onSelect={() => setDeleteEntry(entry)}>
+              移到回收站
             </MenuItem>
           </>
         )}
-        <ContextMenuSeparator />
-        <MenuItem onSelect={() => copyPath(entry.displayPath)}>复制路径</MenuItem>
-        <MenuItem
-          icon={<FolderOpen size={14} />}
-          onSelect={() => void mutate(() => commandData(commands.revealEntry({ entryRef: entry.entryRef })))}
-        >
-          在资源管理器中定位
-        </MenuItem>
-        <MenuItem destructive icon={<Trash2 size={14} />} onSelect={() => setDeleteEntry(entry)}>
-          移到回收站
-        </MenuItem>
       </ContextMenuContent>
   );
 
   return (
-    <aside className="file-tree" aria-label="终端目录文件浏览器">
+    <aside className="file-tree" aria-label={remote ? "SSH 远程目录文件浏览器" : "终端目录文件浏览器"}>
       <div className="file-tree__navigation">
         <button
           className="icon-button"
@@ -518,21 +544,25 @@ export function FileTree({
               <DropdownItem icon={<RefreshCw size={14} />} onSelect={() => void refreshCurrent()}>
                 刷新
               </DropdownItem>
-              <DropdownItem
-                icon={<FilePlus2 size={14} />}
-                onSelect={() => setPrompt({ type: "createFile", parentRef: currentLocation.directoryRef })}
-              >
-                新建文件
-              </DropdownItem>
-              <DropdownItem
-                icon={<FolderPlus size={14} />}
-                onSelect={() => setPrompt({ type: "createDirectory", parentRef: currentLocation.directoryRef })}
-              >
-                新建目录
-              </DropdownItem>
-              <DropdownItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry, "keepBoth")}>
-                粘贴到当前目录
-              </DropdownItem>
+              {!remote && (
+                <>
+                  <DropdownItem
+                    icon={<FilePlus2 size={14} />}
+                    onSelect={() => setPrompt({ type: "createFile", parentRef: currentLocation.directoryRef })}
+                  >
+                    新建文件
+                  </DropdownItem>
+                  <DropdownItem
+                    icon={<FolderPlus size={14} />}
+                    onSelect={() => setPrompt({ type: "createDirectory", parentRef: currentLocation.directoryRef })}
+                  >
+                    新建目录
+                  </DropdownItem>
+                  <DropdownItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry, "keepBoth")}>
+                    粘贴到当前目录
+                  </DropdownItem>
+                </>
+              )}
             </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -548,9 +578,15 @@ export function FileTree({
         )}
       </div>
 
-      {!scope.synchronized && <div className="file-tree__notice">当前 Shell 为原始模式，文件浏览目录未自动同步</div>}
+      {!scope.synchronized && (
+        <div className="file-tree__notice">
+          {remote
+            ? "远程 Shell 不支持目录标记，文件树可浏览但无法跟随 cd 自动同步"
+            : "当前 Shell 为原始模式，文件浏览目录未自动同步"}
+        </div>
+      )}
       {message && <div className="file-tree__error" role="status">{message}</div>}
-      {clipboard && (
+      {!remote && clipboard && (
         <div className="file-tree__clipboard">
           {clipboard.mode === "cut" ? "已剪切" : "已复制"} {clipboard.refs.length} 个项目
           <button type="button" onClick={() => setClipboard(null)}>取消</button>
@@ -596,8 +632,9 @@ export function FileTree({
               className="file-tree__scroll"
               ref={scrollRef}
               onClick={() => setSelectedRef(null)}
-              onDragOver={(event) => event.preventDefault()}
+              onDragOver={(event) => { if (!remote) event.preventDefault(); }}
               onDrop={(event) => {
+                if (remote) return;
                 const sourceRef = event.dataTransfer.getData("application/x-tools-entry-ref");
                 if (!sourceRef) return;
                 event.preventDefault();
@@ -657,7 +694,7 @@ export function FileTree({
                           className={classNames}
                           role="row"
                           aria-rowindex={item.index + 1}
-                          draggable={!entry.isSymlink}
+                          draggable={!remote && !entry.isSymlink}
                           style={{ transform: `translateY(${item.start}px)` }}
                           onClick={(event) => {
                             event.stopPropagation();
@@ -665,17 +702,17 @@ export function FileTree({
                           }}
                           onDoubleClick={() => {
                             if (entry.isDirectory) enterDirectory(entry);
-                            else onOpenEditor(entry);
+                            else if (!remote) onOpenEditor(entry);
                           }}
                           onDragStart={(event) => {
                             event.dataTransfer.effectAllowed = "copyMove";
                             event.dataTransfer.setData("application/x-tools-entry-ref", entry.entryRef);
                           }}
                           onDragOver={(event) => {
-                            if (entry.isDirectory && !entry.isSymlink) event.preventDefault();
+                            if (!remote && entry.isDirectory && !entry.isSymlink) event.preventDefault();
                           }}
                           onDrop={(event) => {
-                            if (!entry.isDirectory || entry.isSymlink) return;
+                            if (remote || !entry.isDirectory || entry.isSymlink) return;
                             const sourceRef = event.dataTransfer.getData("application/x-tools-entry-ref");
                             if (!sourceRef || sourceRef === entry.entryRef) return;
                             event.preventDefault();
@@ -699,7 +736,9 @@ export function FileTree({
                             {formatModifiedTime(entry.modifiedAt)}
                           </time>
                           <div className="file-row__size" role="cell">
-                            {entry.isDirectory ? (
+                            {entry.isDirectory && remote ? (
+                              "—"
+                            ) : entry.isDirectory ? (
                               <button
                                 className={`file-row__size-action${calculatedSize ? " is-calculated" : ""}`}
                                 type="button"
@@ -746,21 +785,25 @@ export function FileTree({
               <MenuItem icon={<RefreshCw size={14} />} onSelect={() => void refreshCurrent()}>
                 刷新
               </MenuItem>
-              <MenuItem
-                icon={<FilePlus2 size={14} />}
-                onSelect={() => setPrompt({ type: "createFile", parentRef: currentLocation.directoryRef })}
-              >
-                新建文件
-              </MenuItem>
-              <MenuItem
-                icon={<FolderPlus size={14} />}
-                onSelect={() => setPrompt({ type: "createDirectory", parentRef: currentLocation.directoryRef })}
-              >
-                新建目录
-              </MenuItem>
-              <MenuItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry, "keepBoth")}>
-                粘贴到当前目录
-              </MenuItem>
+              {!remote && (
+                <>
+                  <MenuItem
+                    icon={<FilePlus2 size={14} />}
+                    onSelect={() => setPrompt({ type: "createFile", parentRef: currentLocation.directoryRef })}
+                  >
+                    新建文件
+                  </MenuItem>
+                  <MenuItem
+                    icon={<FolderPlus size={14} />}
+                    onSelect={() => setPrompt({ type: "createDirectory", parentRef: currentLocation.directoryRef })}
+                  >
+                    新建目录
+                  </MenuItem>
+                  <MenuItem disabled={!clipboard} onSelect={() => pasteInto(currentDirectoryEntry, "keepBoth")}>
+                    粘贴到当前目录
+                  </MenuItem>
+                </>
+              )}
               <ContextMenuSeparator />
               <MenuItem onSelect={() => copyPath(currentLocation.displayPath)}>复制当前路径</MenuItem>
             </ContextMenuContent>

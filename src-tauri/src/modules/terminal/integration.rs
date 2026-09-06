@@ -91,6 +91,9 @@ fn parse_marker(payload: &str, nonce: &str) -> Option<TerminalStreamPayload> {
     if payload.starts_with("W;") {
         return parse_wsl_directory_marker(payload, nonce);
     }
+    if payload.starts_with("R;") {
+        return parse_remote_directory_marker(payload, nonce);
+    }
     let mut parts = payload.splitn(5, ';');
     let action = parts.next()?;
     if parts.next()? != nonce {
@@ -126,6 +129,21 @@ fn parse_marker(payload: &str, nonce: &str) -> Option<TerminalStreamPayload> {
         }
         _ => None,
     }
+}
+
+fn parse_remote_directory_marker(payload: &str, nonce: &str) -> Option<TerminalStreamPayload> {
+    let mut parts = payload.splitn(3, ';');
+    if parts.next()? != "R" || parts.next()? != nonce {
+        return None;
+    }
+    let cwd = parts.next()?;
+    let valid = cwd.starts_with('/') && cwd.len() <= 4096 && !cwd.chars().any(char::is_control);
+    valid.then(|| TerminalStreamPayload::ShellState {
+        phase: ShellPhase::Prompt,
+        command: None,
+        cwd: Some(cwd.to_string()),
+        exit_code: None,
+    })
 }
 
 fn parse_wsl_directory_marker(payload: &str, nonce: &str) -> Option<TerminalStreamPayload> {
@@ -248,6 +266,35 @@ mod tests {
                 ..
             }) if cwd == r"\\wsl.localhost\Ubuntu-24.04\home\user\project;one"
         ));
+    }
+
+    #[test]
+    fn parses_remote_directory_and_preserves_semicolons() {
+        let mut parser = IntegrationParser::new("trusted".into());
+        let items = parser.push(b"\x1b]633;R;trusted;/home/user/project;one\x07");
+        assert!(matches!(
+            &items[0],
+            ParsedTerminalItem::Payload(TerminalStreamPayload::ShellState {
+                phase: ShellPhase::Prompt,
+                cwd: Some(cwd),
+                ..
+            }) if cwd == "/home/user/project;one"
+        ));
+    }
+
+    #[test]
+    fn rejects_unsafe_remote_directory_markers() {
+        let mut parser = IntegrationParser::new("trusted".into());
+        let items = parser.push(
+            b"before\x1b]633;R;trusted;relative/path\x07after\x1b]633;R;trusted;/home/user\nother\x07",
+        );
+        assert_eq!(
+            items,
+            vec![
+                ParsedTerminalItem::Output("before".into()),
+                ParsedTerminalItem::Output("after".into())
+            ]
+        );
     }
 
     #[test]

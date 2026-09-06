@@ -40,8 +40,9 @@ use commands::environment_variables::{
 };
 use commands::file_browser::{
     calculate_directory_size, copy_entries, create_directory, create_file,
-    format_entry_for_terminal, list_directory_entries, list_file_recoveries, move_entries,
-    open_directory_scope, read_text_file, rename_entry, resolve_directory_path,
+    format_entry_for_terminal, list_directory_entries, list_file_recoveries,
+    list_remote_directory_entries, move_entries, open_directory_scope, open_remote_directory_scope,
+    read_text_file, rename_entry, resolve_directory_path, resolve_remote_directory_path,
     restore_trashed_entry, reveal_entry, save_text_file, trash_entries,
 };
 use commands::file_manager::{
@@ -171,8 +172,11 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             translate_text,
             regenerate_ai_chat_translation,
             open_directory_scope,
+            open_remote_directory_scope,
             list_directory_entries,
+            list_remote_directory_entries,
             resolve_directory_path,
+            resolve_remote_directory_path,
             calculate_directory_size,
             read_text_file,
             save_text_file,
