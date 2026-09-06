@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@xterm/xterm@6.1.0-beta.303': 8cf95677720a5b9d1d7102669ffb17e946537ffc7889f0f84b72d292b1345ef1
+
 importers:
 
   .:
@@ -71,15 +74,12 @@ importers:
       '@tauri-apps/api':
         specifier: 2.11.1
         version: 2.11.1
-      '@xterm/addon-fit':
-        specifier: 0.11.0
-        version: 0.11.0
-      '@xterm/addon-serialize':
-        specifier: 0.14.0
-        version: 0.14.0
+      '@xterm/addon-webgl':
+        specifier: 0.20.0-beta.299
+        version: 0.20.0-beta.299(@xterm/xterm@6.1.0-beta.303(patch_hash=8cf95677720a5b9d1d7102669ffb17e946537ffc7889f0f84b72d292b1345ef1))
       '@xterm/xterm':
-        specifier: 6.0.0
-        version: 6.0.0
+        specifier: 6.1.0-beta.303
+        version: 6.1.0-beta.303(patch_hash=8cf95677720a5b9d1d7102669ffb17e946537ffc7889f0f84b72d292b1345ef1)
       antd:
         specifier: 6.6.1
         version: 6.6.1(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
@@ -159,6 +159,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: 6.0.5
         version: 6.0.5(vite@8.2.1(@types/node@26.2.0)(jiti@2.7.0))
+      '@xterm/headless':
+        specifier: 6.1.0-beta.302
+        version: 6.1.0-beta.302
       tailwindcss:
         specifier: 4.3.3
         version: 4.3.3
@@ -2480,14 +2483,16 @@ packages:
   '@vue/shared@3.5.41':
     resolution: {integrity: sha512-IOnwSCma8j+9xJT6b8H0dEYidC80NsYmNMlZxRsukYcSoGaDBohog5hDxzeUXdFeGWFA++vWvxqOmrr96VlqMA==}
 
-  '@xterm/addon-fit@0.11.0':
-    resolution: {integrity: sha512-jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g==}
+  '@xterm/addon-webgl@0.20.0-beta.299':
+    resolution: {integrity: sha512-Buf/Qyff1rzbYAhH3Wb96wkhH73XzQ0b0j/JZUqss0TlXmPGen1anA35jDR0FYpNCCXE41KKM39ZrQSBG2P3OQ==}
+    peerDependencies:
+      '@xterm/xterm': ^6.1.0-beta.303
 
-  '@xterm/addon-serialize@0.14.0':
-    resolution: {integrity: sha512-uteyTU1EkrQa2Ux6P/uFl2fzmXI46jy5uoQMKEOM0fKTyiW7cSn0WrFenHm5vO5uEXX/GpwW/FgILvv3r0WbkA==}
+  '@xterm/headless@6.1.0-beta.302':
+    resolution: {integrity: sha512-UZTvl9zme7wu4q8H5dvudJ7jDYk2BkXbDpiuhbDj0eDg0smoDHk5vcHDfy8zokwDCIHCZXV5Yzy45Wi7DC7dXQ==}
 
-  '@xterm/xterm@6.0.0':
-    resolution: {integrity: sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==}
+  '@xterm/xterm@6.1.0-beta.303':
+    resolution: {integrity: sha512-tqzB2bLPxbRCxQfAdP9K7v0RoS4NgqGWKHAtS4WxqOH9dFgApDojwx5WSD173OomClx40l0cpKDfERMsLPYShA==}
 
   acorn-jsx@5.3.2:
     resolution: {integrity: sha512-rq9s+JNhf0IChjtDXxllJ7g41oZk5SlXtp0LHwyA5cejwn7vKmKp4pPri6YEePv2PU65sAsegbXtIinmDFDXgQ==}
@@ -7591,11 +7596,13 @@ snapshots:
 
   '@vue/shared@3.5.41': {}
 
-  '@xterm/addon-fit@0.11.0': {}
+  '@xterm/addon-webgl@0.20.0-beta.299(@xterm/xterm@6.1.0-beta.303(patch_hash=8cf95677720a5b9d1d7102669ffb17e946537ffc7889f0f84b72d292b1345ef1))':
+    dependencies:
+      '@xterm/xterm': 6.1.0-beta.303(patch_hash=8cf95677720a5b9d1d7102669ffb17e946537ffc7889f0f84b72d292b1345ef1)
 
-  '@xterm/addon-serialize@0.14.0': {}
+  '@xterm/headless@6.1.0-beta.302': {}
 
-  '@xterm/xterm@6.0.0': {}
+  '@xterm/xterm@6.1.0-beta.303(patch_hash=8cf95677720a5b9d1d7102669ffb17e946537ffc7889f0f84b72d292b1345ef1)': {}
 
   acorn-jsx@5.3.2(acorn@8.18.0):
     dependencies:

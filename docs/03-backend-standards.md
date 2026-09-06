@@ -282,6 +282,7 @@ TaskId
 | 文件目录 Scope | 每个终端会话最多 1 个；初始位置为 Shell 工作目录，浏览边界为对应本地卷根或 WSL 分发根；列表响应显式返回可进入的父目录，会话关闭时释放 Scope、句柄和内存恢复记录 | `FileBrowserService` scope lifecycle |
 | 终端事件队列 | 全应用 64 项；满载时背压生产者 | dispatcher sync channel |
 | PTY 读取批次 | 4KiB；避免大消息进入 Tauri fetch 暂存队列 | reader worker |
+| 终端解析确认 | 每会话未确认 UTF-16 单元大于 100,000 时暂停读取，确认后小于 5,000 时恢复；前端按 5,000 的倍数且单次最多 100,000、最多一个在途 IPC 确认 | xterm parsed callback / output flow control |
 | 命令捕获缓冲 | 每会话 32KiB；超限后不记录该命令并在执行边界清空 | `TerminalSession` |
 | 正常退出宽限 | 250ms，之后终止 Job/Child 并关闭 PTY | `TerminalSession` |
 | 工作线程回收 | 强制终止后总计最多等待 2s，超时报稳定错误并记录 | close/shutdown coordinator |

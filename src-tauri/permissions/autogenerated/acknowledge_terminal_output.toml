@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-acknowledge-terminal-output"
+description = "Enables the acknowledge_terminal_output command without any pre-configured scope."
+commands.allow = ["acknowledge_terminal_output"]
+
+[[permission]]
+identifier = "deny-acknowledge-terminal-output"
+description = "Denies the acknowledge_terminal_output command without any pre-configured scope."
+commands.deny = ["acknowledge_terminal_output"]

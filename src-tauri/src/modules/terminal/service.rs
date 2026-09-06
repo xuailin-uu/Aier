@@ -13,12 +13,16 @@ use tauri::ipc::Channel;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 use super::integration::{IntegrationParser, ParsedTerminalItem};
+use super::output_flow::{OutputFlowControl, validate_acknowledgement};
 use super::profiles;
 use crate::contracts::{
-    EmptyResponse, ResizeTerminalSessionRequest, ShellKind, ShellPhase, ShellProfile,
-    StartTerminalSessionRequest, StartTerminalSessionResponse, TerminalSessionRequest,
-    TerminalStreamEvent, TerminalStreamPayload, WriteTerminalInputRequest,
+    AcknowledgeTerminalOutputRequest, EmptyResponse, ResizeTerminalSessionRequest, ShellKind,
+    ShellPhase, ShellProfile, StartTerminalSessionRequest, StartTerminalSessionResponse,
+    TerminalRendererTraits, TerminalSessionRequest, TerminalStreamEvent, TerminalStreamPayload,
+    WriteTerminalInputRequest,
 };
+#[cfg(windows)]
+use crate::contracts::{WindowsPtyBackend, WindowsPtyRendererTraits};
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::infrastructure::process_job::ProcessJob;
 use crate::tasks::{TaskRegistry, TaskState};
@@ -78,6 +82,7 @@ struct TerminalSession {
     forced: AtomicBool,
     channel_connected: AtomicBool,
     sequence: AtomicU32,
+    output_flow: OutputFlowControl,
     input_buffer: Mutex<CapturedInput>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
@@ -344,6 +349,7 @@ impl TerminalService {
             forced: AtomicBool::new(false),
             channel_connected: AtomicBool::new(true),
             sequence: AtomicU32::new(0),
+            output_flow: OutputFlowControl::default(),
             input_buffer: Mutex::new(CapturedInput::default()),
             master: Mutex::new(Some(pair.master)),
             writer: Mutex::new(Some(writer)),
@@ -422,6 +428,7 @@ impl TerminalService {
                     .initial_cwd
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned()),
+                renderer_traits: local_renderer_traits(),
             })
             .is_err()
         {
@@ -468,6 +475,17 @@ impl TerminalService {
             });
         }
         write_to_session(&session, request.data.as_bytes())?;
+        Ok(EmptyResponse { ok: true })
+    }
+
+    pub fn acknowledge_output(
+        &self,
+        request: AcknowledgeTerminalOutputRequest,
+    ) -> AppResult<EmptyResponse> {
+        let char_count = validate_acknowledgement(request.char_count)?;
+        if let Some(session) = self.inner.session_if_present(&request.session_id) {
+            session.output_flow.acknowledge(char_count);
+        }
         Ok(EmptyResponse { ok: true })
     }
 
@@ -916,6 +934,7 @@ impl TerminalSession {
         if self.closing.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.output_flow.cancel();
         self.tasks.cancel(&self.task_id);
         *self.input_buffer.lock() = CapturedInput::default();
         let mut writer = self.writer.lock();
@@ -930,6 +949,7 @@ impl TerminalSession {
         if self.forced.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.output_flow.cancel();
         self.writer.lock().take();
         self.job.terminate();
         if let Err(error) = self.killer.lock().kill() {
@@ -1024,6 +1044,9 @@ fn read_terminal(
     let mut parser = IntegrationParser::new(nonce);
     let mut buffer = vec![0_u8; PTY_READ_BUFFER_BYTES];
     loop {
+        if !session.output_flow.wait_for_local_read() {
+            return Ok(());
+        }
         match reader.read(&mut buffer) {
             Ok(0) => {
                 forward_items(parser.finish(), session);
@@ -1038,7 +1061,10 @@ fn read_terminal(
 fn forward_items(items: Vec<ParsedTerminalItem>, session: &Arc<TerminalSession>) {
     for item in items {
         let payload = match item {
-            ParsedTerminalItem::Output(data) => TerminalStreamPayload::Output { data },
+            ParsedTerminalItem::Output(data) => {
+                session.output_flow.record_output(&data);
+                TerminalStreamPayload::Output { data }
+            }
             ParsedTerminalItem::Payload(payload) => {
                 if let TerminalStreamPayload::ShellState { phase, cwd, .. } = &payload {
                     if let Some(cwd) = cwd {
@@ -1063,6 +1089,42 @@ fn forward_items(items: Vec<ParsedTerminalItem>, session: &Arc<TerminalSession>)
             break;
         }
     }
+}
+
+fn local_renderer_traits() -> TerminalRendererTraits {
+    #[cfg(windows)]
+    let windows_pty = Some(WindowsPtyRendererTraits {
+        backend: WindowsPtyBackend::Conpty,
+        build_number: windows_build_number(),
+    });
+    #[cfg(not(windows))]
+    let windows_pty = None;
+
+    TerminalRendererTraits {
+        windows_pty,
+        reflow_cursor_line: false,
+    }
+}
+
+#[cfg(windows)]
+fn windows_build_number() -> Option<u32> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+
+    let current_version = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+        .ok()?;
+    current_version
+        .get_value::<String, _>("CurrentBuildNumber")
+        .ok()
+        .or_else(|| current_version.get_value::<String, _>("CurrentBuild").ok())
+        .and_then(|value| value.parse().ok())
+        .or_else(|| {
+            current_version
+                .get_value::<u32, _>("CurrentBuildNumber")
+                .ok()
+        })
+        .or_else(|| current_version.get_value::<u32, _>("CurrentBuild").ok())
 }
 
 fn ensure_session_open(session: &TerminalSession) -> AppResult<()> {
@@ -1186,6 +1248,7 @@ mod tests {
     use parking_lot::Mutex;
 
     use super::{MAX_SESSIONS, TerminalService, capture_input, contains_execution_boundary};
+    use crate::contracts::AcknowledgeTerminalOutputRequest;
     use crate::tasks::TaskRegistry;
 
     #[test]
@@ -1224,6 +1287,24 @@ mod tests {
     #[test]
     fn terminal_session_budget_is_intentionally_bounded() {
         assert_eq!(MAX_SESSIONS, 8);
+    }
+
+    #[test]
+    fn late_output_acknowledgement_is_idempotent_and_invalid_counts_are_stable() {
+        let service = TerminalService::new(TaskRegistry::default()).expect("terminal service");
+        let late = service.acknowledge_output(AcknowledgeTerminalOutputRequest {
+            session_id: "already-closed".into(),
+            char_count: 5_000,
+        });
+        assert!(late.is_ok());
+        let invalid = service
+            .acknowledge_output(AcknowledgeTerminalOutputRequest {
+                session_id: "already-closed".into(),
+                char_count: -5_000,
+            })
+            .expect_err("invalid acknowledgement must be rejected");
+        assert_eq!(invalid.code, "terminal.ack_invalid");
+        service.shutdown();
     }
 
     #[test]

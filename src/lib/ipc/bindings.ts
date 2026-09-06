@@ -69,6 +69,7 @@ export const commands = {
 	saveTerminalWorkspace: (request: SaveTerminalWorkspaceRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("save_terminal_workspace", { request })),
 	startTerminalSession: (request: StartTerminalSessionRequest, onEvent: Channel<TerminalStreamEvent>) => typedError<StartTerminalSessionResponse, AppErrorDto>(__TAURI_INVOKE("start_terminal_session", { request, onEvent })),
 	writeTerminalInput: (request: WriteTerminalInputRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("write_terminal_input", { request })),
+	acknowledgeTerminalOutput: (request: AcknowledgeTerminalOutputRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("acknowledge_terminal_output", { request })),
 	resizeTerminalSession: (request: ResizeTerminalSessionRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("resize_terminal_session", { request })),
 	interruptTerminalCommand: (request: TerminalSessionRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("interrupt_terminal_command", { request })),
 	changeTerminalDirectory: (request: ChangeTerminalDirectoryRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("change_terminal_directory", { request })),
@@ -177,6 +178,11 @@ export const events = {
 };
 
 /* Types */
+export type AcknowledgeTerminalOutputRequest = {
+	sessionId: string,
+	charCount: number,
+};
+
 export type AiApiFormat = "chatCompletions" | "responses" | "anthropicMessages";
 
 export type AiChatAttachment = {
@@ -1596,6 +1602,11 @@ export type TerminalPaneSnapshot = {
 	terminalAssetId?: string | null,
 };
 
+export type TerminalRendererTraits = {
+	windowsPty: WindowsPtyRendererTraits | null,
+	reflowCursorLine: boolean,
+};
+
 export type TerminalSessionRequest = {
 	sessionId: string,
 };
@@ -1606,7 +1617,7 @@ export type TerminalStreamEvent = {
 	sequence: number,
 } & TerminalStreamPayload;
 
-export type TerminalStreamPayload = { type: "started"; cwd: string | null } | { type: "output"; data: string } | { type: "shellState"; phase: ShellPhase; command: string | null; cwd: string | null; exitCode: number | null } | { type: "exited"; exitCode: number | null } | { type: "failed"; error: AppErrorDto };
+export type TerminalStreamPayload = { type: "started"; cwd: string | null; rendererTraits: TerminalRendererTraits } | { type: "output"; data: string } | { type: "shellState"; phase: ShellPhase; command: string | null; cwd: string | null; exitCode: number | null } | { type: "exited"; exitCode: number | null } | { type: "failed"; error: AppErrorDto };
 
 export type TerminalTabSnapshot = {
 	id: string,
@@ -1885,6 +1896,13 @@ export type WebSearchSettings = {
 export type WebSearchTestStatus = "untested" | "success" | "failed";
 
 export type WebSourceParseStatus = "notRequested" | "success" | "failed";
+
+export type WindowsPtyBackend = "conpty";
+
+export type WindowsPtyRendererTraits = {
+	backend: WindowsPtyBackend,
+	buildNumber: number | null,
+};
 
 export type WriteTerminalInputRequest = {
 	sessionId: string,

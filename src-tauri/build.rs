@@ -50,6 +50,7 @@ fn main() {
         "save_terminal_workspace",
         "start_terminal_session",
         "write_terminal_input",
+        "acknowledge_terminal_output",
         "resize_terminal_session",
         "interrupt_terminal_command",
         "change_terminal_directory",

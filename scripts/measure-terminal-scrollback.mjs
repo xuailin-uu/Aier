@@ -1,5 +1,7 @@
 import { performance } from "node:perf_hooks";
-import xterm from "@xterm/xterm";
+import headless from "@xterm/headless";
+
+const { Terminal } = headless;
 
 const SESSION_COUNT = 8;
 const SCROLLBACK_LINES = 5_000;
@@ -15,7 +17,7 @@ const baselineHeap = process.memoryUsage().heapUsed;
 let terminals = Array.from(
   { length: SESSION_COUNT },
   () =>
-    new xterm.Terminal({
+    new Terminal({
       cols: 120,
       rows: VIEWPORT_ROWS,
       scrollback: SCROLLBACK_LINES,

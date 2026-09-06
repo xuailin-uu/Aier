@@ -3,14 +3,18 @@ use super::{
 };
 use crate::{
     contracts::{
-        EmptyResponse, ResizeTerminalSessionRequest, ShellCapabilities,
-        StartTerminalSessionRequest, StartTerminalSessionResponse, TerminalSessionRequest,
-        TerminalStreamEvent, TerminalStreamPayload, WriteTerminalInputRequest,
+        AcknowledgeTerminalOutputRequest, EmptyResponse, ResizeTerminalSessionRequest,
+        ShellCapabilities, StartTerminalSessionRequest, StartTerminalSessionResponse,
+        TerminalRendererTraits, TerminalSessionRequest, TerminalStreamEvent, TerminalStreamPayload,
+        WriteTerminalInputRequest,
     },
     error::{AppErrorDto, AppResult},
     infrastructure::{ssh, terminal_asset_repository::TerminalAssetRepository},
     modules::{
-        terminal::profiles,
+        terminal::{
+            output_flow::{OutputFlowControl, validate_acknowledgement},
+            profiles,
+        },
         terminal_assets::{
             SshPrivateKey, TerminalAssetLibrary, TerminalAssetTarget, validate_input,
         },
@@ -60,6 +64,7 @@ struct SshTerminalSession {
     channel: Channel<TerminalStreamEvent>,
     sequence: AtomicU32,
     channel_connected: AtomicBool,
+    output_flow: OutputFlowControl,
     finished: AtomicBool,
     finished_notify: Notify,
     _session_slot: OwnedSemaphorePermit,
@@ -153,6 +158,9 @@ impl TerminalConnectionService {
         self.0.terminal_slots.close();
         for token in self.0.active.lock().values() {
             token.cancel();
+        }
+        for session in self.0.sessions.lock().values() {
+            session.output_flow.cancel();
         }
         self.0.files.lock().clear();
     }
@@ -259,6 +267,7 @@ impl TerminalConnectionService {
             channel,
             sequence: AtomicU32::new(0),
             channel_connected: AtomicBool::new(true),
+            output_flow: OutputFlowControl::default(),
             finished: AtomicBool::new(false),
             finished_notify: Notify::new(),
             _session_slot: session_slot,
@@ -299,6 +308,17 @@ impl TerminalConnectionService {
         Ok(EmptyResponse { ok: true })
     }
 
+    pub fn acknowledge_terminal_output(
+        &self,
+        request: AcknowledgeTerminalOutputRequest,
+    ) -> AppResult<EmptyResponse> {
+        let char_count = validate_acknowledgement(request.char_count)?;
+        if let Some(session) = self.0.sessions.lock().get(&request.session_id).cloned() {
+            session.output_flow.acknowledge(char_count);
+        }
+        Ok(EmptyResponse { ok: true })
+    }
+
     pub fn resize_terminal(
         &self,
         request: ResizeTerminalSessionRequest,
@@ -329,6 +349,7 @@ impl TerminalConnectionService {
             return Ok(EmptyResponse { ok: true });
         };
         session.cancellation.cancel();
+        session.output_flow.cancel();
         tokio::time::timeout(Duration::from_secs(3), wait_for_session(&session))
             .await
             .map_err(|_| {
@@ -640,6 +661,7 @@ impl SshTerminalSession {
             .is_ok();
         if !delivered && self.channel_connected.swap(false, Ordering::AcqRel) {
             self.cancellation.cancel();
+            self.output_flow.cancel();
         }
         delivered
     }
@@ -666,8 +688,15 @@ async fn run_ssh_terminal(
     let mut failed = false;
     let mut exit_sent = false;
     let mut decoder = SshOutputDecoder::default();
-    if session.send(TerminalStreamPayload::Started { cwd: None }) {
+    if session.send(TerminalStreamPayload::Started {
+        cwd: None,
+        renderer_traits: TerminalRendererTraits {
+            windows_pty: None,
+            reflow_cursor_line: false,
+        },
+    }) {
         loop {
+            let output_paused = session.output_flow.is_paused();
             tokio::select! {
                 biased;
                 _ = session.cancellation.cancelled() => break,
@@ -683,11 +712,17 @@ async fn run_ssh_terminal(
                         break;
                     }
                 }
-                event = shell.next_event() => match event {
+                resumed = session.output_flow.wait_for_async_resume(), if output_paused => {
+                    if !resumed { break; }
+                }
+                event = shell.next_event(), if !output_paused => match event {
                     ssh::SshShellEvent::Output(data) => {
-                        if decoder.push(data).is_some_and(|data| {
-                            !session.send(TerminalStreamPayload::Output { data })
-                        }) { break; }
+                        if let Some(data) = decoder.push(data) {
+                            session.output_flow.record_output(&data);
+                            if !session.send(TerminalStreamPayload::Output { data }) {
+                                break;
+                            }
+                        }
                     }
                     ssh::SshShellEvent::Exited(exit_code) => {
                         exit_sent = session.send(TerminalStreamPayload::Exited { exit_code });
@@ -700,6 +735,7 @@ async fn run_ssh_terminal(
     }
     let cancelled = session.cancellation.is_cancelled();
     if let Some(data) = decoder.finish() {
+        session.output_flow.record_output(&data);
         let _ = session.send(TerminalStreamPayload::Output { data });
     }
     match shell.close().await {
@@ -736,6 +772,7 @@ async fn run_ssh_terminal(
     }
     service.0.active.lock().remove(&session.pane_id);
     service.0.tasks.remove(&session.task_id);
+    session.output_flow.cancel();
     session.finished.store(true, Ordering::Release);
     session.finished_notify.notify_waiters();
     service.0.released.notify_one();

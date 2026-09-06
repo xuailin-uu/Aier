@@ -69,11 +69,11 @@ use commands::quick_drafts::{
     save_quick_draft_file, update_quick_draft,
 };
 use commands::terminal::{
-    change_terminal_directory, close_terminal_session, interrupt_terminal_command,
-    list_recent_terminal_commands, list_terminal_command_blocks, list_terminal_profiles,
-    record_terminal_command, resize_terminal_session, restore_terminal_workspace,
-    save_terminal_command_blocks, save_terminal_workspace, start_terminal_session,
-    write_terminal_input,
+    acknowledge_terminal_output, change_terminal_directory, close_terminal_session,
+    interrupt_terminal_command, list_recent_terminal_commands, list_terminal_command_blocks,
+    list_terminal_profiles, record_terminal_command, resize_terminal_session,
+    restore_terminal_workspace, save_terminal_command_blocks, save_terminal_workspace,
+    start_terminal_session, write_terminal_input,
 };
 use commands::terminal_assets::{
     cancel_terminal_connection_test, discard_ssh_private_key_file, list_terminal_assets,
@@ -152,6 +152,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             save_terminal_workspace,
             start_terminal_session,
             write_terminal_input,
+            acknowledge_terminal_output,
             resize_terminal_session,
             interrupt_terminal_command,
             change_terminal_directory,

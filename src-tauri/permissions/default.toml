@@ -50,6 +50,7 @@ permissions = [
   "allow-save-terminal-workspace",
   "allow-start-terminal-session",
   "allow-write-terminal-input",
+  "allow-acknowledge-terminal-output",
   "allow-resize-terminal-session",
   "allow-change-terminal-directory",
   "allow-close-terminal-session",

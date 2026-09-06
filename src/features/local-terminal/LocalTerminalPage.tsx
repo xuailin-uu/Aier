@@ -1,5 +1,6 @@
 import {
   lazy,
+  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -58,6 +59,7 @@ import { type WorkspaceAction } from "./workspace-model";
 import { TerminalAssets } from "./TerminalAssets";
 
 const sessionColors: SessionColor[] = ["none", "blue", "cyan", "green", "amber", "purple", "rose"];
+const EMPTY_RECENT_COMMANDS: RecentTerminalCommand[] = [];
 const TerminalPane = lazy(() => import("./TerminalPane").then((module) => ({ default: module.TerminalPane })));
 const TextEditorDialog = lazy(async () => {
   const module = await import("./TextEditorDialog");
@@ -174,6 +176,15 @@ export function LocalTerminalPage() {
       });
     },
     [],
+  );
+  const onPaneCwdChange = useCallback(
+    (paneId: string, cwd: string | null) => {
+      dispatch({ type: "setPaneCwd", paneId, cwd });
+      setCwdRevision((current) =>
+        new Map(current).set(paneId, (current.get(paneId) ?? 0) + 1),
+      );
+    },
+    [dispatch],
   );
   const ignoreFileTaskEvent = useCallback(() => undefined, []);
   const createTab = (shellKind: ShellKind, cwd?: string | null) => {
@@ -362,14 +373,9 @@ export function LocalTerminalPage() {
                 tab={tab}
                 visible={visible}
                 dispatch={dispatch}
-                recentCommands={recentQuery.data ?? []}
+                recentCommands={recentQuery.data ?? EMPTY_RECENT_COMMANDS}
                 onSessionReady={onSessionReady}
-                onCwdChange={(paneId, cwd) => {
-                  dispatch({ type: "setPaneCwd", paneId, cwd });
-                  setCwdRevision((current) =>
-                    new Map(current).set(paneId, (current.get(paneId) ?? 0) + 1),
-                  );
-                }}
+                onCwdChange={onPaneCwdChange}
               />
             );
           })}
@@ -450,7 +456,7 @@ type TerminalTabViewProps = {
   onCwdChange: (paneId: string, cwd: string | null) => void;
 };
 
-function TerminalTabView({
+const TerminalTabView = memo(function TerminalTabView({
   tab,
   visible,
   dispatch,
@@ -493,7 +499,7 @@ function TerminalTabView({
       ))}
     </div>
   );
-}
+});
 
 function PanelResizer({
   label,

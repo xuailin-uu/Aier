@@ -6,6 +6,14 @@ import { describe, expect, it } from "vitest";
 
 const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
 const terminalPaneSource = readFileSync(new URL("./TerminalPane.tsx", import.meta.url), "utf8");
+const terminalRuntimeSource = readFileSync(
+  new URL("./terminal-runtime.ts", import.meta.url),
+  "utf8",
+);
+const terminalResizeSource = readFileSync(
+  new URL("./terminal-resize-debouncer.ts", import.meta.url),
+  "utf8",
+);
 const commandBlockSource = readFileSync(new URL("./CommandBlockList.tsx", import.meta.url), "utf8");
 const localTerminalPageSource = readFileSync(
   new URL("./LocalTerminalPage.tsx", import.meta.url),
@@ -42,9 +50,9 @@ describe("本地终端分割线与滚动条样式", () => {
     expect(cssRule(".terminal-pane__xterm")).toContain(
       "padding: var(--space-2) 0 var(--space-2) var(--space-2);",
     );
-    expect(terminalPaneSource).toContain("const TERMINAL_SCROLLBAR_WIDTH = 6;");
-    expect(terminalPaneSource).toContain(
-      "overviewRuler: { width: TERMINAL_SCROLLBAR_WIDTH },",
+    expect(terminalRuntimeSource).toContain("export const TERMINAL_SCROLLBAR_WIDTH = 6;");
+    expect(terminalRuntimeSource).toContain(
+      "scrollbar: { width: TERMINAL_SCROLLBAR_WIDTH },",
     );
     expect(
       cssRule(
@@ -69,12 +77,17 @@ describe("本地终端分割线与滚动条样式", () => {
     expect(terminalPaneSource).toContain("void ensureTerminalFontLoaded().then");
     expect(terminalPaneSource).toContain("if (!fontReady) return;");
 
-    const initialFrame = terminalPaneSource.indexOf("const initialFitFrame");
-    const initialFit = terminalPaneSource.indexOf("fit.fit();", initialFrame);
-    const sessionStart = terminalPaneSource.indexOf("startPromise =", initialFit);
-    expect(initialFrame).toBeGreaterThan(-1);
-    expect(initialFit).toBeGreaterThan(initialFrame);
-    expect(sessionStart).toBeGreaterThan(initialFit);
+    const initialDimensions = terminalPaneSource.indexOf(
+      "await runtime.waitForInitialDimensions();",
+    );
+    const releaseBarrier = terminalPaneSource.indexOf(
+      "await waitForPaneRelease(pane.id);",
+      initialDimensions,
+    );
+    const sessionStart = terminalPaneSource.indexOf("await start();", releaseBarrier);
+    expect(initialDimensions).toBeGreaterThan(-1);
+    expect(releaseBarrier).toBeGreaterThan(initialDimensions);
+    expect(sessionStart).toBeGreaterThan(releaseBarrier);
   });
 
   it("不在活动终端窗格边缘绘制额外直线", () => {
@@ -87,12 +100,30 @@ describe("本地终端分割线与滚动条样式", () => {
     expect(commandBlockSource).toContain("overviewRulerBorder: background,");
   });
 
-  it("拖拽分割线期间推迟终端重排，结束后只重排一次", () => {
-    expect(terminalPaneSource).toContain("if (isLayoutDragActive()) {");
-    expect(terminalPaneSource).toContain("resizeDeferredByDrag = true;");
-    expect(terminalPaneSource).toContain("if (resizeDeferredByDrag) scheduleResize(0);");
-    expect(terminalPaneSource).toContain("releaseDragEndListener();");
+  it("长缓冲立即调整行数并把水平重排延迟 100ms", () => {
+    expect(terminalResizeSource).toContain("START_DEBOUNCING_THRESHOLD = 200");
+    expect(terminalResizeSource).toContain("DEBOUNCE_RESIZE_X_DELAY = 100");
+    expect(terminalResizeSource).toContain("this.callbacks.resizeRows(rows);");
+    expect(terminalResizeSource).toContain(
+      "this.callbacks.resizeColumns(this.latestColumns);",
+    );
     expect(localTerminalPageSource).toContain("const releaseDrag = beginLayoutDrag();");
     expect(localTerminalPageSource).toContain("releaseDrag();");
+  });
+
+  it("普通缓冲与全屏备用缓冲的滚轮都完全交给 xterm", () => {
+    expect(terminalRuntimeSource).not.toContain("attachCustomWheelEventHandler");
+    expect(terminalRuntimeSource).not.toContain("handleWheel(");
+    expect(terminalRuntimeSource).toContain("fastScrollSensitivity: 5,");
+    expect(terminalRuntimeSource).toContain("scrollSensitivity: 1,");
+  });
+
+  it("非活动 Tab 从布局和像素绘制中移除", () => {
+    expect(cssRule(".terminal-tab-view.is-hidden,\n.terminal-pane.is-hidden")).toContain(
+      "display: none;",
+    );
+    expect(localTerminalPageSource).toContain(
+      'const TerminalTabView = memo(function TerminalTabView',
+    );
   });
 });

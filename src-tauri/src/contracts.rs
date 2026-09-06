@@ -127,6 +127,13 @@ pub struct WriteTerminalInputRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct AcknowledgeTerminalOutputRequest {
+    pub session_id: String,
+    pub char_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct ResizeTerminalSessionRequest {
     pub session_id: String,
     pub columns: u16,
@@ -142,6 +149,26 @@ pub enum ShellPhase {
     Finished,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum WindowsPtyBackend {
+    Conpty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowsPtyRendererTraits {
+    pub backend: WindowsPtyBackend,
+    pub build_number: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalRendererTraits {
+    pub windows_pty: Option<WindowsPtyRendererTraits>,
+    pub reflow_cursor_line: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(
     tag = "type",
@@ -151,6 +178,7 @@ pub enum ShellPhase {
 pub enum TerminalStreamPayload {
     Started {
         cwd: Option<String>,
+        renderer_traits: TerminalRendererTraits,
     },
     Output {
         data: String,

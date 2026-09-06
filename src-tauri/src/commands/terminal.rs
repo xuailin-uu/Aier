@@ -3,11 +3,12 @@ use tauri::ipc::Channel;
 
 use crate::app::AppState;
 use crate::contracts::{
-    ChangeTerminalDirectoryRequest, CommandBlock, EmptyResponse, ListTerminalCommandBlocksRequest,
-    RecentTerminalCommand, RecordTerminalCommandRequest, ResizeTerminalSessionRequest,
-    SaveTerminalCommandBlockRequest, SaveTerminalWorkspaceRequest, ShellProfile,
-    StartTerminalSessionRequest, StartTerminalSessionResponse, TerminalSessionRequest,
-    TerminalStreamEvent, TerminalWorkspaceSnapshot, WriteTerminalInputRequest,
+    AcknowledgeTerminalOutputRequest, ChangeTerminalDirectoryRequest, CommandBlock, EmptyResponse,
+    ListTerminalCommandBlocksRequest, RecentTerminalCommand, RecordTerminalCommandRequest,
+    ResizeTerminalSessionRequest, SaveTerminalCommandBlockRequest, SaveTerminalWorkspaceRequest,
+    ShellProfile, StartTerminalSessionRequest, StartTerminalSessionResponse,
+    TerminalSessionRequest, TerminalStreamEvent, TerminalWorkspaceSnapshot,
+    WriteTerminalInputRequest,
 };
 use crate::error::AppResult;
 
@@ -65,6 +66,24 @@ pub fn write_terminal_input(
         state.terminal_connections.write_terminal(request)
     } else {
         state.terminal.write(request)
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn acknowledge_terminal_output(
+    state: State<'_, AppState>,
+    request: AcknowledgeTerminalOutputRequest,
+) -> AppResult<EmptyResponse> {
+    if state
+        .terminal_connections
+        .owns_terminal_session(&request.session_id)
+    {
+        state
+            .terminal_connections
+            .acknowledge_terminal_output(request)
+    } else {
+        state.terminal.acknowledge_output(request)
     }
 }
 
