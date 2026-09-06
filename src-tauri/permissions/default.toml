@@ -46,6 +46,8 @@ permissions = [
   "allow-list-terminal-profiles",
   "allow-list-terminal-assets",
   "allow-mutate-terminal-asset",
+  "allow-probe-terminal-asset-latencies",
+  "allow-cancel-terminal-asset-latency-probe",
   "allow-restore-terminal-workspace",
   "allow-save-terminal-workspace",
   "allow-start-terminal-session",

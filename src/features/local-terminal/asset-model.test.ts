@@ -55,9 +55,10 @@ describe("终端资产目录模型", () => {
 });
 
 describe("资产与现有终端兼容", () => {
-  it("合并导航为单一终端入口", () => {
-    expect(navigationGroups.find((group) => group.id === "terminal")?.children).toMatchObject([{ label: "终端", path: "/terminal/local" }]);
-    expect(navigationGroups.find((group) => group.id === "terminal")?.children).toHaveLength(1);
+  it("终端功能区直接进入终端页面且不显示子菜单", () => {
+    const terminalGroup = navigationGroups.find((group) => group.id === "terminal");
+    expect(terminalGroup?.path).toBe("/terminal/local");
+    expect(terminalGroup?.children).toEqual([]);
   });
   it("本地资产使用自己的目录与名称新建标签，保留原会话", () => {
     const before = createWorkspace("cmd");

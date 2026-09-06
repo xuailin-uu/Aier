@@ -126,4 +126,19 @@ describe("本地终端分割线与滚动条样式", () => {
       'const TerminalTabView = memo(function TerminalTabView',
     );
   });
+
+  it("移除新建标签按钮，并在标签较多时提供完整标签下拉列表", () => {
+    expect(localTerminalPageSource).not.toContain("terminal-tabs__new");
+    expect(localTerminalPageSource).not.toContain("NewSessionDialog");
+    expect(localTerminalPageSource).toContain("const TERMINAL_TAB_OVERFLOW_THRESHOLD = 5;");
+    expect(localTerminalPageSource).toContain(
+      "workspace.tabs.length > TERMINAL_TAB_OVERFLOW_THRESHOLD",
+    );
+    expect(localTerminalPageSource).toContain('aria-label="打开终端标签列表"');
+    expect(localTerminalPageSource).toMatch(
+      /<DropdownMenuContent[\s\S]*workspace\.tabs\.map\(\(tab\) =>/,
+    );
+    expect(appStyles).not.toContain(".terminal-tabs__new");
+    expect(cssRule(".terminal-tabs__overflow")).toContain("width: 2rem;");
+  });
 });

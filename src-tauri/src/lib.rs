@@ -76,8 +76,9 @@ use commands::terminal::{
     start_terminal_session, write_terminal_input,
 };
 use commands::terminal_assets::{
-    cancel_terminal_connection_test, discard_ssh_private_key_file, list_terminal_assets,
-    mutate_ssh_private_key, mutate_terminal_asset, select_ssh_private_key_file,
+    cancel_terminal_asset_latency_probe, cancel_terminal_connection_test,
+    discard_ssh_private_key_file, list_terminal_assets, mutate_ssh_private_key,
+    mutate_terminal_asset, probe_terminal_asset_latencies, select_ssh_private_key_file,
     test_terminal_connection,
 };
 use commands::translation::{
@@ -143,6 +144,8 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             list_terminal_profiles,
             list_terminal_assets,
             mutate_terminal_asset,
+            probe_terminal_asset_latencies,
+            cancel_terminal_asset_latency_probe,
             test_terminal_connection,
             cancel_terminal_connection_test,
             select_ssh_private_key_file,

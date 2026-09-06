@@ -42,7 +42,8 @@ describe("通用弹窗操作按钮", () => {
   });
 
   it("终端弹窗显式限定样式范围且不修改右键菜单", () => {
-    expect(terminalDialogs.match(/terminal-dialog/g)).toHaveLength(3);
+    expect(terminalDialogs.match(/terminal-dialog/g)).toHaveLength(2);
+    expect(terminalDialogs).not.toContain("NewSessionDialog");
     expect(assetEditor).toContain("terminal-asset-editor terminal-dialog");
     expect(fileTree.match(/contentClassName="terminal-dialog"/g)).toHaveLength(2);
     expect(terminalAssets).toContain('contentClassName="terminal-dialog"');

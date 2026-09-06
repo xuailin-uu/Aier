@@ -7,66 +7,7 @@ import type {
   ShellProfile,
 } from "../../lib/ipc/bindings";
 import { decidePaste, type PasteDecision } from "./paste-policy";
-import { ShellIcon } from "./ShellIcon";
 import { shellLabel } from "./workspace-model";
-
-type NewSessionDialogProps = {
-  open: boolean;
-  profiles: ShellProfile[];
-  title?: string;
-  onOpenChange: (open: boolean) => void;
-  onChoose: (kind: ShellKind) => void;
-};
-
-export function NewSessionDialog({
-  open,
-  profiles,
-  title = "新建终端标签",
-  onOpenChange,
-  onChoose,
-}: NewSessionDialogProps) {
-  return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content dialog-content--small terminal-dialog">
-          <div className="dialog-heading">
-            <div>
-              <Dialog.Title>{title}</Dialog.Title>
-              <Dialog.Description>Shell 只能从本机探测到的安全 Profile 中选择。</Dialog.Description>
-            </div>
-            <Dialog.Close className="icon-button" aria-label="关闭">
-              <X size={16} />
-            </Dialog.Close>
-          </div>
-          <div className="profile-list">
-            {profiles.map((profile) => (
-              <button
-                className="profile-option"
-                type="button"
-                disabled={!profile.available}
-                key={profile.id}
-                onClick={() => onChoose(profile.kind)}
-              >
-                <ShellIcon kind={profile.kind} />
-                <span>
-                  <strong>{profile.displayName}</strong>
-                  <small>
-                    {profile.available
-                      ? profile.capabilities.commandBlocks
-                        ? "命令块与目录同步"
-                        : "基础交互模式"
-                      : "当前不可用"}
-                  </small>
-                </span>
-              </button>
-            ))}
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
-  );
-}
 
 type PastePreviewDialogProps = {
   open: boolean;

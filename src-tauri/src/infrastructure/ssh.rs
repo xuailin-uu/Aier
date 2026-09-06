@@ -29,6 +29,26 @@ pub fn timed_out() -> AppErrorDto {
     AppErrorDto::new("connection.timeout", "连接测试超时，请检查主机、端口和网络")
 }
 
+pub async fn probe_ssh_latency(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    cancellation: CancellationToken,
+) -> AppResult<u32> {
+    let started = Instant::now();
+    let stream = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => return Err(cancelled()),
+        value = tokio::time::timeout(timeout, tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port))) => {
+            value
+                .map_err(|_| timed_out())?
+                .map_err(|_| AppErrorDto::new("ssh.connect_failed", "无法连接 SSH 主机，请检查地址、端口和防火墙"))?
+        },
+    };
+    drop(stream);
+    Ok(started.elapsed().as_millis().min(u32::MAX as u128) as u32)
+}
+
 struct HostVerifier {
     expected: Option<String>,
     observed: Arc<Mutex<Option<String>>>,
@@ -520,6 +540,38 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     fn key(seed: u8) -> PrivateKey {
         Ed25519Keypair::from_seed(&[seed; 32]).into()
+    }
+    #[tokio::test]
+    async fn ssh_latency_probe_measures_a_reachable_endpoint_without_authenticating() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let accepted = tokio::spawn(async move { listener.accept().await.unwrap() });
+
+        let latency = probe_ssh_latency(
+            "127.0.0.1",
+            address.port(),
+            Duration::from_secs(1),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        assert!(latency < 1_000);
+        accepted.await.unwrap();
+    }
+    #[tokio::test]
+    async fn ssh_latency_probe_honors_precancelled_requests() {
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+
+        assert_eq!(
+            probe_ssh_latency("127.0.0.1", 22, Duration::from_secs(1), cancellation,)
+                .await
+                .err()
+                .unwrap()
+                .code,
+            "connection.cancelled"
+        );
     }
     struct TestServer {
         public_key: PublicKey,

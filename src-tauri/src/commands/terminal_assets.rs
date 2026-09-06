@@ -1,5 +1,6 @@
 use crate::modules::terminal_connections::{
-    ConnectionTestResult, PrivateKeyMutation, SelectedPrivateKeyFile, TestTerminalConnectionRequest,
+    ConnectionTestResult, PrivateKeyMutation, ProbeTerminalAssetLatenciesRequest,
+    SelectedPrivateKeyFile, TerminalAssetLatency, TestTerminalConnectionRequest,
 };
 use crate::{
     app::AppState,
@@ -21,6 +22,24 @@ pub async fn test_terminal_connection(
 #[specta::specta]
 pub fn cancel_terminal_connection_test(state: State<'_, AppState>, owner_id: String) {
     state.terminal_connections.cancel(&owner_id);
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn probe_terminal_asset_latencies(
+    state: State<'_, AppState>,
+    request: ProbeTerminalAssetLatenciesRequest,
+) -> AppResult<Vec<TerminalAssetLatency>> {
+    state
+        .terminal_connections
+        .probe_asset_latencies(request)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_terminal_asset_latency_probe(state: State<'_, AppState>, owner_id: String) {
+    state.terminal_connections.cancel_latency_probe(&owner_id);
 }
 
 #[tauri::command]

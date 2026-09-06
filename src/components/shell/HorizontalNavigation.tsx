@@ -29,9 +29,34 @@ export function HorizontalNavigation() {
       >
         <NavigationMenuList className="horizontal-navigation__main">
           {navigationGroups.map((group) => {
-            const containsActiveRoute = group.children.some(
-              (item) => item.path === location.pathname,
-            );
+            const directPath = group.path;
+            const containsActiveRoute = directPath === location.pathname
+              || group.children.some((item) => item.path === location.pathname);
+
+            if (directPath) {
+              return (
+                <NavigationMenuItem value={group.id} key={group.id}>
+                  <NavigationMenuLink asChild>
+                    <NavLink
+                      className={
+                        containsActiveRoute
+                          ? "horizontal-navigation__item is-active"
+                          : "horizontal-navigation__item"
+                      }
+                      to={directPath}
+                      viewTransition
+                      onFocus={() => void preloadWorkspaceRoute(directPath, queryClient)}
+                      onPointerEnter={() => void preloadWorkspaceRoute(directPath, queryClient)}
+                    >
+                      <span className="horizontal-navigation__item-content">
+                        <group.icon size={16} aria-hidden="true" />
+                        <span>{group.label}</span>
+                      </span>
+                    </NavLink>
+                  </NavigationMenuLink>
+                </NavigationMenuItem>
+              );
+            }
 
             return (
               <NavigationMenuItem value={group.id} key={group.id}>

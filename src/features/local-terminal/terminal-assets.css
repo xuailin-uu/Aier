@@ -368,6 +368,10 @@
   background: var(--table-header);
 }
 
+.terminal-asset-table thead tr {
+  border: 0;
+}
+
 .terminal-asset-table th,
 .terminal-asset-table td {
   height: 36px;
@@ -408,6 +412,69 @@
 .terminal-asset-table tbody tr:focus-visible { outline: 1px solid var(--ring); outline-offset: -1px; }
 .terminal-asset-table .terminal-asset-table-spacer td { padding: 0; }
 .terminal-asset-table .terminal-asset-table-spacer { pointer-events: none; }
+
+.terminal-asset-latency {
+  font-variant-numeric: tabular-nums;
+}
+
+.terminal-asset-latency.is-pending { color: var(--muted-foreground); }
+.terminal-asset-latency.is-reachable { color: var(--success); }
+.terminal-asset-latency.is-timeout { color: var(--destructive); }
+
+.terminal-asset-host {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.terminal-asset-host__value {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.terminal-asset-host__copy.copy-button {
+  width: 1.5rem;
+  min-width: 1.5rem;
+  height: 1.5rem;
+  min-height: 1.5rem;
+  flex: 0 0 1.5rem;
+  padding: 0;
+  border-color: transparent;
+  color: var(--muted-foreground);
+  background: transparent;
+}
+
+.terminal-asset-host__copy.copy-button:hover:not(:disabled),
+.terminal-asset-host__copy.copy-button:focus-visible {
+  border-color: transparent;
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.terminal-asset-host__copy .copy-button__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.terminal-asset-host__copy.copy-button[data-copy-state="done"] {
+  border-color: transparent;
+  color: var(--success);
+  background: transparent;
+}
+
+.terminal-asset-host__copy.copy-button[data-copy-state="error"] {
+  border-color: transparent;
+  color: var(--destructive);
+  background: transparent;
+}
 
 .terminal-asset-list__empty {
   display: flex;

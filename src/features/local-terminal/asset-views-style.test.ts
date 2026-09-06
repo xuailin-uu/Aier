@@ -8,6 +8,7 @@ const assetViews = readFileSync(new URL("./AssetViews.tsx", import.meta.url), "u
 const assetEditor = readFileSync(new URL("./AssetEditor.tsx", import.meta.url), "utf8");
 const assetStyles = readFileSync(new URL("./terminal-assets.css", import.meta.url), "utf8");
 const terminalAssets = readFileSync(new URL("./TerminalAssets.tsx", import.meta.url), "utf8");
+const sharedTable = readFileSync(new URL("../../components/ui/Table.tsx", import.meta.url), "utf8");
 
 describe("资产列表选择与菜单交互", () => {
   it("背景、悬停和选中态与 AI 会话列表保持一致", () => {
@@ -156,5 +157,34 @@ describe("资产列表选择与菜单交互", () => {
     expect(assetViews).toContain('disabled={!asset || asset.input.target.kind === "directory" || actions.pending}');
     expect(terminalAssets).toContain("else { const error = onOpenAsset(asset);");
     expect(terminalAssets).not.toContain("else onEdit(asset);");
+  });
+
+  it("在资产表作用域清除通用表头行边框，避免主题色分割线露出", () => {
+    expect(sharedTable).toContain('className={cn("[&_tr]:border-b", className)}');
+    expect(assetStyles).toMatch(
+      /\.terminal-asset-table thead tr \{\s*border: 0;\s*\}/,
+    );
+  });
+
+  it("仅在资产列表可见时每五秒探测 SSH 延迟并清理后台任务", () => {
+    expect(assetViews).toContain('typeof IntersectionObserver === "undefined"');
+    expect(assetViews).toContain("enabled: latencyEnabled");
+    expect(assetViews).toContain("refetchInterval: latencyEnabled ? 5_000 : false");
+    expect(assetViews).toContain("refetchIntervalInBackground: false");
+    expect(assetViews).toContain("commands.cancelTerminalAssetLatencyProbe(latencyOwnerRef.current)");
+    expect(assetViews).toContain('className="terminal-asset-latency is-reachable"');
+    expect(assetViews).toContain('className="terminal-asset-latency is-timeout"');
+    expect(assetViews).toContain(">timeout</span>");
+    expect(assetStyles).toContain(".terminal-asset-latency.is-reachable { color: var(--success); }");
+    expect(assetStyles).toContain(".terminal-asset-latency.is-timeout { color: var(--destructive); }");
+  });
+
+  it("Host 右侧复用 CopyButton 图标按钮且不触发行双击打开", () => {
+    expect(assetViews).toContain('<CopyButton className="terminal-asset-host__copy" text={target.host}');
+    expect(assetViews).toContain('aria-label="复制主机"');
+    expect(assetViews).toContain("onDoubleClick={(event) => event.stopPropagation()}");
+    expect(assetStyles).toMatch(
+      /\.terminal-asset-host__copy\.copy-button \{[^}]*width: 1\.5rem;[^}]*background: transparent;/s,
+    );
   });
 });

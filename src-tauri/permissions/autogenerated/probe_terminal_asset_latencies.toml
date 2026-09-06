@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-probe-terminal-asset-latencies"
+description = "Enables the probe_terminal_asset_latencies command without any pre-configured scope."
+commands.allow = ["probe_terminal_asset_latencies"]
+
+[[permission]]
+identifier = "deny-probe-terminal-asset-latencies"
+description = "Denies the probe_terminal_asset_latencies command without any pre-configured scope."
+commands.deny = ["probe_terminal_asset_latencies"]

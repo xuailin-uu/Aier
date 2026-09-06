@@ -1,5 +1,6 @@
 use super::{
-    ConnectionTestResult, PrivateKeyMutation, SelectedPrivateKeyFile, TestTerminalConnectionRequest,
+    ConnectionTestResult, PrivateKeyMutation, ProbeTerminalAssetLatenciesRequest,
+    SelectedPrivateKeyFile, TerminalAssetLatency, TestTerminalConnectionRequest,
 };
 use crate::{
     contracts::{
@@ -33,9 +34,15 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::ipc::Channel;
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::{
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc},
+    task::JoinSet,
+};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
+
+const MAX_CONCURRENT_ASSET_LATENCY_PROBES: usize = 4;
+const ASSET_LATENCY_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
 
 #[derive(Clone)]
 pub struct TerminalConnectionService(Arc<Inner>);
@@ -47,6 +54,8 @@ struct Inner {
     picker: Arc<Semaphore>,
     tasks: TaskRegistry,
     active: Mutex<HashMap<String, CancellationToken>>,
+    latency_active: Mutex<HashMap<String, CancellationToken>>,
+    latency_slots: Arc<Semaphore>,
     sessions: Mutex<HashMap<String, Arc<SshTerminalSession>>>,
     terminal_slots: Arc<Semaphore>,
     stopped: CancellationToken,
@@ -82,9 +91,27 @@ struct TestGuard {
     owner: String,
     task_id: String,
 }
+struct LatencyProbeGuard {
+    service: TerminalConnectionService,
+    owner: String,
+    task_id: String,
+}
+struct AssetLatencyTarget {
+    index: usize,
+    asset_id: String,
+    host: String,
+    port: u16,
+}
 impl Drop for TestGuard {
     fn drop(&mut self) {
         self.service.0.active.lock().remove(&self.owner);
+        self.service.0.tasks.remove(&self.task_id);
+        self.service.0.released.notify_one();
+    }
+}
+impl Drop for LatencyProbeGuard {
+    fn drop(&mut self) {
+        self.service.0.latency_active.lock().remove(&self.owner);
         self.service.0.tasks.remove(&self.task_id);
         self.service.0.released.notify_one();
     }
@@ -112,6 +139,8 @@ impl TerminalConnectionService {
             #[cfg(feature = "desktop")]
             picker: Arc::new(Semaphore::new(1)),
             active: Mutex::new(HashMap::new()),
+            latency_active: Mutex::new(HashMap::new()),
+            latency_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_ASSET_LATENCY_PROBES)),
             sessions: Mutex::new(HashMap::new()),
             terminal_slots,
             stopped: CancellationToken::new(),
@@ -152,11 +181,20 @@ impl TerminalConnectionService {
             token.cancel();
         }
     }
+    pub fn cancel_latency_probe(&self, owner: &str) {
+        if let Some(token) = self.0.latency_active.lock().get(owner) {
+            token.cancel();
+        }
+    }
     pub fn shutdown(&self) {
         self.0.stopped.cancel();
         self.0.slots.close();
+        self.0.latency_slots.close();
         self.0.terminal_slots.close();
         for token in self.0.active.lock().values() {
+            token.cancel();
+        }
+        for token in self.0.latency_active.lock().values() {
             token.cancel();
         }
         for session in self.0.sessions.lock().values() {
@@ -167,7 +205,7 @@ impl TerminalConnectionService {
     pub async fn wait_for_shutdown(&self) {
         loop {
             let notified = self.0.released.notified();
-            if self.0.active.lock().is_empty() {
+            if self.0.active.lock().is_empty() && self.0.latency_active.lock().is_empty() {
                 break;
             }
             notified.await;
@@ -394,6 +432,110 @@ impl TerminalConnectionService {
         self.0.active.lock().remove(owner);
         self.0.tasks.remove(task_id);
         self.0.released.notify_one();
+    }
+
+    pub async fn probe_asset_latencies(
+        &self,
+        request: ProbeTerminalAssetLatenciesRequest,
+    ) -> AppResult<Vec<TerminalAssetLatency>> {
+        if uuid::Uuid::parse_str(&request.owner_id).is_err() {
+            return Err(AppErrorDto::new(
+                "terminal.latency_owner_invalid",
+                "资产延迟检测标识无效",
+            ));
+        }
+        let registration = {
+            let mut active = self.0.latency_active.lock();
+            if self.0.stopped.is_cancelled() {
+                return Err(ssh::cancelled());
+            }
+            if active.contains_key(&request.owner_id) {
+                return Err(
+                    AppErrorDto::new("terminal.latency_busy", "资产延迟检测仍在进行").retryable(),
+                );
+            }
+            let task = self
+                .0
+                .tasks
+                .register(&request.owner_id, "terminal-asset-latency-probe");
+            active.insert(request.owner_id.clone(), task.cancellation.clone());
+            task
+        };
+        let _guard = LatencyProbeGuard {
+            service: self.clone(),
+            owner: request.owner_id,
+            task_id: registration.id.clone(),
+        };
+        self.0.tasks.set_state(&registration.id, TaskState::Running);
+
+        let cancellation = registration.cancellation.clone();
+        let repository = self.0.repository.clone();
+        let library = self.blocking(move || repository.list()).await?;
+        let targets = library
+            .assets
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, asset)| match asset.input.target {
+                TerminalAssetTarget::Ssh { host, port, .. } => Some(AssetLatencyTarget {
+                    index,
+                    asset_id: asset.id,
+                    host,
+                    port,
+                }),
+                TerminalAssetTarget::Directory | TerminalAssetTarget::LocalTerminal { .. } => None,
+            })
+            .collect::<Vec<_>>();
+        if targets.is_empty() || cancellation.is_cancelled() {
+            self.0.tasks.set_state(
+                &registration.id,
+                if cancellation.is_cancelled() {
+                    TaskState::Cancelled
+                } else {
+                    TaskState::Completed
+                },
+            );
+            return Ok(Vec::new());
+        }
+        let mut pending = targets.into_iter();
+        let mut tasks = JoinSet::new();
+        for _ in 0..MAX_CONCURRENT_ASSET_LATENCY_PROBES {
+            let Some(target) = pending.next() else { break };
+            spawn_asset_latency_probe(&mut tasks, self.clone(), target, cancellation.clone());
+        }
+        let mut results = Vec::new();
+        while let Some(task) = tasks.join_next().await {
+            match task {
+                Ok(result) => results.push(result),
+                Err(error) => {
+                    tracing::error!(%error, "SSH asset latency probe task failed");
+                    tasks.abort_all();
+                    while tasks.join_next().await.is_some() {}
+                    self.0.tasks.set_state(&registration.id, TaskState::Failed);
+                    return Err(AppErrorDto::new(
+                        "terminal.latency_worker_failed",
+                        "SSH 资产延迟检测任务异常退出",
+                    ));
+                }
+            }
+            if cancellation.is_cancelled() {
+                tasks.abort_all();
+                while tasks.join_next().await.is_some() {}
+                break;
+            }
+            if let Some(target) = pending.next() {
+                spawn_asset_latency_probe(&mut tasks, self.clone(), target, cancellation.clone());
+            }
+        }
+        results.sort_unstable_by_key(|result| result.0);
+        self.0.tasks.set_state(
+            &registration.id,
+            if cancellation.is_cancelled() {
+                TaskState::Cancelled
+            } else {
+                TaskState::Completed
+            },
+        );
+        Ok(results.into_iter().map(|result| result.1).collect())
     }
 
     pub async fn test(
@@ -637,6 +779,39 @@ impl TerminalConnectionService {
         }
         result
     }
+}
+
+fn spawn_asset_latency_probe(
+    tasks: &mut JoinSet<(usize, TerminalAssetLatency)>,
+    service: TerminalConnectionService,
+    target: AssetLatencyTarget,
+    cancellation: CancellationToken,
+) {
+    tasks.spawn(async move {
+        let permit = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => None,
+            permit = service.0.latency_slots.clone().acquire_owned() => permit.ok(),
+        };
+        let latency_ms = match permit {
+            Some(_permit) => ssh::probe_ssh_latency(
+                &target.host,
+                target.port,
+                ASSET_LATENCY_PROBE_TIMEOUT,
+                cancellation,
+            )
+            .await
+            .ok(),
+            None => None,
+        };
+        (
+            target.index,
+            TerminalAssetLatency {
+                asset_id: target.asset_id,
+                latency_ms,
+            },
+        )
+    });
 }
 
 impl SshTerminalSession {
@@ -1173,6 +1348,38 @@ mod tests {
         service.shutdown();
         service.wait_for_shutdown().await;
         assert!(service.test(request()).await.is_err());
+    }
+    #[tokio::test]
+    async fn asset_latency_probe_uses_stored_ssh_targets_and_returns_asset_ids() {
+        let (_, repository, service) = setup();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut asset_input = input(SshAuthentication::None);
+        let TerminalAssetTarget::Ssh { port, .. } = &mut asset_input.target else {
+            unreachable!()
+        };
+        *port = address.port();
+        let library = repository
+            .mutate(MutateTerminalAssetRequest {
+                expected_revision: 0,
+                mutation: TerminalAssetMutation::Create { input: asset_input },
+                password: None,
+            })
+            .unwrap();
+        let asset_id = library.assets[0].id.clone();
+        let accepted = tokio::spawn(async move { listener.accept().await.unwrap() });
+
+        let results = service
+            .probe_asset_latencies(ProbeTerminalAssetLatenciesRequest {
+                owner_id: uuid::Uuid::new_v4().to_string(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].asset_id, asset_id);
+        assert!(results[0].latency_ms.is_some());
+        accepted.await.unwrap();
     }
     #[cfg(unix)]
     #[test]

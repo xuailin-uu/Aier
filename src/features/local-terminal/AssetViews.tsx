@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, t
 import { closestCenter, DndContext, DragOverlay, KeyboardSensor, MeasuringStrategy, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors, type CollisionDetection, type DragEndEvent } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { ConfigProvider, Tree } from "antd";
+import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, ChevronRight, Copy, Eye, EyeOff, Folder, FolderOpen, FolderPlus, House, List, LocateFixed, Minimize2, Pencil, Plus, RefreshCw, Search, Server, SquareArrowOutUpRight, TerminalSquare, TextCursorInput, Trash2 } from "lucide-react";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
-import type { TerminalAsset } from "../../lib/ipc/bindings";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger, CopyButton, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
+import { commands, type TerminalAsset, type TerminalAssetLatency } from "../../lib/ipc/bindings";
 import { assetAncestors, assetDescendants, assetKindLabels, canMoveAsset, compareAssets, filteredTreeAssets, maskAssetValue, matchesAsset, type AssetKind } from "./asset-model";
+import { commandData } from "./ipc";
 
 export type AssetActions = {
   onOpen: (asset: TerminalAsset) => void;
@@ -195,8 +197,26 @@ export function AssetTable({ assets, directoryId, selectedId, onSelect, onDirect
   const [search, setSearch] = useState("");
   const [sensitiveFieldsMasked, setSensitiveFieldsMasked] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; descending: boolean }>({ key: "name", descending: false });
+  const listRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const latencyOwnerRef = useRef(crypto.randomUUID());
+  const latencyWasEnabledRef = useRef(false);
+  const [visible, setVisible] = useState(false);
+  const hasSshAssets = useMemo(() => assets.some((asset) => asset.input.target.kind === "ssh"), [assets]);
+  const latencyEnabled = visible && hasSshAssets;
+  const latencyQuery = useQuery({
+    queryKey: ["terminal-asset-latencies", latencyOwnerRef.current],
+    queryFn: () => commandData(commands.probeTerminalAssetLatencies({ ownerId: latencyOwnerRef.current })),
+    enabled: latencyEnabled,
+    refetchInterval: latencyEnabled ? 5_000 : false,
+    refetchIntervalInBackground: false,
+    retry: false,
+  });
+  const latencyByAssetId = useMemo(
+    () => new Map<string, TerminalAssetLatency>((latencyQuery.data ?? []).map((result) => [result.assetId, result])),
+    [latencyQuery.data],
+  );
   const directory = assets.find((asset) => asset.id === directoryId);
   const ancestors = directory ? assetAncestors(assets, directory.id).map((id) => assets.find((asset) => asset.id === id)).filter((asset): asset is TerminalAsset => Boolean(asset)) : [];
   const rows = useMemo(() => {
@@ -208,10 +228,35 @@ export function AssetTable({ assets, directoryId, selectedId, onSelect, onDirect
   }, [assets, directoryId, search, sort]);
   const virtualizer = useVirtualizer({ count: rows.length, getScrollElement: () => scrollRef.current, estimateSize: () => 36, overscan: 8, getItemKey: (index) => rows[index]?.id ?? index });
   const virtualRows = virtualizer.getVirtualItems();
+  useEffect(() => {
+    const element = listRef.current;
+    if (!element || typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => setVisible(entries.some((entry) => entry.isIntersecting)),
+      { threshold: 0.01 },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    if (latencyEnabled) {
+      latencyWasEnabledRef.current = true;
+      return;
+    }
+    if (!latencyWasEnabledRef.current) return;
+    latencyWasEnabledRef.current = false;
+    void commands.cancelTerminalAssetLatencyProbe(latencyOwnerRef.current);
+  }, [latencyEnabled]);
+  useEffect(() => () => {
+    void commands.cancelTerminalAssetLatencyProbe(latencyOwnerRef.current);
+  }, []);
   useEffect(() => { scrollRef.current?.scrollTo({ top: 0 }); }, [search, directoryId, sort]);
   const changeSort = (key: SortKey) => setSort((value) => ({ key, descending: value.key === key ? !value.descending : false }));
   const heading = (key: SortKey, label: string) => <TableHead aria-sort={sort.key === key ? sort.descending ? "descending" : "ascending" : "none"}><button type="button" onClick={() => changeSort(key)}>{label}{sort.key === key ? sort.descending ? <ArrowDown size={12} /> : <ArrowUp size={12} /> : null}</button></TableHead>;
-  return <section className="terminal-asset-list" aria-label="资产列表" onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") { event.preventDefault(); searchRef.current?.focus(); } }}>
+  return <section ref={listRef} className="terminal-asset-list" aria-label="资产列表" onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") { event.preventDefault(); searchRef.current?.focus(); } }}>
     <header className="terminal-asset-list__toolbar">
       <nav className="terminal-asset-breadcrumbs" aria-label="资产目录"><button type="button" onClick={() => { setSearch(""); onDirectory(null); }}><List size={16} />资产列表</button>{[...ancestors, ...(directory ? [directory] : [])].map((asset) => <span key={asset.id}><ChevronRight size={12} /><button type="button" title={asset.input.name} onClick={() => { setSearch(""); onDirectory(asset.id); }}>{asset.input.name}</button></span>)}</nav>
       <div className="terminal-asset-tools">
@@ -235,9 +280,11 @@ export function AssetTable({ assets, directoryId, selectedId, onSelect, onDirect
             const target = asset.input.target;
             const displayedName = sensitiveFieldsMasked ? maskAssetValue(asset.input.name) : asset.input.name;
             const displayedHost = target.kind === "ssh" ? sensitiveFieldsMasked ? maskAssetValue(target.host) : target.host : null;
+            const latency = target.kind === "ssh" ? latencyByAssetId.get(asset.id) : undefined;
             return <AssetMenu key={asset.id} asset={asset} actions={actions} onCreate={onCreate}><TableRow aria-rowindex={virtualRow.index + 2} aria-selected={asset.id === selectedId} data-state={asset.id === selectedId ? "selected" : undefined} tabIndex={0} onClick={() => onSelect(asset)} onContextMenu={() => onSelect(asset)} onDoubleClick={() => actions.onOpen(asset)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); actions.onOpen(asset); } else if (event.key === " ") { event.preventDefault(); onSelect(asset); } else if (event.key === "F2") { event.preventDefault(); actions.onEdit(asset, true); } }}>
               <TableCell><span className="terminal-asset-name" title={`${displayedName} · ${assetKindLabels[target.kind]}`}><AssetIcon asset={asset} /><span>{displayedName}</span></span></TableCell>
-              <TableCell title={target.kind === "ssh" ? "尚未连接" : undefined}>—</TableCell><TableCell title={target.kind === "ssh" ? `${displayedHost}:${target.port}` : undefined}>{displayedHost ?? "—"}</TableCell><TableCell>{target.kind === "ssh" ? target.username : "—"}</TableCell><TableCell>{formatDate(asset.createdAt)}</TableCell><TableCell>{formatDate(asset.input.expiresAt)}</TableCell><TableCell title={asset.input.notes}>{asset.input.notes || "—"}</TableCell>
+              <TableCell>{target.kind !== "ssh" ? "—" : latency === undefined ? <span className="terminal-asset-latency is-pending" title="正在检测 SSH 端点">…</span> : latency.latencyMs === null ? <span className="terminal-asset-latency is-timeout" title="SSH 端点无法连接">timeout</span> : <span className="terminal-asset-latency is-reachable" title="SSH 端点可连接">{latency.latencyMs} ms</span>}</TableCell>
+              <TableCell title={target.kind === "ssh" ? `${displayedHost}:${target.port}` : undefined}>{target.kind === "ssh" && displayedHost ? <span className="terminal-asset-host"><span className="terminal-asset-host__value">{displayedHost}</span><CopyButton className="terminal-asset-host__copy" text={target.host} idleLabel="复制主机" doneLabel="已复制" errorLabel="重试复制" aria-label="复制主机" title="复制主机" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} /></span> : "—"}</TableCell><TableCell>{target.kind === "ssh" ? target.username : "—"}</TableCell><TableCell>{formatDate(asset.createdAt)}</TableCell><TableCell>{formatDate(asset.input.expiresAt)}</TableCell><TableCell title={asset.input.notes}>{asset.input.notes || "—"}</TableCell>
             </TableRow></AssetMenu>;
           })}
           {virtualRows.length > 0 && <TableRow aria-hidden="true" className="terminal-asset-table-spacer"><TableCell colSpan={7} style={{ height: Math.max(0, virtualizer.getTotalSize() - (virtualRows.at(-1)?.end ?? 0)) }} /></TableRow>}

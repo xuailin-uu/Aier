@@ -29,6 +29,19 @@ pub struct TestTerminalConnectionRequest {
     pub password: Option<String>,
 }
 
+#[derive(Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProbeTerminalAssetLatenciesRequest {
+    pub owner_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalAssetLatency {
+    pub asset_id: String,
+    pub latency_ms: Option<u32>,
+}
+
 #[derive(Serialize, Type)]
 #[serde(
     tag = "status",

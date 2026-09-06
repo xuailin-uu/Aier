@@ -12,11 +12,11 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import {
   Check,
+  ChevronDown,
   Files,
   List,
   PanelRightClose,
   PanelRightOpen,
-  Plus,
   Server,
   SplitSquareHorizontal,
   TerminalSquare,
@@ -32,6 +32,10 @@ import {
   ContextMenuSubContent,
   ContextMenuSubTrigger,
   ContextMenuTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
 } from "../../components/ui";
 import { commands } from "../../lib/ipc/bindings";
 import type {
@@ -49,10 +53,7 @@ import { FileTree } from "./FileTree";
 import { commandData, errorMessage } from "./ipc";
 import { ShellIcon } from "./ShellIcon";
 import type { TextEditorOpenRequest } from "./TextEditorDialog";
-import {
-  NewSessionDialog,
-  TextPromptDialog,
-} from "./TerminalDialogs";
+import { TextPromptDialog } from "./TerminalDialogs";
 import type { PaneSessionState } from "./TerminalPane";
 import { useTerminalWorkspaceStore } from "./terminal-store";
 import { type WorkspaceAction } from "./workspace-model";
@@ -60,6 +61,7 @@ import { TerminalAssets } from "./TerminalAssets";
 
 const sessionColors: SessionColor[] = ["none", "blue", "cyan", "green", "amber", "purple", "rose"];
 const EMPTY_RECENT_COMMANDS: RecentTerminalCommand[] = [];
+const TERMINAL_TAB_OVERFLOW_THRESHOLD = 5;
 const TerminalPane = lazy(() => import("./TerminalPane").then((module) => ({ default: module.TerminalPane })));
 const TextEditorDialog = lazy(async () => {
   const module = await import("./TextEditorDialog");
@@ -94,7 +96,6 @@ export function LocalTerminalPage() {
     enabled: hydrated,
   });
   const [temporaryMode, setTemporaryMode] = useState(false);
-  const [newSessionOpen, setNewSessionOpen] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(true);
   const [renameTab, setRenameTab] = useState<TerminalTabSnapshot | null>(null);
   const [fileTreeVisible, setFileTreeVisible] = useState(true);
@@ -189,7 +190,6 @@ export function LocalTerminalPage() {
   const ignoreFileTaskEvent = useCallback(() => undefined, []);
   const createTab = (shellKind: ShellKind, cwd?: string | null) => {
     dispatch(cwd === undefined ? { type: "addTab", shellKind } : { type: "addTab", shellKind, cwd });
-    setNewSessionOpen(false);
     setOverviewOpen(false);
   };
 
@@ -348,10 +348,54 @@ export function LocalTerminalPage() {
               </ContextMenu>
             );
           })}
-          <button className="terminal-tabs__new" type="button" title="新建本地终端标签" aria-label="新建本地终端标签" disabled={workspace.tabs.length >= 64} onClick={() => setNewSessionOpen(true)}>
-            <Plus size={15} />
-          </button>
         </div>
+        {workspace.tabs.length > TERMINAL_TAB_OVERFLOW_THRESHOLD && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                className="terminal-tabs__overflow"
+                type="button"
+                title={`显示全部 ${workspace.tabs.length} 个终端标签`}
+                aria-label="打开终端标签列表"
+              >
+                <ChevronDown size={15} aria-hidden="true" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              className="terminal-tabs-menu"
+              align="end"
+              sideOffset={6}
+            >
+              {workspace.tabs.map((tab) => {
+                const tabPane = tab.panes.find((pane) => pane.id === tab.activePaneId)
+                  ?? tab.panes[0];
+                const isActive = !overviewOpen && tab.id === workspace.activeTabId;
+                return (
+                  <DropdownMenuItem
+                    className={
+                      isActive
+                        ? "terminal-tabs-menu__item is-active"
+                        : "terminal-tabs-menu__item"
+                    }
+                    key={tab.id}
+                    onSelect={() => {
+                      dispatch({ type: "activateTab", tabId: tab.id });
+                      setOverviewOpen(false);
+                    }}
+                  >
+                    {tabPane && (
+                      tabPane.terminalAssetId
+                        ? <Server size={15} aria-hidden="true" />
+                        : <ShellIcon kind={tabPane.shellKind} />
+                    )}
+                    <span className="terminal-tabs-menu__title">{tab.title}</span>
+                    {isActive && <Check className="ml-auto" size={14} aria-hidden="true" />}
+                  </DropdownMenuItem>
+                );
+              })}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         <div className="terminal-toolbar">
           {temporaryMode && <span className="badge badge--warning">临时模式</span>}
           <button className="icon-button" type="button" disabled={activePaneIsRemote} title={activePaneIsRemote ? "SSH 文件浏览将在 SFTP 接入后提供" : fileTreeVisible ? "隐藏文件树" : "显示文件树"} onClick={() => setFileTreeVisible((value) => !value)}>
@@ -410,12 +454,6 @@ export function LocalTerminalPage() {
         )}
       </div>
 
-      <NewSessionDialog
-        open={newSessionOpen}
-        profiles={profiles}
-        onOpenChange={setNewSessionOpen}
-        onChoose={createTab}
-      />
       <TextPromptDialog
         open={renameTab !== null}
         title="重命名会话标签"

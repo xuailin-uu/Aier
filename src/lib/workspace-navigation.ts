@@ -23,6 +23,7 @@ export type NavigationGroup = {
   icon: LucideIcon;
   id: "ai" | "files" | "terminal" | "system";
   label: string;
+  path?: string;
 };
 
 export const navigationGroups: readonly NavigationGroup[] = [
@@ -49,9 +50,8 @@ export const navigationGroups: readonly NavigationGroup[] = [
     id: "terminal",
     label: "终端",
     icon: Terminal,
-    children: [
-      { label: "终端", path: "/terminal/local", icon: Terminal },
-    ],
+    path: "/terminal/local",
+    children: [],
   },
   {
     id: "system",
@@ -68,7 +68,11 @@ export const navigationGroups: readonly NavigationGroup[] = [
 export const workspaceEmptyPath = "/workspace/empty";
 
 export const workspaceNavigationItems: readonly NavigationItem[] =
-  navigationGroups.flatMap((group) => group.children);
+  navigationGroups.flatMap((group) =>
+    group.path
+      ? [{ icon: group.icon, label: group.label, path: group.path }]
+      : group.children,
+  );
 
 export function workspaceNavigationItem(path: string): NavigationItem | undefined {
   return workspaceNavigationItems.find((item) => item.path === path);

@@ -70,7 +70,6 @@ function VerticalNavigation() {
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
     ai: true,
     files: true,
-    terminal: true,
     system: true,
   });
 
@@ -100,9 +99,36 @@ function VerticalNavigation() {
                 <SidebarMenu>
                   {navigationGroups.map((group) => {
                     const isExpanded = Boolean(expandedGroups[group.id]);
-                    const containsActiveRoute = group.children.some(
-                      (item) => item.path === location.pathname,
-                    );
+                    const directPath = group.path;
+                    const containsActiveRoute = directPath === location.pathname
+                      || group.children.some((item) => item.path === location.pathname);
+
+                    if (directPath) {
+                      return (
+                        <SidebarMenuItem key={group.id}>
+                          <SidebarMenuButton
+                            asChild
+                            className="home-sidebar__group-trigger"
+                            isActive={containsActiveRoute}
+                            title={sidebarCollapsed ? group.label : undefined}
+                          >
+                            <NavLink
+                              to={directPath}
+                              viewTransition
+                              onFocus={() =>
+                                void preloadWorkspaceRoute(directPath, queryClient)
+                              }
+                              onPointerEnter={() =>
+                                void preloadWorkspaceRoute(directPath, queryClient)
+                              }
+                            >
+                              <group.icon size={17} aria-hidden="true" />
+                              {!sidebarCollapsed && <span>{group.label}</span>}
+                            </NavLink>
+                          </SidebarMenuButton>
+                        </SidebarMenuItem>
+                      );
+                    }
 
                     return (
                       <SidebarMenuItem key={group.id}>

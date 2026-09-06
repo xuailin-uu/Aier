@@ -52,6 +52,8 @@ export const commands = {
 	listTerminalProfiles: () => typedError<ShellProfile[], AppErrorDto>(__TAURI_INVOKE("list_terminal_profiles")),
 	listTerminalAssets: () => typedError<TerminalAssetLibrary, AppErrorDto>(__TAURI_INVOKE("list_terminal_assets")),
 	mutateTerminalAsset: (request: MutateTerminalAssetRequest) => typedError<TerminalAssetLibrary, AppErrorDto>(__TAURI_INVOKE("mutate_terminal_asset", { request })),
+	probeTerminalAssetLatencies: (request: ProbeTerminalAssetLatenciesRequest) => typedError<TerminalAssetLatency[], AppErrorDto>(__TAURI_INVOKE("probe_terminal_asset_latencies", { request })),
+	cancelTerminalAssetLatencyProbe: (ownerId: string) => __TAURI_INVOKE<void>("cancel_terminal_asset_latency_probe", { ownerId }),
 	testTerminalConnection: (request: TestTerminalConnectionRequest) => typedError<ConnectionTestResult, AppErrorDto>(__TAURI_INVOKE("test_terminal_connection", { request })),
 	cancelTerminalConnectionTest: (ownerId: string) => __TAURI_INVOKE<void>("cancel_terminal_connection_test", { ownerId }),
 	selectSshPrivateKeyFile: () => typedError<{
@@ -1160,6 +1162,10 @@ export type PrivateKeyMutation = {
 
 export type ProbeState = "notApplicable" | "pending" | "reachable" | "unreachable";
 
+export type ProbeTerminalAssetLatenciesRequest = {
+	ownerId: string,
+};
+
 export type ProcessActions = {
 	gracefulSupported: boolean,
 	forceSupported: boolean,
@@ -1582,6 +1588,11 @@ export type TerminalAssetInput = {
 	notes: string,
 	expiresAt: string | null,
 	target: TerminalAssetTarget,
+};
+
+export type TerminalAssetLatency = {
+	assetId: string,
+	latencyMs: number | null,
 };
 
 export type TerminalAssetLibrary = {

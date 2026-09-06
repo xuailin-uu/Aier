@@ -41,6 +41,8 @@ fn main() {
         "list_terminal_profiles",
         "list_terminal_assets",
         "mutate_terminal_asset",
+        "probe_terminal_asset_latencies",
+        "cancel_terminal_asset_latency_probe",
         "test_terminal_connection",
         "cancel_terminal_connection_test",
         "select_ssh_private_key_file",

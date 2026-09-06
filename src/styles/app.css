@@ -5257,7 +5257,7 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   display: flex;
   width: auto;
   min-width: 0;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   align-items: center;
   gap: 1px;
   overflow-x: auto;
@@ -5345,7 +5345,7 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 }
 
 .terminal-tab__close,
-.terminal-tabs__new,
+.terminal-tabs__overflow,
 .terminal-tabs__overview {
   display: grid;
   width: 1.75rem;
@@ -5371,18 +5371,34 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 }
 
 .terminal-tab__close:hover,
-.terminal-tabs__new:hover,
-.terminal-tabs__new[data-state="open"],
+.terminal-tabs__overflow:hover,
+.terminal-tabs__overflow[data-state="open"],
 .terminal-tabs__overview:hover,
 .terminal-tabs__overview.is-active {
   color: var(--foreground);
   background: var(--secondary);
 }
 
-.terminal-tabs__new {
+.terminal-tabs__overflow {
   width: 2rem;
   height: 2rem;
   margin-left: var(--space-1);
+}
+
+.terminal-tabs-menu {
+  width: min(18rem, calc(100vw - var(--space-6)));
+}
+
+.terminal-tabs-menu__item.is-active {
+  color: var(--menu-item-hover-foreground);
+  background: var(--menu-item-hover-background);
+}
+
+.terminal-tabs-menu__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .terminal-tabs__overview {
@@ -6787,54 +6803,6 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.profile-list {
-  display: grid;
-  gap: var(--space-2);
-}
-
-.profile-option {
-  display: flex;
-  min-height: 3.5rem;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--foreground);
-  background: var(--card);
-  text-align: left;
-  cursor: pointer;
-}
-
-.profile-option:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  background: var(--chat-composer-control-hover);
-}
-
-.profile-option:disabled {
-  opacity: var(--control-disabled-opacity);
-  cursor: not-allowed;
-}
-
-.profile-option > span {
-  display: grid;
-  gap: var(--space-1);
-}
-
-.profile-option > .shell-icon {
-  width: 1.125rem;
-  height: 1.125rem;
-  color: var(--primary);
-}
-
-.profile-option strong {
-  font-weight: var(--weight-medium);
-}
-
-.profile-option small {
-  color: var(--muted-foreground);
 }
 
 .paste-editor {
