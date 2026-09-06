@@ -2,7 +2,9 @@ use super::protection::{DataProtector, UserDataProtector};
 use crate::modules::terminal_assets::{
     SshAuthentication, SshPrivateKey, TerminalAssetMutation, TerminalAssetTarget,
 };
-use crate::modules::terminal_connections::{PreparedAuthentication, PrivateKeyMutation};
+use crate::modules::terminal_connections::{
+    PreparedAuthentication, PreparedSshAsset, PrivateKeyMutation,
+};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -182,6 +184,61 @@ impl TerminalAssetRepository {
     ) -> AppResult<PreparedAuthentication> {
         let _guard = self.lock.lock();
         let stored = self.load()?;
+        self.authentication_from_stored(&stored, authentication, password)
+    }
+
+    pub fn prepare_ssh_asset(&self, asset_id: &str) -> AppResult<PreparedSshAsset> {
+        let _guard = self.lock.lock();
+        let stored = self.load()?;
+        let asset = stored
+            .library
+            .assets
+            .iter()
+            .find(|asset| asset.id == asset_id)
+            .ok_or_else(|| AppErrorDto::new("terminal.asset_not_found", "SSH 资产不存在"))?;
+        if asset.input.expires_at.as_ref().is_some_and(|value| {
+            chrono::DateTime::parse_from_rfc3339(value)
+                .is_ok_and(|expires| expires <= chrono::Utc::now())
+        }) {
+            return Err(AppErrorDto::new(
+                "terminal.asset_expired",
+                "SSH 资产已过期，请先更新到期时间",
+            ));
+        }
+        let TerminalAssetTarget::Ssh {
+            host,
+            port,
+            username,
+            authentication,
+            host_key_fingerprint,
+        } = &asset.input.target
+        else {
+            return Err(AppErrorDto::new(
+                "terminal.asset_not_ssh",
+                "所选资产不是 SSH 连接",
+            ));
+        };
+        let fingerprint = host_key_fingerprint.clone().ok_or_else(|| {
+            AppErrorDto::new(
+                "ssh.host_key_untrusted",
+                "请先编辑资产并测试连接，确认服务器主机指纹",
+            )
+        })?;
+        Ok(PreparedSshAsset {
+            host: host.clone(),
+            port: *port,
+            username: username.clone(),
+            host_key_fingerprint: fingerprint,
+            authentication: self.authentication_from_stored(&stored, authentication, None)?,
+        })
+    }
+
+    fn authentication_from_stored(
+        &self,
+        stored: &StoredAssets,
+        authentication: &SshAuthentication,
+        password: Option<Zeroizing<String>>,
+    ) -> AppResult<PreparedAuthentication> {
         match authentication {
             SshAuthentication::None => Ok(PreparedAuthentication::None),
             SshAuthentication::Password { credential_id } => {
@@ -412,5 +469,66 @@ mod tests {
         let loaded = repository.list().unwrap();
         assert_eq!(loaded.revision, 1);
         assert_eq!(loaded.assets[0].input.name, "first");
+    }
+
+    #[test]
+    fn ssh_terminal_preparation_requires_trust_and_rejects_expired_assets() {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = TerminalAssetRepository::with_test_protection(directory.path());
+        let create_ssh = |revision, name: &str, fingerprint, expires_at| {
+            repository
+                .mutate(MutateTerminalAssetRequest {
+                    password: None,
+                    expected_revision: revision,
+                    mutation: TerminalAssetMutation::Create {
+                        input: TerminalAssetInput {
+                            parent_id: None,
+                            name: name.into(),
+                            notes: String::new(),
+                            expires_at,
+                            target: TerminalAssetTarget::Ssh {
+                                host: "127.0.0.1".into(),
+                                port: 22,
+                                username: "tester".into(),
+                                authentication: SshAuthentication::None,
+                                host_key_fingerprint: fingerprint,
+                            },
+                        },
+                    },
+                })
+                .unwrap()
+                .assets
+                .into_iter()
+                .find(|asset| asset.input.name == name)
+                .unwrap()
+        };
+        let untrusted = create_ssh(0, "untrusted", None, None);
+        assert_eq!(
+            repository
+                .prepare_ssh_asset(&untrusted.id)
+                .err()
+                .unwrap()
+                .code,
+            "ssh.host_key_untrusted"
+        );
+        let fingerprint = "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ".to_string();
+        let trusted = create_ssh(1, "trusted", Some(fingerprint.clone()), None);
+        let prepared = repository.prepare_ssh_asset(&trusted.id).unwrap();
+        assert_eq!(prepared.host, "127.0.0.1");
+        assert_eq!(prepared.host_key_fingerprint, fingerprint);
+        let expired = create_ssh(
+            2,
+            "expired",
+            Some("SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ".into()),
+            Some((chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339()),
+        );
+        assert_eq!(
+            repository
+                .prepare_ssh_asset(&expired.id)
+                .err()
+                .unwrap()
+                .code,
+            "terminal.asset_expired"
+        );
     }
 }

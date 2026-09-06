@@ -60,6 +60,8 @@ pub struct TerminalPaneSnapshot {
     pub id: String,
     pub shell_kind: ShellKind,
     pub last_known_cwd: Option<String>,
+    #[serde(default)]
+    pub terminal_asset_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -95,6 +97,8 @@ pub struct StartTerminalSessionRequest {
     pub pane_id: String,
     pub shell_kind: ShellKind,
     pub starting_directory: Option<String>,
+    #[serde(default)]
+    pub terminal_asset_id: Option<String>,
     pub columns: u16,
     pub rows: u16,
 }

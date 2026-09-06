@@ -60,4 +60,24 @@ describe("终端工作台 reducer", () => {
     legacy.activeTabId = "missing";
     expect(normalizeWorkspace(legacy, "cmd")).toMatchObject({ tabs: [], activeTabId: "" });
   });
+
+  it("在 SSH 标签和分屏中保留远程资产标识", () => {
+    const initial = createWorkspace("powerShell7");
+    const opened = reduceWorkspace(initial, {
+      type: "addTab",
+      shellKind: "bash",
+      title: "生产服务器",
+      terminalAssetId: "asset-ssh",
+    });
+    const sshTab = opened.tabs.at(-1)!;
+    expect(sshTab.panes[0]?.terminalAssetId).toBe("asset-ssh");
+
+    const split = reduceWorkspace(opened, {
+      type: "splitTab",
+      tabId: sshTab.id,
+      shellKind: "bash",
+      terminalAssetId: sshTab.panes[0]?.terminalAssetId ?? null,
+    });
+    expect(split.tabs.at(-1)?.panes[1]?.terminalAssetId).toBe("asset-ssh");
+  });
 });

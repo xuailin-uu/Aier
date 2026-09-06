@@ -13,6 +13,14 @@ pub enum PreparedAuthentication {
     PrivateKey(Arc<russh::keys::PrivateKey>),
 }
 
+pub struct PreparedSshAsset {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub host_key_fingerprint: String,
+    pub authentication: PreparedAuthentication,
+}
+
 #[derive(Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TestTerminalConnectionRequest {

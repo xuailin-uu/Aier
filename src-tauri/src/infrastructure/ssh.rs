@@ -1,10 +1,12 @@
 use crate::{
     error::{AppErrorDto, AppResult},
-    modules::terminal_connections::{ConnectionTestResult, PreparedAuthentication},
+    modules::terminal_connections::{
+        ConnectionTestResult, PreparedAuthentication, PreparedSshAsset,
+    },
 };
 use parking_lot::Mutex;
 use russh::{
-    client,
+    ChannelMsg, client,
     keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate},
 };
 use std::{
@@ -197,6 +199,258 @@ pub async fn test_ssh(
     result
 }
 
+pub enum SshShellEvent {
+    Output(Vec<u8>),
+    Exited(Option<i32>),
+    Closed,
+}
+
+pub struct SshShell {
+    session: client::Handle<HostVerifier>,
+    channel: russh::Channel<client::Msg>,
+    socket_guard: Option<SocketGuard>,
+    released: Arc<tokio::sync::Notify>,
+}
+
+async fn wait_for_channel_success(
+    channel: &mut russh::Channel<client::Msg>,
+    deadline: tokio::time::Instant,
+    cancellation: &CancellationToken,
+    error: AppErrorDto,
+) -> AppResult<()> {
+    loop {
+        let message = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(cancelled()),
+            value = tokio::time::timeout_at(deadline, channel.wait()) => value.map_err(|_| timed_out())?,
+        };
+        match message {
+            Some(ChannelMsg::Success) => return Ok(()),
+            Some(ChannelMsg::Failure | ChannelMsg::Eof | ChannelMsg::Close) | None => {
+                return Err(error);
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+impl SshShell {
+    pub async fn write(&self, data: Vec<u8>) -> AppResult<()> {
+        self.channel
+            .data_bytes(data)
+            .await
+            .map_err(|_| AppErrorDto::new("ssh.write_failed", "无法写入 SSH 终端"))
+    }
+
+    pub async fn resize(&self, columns: u16, rows: u16) -> AppResult<()> {
+        self.channel
+            .window_change(u32::from(columns), u32::from(rows), 0, 0)
+            .await
+            .map_err(|_| AppErrorDto::new("ssh.resize_failed", "无法调整 SSH 终端尺寸"))
+    }
+
+    pub async fn next_event(&mut self) -> SshShellEvent {
+        loop {
+            match self.channel.wait().await {
+                Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                    return SshShellEvent::Output(data.to_vec());
+                }
+                Some(ChannelMsg::ExitStatus { exit_status }) => {
+                    return SshShellEvent::Exited(i32::try_from(exit_status).ok());
+                }
+                Some(ChannelMsg::ExitSignal { .. }) => return SshShellEvent::Exited(None),
+                Some(ChannelMsg::Eof | ChannelMsg::Close) | None => {
+                    return SshShellEvent::Closed;
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
+    pub async fn close(mut self) -> AppResult<()> {
+        let _ = tokio::time::timeout(Duration::from_millis(100), self.channel.eof()).await;
+        let _ = tokio::time::timeout(Duration::from_millis(100), self.channel.close()).await;
+        let _ = tokio::time::timeout(
+            Duration::from_millis(100),
+            self.session.disconnect(
+                russh::Disconnect::ByApplication,
+                "Terminal session closed",
+                "en",
+            ),
+        )
+        .await;
+        drop(self.channel);
+        drop(self.session);
+        drop(self.socket_guard.take());
+        tokio::time::timeout(CLEANUP_TIMEOUT, self.released.notified())
+            .await
+            .map_err(|_| AppErrorDto::new("ssh.cleanup_failed", "SSH 终端连接未能及时释放"))?;
+        Ok(())
+    }
+}
+
+pub async fn open_ssh_shell(
+    connection: PreparedSshAsset,
+    columns: u16,
+    rows: u16,
+    cancellation: CancellationToken,
+) -> AppResult<SshShell> {
+    let PreparedSshAsset {
+        host,
+        port,
+        username,
+        host_key_fingerprint: expected_fingerprint,
+        authentication,
+    } = connection;
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    let stream = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => return Err(cancelled()),
+        value = tokio::time::timeout_at(deadline, tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port))) => value.map_err(|_| timed_out())?.map_err(|_| AppErrorDto::new("ssh.connect_failed", "无法连接 SSH 主机，请检查地址、端口和防火墙"))?,
+    };
+    let stream = stream
+        .into_std()
+        .map_err(|_| AppErrorDto::new("ssh.socket_failed", "无法准备 SSH 连接"))?;
+    let guard = SocketGuard(
+        stream
+            .try_clone()
+            .map_err(|_| AppErrorDto::new("ssh.socket_failed", "无法管理 SSH 连接"))?,
+    );
+    let released = Arc::new(tokio::sync::Notify::new());
+    let stream = TrackedStream {
+        stream: tokio::net::TcpStream::from_std(stream)
+            .map_err(|_| AppErrorDto::new("ssh.socket_failed", "无法准备 SSH 连接"))?,
+        _release: StreamRelease(released.clone()),
+    };
+    let observed = Arc::new(Mutex::new(None));
+    let fingerprint = observed.clone();
+    let expected = expected_fingerprint.clone();
+    let exchange =
+        async {
+            let config = client::Config {
+                inactivity_timeout: None,
+                keepalive_interval: Some(Duration::from_secs(30)),
+                keepalive_max: 3,
+                window_size: 1024 * 1024,
+                maximum_packet_size: 32768,
+                channel_buffer_size: 8,
+                nodelay: true,
+                ..Default::default()
+            };
+            let mut session = client::connect_stream(
+                Arc::new(config),
+                stream,
+                HostVerifier {
+                    expected: Some(expected.clone()),
+                    observed,
+                },
+            )
+            .await
+            .map_err(|_| {
+                if fingerprint
+                    .lock()
+                    .as_ref()
+                    .is_some_and(|actual| actual != &expected)
+                {
+                    AppErrorDto::new(
+                        "ssh.host_key_changed",
+                        "服务器主机指纹与已确认值不一致，连接已阻止",
+                    )
+                } else {
+                    AppErrorDto::new(
+                        "ssh.handshake_failed",
+                        "SSH 握手失败，请确认服务和算法兼容性",
+                    )
+                }
+            })?;
+            let authenticated = match authentication {
+                PreparedAuthentication::None => session.authenticate_none(&username).await,
+                PreparedAuthentication::Password(password) => {
+                    session
+                        .authenticate_password(&username, password.as_str())
+                        .await
+                }
+                PreparedAuthentication::PrivateKey(key) => {
+                    let hash = session
+                        .best_supported_rsa_hash()
+                        .await
+                        .map_err(|_| {
+                            AppErrorDto::new("ssh.authentication_failed", "无法协商私钥签名算法")
+                        })?
+                        .flatten();
+                    session
+                        .authenticate_publickey(&username, PrivateKeyWithHashAlg::new(key, hash))
+                        .await
+                }
+            }
+            .map_err(|_| {
+                AppErrorDto::new(
+                    "ssh.authentication_failed",
+                    "SSH 认证失败，请检查用户名与凭据",
+                )
+            })?;
+            if !authenticated.success() {
+                return Err(AppErrorDto::new(
+                    "ssh.authentication_rejected",
+                    "服务器拒绝认证，请检查用户名、密码或私钥",
+                ));
+            }
+            let mut channel = session.channel_open_session().await.map_err(|_| {
+                AppErrorDto::new("ssh.session_rejected", "服务器拒绝创建 SSH 终端会话")
+            })?;
+            channel
+                .request_pty(
+                    true,
+                    "xterm-256color",
+                    u32::from(columns),
+                    u32::from(rows),
+                    0,
+                    0,
+                    &[],
+                )
+                .await
+                .map_err(|_| AppErrorDto::new("ssh.pty_rejected", "服务器拒绝分配 SSH PTY"))?;
+            wait_for_channel_success(
+                &mut channel,
+                deadline,
+                &cancellation,
+                AppErrorDto::new("ssh.pty_rejected", "服务器拒绝分配 SSH PTY"),
+            )
+            .await?;
+            channel.request_shell(true).await.map_err(|_| {
+                AppErrorDto::new("ssh.shell_rejected", "服务器拒绝启动交互式 Shell")
+            })?;
+            wait_for_channel_success(
+                &mut channel,
+                deadline,
+                &cancellation,
+                AppErrorDto::new("ssh.shell_rejected", "服务器拒绝启动交互式 Shell"),
+            )
+            .await?;
+            Ok((session, channel))
+        };
+    let result = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => Err(cancelled()),
+        value = tokio::time::timeout_at(deadline, exchange) => value.unwrap_or_else(|_| Err(timed_out())),
+    };
+    match result {
+        Ok((session, channel)) => Ok(SshShell {
+            session,
+            channel,
+            socket_guard: Some(guard),
+            released,
+        }),
+        Err(error) => {
+            drop(guard);
+            tokio::time::timeout(CLEANUP_TIMEOUT, released.notified())
+                .await
+                .map_err(|_| AppErrorDto::new("ssh.cleanup_failed", "SSH 终端连接未能及时释放"))?;
+            Err(error)
+        }
+    }
+}
+
 pub fn decode_private_key(
     raw: &str,
     passphrase: Option<&str>,
@@ -318,6 +572,37 @@ mod tests {
             if self.allow_session {
                 reply.accept().await;
             }
+            Ok(())
+        }
+        async fn pty_request(
+            &mut self,
+            channel: russh::ChannelId,
+            _term: &str,
+            _col_width: u32,
+            _row_height: u32,
+            _pix_width: u32,
+            _pix_height: u32,
+            _modes: &[(russh::Pty, u32)],
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            session.channel_success(channel)?;
+            Ok(())
+        }
+        async fn shell_request(
+            &mut self,
+            channel: russh::ChannelId,
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            session.channel_success(channel)?;
+            Ok(())
+        }
+        async fn data(
+            &mut self,
+            channel: russh::ChannelId,
+            data: &[u8],
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            session.data(channel, data.to_vec())?;
             Ok(())
         }
     }
@@ -473,6 +758,60 @@ mod tests {
                 .code,
             "ssh.session_rejected"
         );
+    }
+    #[tokio::test]
+    async fn interactive_shell_forwards_input_and_releases_connection() {
+        let host_key = key(21);
+        let fingerprint = host_key
+            .public_key()
+            .fingerprint(HashAlg::Sha256)
+            .to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = TestServer {
+            public_key: key(22).public_key().clone(),
+            allow_none: true,
+            allow_session: true,
+            attempts: Arc::new(AtomicUsize::new(0)),
+        };
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let config = server::Config {
+                keys: vec![host_key],
+                auth_rejection_time: Duration::ZERO,
+                auth_rejection_time_initial: Some(Duration::ZERO),
+                inactivity_timeout: Some(Duration::from_secs(3)),
+                ..Default::default()
+            };
+            if let Ok(session) = server::run_stream(Arc::new(config), stream, server).await {
+                let _ = session.await;
+            }
+        });
+        let mut shell = open_ssh_shell(
+            PreparedSshAsset {
+                host: "127.0.0.1".into(),
+                port: address.port(),
+                username: "tester".into(),
+                host_key_fingerprint: fingerprint,
+                authentication: PreparedAuthentication::None,
+            },
+            100,
+            30,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        shell.write(b"hello".to_vec()).await.unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(2), shell.next_event())
+            .await
+            .unwrap();
+        assert!(matches!(event, SshShellEvent::Output(value) if value == b"hello"));
+        shell.resize(120, 40).await.unwrap();
+        shell.close().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), server_task)
+            .await
+            .unwrap()
+            .unwrap();
     }
     #[tokio::test]
     async fn ssh_cancel_during_banner_wait_releases_socket() {

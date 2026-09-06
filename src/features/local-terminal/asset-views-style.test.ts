@@ -149,4 +149,12 @@ describe("资产列表选择与菜单交互", () => {
     expect(menu.indexOf("<RefreshCw")).toBeLessThan(menu.indexOf("<Trash2"));
     expect(menu.indexOf("<Trash2")).toBeLessThan(menu.lastIndexOf("</ContextMenuContent>"));
   });
+
+  it("左右资产列表双击 SSH 时统一打开终端而不是编辑", () => {
+    expect(assetViews).toContain("onDoubleClick={(_, node) => actions.onOpen(node.asset)}");
+    expect(assetViews).toContain("onDoubleClick={() => actions.onOpen(asset)}");
+    expect(assetViews).toContain('disabled={!asset || asset.input.target.kind === "directory" || actions.pending}');
+    expect(terminalAssets).toContain("else { const error = onOpenAsset(asset);");
+    expect(terminalAssets).not.toContain("else onEdit(asset);");
+  });
 });

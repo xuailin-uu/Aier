@@ -25,9 +25,9 @@ const assetRevisionKey = (assets: readonly TerminalAsset[]) => assets
   .sort()
   .join("|");
 
-export function TerminalAssets({ profiles, listVisible, onShowList, onOpenLocal, children }: {
+export function TerminalAssets({ profiles, listVisible, onShowList, onOpenAsset, children }: {
   profiles: ShellProfile[]; listVisible: boolean; onShowList: () => void;
-  onOpenLocal: (asset: TerminalAsset) => string | null; children: (list: ReactNode) => ReactNode;
+  onOpenAsset: (asset: TerminalAsset) => string | null; children: (list: ReactNode) => ReactNode;
 }) {
   const queryClient = useQueryClient();
   const location = useLocation();
@@ -120,8 +120,7 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenLocal,
   const onOpen = (asset: TerminalAsset) => {
     setSelectedId(asset.id);
     if (asset.input.target.kind === "directory") { setDirectoryId(asset.id); onShowList(); }
-    else if (asset.input.target.kind === "localTerminal") { const error = onOpenLocal(asset); if (error) { setMessage(error); onShowList(); } }
-    else onEdit(asset);
+    else { const error = onOpenAsset(asset); if (error) { setMessage(error); onShowList(); } }
   };
   const onMove = async (asset: TerminalAsset, parentId: string | null) => {
     if (!canMoveAsset(assets, asset.id, parentId)) return false;

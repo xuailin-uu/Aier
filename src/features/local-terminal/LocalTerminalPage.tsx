@@ -16,6 +16,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Plus,
+  Server,
   SplitSquareHorizontal,
   TerminalSquare,
   X,
@@ -107,6 +108,7 @@ export function LocalTerminalPage() {
   const activeTab = workspace.tabs.find((tab) => tab.id === workspace.activeTabId) ?? workspace.tabs[0];
   const activePane = activeTab?.panes.find((pane) => pane.id === activeTab.activePaneId) ?? activeTab?.panes[0];
   const currentSession = activePane ? sessions.get(activePane.id) ?? null : null;
+  const activePaneIsRemote = Boolean(activePane?.terminalAssetId);
 
   useEffect(() => {
     if (hydrated || profilesQuery.isPending || restoreQuery.isPending) return;
@@ -158,7 +160,7 @@ export function LocalTerminalPage() {
     ],
     queryFn: () =>
       commandData(commands.openDirectoryScope({ sessionId: currentSession?.sessionId ?? "" })),
-    enabled: Boolean(currentSession && activePane),
+    enabled: Boolean(currentSession && activePane && !activePaneIsRemote),
     gcTime: 0,
   });
 
@@ -199,12 +201,16 @@ export function LocalTerminalPage() {
     setEditorRequest({ id: editorRequestIdRef.current, entry });
   }, []);
 
-  const openLocalAsset = (asset: TerminalAsset) => {
+  const openAsset = (asset: TerminalAsset) => {
     const target = asset.input.target;
-    if (target.kind !== "localTerminal") return null;
     if (workspace.tabs.length >= 64) return "终端标签最多 64 个，请先关闭部分标签。";
-    if (!profiles.some((profile) => profile.kind === target.shellKind && profile.available)) return "该资产的 Shell 当前不可用，请编辑资产并选择本机可用的 Shell。";
-    dispatch({ type: "addTab", shellKind: target.shellKind, cwd: target.startingDirectory, title: asset.input.name });
+    if (target.kind === "directory") return null;
+    if (target.kind === "localTerminal") {
+      if (!profiles.some((profile) => profile.kind === target.shellKind && profile.available)) return "该资产的 Shell 当前不可用，请编辑资产并选择本机可用的 Shell。";
+      dispatch({ type: "addTab", shellKind: target.shellKind, cwd: target.startingDirectory, title: asset.input.name });
+    } else {
+      dispatch({ type: "addTab", shellKind: "bash", title: asset.input.name, terminalAssetId: asset.id });
+    }
     setOverviewOpen(false);
     return null;
   };
@@ -226,7 +232,7 @@ export function LocalTerminalPage() {
   }
 
   return (
-    <TerminalAssets profiles={profiles} listVisible={overviewOpen} onShowList={() => setOverviewOpen(true)} onOpenLocal={openLocalAsset}>
+    <TerminalAssets profiles={profiles} listVisible={overviewOpen} onShowList={() => setOverviewOpen(true)} onOpenAsset={openAsset}>
       {(assetList) => (
     <div className="terminal-workspace">
       <header className="terminal-tabs" aria-label="终端会话标签">
@@ -266,7 +272,7 @@ export function LocalTerminalPage() {
                         setOverviewOpen(false);
                       }}
                     >
-                      {tabPane && <ShellIcon kind={tabPane.shellKind} />}
+                      {tabPane && (tabPane.terminalAssetId ? <Server size={15} /> : <ShellIcon kind={tabPane.shellKind} />)}
                       <span>{tab.title}</span>
                     </button>
                     <button
@@ -288,6 +294,7 @@ export function LocalTerminalPage() {
                           tabId: tab.id,
                           shellKind: tabPane.shellKind,
                           cwd: tabPane.lastKnownCwd,
+                          terminalAssetId: tabPane.terminalAssetId ?? null,
                         })
                       }
                     >
@@ -336,7 +343,7 @@ export function LocalTerminalPage() {
         </div>
         <div className="terminal-toolbar">
           {temporaryMode && <span className="badge badge--warning">临时模式</span>}
-          <button className="icon-button" type="button" title={fileTreeVisible ? "隐藏文件树" : "显示文件树"} onClick={() => setFileTreeVisible((value) => !value)}>
+          <button className="icon-button" type="button" disabled={activePaneIsRemote} title={activePaneIsRemote ? "SSH 文件浏览将在 SFTP 接入后提供" : fileTreeVisible ? "隐藏文件树" : "显示文件树"} onClick={() => setFileTreeVisible((value) => !value)}>
             {fileTreeVisible ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
           </button>
         </div>
@@ -367,7 +374,7 @@ export function LocalTerminalPage() {
             );
           })}
         </main>
-        {fileTreeVisible && !overviewOpen && (
+        {fileTreeVisible && !overviewOpen && !activePaneIsRemote && (
           <>
             <PanelResizer
               label="调整文件树宽度"

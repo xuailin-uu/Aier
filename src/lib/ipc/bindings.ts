@@ -1537,6 +1537,7 @@ export type StartTerminalSessionRequest = {
 	paneId: string,
 	shellKind: ShellKind,
 	startingDirectory: string | null,
+	terminalAssetId?: string | null,
 	columns: number,
 	rows: number,
 };
@@ -1592,6 +1593,7 @@ export type TerminalPaneSnapshot = {
 	id: string,
 	shellKind: ShellKind,
 	lastKnownCwd: string | null,
+	terminalAssetId?: string | null,
 };
 
 export type TerminalSessionRequest = {

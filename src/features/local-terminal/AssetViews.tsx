@@ -28,7 +28,7 @@ export function AssetIcon({ asset, expanded = false }: { asset: TerminalAsset; e
 
 function AssetMenu({ asset, actions, onCreate, children }: { asset: TerminalAsset | null; actions: AssetActions; onCreate: AssetCreateAction; children: ReactNode }) {
   return <ContextMenu><ContextMenuTrigger asChild>{children}</ContextMenuTrigger><ContextMenuContent>
-    <ContextMenuItem disabled={!asset || asset.input.target.kind !== "localTerminal" || actions.pending} onSelect={() => asset && actions.onOpen(asset)} title={asset?.input.target.kind === "ssh" ? "SSH 连接将在下一步接入" : undefined}><SquareArrowOutUpRight size={14} />新标签页打开</ContextMenuItem>
+    <ContextMenuItem disabled={!asset || asset.input.target.kind === "directory" || actions.pending} onSelect={() => asset && actions.onOpen(asset)}><SquareArrowOutUpRight size={14} />新标签页打开</ContextMenuItem>
     {asset?.input.target.kind === "directory" && <ContextMenuSub>
       <ContextMenuSubTrigger disabled={actions.pending}><FolderPlus size={14} />新建资产</ContextMenuSubTrigger>
       <ContextMenuSubContent>

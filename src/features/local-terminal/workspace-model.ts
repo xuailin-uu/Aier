@@ -9,11 +9,11 @@ import type {
 export type WorkspaceAction =
   | { type: "activateTab"; tabId: string }
   | { type: "activatePane"; tabId: string; paneId: string }
-  | { type: "addTab"; shellKind: ShellKind; cwd?: string | null; title?: string }
+  | { type: "addTab"; shellKind: ShellKind; cwd?: string | null; title?: string; terminalAssetId?: string | null }
   | { type: "closeTab"; tabId: string }
   | { type: "renameTab"; tabId: string; title: string }
   | { type: "setTabColor"; tabId: string; color: SessionColor }
-  | { type: "splitTab"; tabId: string; shellKind: ShellKind; cwd?: string | null }
+  | { type: "splitTab"; tabId: string; shellKind: ShellKind; cwd?: string | null; terminalAssetId?: string | null }
   | { type: "closePane"; tabId: string; paneId: string }
   | { type: "setSplitRatio"; tabId: string; ratio: number }
   | { type: "setFileTreeWidth"; width: number }
@@ -55,16 +55,25 @@ export function shellTabLabel(kind: ShellKind): string {
   }
 }
 
-export function createPane(shellKind: ShellKind, cwd?: string | null): TerminalPaneSnapshot {
+export function createPane(
+  shellKind: ShellKind,
+  cwd?: string | null,
+  terminalAssetId?: string | null,
+): TerminalPaneSnapshot {
   return {
     id: id("pane"),
     shellKind,
     lastKnownCwd: cwd ?? null,
+    terminalAssetId: terminalAssetId ?? null,
   };
 }
 
-export function createTab(shellKind: ShellKind, cwd?: string | null): TerminalTabSnapshot {
-  const pane = createPane(shellKind, cwd);
+export function createTab(
+  shellKind: ShellKind,
+  cwd?: string | null,
+  terminalAssetId?: string | null,
+): TerminalTabSnapshot {
+  const pane = createPane(shellKind, cwd, terminalAssetId);
   return {
     id: id("tab"),
     title: shellTabLabel(shellKind),
@@ -145,7 +154,7 @@ export function reduceWorkspace(
       });
     case "addTab": {
       if (workspace.tabs.length >= 64) return workspace;
-      const tab = createTab(action.shellKind, action.cwd);
+      const tab = createTab(action.shellKind, action.cwd, action.terminalAssetId);
       if (action.title?.trim()) { tab.title = action.title.trim().slice(0, 80); tab.customTitle = true; }
       return { ...workspace, activeTabId: tab.id, tabs: [...workspace.tabs, tab] };
     }
@@ -171,7 +180,7 @@ export function reduceWorkspace(
     case "splitTab":
       return mapTab(workspace, action.tabId, (tab) => {
         if (tab.panes.length >= 2) return tab;
-        const pane = createPane(action.shellKind, action.cwd);
+        const pane = createPane(action.shellKind, action.cwd, action.terminalAssetId);
         return {
           ...tab,
           panes: [...tab.panes, pane],

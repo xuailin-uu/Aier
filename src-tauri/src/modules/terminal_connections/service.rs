@@ -2,6 +2,11 @@ use super::{
     ConnectionTestResult, PrivateKeyMutation, SelectedPrivateKeyFile, TestTerminalConnectionRequest,
 };
 use crate::{
+    contracts::{
+        EmptyResponse, ResizeTerminalSessionRequest, ShellCapabilities,
+        StartTerminalSessionRequest, StartTerminalSessionResponse, TerminalSessionRequest,
+        TerminalStreamEvent, TerminalStreamPayload, WriteTerminalInputRequest,
+    },
     error::{AppErrorDto, AppResult},
     infrastructure::{ssh, terminal_asset_repository::TerminalAssetRepository},
     modules::{
@@ -17,10 +22,14 @@ use std::{
     collections::HashMap,
     io::Read,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
-use tokio::sync::{Notify, Semaphore};
+use tauri::ipc::Channel;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -34,11 +43,34 @@ struct Inner {
     picker: Arc<Semaphore>,
     tasks: TaskRegistry,
     active: Mutex<HashMap<String, CancellationToken>>,
+    sessions: Mutex<HashMap<String, Arc<SshTerminalSession>>>,
+    terminal_slots: Arc<Semaphore>,
     stopped: CancellationToken,
     released: Notify,
     files: Mutex<HashMap<String, (PathBuf, Instant)>>,
     #[cfg(feature = "desktop")]
     dialog_app: Mutex<Option<tauri::AppHandle>>,
+}
+struct SshTerminalSession {
+    id: String,
+    pane_id: String,
+    task_id: String,
+    cancellation: CancellationToken,
+    commands: mpsc::Sender<SshTerminalCommand>,
+    channel: Channel<TerminalStreamEvent>,
+    sequence: AtomicU32,
+    channel_connected: AtomicBool,
+    finished: AtomicBool,
+    finished_notify: Notify,
+    _session_slot: OwnedSemaphorePermit,
+}
+enum SshTerminalCommand {
+    Write(Vec<u8>),
+    Resize { columns: u16, rows: u16 },
+}
+#[derive(Default)]
+struct SshOutputDecoder {
+    pending: Vec<u8>,
 }
 struct TestGuard {
     service: TerminalConnectionService,
@@ -58,6 +90,15 @@ impl TerminalConnectionService {
         blocking: Arc<Semaphore>,
         tasks: TaskRegistry,
     ) -> Self {
+        Self::with_session_slots(repository, blocking, tasks, Arc::new(Semaphore::new(8)))
+    }
+
+    pub fn with_session_slots(
+        repository: TerminalAssetRepository,
+        blocking: Arc<Semaphore>,
+        tasks: TaskRegistry,
+        terminal_slots: Arc<Semaphore>,
+    ) -> Self {
         Self(Arc::new(Inner {
             repository,
             blocking,
@@ -66,6 +107,8 @@ impl TerminalConnectionService {
             #[cfg(feature = "desktop")]
             picker: Arc::new(Semaphore::new(1)),
             active: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(HashMap::new()),
+            terminal_slots,
             stopped: CancellationToken::new(),
             released: Notify::new(),
             files: Mutex::new(HashMap::new()),
@@ -107,6 +150,7 @@ impl TerminalConnectionService {
     pub fn shutdown(&self) {
         self.0.stopped.cancel();
         self.0.slots.close();
+        self.0.terminal_slots.close();
         for token in self.0.active.lock().values() {
             token.cancel();
         }
@@ -120,6 +164,215 @@ impl TerminalConnectionService {
             }
             notified.await;
         }
+    }
+
+    pub fn owns_terminal_session(&self, session_id: &str) -> bool {
+        self.0.sessions.lock().contains_key(session_id)
+    }
+
+    pub async fn start_terminal(
+        &self,
+        request: StartTerminalSessionRequest,
+        channel: Channel<TerminalStreamEvent>,
+    ) -> AppResult<StartTerminalSessionResponse> {
+        if request.pane_id.is_empty() || request.pane_id.len() > 80 {
+            return Err(AppErrorDto::new(
+                "terminal.pane_invalid",
+                "终端窗格标识无效",
+            ));
+        }
+        if !(2..=500).contains(&request.columns) || !(2..=300).contains(&request.rows) {
+            return Err(AppErrorDto::new("terminal.size_invalid", "终端尺寸无效"));
+        }
+        let asset_id = request
+            .terminal_asset_id
+            .ok_or_else(|| AppErrorDto::new("terminal.asset_not_found", "未指定 SSH 资产"))?;
+        if uuid::Uuid::parse_str(&asset_id).is_err() {
+            return Err(AppErrorDto::new(
+                "terminal.asset_not_found",
+                "SSH 资产标识无效",
+            ));
+        }
+        let session_slot = self
+            .0
+            .terminal_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                AppErrorDto::new("terminal.session_limit", "同时运行的终端会话已达到上限")
+            })?;
+        let registration = {
+            let mut active = self.0.active.lock();
+            if self.0.stopped.is_cancelled() {
+                return Err(AppErrorDto::new("terminal.shutting_down", "应用正在退出"));
+            }
+            if active.contains_key(&request.pane_id) {
+                return Err(
+                    AppErrorDto::new("terminal.pane_busy", "该终端窗格已有活动会话").retryable(),
+                );
+            }
+            let task = self.0.tasks.register(&request.pane_id, "ssh-terminal");
+            active.insert(request.pane_id.clone(), task.cancellation.clone());
+            task
+        };
+        let repository = self.0.repository.clone();
+        let prepared = match self
+            .blocking(move || repository.prepare_ssh_asset(&asset_id))
+            .await
+        {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.release_active(&request.pane_id, &registration.id);
+                return Err(error);
+            }
+        };
+        let shell = match ssh::open_ssh_shell(
+            prepared,
+            request.columns,
+            request.rows,
+            registration.cancellation.clone(),
+        )
+        .await
+        {
+            Ok(shell) => shell,
+            Err(error) => {
+                self.release_active(&request.pane_id, &registration.id);
+                return Err(error);
+            }
+        };
+        if registration.cancellation.is_cancelled() {
+            let _ = shell.close().await;
+            self.release_active(&request.pane_id, &registration.id);
+            return Err(AppErrorDto::new(
+                "terminal.shutting_down",
+                "SSH 终端启动已取消",
+            ));
+        }
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let (sender, receiver) = mpsc::channel(64);
+        let session = Arc::new(SshTerminalSession {
+            id: session_id.clone(),
+            pane_id: request.pane_id,
+            task_id: registration.id.clone(),
+            cancellation: registration.cancellation,
+            commands: sender,
+            channel,
+            sequence: AtomicU32::new(0),
+            channel_connected: AtomicBool::new(true),
+            finished: AtomicBool::new(false),
+            finished_notify: Notify::new(),
+            _session_slot: session_slot,
+        });
+        self.0
+            .sessions
+            .lock()
+            .insert(session_id.clone(), Arc::clone(&session));
+        self.0.tasks.set_state(&registration.id, TaskState::Running);
+        let service = self.clone();
+        tokio::spawn(async move {
+            run_ssh_terminal(service, session, receiver, shell).await;
+        });
+        Ok(StartTerminalSessionResponse {
+            session_id,
+            task_id: registration.id,
+            initial_cwd: None,
+            capabilities: ShellCapabilities {
+                command_blocks: false,
+                cwd_tracking: false,
+                exit_code: false,
+                bracketed_paste: false,
+            },
+        })
+    }
+
+    pub fn write_terminal(&self, request: WriteTerminalInputRequest) -> AppResult<EmptyResponse> {
+        if request.data.len() > 64 * 1024 {
+            return Err(AppErrorDto::new(
+                "terminal.input_too_large",
+                "单次终端输入超过允许大小",
+            ));
+        }
+        self.send_terminal_command(
+            &request.session_id,
+            SshTerminalCommand::Write(request.data.into_bytes()),
+        )?;
+        Ok(EmptyResponse { ok: true })
+    }
+
+    pub fn resize_terminal(
+        &self,
+        request: ResizeTerminalSessionRequest,
+    ) -> AppResult<EmptyResponse> {
+        if !(2..=500).contains(&request.columns) || !(2..=300).contains(&request.rows) {
+            return Err(AppErrorDto::new("terminal.size_invalid", "终端尺寸无效"));
+        }
+        self.send_terminal_command(
+            &request.session_id,
+            SshTerminalCommand::Resize {
+                columns: request.columns,
+                rows: request.rows,
+            },
+        )?;
+        Ok(EmptyResponse { ok: true })
+    }
+
+    pub fn interrupt_terminal(&self, request: TerminalSessionRequest) -> AppResult<EmptyResponse> {
+        self.send_terminal_command(&request.session_id, SshTerminalCommand::Write(vec![0x03]))?;
+        Ok(EmptyResponse { ok: true })
+    }
+
+    pub async fn close_terminal(
+        &self,
+        request: TerminalSessionRequest,
+    ) -> AppResult<EmptyResponse> {
+        let Some(session) = self.0.sessions.lock().get(&request.session_id).cloned() else {
+            return Ok(EmptyResponse { ok: true });
+        };
+        session.cancellation.cancel();
+        tokio::time::timeout(Duration::from_secs(3), wait_for_session(&session))
+            .await
+            .map_err(|_| {
+                AppErrorDto::new(
+                    "terminal.shutdown_timeout",
+                    "SSH 终端资源未在规定时间内完成释放",
+                )
+            })?;
+        Ok(EmptyResponse { ok: true })
+    }
+
+    fn send_terminal_command(
+        &self,
+        session_id: &str,
+        command: SshTerminalCommand,
+    ) -> AppResult<()> {
+        let session = self
+            .0
+            .sessions
+            .lock()
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| AppErrorDto::new("terminal.not_found", "终端会话不存在"))?;
+        if session.cancellation.is_cancelled() || session.finished.load(Ordering::Acquire) {
+            return Err(AppErrorDto::new("terminal.closed", "终端会话已关闭"));
+        }
+        session
+            .commands
+            .try_send(command)
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => {
+                    AppErrorDto::new("terminal.input_busy", "SSH 终端输入队列繁忙，请稍后重试")
+                        .retryable()
+                }
+                mpsc::error::TrySendError::Closed(_) => {
+                    AppErrorDto::new("terminal.closed", "终端会话已关闭")
+                }
+            })
+    }
+
+    fn release_active(&self, owner: &str, task_id: &str) {
+        self.0.active.lock().remove(owner);
+        self.0.tasks.remove(task_id);
+        self.0.released.notify_one();
     }
 
     pub async fn test(
@@ -365,6 +618,152 @@ impl TerminalConnectionService {
     }
 }
 
+impl SshTerminalSession {
+    fn send(self: &Arc<Self>, payload: TerminalStreamPayload) -> bool {
+        if !self.channel_connected.load(Ordering::Acquire) {
+            return false;
+        }
+        let sequence = self
+            .sequence
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                Some(current.saturating_add(1))
+            })
+            .map_or(u32::MAX, |previous| previous.saturating_add(1));
+        let delivered = self
+            .channel
+            .send(TerminalStreamEvent {
+                task_id: self.task_id.clone(),
+                session_id: self.id.clone(),
+                sequence,
+                payload,
+            })
+            .is_ok();
+        if !delivered && self.channel_connected.swap(false, Ordering::AcqRel) {
+            self.cancellation.cancel();
+        }
+        delivered
+    }
+}
+
+async fn wait_for_session(session: &SshTerminalSession) {
+    loop {
+        let notified = session.finished_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if session.finished.load(Ordering::Acquire) {
+            return;
+        }
+        notified.await;
+    }
+}
+
+async fn run_ssh_terminal(
+    service: TerminalConnectionService,
+    session: Arc<SshTerminalSession>,
+    mut commands: mpsc::Receiver<SshTerminalCommand>,
+    mut shell: ssh::SshShell,
+) {
+    let mut failed = false;
+    let mut exit_sent = false;
+    let mut decoder = SshOutputDecoder::default();
+    if session.send(TerminalStreamPayload::Started { cwd: None }) {
+        loop {
+            tokio::select! {
+                biased;
+                _ = session.cancellation.cancelled() => break,
+                command = commands.recv() => {
+                    let Some(command) = command else { break };
+                    let result = match command {
+                        SshTerminalCommand::Write(data) => shell.write(data).await,
+                        SshTerminalCommand::Resize { columns, rows } => shell.resize(columns, rows).await,
+                    };
+                    if let Err(error) = result {
+                        failed = true;
+                        let _ = session.send(TerminalStreamPayload::Failed { error });
+                        break;
+                    }
+                }
+                event = shell.next_event() => match event {
+                    ssh::SshShellEvent::Output(data) => {
+                        if decoder.push(data).is_some_and(|data| {
+                            !session.send(TerminalStreamPayload::Output { data })
+                        }) { break; }
+                    }
+                    ssh::SshShellEvent::Exited(exit_code) => {
+                        exit_sent = session.send(TerminalStreamPayload::Exited { exit_code });
+                        break;
+                    }
+                    ssh::SshShellEvent::Closed => break,
+                }
+            }
+        }
+    }
+    let cancelled = session.cancellation.is_cancelled();
+    if let Some(data) = decoder.finish() {
+        let _ = session.send(TerminalStreamPayload::Output { data });
+    }
+    match shell.close().await {
+        Ok(()) => {}
+        Err(error) => {
+            tracing::warn!(code = %error.code, session_id = %session.id, "SSH terminal cleanup failed");
+            if !cancelled {
+                failed = true;
+                let _ = session.send(TerminalStreamPayload::Failed { error });
+            }
+        }
+    }
+    if !cancelled && !failed && !exit_sent {
+        let _ = session.send(TerminalStreamPayload::Exited { exit_code: None });
+    }
+    service.0.tasks.set_state(
+        &session.task_id,
+        if cancelled {
+            TaskState::Cancelled
+        } else if failed {
+            TaskState::Failed
+        } else {
+            TaskState::Completed
+        },
+    );
+    {
+        let mut sessions = service.0.sessions.lock();
+        if sessions
+            .get(&session.id)
+            .is_some_and(|current| Arc::ptr_eq(current, &session))
+        {
+            sessions.remove(&session.id);
+        }
+    }
+    service.0.active.lock().remove(&session.pane_id);
+    service.0.tasks.remove(&session.task_id);
+    session.finished.store(true, Ordering::Release);
+    session.finished_notify.notify_waiters();
+    service.0.released.notify_one();
+}
+
+impl SshOutputDecoder {
+    fn push(&mut self, data: Vec<u8>) -> Option<String> {
+        self.pending.extend(data);
+        let flush_length = match std::str::from_utf8(&self.pending) {
+            Ok(_) => self.pending.len(),
+            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+            Err(_) => self.pending.len(),
+        };
+        if flush_length == 0 {
+            return None;
+        }
+        Some(
+            String::from_utf8_lossy(&self.pending.drain(..flush_length).collect::<Vec<_>>())
+                .into_owned(),
+        )
+    }
+
+    fn finish(&mut self) -> Option<String> {
+        (!self.pending.is_empty())
+            .then(|| String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned())
+    }
+}
+
 fn validate_key_path(path: PathBuf) -> AppResult<PathBuf> {
     let invalid = || {
         AppErrorDto::new(
@@ -501,6 +900,15 @@ mod tests {
     };
     fn key() -> PrivateKey {
         Ed25519Keypair::from_seed(&[17; 32]).into()
+    }
+    #[test]
+    fn ssh_output_decoder_preserves_split_utf8_sequences() {
+        let mut decoder = SshOutputDecoder::default();
+        let bytes = "远程终端".as_bytes();
+        assert_eq!(decoder.push(bytes[..2].to_vec()), None);
+        assert_eq!(decoder.push(bytes[2..5].to_vec()).as_deref(), Some("远"));
+        assert_eq!(decoder.push(bytes[5..].to_vec()).as_deref(), Some("程终端"));
+        assert_eq!(decoder.finish(), None);
     }
     fn setup() -> (
         tempfile::TempDir,

@@ -384,6 +384,7 @@ export function TerminalPane({
               paneId: pane.id,
               shellKind: pane.shellKind,
               startingDirectory: pane.lastKnownCwd,
+              terminalAssetId: pane.terminalAssetId ?? null,
               columns: Math.max(2, terminal.cols),
               rows: Math.max(2, terminal.rows),
             },
@@ -523,6 +524,11 @@ export function TerminalPane({
       const sessionId = sessionIdRef.current;
       sessionIdRef.current = null;
       onSessionReady(pane.id, null, null);
+      if (pane.terminalAssetId) {
+        // The pane id is also the backend owner while an SSH handshake is in
+        // progress, before a session id exists for the normal close command.
+        void commands.cancelTerminalConnectionTest(pane.id).catch(() => undefined);
+      }
       if (sessionId) {
         const release = writeDrainRef.current
           .catch(() => undefined)
@@ -545,7 +551,7 @@ export function TerminalPane({
     };
     // Pane identity and shell are immutable; cwd updates must not recreate the PTY.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fontReady, pane.id, pane.shellKind]);
+  }, [fontReady, pane.id, pane.shellKind, pane.terminalAssetId]);
 
   useEffect(() => {
     if (!visible) {
@@ -569,6 +575,7 @@ export function TerminalPane({
   const paneClasses = `terminal-pane${active ? " is-active" : ""}${visible ? "" : " is-hidden"}`;
 
   const onDrop = async (event: DragEvent) => {
+    if (pane.terminalAssetId) return;
     event.preventDefault();
     const entryRef = event.dataTransfer.getData("application/x-tools-entry-ref");
     const sessionId = sessionIdRef.current;
@@ -585,9 +592,9 @@ export function TerminalPane({
   return (
     <section
       className={paneClasses}
-      aria-label={`${shellLabel(pane.shellKind)} 终端窗格`}
+      aria-label={`${pane.terminalAssetId ? "SSH" : shellLabel(pane.shellKind)} 终端窗格`}
       onMouseDown={onActivate}
-      onDragOver={(event) => event.preventDefault()}
+      onDragOver={(event) => { if (!pane.terminalAssetId) event.preventDefault(); }}
       onDrop={onDrop}
     >
       <div className="terminal-pane__surface">

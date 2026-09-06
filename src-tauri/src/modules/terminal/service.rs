@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex, RwLock};
 use portable_pty::{ChildKiller, MasterPty, PtySize, native_pty_system};
 use tauri::ipc::Channel;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 use super::integration::{IntegrationParser, ParsedTerminalItem};
 use super::profiles;
@@ -48,6 +48,7 @@ struct TerminalServiceInner {
     tasks: TaskRegistry,
     dispatcher: Arc<EventDispatcher>,
     lifecycle_slots: Arc<Semaphore>,
+    session_slots: Arc<Semaphore>,
     shutting_down: AtomicBool,
 }
 
@@ -86,6 +87,7 @@ struct TerminalSession {
     dispatcher: Arc<EventDispatcher>,
     tasks: TaskRegistry,
     workers: Mutex<SessionWorkers>,
+    _session_slot: OwnedSemaphorePermit,
 }
 
 #[derive(Default)]
@@ -135,6 +137,13 @@ type ChildWaitResult = Result<Option<i32>, String>;
 
 impl TerminalService {
     pub fn new(tasks: TaskRegistry) -> AppResult<Self> {
+        Self::with_session_slots(tasks, Arc::new(Semaphore::new(MAX_SESSIONS)))
+    }
+
+    pub fn with_session_slots(
+        tasks: TaskRegistry,
+        session_slots: Arc<Semaphore>,
+    ) -> AppResult<Self> {
         let dispatcher = EventDispatcher::new()?;
         Ok(Self {
             inner: Arc::new(TerminalServiceInner {
@@ -149,6 +158,7 @@ impl TerminalService {
                 tasks,
                 dispatcher,
                 lifecycle_slots: Arc::new(Semaphore::new(MAX_LIFECYCLE_WORKERS)),
+                session_slots,
                 shutting_down: AtomicBool::new(false),
             }),
         })
@@ -165,6 +175,11 @@ impl TerminalService {
     ) -> AppResult<StartTerminalSessionResponse> {
         validate_start_request(&request)?;
         let reservation = self.wait_for_start_reservation(&request.pane_id).await?;
+        let session_slot = Arc::clone(&self.inner.session_slots)
+            .try_acquire_owned()
+            .map_err(|_| {
+                AppErrorDto::new("terminal.session_limit", "同时运行的终端会话已达到上限")
+            })?;
         let permit = Arc::clone(&self.inner.lifecycle_slots)
             .acquire_owned()
             .await
@@ -172,7 +187,7 @@ impl TerminalService {
         let service = self.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            service.start_blocking(request, channel, reservation)
+            service.start_blocking(request, channel, reservation, session_slot)
         })
         .await
         .map_err(|error| {
@@ -275,6 +290,7 @@ impl TerminalService {
         request: StartTerminalSessionRequest,
         channel: Channel<TerminalStreamEvent>,
         reservation: StartReservation,
+        session_slot: OwnedSemaphorePermit,
     ) -> AppResult<StartTerminalSessionResponse> {
         let resolved =
             profiles::resolve_shell(request.shell_kind, request.starting_directory.as_deref())?;
@@ -337,6 +353,7 @@ impl TerminalService {
             dispatcher: Arc::clone(&self.inner.dispatcher),
             tasks: self.inner.tasks.clone(),
             workers: Mutex::new(SessionWorkers::default()),
+            _session_slot: session_slot,
         });
         let gate = Arc::new(StartupGate::new());
         let (status_sender, status_receiver) = sync_channel(1);
@@ -602,6 +619,7 @@ impl TerminalService {
             return;
         }
         self.inner.lifecycle_slots.close();
+        self.inner.session_slots.close();
         let start_deadline = Instant::now() + TERMINAL_START_SHUTDOWN_TIMEOUT;
         let sessions = {
             let mut registry = self.inner.registry.lock();

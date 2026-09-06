@@ -33,6 +33,7 @@ use crate::tasks::TaskRegistry;
 
 const APP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_BLOCKING_OPERATIONS: usize = 4;
+const MAX_TERMINAL_SESSIONS: usize = 8;
 
 fn block_on_with_timeout<F>(
     timeout: Duration,
@@ -71,13 +72,15 @@ impl AppState {
     pub fn new(persistence: Persistence, app_data: &Path) -> AppResult<Self> {
         let tasks = TaskRegistry::default();
         let blocking_slots = Arc::new(Semaphore::new(MAX_BLOCKING_OPERATIONS));
-        let terminal = TerminalService::new(tasks.clone())?;
+        let terminal_slots = Arc::new(Semaphore::new(MAX_TERMINAL_SESSIONS));
+        let terminal = TerminalService::with_session_slots(tasks.clone(), terminal_slots.clone())?;
         let terminal_assets = TerminalAssetRepository::new(app_data);
         let terminal_connections =
-            crate::modules::terminal_connections::TerminalConnectionService::new(
+            crate::modules::terminal_connections::TerminalConnectionService::with_session_slots(
                 terminal_assets.clone(),
                 blocking_slots.clone(),
                 tasks.clone(),
+                terminal_slots,
             );
         let files = FileBrowserService::new(terminal.clone());
         let everything = EverythingSearchService::new(app_data)?;

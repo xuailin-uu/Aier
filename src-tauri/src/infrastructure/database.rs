@@ -707,6 +707,7 @@ mod tests {
                     id: "pane-1".into(),
                     shell_kind: ShellKind::PowerShell7,
                     last_known_cwd: None,
+                    terminal_asset_id: None,
                 }],
             }],
         };

@@ -123,8 +123,8 @@ flowchart LR
 | 能力 | 首选方案 | 说明 |
 |---|---|---|
 | 本地终端 | xterm.js + Windows ConPTY/`portable-pty` | Rust 持有子进程与 PTY 生命周期 |
-| SSH MVP | 调用系统 `ssh.exe` | 复用用户 SSH config、Agent、Known Hosts 和 ProxyJump |
-| 高级 SSH | 评估 Rust SSH 库 | 仅在 SFTP/隧道统一管理等需求出现后引入 |
+| SSH 终端 | `russh` + xterm.js | 后端持有认证、主机指纹、PTY 与连接生命周期，凭据不进入 WebView |
+| 高级 SSH | 扩展现有 `russh` 会话层 | SFTP、隧道、SSH config、Agent 与 ProxyJump 按明确需求接入 |
 | 高权限操作 | 独立提权 Helper | 版本一致、请求签名/握手、严格命令白名单 |
 | 后续插件 | 子进程 JSON-RPC 或 WASM | 权限声明、协议版本和能力白名单 |
 

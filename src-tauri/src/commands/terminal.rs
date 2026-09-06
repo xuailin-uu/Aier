@@ -42,7 +42,14 @@ pub async fn start_terminal_session(
     request: StartTerminalSessionRequest,
     on_event: Channel<TerminalStreamEvent>,
 ) -> AppResult<StartTerminalSessionResponse> {
-    state.terminal.start(request, on_event).await
+    if request.terminal_asset_id.is_some() {
+        state
+            .terminal_connections
+            .start_terminal(request, on_event)
+            .await
+    } else {
+        state.terminal.start(request, on_event).await
+    }
 }
 
 #[tauri::command]
@@ -51,7 +58,14 @@ pub fn write_terminal_input(
     state: State<'_, AppState>,
     request: WriteTerminalInputRequest,
 ) -> AppResult<EmptyResponse> {
-    state.terminal.write(request)
+    if state
+        .terminal_connections
+        .owns_terminal_session(&request.session_id)
+    {
+        state.terminal_connections.write_terminal(request)
+    } else {
+        state.terminal.write(request)
+    }
 }
 
 #[tauri::command]
@@ -60,7 +74,14 @@ pub fn resize_terminal_session(
     state: State<'_, AppState>,
     request: ResizeTerminalSessionRequest,
 ) -> AppResult<EmptyResponse> {
-    state.terminal.resize(request)
+    if state
+        .terminal_connections
+        .owns_terminal_session(&request.session_id)
+    {
+        state.terminal_connections.resize_terminal(request)
+    } else {
+        state.terminal.resize(request)
+    }
 }
 
 #[tauri::command]
@@ -69,7 +90,14 @@ pub fn interrupt_terminal_command(
     state: State<'_, AppState>,
     request: TerminalSessionRequest,
 ) -> AppResult<EmptyResponse> {
-    state.terminal.interrupt(request)
+    if state
+        .terminal_connections
+        .owns_terminal_session(&request.session_id)
+    {
+        state.terminal_connections.interrupt_terminal(request)
+    } else {
+        state.terminal.interrupt(request)
+    }
 }
 
 #[tauri::command]
@@ -105,7 +133,14 @@ pub async fn close_terminal_session(
 ) -> AppResult<EmptyResponse> {
     let session_id = request.session_id.clone();
     state.files.close_session_scopes(&session_id);
-    state.terminal.close(request).await
+    if state
+        .terminal_connections
+        .owns_terminal_session(&request.session_id)
+    {
+        state.terminal_connections.close_terminal(request).await
+    } else {
+        state.terminal.close(request).await
+    }
 }
 
 #[tauri::command]
