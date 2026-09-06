@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cancel-terminal-connection-test"
+description = "Enables the cancel_terminal_connection_test command without any pre-configured scope."
+commands.allow = ["cancel_terminal_connection_test"]
+
+[[permission]]
+identifier = "deny-cancel-terminal-connection-test"
+description = "Denies the cancel_terminal_connection_test command without any pre-configured scope."
+commands.deny = ["cancel_terminal_connection_test"]

@@ -1,5 +1,5 @@
 mod integration;
-mod profiles;
+pub(crate) mod profiles;
 mod service;
 
 pub use service::{TerminalDirectory, TerminalService};

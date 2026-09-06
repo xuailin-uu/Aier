@@ -1,6 +1,12 @@
 [default]
 description = "Allows the main window to use typed AI, web search and translation settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
 permissions = [
+  "allow-test-terminal-connection",
+  "allow-cancel-terminal-connection-test",
+  "allow-select-ssh-private-key-file",
+  "allow-discard-ssh-private-key-file",
+  "allow-mutate-ssh-private-key",
+
   "allow-list-ai-providers",
   "allow-create-ai-provider",
   "allow-update-ai-provider",

@@ -75,7 +75,11 @@ use commands::terminal::{
     save_terminal_command_blocks, save_terminal_workspace, start_terminal_session,
     write_terminal_input,
 };
-use commands::terminal_assets::{list_terminal_assets, mutate_terminal_asset};
+use commands::terminal_assets::{
+    cancel_terminal_connection_test, discard_ssh_private_key_file, list_terminal_assets,
+    mutate_ssh_private_key, mutate_terminal_asset, select_ssh_private_key_file,
+    test_terminal_connection,
+};
 use commands::translation::{
     get_translation_settings, regenerate_ai_chat_translation, test_translation_provider,
     translate_text, update_translation_preferences, update_translation_provider,
@@ -139,6 +143,11 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             list_terminal_profiles,
             list_terminal_assets,
             mutate_terminal_asset,
+            test_terminal_connection,
+            cancel_terminal_connection_test,
+            select_ssh_private_key_file,
+            discard_ssh_private_key_file,
+            mutate_ssh_private_key,
             restore_terminal_workspace,
             save_terminal_workspace,
             start_terminal_session,
@@ -256,6 +265,9 @@ pub fn run() -> tauri::Result<()> {
             state.everything.set_app_handle(app.handle().clone());
             state.quick_drafts.set_app_handle(app.handle().clone());
             tauri::async_runtime::block_on(state.ai_chat.recover_interrupted())?;
+            state
+                .terminal_connections
+                .set_dialog_app(app.handle().clone());
             app.manage(state);
             Ok(())
         })

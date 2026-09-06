@@ -6,6 +6,7 @@ type ConfirmDialogProps = {
   title: ReactNode;
   description: ReactNode;
   contentClassName?: string;
+  overlayClassName?: string;
   confirmLabel?: string;
   confirmVariant?: "primary" | "destructive";
   pending?: boolean;
@@ -19,6 +20,7 @@ export function ConfirmDialog({
   title,
   description,
   contentClassName,
+  overlayClassName,
   confirmLabel = "删除",
   confirmVariant = "destructive",
   pending = false,
@@ -34,7 +36,7 @@ export function ConfirmDialog({
       }}
     >
       <AlertDialog.Portal>
-        <AlertDialog.Overlay className="dialog-overlay" />
+        <AlertDialog.Overlay className={`dialog-overlay${overlayClassName ? ` ${overlayClassName}` : ""}`} />
         <AlertDialog.Content
           className={`dialog-content dialog-content--small${contentClassName ? ` ${contentClassName}` : ""}`}
         >

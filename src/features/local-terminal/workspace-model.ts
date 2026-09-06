@@ -32,6 +32,8 @@ export function shellLabel(kind: ShellKind): string {
       return "PowerShell 7";
     case "windowsPowerShell":
       return "Windows PowerShell";
+    case "bash":
+      return "Bash";
     case "cmd":
       return "CMD";
     case "wslDefault":
@@ -44,6 +46,8 @@ export function shellTabLabel(kind: ShellKind): string {
     case "powerShell7":
     case "windowsPowerShell":
       return "PowerShell";
+    case "bash":
+      return "Bash";
     case "cmd":
       return "CMD";
     case "wslDefault":

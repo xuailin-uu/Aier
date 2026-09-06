@@ -40,7 +40,9 @@ export function decidePaste(
     warning:
       shellKind === "wslDefault"
         ? "WSL 多行插入中的内部换行会执行前序行，请确认后继续。"
-        : "CMD 无法安全地只插入多行文本，内部换行会执行前序行。",
+        : shellKind === "bash"
+          ? "Bash 多行插入中的内部换行会执行前序行，请确认后继续。"
+          : "CMD 无法安全地只插入多行文本，内部换行会执行前序行。",
   };
 }
 

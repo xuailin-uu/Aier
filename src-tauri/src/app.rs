@@ -53,6 +53,7 @@ pub struct AppState {
     pub web_search: Arc<WebSearchService>,
     pub terminal: TerminalService,
     pub terminal_assets: TerminalAssetRepository,
+    pub terminal_connections: crate::modules::terminal_connections::TerminalConnectionService,
     pub files: FileBrowserService,
     pub everything: EverythingSearchService,
     pub environment_variables: EnvironmentVariableService,
@@ -71,6 +72,13 @@ impl AppState {
         let tasks = TaskRegistry::default();
         let blocking_slots = Arc::new(Semaphore::new(MAX_BLOCKING_OPERATIONS));
         let terminal = TerminalService::new(tasks.clone())?;
+        let terminal_assets = TerminalAssetRepository::new(app_data);
+        let terminal_connections =
+            crate::modules::terminal_connections::TerminalConnectionService::new(
+                terminal_assets.clone(),
+                blocking_slots.clone(),
+                tasks.clone(),
+            );
         let files = FileBrowserService::new(terminal.clone());
         let everything = EverythingSearchService::new(app_data)?;
         let environment_variables = EnvironmentVariableService::new(blocking_slots.clone());
@@ -112,7 +120,8 @@ impl AppState {
             translation,
             web_search,
             terminal,
-            terminal_assets: TerminalAssetRepository::new(app_data),
+            terminal_assets,
+            terminal_connections,
             files,
             everything,
             environment_variables,
@@ -140,6 +149,7 @@ impl AppState {
         }
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
         self.blocking_slots.close();
+        self.terminal_connections.shutdown();
         self.port_processes.shutdown();
         self.network.shutdown();
         self.everything.shutdown();
@@ -155,6 +165,7 @@ impl AppState {
         let close_result = (!remaining.is_zero()).then(|| {
             block_on_with_timeout(remaining, async {
                 self.port_processes.wait_for_shutdown().await;
+                self.terminal_connections.wait_for_shutdown().await;
                 self.network.wait_for_shutdown().await;
                 self.everything.wait_for_shutdown().await;
                 self.ai_chat.wait_for_shutdown().await;

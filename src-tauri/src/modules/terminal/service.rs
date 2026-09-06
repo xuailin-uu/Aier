@@ -542,6 +542,10 @@ impl TerminalService {
                 )
             }
             ShellKind::Cmd => format!("cd /d \"{}\"\r", value.replace('"', "")),
+            ShellKind::Bash => format!(
+                "cd -- '{}'\r",
+                value.replace('\\', "/").replace('\'', "'\\''")
+            ),
             ShellKind::WslDefault => {
                 let path = profiles::path_for_wsl_argument(&value)?;
                 format!("cd -- '{}'\r", path.replace('\'', "'\\''"))

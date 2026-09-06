@@ -33,6 +33,11 @@ pub fn list_profiles() -> Vec<ShellProfile> {
             executable_for(ShellKind::Cmd).is_some(),
         ),
         profile(
+            ShellKind::Bash,
+            "Bash（Git Bash）",
+            executable_for(ShellKind::Bash).is_some(),
+        ),
+        profile(
             ShellKind::WslDefault,
             "WSL（默认发行版）",
             executable_for(ShellKind::WslDefault).is_some(),
@@ -51,6 +56,12 @@ pub fn capabilities(kind: ShellKind) -> ShellCapabilities {
         ShellKind::Cmd => ShellCapabilities {
             command_blocks: true,
             cwd_tracking: true,
+            exit_code: false,
+            bracketed_paste: false,
+        },
+        ShellKind::Bash => ShellCapabilities {
+            command_blocks: false,
+            cwd_tracking: false,
             exit_code: false,
             bracketed_paste: false,
         },
@@ -94,10 +105,16 @@ pub fn resolve_shell(kind: ShellKind, requested_cwd: Option<&str>) -> AppResult<
                 command.cwd(cwd);
             }
         }
+        ShellKind::Bash => {
+            command.args(["--login", "-i"]);
+            if let Some(cwd) = &initial_cwd {
+                command.cwd(cwd);
+            }
+        }
         ShellKind::WslDefault => {
-            let requested = initial_cwd
-                .as_ref()
-                .and_then(|path| path_for_wsl_argument(&path.to_string_lossy()).ok())
+            let requested = requested_cwd
+                .map(path_for_wsl_argument)
+                .transpose()?
                 .unwrap_or_else(|| "~".to_string());
             let integration = wsl_bash_integration_script(&nonce);
             let bootstrap = format!(
@@ -137,7 +154,7 @@ fn profile(kind: ShellKind, display_name: &str, available: bool) -> ShellProfile
 }
 
 #[cfg(windows)]
-fn executable_for(kind: ShellKind) -> Option<OsString> {
+pub(crate) fn executable_for(kind: ShellKind) -> Option<OsString> {
     let system_root =
         std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
     let fixed = |segments: &[&str]| {
@@ -149,6 +166,17 @@ fn executable_for(kind: ShellKind) -> Option<OsString> {
     };
     match kind {
         ShellKind::PowerShell7 => find_on_path("pwsh.exe"),
+        ShellKind::Bash => ["ProgramFiles", "ProgramFiles(x86)"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(PathBuf::from)
+            .map(|path| path.join("Git/bin/bash.exe"))
+            .find(|path| path.is_file())
+            .map(PathBuf::into_os_string)
+            .or_else(|| {
+                find_on_path("bash.exe")
+                    .filter(|path| !Path::new(path).starts_with(Path::new(&system_root)))
+            }),
         ShellKind::WindowsPowerShell => {
             fixed(&["System32", "WindowsPowerShell", "v1.0", "powershell.exe"])
         }
@@ -158,7 +186,7 @@ fn executable_for(kind: ShellKind) -> Option<OsString> {
 }
 
 #[cfg(not(windows))]
-fn executable_for(_kind: ShellKind) -> Option<OsString> {
+pub(crate) fn executable_for(_kind: ShellKind) -> Option<OsString> {
     None
 }
 
@@ -181,10 +209,8 @@ fn resolve_initial_cwd(
         return resolve_wsl_initial_cwd(executable, requested);
     }
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-    if let Some(requested) = requested
-        && let Ok(directory) = validate_terminal_directory(Path::new(requested))
-    {
-        return Ok(Some(directory));
+    if let Some(requested) = requested {
+        return validate_terminal_directory(Path::new(requested)).map(Some);
     }
     let candidate = home;
     let Some(candidate) = candidate else {

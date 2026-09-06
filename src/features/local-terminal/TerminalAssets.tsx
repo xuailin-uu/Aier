@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
   ConfirmDialog,
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
+  severeToastClassName,
   showSaveSuccessToast,
 } from "../../components/ui";
-import { commands, type MutateTerminalAssetRequest, type ShellProfile, type TerminalAsset, type TerminalAssetInput, type TerminalAssetMutation } from "../../lib/ipc/bindings";
+import { commands, type ShellProfile, type TerminalAsset, type TerminalAssetInput, type TerminalAssetLibrary, type TerminalAssetMutation } from "../../lib/ipc/bindings";
 import { AssetEditor, type AssetEditorRequest } from "./AssetEditor";
 import { AssetSidebar, AssetTable, type AssetActions } from "./AssetViews";
 import { assetDescendants, assetKindLabels, canMoveAsset, type AssetKind } from "./asset-model";
@@ -18,6 +20,10 @@ import "./terminal-assets.css";
 
 const queryKey = ["terminal-assets"] as const;
 const emptyAssets: TerminalAsset[] = [];
+const assetRevisionKey = (assets: readonly TerminalAsset[]) => assets
+  .map((asset) => `${asset.id}:${asset.updatedAt}`)
+  .sort()
+  .join("|");
 
 export function TerminalAssets({ profiles, listVisible, onShowList, onOpenLocal, children }: {
   profiles: ShellProfile[]; listVisible: boolean; onShowList: () => void;
@@ -35,12 +41,15 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenLocal,
   const [targets, setTargets] = useState<{ left: HTMLElement; right: HTMLElement } | null>(null);
   const busyRef = useRef(false);
   const editorRevisionRef = useRef<number | undefined>(undefined);
+  const editorAssetsRef = useRef("");
   const deleteRevisionRef = useRef<number | undefined>(undefined);
-  const mutation = useMutation({
-    mutationFn: (request: MutateTerminalAssetRequest) => commandData(commands.mutateTerminalAsset(request)),
-    onSuccess: (data) => queryClient.setQueryData(queryKey, data),
-    retry: false,
-  });
+  const [mutationPending, setMutationPending] = useState(false);
+  const onLibraryChange = (data: TerminalAssetLibrary) => {
+    // A successful key mutation already passed the shared revision barrier, so
+    // its returned revision is the safe base for this still-open asset editor.
+    editorRevisionRef.current = data.revision;
+    queryClient.setQueryData(queryKey, data);
+  };
   useEffect(() => {
     if (location.pathname !== "/terminal/local" || !listVisible) { setTargets(null); return; }
     const left = document.getElementById("bottom-status-bar-left-slot");
@@ -52,31 +61,60 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenLocal,
     if (selectedId && !assets.some((asset) => asset.id === selectedId)) setSelectedId(null);
     if (directoryId && !assets.some((asset) => asset.id === directoryId && asset.input.target.kind === "directory")) setDirectoryId(null);
   }, [assets, directoryId, query.data, selectedId]);
-  const run = async (operation: TerminalAssetMutation, expectedRevision = query.data?.revision) => {
+  const run = async (operation: TerminalAssetMutation, expectedRevision = query.data?.revision, password?: string, editorAssetsKey?: string) => {
     if (busyRef.current) return null;
-    busyRef.current = true; setMessage(null);
+    busyRef.current = true; setMutationPending(true); setMessage(null);
     try {
       if (expectedRevision === undefined) throw new Error("请先读取资产列表，再保存更改");
       await queryClient.cancelQueries({ queryKey });
-      return await mutation.mutateAsync({ expectedRevision, mutation: operation });
+      let revision = expectedRevision;
+      let retried = false;
+      let result: TerminalAssetLibrary;
+      while (true) {
+        try {
+          result = await commandData(commands.mutateTerminalAsset({ expectedRevision: revision, mutation: operation, password: password ?? null }));
+          break;
+        } catch (error) {
+          const conflict = error instanceof AppCommandError && error.detail.code === "terminal.assets_conflict";
+          if (!conflict || retried || editorAssetsKey === undefined) throw error;
+          const latest = await commandData(commands.listTerminalAssets());
+          queryClient.setQueryData(queryKey, latest);
+          if (assetRevisionKey(latest.assets) !== editorAssetsKey) throw error;
+          revision = latest.revision;
+          editorRevisionRef.current = revision;
+          retried = true;
+        }
+      }
+      queryClient.setQueryData(queryKey, result);
+      return result;
     }
     catch (error) {
       const conflict = error instanceof AppCommandError && error.detail.code === "terminal.assets_conflict";
-      setMessage(conflict ? "资产已发生变化，请关闭弹窗并刷新列表后重试。" : errorMessage(error));
+      if (conflict) {
+        toast.warning("资产已发生变化", {
+          description: "资产列表已自动刷新，请检查后重试。",
+          className: severeToastClassName,
+        });
+        void query.refetch();
+      } else {
+        setMessage(errorMessage(error));
+      }
       if (!editor && !deleting) onShowList();
       return null;
     }
-    finally { busyRef.current = false; }
+    finally { busyRef.current = false; setMutationPending(false); }
   };
   const selected = assets.find((asset) => asset.id === selectedId);
   const onCreate = (kind: AssetKind, parentId?: string | null) => {
     setMessage(null);
     editorRevisionRef.current = query.data?.revision;
+    editorAssetsRef.current = assetRevisionKey(assets);
     const targetParentId = parentId !== undefined ? parentId : selected?.input.target.kind === "directory" ? selected.id : directoryId;
     setEditor({ kind, parentId: targetParentId });
   };
   const onEdit = (asset: TerminalAsset, renameOnly = false) => {
     editorRevisionRef.current = query.data?.revision;
+    editorAssetsRef.current = assetRevisionKey(assets);
     setMessage(null); setEditor({ kind: asset.input.target.kind, parentId: asset.input.parentId, asset, renameOnly });
   };
   const onOpen = (asset: TerminalAsset) => {
@@ -92,18 +130,18 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenLocal,
     setSelectedId(asset.id);
     return true;
   };
-  const onSave = async (input: TerminalAssetInput) => {
+  const onSave = async (input: TerminalAssetInput, password?: string) => {
     if (!editor) return;
     const operation: TerminalAssetMutation = editor.asset ? editor.renameOnly ? { type: "rename", id: editor.asset.id, name: input.name } : { type: "update", id: editor.asset.id, input } : { type: "create", input };
-    const result = await run(operation, editorRevisionRef.current);
+    const result = await run(operation, editorRevisionRef.current, password, editorAssetsRef.current);
     if (!result) return;
     const saved = editor.asset ? result.assets.find((asset) => asset.id === editor.asset?.id) : result.assets.find((asset) => !assets.some((old) => old.id === asset.id));
     if (saved) { setSelectedId(saved.id); setDirectoryId(saved.input.parentId); }
-    showSaveSuccessToast(editor.asset ? "资产配置已保存。" : "资产已创建。");
+    showSaveSuccessToast("资产已保存成功");
     setEditor(null);
   };
   const actions: AssetActions = {
-    pending: mutation.isPending || !query.data,
+    pending: mutationPending || !query.data,
     onOpen, onEdit, onMove,
     onRefresh: () => { setMessage(null); void query.refetch(); },
     onDelete: (asset) => { setMessage(null); deleteRevisionRef.current = query.data?.revision; setDeleting(asset); },
@@ -120,8 +158,8 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenLocal,
       <ResizableHandle className="terminal-assets-resizer" />
       <ResizablePanel id="terminal-content" minSize="400px">{children(list)}</ResizablePanel>
     </ResizablePanelGroup>
-    {editor && <AssetEditor key={`${editor.asset?.id ?? "new"}-${editor.kind}-${Boolean(editor.renameOnly)}`} request={editor} profiles={profiles} pending={mutation.isPending} error={message} onClose={() => { setEditor(null); setMessage(null); }} onSave={onSave} />}
-    <ConfirmDialog open={Boolean(deleting)} contentClassName="terminal-dialog" title={`删除“${deleting?.input.name ?? ""}”？`} description={<>{deleting?.input.target.kind === "directory" ? `将删除此目录及其中 ${assetDescendants(assets, deleting.id).size - 1} 个子项。` : "将删除此资产配置。"}此操作无法撤销，已打开的终端会话不受影响。{message && <span className="terminal-asset-error" role="alert">{message}</span>}</>} pending={mutation.isPending} onOpenChange={(open) => !open && setDeleting(null)} onConfirm={async () => { if (deleting && await run({ type: "delete", id: deleting.id }, deleteRevisionRef.current)) setDeleting(null); }} />
+    {editor && query.data && <AssetEditor key={`${editor.asset?.id ?? "new"}-${editor.kind}-${Boolean(editor.renameOnly)}`} request={editor} profiles={profiles} library={query.data} onLibraryChange={onLibraryChange} pending={mutationPending} error={message} onClose={() => { setEditor(null); setMessage(null); }} onSave={onSave} />}
+    <ConfirmDialog open={Boolean(deleting)} contentClassName="terminal-dialog" title={`删除“${deleting?.input.name ?? ""}”？`} description={<>{deleting?.input.target.kind === "directory" ? `将删除此目录及其中 ${assetDescendants(assets, deleting.id).size - 1} 个子项。` : "将删除此资产配置。"}此操作无法撤销，已打开的终端会话不受影响。{message && <span className="terminal-asset-error" role="alert">{message}</span>}</>} pending={mutationPending} onOpenChange={(open) => !open && setDeleting(null)} onConfirm={async () => { if (deleting && await run({ type: "delete", id: deleting.id }, deleteRevisionRef.current)) setDeleting(null); }} />
     {targets && createPortal(<span>{assets.length} 个资产{selected ? ` · 已选择 ${selected.input.name}` : ""}</span>, targets.left)}
     {targets && selected && createPortal(<span>{assetKindLabels[selected.input.target.kind]}{selected.input.target.kind === "ssh" ? " · 尚未连接" : ""}</span>, targets.right)}
   </div>;

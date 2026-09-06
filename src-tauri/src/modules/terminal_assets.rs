@@ -11,6 +11,35 @@ use crate::error::{AppErrorDto, AppResult};
 pub const MAX_ASSETS: usize = 2048;
 pub const MAX_DEPTH: usize = 16;
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(
+    tag = "method",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SshAuthentication {
+    #[default]
+    None,
+    Password {
+        credential_id: Option<String>,
+    },
+    PrivateKey {
+        key_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SshPrivateKey {
+    pub id: String,
+    pub name: String,
+    pub file_name: String,
+    pub algorithm: String,
+    pub fingerprint: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(
     tag = "kind",
@@ -28,6 +57,10 @@ pub enum TerminalAssetTarget {
         host: String,
         port: u16,
         username: String,
+        #[serde(default)]
+        authentication: SshAuthentication,
+        #[serde(default)]
+        host_key_fingerprint: Option<String>,
     },
 }
 
@@ -56,6 +89,8 @@ pub struct TerminalAssetLibrary {
     pub schema_version: u32,
     pub revision: u32,
     pub assets: Vec<TerminalAsset>,
+    #[serde(default)]
+    pub private_keys: Vec<SshPrivateKey>,
 }
 
 impl Default for TerminalAssetLibrary {
@@ -64,6 +99,7 @@ impl Default for TerminalAssetLibrary {
             schema_version: 1,
             revision: 0,
             assets: Vec::new(),
+            private_keys: Vec::new(),
         }
     }
 }
@@ -95,18 +131,21 @@ pub enum TerminalAssetMutation {
     },
 }
 
-#[derive(Debug, Deserialize, Type)]
+#[derive(Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MutateTerminalAssetRequest {
     pub expected_revision: u32,
     pub mutation: TerminalAssetMutation,
+    /// Transient IPC input; only its DPAPI ciphertext is persisted.
+    #[serde(default)]
+    pub password: Option<String>,
 }
 
 fn invalid(message: &str) -> AppErrorDto {
     AppErrorDto::new("terminal.asset_invalid", message)
 }
 
-fn validate_input(input: &TerminalAssetInput) -> AppResult<()> {
+pub fn validate_input(input: &TerminalAssetInput) -> AppResult<()> {
     if input.name.trim().is_empty()
         || input.name.chars().count() > 80
         || input.name.chars().any(char::is_control)
@@ -135,6 +174,8 @@ fn validate_input(input: &TerminalAssetInput) -> AppResult<()> {
             host,
             port,
             username,
+            authentication,
+            host_key_fingerprint,
         } => {
             if *port == 0
                 || host.is_empty()
@@ -157,6 +198,23 @@ fn validate_input(input: &TerminalAssetInput) -> AppResult<()> {
             {
                 return Err(invalid("SSH 用户名无效").with_field("username"));
             }
+            if host_key_fingerprint.as_ref().is_some_and(|value| {
+                value.len() != 50
+                    || !value.starts_with("SHA256:")
+                    || !value[7..]
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"+/".contains(&byte))
+            }) {
+                return Err(invalid("主机指纹无效"));
+            }
+            let reference = match authentication {
+                SshAuthentication::None => None,
+                SshAuthentication::Password { credential_id } => credential_id.as_ref(),
+                SshAuthentication::PrivateKey { key_id } => Some(key_id),
+            };
+            if reference.is_some_and(|id| Uuid::parse_str(id).is_err()) {
+                return Err(invalid("SSH 凭据标识无效"));
+            }
         }
     }
     Ok(())
@@ -165,6 +223,27 @@ fn validate_input(input: &TerminalAssetInput) -> AppResult<()> {
 pub fn validate_library(library: &TerminalAssetLibrary) -> AppResult<()> {
     if library.schema_version != 1 || library.assets.len() > MAX_ASSETS {
         return Err(invalid("资产配置版本或数量无效（最多 2048 项）"));
+    }
+    if library.private_keys.len() > 128 {
+        return Err(invalid("最多保存 128 个私钥"));
+    }
+    let mut key_ids = HashSet::new();
+    let mut key_names = HashSet::new();
+    for key in &library.private_keys {
+        if Uuid::parse_str(&key.id).is_err()
+            || !key_ids.insert(&key.id)
+            || key.name.trim().is_empty()
+            || key.name.chars().count() > 80
+            || key.name.chars().any(char::is_control)
+            || !key_names.insert(key.name.trim().to_lowercase())
+            || key.file_name.len() > 255
+            || key.file_name.chars().any(char::is_control)
+            || key.algorithm.len() > 80
+            || key.fingerprint.len() > 128
+            || chrono::DateTime::parse_from_rfc3339(&key.updated_at).is_err()
+        {
+            return Err(invalid("私钥名称、标识或元数据无效（名称不能重复）"));
+        }
     }
     let by_id: HashMap<_, _> = library
         .assets
@@ -180,6 +259,14 @@ pub fn validate_library(library: &TerminalAssetLibrary) -> AppResult<()> {
             return Err(invalid("资产标识无效"));
         }
         validate_input(&asset.input)?;
+        if let TerminalAssetTarget::Ssh {
+            authentication: SshAuthentication::PrivateKey { key_id },
+            ..
+        } = &asset.input.target
+            && !key_ids.contains(key_id)
+        {
+            return Err(invalid("所选私钥不存在，请重新选择"));
+        }
         chrono::DateTime::parse_from_rfc3339(&asset.created_at)
             .map_err(|_| invalid("创建时间无效"))?;
         chrono::DateTime::parse_from_rfc3339(&asset.updated_at)
@@ -364,6 +451,7 @@ mod tests {
         apply_mutation(
             library,
             MutateTerminalAssetRequest {
+                password: None,
                 expected_revision: library.revision,
                 mutation,
             },
@@ -429,6 +517,8 @@ mod tests {
         );
         let mut ssh = input("远程", None);
         ssh.target = TerminalAssetTarget::Ssh {
+            authentication: Default::default(),
+            host_key_fingerprint: None,
             host: "example.test".into(),
             port: 22,
             username: "root".into(),
@@ -473,6 +563,7 @@ mod tests {
             apply_mutation(
                 &root,
                 MutateTerminalAssetRequest {
+                    password: None,
                     expected_revision: 0,
                     mutation: TerminalAssetMutation::Delete {
                         id: root.assets[0].id.clone()
@@ -581,6 +672,8 @@ mod tests {
         ] {
             let mut value = input("SSH", None);
             value.target = TerminalAssetTarget::Ssh {
+                authentication: Default::default(),
+                host_key_fingerprint: None,
                 host: host.into(),
                 port,
                 username: user.into(),

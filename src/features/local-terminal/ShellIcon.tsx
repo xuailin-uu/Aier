@@ -15,6 +15,7 @@ export function ShellIcon({ kind, className = "shell-icon" }: ShellIconProps) {
           <path d="m4.5 6 2 2-2 2M8 10h3.25" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
+    case "bash":
     case "cmd":
       return (
         <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true">

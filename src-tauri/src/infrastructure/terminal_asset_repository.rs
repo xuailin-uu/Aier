@@ -1,4 +1,21 @@
+use super::protection::{DataProtector, UserDataProtector};
+use crate::modules::terminal_assets::{
+    SshAuthentication, SshPrivateKey, TerminalAssetMutation, TerminalAssetTarget,
+};
+use crate::modules::terminal_connections::{PreparedAuthentication, PrivateKeyMutation};
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use zeroize::Zeroizing;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StoredAssets {
+    library: TerminalAssetLibrary,
+    // Ciphertext only. References are immutable and shared by cloned assets.
+    secrets: HashMap<String, Vec<u8>>,
+}
+
 use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
@@ -17,6 +34,7 @@ const MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub struct TerminalAssetRepository {
     directory: Arc<PathBuf>,
     lock: Arc<Mutex<()>>,
+    protector: Arc<dyn DataProtector>,
 }
 
 impl TerminalAssetRepository {
@@ -24,19 +42,193 @@ impl TerminalAssetRepository {
         Self {
             directory: Arc::new(app_data.join("terminal-assets")),
             lock: Arc::new(Mutex::new(())),
+            protector: Arc::new(UserDataProtector),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_protection(app_data: &Path) -> Self {
+        let mut repository = Self::new(app_data);
+        repository.protector = Arc::new(super::protection::TestDataProtector);
+        repository
     }
 
     pub fn list(&self) -> AppResult<TerminalAssetLibrary> {
         let _guard = self.lock.lock();
-        self.load()
+        Ok(self.load()?.library)
     }
 
-    pub fn mutate(&self, request: MutateTerminalAssetRequest) -> AppResult<TerminalAssetLibrary> {
+    pub fn mutate(
+        &self,
+        mut request: MutateTerminalAssetRequest,
+    ) -> AppResult<TerminalAssetLibrary> {
         let _guard = self.lock.lock();
-        let current = self.load()?;
-        let next = apply_mutation(&current, request)?;
-        let payload = serde_json::to_vec(&next).map_err(|_| storage_error())?;
+        let mut stored = self.load()?;
+        let password = request.password.take().map(Zeroizing::new);
+        if let Some(password) = password {
+            if password.is_empty() || password.len() > 4096 {
+                return Err(AppErrorDto::new(
+                    "ssh.password_invalid",
+                    "密码需为 1–4096 字节",
+                ));
+            }
+            let input = match &mut request.mutation {
+                TerminalAssetMutation::Create { input }
+                | TerminalAssetMutation::Update { input, .. } => input,
+                _ => {
+                    return Err(AppErrorDto::new(
+                        "ssh.password_invalid",
+                        "此操作不能修改密码",
+                    ));
+                }
+            };
+            let TerminalAssetTarget::Ssh {
+                authentication: SshAuthentication::Password { credential_id },
+                ..
+            } = &mut input.target
+            else {
+                return Err(AppErrorDto::new("ssh.password_invalid", "请先选择密码认证"));
+            };
+            let id = uuid::Uuid::new_v4().to_string();
+            stored
+                .secrets
+                .insert(id.clone(), self.protector.protect(password.as_bytes())?);
+            *credential_id = Some(id);
+        }
+        stored.library = apply_mutation(&stored.library, request)?;
+        for asset in &stored.library.assets {
+            if let TerminalAssetTarget::Ssh {
+                authentication: SshAuthentication::Password { credential_id },
+                ..
+            } = &asset.input.target
+                && credential_id
+                    .as_ref()
+                    .is_none_or(|id| !stored.secrets.contains_key(id))
+            {
+                return Err(AppErrorDto::new("ssh.password_required", "请输入 SSH 密码"));
+            }
+        }
+        self.commit(stored)
+    }
+
+    pub fn mutate_key(
+        &self,
+        request: PrivateKeyMutation,
+        imported: Option<(SshPrivateKey, Zeroizing<Vec<u8>>)>,
+    ) -> AppResult<TerminalAssetLibrary> {
+        let _guard = self.lock.lock();
+        let mut stored = self.load()?;
+        if stored.library.revision != request.expected_revision {
+            return Err(AppErrorDto::new(
+                "terminal.assets_conflict",
+                "私钥列表已更新，请刷新后重试",
+            ));
+        }
+        match request.operation.as_str() {
+            "save" => {
+                if let Some((key, plaintext)) = imported {
+                    stored
+                        .secrets
+                        .insert(key.id.clone(), self.protector.protect(&plaintext)?);
+                    if let Some(old) = stored
+                        .library
+                        .private_keys
+                        .iter_mut()
+                        .find(|old| old.id == key.id)
+                    {
+                        *old = key;
+                    } else {
+                        stored.library.private_keys.push(key);
+                    }
+                } else {
+                    let key = stored
+                        .library
+                        .private_keys
+                        .iter_mut()
+                        .find(|key| Some(&key.id) == request.id.as_ref())
+                        .ok_or_else(|| AppErrorDto::new("ssh.key_not_found", "私钥不存在"))?;
+                    key.name = request.name.trim().to_owned();
+                    key.updated_at = chrono::Utc::now().to_rfc3339();
+                }
+            }
+            "delete" => {
+                let id = request
+                    .id
+                    .as_ref()
+                    .ok_or_else(|| AppErrorDto::new("ssh.key_not_found", "私钥不存在"))?;
+                if stored.library.assets.iter().any(|asset| matches!(&asset.input.target, TerminalAssetTarget::Ssh { authentication: SshAuthentication::PrivateKey { key_id }, .. } if key_id == id)) {
+                    return Err(AppErrorDto::new("ssh.key_in_use", "私钥正被 SSH 资产使用，请先更换资产的认证方式"));
+                }
+                if !stored.library.private_keys.iter().any(|key| &key.id == id) {
+                    return Err(AppErrorDto::new("ssh.key_not_found", "私钥不存在"));
+                }
+                stored.library.private_keys.retain(|key| &key.id != id);
+            }
+            _ => return Err(AppErrorDto::new("ssh.key_invalid", "不支持的私钥操作")),
+        }
+        stored.library.revision = stored
+            .library
+            .revision
+            .checked_add(1)
+            .ok_or_else(storage_error)?;
+        validate_library(&stored.library)?;
+        self.commit(stored)
+    }
+
+    pub fn authentication(
+        &self,
+        authentication: &SshAuthentication,
+        password: Option<Zeroizing<String>>,
+    ) -> AppResult<PreparedAuthentication> {
+        let _guard = self.lock.lock();
+        let stored = self.load()?;
+        match authentication {
+            SshAuthentication::None => Ok(PreparedAuthentication::None),
+            SshAuthentication::Password { credential_id } => {
+                let password = if let Some(password) = password.filter(|value| !value.is_empty()) {
+                    password
+                } else {
+                    let bytes = self.protector.unprotect(
+                        stored
+                            .secrets
+                            .get(credential_id.as_deref().unwrap_or_default())
+                            .ok_or_else(|| {
+                                AppErrorDto::new("ssh.password_required", "请输入 SSH 密码")
+                            })?,
+                    )?;
+                    Zeroizing::new(String::from_utf8(bytes).map_err(|_| storage_error())?)
+                };
+                if password.len() > 4096 {
+                    return Err(AppErrorDto::new("ssh.password_invalid", "密码超过长度限制"));
+                }
+                Ok(PreparedAuthentication::Password(password))
+            }
+            SshAuthentication::PrivateKey { key_id } => {
+                if !stored
+                    .library
+                    .private_keys
+                    .iter()
+                    .any(|key| &key.id == key_id)
+                {
+                    return Err(AppErrorDto::new("ssh.key_not_found", "所选私钥不存在"));
+                }
+                let raw = Zeroizing::new(
+                    self.protector
+                        .unprotect(stored.secrets.get(key_id).ok_or_else(storage_error)?)?,
+                );
+                let text = std::str::from_utf8(&raw).map_err(|_| storage_error())?;
+                let key = russh::keys::decode_secret_key(text, None).map_err(|_| {
+                    AppErrorDto::new("ssh.key_invalid", "无法读取已保存私钥，请重新导入")
+                })?;
+                Ok(PreparedAuthentication::PrivateKey(Arc::new(key)))
+            }
+        }
+    }
+
+    fn commit(&self, mut stored: StoredAssets) -> AppResult<TerminalAssetLibrary> {
+        stored.secrets.retain(|id, _| stored.library.private_keys.iter().any(|key| &key.id == id) || stored.library.assets.iter().any(|asset| matches!(&asset.input.target, TerminalAssetTarget::Ssh { authentication: SshAuthentication::Password { credential_id: Some(reference) }, .. } if reference == id)));
+        let next = &stored.library;
+        let payload = serde_json::to_vec(&stored).map_err(|_| storage_error())?;
         if payload.len() as u64 > MAX_BYTES {
             return Err(AppErrorDto::new(
                 "terminal.assets_limit",
@@ -69,11 +261,11 @@ impl TerminalAssetRepository {
             let _ = fs::remove_file(&temporary);
             return Err(storage_error());
         }
-        Ok(next)
+        Ok(stored.library)
     }
 
-    fn load(&self) -> AppResult<TerminalAssetLibrary> {
-        let mut best: Option<TerminalAssetLibrary> = None;
+    fn load(&self) -> AppResult<StoredAssets> {
+        let mut best: Option<StoredAssets> = None;
         let mut present = false;
         for slot in 0..2 {
             let path = self.directory.join(format!("assets-{slot}.json"));
@@ -89,22 +281,29 @@ impl TerminalAssetRepository {
             {
                 continue;
             }
-            let Ok(value) = serde_json::from_slice::<TerminalAssetLibrary>(&payload) else {
+            let Ok(value) = serde_json::from_slice::<StoredAssets>(&payload).or_else(|_| {
+                serde_json::from_slice::<TerminalAssetLibrary>(&payload).map(|library| {
+                    StoredAssets {
+                        library,
+                        ..StoredAssets::default()
+                    }
+                })
+            }) else {
                 continue;
             };
-            if value.revision % 2 != slot || validate_library(&value).is_err() {
+            if value.library.revision % 2 != slot || validate_library(&value.library).is_err() {
                 continue;
             }
             if best
                 .as_ref()
-                .is_none_or(|old| value.revision > old.revision)
+                .is_none_or(|old| value.library.revision > old.library.revision)
             {
                 best = Some(value);
             }
         }
         match best {
             Some(value) => Ok(value),
-            None if !present => Ok(TerminalAssetLibrary::default()),
+            None if !present => Ok(StoredAssets::default()),
             None => Err(AppErrorDto::new(
                 "terminal.assets_corrupt",
                 "资产配置及备份均无法读取，请保留配置文件并恢复备份",
@@ -133,6 +332,7 @@ mod tests {
         name: &str,
     ) -> AppResult<TerminalAssetLibrary> {
         repository.mutate(MutateTerminalAssetRequest {
+            password: None,
             expected_revision: revision,
             mutation: TerminalAssetMutation::Create {
                 input: TerminalAssetInput {

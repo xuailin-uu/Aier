@@ -521,6 +521,6 @@ function PanelResizer({
 }
 
 function preferredShell(profiles: ShellProfile[]): ShellKind {
-  const order: ShellKind[] = ["powerShell7", "windowsPowerShell", "cmd", "wslDefault"];
+  const order: ShellKind[] = ["powerShell7", "windowsPowerShell", "cmd", "bash", "wslDefault"];
   return order.find((kind) => profiles.some((profile) => profile.kind === kind && profile.available)) ?? "powerShell7";
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-select-ssh-private-key-file"
+description = "Enables the select_ssh_private_key_file command without any pre-configured scope."
+commands.allow = ["select_ssh_private_key_file"]
+
+[[permission]]
+identifier = "deny-select-ssh-private-key-file"
+description = "Denies the select_ssh_private_key_file command without any pre-configured scope."
+commands.deny = ["select_ssh_private_key_file"]

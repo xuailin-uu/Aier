@@ -7,6 +7,7 @@ pub enum ShellKind {
     PowerShell7,
     WindowsPowerShell,
     Cmd,
+    Bash,
     WslDefault,
 }
 
@@ -16,6 +17,7 @@ impl ShellKind {
             Self::PowerShell7 => "powerShell7",
             Self::WindowsPowerShell => "windowsPowerShell",
             Self::Cmd => "cmd",
+            Self::Bash => "bash",
             Self::WslDefault => "wslDefault",
         }
     }

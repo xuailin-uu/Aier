@@ -771,6 +771,12 @@ impl FileBrowserService {
                 format!("'{}'", value.replace('\'', "''"))
             }
             ShellKind::Cmd => format!("\"{}\"", value.replace('"', "")),
+            ShellKind::Bash => format!(
+                "'{}'",
+                path.to_string_lossy()
+                    .replace('\\', "/")
+                    .replace('\'', "'\\''")
+            ),
             ShellKind::WslDefault => {
                 let converted = to_wsl_path(&value)?;
                 format!("'{}'", converted.replace('\'', "'\\''"))

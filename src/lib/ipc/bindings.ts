@@ -52,6 +52,14 @@ export const commands = {
 	listTerminalProfiles: () => typedError<ShellProfile[], AppErrorDto>(__TAURI_INVOKE("list_terminal_profiles")),
 	listTerminalAssets: () => typedError<TerminalAssetLibrary, AppErrorDto>(__TAURI_INVOKE("list_terminal_assets")),
 	mutateTerminalAsset: (request: MutateTerminalAssetRequest) => typedError<TerminalAssetLibrary, AppErrorDto>(__TAURI_INVOKE("mutate_terminal_asset", { request })),
+	testTerminalConnection: (request: TestTerminalConnectionRequest) => typedError<ConnectionTestResult, AppErrorDto>(__TAURI_INVOKE("test_terminal_connection", { request })),
+	cancelTerminalConnectionTest: (ownerId: string) => __TAURI_INVOKE<void>("cancel_terminal_connection_test", { ownerId }),
+	selectSshPrivateKeyFile: () => typedError<{
+	token: string,
+	fileName: string,
+} | null, AppErrorDto>(__TAURI_INVOKE("select_ssh_private_key_file")),
+	discardSshPrivateKeyFile: (token: string) => __TAURI_INVOKE<void>("discard_ssh_private_key_file", { token }),
+	mutateSshPrivateKey: (request: PrivateKeyMutation) => typedError<TerminalAssetLibrary, AppErrorDto>(__TAURI_INVOKE("mutate_ssh_private_key", { request })),
 	restoreTerminalWorkspace: () => typedError<{
 	schemaVersion: number,
 	activeTabId: string,
@@ -545,6 +553,8 @@ export type ConflictOwner = {
 	projectPath: string | null,
 };
 
+export type ConnectionTestResult = { status: "connected"; elapsedMs: number; fingerprint: string | null } | { status: "hostVerificationRequired"; fingerprint: string };
+
 export type CreateAiChatConversationRequest = {
 	title: string | null,
 	groupId: string | null,
@@ -971,6 +981,8 @@ export type MoveAiChatConversationRequest = {
 export type MutateTerminalAssetRequest = {
 	expectedRevision: number,
 	mutation: TerminalAssetMutation,
+	/**  Transient IPC input; only its DPAPI ciphertext is persisted. */
+	password?: string | null,
 };
 
 export type NetworkAdapterKind = "ethernet" | "wifi" | "virtual" | "tunnel" | "other";
@@ -1129,6 +1141,15 @@ export type PortProcessSummary = {
 	developmentProcesses: number,
 	reachableServices: number,
 	suspectedConflicts: number,
+};
+
+export type PrivateKeyMutation = {
+	expectedRevision: number,
+	operation: string,
+	id: string | null,
+	name: string,
+	fileToken: string | null,
+	passphrase: string | null,
 };
 
 export type ProbeState = "notApplicable" | "pending" | "reachable" | "unreachable";
@@ -1391,6 +1412,11 @@ export type SearchEverythingFilesRequest = {
 	offset?: number,
 };
 
+export type SelectedPrivateKeyFile = {
+	token: string,
+	fileName: string,
+};
+
 export type SemanticParameter = "thinkingEnabled" | "thinkingBudgetTokens" | "reasoningEffort" | "webSearchEnabled" | "webExtractorEnabled" | "codeInterpreterEnabled";
 
 export type ServiceCategory = "web" | "database" | "other";
@@ -1429,7 +1455,7 @@ export type ShellCapabilities = {
 	bracketedPaste: boolean,
 };
 
-export type ShellKind = "powerShell7" | "windowsPowerShell" | "cmd" | "wslDefault";
+export type ShellKind = "powerShell7" | "windowsPowerShell" | "cmd" | "bash" | "wslDefault";
 
 export type ShellPhase = "prompt" | "commandInput" | "running" | "finished";
 
@@ -1475,6 +1501,17 @@ export type SpeedTestSite = {
 	/**  Legacy path retained only to read existing custom site configurations. */
 	svgPath?: string,
 	builtIn: boolean,
+};
+
+export type SshAuthentication = { method: "none" } | { method: "password"; credentialId: string | null } | { method: "privateKey"; keyId: string };
+
+export type SshPrivateKey = {
+	id: string,
+	name: string,
+	fileName: string,
+	algorithm: string,
+	fingerprint: string,
+	updatedAt: string,
 };
 
 export type StartAiChatGenerationRequest = {
@@ -1544,11 +1581,12 @@ export type TerminalAssetLibrary = {
 	schemaVersion: number,
 	revision: number,
 	assets: TerminalAsset[],
+	privateKeys?: SshPrivateKey[],
 };
 
 export type TerminalAssetMutation = { type: "create"; input: TerminalAssetInput } | { type: "update"; id: string; input: TerminalAssetInput } | { type: "rename"; id: string; name: string } | { type: "clone"; id: string } | { type: "delete"; id: string };
 
-export type TerminalAssetTarget = { kind: "directory" } | { kind: "localTerminal"; shellKind: ShellKind; startingDirectory: string | null } | { kind: "ssh"; host: string; port: number; username: string };
+export type TerminalAssetTarget = { kind: "directory" } | { kind: "localTerminal"; shellKind: ShellKind; startingDirectory: string | null } | { kind: "ssh"; host: string; port: number; username: string; authentication?: SshAuthentication; hostKeyFingerprint?: string | null };
 
 export type TerminalPaneSnapshot = {
 	id: string,
@@ -1583,6 +1621,12 @@ export type TerminalWorkspaceSnapshot = {
 	activeTabId: string,
 	fileTreeWidth: number,
 	tabs: TerminalTabSnapshot[],
+};
+
+export type TestTerminalConnectionRequest = {
+	ownerId: string,
+	input: TerminalAssetInput,
+	password: string | null,
 };
 
 export type TestTranslationProviderRequest = {

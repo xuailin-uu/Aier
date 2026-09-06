@@ -27,11 +27,12 @@ describe("最近命令 LRU", () => {
     expect(current[0]?.command).toBe("Echo  value 24");
   });
 
-  it("PowerShell 7 与 Windows PowerShell 共享历史，CMD 与 WSL 相互隔离", () => {
+  it("PowerShell 7 与 Windows PowerShell 共享历史，CMD、Bash 与 WSL 相互隔离", () => {
     const commands: RecentTerminalCommand[] = [
       { id: "pwsh", shellKind: "powerShell7", command: "Get-Date", usedAt: "3" },
       { id: "powershell", shellKind: "windowsPowerShell", command: "Get-Item", usedAt: "2" },
       { id: "cmd", shellKind: "cmd", command: "dir", usedAt: "1" },
+      { id: "bash", shellKind: "bash", command: "ls", usedAt: "0" },
       { id: "wsl", shellKind: "wslDefault", command: "ls", usedAt: "0" },
     ];
 
@@ -39,6 +40,7 @@ describe("最近命令 LRU", () => {
       "pwsh",
       "powershell",
     ]);
+    expect(recentCommandsForShell(commands, "bash").map((item) => item.id)).toEqual(["bash"]);
     expect(recentCommandsForShell(commands, "cmd").map((item) => item.id)).toEqual(["cmd"]);
     expect(recentCommandsForShell(commands, "wslDefault").map((item) => item.id)).toEqual(["wsl"]);
   });

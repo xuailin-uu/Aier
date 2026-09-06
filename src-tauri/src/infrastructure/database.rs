@@ -612,6 +612,7 @@ fn history_group_storage_key(shell_kind: ShellKind) -> &'static str {
     match shell_kind {
         ShellKind::PowerShell7 | ShellKind::WindowsPowerShell => "powershell",
         ShellKind::Cmd => "cmd",
+        ShellKind::Bash => "bash",
         ShellKind::WslDefault => "wslDefault",
     }
 }
@@ -625,6 +626,7 @@ fn parse_shell_kind(value: &str) -> AppResult<ShellKind> {
         "powerShell7" => Ok(ShellKind::PowerShell7),
         "windowsPowerShell" => Ok(ShellKind::WindowsPowerShell),
         "cmd" => Ok(ShellKind::Cmd),
+        "bash" => Ok(ShellKind::Bash),
         "wslDefault" => Ok(ShellKind::WslDefault),
         _ => Err(AppErrorDto::new("storage.invalid_data", "Shell 类型无效")),
     }

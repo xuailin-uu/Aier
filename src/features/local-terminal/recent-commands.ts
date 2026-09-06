@@ -1,12 +1,14 @@
 import type { RecentTerminalCommand, ShellKind } from "../../lib/ipc/bindings";
 
-export type TerminalHistoryGroup = "powershell" | "cmd" | "wsl";
+export type TerminalHistoryGroup = "powershell" | "cmd" | "wsl" | "bash";
 
 export function terminalHistoryGroup(shellKind: ShellKind): TerminalHistoryGroup {
   switch (shellKind) {
     case "powerShell7":
     case "windowsPowerShell":
       return "powershell";
+    case "bash":
+      return "bash";
     case "cmd":
       return "cmd";
     case "wslDefault":
@@ -38,6 +40,7 @@ export function updateRecentCommands(
   ];
   const counts: Record<TerminalHistoryGroup, number> = {
     powershell: 0,
+    bash: 0,
     cmd: 0,
     wsl: 0,
   };
