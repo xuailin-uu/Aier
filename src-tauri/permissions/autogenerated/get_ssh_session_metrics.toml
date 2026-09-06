@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-ssh-session-metrics"
+description = "Enables the get_ssh_session_metrics command without any pre-configured scope."
+commands.allow = ["get_ssh_session_metrics"]
+
+[[permission]]
+identifier = "deny-get-ssh-session-metrics"
+description = "Denies the get_ssh_session_metrics command without any pre-configured scope."
+commands.deny = ["get_ssh_session_metrics"]

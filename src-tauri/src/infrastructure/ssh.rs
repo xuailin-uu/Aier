@@ -15,6 +15,7 @@ use russh::{
 };
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     future::Future,
     net::Shutdown,
     path::{Path, PathBuf},
@@ -82,6 +83,41 @@ const MAX_REMOTE_TRANSFER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_REMOTE_TRANSFER_DEPTH: usize = 64;
 const MAX_SCP_LINE_BYTES: usize = 4096;
 const MAX_REMOTE_TEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const REMOTE_METRICS_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_REMOTE_METRICS_OUTPUT_BYTES: usize = 16 * 1024;
+const REMOTE_METRICS_COMMAND: &str = r#"export LC_ALL=C
+os_version=""
+if [ -r /etc/os-release ]; then
+  os_version=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | head -n 1 | tr -d '"')
+fi
+if [ -z "$os_version" ]; then os_version=$(uname -sr 2>/dev/null); fi
+cpu_cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
+if [ -z "$cpu_cores" ]; then cpu_cores=$(nproc 2>/dev/null); fi
+if [ -z "$cpu_cores" ]; then cpu_cores=$(sysctl -n hw.ncpu 2>/dev/null); fi
+uptime_seconds=$(awk '{ printf "%.0f", $1 }' /proc/uptime 2>/dev/null)
+cpu_sample() {
+  awk '/^cpu[[:space:]]/ { total=0; for (i=2; i<=NF; i++) total += $i; idle=$5+$6; printf "%.0f %.0f", total, idle; exit }' /proc/stat 2>/dev/null
+}
+cpu_sample_a=$(cpu_sample)
+if [ -n "$cpu_sample_a" ]; then sleep 0.2 2>/dev/null; fi
+cpu_sample_b=$(cpu_sample)
+memory=$(awk '
+  /^MemTotal:/ { total=$2*1024 }
+  /^MemFree:/ { free=$2*1024 }
+  /^MemAvailable:/ { available=$2*1024 }
+  /^Buffers:/ { buffers=$2*1024 }
+  /^Cached:/ { cached=$2*1024 }
+  END { if (total>0) { if (available<=0) available=free+buffers+cached; used=total-available; if (used<0) used=0; printf "%.0f %.0f", used, total } }
+' /proc/meminfo 2>/dev/null)
+disk=$(df -Pk / 2>/dev/null | awk 'NR>1 { used=$3*1024; total=$2*1024 } END { if (total>0) printf "%.0f %.0f", used, total }')
+printf 'systemVersion=%s\n' "$(printf '%s' "$os_version" | tr '\t\r\n' '   ')"
+printf 'cpuCores=%s\n' "$cpu_cores"
+printf 'uptimeSeconds=%s\n' "$uptime_seconds"
+printf 'cpuSampleA=%s\n' "$cpu_sample_a"
+printf 'cpuSampleB=%s\n' "$cpu_sample_b"
+printf 'memory=%s\n' "$memory"
+printf 'disk=%s\n' "$disk"
+"#;
 
 pub fn cancelled() -> AppErrorDto {
     AppErrorDto::new("connection.cancelled", "连接测试已取消")
@@ -2332,6 +2368,214 @@ pub(crate) async fn execute_remote_command(
     }
 }
 
+#[derive(Default)]
+pub(crate) struct RemoteSystemMetrics {
+    pub(crate) uptime_seconds: Option<u64>,
+    pub(crate) system_version: Option<String>,
+    pub(crate) cpu_cores: Option<u32>,
+    pub(crate) cpu_usage_percent: Option<f32>,
+    pub(crate) memory: Option<(u64, u64)>,
+    pub(crate) disk: Option<(u64, u64)>,
+}
+
+pub(crate) async fn collect_remote_system_metrics(
+    session: &SharedSshSession,
+    cancellation: &CancellationToken,
+) -> AppResult<RemoteSystemMetrics> {
+    let output = collect_remote_command_output(
+        session,
+        REMOTE_METRICS_COMMAND,
+        cancellation,
+        REMOTE_METRICS_TIMEOUT,
+        MAX_REMOTE_METRICS_OUTPUT_BYTES,
+    )
+    .await?;
+    Ok(parse_remote_system_metrics(&output))
+}
+
+async fn collect_remote_command_output(
+    session: &SharedSshSession,
+    command: &str,
+    cancellation: &CancellationToken,
+    timeout: Duration,
+    max_output_bytes: usize,
+) -> AppResult<String> {
+    if command.is_empty()
+        || command.len() > 16 * 1024
+        || command.chars().any(|value| value == '\0')
+        || max_output_bytes == 0
+    {
+        return Err(AppErrorDto::new("ssh.command_invalid", "远程指标命令无效"));
+    }
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut channel = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => {
+            return Err(AppErrorDto::new("terminal.closed", "SSH 终端会话已关闭"));
+        }
+        result = tokio::time::timeout_at(deadline, session.channel_open_session()) => {
+            result
+                .map_err(|_| AppErrorDto::new("ssh.metrics_timeout", "读取远程系统状态超时"))?
+                .map_err(|_| AppErrorDto::new("ssh.exec_unavailable", "服务器拒绝创建远程指标通道"))?
+        }
+    };
+    let exec_result = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => {
+            let _ = channel.close().await;
+            return Err(AppErrorDto::new("terminal.closed", "SSH 终端会话已关闭"));
+        }
+        result = tokio::time::timeout_at(deadline, channel.exec(true, command.as_bytes())) => result,
+    };
+    let exec_result = match exec_result {
+        Ok(result) => result
+            .map_err(|_| AppErrorDto::new("ssh.exec_unavailable", "服务器拒绝执行远程指标命令")),
+        Err(_) => Err(AppErrorDto::new(
+            "ssh.metrics_timeout",
+            "读取远程系统状态超时",
+        )),
+    };
+    if let Err(error) = exec_result {
+        let _ = channel.close().await;
+        return Err(error);
+    }
+    if let Err(error) = wait_for_channel_success(
+        &mut channel,
+        deadline,
+        cancellation,
+        AppErrorDto::new("ssh.exec_unavailable", "服务器拒绝执行远程指标命令"),
+    )
+    .await
+    {
+        let _ = channel.close().await;
+        if cancellation.is_cancelled() {
+            return Err(AppErrorDto::new("terminal.closed", "SSH 终端会话已关闭"));
+        }
+        return Err(error);
+    }
+    let _ = tokio::time::timeout_at(deadline, channel.eof()).await;
+
+    let mut exit_status = None;
+    let mut output = Vec::new();
+    let mut output_bytes = 0_usize;
+    loop {
+        let message = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => {
+                let _ = channel.close().await;
+                return Err(AppErrorDto::new("terminal.closed", "SSH 终端会话已关闭"));
+            }
+            result = tokio::time::timeout_at(deadline, channel.wait()) => {
+                match result {
+                    Ok(message) => message,
+                    Err(_) => {
+                        let _ = channel.close().await;
+                        return Err(AppErrorDto::new("ssh.metrics_timeout", "读取远程系统状态超时"));
+                    }
+                }
+            }
+        };
+        match message {
+            Some(ChannelMsg::Data { data }) => {
+                output_bytes = output_bytes.saturating_add(data.len());
+                if output_bytes > max_output_bytes {
+                    let _ = channel.close().await;
+                    return Err(AppErrorDto::new(
+                        "ssh.metrics_output_limit",
+                        "远程系统状态输出超过限制",
+                    ));
+                }
+                output.extend_from_slice(&data);
+            }
+            Some(ChannelMsg::ExtendedData { data, .. }) => {
+                output_bytes = output_bytes.saturating_add(data.len());
+                if output_bytes > max_output_bytes {
+                    let _ = channel.close().await;
+                    return Err(AppErrorDto::new(
+                        "ssh.metrics_output_limit",
+                        "远程系统状态输出超过限制",
+                    ));
+                }
+            }
+            Some(ChannelMsg::ExitStatus {
+                exit_status: status,
+            }) => exit_status = Some(status),
+            Some(ChannelMsg::Eof | ChannelMsg::Close) | None => break,
+            Some(_) => {}
+        }
+    }
+    if exit_status != Some(0) {
+        return Err(AppErrorDto::new(
+            "ssh.metrics_failed",
+            "远程系统状态命令执行失败",
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output).into_owned())
+}
+
+fn parse_remote_system_metrics(output: &str) -> RemoteSystemMetrics {
+    let values = output
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .collect::<HashMap<_, _>>();
+    let cpu_usage_percent = values
+        .get("cpuSampleA")
+        .and_then(|value| parse_metric_pair(value))
+        .zip(
+            values
+                .get("cpuSampleB")
+                .and_then(|value| parse_metric_pair(value)),
+        )
+        .and_then(|(first, second)| {
+            let total = second.0.checked_sub(first.0)?;
+            let idle = second.1.checked_sub(first.1)?;
+            if total == 0 || idle > total {
+                return None;
+            }
+            Some(((total - idle) as f64 * 100.0 / total as f64) as f32)
+        });
+    RemoteSystemMetrics {
+        uptime_seconds: values
+            .get("uptimeSeconds")
+            .and_then(|value| value.trim().parse().ok()),
+        system_version: values
+            .get("systemVersion")
+            .and_then(|value| bounded_metric_text(value)),
+        cpu_cores: values
+            .get("cpuCores")
+            .and_then(|value| value.trim().parse().ok())
+            .filter(|value| (1..=262_144).contains(value)),
+        cpu_usage_percent,
+        memory: values
+            .get("memory")
+            .and_then(|value| parse_metric_capacity(value)),
+        disk: values
+            .get("disk")
+            .and_then(|value| parse_metric_capacity(value)),
+    }
+}
+
+fn parse_metric_pair(value: &str) -> Option<(u64, u64)> {
+    let mut values = value.split_whitespace();
+    let first = values.next()?.parse().ok()?;
+    let second = values.next()?.parse().ok()?;
+    values.next().is_none().then_some((first, second))
+}
+
+fn parse_metric_capacity(value: &str) -> Option<(u64, u64)> {
+    let (used, total) = parse_metric_pair(value)?;
+    (total > 0 && used <= total).then_some((used, total))
+}
+
+fn bounded_metric_text(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.chars().any(char::is_control) {
+        return None;
+    }
+    let value = value.chars().take(160).collect::<String>();
+    (!value.is_empty()).then_some(value)
+}
+
 pub(crate) async fn scp_download_entry(
     session: &SharedSshSession,
     remote_path: &str,
@@ -3185,6 +3429,45 @@ mod tests {
         assert_eq!(attributes.group_id, Some(100));
         assert_eq!(attributes.permissions, Some(0o100750));
         assert_eq!(attributes.modified_at, Some(1_700_000_100));
+    }
+
+    #[test]
+    fn remote_metrics_parser_calculates_usage_and_capacities() {
+        let metrics = parse_remote_system_metrics(
+            "systemVersion=Ubuntu 24.04.3 LTS\n\
+             cpuCores=16\n\
+             uptimeSeconds=93784\n\
+             cpuSampleA=1000 200\n\
+             cpuSampleB=1200 250\n\
+             memory=6442450944 17179869184\n\
+             disk=107374182400 214748364800\n",
+        );
+        assert_eq!(
+            metrics.system_version.as_deref(),
+            Some("Ubuntu 24.04.3 LTS")
+        );
+        assert_eq!(metrics.cpu_cores, Some(16));
+        assert_eq!(metrics.uptime_seconds, Some(93_784));
+        assert_eq!(metrics.cpu_usage_percent, Some(75.0));
+        assert_eq!(metrics.memory, Some((6_442_450_944, 17_179_869_184)));
+        assert_eq!(metrics.disk, Some((107_374_182_400, 214_748_364_800)));
+    }
+
+    #[test]
+    fn remote_metrics_parser_rejects_invalid_or_unbounded_values() {
+        let metrics = parse_remote_system_metrics(
+            "systemVersion=\u{1b}[31mLinux\n\
+             cpuCores=0\n\
+             cpuSampleA=100 90\n\
+             cpuSampleB=110 120\n\
+             memory=12 10\n\
+             disk=0 0\n",
+        );
+        assert_eq!(metrics.system_version, None);
+        assert_eq!(metrics.cpu_cores, None);
+        assert_eq!(metrics.cpu_usage_percent, None);
+        assert_eq!(metrics.memory, None);
+        assert_eq!(metrics.disk, None);
     }
 
     #[tokio::test]

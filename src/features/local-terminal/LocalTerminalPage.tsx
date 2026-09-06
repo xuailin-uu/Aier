@@ -9,7 +9,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
   ChevronDown,
@@ -52,6 +52,7 @@ import { beginLayoutDrag } from "../../lib/layout-drag";
 import { FileTree, FileTreeLoadingPlaceholder } from "./FileTree";
 import { commandData, errorMessage } from "./ipc";
 import { ShellIcon } from "./ShellIcon";
+import { SshSessionStatus } from "./SshSessionStatus";
 import type { TextEditorOpenRequest } from "./TextEditorDialog";
 import { TextPromptDialog } from "./TerminalDialogs";
 import type { PaneSessionState } from "./TerminalPane";
@@ -82,6 +83,7 @@ export function LocalTerminalPage() {
   const hydrated = useTerminalWorkspaceStore((state) => state.hydrated);
   const hydrate = useTerminalWorkspaceStore((state) => state.hydrate);
   const dispatch = useTerminalWorkspaceStore((state) => state.dispatch);
+  const queryClient = useQueryClient();
   const profilesQuery = useQuery({
     queryKey: ["terminal-profiles"],
     queryFn: () => commandData(commands.listTerminalProfiles()),
@@ -101,9 +103,18 @@ export function LocalTerminalPage() {
   const [fileTreeVisible, setFileTreeVisible] = useState(true);
   const [startedTabs, setStartedTabs] = useState<Set<string>>(() => new Set());
   const [sessions, setSessions] = useState<Map<string, PaneSessionState>>(() => new Map());
+  const sessionsRef = useRef(sessions);
+  const [openedFileTreePanes, setOpenedFileTreePanes] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [cwdRevision, setCwdRevision] = useState<Map<string, number>>(() => new Map());
-  const [fileTreeRevision, setFileTreeRevision] = useState(0);
-  const [editorRequest, setEditorRequest] = useState<TextEditorOpenRequest | null>(null);
+  const [fileTreeRevisions, setFileTreeRevisions] = useState<Map<string, number>>(
+    () => new Map(),
+  );
+  const [editorRequest, setEditorRequest] = useState<{
+    paneId: string;
+    request: TextEditorOpenRequest;
+  } | null>(null);
   const editorRequestIdRef = useRef(0);
 
   const profiles = profilesQuery.data ?? [];
@@ -112,6 +123,19 @@ export function LocalTerminalPage() {
   const activePane = activeTab?.panes.find((pane) => pane.id === activeTab.activePaneId) ?? activeTab?.panes[0];
   const currentSession = activePane ? sessions.get(activePane.id) ?? null : null;
   const activePaneIsRemote = Boolean(activePane?.terminalAssetId);
+  const panesById = useMemo(
+    () => new Map(workspace.tabs.flatMap((tab) => tab.panes.map((pane) => [pane.id, pane] as const))),
+    [workspace.tabs],
+  );
+  const retainedFileTreePaneIds = useMemo(() => {
+    const paneIds = [...openedFileTreePanes].filter(
+      (paneId) => sessions.has(paneId) && panesById.has(paneId),
+    );
+    if (activePane && currentSession && !paneIds.includes(activePane.id)) {
+      paneIds.push(activePane.id);
+    }
+    return paneIds;
+  }, [activePane, currentSession, openedFileTreePanes, panesById, sessions]);
 
   useEffect(() => {
     if (hydrated || profilesQuery.isPending || restoreQuery.isPending) return;
@@ -151,37 +175,72 @@ export function LocalTerminalPage() {
   }, [hydrated, temporaryMode, workspace]);
 
   useEffect(() => {
-    const existing = new Set(workspace.tabs.map((tab) => tab.id));
-    setStartedTabs((current) => new Set([...current].filter((id) => existing.has(id))));
+    const existingTabs = new Set(workspace.tabs.map((tab) => tab.id));
+    const existingPanes = new Set(workspace.tabs.flatMap((tab) => tab.panes.map((pane) => pane.id)));
+    setStartedTabs((current) => new Set([...current].filter((id) => existingTabs.has(id))));
+    setOpenedFileTreePanes(
+      (current) => new Set([...current].filter((id) => existingPanes.has(id))),
+    );
   }, [workspace.tabs]);
 
-  const scopeQuery = useQuery({
-    queryKey: [
-      "directory-scope",
-      currentSession?.sessionId,
-      activePaneIsRemote,
-      activePane ? cwdRevision.get(activePane.id) ?? 0 : 0,
-    ],
-    queryFn: () =>
-      commandData(
-        activePaneIsRemote
-          ? commands.openRemoteDirectoryScope({ sessionId: currentSession?.sessionId ?? "" })
-          : commands.openDirectoryScope({ sessionId: currentSession?.sessionId ?? "" }),
-      ),
-    enabled: Boolean(currentSession && activePane),
-    gcTime: 0,
-  });
+  useEffect(() => {
+    if (!activePane || !currentSession) return;
+    setOpenedFileTreePanes((current) => {
+      if (current.has(activePane.id)) return current;
+      return new Set(current).add(activePane.id);
+    });
+  }, [activePane, currentSession]);
+
+  const clearSessionQueries = useCallback(
+    (sessionId: string) => {
+      queryClient.removeQueries({ queryKey: ["directory-scope", sessionId] });
+      queryClient.removeQueries({ queryKey: ["ssh-session-metrics", sessionId], exact: true });
+    },
+    [queryClient],
+  );
+
+  useEffect(
+    () => () => {
+      for (const session of sessionsRef.current.values()) {
+        clearSessionQueries(session.sessionId);
+      }
+    },
+    [clearSessionQueries],
+  );
 
   const onSessionReady = useCallback(
     (paneId: string, sessionId: string | null, capabilities: ShellCapabilities | null) => {
-      setSessions((current) => {
-        const next = new Map(current);
-        if (sessionId && capabilities) next.set(paneId, { sessionId, capabilities });
-        else next.delete(paneId);
-        return next;
-      });
+      const previous = sessionsRef.current.get(paneId);
+      const next = new Map(sessionsRef.current);
+      if (sessionId && capabilities) next.set(paneId, { sessionId, capabilities });
+      else next.delete(paneId);
+      sessionsRef.current = next;
+      setSessions(next);
+      if (previous && previous.sessionId !== sessionId) {
+        clearSessionQueries(previous.sessionId);
+      }
+      if (!sessionId) {
+        setOpenedFileTreePanes((current) => {
+          if (!current.has(paneId)) return current;
+          const remaining = new Set(current);
+          remaining.delete(paneId);
+          return remaining;
+        });
+        setCwdRevision((current) => {
+          if (!current.has(paneId)) return current;
+          const remaining = new Map(current);
+          remaining.delete(paneId);
+          return remaining;
+        });
+        setFileTreeRevisions((current) => {
+          if (!current.has(paneId)) return current;
+          const remaining = new Map(current);
+          remaining.delete(paneId);
+          return remaining;
+        });
+      }
     },
-    [],
+    [clearSessionQueries],
   );
   const onPaneCwdChange = useCallback(
     (paneId: string, cwd: string | null) => {
@@ -193,10 +252,16 @@ export function LocalTerminalPage() {
     [dispatch],
   );
   const ignoreFileTaskEvent = useCallback(() => undefined, []);
-  const openTextEditor = useCallback((entry: DirectoryEntry, remoteSessionId?: string) => {
-    editorRequestIdRef.current += 1;
-    setEditorRequest({ id: editorRequestIdRef.current, entry, remoteSessionId });
-  }, []);
+  const openTextEditor = useCallback(
+    (paneId: string, entry: DirectoryEntry, remoteSessionId?: string) => {
+      editorRequestIdRef.current += 1;
+      setEditorRequest({
+        paneId,
+        request: { id: editorRequestIdRef.current, entry, remoteSessionId },
+      });
+    },
+    [],
+  );
 
   const openAsset = (asset: TerminalAsset) => {
     const target = asset.input.target;
@@ -411,34 +476,42 @@ export function LocalTerminalPage() {
           })}
         </main>
         {fileTreeVisible && !overviewOpen && (
-          <>
-            <PanelResizer
-              label="调整文件树宽度"
-              onMove={(delta) => dispatch({ type: "setFileTreeWidth", width: workspace.fileTreeWidth - delta })}
-            />
-            <div className="file-tree-panel" style={{ width: workspace.fileTreeWidth }}>
-              {currentSession && activePane && scopeQuery.data ? (
-                <FileTree
-                  key={scopeQuery.data.initialRef}
-                  scope={scopeQuery.data}
-                  sessionId={currentSession.sessionId}
-                  capabilities={currentSession.capabilities}
-                  refreshRevision={fileTreeRevision}
-                  onOpenEditor={openTextEditor}
-                  onTaskEvent={ignoreFileTaskEvent}
-                />
-              ) : currentSession && activePane && scopeQuery.isPending ? (
-                <FileTreeLoadingPlaceholder />
-              ) : (
-                <div className="file-tree-placeholder">
-                  <Files size={20} />
-                  <strong>{scopeQuery.isError ? (activePaneIsRemote ? "远程目录不可用" : "目录不可用") : "等待终端目录"}</strong>
-                  <span>{scopeQuery.isError ? errorMessage(scopeQuery.error) : "Shell 启动后会加载活动窗格目录"}</span>
-                </div>
-              )}
-            </div>
-          </>
+          <PanelResizer
+            label="调整文件树宽度"
+            onMove={(delta) => dispatch({ type: "setFileTreeWidth", width: workspace.fileTreeWidth - delta })}
+          />
         )}
+        <div
+          className="file-tree-panel"
+          hidden={!fileTreeVisible || overviewOpen}
+          style={{ width: workspace.fileTreeWidth }}
+        >
+          {retainedFileTreePaneIds.map((paneId) => {
+            const pane = panesById.get(paneId);
+            const session = sessions.get(paneId);
+            if (!pane || !session) return null;
+            return (
+              <SessionFileTree
+                key={`${paneId}:${session.sessionId}`}
+                paneId={paneId}
+                remote={Boolean(pane.terminalAssetId)}
+                session={session}
+                cwdRevision={cwdRevision.get(paneId) ?? 0}
+                refreshRevision={fileTreeRevisions.get(paneId) ?? 0}
+                visible={paneId === activePane?.id}
+                onOpenEditor={openTextEditor}
+                onTaskEvent={ignoreFileTaskEvent}
+              />
+            );
+          })}
+          {activePane && !currentSession && (
+            <div className="file-tree-placeholder">
+              <Files size={20} />
+              <strong>等待终端目录</strong>
+              <span>Shell 启动后会加载活动窗格目录</span>
+            </div>
+          )}
+        </div>
       </div>
 
       <TextPromptDialog
@@ -453,11 +526,18 @@ export function LocalTerminalPage() {
           if (tab) dispatch({ type: "renameTab", tabId: tab.id, title });
         }}
       />
+      {!overviewOpen && activePaneIsRemote && currentSession && (
+        <SshSessionStatus sessionId={currentSession.sessionId} />
+      )}
       {editorRequest && (
         <Suspense fallback={null}>
           <TextEditorDialog
-            request={editorRequest}
-            onSaved={() => setFileTreeRevision((current) => current + 1)}
+            request={editorRequest.request}
+            onSaved={() => setFileTreeRevisions((current) =>
+              new Map(current).set(
+                editorRequest.paneId,
+                (current.get(editorRequest.paneId) ?? 0) + 1,
+              ))}
           />
         </Suspense>
       )}
@@ -466,6 +546,76 @@ export function LocalTerminalPage() {
     </TerminalAssets>
   );
 }
+
+type SessionFileTreeProps = {
+  paneId: string;
+  remote: boolean;
+  session: PaneSessionState;
+  cwdRevision: number;
+  refreshRevision: number;
+  visible: boolean;
+  onOpenEditor: (paneId: string, entry: DirectoryEntry, remoteSessionId?: string) => void;
+  onTaskEvent: () => void;
+};
+
+const SessionFileTree = memo(function SessionFileTree({
+  paneId,
+  remote,
+  session,
+  cwdRevision,
+  refreshRevision,
+  visible,
+  onOpenEditor,
+  onTaskEvent,
+}: SessionFileTreeProps) {
+  const handledCwdRevisionRef = useRef(cwdRevision);
+  const scopeQuery = useQuery({
+    queryKey: ["directory-scope", session.sessionId],
+    queryFn: () =>
+      commandData(
+        remote
+          ? commands.openRemoteDirectoryScope({ sessionId: session.sessionId })
+          : commands.openDirectoryScope({ sessionId: session.sessionId }),
+      ),
+    gcTime: Infinity,
+    staleTime: Infinity,
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const refetchScope = scopeQuery.refetch;
+
+  useEffect(() => {
+    if (handledCwdRevisionRef.current === cwdRevision) return;
+    handledCwdRevisionRef.current = cwdRevision;
+    void refetchScope();
+  }, [cwdRevision, refetchScope]);
+
+  return (
+    <div className="terminal-file-tree-session" hidden={!visible} aria-hidden={!visible}>
+      {scopeQuery.data ? (
+        <FileTree
+          key={`${scopeQuery.data.id}:${scopeQuery.data.initialRef}`}
+          scope={scopeQuery.data}
+          sessionId={session.sessionId}
+          capabilities={session.capabilities}
+          refreshRevision={refreshRevision}
+          onOpenEditor={(entry, remoteSessionId) =>
+            onOpenEditor(paneId, entry, remoteSessionId)}
+          onTaskEvent={onTaskEvent}
+        />
+      ) : scopeQuery.isPending ? (
+        <FileTreeLoadingPlaceholder />
+      ) : (
+        <div className="file-tree-placeholder">
+          <Files size={20} />
+          <strong>{remote ? "远程目录不可用" : "目录不可用"}</strong>
+          <span>{errorMessage(scopeQuery.error)}</span>
+        </div>
+      )}
+    </div>
+  );
+});
 
 
 type TerminalTabViewProps = {

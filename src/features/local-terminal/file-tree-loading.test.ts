@@ -40,4 +40,19 @@ describe("终端文件树加载过渡", () => {
       /\.file-tree__skeleton-row \.ant-skeleton-input,[^}]*max-width: 100%;[^}]*height: 0\.75rem;/s,
     );
   });
+
+  it("切换终端标签时保留会话级目录范围与文件树状态", () => {
+    expect(localTerminalPageSource).toContain(
+      "const SessionFileTree = memo(function SessionFileTree",
+    );
+    expect(localTerminalPageSource).toContain('queryKey: ["directory-scope", session.sessionId]');
+    expect(localTerminalPageSource).toContain("gcTime: Infinity");
+    expect(localTerminalPageSource).toContain("staleTime: Infinity");
+    expect(localTerminalPageSource).toContain("refetchOnMount: false");
+    expect(localTerminalPageSource).toContain('hidden={!visible} aria-hidden={!visible}');
+    expect(localTerminalPageSource).not.toContain("gcTime: 0");
+    expect(appStyles).toMatch(
+      /\.terminal-file-tree-session\[hidden\] \{[^}]*display: none;/s,
+    );
+  });
 });

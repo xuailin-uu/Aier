@@ -9,9 +9,9 @@ use crate::{
         RemoteEntryOperationRequest, RemoteFileOperationResult, RemoteReadTextFileRequest,
         RemoteRenameEntryRequest, RemoteSaveTextFileRequest, RemoteTransferEntryRequest,
         RemoteUploadRequest, ResizeTerminalSessionRequest, SaveTextFileResponse, ShellCapabilities,
-        StartTerminalSessionRequest, StartTerminalSessionResponse, TerminalRendererTraits,
-        TerminalSessionRequest, TerminalStreamEvent, TerminalStreamPayload, TextFileContent,
-        WriteTerminalInputRequest,
+        SshSessionMetrics, StartTerminalSessionRequest, StartTerminalSessionResponse,
+        TerminalRendererTraits, TerminalSessionRequest, TerminalStreamEvent, TerminalStreamPayload,
+        TextFileContent, WriteTerminalInputRequest,
     },
     error::{AppErrorDto, AppResult},
     infrastructure::{ssh, terminal_asset_repository::TerminalAssetRepository},
@@ -41,7 +41,7 @@ use std::{
 };
 use tauri::ipc::Channel;
 use tokio::{
-    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError, mpsc},
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
@@ -86,6 +86,9 @@ struct SshTerminalSession {
     channel_connected: AtomicBool,
     output_flow: OutputFlowControl,
     ssh_session: ssh::SharedSshSession,
+    username: String,
+    host: String,
+    port: u16,
     remote_files: Option<ssh::SharedSshRemoteFiles>,
     cwd: RwLock<Option<String>>,
     cwd_synchronized: bool,
@@ -240,6 +243,55 @@ impl TerminalConnectionService {
             .get(session_id)
             .cloned()
             .ok_or_else(|| AppErrorDto::new("terminal.not_found", "SSH 终端会话不存在"))
+    }
+
+    pub async fn ssh_session_metrics(&self, session_id: &str) -> AppResult<SshSessionMetrics> {
+        let session = self.remote_session(session_id)?;
+        let cancellation = session.cancellation.clone();
+        if cancellation.is_cancelled() {
+            return Err(AppErrorDto::new("terminal.closed", "SSH 终端会话已关闭"));
+        }
+        let parsed = match self.0.remote_file_slots.clone().try_acquire_owned() {
+            Ok(_permit) => {
+                match ssh::collect_remote_system_metrics(&session.ssh_session, &cancellation).await
+                {
+                    Ok(metrics) => metrics,
+                    Err(error) if error.code == "terminal.closed" => return Err(error),
+                    Err(error) => {
+                        tracing::debug!(
+                            code = %error.code,
+                            session_id = %session.id,
+                            "SSH system metrics are unavailable"
+                        );
+                        ssh::RemoteSystemMetrics::default()
+                    }
+                }
+            }
+            Err(TryAcquireError::NoPermits) => ssh::RemoteSystemMetrics::default(),
+            Err(TryAcquireError::Closed) => {
+                return Err(AppErrorDto::new("terminal.shutting_down", "应用正在退出"));
+            }
+        };
+        let metrics_available = parsed.uptime_seconds.is_some()
+            || parsed.system_version.is_some()
+            || parsed.cpu_cores.is_some()
+            || parsed.cpu_usage_percent.is_some()
+            || parsed.memory.is_some()
+            || parsed.disk.is_some();
+        Ok(SshSessionMetrics {
+            username: session.username.clone(),
+            host: session.host.clone(),
+            port: session.port,
+            metrics_available,
+            uptime_seconds: parsed.uptime_seconds,
+            system_version: parsed.system_version,
+            cpu_cores: parsed.cpu_cores,
+            cpu_usage_percent: parsed.cpu_usage_percent,
+            memory_used_bytes: parsed.memory.map(|value| value.0),
+            memory_total_bytes: parsed.memory.map(|value| value.1),
+            disk_used_bytes: parsed.disk.map(|value| value.0),
+            disk_total_bytes: parsed.disk.map(|value| value.1),
+        })
     }
 
     async fn remote_file_context(
@@ -968,6 +1020,9 @@ impl TerminalConnectionService {
                 return Err(error);
             }
         };
+        let username = prepared.username.clone();
+        let host = prepared.host.clone();
+        let port = prepared.port;
         let shell = match ssh::open_ssh_shell(
             prepared,
             request.starting_directory.clone(),
@@ -1008,6 +1063,9 @@ impl TerminalConnectionService {
             channel_connected: AtomicBool::new(true),
             output_flow: OutputFlowControl::default(),
             ssh_session,
+            username,
+            host,
+            port,
             remote_files,
             cwd: RwLock::new(initial_cwd.clone()),
             cwd_synchronized,

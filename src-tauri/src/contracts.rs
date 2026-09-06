@@ -120,6 +120,23 @@ pub struct TerminalSessionRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct SshSessionMetrics {
+    pub username: String,
+    pub host: String,
+    pub port: u16,
+    pub metrics_available: bool,
+    pub uptime_seconds: Option<u64>,
+    pub system_version: Option<String>,
+    pub cpu_cores: Option<u32>,
+    pub cpu_usage_percent: Option<f32>,
+    pub memory_used_bytes: Option<u64>,
+    pub memory_total_bytes: Option<u64>,
+    pub disk_used_bytes: Option<u64>,
+    pub disk_total_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct WriteTerminalInputRequest {
     pub session_id: String,
     pub data: String,

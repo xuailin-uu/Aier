@@ -51,6 +51,7 @@ fn main() {
         "restore_terminal_workspace",
         "save_terminal_workspace",
         "start_terminal_session",
+        "get_ssh_session_metrics",
         "write_terminal_input",
         "acknowledge_terminal_output",
         "resize_terminal_session",

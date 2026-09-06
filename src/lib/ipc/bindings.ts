@@ -70,6 +70,7 @@ export const commands = {
 } | null, AppErrorDto>(__TAURI_INVOKE("restore_terminal_workspace")),
 	saveTerminalWorkspace: (request: SaveTerminalWorkspaceRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("save_terminal_workspace", { request })),
 	startTerminalSession: (request: StartTerminalSessionRequest, onEvent: Channel<TerminalStreamEvent>) => typedError<StartTerminalSessionResponse, AppErrorDto>(__TAURI_INVOKE("start_terminal_session", { request, onEvent })),
+	getSshSessionMetrics: (request: TerminalSessionRequest) => typedError<SshSessionMetrics, AppErrorDto>(__TAURI_INVOKE("get_ssh_session_metrics", { request })),
 	writeTerminalInput: (request: WriteTerminalInputRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("write_terminal_input", { request })),
 	acknowledgeTerminalOutput: (request: AcknowledgeTerminalOutputRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("acknowledge_terminal_output", { request })),
 	resizeTerminalSession: (request: ResizeTerminalSessionRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("resize_terminal_session", { request })),
@@ -1626,6 +1627,21 @@ export type SshPrivateKey = {
 	algorithm: string,
 	fingerprint: string,
 	updatedAt: string,
+};
+
+export type SshSessionMetrics = {
+	username: string,
+	host: string,
+	port: number,
+	metricsAvailable: boolean,
+	uptimeSeconds: number | null,
+	systemVersion: string | null,
+	cpuCores: number | null,
+	cpuUsagePercent: number | null,
+	memoryUsedBytes: number | null,
+	memoryTotalBytes: number | null,
+	diskUsedBytes: number | null,
+	diskTotalBytes: number | null,
 };
 
 export type StartAiChatGenerationRequest = {

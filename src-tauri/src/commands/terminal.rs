@@ -6,7 +6,7 @@ use crate::contracts::{
     AcknowledgeTerminalOutputRequest, ChangeTerminalDirectoryRequest, CommandBlock, EmptyResponse,
     ListTerminalCommandBlocksRequest, RecentTerminalCommand, RecordTerminalCommandRequest,
     ResizeTerminalSessionRequest, SaveTerminalCommandBlockRequest, SaveTerminalWorkspaceRequest,
-    ShellProfile, StartTerminalSessionRequest, StartTerminalSessionResponse,
+    ShellProfile, SshSessionMetrics, StartTerminalSessionRequest, StartTerminalSessionResponse,
     TerminalSessionRequest, TerminalStreamEvent, TerminalWorkspaceSnapshot,
     WriteTerminalInputRequest,
 };
@@ -51,6 +51,18 @@ pub async fn start_terminal_session(
     } else {
         state.terminal.start(request, on_event).await
     }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_ssh_session_metrics(
+    state: State<'_, AppState>,
+    request: TerminalSessionRequest,
+) -> AppResult<SshSessionMetrics> {
+    state
+        .terminal_connections
+        .ssh_session_metrics(&request.session_id)
+        .await
 }
 
 #[tauri::command]

@@ -75,10 +75,10 @@ use commands::quick_drafts::{
 };
 use commands::terminal::{
     acknowledge_terminal_output, change_terminal_directory, close_terminal_session,
-    interrupt_terminal_command, list_recent_terminal_commands, list_terminal_command_blocks,
-    list_terminal_profiles, record_terminal_command, resize_terminal_session,
-    restore_terminal_workspace, save_terminal_command_blocks, save_terminal_workspace,
-    start_terminal_session, write_terminal_input,
+    get_ssh_session_metrics, interrupt_terminal_command, list_recent_terminal_commands,
+    list_terminal_command_blocks, list_terminal_profiles, record_terminal_command,
+    resize_terminal_session, restore_terminal_workspace, save_terminal_command_blocks,
+    save_terminal_workspace, start_terminal_session, write_terminal_input,
 };
 use commands::terminal_assets::{
     cancel_terminal_asset_latency_probe, cancel_terminal_connection_test,
@@ -159,6 +159,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             restore_terminal_workspace,
             save_terminal_workspace,
             start_terminal_session,
+            get_ssh_session_metrics,
             write_terminal_input,
             acknowledge_terminal_output,
             resize_terminal_session,

@@ -1100,6 +1100,127 @@ a:focus-visible {
   border-left: 1px solid var(--border);
 }
 
+.ssh-session-status {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 100%;
+  align-items: center;
+  column-gap: clamp(var(--space-1), 0.35vw, var(--space-2));
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.ssh-session-status .bottom-status-bar__item {
+  min-width: 0;
+  gap: var(--space-1);
+}
+
+.ssh-session-status .bottom-status-bar__item + .bottom-status-bar__item {
+  padding-left: clamp(var(--space-1), 0.35vw, var(--space-2));
+}
+
+.ssh-session-status__identity {
+  flex: 0 1 auto;
+}
+
+.ssh-session-status__identity > svg,
+.ssh-session-status__metric > svg,
+.ssh-session-status__pending > svg {
+  flex: 0 0 auto;
+}
+
+.ssh-session-status__identity > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ssh-session-status__identity.is-user > svg {
+  color: var(--decorative-purple);
+}
+
+.ssh-session-status__identity.is-uptime > svg {
+  color: var(--decorative-cyan);
+}
+
+.ssh-session-status__identity.is-host > svg {
+  color: var(--info);
+}
+
+.ssh-session-status__identity.is-system > svg {
+  color: var(--decorative-green);
+}
+
+.ssh-session-status__identity.is-cores > svg {
+  color: var(--decorative-amber);
+}
+
+.ssh-session-status__metric {
+  --ssh-metric-accent: var(--success);
+  --ssh-metric-text: var(--success);
+}
+
+.ssh-session-status__metric.is-warning {
+  --ssh-metric-accent: var(--warning);
+  --ssh-metric-text: var(--warning-foreground);
+}
+
+.ssh-session-status__metric.is-critical {
+  --ssh-metric-accent: var(--destructive);
+  --ssh-metric-text: var(--destructive);
+}
+
+.ssh-session-status__metric.is-unknown {
+  --ssh-metric-accent: var(--muted-foreground);
+  --ssh-metric-text: var(--muted-foreground);
+}
+
+.ssh-session-status__metric > svg,
+.ssh-session-status__metric-value {
+  color: var(--ssh-metric-text);
+}
+
+.ssh-session-status__metric progress {
+  width: clamp(1.75rem, 3vw, 3.5rem);
+  height: 0.3rem;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-full);
+  color: var(--ssh-metric-accent);
+  background: var(--muted);
+  appearance: none;
+}
+
+.ssh-session-status__metric progress::-webkit-progress-bar {
+  border-radius: inherit;
+  background: var(--muted);
+}
+
+.ssh-session-status__metric progress::-webkit-progress-value {
+  border-radius: inherit;
+  background: var(--ssh-metric-accent);
+  transition: width var(--duration-normal) var(--ease-standard);
+}
+
+.ssh-session-status__metric progress::-moz-progress-bar {
+  border-radius: inherit;
+  background: var(--ssh-metric-accent);
+}
+
+.ssh-session-status__metric-value {
+  min-width: 2rem;
+  text-align: right;
+}
+
+.ssh-session-status__pending {
+  color: var(--info);
+}
+
+.ssh-session-status__pending.is-error {
+  color: var(--warning-foreground);
+}
+
 .content-area {
   min-width: 0;
   min-height: 0;
@@ -6065,6 +6186,17 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   flex: 0 0 auto;
   overflow: hidden;
   background: var(--card);
+}
+
+.terminal-file-tree-session {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.terminal-file-tree-session[hidden] {
+  display: none;
 }
 
 .file-tree {

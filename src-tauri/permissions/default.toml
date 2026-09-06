@@ -51,6 +51,7 @@ permissions = [
   "allow-restore-terminal-workspace",
   "allow-save-terminal-workspace",
   "allow-start-terminal-session",
+  "allow-get-ssh-session-metrics",
   "allow-write-terminal-input",
   "allow-acknowledge-terminal-output",
   "allow-resize-terminal-session",
