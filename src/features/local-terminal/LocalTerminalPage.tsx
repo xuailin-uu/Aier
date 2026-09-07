@@ -195,6 +195,7 @@ export function LocalTerminalPage() {
     (sessionId: string) => {
       queryClient.removeQueries({ queryKey: ["directory-scope", sessionId] });
       queryClient.removeQueries({ queryKey: ["ssh-session-metrics", sessionId], exact: true });
+      queryClient.removeQueries({ queryKey: ["ssh-processes", sessionId] });
     },
     [queryClient],
   );

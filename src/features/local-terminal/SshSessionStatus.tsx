@@ -15,6 +15,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { commands, type SshSessionMetrics } from "../../lib/ipc/bindings";
 import { commandData } from "./ipc";
+import { SshProcessPopover } from "./SshProcessPopover";
 
 const ACTIVE_REFRESH_INTERVAL_MS = 3_000;
 
@@ -102,7 +103,7 @@ function SshMetricsContent({ metrics }: { metrics: SshSessionMetrics }) {
   const diskPercent = capacityPercent(metrics.diskUsedBytes, metrics.diskTotalBytes);
   const endpoint = formatEndpoint(metrics.host, metrics.port);
   return (
-    <div className="ssh-session-status" data-available={metrics.metricsAvailable}>
+    <>
       <span
         className="bottom-status-bar__item ssh-session-status__identity is-user"
         aria-label={`用户：${metrics.username}`}
@@ -158,7 +159,7 @@ function SshMetricsContent({ metrics }: { metrics: SshSessionMetrics }) {
         usedBytes={metrics.diskUsedBytes}
         totalBytes={metrics.diskTotalBytes}
       />
-    </div>
+    </>
   );
 }
 
@@ -187,15 +188,21 @@ export function SshSessionStatus({ sessionId }: { sessionId: string }) {
     refetchOnReconnect: false,
   });
   if (!target) return null;
-  if (metricsQuery.data) return createPortal(<SshMetricsContent metrics={metricsQuery.data} />, target);
   return createPortal(
-    <span
-      className={`bottom-status-bar__item ssh-session-status__pending${metricsQuery.isError ? " is-error" : ""}`}
-      role="status"
-    >
-      <Server size={13} aria-hidden="true" />
-      {metricsQuery.isError ? "SSH 状态暂不可用" : "正在读取 SSH 状态…"}
-    </span>,
+    <div className="ssh-session-status" data-available={metricsQuery.data?.metricsAvailable ?? false}>
+      {metricsQuery.data ? (
+        <SshMetricsContent metrics={metricsQuery.data} />
+      ) : (
+        <span
+          className={`bottom-status-bar__item ssh-session-status__pending${metricsQuery.isError ? " is-error" : ""}`}
+          role="status"
+        >
+          <Server size={13} aria-hidden="true" />
+          {metricsQuery.isError ? "SSH 状态暂不可用" : "正在读取 SSH 状态…"}
+        </span>
+      )}
+      <SshProcessPopover sessionId={sessionId} />
+    </div>,
     target,
   );
 }

@@ -85,6 +85,11 @@ const MAX_SCP_LINE_BYTES: usize = 4096;
 const MAX_REMOTE_TEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const REMOTE_METRICS_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_REMOTE_METRICS_OUTPUT_BYTES: usize = 16 * 1024;
+const REMOTE_PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_REMOTE_PROCESS_OUTPUT_BYTES: usize = 512 * 1024;
+const MAX_REMOTE_PROCESS_ROWS: usize = 2_048;
+const REMOTE_PROCESS_LIST_SUCCESS_MARKER: &str = "__TOOLS_DESKTOP_PROCESS_LIST_OK__";
+const REMOTE_PROCESS_STOP_SUCCESS_MARKER: &str = "__TOOLS_DESKTOP_PROCESS_STOP_OK__";
 const REMOTE_METRICS_COMMAND: &str = r#"export LC_ALL=C
 os_version=""
 if [ -r /etc/os-release ]; then
@@ -117,6 +122,130 @@ printf 'cpuSampleA=%s\n' "$cpu_sample_a"
 printf 'cpuSampleB=%s\n' "$cpu_sample_b"
 printf 'memory=%s\n' "$memory"
 printf 'disk=%s\n' "$disk"
+"#;
+const REMOTE_PROCESS_LIST_COMMAND: &str = r#"export LC_ALL=C
+current_uid=$(id -u 2>/dev/null) || exit 1
+current_user=$(id -un 2>/dev/null) || exit 1
+shell_pid=$$
+command -v ps >/dev/null 2>&1 || exit 1
+command -v awk >/dev/null 2>&1 || exit 1
+
+emit_selected_processes() {
+  awk -v shell_pid="$shell_pid" '
+    {
+      pid=$1
+      ppid=$2
+      cpu=$3
+      rss=$4
+      name=$5
+      if (pid == shell_pid || ppid == shell_pid) next
+      for (i=6; i<=NF; i++) name=name " " $i
+      if (pid !~ /^[0-9]+$/ || rss !~ /^[0-9]+$/ || name == "") next
+      if (cpu != "-" && cpu !~ /^[0-9]+([.][0-9]+)?$/) next
+      if (count >= 2048) exit
+      printf "%s\t%s\t%s\t%s\n", pid, cpu, rss, name
+      count++
+    }
+  '
+}
+
+emit_uid_processes() {
+  awk -v current_uid="$current_uid" -v shell_pid="$shell_pid" '
+    {
+      uid=$1
+      pid=$2
+      ppid=$3
+      cpu=$4
+      rss=$5
+      name=$6
+      if (uid != current_uid || pid == shell_pid || ppid == shell_pid) next
+      for (i=7; i<=NF; i++) name=name " " $i
+      if (pid !~ /^[0-9]+$/ || rss !~ /^[0-9]+$/ || name == "") next
+      if (cpu != "-" && cpu !~ /^[0-9]+([.][0-9]+)?$/) next
+      if (count >= 2048) exit
+      printf "%s\t%s\t%s\t%s\n", pid, cpu, rss, name
+      count++
+    }
+  '
+}
+
+emit_user_processes() {
+  awk -v current_user="$current_user" -v current_uid="$current_uid" -v shell_pid="$shell_pid" '
+    {
+      user=$1
+      pid=$2
+      ppid=$3
+      cpu=$4
+      rss=$5
+      name=$6
+      if (user != current_user && user != current_uid) next
+      if (pid == shell_pid || ppid == shell_pid) next
+      for (i=7; i<=NF; i++) name=name " " $i
+      if (pid !~ /^[0-9]+$/ || rss !~ /^[0-9]+$/ || name == "") next
+      if (cpu != "-" && cpu !~ /^[0-9]+([.][0-9]+)?$/) next
+      if (count >= 2048) exit
+      printf "%s\t%s\t%s\t%s\n", pid, cpu, rss, name
+      count++
+    }
+  '
+}
+
+if ps -u "$current_user" -o pid=,ppid=,pcpu=,rss=,comm= >/dev/null 2>&1; then
+  ps -u "$current_user" -o pid=,ppid=,pcpu=,rss=,comm= 2>/dev/null | emit_selected_processes
+  printf '%s\n' '__TOOLS_DESKTOP_PROCESS_LIST_OK__'
+  exit 0
+fi
+if ps -u "$current_user" -o pid=,ppid=,rss=,comm= >/dev/null 2>&1; then
+  ps -u "$current_user" -o pid=,ppid=,rss=,comm= 2>/dev/null | awk -v shell_pid="$shell_pid" '
+    {
+      pid=$1
+      ppid=$2
+      rss=$3
+      name=$4
+      if (pid == shell_pid || ppid == shell_pid || pid !~ /^[0-9]+$/ || rss !~ /^[0-9]+$/ || name == "") next
+      for (i=5; i<=NF; i++) name=name " " $i
+      if (count >= 2048) exit
+      printf "%s\t-\t%s\t%s\n", pid, rss, name
+      count++
+    }
+  '
+  printf '%s\n' '__TOOLS_DESKTOP_PROCESS_LIST_OK__'
+  exit 0
+fi
+if ps -eo uid=,pid=,ppid=,pcpu=,rss=,comm= >/dev/null 2>&1; then
+  ps -eo uid=,pid=,ppid=,pcpu=,rss=,comm= 2>/dev/null | emit_uid_processes
+  printf '%s\n' '__TOOLS_DESKTOP_PROCESS_LIST_OK__'
+  exit 0
+fi
+if ps -axo uid=,pid=,ppid=,%cpu=,rss=,comm= >/dev/null 2>&1; then
+  ps -axo uid=,pid=,ppid=,%cpu=,rss=,comm= 2>/dev/null | emit_uid_processes
+  printf '%s\n' '__TOOLS_DESKTOP_PROCESS_LIST_OK__'
+  exit 0
+fi
+if ps -o user,pid,ppid,pcpu,rss,comm >/dev/null 2>&1; then
+  ps -o user,pid,ppid,pcpu,rss,comm 2>/dev/null | emit_user_processes
+  printf '%s\n' '__TOOLS_DESKTOP_PROCESS_LIST_OK__'
+  exit 0
+fi
+if ps -o user,pid,ppid,rss,comm >/dev/null 2>&1; then
+  ps -o user,pid,ppid,rss,comm 2>/dev/null | awk -v current_user="$current_user" -v current_uid="$current_uid" -v shell_pid="$shell_pid" '
+    {
+      user=$1
+      pid=$2
+      ppid=$3
+      rss=$4
+      name=$5
+      if ((user != current_user && user != current_uid) || pid == shell_pid || ppid == shell_pid || pid !~ /^[0-9]+$/ || rss !~ /^[0-9]+$/ || name == "") next
+      for (i=6; i<=NF; i++) name=name " " $i
+      if (count >= 2048) exit
+      printf "%s\t-\t%s\t%s\n", pid, rss, name
+      count++
+    }
+  '
+  printf '%s\n' '__TOOLS_DESKTOP_PROCESS_LIST_OK__'
+  exit 0
+fi
+exit 1
 "#;
 
 pub fn cancelled() -> AppErrorDto {
@@ -2390,7 +2519,138 @@ pub(crate) async fn collect_remote_system_metrics(
         MAX_REMOTE_METRICS_OUTPUT_BYTES,
     )
     .await?;
-    Ok(parse_remote_system_metrics(&output))
+    if output.exit_status != Some(0) {
+        return Err(AppErrorDto::new(
+            "ssh.metrics_failed",
+            "远程系统状态命令执行失败",
+        ));
+    }
+    Ok(parse_remote_system_metrics(&output.stdout))
+}
+
+pub(crate) struct RemoteProcessInfo {
+    pub(crate) pid: u32,
+    pub(crate) name: String,
+    pub(crate) cpu_usage_percent: Option<f32>,
+    pub(crate) memory_bytes: u64,
+}
+
+pub(crate) async fn collect_remote_processes(
+    session: &SharedSshSession,
+    cancellation: &CancellationToken,
+) -> AppResult<Vec<RemoteProcessInfo>> {
+    let output = collect_remote_command_output(
+        session,
+        REMOTE_PROCESS_LIST_COMMAND,
+        cancellation,
+        REMOTE_PROCESS_TIMEOUT,
+        MAX_REMOTE_PROCESS_OUTPUT_BYTES,
+    )
+    .await
+    .map_err(|error| {
+        if error.code == "terminal.closed" {
+            error
+        } else {
+            tracing::debug!(code = %error.code, "SSH process list is unavailable");
+            AppErrorDto::new("ssh.process_list_failed", "无法读取远程进程列表").retryable()
+        }
+    })?;
+    if output.exit_status.is_some_and(|status| status != 0) {
+        return Err(
+            AppErrorDto::new("ssh.process_list_failed", "远程进程列表命令执行失败").retryable(),
+        );
+    }
+    parse_remote_processes(&output.stdout).ok_or_else(|| {
+        AppErrorDto::new(
+            "ssh.process_list_protocol",
+            "远程进程列表响应不完整，请重试",
+        )
+        .retryable()
+    })
+}
+
+pub(crate) async fn terminate_remote_process(
+    session: &SharedSshSession,
+    pid: u32,
+    expected_name: &str,
+    cancellation: &CancellationToken,
+) -> AppResult<()> {
+    let command = remote_process_stop_command(pid, expected_name)?;
+    collect_remote_command_output(
+        session,
+        &command,
+        cancellation,
+        REMOTE_PROCESS_TIMEOUT,
+        4 * 1024,
+    )
+    .await
+    .map_err(|error| {
+        if error.code == "terminal.closed" {
+            error
+        } else {
+            tracing::debug!(code = %error.code, pid, "SSH process termination failed");
+            AppErrorDto::new(
+                "ssh.process_stop_failed",
+                "远程进程已退出、身份已变化、无权终止或拒绝了终止请求",
+            )
+        }
+    })
+    .and_then(|output| {
+        if output.exit_status.is_some_and(|status| status != 0)
+            || !output
+                .stdout
+                .lines()
+                .any(|line| line == REMOTE_PROCESS_STOP_SUCCESS_MARKER)
+        {
+            return Err(AppErrorDto::new(
+                "ssh.process_stop_failed",
+                "远程进程已退出、身份已变化、无权终止或拒绝了终止请求",
+            ));
+        }
+        Ok(())
+    })
+}
+
+fn remote_process_stop_command(pid: u32, expected_name: &str) -> AppResult<String> {
+    if pid <= 1 {
+        return Err(AppErrorDto::new(
+            "ssh.process_pid_invalid",
+            "不允许终止系统初始进程",
+        ));
+    }
+    let bounded_name = bounded_process_name(expected_name).filter(|name| name == expected_name);
+    let expected_name = bounded_name
+        .ok_or_else(|| AppErrorDto::new("ssh.process_name_invalid", "待终止的进程标识无效"))?;
+    let command = format!(
+        "target_pid={pid}\n\
+         expected_name={}\n\
+         current_uid=$(id -u 2>/dev/null) || exit 2\n\
+         process_uid=\n\
+         process_name=\n\
+         if [ -r \"/proc/$target_pid/status\" ] && [ -r \"/proc/$target_pid/comm\" ]; then\n\
+           while IFS=: read -r key value; do\n\
+             if [ \"$key\" = Uid ]; then set -- $value; process_uid=$1; break; fi\n\
+           done < \"/proc/$target_pid/status\"\n\
+           IFS= read -r process_name < \"/proc/$target_pid/comm\"\n\
+         else\n\
+           process_record=$(ps -o uid=,comm= -p \"$target_pid\" 2>/dev/null) || exit 3\n\
+           set -- $process_record\n\
+           process_uid=$1\n\
+           shift\n\
+           process_name=$*\n\
+         fi\n\
+         [ -n \"$process_uid\" ] && [ \"$process_uid\" = \"$current_uid\" ] || exit 3\n\
+         [ \"$process_name\" = \"$expected_name\" ] || exit 4\n\
+         kill -TERM \"$target_pid\"\n\
+         printf '%s\n' '__TOOLS_DESKTOP_PROCESS_STOP_OK__'\n",
+        shell_single_quote(&expected_name),
+    );
+    Ok(command)
+}
+
+struct RemoteCommandOutput {
+    stdout: String,
+    exit_status: Option<u32>,
 }
 
 async fn collect_remote_command_output(
@@ -2399,7 +2659,7 @@ async fn collect_remote_command_output(
     cancellation: &CancellationToken,
     timeout: Duration,
     max_output_bytes: usize,
-) -> AppResult<String> {
+) -> AppResult<RemoteCommandOutput> {
     if command.is_empty()
         || command.len() > 16 * 1024
         || command.chars().any(|value| value == '\0')
@@ -2415,7 +2675,7 @@ async fn collect_remote_command_output(
         }
         result = tokio::time::timeout_at(deadline, session.channel_open_session()) => {
             result
-                .map_err(|_| AppErrorDto::new("ssh.metrics_timeout", "读取远程系统状态超时"))?
+                .map_err(|_| AppErrorDto::new("ssh.exec_timeout", "远程命令执行超时"))?
                 .map_err(|_| AppErrorDto::new("ssh.exec_unavailable", "服务器拒绝创建远程指标通道"))?
         }
     };
@@ -2425,32 +2685,15 @@ async fn collect_remote_command_output(
             let _ = channel.close().await;
             return Err(AppErrorDto::new("terminal.closed", "SSH 终端会话已关闭"));
         }
-        result = tokio::time::timeout_at(deadline, channel.exec(true, command.as_bytes())) => result,
+        result = tokio::time::timeout_at(deadline, channel.exec(false, command.as_bytes())) => result,
     };
     let exec_result = match exec_result {
         Ok(result) => result
             .map_err(|_| AppErrorDto::new("ssh.exec_unavailable", "服务器拒绝执行远程指标命令")),
-        Err(_) => Err(AppErrorDto::new(
-            "ssh.metrics_timeout",
-            "读取远程系统状态超时",
-        )),
+        Err(_) => Err(AppErrorDto::new("ssh.exec_timeout", "远程命令执行超时")),
     };
     if let Err(error) = exec_result {
         let _ = channel.close().await;
-        return Err(error);
-    }
-    if let Err(error) = wait_for_channel_success(
-        &mut channel,
-        deadline,
-        cancellation,
-        AppErrorDto::new("ssh.exec_unavailable", "服务器拒绝执行远程指标命令"),
-    )
-    .await
-    {
-        let _ = channel.close().await;
-        if cancellation.is_cancelled() {
-            return Err(AppErrorDto::new("terminal.closed", "SSH 终端会话已关闭"));
-        }
         return Err(error);
     }
     let _ = tokio::time::timeout_at(deadline, channel.eof()).await;
@@ -2470,7 +2713,7 @@ async fn collect_remote_command_output(
                     Ok(message) => message,
                     Err(_) => {
                         let _ = channel.close().await;
-                        return Err(AppErrorDto::new("ssh.metrics_timeout", "读取远程系统状态超时"));
+                        return Err(AppErrorDto::new("ssh.exec_timeout", "远程命令执行超时"));
                     }
                 }
             }
@@ -2481,8 +2724,8 @@ async fn collect_remote_command_output(
                 if output_bytes > max_output_bytes {
                     let _ = channel.close().await;
                     return Err(AppErrorDto::new(
-                        "ssh.metrics_output_limit",
-                        "远程系统状态输出超过限制",
+                        "ssh.exec_output_limit",
+                        "远程命令输出超过限制",
                     ));
                 }
                 output.extend_from_slice(&data);
@@ -2492,8 +2735,8 @@ async fn collect_remote_command_output(
                 if output_bytes > max_output_bytes {
                     let _ = channel.close().await;
                     return Err(AppErrorDto::new(
-                        "ssh.metrics_output_limit",
-                        "远程系统状态输出超过限制",
+                        "ssh.exec_output_limit",
+                        "远程命令输出超过限制",
                     ));
                 }
             }
@@ -2504,13 +2747,10 @@ async fn collect_remote_command_output(
             Some(_) => {}
         }
     }
-    if exit_status != Some(0) {
-        return Err(AppErrorDto::new(
-            "ssh.metrics_failed",
-            "远程系统状态命令执行失败",
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output).into_owned())
+    Ok(RemoteCommandOutput {
+        stdout: String::from_utf8_lossy(&output).into_owned(),
+        exit_status,
+    })
 }
 
 fn parse_remote_system_metrics(output: &str) -> RemoteSystemMetrics {
@@ -2553,6 +2793,56 @@ fn parse_remote_system_metrics(output: &str) -> RemoteSystemMetrics {
             .get("disk")
             .and_then(|value| parse_metric_capacity(value)),
     }
+}
+
+fn parse_remote_processes(output: &str) -> Option<Vec<RemoteProcessInfo>> {
+    let mut completed = false;
+    let mut processes = Vec::new();
+    for line in output.lines() {
+        if line == REMOTE_PROCESS_LIST_SUCCESS_MARKER {
+            completed = true;
+            continue;
+        }
+        if completed || processes.len() >= MAX_REMOTE_PROCESS_ROWS {
+            continue;
+        }
+        if let Some(process) =
+            (|| {
+                let mut values = line.split_whitespace();
+                let pid = values.next()?.parse::<u32>().ok().filter(|pid| *pid > 1)?;
+                let cpu_value = values.next()?;
+                let cpu_usage_percent =
+                    if cpu_value == "-" {
+                        None
+                    } else {
+                        Some(cpu_value.parse::<f32>().ok().filter(|value| {
+                            value.is_finite() && (0.0..=1_000_000.0).contains(value)
+                        })?)
+                    };
+                let memory_kib = values.next()?.parse::<u64>().ok()?;
+                let memory_bytes = memory_kib.checked_mul(1024)?;
+                let name = values.collect::<Vec<_>>().join(" ");
+                let name = bounded_process_name(&name)?;
+                Some(RemoteProcessInfo {
+                    pid,
+                    name,
+                    cpu_usage_percent,
+                    memory_bytes,
+                })
+            })()
+        {
+            processes.push(process);
+        }
+    }
+    completed.then_some(processes)
+}
+
+fn bounded_process_name(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().any(char::is_control) {
+        return None;
+    }
+    Some(value.chars().take(160).collect())
 }
 
 fn parse_metric_pair(value: &str) -> Option<(u64, u64)> {
@@ -3470,6 +3760,93 @@ mod tests {
         assert_eq!(metrics.disk, None);
     }
 
+    #[test]
+    fn remote_process_parser_bounds_and_validates_rows() {
+        let processes = parse_remote_processes(
+            "2954853 1.0 1677721 mysqld\n\
+             125430 0.9 130048 sub2api\n\
+             1 99.0 1 init\n\
+             invalid 4.0 10 ignored\n\
+             99 NaN 10 ignored\n\
+             __TOOLS_DESKTOP_PROCESS_LIST_OK__\n",
+        )
+        .unwrap();
+        assert_eq!(processes.len(), 2);
+        assert_eq!(processes[0].pid, 2_954_853);
+        assert_eq!(processes[0].name, "mysqld");
+        assert_eq!(processes[0].cpu_usage_percent, Some(1.0));
+        assert_eq!(processes[0].memory_bytes, 1_717_986_304);
+        assert_eq!(processes[1].pid, 125_430);
+
+        let busybox_processes =
+            parse_remote_processes("88 - 256 worker\n__TOOLS_DESKTOP_PROCESS_LIST_OK__\n").unwrap();
+        assert_eq!(busybox_processes.len(), 1);
+        assert_eq!(busybox_processes[0].cpu_usage_percent, None);
+        assert!(parse_remote_processes("88 0.0 256 worker\n").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_process_list_command_falls_back_to_busybox_shape() {
+        let mock_commands = r#"
+id() {
+  case "$1" in
+    -u) printf '1000\n' ;;
+    -un) printf 'tester\n' ;;
+    *) return 1 ;;
+  esac
+}
+ps() {
+  case "$*" in
+    '-u tester -o pid=,ppid=,pcpu=,rss=,comm=') return 1 ;;
+    '-u tester -o pid=,ppid=,rss=,comm=') return 1 ;;
+    '-eo uid=,pid=,ppid=,pcpu=,rss=,comm=') return 1 ;;
+    '-axo uid=,pid=,ppid=,%cpu=,rss=,comm=') return 1 ;;
+    '-o user,pid,ppid,pcpu,rss,comm') return 1 ;;
+    '-o user,pid,ppid,rss,comm')
+      printf 'USER PID PPID RSS COMMAND\ntester 88 2 256 worker\n'
+      ;;
+    *) return 1 ;;
+  esac
+}
+"#;
+        let script = [mock_commands, REMOTE_PROCESS_LIST_COMMAND].concat();
+        let output = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let processes = parse_remote_processes(&stdout).unwrap();
+        assert_eq!(processes.len(), 1);
+        assert_eq!(processes[0].pid, 88);
+        assert_eq!(processes[0].name, "worker");
+        assert_eq!(processes[0].cpu_usage_percent, None);
+        assert_eq!(processes[0].memory_bytes, 256 * 1024);
+    }
+
+    #[test]
+    fn remote_process_stop_command_revalidates_identity_and_quotes_names() {
+        let command = remote_process_stop_command(42, "worker's job").unwrap();
+        assert!(command.contains("target_pid=42"));
+        assert!(command.contains("expected_name='worker'\\''s job'"));
+        assert!(command.contains("process_uid"));
+        assert!(command.contains("process_name"));
+        assert!(command.contains("/proc/$target_pid/status"));
+        assert!(command.contains("__TOOLS_DESKTOP_PROCESS_STOP_OK__"));
+        assert!(!command.contains("awk"));
+        assert_eq!(
+            remote_process_stop_command(1, "init").unwrap_err().code,
+            "ssh.process_pid_invalid"
+        );
+        assert_eq!(
+            remote_process_stop_command(42, "bad\nname")
+                .unwrap_err()
+                .code,
+            "ssh.process_name_invalid"
+        );
+    }
+
     #[tokio::test]
     async fn ssh_latency_probe_measures_a_reachable_endpoint_without_authenticating() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3575,6 +3952,33 @@ mod tests {
             session: &mut server::Session,
         ) -> Result<(), Self::Error> {
             session.channel_success(channel)?;
+            Ok(())
+        }
+        async fn subsystem_request(
+            &mut self,
+            channel: russh::ChannelId,
+            _name: &str,
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            session.channel_failure(channel)?;
+            Ok(())
+        }
+        async fn exec_request(
+            &mut self,
+            channel: russh::ChannelId,
+            command: &[u8],
+            session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            if command == b"process-list-test" {
+                session.data(
+                    channel,
+                    b"88 1.0 128 worker\n__TOOLS_DESKTOP_PROCESS_LIST_OK__\n".to_vec(),
+                )?;
+                session.eof(channel)?;
+                session.close(channel)?;
+            } else {
+                session.channel_failure(channel)?;
+            }
             Ok(())
         }
         async fn data(
@@ -3789,6 +4193,68 @@ mod tests {
             .unwrap();
         assert!(matches!(event, SshShellEvent::Output(value) if value == b"hello"));
         shell.resize(120, 40).await.unwrap();
+        shell.close().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), server_task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    #[tokio::test]
+    async fn remote_command_output_accepts_completed_output_without_exit_status() {
+        let host_key = key(31);
+        let fingerprint = host_key
+            .public_key()
+            .fingerprint(HashAlg::Sha256)
+            .to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = TestServer {
+            public_key: key(32).public_key().clone(),
+            allow_none: true,
+            allow_session: true,
+            attempts: Arc::new(AtomicUsize::new(0)),
+        };
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let config = server::Config {
+                keys: vec![host_key],
+                auth_rejection_time: Duration::ZERO,
+                auth_rejection_time_initial: Some(Duration::ZERO),
+                inactivity_timeout: Some(Duration::from_secs(3)),
+                ..Default::default()
+            };
+            if let Ok(session) = server::run_stream(Arc::new(config), stream, server).await {
+                let _ = session.await;
+            }
+        });
+        let shell = open_ssh_shell(
+            PreparedSshAsset {
+                host: "127.0.0.1".into(),
+                port: address.port(),
+                username: "tester".into(),
+                host_key_fingerprint: fingerprint,
+                authentication: PreparedAuthentication::None,
+            },
+            None,
+            100,
+            30,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let output = collect_remote_command_output(
+            &shell.session_handle(),
+            "process-list-test",
+            &CancellationToken::new(),
+            Duration::from_secs(2),
+            4 * 1024,
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.exit_status, None);
+        let processes = parse_remote_processes(&output.stdout).unwrap();
+        assert_eq!(processes.len(), 1);
+        assert_eq!(processes[0].name, "worker");
         shell.close().await.unwrap();
         tokio::time::timeout(Duration::from_secs(2), server_task)
             .await

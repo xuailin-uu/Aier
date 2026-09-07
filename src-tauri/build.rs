@@ -52,6 +52,8 @@ fn main() {
         "save_terminal_workspace",
         "start_terminal_session",
         "get_ssh_session_metrics",
+        "list_ssh_processes",
+        "stop_ssh_process",
         "write_terminal_input",
         "acknowledge_terminal_output",
         "resize_terminal_session",

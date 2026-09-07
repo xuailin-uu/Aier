@@ -4,9 +4,10 @@ use tauri::ipc::Channel;
 use crate::app::AppState;
 use crate::contracts::{
     AcknowledgeTerminalOutputRequest, ChangeTerminalDirectoryRequest, CommandBlock, EmptyResponse,
-    ListTerminalCommandBlocksRequest, RecentTerminalCommand, RecordTerminalCommandRequest,
-    ResizeTerminalSessionRequest, SaveTerminalCommandBlockRequest, SaveTerminalWorkspaceRequest,
-    ShellProfile, SshSessionMetrics, StartTerminalSessionRequest, StartTerminalSessionResponse,
+    ListSshProcessesRequest, ListTerminalCommandBlocksRequest, RecentTerminalCommand,
+    RecordTerminalCommandRequest, ResizeTerminalSessionRequest, SaveTerminalCommandBlockRequest,
+    SaveTerminalWorkspaceRequest, ShellProfile, SshProcessInfo, SshSessionMetrics,
+    StartTerminalSessionRequest, StartTerminalSessionResponse, StopSshProcessRequest,
     TerminalSessionRequest, TerminalStreamEvent, TerminalWorkspaceSnapshot,
     WriteTerminalInputRequest,
 };
@@ -63,6 +64,25 @@ pub async fn get_ssh_session_metrics(
         .terminal_connections
         .ssh_session_metrics(&request.session_id)
         .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_ssh_processes(
+    state: State<'_, AppState>,
+    request: ListSshProcessesRequest,
+) -> AppResult<Vec<SshProcessInfo>> {
+    state.terminal_connections.list_ssh_processes(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_ssh_process(
+    state: State<'_, AppState>,
+    request: StopSshProcessRequest,
+) -> AppResult<EmptyResponse> {
+    state.terminal_connections.stop_ssh_process(request).await?;
+    Ok(EmptyResponse { ok: true })
 }
 
 #[tauri::command]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-stop-ssh-process"
+description = "Enables the stop_ssh_process command without any pre-configured scope."
+commands.allow = ["stop_ssh_process"]
+
+[[permission]]
+identifier = "deny-stop-ssh-process"
+description = "Denies the stop_ssh_process command without any pre-configured scope."
+commands.deny = ["stop_ssh_process"]

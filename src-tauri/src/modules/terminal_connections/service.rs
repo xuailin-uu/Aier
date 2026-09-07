@@ -5,13 +5,14 @@ use super::{
 use crate::{
     contracts::{
         AcknowledgeTerminalOutputRequest, DirectoryListing, DirectoryLocation, DirectoryScope,
-        EmptyResponse, FileProviderKind, RemoteArchiveRequest, RemoteCreateEntryRequest,
-        RemoteEntryOperationRequest, RemoteFileOperationResult, RemoteReadTextFileRequest,
-        RemoteRenameEntryRequest, RemoteSaveTextFileRequest, RemoteTransferEntryRequest,
-        RemoteUploadRequest, ResizeTerminalSessionRequest, SaveTextFileResponse, ShellCapabilities,
+        EmptyResponse, FileProviderKind, ListSshProcessesRequest, RemoteArchiveRequest,
+        RemoteCreateEntryRequest, RemoteEntryOperationRequest, RemoteFileOperationResult,
+        RemoteReadTextFileRequest, RemoteRenameEntryRequest, RemoteSaveTextFileRequest,
+        RemoteTransferEntryRequest, RemoteUploadRequest, ResizeTerminalSessionRequest,
+        SaveTextFileResponse, ShellCapabilities, SshProcessInfo, SshProcessSortBy,
         SshSessionMetrics, StartTerminalSessionRequest, StartTerminalSessionResponse,
-        TerminalRendererTraits, TerminalSessionRequest, TerminalStreamEvent, TerminalStreamPayload,
-        TextFileContent, WriteTerminalInputRequest,
+        StopSshProcessRequest, TerminalRendererTraits, TerminalSessionRequest, TerminalStreamEvent,
+        TerminalStreamPayload, TextFileContent, WriteTerminalInputRequest,
     },
     error::{AppErrorDto, AppResult},
     infrastructure::{ssh, terminal_asset_repository::TerminalAssetRepository},
@@ -53,6 +54,7 @@ const REMOTE_FILE_OPERATION_TIMEOUT: Duration = Duration::from_secs(8);
 const REMOTE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const REMOTE_ARCHIVE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const MAX_CONCURRENT_REMOTE_FILE_OPERATIONS: usize = 2;
+const MAX_CONCURRENT_REMOTE_COMMANDS: usize = 2;
 
 #[derive(Clone)]
 pub struct TerminalConnectionService(Arc<Inner>);
@@ -67,6 +69,7 @@ struct Inner {
     latency_active: Mutex<HashMap<String, CancellationToken>>,
     latency_slots: Arc<Semaphore>,
     remote_file_slots: Arc<Semaphore>,
+    remote_command_slots: Arc<Semaphore>,
     sessions: Mutex<HashMap<String, Arc<SshTerminalSession>>>,
     terminal_slots: Arc<Semaphore>,
     stopped: CancellationToken,
@@ -160,6 +163,7 @@ impl TerminalConnectionService {
             latency_active: Mutex::new(HashMap::new()),
             latency_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_ASSET_LATENCY_PROBES)),
             remote_file_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_REMOTE_FILE_OPERATIONS)),
+            remote_command_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_REMOTE_COMMANDS)),
             sessions: Mutex::new(HashMap::new()),
             terminal_slots,
             stopped: CancellationToken::new(),
@@ -210,6 +214,7 @@ impl TerminalConnectionService {
         self.0.slots.close();
         self.0.latency_slots.close();
         self.0.remote_file_slots.close();
+        self.0.remote_command_slots.close();
         self.0.terminal_slots.close();
         for token in self.0.active.lock().values() {
             token.cancel();
@@ -251,7 +256,7 @@ impl TerminalConnectionService {
         if cancellation.is_cancelled() {
             return Err(AppErrorDto::new("terminal.closed", "SSH 终端会话已关闭"));
         }
-        let parsed = match self.0.remote_file_slots.clone().try_acquire_owned() {
+        let parsed = match self.0.remote_command_slots.clone().try_acquire_owned() {
             Ok(_permit) => {
                 match ssh::collect_remote_system_metrics(&session.ssh_session, &cancellation).await
                 {
@@ -292,6 +297,94 @@ impl TerminalConnectionService {
             disk_used_bytes: parsed.disk.map(|value| value.0),
             disk_total_bytes: parsed.disk.map(|value| value.1),
         })
+    }
+
+    async fn remote_command_context(
+        &self,
+        session_id: &str,
+    ) -> AppResult<(Arc<SshTerminalSession>, OwnedSemaphorePermit)> {
+        let session = self.remote_session(session_id)?;
+        let cancellation = session.cancellation.clone();
+        let permit = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => {
+                return Err(AppErrorDto::new("terminal.closed", "SSH 终端会话已关闭"));
+            }
+            permit = self.0.remote_command_slots.clone().acquire_owned() => {
+                permit.map_err(|_| AppErrorDto::new("terminal.shutting_down", "应用正在退出"))?
+            }
+        };
+        Ok((session, permit))
+    }
+
+    pub async fn list_ssh_processes(
+        &self,
+        request: ListSshProcessesRequest,
+    ) -> AppResult<Vec<SshProcessInfo>> {
+        if !(1..=50).contains(&request.limit) {
+            return Err(AppErrorDto::new(
+                "ssh.process_limit_invalid",
+                "进程显示数量必须在 1 到 50 之间",
+            ));
+        }
+        let (session, _permit) = self.remote_command_context(&request.session_id).await?;
+        let cancellation = session.cancellation.clone();
+        let mut processes = ssh::collect_remote_processes(&session.ssh_session, &cancellation)
+            .await?
+            .into_iter()
+            .map(|process| SshProcessInfo {
+                pid: process.pid,
+                name: process.name,
+                cpu_usage_percent: process.cpu_usage_percent,
+                memory_bytes: process.memory_bytes,
+            })
+            .collect::<Vec<_>>();
+        processes.sort_by(|left, right| {
+            let ordering = match request.sort_by {
+                SshProcessSortBy::Cpu => match (left.cpu_usage_percent, right.cpu_usage_percent) {
+                    (Some(left_cpu), Some(right_cpu)) => {
+                        let ordering = left_cpu.total_cmp(&right_cpu);
+                        if request.descending {
+                            ordering.reverse()
+                        } else {
+                            ordering
+                        }
+                    }
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                },
+                SshProcessSortBy::Memory => {
+                    let ordering = left.memory_bytes.cmp(&right.memory_bytes);
+                    if request.descending {
+                        ordering.reverse()
+                    } else {
+                        ordering
+                    }
+                }
+            };
+            ordering.then_with(|| left.pid.cmp(&right.pid))
+        });
+        processes.truncate(usize::from(request.limit));
+        Ok(processes)
+    }
+
+    pub async fn stop_ssh_process(&self, request: StopSshProcessRequest) -> AppResult<()> {
+        if request.pid <= 1 {
+            return Err(AppErrorDto::new(
+                "ssh.process_pid_invalid",
+                "不允许终止系统初始进程",
+            ));
+        }
+        let (session, _permit) = self.remote_command_context(&request.session_id).await?;
+        let cancellation = session.cancellation.clone();
+        ssh::terminate_remote_process(
+            &session.ssh_session,
+            request.pid,
+            &request.expected_name,
+            &cancellation,
+        )
+        .await
     }
 
     async fn remote_file_context(

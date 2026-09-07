@@ -71,6 +71,8 @@ export const commands = {
 	saveTerminalWorkspace: (request: SaveTerminalWorkspaceRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("save_terminal_workspace", { request })),
 	startTerminalSession: (request: StartTerminalSessionRequest, onEvent: Channel<TerminalStreamEvent>) => typedError<StartTerminalSessionResponse, AppErrorDto>(__TAURI_INVOKE("start_terminal_session", { request, onEvent })),
 	getSshSessionMetrics: (request: TerminalSessionRequest) => typedError<SshSessionMetrics, AppErrorDto>(__TAURI_INVOKE("get_ssh_session_metrics", { request })),
+	listSshProcesses: (request: ListSshProcessesRequest) => typedError<SshProcessInfo[], AppErrorDto>(__TAURI_INVOKE("list_ssh_processes", { request })),
+	stopSshProcess: (request: StopSshProcessRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("stop_ssh_process", { request })),
 	writeTerminalInput: (request: WriteTerminalInputRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("write_terminal_input", { request })),
 	acknowledgeTerminalOutput: (request: AcknowledgeTerminalOutputRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("acknowledge_terminal_output", { request })),
 	resizeTerminalSession: (request: ResizeTerminalSessionRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("resize_terminal_session", { request })),
@@ -1013,6 +1015,13 @@ export type ListPortProcessesRequest = {
 	forceRefresh: boolean,
 };
 
+export type ListSshProcessesRequest = {
+	sessionId: string,
+	sortBy: SshProcessSortBy,
+	descending: boolean,
+	limit: number,
+};
+
 export type ListTerminalCommandBlocksRequest = {
 	paneId: string,
 	limit: number,
@@ -1629,6 +1638,15 @@ export type SshPrivateKey = {
 	updatedAt: string,
 };
 
+export type SshProcessInfo = {
+	pid: number,
+	name: string,
+	cpuUsagePercent: number | null,
+	memoryBytes: number,
+};
+
+export type SshProcessSortBy = "cpu" | "memory";
+
 export type SshSessionMetrics = {
 	username: string,
 	host: string,
@@ -1685,6 +1703,12 @@ export type StopProcessRequest = {
 	rowId: string,
 	processFingerprint: string,
 	mode: StopMode,
+};
+
+export type StopSshProcessRequest = {
+	sessionId: string,
+	pid: number,
+	expectedName: string,
 };
 
 export type SubscribeAiChatTaskRequest = {

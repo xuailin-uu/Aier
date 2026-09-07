@@ -1221,6 +1221,244 @@ a:focus-visible {
   color: var(--warning-foreground);
 }
 
+.ssh-process-popover__trigger {
+  height: 100%;
+  flex: 0 0 auto;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  color: var(--muted-foreground);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.ssh-process-popover__trigger:hover,
+.ssh-process-popover__trigger[data-state="open"] {
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.ssh-process-popover__trigger:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-inset-offset);
+}
+
+.ssh-process-popover {
+  width: min(30rem, calc(100vw - var(--space-6)));
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--terminal-foreground);
+  background: var(--terminal-background);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.25;
+}
+
+.ssh-process-popover__header {
+  display: flex;
+  min-height: var(--control-height);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.ssh-process-popover__header > strong {
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+}
+
+.ssh-process-popover__count {
+  width: 4.5rem;
+  padding: 0 var(--space-2);
+  border-color: transparent;
+  border-radius: var(--radius-xs);
+  color: var(--terminal-foreground);
+  font-family: inherit;
+  font-size: var(--text-sm);
+}
+
+.ssh-process-popover__count:hover,
+.ssh-process-popover__count[data-state="open"] {
+  border-color: var(--border);
+  background: var(--muted);
+}
+
+.ssh-process-popover__table-scroll {
+  max-height: min(21rem, calc(100vh - 8rem));
+  overflow: auto;
+}
+
+.ssh-process-popover__table {
+  table-layout: fixed;
+  min-width: 29rem;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.ssh-process-popover__table [data-slot="table-header"] {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  color: var(--muted-foreground);
+  background: var(--terminal-background);
+}
+
+.ssh-process-popover__table [data-slot="table-row"] {
+  height: var(--table-row-height);
+  border-color: var(--border-subtle);
+}
+
+.ssh-process-popover__table [data-slot="table-head"],
+.ssh-process-popover__table [data-slot="table-cell"] {
+  height: var(--table-row-height);
+  padding: 0 var(--space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ssh-process-popover__table [data-slot="table-head"] {
+  height: var(--control-height-sm);
+  font-weight: var(--weight-medium);
+}
+
+.ssh-process-popover__table [data-slot="table-row"]:hover {
+  background: var(--table-row-hover);
+}
+
+.ssh-process-popover__name-cell > span {
+  font-weight: var(--weight-normal);
+}
+
+.ssh-process-popover__pid-column {
+  width: 5.75rem;
+}
+
+.ssh-process-popover__metric-column {
+  text-align: right;
+}
+
+.ssh-process-popover__metric-column.is-cpu {
+  width: 4.5rem;
+}
+
+.ssh-process-popover__metric-column.is-memory {
+  width: 6.25rem;
+}
+
+.ssh-process-popover__metric-column > button {
+  display: inline-flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ssh-process-popover__metric-column > button:hover {
+  color: var(--foreground);
+}
+
+.ssh-process-popover__metric-column > button:focus-visible {
+  border-radius: var(--radius-xs);
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-inset-offset);
+}
+
+.ssh-process-popover__action-column {
+  width: 3.25rem;
+  text-align: center;
+}
+
+.ssh-process-popover__stop {
+  display: inline-grid;
+  width: 1.5rem;
+  height: 1.5rem;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  color: var(--destructive);
+  background: transparent;
+  cursor: pointer;
+  opacity: 0.72;
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
+}
+
+.ssh-process-popover__stop:hover {
+  background: transparent;
+  opacity: 1;
+}
+
+.ssh-process-popover__stop:active {
+  transform: scale(0.92);
+}
+
+.ssh-process-popover__stop:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.ssh-process-popover__state {
+  display: flex;
+  min-height: 8rem;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  color: var(--muted-foreground);
+}
+
+.ssh-process-popover__state.is-error {
+  color: var(--destructive);
+}
+
+.ssh-process-popover__state > button {
+  display: inline-flex;
+  height: var(--control-height-sm);
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ssh-process-popover__state > button:hover {
+  background: var(--muted);
+}
+
+.ssh-process-popover__state > button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.ssh-process-popover__stop-error {
+  display: block;
+  margin-top: var(--space-2);
+  color: var(--destructive);
+}
+
 .content-area {
   min-width: 0;
   min-height: 0;

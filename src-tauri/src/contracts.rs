@@ -135,6 +135,39 @@ pub struct SshSessionMetrics {
     pub disk_total_bytes: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SshProcessSortBy {
+    Cpu,
+    Memory,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSshProcessesRequest {
+    pub session_id: String,
+    pub sort_by: SshProcessSortBy,
+    pub descending: bool,
+    pub limit: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SshProcessInfo {
+    pub pid: u32,
+    pub name: String,
+    pub cpu_usage_percent: Option<f32>,
+    pub memory_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StopSshProcessRequest {
+    pub session_id: String,
+    pub pid: u32,
+    pub expected_name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteTerminalInputRequest {
