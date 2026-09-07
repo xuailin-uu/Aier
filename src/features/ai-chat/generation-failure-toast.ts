@@ -14,6 +14,18 @@ type AiTextGenerationFailurePresentation = {
 };
 
 const failureTitles: Readonly<Record<string, string>> = {
+  "ai.agent_runtime_missing": "Agent 运行时未安装",
+  "ai.agent_runtime_failed": "Agent 运行时异常",
+  "ai.agent_generation_failed": "Agent 生成失败",
+  "ai.agent_protocol_error": "Agent 消息格式无效",
+  "ai.agent_incomplete_response": "Agent 响应未完成",
+  "ai.agent_empty_response": "Agent 未返回内容",
+  "ai.agent_timeout": "Agent 执行超时",
+  "ai.agent_cleanup_timeout": "Agent 退出超时",
+  "ai.agent_cleanup_failed": "Agent 资源回收失败",
+  "ai.agent_busy": "Agent 任务已达到并发上限",
+  "ai.agent_step_limit": "Agent 已达到执行步数上限",
+  "ai.agent_tool_not_allowed": "Agent 工具未注册",
   "ai.authentication_failed": "模型鉴权失败",
   "ai.background_request_deferred": "模型服务繁忙",
   "ai.client_unavailable": "模型服务尚未就绪",

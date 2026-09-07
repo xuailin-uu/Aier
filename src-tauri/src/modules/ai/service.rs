@@ -63,6 +63,15 @@ pub struct AiInvocationService {
 
 pub type AiService = AiInvocationService;
 
+pub(super) struct AgentInvocation<'a> {
+    pub model_id: &'a str,
+    pub messages: &'a [AiChatRequestMessage],
+    pub selections: &'a [ExtraBodySelection],
+    pub cancellation: &'a CancellationToken,
+    pub control: tokio::sync::watch::Receiver<bool>,
+    pub blocking_slots: Arc<Semaphore>,
+}
+
 struct PreparedTextInvocation {
     credentials: AiProviderCredentials,
     endpoint: String,
@@ -754,6 +763,114 @@ impl AiInvocationService {
             model_id: result.model.model_id,
             text: result.text,
             latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        })
+    }
+
+    /// Resolve through the same model pool/parameter serializer as ordinary chat.
+    /// Only this branch gives credentials to the private Deep Agents process.
+    pub(super) async fn stream_agent<F, E>(
+        &self,
+        request: AgentInvocation<'_>,
+        on_delta: F,
+        on_event: E,
+    ) -> AppResult<AiStreamResult>
+    where
+        F: FnMut(&str) -> AppResult<()> + Send,
+        E: FnMut(super::agent::AgentEvent) -> AppResult<()> + Send,
+    {
+        let AgentInvocation {
+            model_id,
+            messages,
+            selections,
+            cancellation,
+            control,
+            blocking_slots,
+        } = request;
+        static AGENT_SLOTS: Semaphore = Semaphore::const_new(2);
+        let _agent_slot = AGENT_SLOTS.try_acquire().map_err(|_| {
+            AppErrorDto::new("ai.agent_busy", "最多同时运行 2 个 Agent 任务").retryable()
+        })?;
+        let _network_slot = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
+            _ = self.shutdown.cancelled() => return Err(AppErrorDto::new("ai.cancelled", "应用正在退出")),
+            result = tokio::time::timeout(Duration::from_secs(10), self.request_slots.acquire()) => result
+                .map_err(|_| AppErrorDto::new("ai.agent_busy", "等待模型并发槽超时").retryable())?
+                .map_err(|_| AppErrorDto::new("ai.cancelled", "AI 服务已关闭"))?,
+        };
+        let model = self.resolve_chat_model(Some(model_id)).await?;
+        let credentials = self
+            .repository
+            .provider_credentials(&model.provider_id)
+            .await?;
+        let options = TextInvocationOptions {
+            use_model_generation_defaults: true,
+            use_model_semantic_defaults: true,
+            ..TextInvocationOptions::default()
+        };
+        let mut body = build_text_request_body(
+            credentials.provider.api_format,
+            &model.model_id,
+            "",
+            &model.config,
+            &options,
+        )?;
+        configure_chat_stream_body(
+            &mut body,
+            credentials.provider.api_format,
+            messages,
+            &model.config,
+            &options,
+            selections,
+        )?;
+        if let Some(parameters) = body.as_object_mut() {
+            for key in [
+                "model",
+                "messages",
+                "input",
+                "tools",
+                "stream",
+                "stream_options",
+            ] {
+                parameters.remove(key);
+            }
+        }
+        let configuration = json!({
+            "model": model.model_id,
+            "baseUrl": credentials.provider.base_url,
+            "apiKey": credentials.api_key.as_str(),
+            "format": credentials.provider.api_format,
+            "parameters": body,
+            "contextLimit": model.config.context_window.unwrap_or(128_000),
+            "messages": messages.iter().map(|message| render_chat_request_message(AiApiFormat::ChatCompletions, message)).collect::<AppResult<Vec<_>>>()?,
+        });
+        // Never log configuration; credentials travel only over the inherited stdin pipe.
+        let encoded =
+            Zeroizing::new(serde_json::to_string(&configuration).map_err(|_| {
+                AppErrorDto::new("ai.agent_invalid_request", "无法编码 Agent 请求")
+            })?);
+        drop(configuration);
+        if encoded.len() > 64 * 1024 * 1024 {
+            return Err(AppErrorDto::new(
+                "ai.agent_request_too_large",
+                "Agent 请求超过 64MB 上限",
+            ));
+        }
+        let (text, usage) = super::agent::stream(
+            encoded,
+            cancellation,
+            control,
+            blocking_slots,
+            on_delta,
+            on_event,
+        )
+        .await?;
+        Ok(AiStreamResult {
+            model,
+            text,
+            usage,
+            evidence: None,
+            finish_reason: Some("stop".to_string()),
         })
     }
 

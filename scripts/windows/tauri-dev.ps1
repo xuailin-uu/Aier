@@ -29,6 +29,9 @@ function Test-ViteServer {
 
 $wslDevScript = "$linuxProjectRoot/scripts/windows/wsl-vite-dev.sh"
 $wslDevCommand = "wsl.exe -d Ubuntu-22.04 --cd $linuxProjectRoot --exec /bin/bash $wslDevScript"
+Write-Host "Preparing locked Agent dependencies with WSL uv..."
+& wsl.exe -d Ubuntu-22.04 --cd $linuxProjectRoot --exec /bin/bash -lc "uv sync --project agent-runtime --locked"
+if ($LASTEXITCODE -ne 0) { throw "WSL Agent dependency setup failed." }
 $usingExistingVite = Test-ViteServer
 if ($usingExistingVite) {
   $beforeDevCommand = @{

@@ -271,3 +271,21 @@ pub async fn cancel_ai_transient_chat(
         .cancel_session(&request.session_id)
         .await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn control_ai_agent_task(
+    state: State<'_, AppState>,
+    request: crate::modules::ai::agent::ControlAgentRequest,
+) -> AppResult<AiChatTask> {
+    state.ai_chat.control_agent(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_ai_chat_conversation_mode(
+    state: State<'_, AppState>,
+    request: SetAiChatConversationModeRequest,
+) -> AppResult<AiChatConversation> {
+    state.ai_chat.set_conversation_mode(request).await
+}

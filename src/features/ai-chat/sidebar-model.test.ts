@@ -27,6 +27,7 @@ function conversation(
     groupId,
     title: id,
     modelConfigId: null,
+    agentMode: false,
     isPinned: false,
     messageCount: 0,
     createdAt: updatedAt,

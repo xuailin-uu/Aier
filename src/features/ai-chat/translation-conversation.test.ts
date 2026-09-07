@@ -24,6 +24,7 @@ function message(role: AiChatRole, content: string, sequence: number): AiChatMes
     content,
     attachments: [],
     webSearch: null,
+    toolCalls: [],
     usage: {
       inputTokens: null,
       outputTokens: null,

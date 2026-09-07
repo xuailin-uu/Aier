@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "binaries/tools-desktop-agent/": "tools-desktop-agent/"
+    }
+  }
+}

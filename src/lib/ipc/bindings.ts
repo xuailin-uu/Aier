@@ -31,6 +31,7 @@ export const commands = {
 	moveAiChatConversation: (request: MoveAiChatConversationRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("move_ai_chat_conversation", { request })),
 	setAiChatConversationPinned: (request: SetAiChatConversationPinnedRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_pinned", { request })),
 	setAiChatConversationModel: (request: SetAiChatConversationModelRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_model", { request })),
+	setAiChatConversationMode: (request: SetAiChatConversationModeRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_mode", { request })),
 	deleteAiChatConversation: (request: AiChatConversationIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_conversation", { request })),
 	listAiChatMessages: (request: ListAiChatMessagesRequest) => typedError<AiChatMessagePage, AppErrorDto>(__TAURI_INVOKE("list_ai_chat_messages", { request })),
 	listAiGeneratedImages: (request: ListAiGeneratedImagesRequest) => typedError<AiGeneratedImagePage, AppErrorDto>(__TAURI_INVOKE("list_ai_generated_images", { request })),
@@ -41,6 +42,7 @@ export const commands = {
 	startAiChatGeneration: (request: StartAiChatGenerationRequest, onEvent: Channel<AiChatStreamEvent>) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("start_ai_chat_generation", { request, onEvent })),
 	subscribeAiChatTask: (request: SubscribeAiChatTaskRequest, onEvent: Channel<AiChatStreamEvent>) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("subscribe_ai_chat_task", { request, onEvent })),
 	cancelAiChatTask: (request: CancelAiChatTaskRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("cancel_ai_chat_task", { request })),
+	controlAiAgentTask: (request: ControlAgentRequest) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("control_ai_agent_task", { request })),
 	startAiTransientChat: (request: StartAiTransientChatRequest, onEvent: Channel<AiTransientChatStreamEvent>) => typedError<AiTransientChatTask, AppErrorDto>(__TAURI_INVOKE("start_ai_transient_chat", { request, onEvent })),
 	cancelAiTransientChat: (request: CancelAiTransientChatRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("cancel_ai_transient_chat", { request })),
 	listEnvironmentVariables: () => typedError<EnvironmentVariableSnapshot, AppErrorDto>(__TAURI_INVOKE("list_environment_variables")),
@@ -220,6 +222,18 @@ export type AcknowledgeTerminalOutputRequest = {
 	charCount: number,
 };
 
+export type AgentAction = "pause" | "resume" | "terminate";
+
+export type AgentToolCall = {
+	id: string,
+	name: string,
+	arguments: string,
+	status: AgentToolStatus,
+	output: string | null,
+};
+
+export type AgentToolStatus = "running" | "completed" | "failed" | "interrupted";
+
 export type AiApiFormat = "chatCompletions" | "responses" | "anthropicMessages";
 
 export type AiChatAttachment = {
@@ -242,6 +256,7 @@ export type AiChatAttachmentPreview = {
 };
 
 export type AiChatConversation = {
+	agentMode: boolean,
 	id: string,
 	groupId: string | null,
 	title: string,
@@ -284,6 +299,7 @@ export type AiChatGroupIdRequest = {
 };
 
 export type AiChatMessage = {
+	toolCalls: AgentToolCall[],
 	id: string,
 	conversationId: string,
 	sequence: number,
@@ -315,7 +331,7 @@ export type AiChatStreamEvent = {
 	payload: AiChatStreamPayload,
 };
 
-export type AiChatStreamPayload = { type: "started"; task: AiChatTask } | { type: "textDelta"; delta: string; snapshot: boolean } | { type: "contextTrimmed"; turns: number } | { type: "contextCompressed"; messages: number; automatic: boolean } | { type: "usage"; usage: AiChatUsage } | { type: "imageProgress"; message: AiChatMessage; completed: number; total: number } | { type: "webSearchUpdate"; search: AiChatWebSearch } | { type: "completed"; message: AiChatMessage } | { type: "cancelled"; message: AiChatMessage } | { type: "failed"; code: string; message: string; retryable: boolean } | { type: "titleUpdated"; title: string };
+export type AiChatStreamPayload = { type: "agentState"; status: AiChatTaskStatus } | { type: "toolCalls"; calls: AgentToolCall[] } | { type: "started"; task: AiChatTask } | { type: "textDelta"; delta: string; snapshot: boolean } | { type: "contextTrimmed"; turns: number } | { type: "contextCompressed"; messages: number; automatic: boolean } | { type: "usage"; usage: AiChatUsage } | { type: "imageProgress"; message: AiChatMessage; completed: number; total: number } | { type: "webSearchUpdate"; search: AiChatWebSearch } | { type: "completed"; message: AiChatMessage } | { type: "cancelled"; message: AiChatMessage } | { type: "failed"; code: string; message: string; retryable: boolean } | { type: "titleUpdated"; title: string };
 
 export type AiChatTask = {
 	taskId: string,
@@ -326,7 +342,7 @@ export type AiChatTask = {
 	status: AiChatTaskStatus,
 };
 
-export type AiChatTaskStatus = "running" | "cancelling" | "completed" | "cancelled" | "failed";
+export type AiChatTaskStatus = "pausing" | "paused" | "running" | "cancelling" | "completed" | "cancelled" | "failed";
 
 export type AiChatUsage = {
 	inputTokens: number | null,
@@ -598,7 +614,14 @@ export type ConflictOwner = {
 
 export type ConnectionTestResult = { status: "connected"; elapsedMs: number; fingerprint: string | null } | { status: "hostVerificationRequired"; fingerprint: string };
 
+export type ControlAgentRequest = {
+	conversationId: string,
+	taskId: string,
+	action: AgentAction,
+};
+
 export type CreateAiChatConversationRequest = {
+	agentMode?: boolean,
 	title: string | null,
 	groupId: string | null,
 	modelConfigId: string | null,
@@ -1556,6 +1579,11 @@ export type ServiceProbe = {
 };
 
 export type SessionColor = "none" | "blue" | "cyan" | "green" | "amber" | "purple" | "rose";
+
+export type SetAiChatConversationModeRequest = {
+	conversationId: string,
+	agentMode: boolean,
+};
 
 export type SetAiChatConversationModelRequest = {
 	conversationId: string,

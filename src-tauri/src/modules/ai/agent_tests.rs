@@ -1,0 +1,599 @@
+use super::*;
+use crate::infrastructure::ai_repository::{AiModelInput, AiRepository};
+use crate::infrastructure::protection::TestDataProtector;
+use crate::modules::ai::agent::{AgentAction, AgentToolStatus, ControlAgentRequest};
+use crate::modules::ai::domain::{
+    AiApiFormat, AiModel, AiModelCategory, AiModelConfig, GenerationDefaults,
+};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+async fn fixture(
+    base_url: &str,
+) -> (
+    tempfile::TempDir,
+    AiChatService,
+    Arc<AiService>,
+    AiModel,
+    AiModel,
+) {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let persistence = Persistence::for_test(
+        &directory.path().join("agent.sqlite"),
+        Arc::new(TestDataProtector),
+    )
+    .await;
+    let repository = AiRepository::from_persistence(&persistence);
+    let provider = repository
+        .create_provider(
+            "Mock",
+            None,
+            base_url,
+            AiApiFormat::ChatCompletions,
+            "mock-only",
+        )
+        .await
+        .expect("provider");
+    let mut config = AiModelConfig {
+        context_window: Some(16384),
+        generation: GenerationDefaults {
+            max_tokens: Some(512),
+            temperature: Some(0.2),
+            ..GenerationDefaults::default()
+        },
+        ..AiModelConfig::default()
+    };
+    let first = repository
+        .create_model(AiModelInput {
+            provider_id: &provider.id,
+            model_id: "model-one",
+            display_name: "First",
+            icon: None,
+            category: AiModelCategory::Text,
+            is_default: true,
+            config: &config,
+        })
+        .await
+        .expect("first model");
+    config.generation.temperature = Some(0.8);
+    let second = repository
+        .create_model(AiModelInput {
+            provider_id: &provider.id,
+            model_id: "model-two",
+            display_name: "Second",
+            icon: None,
+            category: AiModelCategory::Text,
+            is_default: false,
+            config: &config,
+        })
+        .await
+        .expect("second model");
+    let ai = Arc::new(AiService::new(repository).expect("AI service"));
+    let chat = AiChatService::new(
+        &persistence,
+        directory.path(),
+        TaskRegistry::default(),
+        Arc::new(Semaphore::new(4)),
+    );
+    (directory, chat, ai, first, second)
+}
+
+async fn conversation(
+    chat: &AiChatService,
+    agent_mode: bool,
+    model_id: &str,
+) -> AiChatConversation {
+    chat.create_conversation(CreateAiChatConversationRequest {
+        agent_mode,
+        title: Some("Test conversation".into()),
+        group_id: None,
+        model_config_id: Some(model_id.into()),
+    })
+    .await
+    .expect("conversation")
+}
+
+fn request(conversation_id: &str, content: &str) -> StartAiChatGenerationRequest {
+    StartAiChatGenerationRequest {
+        conversation_id: conversation_id.into(),
+        content: content.into(),
+        attachment_ids: vec![],
+        regenerate_assistant_message_id: None,
+        web_search_enabled: false,
+        generation_kind: AiChatGenerationKind::Chat,
+        context_compression: false,
+        extra_body_selections: vec![],
+        image_generation_options: None,
+    }
+}
+
+async fn terminal_message(chat: &AiChatService, task: &AiChatTask) -> AiChatMessage {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let message = chat
+                .message(&task.assistant_message_id)
+                .await
+                .expect("message");
+            if message.status != AiChatMessageStatus::Streaming {
+                return message;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("task must reach a terminal state")
+}
+
+#[tokio::test]
+async fn conversation_mode_switch_preserves_identity_metadata_and_history() {
+    let (_directory, chat, _ai, model, _) = fixture("http://127.0.0.1:1/v1").await;
+    let conversation = conversation(&chat, false, &model.id).await;
+    let message = chat
+        .insert_message(
+            &conversation.id,
+            AiChatRole::User,
+            AiChatGenerationKind::Chat,
+            "shared history",
+            "completed",
+        )
+        .await
+        .expect("message");
+    let original = serde_json::to_value(
+        chat.conversation(&conversation.id)
+            .await
+            .expect("conversation"),
+    )
+    .expect("snapshot");
+    for agent_mode in [true, true, false] {
+        let updated = chat
+            .set_conversation_mode(SetAiChatConversationModeRequest {
+                conversation_id: conversation.id.clone(),
+                agent_mode,
+            })
+            .await
+            .expect("switch mode");
+        let mut expected = original.clone();
+        expected["agentMode"] = json!(agent_mode);
+        assert_eq!(serde_json::to_value(updated).expect("snapshot"), expected);
+        assert_eq!(
+            chat.message(&message.id)
+                .await
+                .expect("preserved message")
+                .content,
+            "shared history"
+        );
+        assert!(
+            format!(
+                "{:?}",
+                chat.request_history(&conversation.id)
+                    .await
+                    .expect("history")
+            )
+            .contains("shared history")
+        );
+        assert!(chat.inner.starting.lock().is_empty());
+        assert!(chat.inner.active.lock().is_empty());
+    }
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_chat_conversations")
+        .fetch_one(chat.pool().expect("pool"))
+        .await
+        .expect("count");
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn conversation_mode_switch_rejects_starting_and_missing_conversations() {
+    let (_directory, chat, _ai, model, _) = fixture("http://127.0.0.1:1/v1").await;
+    let conversation = conversation(&chat, false, &model.id).await;
+    let reservation = chat.reserve_start(&conversation.id).expect("reserve");
+    let error = chat
+        .set_conversation_mode(SetAiChatConversationModeRequest {
+            conversation_id: conversation.id.clone(),
+            agent_mode: true,
+        })
+        .await
+        .expect_err("starting task blocks mode switch");
+    assert_eq!(error.code, "ai.chat_task_active");
+    assert!(
+        !chat
+            .conversation(&conversation.id)
+            .await
+            .expect("unchanged")
+            .agent_mode
+    );
+    drop(reservation);
+    let error = chat
+        .set_conversation_mode(SetAiChatConversationModeRequest {
+            conversation_id: "missing".into(),
+            agent_mode: true,
+        })
+        .await
+        .expect_err("missing conversation");
+    assert_eq!(error.code, "ai.chat_not_found");
+    assert!(chat.inner.starting.lock().is_empty());
+}
+
+#[tokio::test]
+async fn modes_tool_history_and_restart_recovery_are_isolated() {
+    let (_directory, chat, _ai, model, _) = fixture("http://127.0.0.1:1/v1").await;
+    let normal = conversation(&chat, false, &model.id).await;
+    let agent = conversation(&chat, true, &model.id).await;
+    chat.insert_message(
+        &normal.id,
+        AiChatRole::User,
+        AiChatGenerationKind::Chat,
+        "ordinary secret marker",
+        "completed",
+    )
+    .await
+    .expect("normal message");
+    chat.insert_message(
+        &agent.id,
+        AiChatRole::User,
+        AiChatGenerationKind::Chat,
+        "agent marker",
+        "completed",
+    )
+    .await
+    .expect("agent message");
+    let assistant = chat
+        .insert_message(
+            &agent.id,
+            AiChatRole::Assistant,
+            AiChatGenerationKind::Chat,
+            "tool answer",
+            "completed",
+        )
+        .await
+        .expect("assistant");
+    let calls = json!([{ "id": "date", "name": "current_datetime", "arguments": "{}", "status": "completed", "output": "UTC datetime" }]).to_string();
+    sqlx::query("UPDATE ai_chat_messages SET tool_calls_json=? WHERE id=?")
+        .bind(&calls)
+        .bind(&assistant.id)
+        .execute(chat.pool().expect("pool"))
+        .await
+        .expect("tool fixture");
+    let history = chat
+        .request_history(&agent.id)
+        .await
+        .expect("agent history");
+    let text = format!("{history:?}");
+    assert!(text.contains("UTC datetime"));
+    assert!(!text.contains("ordinary secret marker"));
+    assert!(
+        !format!(
+            "{:?}",
+            chat.request_history(&normal.id)
+                .await
+                .expect("normal history")
+        )
+        .contains("UTC datetime")
+    );
+    assert!(
+        chat.conversation(&agent.id)
+            .await
+            .expect("agent")
+            .agent_mode
+    );
+    assert!(
+        !chat
+            .conversation(&normal.id)
+            .await
+            .expect("normal")
+            .agent_mode
+    );
+    let interrupted = chat
+        .insert_message(
+            &agent.id,
+            AiChatRole::Assistant,
+            AiChatGenerationKind::Chat,
+            "partial",
+            "streaming",
+        )
+        .await
+        .expect("partial");
+    sqlx::query("UPDATE ai_chat_messages SET tool_calls_json=? WHERE id=?")
+        .bind(calls.replace("completed", "running"))
+        .bind(&interrupted.id)
+        .execute(chat.pool().expect("pool"))
+        .await
+        .expect("interrupted tool fixture");
+    chat.recover_interrupted().await.expect("recovery");
+    let recovered = chat.message(&interrupted.id).await.expect("recovered");
+    assert_eq!(recovered.status, AiChatMessageStatus::Failed);
+    assert_eq!(recovered.tool_calls[0].status, AgentToolStatus::Interrupted);
+    assert_eq!(recovered.content, "partial");
+}
+
+async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener");
+    let base = format!(
+        "http://127.0.0.1:{}/v1",
+        listener.local_addr().expect("address").port()
+    );
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let captured = requests.clone();
+    let worker = tokio::spawn(async move {
+        // Test-only server: bounded connections, request size, and lifetime.
+        for _ in 0..12 {
+            let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(Duration::from_secs(30), listener.accept()).await
+            else {
+                break;
+            };
+            let mut bytes = Vec::new();
+            let mut buffer = [0_u8; 8192];
+            let body = loop {
+                let size = stream.read(&mut buffer).await.expect("read request");
+                if size == 0 {
+                    return;
+                }
+                bytes.extend_from_slice(&buffer[..size]);
+                assert!(bytes.len() < 128 * 1024);
+                if let Some(header_end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..header_end]);
+                    let length: usize = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse().ok())
+                                .flatten()
+                        })
+                        .expect("content length");
+                    if bytes.len() >= header_end + 4 + length {
+                        break serde_json::from_slice::<Value>(
+                            &bytes[header_end + 4..header_end + 4 + length],
+                        )
+                        .expect("request JSON");
+                    }
+                }
+            };
+            captured.lock().push(body.clone());
+            let model = body["model"].as_str().expect("model");
+            let has_tool_result = body["messages"]
+                .as_array()
+                .expect("messages")
+                .last()
+                .is_some_and(|message| message["role"] == "tool");
+            let tool = body.get("tools").is_some() && !has_tool_result;
+            let delta = if tool {
+                json!({"role":"assistant", "tool_calls":[{"index":0,"id":"date-1","type":"function","function":{"name":"current_datetime","arguments":"{\"timezone\":\"UTC\"}"}}]})
+            } else {
+                json!({"role":"assistant", "content":format!("Reply from {model}")})
+            };
+            let first = json!({"id":"mock","object":"chat.completion.chunk","created":1,"model":model,"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
+            let last = json!({"id":"mock","object":"chat.completion.chunk","created":1,"model":model,"choices":[{"index":0,"delta":{},"finish_reason":if tool {"tool_calls"} else {"stop"}}],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110}});
+            let response = format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n");
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                response.len()
+            );
+            stream.write_all(headers.as_bytes()).await.expect("headers");
+            stream
+                .write_all(response.as_bytes())
+                .await
+                .expect("response");
+        }
+    });
+    (base, requests, worker)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the locked Python Agent runtime; no external API calls"]
+async fn agent_runtime_round_trip_model_switch_pause_resume_and_normal_chat() {
+    let (base, requests, server) = mock_provider().await;
+    let (_directory, chat, ai, first, second) = fixture(&base).await;
+    let agent = conversation(&chat, true, &first.id).await;
+    let task = chat
+        .start_generation(
+            ai.clone(),
+            None,
+            request(&agent.id, "query date"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .expect("start");
+    chat.control_agent(ControlAgentRequest {
+        conversation_id: agent.id.clone(),
+        task_id: task.task_id.clone(),
+        action: AgentAction::Pause,
+    })
+    .await
+    .expect("pause request");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let status = chat
+                .inner
+                .active
+                .lock()
+                .get(&agent.id)
+                .map(|active| *active.status.borrow());
+            if status == Some(AiChatTaskStatus::Paused) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("pause acknowledged");
+    assert!(
+        requests.lock().is_empty(),
+        "initial pause must be observed before model invocation"
+    );
+    let wrong = chat
+        .control_agent(ControlAgentRequest {
+            conversation_id: agent.id.clone(),
+            task_id: "stale-task".into(),
+            action: AgentAction::Resume,
+        })
+        .await
+        .expect_err("stale task rejected");
+    assert_eq!(wrong.code, "ai.agent_task_mismatch");
+    chat.control_agent(ControlAgentRequest {
+        conversation_id: agent.id.clone(),
+        task_id: task.task_id.clone(),
+        action: AgentAction::Resume,
+    })
+    .await
+    .expect("resume");
+    let message = terminal_message(&chat, &task).await;
+    assert_eq!(message.status, AiChatMessageStatus::Completed);
+    assert_eq!(message.content, "Reply from model-one");
+    assert_eq!(message.tool_calls.len(), 1);
+    assert_eq!(message.tool_calls[0].status, AgentToolStatus::Completed);
+    assert!(
+        message.tool_calls[0]
+            .output
+            .as_ref()
+            .expect("tool output")
+            .contains("iso8601")
+    );
+    chat.update_conversation(&agent.id, None, None, None, Some(Some(second.id.clone())))
+        .await
+        .expect("switch model");
+    let next = chat
+        .start_generation(
+            ai.clone(),
+            None,
+            request(&agent.id, "query date again"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .expect("next turn");
+    assert_eq!(
+        terminal_message(&chat, &next).await.content,
+        "Reply from model-two"
+    );
+    let normal = conversation(&chat, false, &first.id).await;
+    let normal_task = chat
+        .start_generation(
+            ai.clone(),
+            None,
+            request(&normal.id, "normal hello"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .expect("normal start");
+    let normal_message = terminal_message(&chat, &normal_task).await;
+    assert_eq!(normal_message.content, "Reply from model-one");
+    assert!(normal_message.tool_calls.is_empty());
+    let captured = requests.lock().clone();
+    assert_eq!(captured.len(), 5);
+    assert_eq!(captured[0]["temperature"], 0.2);
+    assert_eq!(captured[2]["temperature"], 0.8);
+    assert!(captured[2]["messages"].to_string().contains("iso8601"));
+    assert!(captured[4].get("tools").is_none());
+    assert!(!captured[4]["messages"].to_string().contains("query date"));
+    // Switch the existing Agent conversation in place. Native chat keeps its
+    // history (including past tool results) but does not expose Agent tools.
+    chat.set_conversation_mode(SetAiChatConversationModeRequest {
+        conversation_id: agent.id.clone(),
+        agent_mode: false,
+    })
+    .await
+    .expect("switch same conversation to normal");
+    let resumed = chat
+        .start_generation(
+            ai.clone(),
+            None,
+            request(&agent.id, "continue in ordinary mode"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .expect("ordinary continuation");
+    assert_eq!(
+        terminal_message(&chat, &resumed).await.content,
+        "Reply from model-two"
+    );
+    let ordinary = requests.lock().last().expect("ordinary request").clone();
+    assert!(ordinary.get("tools").is_none());
+    assert!(ordinary["messages"].to_string().contains("iso8601"));
+    chat.set_conversation_mode(SetAiChatConversationModeRequest {
+        conversation_id: agent.id.clone(),
+        agent_mode: true,
+    })
+    .await
+    .expect("switch same conversation back to Agent");
+    let resumed = chat
+        .start_generation(
+            ai.clone(),
+            None,
+            request(&agent.id, "query date after switching back"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .expect("Agent continuation");
+    let message = terminal_message(&chat, &resumed).await;
+    assert_eq!(message.conversation_id, agent.id);
+    assert_eq!(message.tool_calls.len(), 1);
+    let resumed_request = requests.lock()[6].clone();
+    assert!(resumed_request.get("tools").is_some());
+    assert!(
+        resumed_request["messages"]
+            .to_string()
+            .contains("continue in ordinary mode")
+    );
+    assert!(chat.inner.active.lock().is_empty());
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the locked Python Agent runtime; no external API calls"]
+async fn agent_runtime_cancel_terminate_and_shutdown_release_tasks() {
+    let (_directory, chat, ai, model, _) = fixture("http://127.0.0.1:1/v1").await;
+    for action in 0..3 {
+        let agent = conversation(&chat, true, &model.id).await;
+        let task = chat
+            .start_generation(
+                ai.clone(),
+                None,
+                request(&agent.id, "hello"),
+                Channel::new(|_| Ok(())),
+            )
+            .await
+            .expect("start");
+        chat.control_agent(ControlAgentRequest {
+            conversation_id: agent.id.clone(),
+            task_id: task.task_id.clone(),
+            action: AgentAction::Pause,
+        })
+        .await
+        .expect("pause");
+        let error = chat
+            .set_conversation_mode(SetAiChatConversationModeRequest {
+                conversation_id: agent.id.clone(),
+                agent_mode: false,
+            })
+            .await
+            .expect_err("active Agent cannot switch modes");
+        assert_eq!(error.code, "ai.chat_task_active");
+        // Cancellation during sidecar startup must also reap the child, even before its first event.
+        match action {
+            0 => chat.cancel_conversation(&agent.id).await.expect("cancel"),
+            1 => {
+                chat.control_agent(ControlAgentRequest {
+                    conversation_id: agent.id.clone(),
+                    task_id: task.task_id.clone(),
+                    action: AgentAction::Terminate,
+                })
+                .await
+                .expect("terminate");
+            }
+            _ => {
+                chat.shutdown();
+                chat.wait_for_shutdown().await;
+            }
+        }
+        assert_eq!(
+            terminal_message(&chat, &task).await.status,
+            AiChatMessageStatus::Cancelled
+        );
+        assert!(!chat.inner.active.lock().contains_key(&agent.id));
+    }
+}

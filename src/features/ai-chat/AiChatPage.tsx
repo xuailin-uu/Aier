@@ -20,6 +20,9 @@ import {
   MessageSquareText,
   PanelRightOpen,
   Paperclip,
+  Pause,
+  Play,
+  Clock,
   RotateCcw,
   ScanEye,
   SendHorizontal,
@@ -41,8 +44,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
+import { createPortal } from "react-dom";
 import { toast } from "sonner";
+import { Collapsible } from "radix-ui";
 
 import {
   ResizableHandle,
@@ -444,9 +449,16 @@ function isCancellationError(error: unknown): boolean {
 }
 
 export function AiChatPage() {
+  const location = useLocation();
+  const [statusTarget, setStatusTarget] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setStatusTarget(location.pathname === "/ai/chat" ? document.getElementById("bottom-status-bar-left-slot") : null);
+  }, [location.pathname]);
   const queryClient = useQueryClient();
   const [groups, setGroups] = useState<AiChatGroup[]>([]);
   const [sessions, setSessions] = useState<AiChatConversation[]>([]);
+  const [switchingMode, setSwitchingMode] = useState(false);
+  const switchingModeRef = useRef(false);
   const [conversationNextCursor, setConversationNextCursor] =
     useState<AiChatConversationCursor | null>(null);
   const [conversationHasMore, setConversationHasMore] = useState(false);
@@ -537,6 +549,7 @@ export function AiChatPage() {
     [translationSettingsQuery.data?.providers],
   );
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
+  const agentMode = selected?.agentMode ?? false;
   const messagesQuery = useInfiniteQuery({
     queryKey: messageQueryKey(selectedId ?? "none"),
     enabled: Boolean(selectedId),
@@ -572,7 +585,7 @@ export function AiChatPage() {
     null;
   const activeCommand = composerCommand(activeCommandId);
   const isImageCommand = activeCommand?.generationKind === "imageGeneration";
-  const commandQuery = activeCommand || translationMode ? null : composerCommandQuery(input);
+  const commandQuery = agentMode || activeCommand || translationMode ? null : composerCommandQuery(input);
   const commandMatches = useMemo(
     () => matchingComposerCommands(commandQuery ?? ""),
     [commandQuery],
@@ -811,7 +824,9 @@ export function AiChatPage() {
     const updatedAt = new Date().toISOString();
     mapCachedMessages(queryClient, conversationId, (message) =>
       message.role === "assistant" && message.status === "streaming"
-        ? { ...message, status: "cancelled", updatedAt }
+        ? { ...message, status: "cancelled", updatedAt,
+            toolCalls: message.toolCalls.map((call) => call.status === "running" ? { ...call, status: "interrupted" } : call),
+          }
         : message,
     );
     setSessions((current) =>
@@ -910,6 +925,7 @@ export function AiChatPage() {
           content: pending.content,
           attachments: pending.attachments,
           webSearch: null,
+          toolCalls: [],
           usage: emptyUsage(),
           createdAt: now,
           updatedAt: now,
@@ -926,6 +942,7 @@ export function AiChatPage() {
           contextCompression: pending?.contextCompression ?? false,
           content: "",
           attachments: [],
+          toolCalls: [],
           webSearch: pending?.webSearchEnabled
             ? { query: pending.content, status: "searching", results: [] }
             : null,
@@ -945,6 +962,22 @@ export function AiChatPage() {
               }
             : session,
         ),
+      );
+      return;
+    }
+    if (payload.type === "agentState") {
+      const task = activeTasksRef.current[conversationId];
+      if (!task || task.taskId !== event.taskId) return;
+      const updated = { ...task, status: payload.status };
+      activeTasksRef.current[conversationId] = updated;
+      setActiveTasks((current) => ({ ...current, [conversationId]: updated }));
+      return;
+    }
+    if (payload.type === "toolCalls") {
+      const task = activeTasksRef.current[conversationId];
+      if (!task || task.taskId !== event.taskId) return;
+      mapCachedMessages(queryClient, conversationId, (message) =>
+        message.id === task.assistantMessageId ? { ...message, toolCalls: payload.calls } : message,
       );
       return;
     }
@@ -1039,7 +1072,9 @@ export function AiChatPage() {
         regeneratingMessageIdsRef.current.delete(failedAssistantId);
       }
       mapCachedMessages(queryClient, conversationId, (message) =>
-        message.id === failedAssistantId ? { ...message, status: "failed" } : message,
+        message.id === failedAssistantId ? { ...message, status: "failed",
+          toolCalls: message.toolCalls.map((call) => call.status === "running" ? { ...call, status: "interrupted" } : call),
+        } : message,
       );
       delete pendingRef.current[conversationId];
       releaseActiveTask(conversationId);
@@ -1157,6 +1192,7 @@ export function AiChatPage() {
 
   const createSession = useCallback(async (
     groupId: string | null,
+    nextAgentMode = agentMode,
   ): Promise<AiChatConversation | null> => {
     if (creatingSessionRef.current) return null;
     creatingSessionRef.current = true;
@@ -1166,6 +1202,7 @@ export function AiChatPage() {
     try {
       const created = await commandData(
         commands.createAiChatConversation({
+          agentMode: nextAgentMode,
           title: null,
           groupId,
           modelConfigId:
@@ -1187,7 +1224,7 @@ export function AiChatPage() {
       creatingSessionRef.current = false;
       setCreatingSession(false);
     }
-  }, [chatModels, clearDraftAttachments, queryClient, setLastActiveConversationId]);
+  }, [agentMode, chatModels, clearDraftAttachments, queryClient, setLastActiveConversationId]);
 
   const selectSession = (conversation: AiChatConversation) => {
     const conversationId = conversation.id;
@@ -1198,10 +1235,53 @@ export function AiChatPage() {
         ? current
         : [conversation, ...current],
     );
+    if (conversation.agentMode !== agentMode) {
+      setInput("");
+      setActiveCommandId(null);
+      setTranslationMode(false);
+      setPromptPickerOpen(false);
+    }
     selectedIdRef.current = conversationId;
     setSelectedId(conversationId);
     setLastActiveConversationId(conversationId);
     setNotice(null);
+  };
+
+  const switchMode = async (nextAgentMode: boolean) => {
+    if (!selected || agentMode === nextAgentMode || switchingModeRef.current || isGenerating || translating) return;
+    const conversationId = selected.id;
+    switchingModeRef.current = true;
+    setSwitchingMode(true);
+    try {
+      const updated = await commandData(commands.setAiChatConversationMode({
+        conversationId, agentMode: nextAgentMode,
+      }));
+      replaceConversation(updated);
+      if (selectedIdRef.current === conversationId) {
+        setActiveCommandId(null);
+        setTranslationMode(false);
+        setPromptPickerOpen(false);
+        setNotice(null);
+      }
+    } catch (error) {
+      if (selectedIdRef.current === conversationId) setNotice(errorMessage(error));
+    } finally {
+      switchingModeRef.current = false;
+      setSwitchingMode(false);
+    }
+  };
+
+  const controlAgent = async (action: "pause" | "resume" | "terminate") => {
+    const task = selectedId ? activeTasksRef.current[selectedId] : undefined;
+    if (!task) return;
+    try {
+      await commandData(commands.controlAiAgentTask({
+        conversationId: task.conversationId, taskId: task.taskId, action,
+      }));
+      if (action === "terminate") {
+        settleCancelledTask(task.conversationId, task.taskId, task.assistantMessageId);
+      }
+    } catch (error) { setNotice(errorMessage(error)); }
   };
 
   const renameSession = async (session: AiChatConversation, title: string) => {
@@ -1426,6 +1506,7 @@ export function AiChatPage() {
   };
 
   const regenerateMessage = async (message: AiChatMessage) => {
+    if (switchingModeRef.current) return;
     if (message.generationKind === "translation") {
       if (
         !selected ||
@@ -1661,6 +1742,7 @@ export function AiChatPage() {
     override?: { forceContextCompression?: boolean },
   ) => {
     event?.preventDefault?.();
+    if (switchingModeRef.current) return;
     if (translationMode) {
       if (!selected) {
         void createSession(null);
@@ -1773,7 +1855,7 @@ export function AiChatPage() {
     }
     const commandInput = contextCompression
       ? { content: "/压缩", webSearchEnabled: false }
-      : generationKind === "chat"
+      : generationKind === "chat" && !agentMode
         ? webSearchCommandInput(input)
         : { content: input.trim(), webSearchEnabled: false };
     const webSearchEnabled = generationKind === "chat"
@@ -1954,7 +2036,7 @@ export function AiChatPage() {
     const surfaceCommandMenuOpen =
       commandMenuOpen && activeComposerSurface === surface;
     const surfacePromptPickerOpen =
-      promptPickerOpen && activeComposerSurface === surface;
+      !agentMode && promptPickerOpen && activeComposerSurface === surface;
     const surfaceComposerMenuOpen = surfaceCommandMenuOpen || surfacePromptPickerOpen;
     const commandMenuListId = `ai-chat-command-menu-list-${surface}`;
     const surfaceFileInputRef = primaryFileInputRef;
@@ -2335,7 +2417,7 @@ export function AiChatPage() {
                 }}
               />
             )}
-            {!translationMode && !isImageCommand && model?.config.builtInTools.map((tool) => (
+            {!agentMode && !translationMode && !isImageCommand && model?.config.builtInTools.map((tool) => (
               <span className="ai-chat-tool" key={tool}>
                 {tool === "webSearch" ? <Globe2 size={13} /> : <Code2 size={13} />}
                 {toolLabel(tool)}
@@ -2378,12 +2460,25 @@ export function AiChatPage() {
                 </ContextContent>
               </Context>
             )}
+            {agentMode && activeTask && (
+              <>
+                <button className="icon-button" type="button"
+                  disabled={activeTask?.status === "cancelling"}
+                  aria-label={activeTask?.status === "paused" || activeTask?.status === "pausing" ? "恢复 Agent" : "暂停 Agent"}
+                  title={activeTask?.status === "pausing" ? "等待当前步骤结束；点击恢复" : undefined}
+                  onClick={() => void controlAgent(activeTask?.status === "paused" || activeTask?.status === "pausing" ? "resume" : "pause")}>
+                  {activeTask?.status === "paused" || activeTask?.status === "pausing" ? <Play size={14} /> : <Pause size={14} />}
+                </button>
+                <button className="icon-button" type="button" aria-label="终止 Agent"
+                  onClick={() => void controlAgent("terminate")}><Square size={14} /></button>
+              </>
+            )}
             {isGenerating ? (
               <button
                 className="ai-chat-send"
                 type="button"
                 onClick={() => void stop()}
-                aria-label="停止生成"
+                aria-label={agentMode ? "取消本轮 Agent" : "停止生成"}
               >
                 <Square size={14} />
               </button>
@@ -2408,6 +2503,7 @@ export function AiChatPage() {
                       && activeCommand?.id !== "contextCompression"
                     )) ||
                   isUploading ||
+                  switchingMode ||
                   translating ||
                   attachmentLimitExceeded ||
                   hasInvalidImageEditAttachment ||
@@ -2425,6 +2521,11 @@ export function AiChatPage() {
 
   return (
     <div className={`ai-chat-workspace${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}>
+      {agentMode && activeTask && statusTarget && createPortal(
+        <span className="ai-chat-agent-status" role="status" aria-live="polite">
+          {activeTask.status === "paused" ? "Agent 已暂停" : activeTask.status === "pausing" ? "Agent 正在暂停，等待当前步骤结束" : activeTask.status === "cancelling" ? "Agent 正在取消" : "Agent 正在运行"}
+        </span>, statusTarget,
+      )}
       <AiChatSidebar
         groups={groups}
         conversations={sessions}
@@ -2477,8 +2578,12 @@ export function AiChatPage() {
                 </div>
                 <div className="ai-chat-main__header-actions">
                   <div className="chat-mode-switch" aria-label="对话模式">
-                    <button className="is-active" type="button">普通</button>
-                    <button type="button" disabled title="Agent 模式即将支持">Agent <small>即将支持</small></button>
+                    <button className={!agentMode ? "is-active" : undefined} type="button"
+                      aria-pressed={!agentMode} disabled={!selected || switchingMode || creatingSession || isGenerating || translating}
+                      onClick={() => void switchMode(false)}>普通</button>
+                    <button className={agentMode ? "is-active" : undefined} type="button"
+                      aria-pressed={agentMode} disabled={!selected || switchingMode || creatingSession || isGenerating || translating}
+                      onClick={() => void switchMode(true)}>Agent</button>
                   </div>
                   <span className="ai-chat-main__header-divider" aria-hidden="true" />
                   <button
@@ -2584,6 +2689,20 @@ export function AiChatPage() {
                         <WebSearchSources search={message.webSearch} />
                       )}
                       <MessageContent>
+                        {message.toolCalls.map((call) => (
+                          <Collapsible.Root className="ai-chat-agent-tool" key={call.id}>
+                            <Collapsible.Trigger className="ai-chat-agent-tool__trigger">
+                              <Clock aria-hidden="true" size={14} />
+                              {call.name === "current_datetime" ? "日期时间查询" : call.name}
+                              <span>{call.status === "running" ? "调用中" : call.status === "completed" ? "已完成" : call.status === "failed" ? "失败" : "已中断"}</span>
+                              <ChevronDown aria-hidden="true" size={14} />
+                            </Collapsible.Trigger>
+                            <Collapsible.Content className="ai-chat-agent-tool__content">
+                              <p>参数</p><pre>{call.arguments}</pre>
+                              {call.output !== null && <><p>结果</p><pre>{call.output}</pre></>}
+                            </Collapsible.Content>
+                          </Collapsible.Root>
+                        ))}
                         {message.contextCompression && message.role === "assistant" ? (
                           message.status === "streaming" ? (
                             <p className="ai-chat-compression-status">
@@ -2612,7 +2731,7 @@ export function AiChatPage() {
                           </MessageResponse>
                         ) : message.status === "streaming" && !generatedImage ? (
                           <Shimmer as="span" className="ai-chat-thinking">
-                            正在思考…
+                            {agentMode && selectedId && activeTasks[selectedId]?.status === "paused" ? "Agent 已暂停" : agentMode && selectedId && activeTasks[selectedId]?.status === "pausing" ? "正在暂停，等待当前步骤结束…" : "正在思考…"}
                           </Shimmer>
                         ) : null}
                       </MessageContent>

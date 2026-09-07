@@ -50,6 +50,13 @@ describe("AI 文本生成失败 Toast", () => {
     expect(error).not.toHaveBeenCalled();
   });
 
+  it("Agent 超时与运行时失败复用全局 Toast 的严重级别", () => {
+    showAiTextGenerationFailureToast({ code: "ai.agent_timeout", message: "Agent 响应超时", retryable: true });
+    expect(warning).toHaveBeenCalledWith("Agent 执行超时", { description: "Agent 响应超时" });
+    showAiTextGenerationFailureToast({ code: "ai.agent_runtime_missing", message: "请安装运行时", retryable: false });
+    expect(error).toHaveBeenCalledWith("Agent 运行时未安装", { description: "请安装运行时", className: "app-toast--severe" });
+  });
+
   it("不可恢复失败使用带严重侧边条的错误 Toast", () => {
     showAiTextGenerationFailureToast({
       code: "ai.authentication_failed",

@@ -1,0 +1,156 @@
+# AI 对话 Agent 模式
+
+## 范围与行为
+
+Agent 模式使用 `deepagents==0.7.13` 的 `create_deep_agent`，通过私有 stdin/stdout 协议连接 Rust。普通模式继续使用原来的 Rust HTTP 流，不创建 Python 进程。
+
+模式是当前会话内可切换的设置。点击普通或 Agent 只更新该会话的模式，不创建或跳转会话；会话 ID、消息历史、摘要、模型和参数选择、输入草稿及附件保持不变。运行、启动或暂停中的任务结束后才能切换；后续轮次使用切换后的执行通路。历史工具结果作为有明确数据边界的文本进入后续轮次，两种模式都能继续理解已有历史，模型切换不会产生孤立的 tool-role 消息。模式隔离指执行器与可用工具隔离，不隔离同一会话的历史。
+
+Rust 仍负责模型池解析、参数校验、附件和历史读取、上下文压缩、任务注册、消息落库及流式事件合并。两种模式使用同一个 `AiChatMessage`、50ms 文本合并通路、500ms 检查点和 Markdown 渲染组件。新增 `toolCalls` 保存工具 ID、名称、JSON 参数、状态与结果；工具详情复用 Radix Collapsible，生成失败继续走现有全局 Toast。
+
+Agent 不提供命令菜单。上下文面板中的压缩按钮仍然可用。模型选择和参数调整在轮次之间生效；运行或暂停中的任务保持当前配置。
+
+## 生命周期
+
+| 动作或情况 | 行为 |
+| --- | --- |
+| 暂停 | 返回 `pausing`；当前模型/工具步骤结束后在执行边界确认 `paused`，不再调用后续模型或工具 |
+| 恢复 | 唤醒同一个运行时中的等待任务，不重新发送已完成的工具调用 |
+| 取消/终止 | 停止当前轮次，关闭子进程并等待退出，再收敛为终态；保留已输出文本和已完成工具结果 |
+| 重复控制 | 重复暂停、恢复、终止幂等；会话与 taskId 同时校验，旧任务不能控制新任务 |
+| 消费者断开 | Agent Channel 发送失败触发取消；普通模式保持现有订阅行为 |
+| 超时、截断或异常退出 | 不标记为完成；保留部分回复，将运行中的工具标为中断，显示稳定错误码对应的 Toast |
+| 窗口关闭/应用退出 | 关闭任务入口，取消活动任务，沿用应用统一退出流程 |
+| 应用重启 | 将遗留 streaming 消息恢复为失败，工具恢复为中断；允许查看和重新生成 |
+
+恢复指当前应用内暂停任务的继续执行。本阶段没有跨应用重启的 LangGraph checkpoint 续跑，也不会在重启后自动重放工具。
+
+## 工具接口与预算
+
+`agent-runtime/runtime.py` 中的 `ToolRegistry` 接受 LangChain `StructuredTool`，`RegisteredToolsMiddleware` 统一执行工具白名单、参数 schema、步骤预算、串行调度、超时及错误脱敏。未来 MCP/RAG 适配器通过这个注册入口提供工具。本阶段只注册 `current_datetime(timezone)`，默认 `Asia/Shanghai`，接受 IANA 时区并返回 ISO 8601、星期和 Unix 秒。安装 `tzdata` 确保 Windows 的时区查询可用。
+
+Deep Agents 自带的文件、Shell、规划和子 Agent 工具不会暴露给模型，工具执行端也拒绝未注册名称。没有本地 HTTP 监听器、任意路径或 Shell IPC 权限；运行时路径固定，凭据只通过父进程管道传递，不放在 argv、环境变量、前端或普通数据库中。运行时关闭 LangSmith tracing，异常正文不进入协议。
+
+| 资源 | 硬上限 |
+| --- | --- |
+| Agent 并发 | 全应用 2；同时占用已有 4 个 AI 请求槽中的 1 个/任务；等待网络槽最多 10 秒 |
+| 子进程 | 每任务 1 个；Windows Job 禁止派生子进程，关闭 Job 时终止进程 |
+| Windows 内存 | 每 Job committed memory 上限 512 MiB；这是限制值，不是已测实际占用 |
+| 工具 | 注册最多 32，单轮执行最多 32，执行并发 1，单次最多 10 秒 |
+| 模型/图步骤 | 最多 16 次模型调用、64 次图递归步骤 |
+| 流 | 输入帧 64 MiB；输出协议累计 4 MiB、单帧 128 KiB；可见文本 2 MiB；工具参数/结果各 16 KiB |
+| 时间 | Python 执行阶段 10 分钟，包括暂停；未暂停的协议输出空闲最多 90 秒；SDK 请求等待最多 60 秒 |
+| 退出 | 请求终止后最多等待 2 秒回收子进程；取消接口等待 Agent 终态最多 4 秒，外层同步最多 5 秒 |
+| 阻塞工作 | Windows Job 配置共用应用的 4 个 blocking 槽；Python 默认 executor 最多 2 个线程，另有一个管道控制线程 |
+
+上表的 Windows Job 预算适用于原生 Windows Python 和发行运行时。WSL 开发入口每任务拥有 1 个 Windows `wsl.exe` 转发进程和 1 个 Linux Python 进程；Windows Job 不能限制 Linux 进程，因此 Linux 侧设置 512 MiB 地址空间硬上限，并增加 1 个基于 `poll` 的管道断开监视线程（没有轮询循环）。监视器在第三方依赖加载前启动，父管道断开时直接退出；Rust 关闭 stdin 后先等待转发进程退出，再进入有界强制清理。Linux 地址空间限制与 Windows committed memory 的度量不同，均不代表已测实际内存占用。
+
+## 安装与打包
+
+**现有桌面 `DeveloperToolbox-Dev.cmd` 入口**：前端和 Agent Python 使用 WSL，Tauri 后端是 Windows 进程。`tauri-dev.cmd` / `tauri-dev.ps1` 在启动前自动执行 WSL `uv sync --project agent-runtime --locked`，使用 `agent-runtime/.venv`；Windows 后端根据编译时仓库的 WSL UNC 路径确定发行版和 Linux 路径，通过 `wsl.exe` 启动该解释器。此入口只要求 WSL 已安装 uv，不要求 Windows uv 或 `.venv-windows`。改动后需退出旧开发窗口并重新打开桌面脚本，因为该入口使用 `--no-watch`。
+
+需要单独检查依赖时，在 Windows CMD 执行：
+
+```cmd
+wsl.exe -d Ubuntu-22.04 --cd /home/xuailin/projects/tools_dektop --exec /bin/bash -lc "uv sync --project agent-runtime --locked"
+```
+
+**仓库位于 Windows 文件系统的原生开发入口**：先安装 Windows uv，然后在项目根目录的 Windows CMD 中执行：
+
+```cmd
+pnpm agent:setup
+pnpm tauri:dev
+```
+
+Windows 虚拟环境固定为 `agent-runtime\.venv-windows`，WSL 验证使用 `.venv`；两者不能复用解释器。所有依赖由 `agent-runtime/uv.lock` 锁定。发行构建必须按 AGENTS.md 在 Windows 文件系统、同一套 Windows Node/pnpm 中完成：
+
+```cmd
+pnpm install --frozen-lockfile
+pnpm tauri:build
+```
+
+`agent:bundle` 使用 PyInstaller **onedir**，随后通过 `tauri.agent.conf.json` 将整个运行时目录放到应用资源目录。禁止换成 onefile，因为其解包子进程不符合单进程 Job 预算。`scripts/windows/build-desktop.ps1` 已改为同一 Windows 环境构建，并连同运行时目录一起复制；发行交付必须保留相邻的 `tools-desktop-agent` 目录。
+
+## 可重复验证
+
+WSL 中仅验证前端代码与运行时，不生成 Windows 发行产物：
+
+```bash
+uv sync --project agent-runtime --locked
+uv run --project agent-runtime --locked python -m unittest discover -s agent-runtime -p 'test_*.py' -v
+cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib
+cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib agent_runtime -- --ignored --nocapture --test-threads=1
+pnpm bindings:check
+pnpm typecheck
+pnpm test
+pnpm build
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --no-default-features --features binding-export --lib -- -D warnings
+```
+
+以下命令会使用 `.env` 中的 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `MODEL` 调用真实 Chat Completions 测试模型，必须获得授权后执行；输出只有用例结果，不输出凭据和聊天内容：
+
+```bash
+uv run --project agent-runtime --locked python agent-runtime/live_check.py --allow-live --env-file .env
+```
+
+新增 migration `0017_ai_agent_mode.sql` 只添加两列，旧会话默认普通模式。自动测试仅迁移临时测试数据库，没有操作用户的应用数据库。
+
+本次真实测试覆盖了同一配置模型的流式输出、多轮记忆、工具选择与结果、参数和上下文窗口调整、暂停恢复以及取消退出。不同 model ID 的切换与普通模式隔离通过本地模拟供应商和真实 Python 运行时联测。真实 Responses/Anthropic 供应商、第二个真实模型、Windows 打包启动、Light/Dark/System 视觉及 Windows 性能/资源实测仍需对应环境验收；编译和自动测试不能替代这些验收。
+
+### 本次验证记录（2026-09-07）
+
+| 检查 | 结果 |
+| --- | --- |
+| Rust 库测试 | 264 通过、0 失败；默认忽略的 2 个运行时联调用例另外执行，2 通过 |
+| 前端 Vitest | 77 个文件、378 个测试通过、0 失败 |
+| Python 运行时单测 | 15 通过、0 失败，包含真实 Deep Agents 图执行及 Anthropic 本地协议模拟 |
+| `.env` 真实模型测试 | 6 通过、0 失败；测试子进程退出并完成回收 |
+| 生成契约一致性、TypeScript、前端构建、rustfmt、差异空白检查 | 全部通过；Vite 提示部分分块超过 500 kB |
+| Windows GNU 目标严格 Clippy（库） | 通过；不等同于 Windows 启动或发行验收 |
+| Linux 严格 Clippy（含测试） | 未通过，剩余 3 处原有 lint：端口模块的 unit struct 默认构造，以及聊天测试中的 cloned slice、无效字符串转换 |
+
+Linux 含测试的 Clippy 复现命令：
+
+```bash
+cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib --tests -- -D warnings
+```
+
+验证没有启动桌面应用或常驻开发服务。结束时没有保留本任务的运行时、测试服务器或构建进程。改动保留在本地 `develop`，未提交、未推送；仓库没有配置远端。
+
+## WSL 开发入口修复验证
+
+- WSL 锁定依赖同步通过，不安装 Windows Python 环境。
+- 路径映射单测 1 项、运行时单测 15 项、Rust 运行时联测 2 项通过。
+- Windows PowerShell 启动真实 `wsl.exe` 的进程清理测试 3 项通过：启动阶段 EOF、暂停阶段 EOF、Windows 转发进程被强制终止。每项均核对专属 Linux PID 已退出。
+- 经 Windows `wsl.exe` 转发的 `.env` 真实模型测试 6 项通过，覆盖流、多轮、工具、参数/上下文、暂停恢复、取消退出。
+- Windows GNU 目标严格 Clippy 通过。本轮不修改前端，也没有启动或重启用户的桌面应用；完整桌面交互仍需重开开发入口后确认。
+
+复现跨环境检查（第一条在项目根目录 Windows CMD 执行；第二条在 WSL 项目根目录执行且会调用真实模型）：
+
+```cmd
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\windows\test-agent-wsl.ps1
+```
+
+```bash
+uv run --project agent-runtime --locked python agent-runtime/live_check.py --allow-live --env-file .env --wsl-distribution Ubuntu-22.04
+```
+
+## 会话内模式切换修复验证
+
+切换通过 `set_ai_chat_conversation_mode` 只更新当前会话的 `agent_mode`，不更改会话排序时间、其他元数据或历史。前端保留选中会话、草稿和附件，保存期间避免并发发送或重复切换。后端共用生成启动预留机制，拒绝启动、生成和暂停期间的模式变更。
+
+验证：2 项会话状态测试通过（原地往返与幂等切换、历史和元数据保留、不创建新会话、启动中拒绝、会话不存在）；2 项运行时联测通过，包含同一会话 Agent→普通→Agent、共享历史与工具执行通路切换、活动任务禁止切换。前端 378 项测试、类型检查、生成契约一致性和 Windows 目标严格 Clippy 通过。没有调用外部模型或重启用户桌面应用；界面需重开开发入口后确认。
+
+新增状态测试复现命令（其余验证命令见上文）：
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib conversation_mode_switch
+```
+
+## 参考资料
+
+- [Deep Agents 启动与定制](https://docs.langchain.com/oss/python/deepagents/customization)
+- [Deep Agents 流式输出](https://docs.langchain.com/oss/python/deepagents/streaming)
+- [AI Elements 工具调用展示](https://elements.ai-sdk.dev/components/tool)
+- [Tauri 附加资源与目录映射](https://v2.tauri.app/develop/resources/)

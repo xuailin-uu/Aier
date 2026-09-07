@@ -10592,9 +10592,6 @@ span.port-process-application-icon {
     padding-inline: var(--space-2);
   }
 
-  .ai-chat-main__header .chat-mode-switch button:last-child {
-    display: none;
-  }
 
   .ai-chat-stage {
     grid-template-columns: minmax(1.5rem, 1fr) minmax(0, 54rem) minmax(1.5rem, 1fr);
@@ -10606,7 +10603,6 @@ span.port-process-application-icon {
 }
 
 @container (max-width: 25rem) {
-  .ai-chat-main__header .chat-mode-switch,
   .ai-chat-main__header-divider {
     display: none;
   }
@@ -10886,3 +10882,17 @@ button.settings-action.settings-action--primary.el-button {
     transform: none;
   }
 }
+
+/* Agent details reuse Radix Collapsible; all colors follow the active theme. */
+.ai-chat-agent-tool { margin-block:var(--space-2); border:1px solid var(--border); border-radius:var(--radius-sm); overflow:hidden; }
+.ai-chat-agent-tool__trigger { display:flex; align-items:center; gap:var(--space-2); width:100%; padding:var(--space-2); border:0; color:var(--foreground); background:var(--muted); font-size:var(--text-sm); text-align:left; cursor:pointer; }
+.ai-chat-agent-tool__trigger span { margin-left:auto; color:var(--muted-foreground); font-size:var(--text-xs); }
+.ai-chat-agent-tool__trigger:hover { background:var(--accent); }
+.ai-chat-agent-tool__trigger:active { background:var(--secondary); }
+.ai-chat-agent-tool__trigger:focus-visible, .chat-mode-switch button:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; }
+.ai-chat-agent-tool__trigger:disabled { opacity:var(--control-disabled-opacity); cursor:not-allowed; }
+.ai-chat-agent-tool__content { padding:var(--space-2); background:var(--background); color:var(--foreground); }
+.ai-chat-agent-tool__content p { margin:var(--space-1) 0; color:var(--muted-foreground); font-size:var(--text-xs); }
+.ai-chat-agent-tool__content pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:var(--text-xs); }
+.chat-mode-switch button:not(.is-active):hover:not(:disabled) { background:var(--accent); }
+.chat-mode-switch button:active:not(:disabled) { filter:brightness(.95); }

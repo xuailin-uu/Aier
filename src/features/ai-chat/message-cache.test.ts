@@ -24,6 +24,7 @@ function message(id: string, sequence: number, content = id): AiChatMessage {
     content,
     attachments: [],
     webSearch: null,
+    toolCalls: [],
     usage: {
       inputTokens: null,
       outputTokens: null,

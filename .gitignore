@@ -3,3 +3,8 @@
 node_modules/
 dist/
 *.tsbuildinfo
+.env
+/agent-runtime/.venv/
+/agent-runtime/.venv-windows/
+__pycache__/
+/src-tauri/binaries/

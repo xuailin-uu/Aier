@@ -5,6 +5,7 @@ mod platform {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+        JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY,
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
     };
@@ -24,6 +25,14 @@ mod platform {
 
     impl ProcessJob {
         pub fn attach(process_id: Option<u32>) -> AppResult<Self> {
+            Self::attach_with_budget(process_id, None)
+        }
+
+        /// A private job can optionally prohibit descendants and bound committed memory.
+        pub fn attach_with_budget(
+            process_id: Option<u32>,
+            memory_bytes: Option<usize>,
+        ) -> AppResult<Self> {
             let process_id = process_id.ok_or_else(|| {
                 AppErrorDto::new("terminal.process_id_unavailable", "无法获取 Shell 进程标识")
             })?;
@@ -34,6 +43,12 @@ mod platform {
             })?;
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if let Some(memory_bytes) = memory_bytes {
+                limits.BasicLimitInformation.LimitFlags |=
+                    JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_MEMORY;
+                limits.BasicLimitInformation.ActiveProcessLimit = 1;
+                limits.JobMemoryLimit = memory_bytes;
+            }
             let size = u32::try_from(std::mem::size_of_val(&limits))
                 .map_err(|_| AppErrorDto::new("terminal.job_failed", "终端进程作业配置无效"))?;
             // SAFETY: job is valid and limits points to a correctly-sized structure for this class.

@@ -25,14 +25,14 @@ use commands::ai::{
     update_ai_general_settings, update_ai_model, update_ai_provider,
 };
 use commands::ai_chat::{
-    append_ai_chat_message, cancel_ai_chat_task, cancel_ai_transient_chat,
+    append_ai_chat_message, cancel_ai_chat_task, cancel_ai_transient_chat, control_ai_agent_task,
     create_ai_chat_conversation, create_ai_chat_group, delete_ai_chat_conversation,
     delete_ai_chat_group, list_ai_chat_conversations, list_ai_chat_groups, list_ai_chat_messages,
     list_ai_generated_images, move_ai_chat_conversation, read_ai_chat_attachment,
     remove_ai_chat_attachment, rename_ai_chat_conversation, rename_ai_chat_group,
-    search_ai_chat_conversations, set_ai_chat_conversation_model, set_ai_chat_conversation_pinned,
-    start_ai_chat_generation, start_ai_transient_chat, subscribe_ai_chat_task,
-    upload_ai_chat_attachment,
+    search_ai_chat_conversations, set_ai_chat_conversation_mode, set_ai_chat_conversation_model,
+    set_ai_chat_conversation_pinned, start_ai_chat_generation, start_ai_transient_chat,
+    subscribe_ai_chat_task, upload_ai_chat_attachment,
 };
 use commands::environment_variables::{
     delete_environment_variable, list_environment_variables, open_environment_directory,
@@ -129,6 +129,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             move_ai_chat_conversation,
             set_ai_chat_conversation_pinned,
             set_ai_chat_conversation_model,
+            set_ai_chat_conversation_mode,
             delete_ai_chat_conversation,
             list_ai_chat_messages,
             list_ai_generated_images,
@@ -139,6 +140,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             start_ai_chat_generation,
             subscribe_ai_chat_task,
             cancel_ai_chat_task,
+            control_ai_agent_task,
             start_ai_transient_chat,
             cancel_ai_transient_chat,
             list_environment_variables,

@@ -8,6 +8,8 @@ use tokio_util::sync::CancellationToken;
 pub enum TaskState {
     Starting,
     Running,
+    Pausing,
+    Paused,
     Cancelling,
     Completed,
     Failed,

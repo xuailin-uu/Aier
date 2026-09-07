@@ -532,7 +532,9 @@ impl AiTransientChatService {
             AiChatTaskStatus::Completed => TaskState::Completed,
             AiChatTaskStatus::Cancelled => TaskState::Cancelled,
             AiChatTaskStatus::Failed => TaskState::Failed,
-            AiChatTaskStatus::Running => TaskState::Running,
+            AiChatTaskStatus::Running | AiChatTaskStatus::Pausing | AiChatTaskStatus::Paused => {
+                TaskState::Running
+            }
             AiChatTaskStatus::Cancelling => TaskState::Cancelling,
         };
         self.inner.tasks.set_state(&active.task.task_id, task_state);

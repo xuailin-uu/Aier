@@ -41,6 +41,13 @@ if not exist "%TAURI_OVERRIDE_CONFIG%" (
 )
 
 set "USING_EXISTING_VITE=0"
+echo Preparing locked Agent dependencies with WSL uv...
+wsl.exe -d Ubuntu-22.04 --cd "%LINUX_PROJECT_ROOT%" --exec /bin/bash -lc "uv sync --project agent-runtime --locked"
+if errorlevel 1 (
+  echo ERROR: WSL Agent dependency setup failed. Check uv in Ubuntu-22.04.
+  exit /b 2
+)
+
 where curl.exe >nul 2>&1
 if not errorlevel 1 (
   curl.exe --silent --fail --max-time 1 http://127.0.0.1:1420/ >nul 2>&1
