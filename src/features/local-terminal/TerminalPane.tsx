@@ -9,9 +9,17 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Channel } from "@tauri-apps/api/core";
-import { History } from "lucide-react";
+import { ClipboardPaste, Copy, Eraser, History, RotateCw, SquarePlus } from "lucide-react";
 import { HoverCard } from "radix-ui";
+import { toast } from "sonner";
 
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "../../components/ui";
 import { commands } from "../../lib/ipc/bindings";
 import type {
   RecentTerminalCommand,
@@ -37,6 +45,9 @@ type TerminalPaneProps = {
   visible: boolean;
   recentCommands: RecentTerminalCommand[];
   onActivate: () => void;
+  onNewTerminal: () => void;
+  canCreateTerminal: boolean;
+  onReconnect: () => void;
   onCwdChange: (cwd: string | null) => void;
   onSessionReady: (
     paneId: string,
@@ -88,6 +99,9 @@ export const TerminalPane = memo(function TerminalPane({
   visible,
   recentCommands,
   onActivate,
+  onNewTerminal,
+  canCreateTerminal,
+  onReconnect,
   onCwdChange,
   onSessionReady,
 }: TerminalPaneProps) {
@@ -106,6 +120,13 @@ export const TerminalPane = memo(function TerminalPane({
   const [pasteValue, setPasteValue] = useState("");
   const [pasteOpen, setPasteOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [hasSelection, setHasSelection] = useState(false);
+  const [starting, setStarting] = useState(true);
+  const [connected, setConnected] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const reconnectingRef = useRef(false);
+  const menuSelectionRef = useRef("");
+  const contextMenuOpenRef = useRef(false);
   const queryClient = useQueryClient();
   const visibleRecentCommands = recentCommandsForShell(recentCommands, pane.shellKind);
 
@@ -165,6 +186,7 @@ export const TerminalPane = memo(function TerminalPane({
 
   const queueInput = useCallback(
     (value: string) => {
+      if (reconnectingRef.current) return;
       const available = Math.max(0, MAX_PENDING_INPUT_CHARS - inputQueueRef.current.length);
       inputQueueRef.current += value.slice(0, available);
       if (value.length > available && !inputOverflowWarnedRef.current) {
@@ -232,6 +254,7 @@ export const TerminalPane = memo(function TerminalPane({
           }
           break;
         case "exited":
+          setConnected(false);
           runtimeRef.current?.writeSystemMessage(
             event.exitCode === null
               ? "\r\nShell 已退出\r\n"
@@ -239,6 +262,7 @@ export const TerminalPane = memo(function TerminalPane({
           );
           break;
         case "failed":
+          setConnected(false);
           runtimeRef.current?.writeSystemMessage(
             `\r\n[${event.error.code}] ${event.error.message}\r\n`,
           );
@@ -286,6 +310,9 @@ export const TerminalPane = memo(function TerminalPane({
       },
     });
     runtimeRef.current = runtime;
+    const selectionListener = runtime.terminal.onSelectionChange(() => {
+      setHasSelection(runtime.terminal.hasSelection());
+    });
     const themeObserver = new MutationObserver(() => {
       runtime.setTheme(terminalTheme());
     });
@@ -318,6 +345,7 @@ export const TerminalPane = memo(function TerminalPane({
           return;
         }
         sessionIdRef.current = result.sessionId;
+        setConnected(true);
         setCapabilities(result.capabilities);
         flushInput();
         if (result.initialCwd && result.initialCwd !== latestCwdRef.current) {
@@ -329,6 +357,8 @@ export const TerminalPane = memo(function TerminalPane({
         if (!cancelled) {
           runtime.writelnSystemMessage(`\r\n无法启动终端：${errorMessage(error)}`);
         }
+      } finally {
+        if (!cancelled) setStarting(false);
       }
     };
     const resizeObserver = new ResizeObserver(() => runtime.layout());
@@ -345,6 +375,7 @@ export const TerminalPane = memo(function TerminalPane({
       channel.onmessage = () => undefined;
       themeObserver.disconnect();
       resizeObserver.disconnect();
+      selectionListener.dispose();
       if (inputTimerRef.current !== null) window.clearTimeout(inputTimerRef.current);
       const sessionId = sessionIdRef.current;
       sessionIdRef.current = null;
@@ -382,12 +413,58 @@ export const TerminalPane = memo(function TerminalPane({
   useEffect(() => {
     if (!active || !visible) return;
     const frame = requestAnimationFrame(() => {
-      runtimeRef.current?.focus();
+      if (!contextMenuOpenRef.current) runtimeRef.current?.focus();
     });
     return () => cancelAnimationFrame(frame);
   }, [active, visible]);
 
   const paneClasses = `terminal-pane${active ? " is-active" : ""}${visible ? "" : " is-hidden"}`;
+
+  const copySelection = async () => {
+    const value = menuSelectionRef.current;
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch (error) {
+      toast.error("复制失败", { description: errorMessage(error) });
+    }
+  };
+
+  const pasteClipboard = async () => {
+    const runtime = runtimeRef.current;
+    if (!runtime || !connected || reconnectingRef.current) return;
+    try {
+      const value = await navigator.clipboard.readText();
+      if (runtimeRef.current !== runtime || reconnectingRef.current) return;
+      if (isMultilinePaste(value)) {
+        setPasteValue(value);
+        setPasteOpen(true);
+      } else {
+        runtime.focus();
+        runtime.terminal.paste(value);
+      }
+    } catch (error) {
+      toast.error("粘贴失败", { description: errorMessage(error) });
+    }
+  };
+
+  const reconnect = async () => {
+    if (starting || reconnectingRef.current) return;
+    reconnectingRef.current = true;
+    setReconnecting(true);
+    const runtime = runtimeRef.current;
+    try {
+      const sessionId = sessionIdRef.current;
+      // A replacement must only mount after close has acknowledged resource release.
+      if (sessionId) await commandData(commands.closeTerminalSession({ sessionId }));
+      if (runtimeRef.current === runtime) onReconnect();
+    } catch (error) {
+      if (runtimeRef.current !== runtime) return;
+      reconnectingRef.current = false;
+      setReconnecting(false);
+      toast.error("重新连接失败", { description: errorMessage(error) });
+    }
+  };
 
   const onDrop = async (event: DragEvent) => {
     if (pane.terminalAssetId) return;
@@ -466,18 +543,50 @@ export const TerminalPane = memo(function TerminalPane({
             </HoverCard.Root>
           </div>
         )}
-        <div
-          className="terminal-pane__xterm"
-          ref={hostRef}
-          onPaste={(event) => {
-            const value = event.clipboardData.getData("text");
-            if (!isMultilinePaste(value)) return;
+        <ContextMenu onOpenChange={(open) => {
+          contextMenuOpenRef.current = open;
+          if (open) {
+            menuSelectionRef.current = runtimeRef.current?.terminal.getSelection() ?? "";
+            setHasSelection(menuSelectionRef.current.length > 0);
+            onActivate();
+          }
+        }}>
+          <ContextMenuTrigger asChild>
+            <div
+              className="terminal-pane__xterm"
+              ref={hostRef}
+              onPaste={(event) => {
+                const value = event.clipboardData.getData("text");
+                if (!isMultilinePaste(value)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                setPasteValue(value);
+                setPasteOpen(true);
+              }}
+            />
+          </ContextMenuTrigger>
+          <ContextMenuContent onCloseAutoFocus={(event) => {
             event.preventDefault();
-            event.stopPropagation();
-            setPasteValue(value);
-            setPasteOpen(true);
-          }}
-        />
+            if (visible) runtimeRef.current?.focus();
+          }}>
+            <ContextMenuItem disabled={!hasSelection} onSelect={() => void copySelection()}>
+              <Copy size={14} aria-hidden="true" />复制
+            </ContextMenuItem>
+            <ContextMenuItem disabled={!connected || reconnecting} onSelect={() => void pasteClipboard()}>
+              <ClipboardPaste size={14} aria-hidden="true" />粘贴
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem disabled={!canCreateTerminal} onSelect={onNewTerminal}>
+              <SquarePlus size={14} aria-hidden="true" />新终端窗口
+            </ContextMenuItem>
+            <ContextMenuItem disabled={!fontReady || reconnecting} onSelect={() => runtimeRef.current?.terminal.clear()}>
+              <Eraser size={14} aria-hidden="true" />清屏
+            </ContextMenuItem>
+            <ContextMenuItem disabled={starting || reconnecting} onSelect={() => void reconnect()}>
+              <RotateCw size={14} aria-hidden="true" />{reconnecting ? "正在重新连接…" : "重新连接"}
+            </ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
       </div>
       <PastePreviewDialog
         open={pasteOpen}

@@ -470,6 +470,7 @@ export function LocalTerminalPage() {
                 visible={visible}
                 dispatch={dispatch}
                 recentCommands={recentQuery.data ?? EMPTY_RECENT_COMMANDS}
+                canCreateTerminal={workspace.tabs.length < 64}
                 onSessionReady={onSessionReady}
                 onCwdChange={onPaneCwdChange}
               />
@@ -624,6 +625,7 @@ type TerminalTabViewProps = {
   visible: boolean;
   dispatch: (action: WorkspaceAction) => void;
   recentCommands: RecentTerminalCommand[];
+  canCreateTerminal: boolean;
   onSessionReady: (
     paneId: string,
     sessionId: string | null,
@@ -637,9 +639,16 @@ const TerminalTabView = memo(function TerminalTabView({
   visible,
   dispatch,
   recentCommands,
+  canCreateTerminal,
   onSessionReady,
   onCwdChange,
 }: TerminalTabViewProps) {
+  const [paneGenerations, setPaneGenerations] = useState<Record<string, number>>({});
+  useEffect(() => {
+    setPaneGenerations((current) => Object.fromEntries(
+      Object.entries(current).filter(([paneId]) => tab.panes.some((pane) => pane.id === paneId)),
+    ));
+  }, [tab.panes]);
   return (
     <div className={visible ? "terminal-tab-view" : "terminal-tab-view is-hidden"} aria-hidden={!visible}>
       {tab.panes.map((pane, index) => (
@@ -650,10 +659,23 @@ const TerminalTabView = memo(function TerminalTabView({
         >
           <Suspense fallback={<div className="terminal-loading">正在加载终端…</div>}>
           <TerminalPane
+            key={`${pane.id}:${paneGenerations[pane.id] ?? 0}`}
             pane={pane}
             active={visible && pane.id === tab.activePaneId}
             visible={visible}
             recentCommands={recentCommands}
+            canCreateTerminal={canCreateTerminal}
+            onNewTerminal={() => dispatch({
+              type: "addTab",
+              shellKind: pane.shellKind,
+              cwd: pane.lastKnownCwd,
+              terminalAssetId: pane.terminalAssetId ?? null,
+              title: tab.title,
+            })}
+            onReconnect={() => setPaneGenerations((current) => ({
+              ...current,
+              [pane.id]: (current[pane.id] ?? 0) + 1,
+            }))}
             onActivate={() => dispatch({ type: "activatePane", tabId: tab.id, paneId: pane.id })}
             onCwdChange={(cwd) => onCwdChange(pane.id, cwd)}
             onSessionReady={onSessionReady}
