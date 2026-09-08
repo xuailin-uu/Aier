@@ -54,6 +54,10 @@ use commands::file_manager::{
     open_file_manager_scope, read_file_preview, retry_everything_connection,
     search_everything_files,
 };
+use commands::mcp_market::{
+    authenticate_mcp_market, cancel_mcp_market, fetch_all_mcp_market, search_mcp_market,
+    view_mcp_market_service,
+};
 use commands::network::{
     delete_network_latency_site, delete_network_speed_site, get_network_details,
     get_network_snapshot, list_network_latency_sites, list_network_speed_sites,
@@ -99,10 +103,22 @@ use contracts::EverythingStatusChanged;
 #[cfg(feature = "desktop")]
 use infrastructure::database::Persistence;
 
+// Specta emits a nested metadata function, so it needs a concrete runtime type.
+// The Tauri handler independently infers the real runtime R for these generic commands.
+#[cfg(feature = "desktop")]
+type CommandMetadataRuntime = tauri::Wry;
+#[cfg(all(not(feature = "desktop"), feature = "binding-export"))]
+type CommandMetadataRuntime = tauri::test::MockRuntime;
+
 pub fn specta_builder<R: Runtime>() -> Builder<R> {
     Builder::<R>::new()
         .events(collect_events![EverythingStatusChanged])
         .commands(collect_commands![
+            authenticate_mcp_market::<CommandMetadataRuntime>,
+            cancel_mcp_market::<CommandMetadataRuntime>,
+            fetch_all_mcp_market::<CommandMetadataRuntime>,
+            search_mcp_market::<CommandMetadataRuntime>,
+            view_mcp_market_service::<CommandMetadataRuntime>,
             get_ai_general_settings,
             update_ai_general_settings,
             list_ai_providers,

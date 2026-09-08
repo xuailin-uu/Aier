@@ -1,0 +1,159 @@
+# LobeHub MCP 市场接入与验证
+
+## 范围与来源
+
+入口为「设置 → AI → MCP 市场」，路由 `/settings/ai/mcp-market`。进入页面后立即按页获取，支持关键词搜索、实际分类筛选和按 identifier 查看详情；页面不再提供“重试认证”“获取服务”或“获取全部”按钮。市场用于服务发现；市场返回的 tools/schema 不进入应用 IPC 契约，也不用于执行工具。实际工具及参数必须在连接对应 MCP 服务后通过 `tools/list` 获取，本切片不启动或安装市场内的服务。
+
+MCP 市场依赖 Windows Tauri/Rust 后端。单独运行 `pnpm dev` 只提供 Vite 页面预览，页面会立即提示改用 Windows CMD 中的 `pnpm tauri:dev`，不会把缺少 IPC 后端显示成持续加载。
+
+2026-09-08 核对的市场入口和官方客户端实现：
+
+- 市场入口：<https://lobehub.com/zh/mcp>
+- 市场 API：<https://market.lobehub.com>
+- 用于核对协议的官方 CLI 版本：`@lobehub/market-cli@0.0.41`。
+
+桌面端不再为每次操作启动 Node、pnpm 或市场 CLI。Rust 使用一个应用级 `reqwest::Client` 直接调用与官方 SDK 相同的注册、OAuth M2M 和市场查询协议；连接池、TLS 会话、加密凭据和有效 access token 在页面重新进入及后续分页之间复用。查询参数由 URL 编码器生成，不拼接命令或 Shell 字符串。
+
+## 认证与进程边界
+
+Rust 复用 `UserDataProtector`，只在内存中保存当前 Windows 用户 DPAPI 加密后的 M2M 凭据；明文凭据、生成后的 JWT、access token 和收集的响应缓冲在使用结束时清零。凭据和 token 不进入前端、普通配置、数据库或日志。应用进程首次访问时注册设备并获取 token；同一进程内后续请求直接复用，临近过期才刷新。
+
+查询收到 401 时清除旧 token，单航班重新获取一次并重试；再次失败返回稳定的 `mcp_market.auth_required`，不会作为空列表成功。其他常见错误映射为 `forbidden`、`not_found`、`rate_limited`、`unavailable`、`timeout`、`response_too_large`、`invalid_response` 等稳定错误码；IPC 继续包含 requestId 和脱敏消息。HTTP 客户端禁用重定向，限制连接/请求超时和最大响应体，取消时直接终止对应异步请求。
+
+后端只允许主窗口调用相关命令，并通过已有 main WebView capability 授权。市场访问不创建额外进程、线程池或无界队列；原有终端/Agent 的进程 Job 行为不受影响。
+
+## 查询和资源预算
+
+- `category`、`q` 可选，每项最多 256 UTF-8 字节；分类按市场原始标识传递，“全部”完全省略 category。
+- `page >= 1`，`page-size` 为 1–40。Windows 原生请求实测服务端对 50、51、100 均返回 `maximum: 40` 校验错误；页面与 Rust 使用同一上限。普通分页按响应的 `currentPage`、`totalPages`、`totalCount` 驱动；包括每页 1 项时的大页数。响应的页码、每页数量、总页数、分类匹配及必要字段均在 Rust 校验。
+- 市场当前返回 `categories: string[]`，没有独立中文显示名，因此分类文字与标识使用同一原值，保持大小写、空格和连字符；不硬编码 65 个分类，也不合并相似名字。分类响应最多接受 512 项。
+- 保留 identifier、name、description、category、connectionType、ratingAverage、installCount。缺失评分/安装量不伪造为零；连接类型保留市场原值，如 local、hybrid。
+- 最多接纳 4 个市场操作，普通 HTTP 查询可以并发；重复 ownerId 拒绝。注册和 token 刷新使用单航班锁，最多排队 30 秒；DPAPI 操作复用全应用已有 4 个阻塞槽位。
+- 应用级客户端每个主机最多保留 2 个空闲连接，空闲连接保留 90 秒，TCP keepalive 为 30 秒；连接超时 5 秒，单个 HTTP 请求超时 15 秒，响应体最多 16 MiB（认证响应最多 1 MiB）。
+- 首屏分类和服务列表复用同一次市场响应。页面保留 5 分钟新鲜缓存、10 分钟闲置缓存（仍限制 8 项闲置数据），并在当前页成功后预取下一页；切换筛选时取消不再使用的预取，翻页已激活的请求继续复用。缓存数据后台刷新时保持可见，不重复展示整块加载提示。公网请求自身受 DNS、TLS、服务端和链路影响，不能硬性保证 0.5 秒。
+- 临时失败最多尝试 3 次查询，退避 500 ms、1000 ms；401 只刷新一次 token。普通列表和详情网络任务总计最多 20 秒，超时取消请求并返回明确错误。
+- 保留的兼容全量命令固定每页 40 项，按响应逐页串行读取，以 identifier 保留首次结果；最多 200000 项、10000 页、128 MiB 序列化条目数据，整个操作限时 30 分钟。响应总量/总页数中途变化、失败、取消或超限时丢弃未完成集合，不作为成功结果交付。当前页面没有调用该命令。
+- 页面不再暴露全量获取入口；保留的后端兼容命令仍受上述 200000 项、10000 页和 128 MiB 上限约束。普通分页与详情最多保留 8 项已完成的闲置查询缓存，进行中的请求受后端 4 项并发预算约束；服务卡片列表使用 TanStack Virtual。
+- 每个操作登记 TaskRegistry，结束移除。每个全量操作最多一个截止定时器，结束即取消；取消早于查询到达时使用最多 64 项、120 秒的取消记录拒绝迟到请求。取消接口最多等待 5 秒，未确认操作完成不返回取消成功。
+- 页面离开会取消所有当前页及预取请求；用户取消后普通查询暂停，切换分类、搜索或页码即可重新读取。应用退出先拒绝新请求并取消全部市场任务，然后纳入既有全局退出等待。
+
+这些是保护性预算，不是实机性能结论。Windows 线程/句柄峰值、实际提交内存、关闭延迟与回收情况尚未完成实机基线测量。
+
+## 组件复用
+
+沿用模型池的标题、左右分栏、筛选面板和结果区样式。按钮、卡片、分页复用项目 Element 组件；分类使用现有 Radix ToggleGroup 与官方 ScrollArea，弹窗使用 Radix Dialog 与统一底部操作区，Markdown 复用已有预览组件，图标来自 Lucide。
+
+已检索 Element React、shadcn/ui、Kibo UI、Chánh Đại Components 和 AI SDK Elements。Element React 1.4.34 的 Input 仍使用 string refs，不兼容当前 React 19；文本搜索和每页数量使用项目已安装的 Ant Design Input/InputNumber，没有自制输入、分页、卡片或弹窗基础控件，也未新增项目依赖。新增样式限定于 MCP 市场及详情弹窗边界，并映射现有语义令牌。
+
+## 2026-09-08 真实市场验证
+
+原始摘要见 [mcp-market-verification.json](./mcp-market-verification.json)，时间为 15:20:30（Asia/Shanghai）。认证使用官方注册流程，凭据只留在验证进程内存；检查确认未产生明文 credentials.json。随后对官方 SDK 的同一连接连续读取 4 页，耗时分别为 1458、734、385、1499 ms，证明公网原始响应存在明显波动，0.5 秒只能作为预取命中的交互目标，不能作为每次网络请求的硬承诺。
+
+| 检查 | 结果 |
+| --- | --- |
+| 全部分类，第 1 页，每页 20 | 成功；65 个实际分类，96038 项，4802 页，返回 20 项 |
+| 连续第 2 页，每页 20 | 成功；页码为 2，同一总量；返回 20 项，与第 1 页 identifier 交集为 0 |
+| 指定实际分类 developer | 成功；47444 项，2373 页，返回 20 项且分类均匹配 |
+| 关键词 playwright，每页 1 | 成功；500 项，500 页，返回 1 项 |
+| microsoft-playwright-mcp 详情 | 未通过；返回 invalid_token，执行官方 auth refresh 后重试仍被拒绝；适配层报告 auth_required |
+
+上述为早期接入记录。21:04 的复测已定位并修复详情认证问题：列表端点要求 M2M bearer token，公开详情端点不要求认证且拒绝该 token；现在详情请求不带 Authorization，不注册设备或刷新列表令牌。详情成功分支已通过真实接口验证，返回的 tools/schema 仍不进入 IPC 契约。未连接或运行任何市场 MCP 工具。
+
+重复直接请求验证（脚本仅输出脱敏 JSON 摘要，任一检查失败时退出码为 1）：
+
+```bash
+node scripts/verify-mcp-market-http.mjs
+node scripts/verify-mcp-market-http.mjs --profile
+```
+
+2026-09-08 20:55:55（Asia/Shanghai）直接 HTTP 复测：注册 585 ms、获取 token 312 ms；随后第 1 页 205 ms、第 2 页 213 ms、分类查询 2017 ms、关键词查询 603 ms。四项列表检查通过，详情仍为 `auth_required`。这些是本机 Node HTTP 协议验证的单次数据，不能替代 Windows Rust 桌面端端到端延迟验收。旧 CLI 桥接文件和旧验证脚本保留，但已不在应用运行路径中。
+
+## 自动检查与环境
+
+### 桌面开发入口与卡住诊断
+
+21:19 的真实桌面日志进一步确认：同一页面在 HTTP 200（约 200–260 ms）返回后约 15 ms 又请求第 1 页，循环重复。根因是前端缓存裁剪把刚创建、尚未附加 observer、状态为 pending/idle 的查询误当作可回收缓存。在已有 8 项缓存时，新查询从 QueryCache 脱离，后端成功结果无法被页面下次渲染读取。对应回归在旧实现下返回 `undefined` 并失败；修复后只回收没有 observer 且已完成、未执行中的查询，并避开 added 事件裁剪。6 项前端请求/缓存测试全部通过，其中包括此复现、8 项容量上限、预取保护和 WebView 离线状态。
+
+### 与 Windows 桌面一致的接口检测
+
+使用同一 Windows 用户、Windows 原生 Rust、生产 `McpMarketService`、`reqwest::Client`、DPAPI 和 Rust DTO；不使用 Node/WSL 网络栈或 Mock HTTP。`--no-default-features --features binding-export` 只移除测试进程的 GUI 运行时，市场请求实现不变。直接测量的是 Command 调用的服务边界，不包含 WebView IPC 往返、React 渲染和前端缓存命中的耗时；真实桌面日志另外验证前端请求行为。
+
+Windows CMD 复测入口（无需安装依赖或重启现有桌面进程）：
+
+```cmd
+call "\\wsl.localhost\Ubuntu-22.04\home\xuailin\projects\tools_dektop\scripts\windows\verify-mcp-market.cmd"
+```
+
+覆盖首次进入及注册/取令牌、分页与下一页预取、实际大小分类和带空格分类、完整名称/英文/中文/带空格关键词、分类加关键词、页面允许的每页数量、3 个服务详情及重复详情、取消旧预取后的搜索。全部请求参数和耗时输出为 `MCP_MATRIX_REPORT`，网络阶段输出为 `mcp_market::performance`；不遍历近十万个服务，不执行安装或 `tools/list`。
+
+首轮 Windows 报告见 [mcp-market-windows-before.json](./mcp-market-windows-before.json)：2026-09-08 21:21:35–21:21:52，40 项中 39 通过、1 失败。含认证首屏 1654 ms，分类 190–262 ms，首次名称/关键词搜索 258–1083 ms，重复搜索 255–266 ms，详情 204–645 ms。失败项为关键词查询 `pageSize=100` 返回 HTTP 400，单列保留，不把编译成功或其他请求成功当作该项通过。
+
+修正每页上限后，以每页 20 条复测 42 项全部通过，记录见 [mcp-market-windows-after.json](./mcp-market-windows-after.json)。随后按实际窗口使用的每页 21 条再次执行相同矩阵，42 项全部通过，记录见 [mcp-market-windows-current.json](./mcp-market-windows-current.json)，同时保留各个 HTTP 请求的响应头/总耗时、状态和错误码。
+
+| Windows 每页 21 条场景 | 本轮首次 | 重复请求 |
+| --- | ---: | ---: |
+| 首屏（首次含注册及取令牌） | 1898 ms | 261 ms |
+| developer 分类 | 254 ms | 258 ms |
+| accessibility 分类 | 579 ms | 245 ms |
+| Health & Wellness 分类 | 488 ms | 249 ms |
+| microsoft-playwright-mcp | 664 ms | 243 ms |
+| Playwright MCP | 701 ms | 222 ms |
+| playwright | 269 ms | 250 ms |
+| github | 531 ms | 261 ms |
+| 数据库 | 583 ms | 215 ms |
+| google maps | 566 ms | 219 ms |
+| developer + github | 517 ms | 233 ms |
+| Playwright 详情 | 259 ms | 266 ms |
+| Context7 详情 | 242 ms | 254 ms |
+| Desktop Commander 详情 | 284 ms | 264 ms |
+| 令牌到期后查询（首次含刷新） | 526 ms | 244 ms |
+
+每页 1/40 条分别为 206/229 ms；关键词下一页预取为 241–671 ms。注册 1174 ms、首个 token 467 ms、到期刷新 token 312 ms；这些认证阶段已包含在对应服务总耗时中，不能重复相加。该矩阵的“首次”仅表示测试进程本轮首次访问该参数，不能保证市场服务端缓存为空。
+
+实际桌面观测见 [mcp-market-desktop-observations.json](./mcp-market-desktop-observations.json)：21:24–21:27 记录 28 项已结束请求，其中 24 项成功、4 项因切换操作取消。每页 21 条的关键词首屏为 1005 ms，下一页为 865 ms；深页 `page=4806&pageSize=20` 为 3285 ms。页面修复后，用户确认搜索能显示结果。该记录来自真实 WebView 发起的 Command，但仅测到 Rust 服务结束，不包含 React 绘制完成时间，也不记录用户关键词/分类正文。
+
+按不同页面设置复测（Windows CMD）：
+
+```cmd
+set "MCP_MARKET_MATRIX_PAGE_SIZE=21"
+call "\\wsl.localhost\Ubuntu-22.04\home\xuailin\projects\tools_dektop\scripts\windows\verify-mcp-market.cmd"
+```
+
+未设置该变量时使用页面默认值 20。测试覆盖用户可见功能接口及代表性参数，不意味着对所有分类、所有页码或近十万个服务详情做穷举；已取消 UI 入口的全量抓取不在线执行。前端已测类型检查、6 项请求/缓存测试和构建，Rust 市场 18 项普通测试通过、网络测试默认忽略；日志 3 项测试及 Windows 严格库 Clippy 通过。默认 desktop 特性的 Windows lib-test 首次因 GUI 入口依赖（0xc0000139）未能启动，后续服务测试使用 binding-export 运行时完成，未改变生产 HTTP/DPAPI 实现。
+
+`C:\Users\Administrator\Desktop\DeveloperToolbox-Dev.cmd` 调用仓库内的 `scripts/windows/tauri-dev.cmd`，使用 `tauri dev --no-watch`。页面可热更新，但 Rust 后端不会随源码修改自动更新。后端修改后，需要正常退出应用、停止原开发终端，再重新运行桌面脚本。2026-09-08 21:15 排查时，仍运行的是 20:59:38 启动的 Windows 后端，未包含 21:04 的详情认证修复。
+
+市场 Query 使用 `networkMode: always`，本地 IPC 不依赖 WebView 的联网判定。网络请求有 20 秒交互截止时间；`mcp_market::performance` 日志记录搜索进入/完成、HTTP 阶段开始/响应头/完成及稳定错误码，不记录关键词、URL、凭据或响应正文。日志进入既有有界轮转文件 `%APPDATA%\com.toolsdesktop.app\logs\web-search-performance.log`，也输出至开发终端。
+
+显式运行 Rust 服务真实接口测试（普通测试默认跳过网络访问）：
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml live_market_search_through_rust_service --lib -- --ignored --nocapture
+```
+
+该测试使用生产 HTTP 客户端、认证缓存和 DTO 校验；Windows 使用实际 DPAPI，非 Windows 才替换凭据保护器。本机 Linux 实测首屏（含认证）2488 ms、playwright 289 ms、github 562 ms、数据库 541 ms。此结果不能替代用户 Windows 窗口的表现。阻塞响应回归测试确认 20 秒返回 `mcp_market.request_timeout` 并释放请求所有权；前端离线回归确认 IPC 不被暂停。
+
+2026-09-08 21:04:55 追加复测：9 项检查全部通过（4 项列表、4 项分类分页对比、1 项详情）。developer 分类约 47486 项，但 `pageSize=20` 仅返回 20 项、25454 字节。第 2 页每页 1 项首次耗时 775 ms，其中等待响应头 771 ms；每页 20 项首次 461 ms，其中响应头 448 ms；重复读取分别为 184 和 200 ms。详情 245 ms。证据表明等待主要发生在远端响应阶段，而非全量下载或本地渲染；具体是否由数据库总数统计、缓存或链路导致，客户端无法单独判定。测试与 Windows Clippy 重新通过，Windows 实机端到端耗时仍待验证。
+
+本次前端使用现有 WSL Node v24.18.0、pnpm 11.14.0 和 `/root/.local/share/pnpm/store/v11`；未交替使用 Windows node_modules，未重新安装项目依赖。前端构建仅为 WSL 验证产物。Windows Rust 目标为 `x86_64-pc-windows-gnu`，交叉编译不替代 Windows CMD 桌面构建或实机视觉/资源验收。
+
+```bash
+pnpm test
+pnpm exec vitest run src/features/ai-settings/mcp-market-query.test.ts
+pnpm typecheck
+pnpm build
+cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export mcp_market --lib
+cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --lib
+cargo clippy --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --lib -- -D warnings
+cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --bin export-bindings -- --check
+```
+
+- 先前 CLI 接入阶段的前端全量回归：392 通过，0 失败；本次直接 HTTP 修改后，市场取消逻辑 3 项和 TypeScript 检查重新通过。
+- Rust 市场测试：17 通过，0 失败；覆盖 API URL 编码、JWT 签名、注册响应契约、分类/分页边界、全量去重、连接/token 复用、有限重试、持续认证失败、半途失败、取消与迟到请求、容量和退出门禁、详情标识及工具契约隔离。
+- TypeScript、前端构建、Windows 目标编译及 Windows 目标 Clippy 通过。Vite 有大于 500 kB 的分块提示，不是构建错误。
+- 先前接入阶段的 Windows `cargo check --all-targets` 通过；`cargo clippy --all-targets -D warnings` 被未修改的 AI 测试代码中 3 个已有告警阻断（`agent.rs` 1 个、`chat.rs` 2 个）。
+- Linux Clippy 曾报告已有 `src-tauri/src/modules/port_processes/service.rs:106` 的 `default_constructed_unit_structs`，未修改无关模块；本任务新增的 Clippy 问题已修复，Windows 目标 `-D warnings` 通过。
+- 最新真实市场检查：9 项通过，0 失败，包括公开详情；此前 401 已通过按接口区分认证修复。未完成 Windows 实机启动、主题视觉、内存峰值验证；未运行外部 AI 或 MCP 工具。
+
+未创建分支或提交/推送；当前为 develop，无 Git 远端，无法核对 origin/develop 同步。未启动开发服务器或浏览器，验证子进程均已退出。

@@ -1,0 +1,231 @@
+{
+  "source": "Actual Windows desktop mcp_market::performance log",
+  "window": "2026-09-08T13:24:00Z/2026-09-08T13:28:00Z",
+  "note": "Service durations from real WebView-dispatched requests; search text and category were intentionally not logged. User confirmed results visible after cache fix. Does not measure React paint.",
+  "records": [
+    {
+      "startedAt": "2026-09-08T13:24:23.663303Z",
+      "page": 1,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 0,
+      "errorCode": "mcp_market.cancelled"
+    },
+    {
+      "startedAt": "2026-09-08T13:24:23.663624Z",
+      "page": 1,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 264,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:24:23.958953Z",
+      "page": 2,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 395,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:24:25.476371Z",
+      "page": 1,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 197,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:24:26.598982Z",
+      "page": 1,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 196,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:24:27.338905Z",
+      "page": 1,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 195,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:24:30.250052Z",
+      "page": 1,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 273,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:24:30.541131Z",
+      "page": 2,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 273,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:24:31.032434Z",
+      "page": 1,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 724,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:24:32.396878Z",
+      "page": 1,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 224,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:24:33.304572Z",
+      "page": 1,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 582,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:24:34.939751Z",
+      "page": 1,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 265,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:24:35.242209Z",
+      "page": 2,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 261,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:24:43.232826Z",
+      "page": 1,
+      "pageSize": 21,
+      "hasKeyword": false,
+      "elapsedMs": 1377,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:24:44.639193Z",
+      "page": 2,
+      "pageSize": 21,
+      "hasKeyword": false,
+      "elapsedMs": 825,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:25:18.412496Z",
+      "page": 1,
+      "pageSize": 21,
+      "hasKeyword": false,
+      "elapsedMs": 916,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:25:19.369432Z",
+      "page": 2,
+      "pageSize": 21,
+      "hasKeyword": false,
+      "elapsedMs": 756,
+      "errorCode": "mcp_market.cancelled"
+    },
+    {
+      "startedAt": "2026-09-08T13:25:20.132438Z",
+      "page": 1,
+      "pageSize": 21,
+      "hasKeyword": true,
+      "elapsedMs": 1005,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:25:21.163628Z",
+      "page": 2,
+      "pageSize": 21,
+      "hasKeyword": true,
+      "elapsedMs": 865,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:26:51.976717Z",
+      "page": 1,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 1,
+      "errorCode": "mcp_market.cancelled"
+    },
+    {
+      "startedAt": "2026-09-08T13:26:51.978055Z",
+      "page": 1,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 783,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:26:52.793458Z",
+      "page": 2,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 352,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:26:54.456684Z",
+      "page": 3,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 346,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:26:55.279176Z",
+      "page": 4,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 341,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:26:56.168250Z",
+      "page": 5,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 335,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:26:57.445592Z",
+      "page": 4807,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 332,
+      "errorCode": null
+    },
+    {
+      "startedAt": "2026-09-08T13:26:57.824577Z",
+      "page": 4808,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 1236,
+      "errorCode": "mcp_market.cancelled"
+    },
+    {
+      "startedAt": "2026-09-08T13:26:59.063524Z",
+      "page": 4806,
+      "pageSize": 20,
+      "hasKeyword": false,
+      "elapsedMs": 3285,
+      "errorCode": null
+    }
+  ]
+}

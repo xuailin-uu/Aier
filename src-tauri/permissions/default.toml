@@ -1,6 +1,12 @@
 [default]
 description = "Allows the main window to use typed AI, web search and translation settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
 permissions = [
+  "allow-authenticate-mcp-market",
+  "allow-cancel-mcp-market",
+  "allow-fetch-all-mcp-market",
+  "allow-search-mcp-market",
+  "allow-view-mcp-market-service",
+
   "allow-test-terminal-connection",
   "allow-cancel-terminal-connection-test",
   "allow-select-ssh-private-key-file",

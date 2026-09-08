@@ -5,6 +5,11 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	authenticateMcpMarket: (ownerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("authenticate_mcp_market", { ownerId })),
+	cancelMcpMarket: (ownerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_mcp_market", { ownerId })),
+	fetchAllMcpMarket: (request: McpMarketSearchRequest) => typedError<McpMarketCollection, AppErrorDto>(__TAURI_INVOKE("fetch_all_mcp_market", { request })),
+	searchMcpMarket: (request: McpMarketSearchRequest) => typedError<McpMarketPage, AppErrorDto>(__TAURI_INVOKE("search_mcp_market", { request })),
+	viewMcpMarketService: (request: McpMarketDetailRequest) => typedError<McpMarketDetail, AppErrorDto>(__TAURI_INVOKE("view_mcp_market_service", { request })),
 	getAiGeneralSettings: () => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("get_ai_general_settings")),
 	updateAiGeneralSettings: (request: UpdateAiGeneralSettingsRequest) => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("update_ai_general_settings", { request })),
 	listAiProviders: () => typedError<AiProvider[], AppErrorDto>(__TAURI_INVOKE("list_ai_providers")),
@@ -1048,6 +1053,56 @@ export type ListSshProcessesRequest = {
 export type ListTerminalCommandBlocksRequest = {
 	paneId: string,
 	limit: number,
+};
+
+export type McpMarketCollection = {
+	items: McpMarketItem[],
+	categories: string[],
+	sourceTotalCount: number,
+	fetchedPages: number,
+};
+
+export type McpMarketDetail = {
+	version: string | null,
+	homepage: string | null,
+	overview: McpMarketOverview | null,
+} & McpMarketItem;
+
+export type McpMarketDetailRequest = {
+	ownerId: string,
+	identifier: string,
+};
+
+export type McpMarketItem = {
+	identifier: string,
+	name: string,
+	description?: string,
+	category: string | null,
+	connectionType: string | null,
+	ratingAverage: number | null,
+	installCount: number | null,
+};
+
+export type McpMarketOverview = {
+	summary: string | null,
+	readme: string | null,
+};
+
+export type McpMarketPage = {
+	items: McpMarketItem[],
+	categories: string[],
+	currentPage: number,
+	totalPages: number,
+	totalCount: number,
+	pageSize: number,
+};
+
+export type McpMarketSearchRequest = {
+	ownerId: string,
+	category: string | null,
+	q: string | null,
+	page: number,
+	pageSize: number,
 };
 
 export type MoveAiChatConversationRequest = {

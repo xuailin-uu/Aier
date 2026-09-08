@@ -48,6 +48,7 @@ where
 pub struct AppState {
     pub persistence: Persistence,
     pub ai: Arc<AiService>,
+    pub mcp_market: crate::modules::mcp_market::McpMarketService,
     pub ai_chat: AiChatService,
     pub ai_transient_chat: AiTransientChatService,
     pub translation: Arc<TranslationService>,
@@ -116,6 +117,10 @@ impl AppState {
             blocking_slots.clone(),
         );
         Ok(Self {
+            mcp_market: crate::modules::mcp_market::McpMarketService::new(
+                tasks.clone(),
+                blocking_slots.clone(),
+            )?,
             persistence,
             ai,
             ai_chat,
@@ -151,6 +156,7 @@ impl AppState {
             return;
         }
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
+        self.mcp_market.shutdown();
         self.blocking_slots.close();
         self.terminal_connections.shutdown();
         self.port_processes.shutdown();
@@ -167,6 +173,7 @@ impl AppState {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let close_result = (!remaining.is_zero()).then(|| {
             block_on_with_timeout(remaining, async {
+                self.mcp_market.wait_for_shutdown().await;
                 self.port_processes.wait_for_shutdown().await;
                 self.terminal_connections.wait_for_shutdown().await;
                 self.network.wait_for_shutdown().await;

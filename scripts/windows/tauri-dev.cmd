@@ -62,6 +62,8 @@ if "%USING_EXISTING_VITE%"=="1" (
   echo Vite and Rust logs will be shown in this window.
 )
 echo Press Ctrl+C to stop the processes owned by this window.
+echo Backend auto-rebuild is disabled (--no-watch). After Rust changes, close the app,
+echo stop this development session, and run DeveloperToolbox-Dev.cmd again.
 
 if "%USING_EXISTING_VITE%"=="1" (
   call "%TAURI_COMMAND%" dev --no-watch

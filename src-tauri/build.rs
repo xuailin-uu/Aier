@@ -1,5 +1,10 @@
 fn main() {
     const COMMANDS: &[&str] = &[
+        "authenticate_mcp_market",
+        "cancel_mcp_market",
+        "fetch_all_mcp_market",
+        "search_mcp_market",
+        "view_mcp_market_service",
         "get_ai_general_settings",
         "update_ai_general_settings",
         "list_ai_providers",

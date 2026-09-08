@@ -12,7 +12,10 @@ const RETAINED_LOG_FILES: usize = 5;
 fn should_write_to_file(target: &str) -> bool {
     matches!(
         target,
-        "web_search::performance" | "file_browser::performance" | "app::logging"
+        "web_search::performance"
+            | "file_browser::performance"
+            | "mcp_market::performance"
+            | "app::logging"
     )
 }
 
@@ -293,6 +296,7 @@ mod tests {
         assert!(should_write_to_file("web_search::performance"));
         assert!(should_write_to_file("file_browser::performance"));
         assert!(should_write_to_file("app::logging"));
+        assert!(should_write_to_file("mcp_market::performance"));
         assert!(!should_write_to_file("ai::request"));
         assert!(!should_write_to_file("web_search::provider_response"));
     }

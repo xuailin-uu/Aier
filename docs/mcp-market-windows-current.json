@@ -1,0 +1,894 @@
+{
+  "baselinePageSize": 21,
+  "environment": "Windows native Rust + production DPAPI + McpMarketService",
+  "failures": 0,
+  "finishedAt": "2026-09-08T13:27:36.048165900+00:00",
+  "frontendCache": false,
+  "records": [
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 1898,
+      "items": 21,
+      "name": "entry-cold-with-auth",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": null
+      },
+      "status": "passed",
+      "totalCount": 96150,
+      "totalPages": 4579
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 264,
+      "items": 21,
+      "name": "entry-next-page-prefetch",
+      "request": {
+        "category": null,
+        "page": 2,
+        "pageSize": 21,
+        "q": null
+      },
+      "status": "passed",
+      "totalCount": 96150,
+      "totalPages": 4579
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 261,
+      "items": 21,
+      "name": "entry-repeat",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": null
+      },
+      "status": "passed",
+      "totalCount": 96150,
+      "totalPages": 4579
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 254,
+      "items": 21,
+      "name": "category-developer-round-1",
+      "request": {
+        "category": "developer",
+        "page": 1,
+        "pageSize": 21,
+        "q": null
+      },
+      "status": "passed",
+      "totalCount": 47486,
+      "totalPages": 2262
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 262,
+      "items": 21,
+      "name": "category-developer-prefetch",
+      "request": {
+        "category": "developer",
+        "page": 2,
+        "pageSize": 21,
+        "q": null
+      },
+      "status": "passed",
+      "totalCount": 47486,
+      "totalPages": 2262
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 258,
+      "items": 21,
+      "name": "category-developer-round-2",
+      "request": {
+        "category": "developer",
+        "page": 1,
+        "pageSize": 21,
+        "q": null
+      },
+      "status": "passed",
+      "totalCount": 47486,
+      "totalPages": 2262
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 579,
+      "items": 1,
+      "name": "category-accessibility-round-1",
+      "request": {
+        "category": "accessibility",
+        "page": 1,
+        "pageSize": 21,
+        "q": null
+      },
+      "status": "passed",
+      "totalCount": 1,
+      "totalPages": 1
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 245,
+      "items": 1,
+      "name": "category-accessibility-round-2",
+      "request": {
+        "category": "accessibility",
+        "page": 1,
+        "pageSize": 21,
+        "q": null
+      },
+      "status": "passed",
+      "totalCount": 1,
+      "totalPages": 1
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 488,
+      "items": 1,
+      "name": "category-Health & Wellness-round-1",
+      "request": {
+        "category": "Health & Wellness",
+        "page": 1,
+        "pageSize": 21,
+        "q": null
+      },
+      "status": "passed",
+      "totalCount": 1,
+      "totalPages": 1
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 249,
+      "items": 1,
+      "name": "category-Health & Wellness-round-2",
+      "request": {
+        "category": "Health & Wellness",
+        "page": 1,
+        "pageSize": 21,
+        "q": null
+      },
+      "status": "passed",
+      "totalCount": 1,
+      "totalPages": 1
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 664,
+      "items": 21,
+      "name": "search-microsoft-playwright-mcp-round-1",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "microsoft-playwright-mcp"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 671,
+      "items": 21,
+      "name": "search-microsoft-playwright-mcp-prefetch",
+      "request": {
+        "category": null,
+        "page": 2,
+        "pageSize": 21,
+        "q": "microsoft-playwright-mcp"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 243,
+      "items": 21,
+      "name": "search-microsoft-playwright-mcp-round-2",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "microsoft-playwright-mcp"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 701,
+      "items": 21,
+      "name": "search-Playwright MCP-round-1",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "Playwright MCP"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 555,
+      "items": 21,
+      "name": "search-Playwright MCP-prefetch",
+      "request": {
+        "category": null,
+        "page": 2,
+        "pageSize": 21,
+        "q": "Playwright MCP"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 222,
+      "items": 21,
+      "name": "search-Playwright MCP-round-2",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "Playwright MCP"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 269,
+      "items": 21,
+      "name": "search-playwright-round-1",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "playwright"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 241,
+      "items": 21,
+      "name": "search-playwright-prefetch",
+      "request": {
+        "category": null,
+        "page": 2,
+        "pageSize": 21,
+        "q": "playwright"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 250,
+      "items": 21,
+      "name": "search-playwright-round-2",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "playwright"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 531,
+      "items": 21,
+      "name": "search-github-round-1",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "github"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 522,
+      "items": 21,
+      "name": "search-github-prefetch",
+      "request": {
+        "category": null,
+        "page": 2,
+        "pageSize": 21,
+        "q": "github"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 261,
+      "items": 21,
+      "name": "search-github-round-2",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "github"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 583,
+      "items": 21,
+      "name": "search-数据库-round-1",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "数据库"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 563,
+      "items": 21,
+      "name": "search-数据库-prefetch",
+      "request": {
+        "category": null,
+        "page": 2,
+        "pageSize": 21,
+        "q": "数据库"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 215,
+      "items": 21,
+      "name": "search-数据库-round-2",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "数据库"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 566,
+      "items": 21,
+      "name": "search-google maps-round-1",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "google maps"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 631,
+      "items": 21,
+      "name": "search-google maps-prefetch",
+      "request": {
+        "category": null,
+        "page": 2,
+        "pageSize": 21,
+        "q": "google maps"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 219,
+      "items": 21,
+      "name": "search-google maps-round-2",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "google maps"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 517,
+      "items": 21,
+      "name": "category-keyword-round-1",
+      "request": {
+        "category": "developer",
+        "page": 1,
+        "pageSize": 21,
+        "q": "github"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 233,
+      "items": 21,
+      "name": "category-keyword-round-2",
+      "request": {
+        "category": "developer",
+        "page": 1,
+        "pageSize": 21,
+        "q": "github"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 206,
+      "items": 1,
+      "name": "page-size-1",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 1,
+        "q": "playwright"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 500
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 229,
+      "items": 40,
+      "name": "page-size-40",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 40,
+        "q": "playwright"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 13
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 526,
+      "items": 21,
+      "name": "expired-token-refresh",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "github"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 244,
+      "items": 21,
+      "name": "refreshed-token-reuse",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "github"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    },
+    {
+      "command": "view_mcp_market_service",
+      "elapsedMs": 259,
+      "identifier": "microsoft-playwright-mcp",
+      "name": "detail-0-first",
+      "status": "passed"
+    },
+    {
+      "command": "view_mcp_market_service",
+      "elapsedMs": 266,
+      "identifier": "microsoft-playwright-mcp",
+      "name": "detail-0-repeat",
+      "status": "passed"
+    },
+    {
+      "command": "view_mcp_market_service",
+      "elapsedMs": 242,
+      "identifier": "upstash-context7",
+      "name": "detail-1-first",
+      "status": "passed"
+    },
+    {
+      "command": "view_mcp_market_service",
+      "elapsedMs": 254,
+      "identifier": "upstash-context7",
+      "name": "detail-1-repeat",
+      "status": "passed"
+    },
+    {
+      "command": "view_mcp_market_service",
+      "elapsedMs": 284,
+      "identifier": "wonderwhy-er-desktopcommandermcp",
+      "name": "detail-2-first",
+      "status": "passed"
+    },
+    {
+      "command": "view_mcp_market_service",
+      "elapsedMs": 264,
+      "identifier": "wonderwhy-er-desktopcommandermcp",
+      "name": "detail-2-repeat",
+      "status": "passed"
+    },
+    {
+      "elapsedMs": 0,
+      "name": "cancel-old-prefetch",
+      "status": "passed"
+    },
+    {
+      "command": "search_mcp_market",
+      "elapsedMs": 243,
+      "items": 21,
+      "name": "search-after-prefetch-cancel",
+      "request": {
+        "category": null,
+        "page": 1,
+        "pageSize": 21,
+        "q": "github"
+      },
+      "status": "passed",
+      "totalCount": 500,
+      "totalPages": 24
+    }
+  ],
+  "startedAt": "2026-09-08T13:27:19.575825100+00:00",
+  "stoppedAfterUnreachable": false,
+  "webviewIpcRenderingMeasured": false,
+  "httpRequests": [
+    {
+      "stage": "registration",
+      "headersMs": 1174,
+      "status": 200,
+      "totalMs": 1174,
+      "errorCode": null
+    },
+    {
+      "stage": "token",
+      "headersMs": 466,
+      "status": 200,
+      "totalMs": 467,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 242,
+      "status": 200,
+      "totalMs": 251,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 250,
+      "status": 200,
+      "totalMs": 263,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 247,
+      "status": 200,
+      "totalMs": 260,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 245,
+      "status": 200,
+      "totalMs": 253,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 255,
+      "status": 200,
+      "totalMs": 261,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 245,
+      "status": 200,
+      "totalMs": 257,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 578,
+      "status": 200,
+      "totalMs": 578,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 244,
+      "status": 200,
+      "totalMs": 245,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 487,
+      "status": 200,
+      "totalMs": 488,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 248,
+      "status": 200,
+      "totalMs": 249,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 659,
+      "status": 200,
+      "totalMs": 663,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 665,
+      "status": 200,
+      "totalMs": 669,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 234,
+      "status": 200,
+      "totalMs": 241,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 696,
+      "status": 200,
+      "totalMs": 699,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 551,
+      "status": 200,
+      "totalMs": 554,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 217,
+      "status": 200,
+      "totalMs": 221,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 263,
+      "status": 200,
+      "totalMs": 267,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 238,
+      "status": 200,
+      "totalMs": 240,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 244,
+      "status": 200,
+      "totalMs": 249,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 525,
+      "status": 200,
+      "totalMs": 529,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 515,
+      "status": 200,
+      "totalMs": 520,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 258,
+      "status": 200,
+      "totalMs": 260,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 576,
+      "status": 200,
+      "totalMs": 582,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 560,
+      "status": 200,
+      "totalMs": 562,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 212,
+      "status": 200,
+      "totalMs": 215,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 560,
+      "status": 200,
+      "totalMs": 565,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 629,
+      "status": 200,
+      "totalMs": 631,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 216,
+      "status": 200,
+      "totalMs": 218,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 513,
+      "status": 200,
+      "totalMs": 516,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 227,
+      "status": 200,
+      "totalMs": 232,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 205,
+      "status": 200,
+      "totalMs": 206,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 215,
+      "status": 200,
+      "totalMs": 229,
+      "errorCode": null
+    },
+    {
+      "stage": "token",
+      "headersMs": 312,
+      "status": 200,
+      "totalMs": 312,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 205,
+      "status": 200,
+      "totalMs": 212,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 241,
+      "status": 200,
+      "totalMs": 243,
+      "errorCode": null
+    },
+    {
+      "stage": "detail",
+      "headersMs": 242,
+      "status": 200,
+      "totalMs": 258,
+      "errorCode": null
+    },
+    {
+      "stage": "detail",
+      "headersMs": 245,
+      "status": 200,
+      "totalMs": 265,
+      "errorCode": null
+    },
+    {
+      "stage": "detail",
+      "headersMs": 239,
+      "status": 200,
+      "totalMs": 242,
+      "errorCode": null
+    },
+    {
+      "stage": "detail",
+      "headersMs": 252,
+      "status": 200,
+      "totalMs": 254,
+      "errorCode": null
+    },
+    {
+      "stage": "detail",
+      "headersMs": 256,
+      "status": 200,
+      "totalMs": 284,
+      "errorCode": null
+    },
+    {
+      "stage": "detail",
+      "headersMs": 227,
+      "status": 200,
+      "totalMs": 264,
+      "errorCode": null
+    },
+    {
+      "stage": "search",
+      "headersMs": 240,
+      "status": 200,
+      "totalMs": 243,
+      "errorCode": null
+    }
+  ]
+}

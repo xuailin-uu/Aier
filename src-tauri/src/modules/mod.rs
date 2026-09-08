@@ -2,6 +2,7 @@ pub mod ai;
 pub mod environment_variables;
 pub mod everything;
 pub mod file_browser;
+pub mod mcp_market;
 pub mod network;
 pub mod port_processes;
 pub mod prompts;

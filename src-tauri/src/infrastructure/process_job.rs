@@ -6,8 +6,10 @@ mod platform {
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
         JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+        TerminateJobObject,
     };
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
@@ -33,6 +35,13 @@ mod platform {
             process_id: Option<u32>,
             memory_bytes: Option<usize>,
         ) -> AppResult<Self> {
+            Self::attach_with_process_budget(process_id, memory_bytes.map(|bytes| (1, bytes)))
+        }
+
+        pub fn attach_with_process_budget(
+            process_id: Option<u32>,
+            budget: Option<(u32, usize)>,
+        ) -> AppResult<Self> {
             let process_id = process_id.ok_or_else(|| {
                 AppErrorDto::new("terminal.process_id_unavailable", "无法获取 Shell 进程标识")
             })?;
@@ -43,10 +52,10 @@ mod platform {
             })?;
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            if let Some(memory_bytes) = memory_bytes {
+            if let Some((processes, memory_bytes)) = budget {
                 limits.BasicLimitInformation.LimitFlags |=
                     JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_MEMORY;
-                limits.BasicLimitInformation.ActiveProcessLimit = 1;
+                limits.BasicLimitInformation.ActiveProcessLimit = processes;
                 limits.JobMemoryLimit = memory_bytes;
             }
             let size = u32::try_from(std::mem::size_of_val(&limits))
@@ -107,6 +116,38 @@ mod platform {
             // SAFETY: the job handle remains valid for the lifetime of self.
             if let Err(error) = unsafe { TerminateJobObject(self.0, 1) } {
                 tracing::warn!(%error, "failed to terminate terminal job object");
+            }
+        }
+
+        /// Called on a bounded blocking worker; successful cancellation means an empty job.
+        pub fn terminate_and_wait(&self, timeout: std::time::Duration) -> AppResult<()> {
+            self.terminate();
+            let deadline = std::time::Instant::now() + timeout;
+            loop {
+                let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+                // SAFETY: self owns a live job; accounting matches the requested information class.
+                unsafe {
+                    QueryInformationJobObject(
+                        Some(self.0),
+                        JobObjectBasicAccountingInformation,
+                        std::ptr::from_mut(&mut accounting).cast(),
+                        std::mem::size_of_val(&accounting) as u32,
+                        None,
+                    )
+                }
+                .map_err(|_| {
+                    AppErrorDto::new("process.cleanup_failed", "无法确认后台进程资源已释放")
+                })?;
+                if accounting.ActiveProcesses == 0 {
+                    return Ok(());
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(AppErrorDto::new(
+                        "process.cleanup_timeout",
+                        "后台进程资源释放超时",
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
 
