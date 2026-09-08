@@ -183,6 +183,8 @@ class RegisteredToolsMiddleware(AgentMiddleware):
             await self.emit({"type": "tool", "call": record})
             return result
         except AgentFailure:
+            record.update(status="failed", output="工具执行失败")
+            await self.emit({"type": "tool", "call": record})
             raise
         except Exception:
             record.update(status="failed", output="工具执行失败")

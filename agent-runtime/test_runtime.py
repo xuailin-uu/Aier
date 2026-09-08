@@ -193,6 +193,19 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "error")
         self.assertNotIn("SECRET", str(events))
 
+    async def test_invalid_tool_result_emits_failure_before_stopping_agent(self):
+        events = []
+        async def emit(event): events.append(event)
+        policy = RegisteredToolsMiddleware(default_registry(), RunControl(emit), emit, 8192, 1024)
+        async def handler(request): return "not a tool message"
+        with self.assertRaises(AgentFailure) as error:
+            await policy.awrap_tool_call(SimpleNamespace(tool_call={
+                "id": "x", "name": "current_datetime", "args": {}}), handler)
+        self.assertEqual(error.exception.code, "ai.agent_tool_result_invalid")
+        calls = [event["call"] for event in events if event["type"] == "tool"]
+        self.assertEqual([call["status"] for call in calls], ["running", "failed"])
+        self.assertEqual(calls[-1]["output"], "工具执行失败")
+
     async def test_context_trims_whole_old_turns_and_rejects_large_current_turn(self):
         async def emit(event): pass
         policy = RegisteredToolsMiddleware(default_registry(), RunControl(emit), emit, 4096, 1024)

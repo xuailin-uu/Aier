@@ -1,5 +1,16 @@
 const recentDayLimit = 7;
 const millisecondsPerDay = 86_400_000;
+
+export function formatElapsedDuration(startedAt: number, now: number): string {
+  const elapsed = Number.isFinite(startedAt) && Number.isFinite(now)
+    ? Math.max(0, Math.floor((now - startedAt) / 1_000))
+    : 0;
+  return `${Math.floor(elapsed / 60)}分钟${elapsed % 60}秒`;
+}
+
+export function formatProcessedDuration(duration: string): string {
+  return `已处理 ${duration}`;
+}
 const weekdayLabels = [
   "星期日",
   "星期一",

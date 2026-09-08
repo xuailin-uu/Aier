@@ -22,7 +22,6 @@ import {
   Paperclip,
   Pause,
   Play,
-  Clock,
   RotateCcw,
   ScanEye,
   SendHorizontal,
@@ -47,7 +46,6 @@ import {
 import { Link, useLocation } from "react-router-dom";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
-import { Collapsible } from "radix-ui";
 
 import {
   ResizableHandle,
@@ -97,6 +95,7 @@ import {
   type AttachmentData,
 } from "../../components/ai-elements";
 import { AiChatSidebar } from "./AiChatSidebar";
+import { AgentExecution } from "./AgentThinking";
 import {
   AiChatCompanionPanel,
   useAiChatCompanionTabs,
@@ -199,6 +198,7 @@ type DraftAttachment = {
   uploading: boolean;
 };
 type PendingMessage = {
+  startedAt: number;
   content: string;
   attachments: AiChatAttachment[];
   generationKind: AiChatGenerationKind;
@@ -484,6 +484,23 @@ export function AiChatPage() {
   const [activeTasks, setActiveTasks] = useState<Record<string, AiChatTask>>({});
   const [creatingSession, setCreatingSession] = useState(false);
   const [startingConversationId, setStartingConversationId] = useState<string | null>(null);
+  // UI timing for the latest 60 generations; never infer regeneration time from message creation.
+  const generationStartsRef = useRef(new Map<string, number>());
+  const rememberGenerationStart = useCallback((messageId: string, startedAt: number) => {
+    const starts = generationStartsRef.current;
+    starts.delete(messageId);
+    starts.set(messageId, startedAt);
+    if (starts.size > 60) {
+      const activeMessageIds = new Set(Object.values(activeTasksRef.current)
+        .map((task) => task.assistantMessageId));
+      for (const oldest of starts.keys()) {
+        if (oldest !== messageId && !activeMessageIds.has(oldest)) {
+          starts.delete(oldest);
+          break;
+        }
+      }
+    }
+  }, []);
   const [notice, setNotice] = useState<string | null>(null);
   const [activeComposerSurface, setActiveComposerSurface] =
     useState<ComposerSurface>("primary");
@@ -905,6 +922,9 @@ export function AiChatPage() {
           });
       }
       const pending = pendingRef.current[conversationId];
+      if (agentMode && !generationStartsRef.current.has(payload.task.assistantMessageId)) {
+        rememberGenerationStart(payload.task.assistantMessageId, pending?.startedAt ?? Date.now());
+      }
       const cached = queryClient.getQueryData<MessagePages>(messageQueryKey(conversationId));
       const knownMessages = cached?.pages.flatMap((page) => page.items) ?? [];
       let nextSequence = knownMessages.reduce(
@@ -1072,7 +1092,7 @@ export function AiChatPage() {
         regeneratingMessageIdsRef.current.delete(failedAssistantId);
       }
       mapCachedMessages(queryClient, conversationId, (message) =>
-        message.id === failedAssistantId ? { ...message, status: "failed",
+        message.id === failedAssistantId ? { ...message, status: "failed", updatedAt: new Date().toISOString(),
           toolCalls: message.toolCalls.map((call) => call.status === "running" ? { ...call, status: "interrupted" } : call),
         } : message,
       );
@@ -1088,8 +1108,10 @@ export function AiChatPage() {
       );
     }
   }, [
+    agentMode,
     flushPendingTextUpdates,
     queryClient,
+    rememberGenerationStart,
     releaseActiveTask,
     scheduleTextUpdate,
     settleCancelledTask,
@@ -1563,9 +1585,12 @@ export function AiChatPage() {
       (generationKind === "chat" ? !model : !imageModel)
     ) return;
     const original = message;
+    const previousStartedAt = generationStartsRef.current.get(message.id);
     const channel = new Channel<AiChatStreamEvent>();
     channel.onmessage = handleStreamEvent;
     regeneratingMessageIdsRef.current.add(message.id);
+    if (agentMode) rememberGenerationStart(message.id, Date.now());
+    else generationStartsRef.current.delete(message.id);
     setStartingConversationId(selected.id);
     setNotice(null);
     mapCachedMessages(queryClient, selected.id, (candidate) =>
@@ -1573,6 +1598,7 @@ export function AiChatPage() {
         ? {
             ...candidate,
             content: "",
+            toolCalls: [],
             attachments: generationKind === "imageGeneration" ? [] : candidate.attachments,
             status: "streaming",
             usage: emptyUsage(),
@@ -1620,6 +1646,8 @@ export function AiChatPage() {
       if (isCancellationError(error)) {
         settleCancelledTask(selected.id, undefined, original.id);
       } else {
+        if (previousStartedAt === undefined) generationStartsRef.current.delete(original.id);
+        else rememberGenerationStart(original.id, previousStartedAt);
         mapCachedMessages(queryClient, selected.id, (candidate) =>
           candidate.id === original.id ? original : candidate,
         );
@@ -1870,6 +1898,7 @@ export function AiChatPage() {
     const channel = new Channel<AiChatStreamEvent>();
     channel.onmessage = handleStreamEvent;
     pendingRef.current[selected.id] = {
+      startedAt: Date.now(),
       content,
       attachments: remoteAttachments,
       generationKind,
@@ -2664,6 +2693,12 @@ export function AiChatPage() {
                   const generatedImage =
                     message.role === "assistant" &&
                     message.generationKind === "imageGeneration";
+                  const showAgentExecution = message.role === "assistant"
+                    && !message.contextCompression && !generatedImage
+                    && (message.toolCalls.length > 0
+                      || generationStartsRef.current.has(message.id)
+                      || (agentMode && message.status === "streaming"));
+                  const hasResult = message.content.length > 0 || message.attachments.length > 0;
                   return (
                     <Message from={message.role} id={messageAnchorId(message.id)} key={message.id}>
                       {generatedImage &&
@@ -2689,20 +2724,16 @@ export function AiChatPage() {
                         <WebSearchSources search={message.webSearch} />
                       )}
                       <MessageContent>
-                        {message.toolCalls.map((call) => (
-                          <Collapsible.Root className="ai-chat-agent-tool" key={call.id}>
-                            <Collapsible.Trigger className="ai-chat-agent-tool__trigger">
-                              <Clock aria-hidden="true" size={14} />
-                              {call.name === "current_datetime" ? "日期时间查询" : call.name}
-                              <span>{call.status === "running" ? "调用中" : call.status === "completed" ? "已完成" : call.status === "failed" ? "失败" : "已中断"}</span>
-                              <ChevronDown aria-hidden="true" size={14} />
-                            </Collapsible.Trigger>
-                            <Collapsible.Content className="ai-chat-agent-tool__content">
-                              <p>参数</p><pre>{call.arguments}</pre>
-                              {call.output !== null && <><p>结果</p><pre>{call.output}</pre></>}
-                            </Collapsible.Content>
-                          </Collapsible.Root>
-                        ))}
+                        {showAgentExecution && (
+                          <AgentExecution
+                            key={generationStartsRef.current.get(message.id) ?? message.id}
+                            calls={message.toolCalls}
+                            status={message.status}
+                            taskStatus={activeTasks[message.conversationId]?.status}
+                            startedAt={generationStartsRef.current.get(message.id)}
+                            updatedAt={message.updatedAt}
+                          />
+                        )}
                         {message.contextCompression && message.role === "assistant" ? (
                           message.status === "streaming" ? (
                             <p className="ai-chat-compression-status">
@@ -2726,19 +2757,41 @@ export function AiChatPage() {
                             {message.content && <span>{message.content}</span>}
                           </div>
                         ) : message.content ? (
-                          <MessageResponse isAnimating={message.status === "streaming"}>
-                            {message.content}
-                          </MessageResponse>
-                        ) : message.status === "streaming" && !generatedImage ? (
+                          showAgentExecution ? (
+                            <section aria-label="最终结果" className="ai-chat-agent-result">
+                              <MessageResponse isAnimating={message.status === "streaming"}>
+                                {message.content}
+                              </MessageResponse>
+                            </section>
+                          ) : (
+                            <MessageResponse isAnimating={message.status === "streaming"}>
+                              {message.content}
+                            </MessageResponse>
+                          )
+                        ) : message.status === "streaming" && !generatedImage && !showAgentExecution ? (
                           <Shimmer as="span" className="ai-chat-thinking">
-                            {agentMode && selectedId && activeTasks[selectedId]?.status === "paused" ? "Agent 已暂停" : agentMode && selectedId && activeTasks[selectedId]?.status === "pausing" ? "正在暂停，等待当前步骤结束…" : "正在思考…"}
+                            正在思考…
                           </Shimmer>
                         ) : null}
                       </MessageContent>
                       {message.role === "assistant" && message.webSearch && (
                         <WebSearchCitationLinks search={message.webSearch} />
                       )}
-                      {!message.contextCompression && (
+                      {!message.contextCompression
+                      && (message.status === "failed" || message.status === "cancelled") && (
+                        <div className="ai-chat-message__terminal-meta">
+                          <small className={message.status === "cancelled"
+                            ? "ai-chat-message__status ai-chat-message__status--cancelled"
+                            : "ai-chat-message__status"}
+                          >
+                            {message.status === "cancelled" ? "本次回复已终止" : "生成失败"}
+                          </small>
+                          <time dateTime={message.updatedAt}>
+                            {formatMessageDateTime(message.updatedAt)}
+                          </time>
+                        </div>
+                      )}
+                      {!message.contextCompression && message.status === "completed" && hasResult && (
                       <MessageToolbar>
                         <MessageActions>
                           <MessageAction
@@ -2781,12 +2834,6 @@ export function AiChatPage() {
                           )}
                         </MessageActions>
                         <div className="ai-chat-message__meta">
-                          {message.status === "failed" && <small className="ai-chat-message__status">生成失败</small>}
-                          {message.status === "cancelled" && (
-                            <small className="ai-chat-message__status ai-chat-message__status--cancelled">
-                              本次回复已终止
-                            </small>
-                          )}
                           <time dateTime={message.updatedAt}>
                             {formatMessageDateTime(message.updatedAt)}
                           </time>
@@ -2797,7 +2844,8 @@ export function AiChatPage() {
                   );
                 })
               )}
-              {selected && startingConversationId === selected.id && (
+              {selected && startingConversationId === selected.id
+              && !selectedMessages.some((message) => message.status === "streaming") && (
                 <Message from="assistant">
                   {pendingRef.current[selected.id]?.contextCompression ? (
                     <MessageContent>
@@ -2818,6 +2866,15 @@ export function AiChatPage() {
                         results: [],
                       }}
                     />
+                  ) : agentMode ? (
+                    <MessageContent>
+                      <AgentExecution
+                        key={selected.id}
+                        calls={[]}
+                        status="streaming"
+                        startedAt={pendingRef.current[selected.id]?.startedAt}
+                      />
+                    </MessageContent>
                   ) : (
                     <MessageContent>
                       <Shimmer as="span" className="ai-chat-thinking">

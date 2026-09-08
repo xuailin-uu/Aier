@@ -17,8 +17,15 @@ describe("文本对话消息状态", () => {
   });
 
   it("继续以失败状态样式显示生成失败", () => {
+    expect(pageSource).toContain('message.status === "cancelled" ? "本次回复已终止" : "生成失败"');
+  });
+
+  it("只为已有最终结果的完成消息展示操作工具栏", () => {
     expect(pageSource).toContain(
-      '<small className="ai-chat-message__status">生成失败</small>',
+      'message.status === "completed" && hasResult && (',
+    );
+    expect(pageSource).not.toContain(
+      '!message.contextCompression && message.status !== "streaming" && (',
     );
   });
 });
