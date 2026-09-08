@@ -7,6 +7,96 @@ pub const MAX_ITEMS: usize = 200_000;
 pub const MAX_COLLECTION_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_PAGES: u32 = 10_000;
 pub const MAX_PAGE_SIZE: u32 = 40;
+pub const MAX_CATEGORIES: usize = 512;
+
+#[derive(Clone, Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpMarketCategoryCount {
+    pub category: String,
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpMarketCategoryCounts {
+    pub source_total_count: u32,
+    pub counts: Vec<McpMarketCategoryCount>,
+}
+
+impl McpMarketCategoryCounts {
+    pub fn validate(&self) -> AppResult<()> {
+        validate_categories(self.counts.iter().map(|entry| entry.category.as_str()))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpMarketCategoryCountsRequest {
+    pub owner_id: String,
+    pub source_total_count: u32,
+    pub categories: Vec<String>,
+}
+
+impl McpMarketCategoryCountsRequest {
+    pub fn validate(&self) -> AppResult<()> {
+        validate_owner(&self.owner_id)?;
+        validate_categories(self.categories.iter().map(String::as_str))
+    }
+}
+
+fn validate_categories<'a>(categories: impl Iterator<Item = &'a str>) -> AppResult<()> {
+    let mut seen = std::collections::HashSet::new();
+    for category in categories {
+        if category.is_empty()
+            || category.len() > 256
+            || category.chars().any(char::is_control)
+            || !seen.insert(category)
+            || seen.len() > MAX_CATEGORIES
+        {
+            return Err(invalid("分类统计包含非法或重复分类"));
+        }
+    }
+    if seen.is_empty() {
+        return Err(invalid("分类统计不能为空"));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum McpMarketSort {
+    InstallCount,
+    IsValidated,
+    Stars,
+    UpdatedAt,
+}
+
+impl McpMarketSort {
+    fn as_query_value(self) -> &'static str {
+        match self {
+            Self::InstallCount => "installCount",
+            Self::IsValidated => "isValidated",
+            Self::Stars => "stars",
+            Self::UpdatedAt => "updatedAt",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum McpMarketSortOrder {
+    Asc,
+    Desc,
+}
+
+impl McpMarketSortOrder {
+    fn as_query_value(self) -> &'static str {
+        match self {
+            Self::Asc => "asc",
+            Self::Desc => "desc",
+        }
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -16,6 +106,8 @@ pub struct McpMarketSearchRequest {
     pub q: Option<String>,
     pub page: u32,
     pub page_size: u32,
+    pub sort: Option<McpMarketSort>,
+    pub order: Option<McpMarketSortOrder>,
 }
 
 impl McpMarketSearchRequest {
@@ -44,6 +136,12 @@ impl McpMarketSearchRequest {
         }
         if let Some(q) = self.q.as_ref().filter(|value| !value.trim().is_empty()) {
             query.push(("q".into(), q.clone()));
+        }
+        if let Some(sort) = self.sort {
+            query.push(("sort".into(), sort.as_query_value().into()));
+        }
+        if let Some(order) = self.order {
+            query.push(("order".into(), order.as_query_value().into()));
         }
         query
     }
@@ -78,10 +176,30 @@ pub struct McpMarketItem {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default, deserialize_with = "deserialize_author")]
+    #[specta(type = Option<String>)]
+    pub author: Option<String>,
     pub category: Option<String>,
     pub connection_type: Option<String>,
     pub rating_average: Option<f64>,
     pub install_count: Option<u32>,
+    pub icon: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub github: Option<McpMarketGithub>,
+    pub is_validated: Option<bool>,
+    pub tools_count: Option<u32>,
+    pub resources_count: Option<u32>,
+    pub prompts_count: Option<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct McpMarketGithub {
+    pub url: String,
+    pub stars: Option<u32>,
+    pub language: Option<String>,
+    pub license: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Type)]
@@ -166,15 +284,51 @@ pub fn validate_item(item: &McpMarketItem) -> AppResult<()> {
         || item.name.is_empty()
         || item.name.len() > 4096
         || item.description.len() > 64 * 1024
-        || item.category.as_ref().is_some_and(|s| s.len() > 256)
-        || item.connection_type.as_ref().is_some_and(|s| s.len() > 256)
+        || invalid_optional_text(&item.author, 4096)
+        || invalid_optional_text(&item.category, 256)
+        || invalid_optional_text(&item.connection_type, 256)
+        || invalid_optional_text(&item.icon, 4096)
+        || invalid_optional_text(&item.created_at, 128)
+        || invalid_optional_text(&item.updated_at, 128)
         || item
             .rating_average
             .is_some_and(|rating| !rating.is_finite() || !(0.0..=5.0).contains(&rating))
+        || item.github.as_ref().is_some_and(|github| {
+            github.url.len() > 4096
+                || github.url.chars().any(char::is_control)
+                || !github.url.starts_with("https://")
+                || invalid_optional_text(&github.language, 256)
+                || invalid_optional_text(&github.license, 256)
+        })
     {
         return Err(invalid_response());
     }
     Ok(())
+}
+
+fn invalid_optional_text(value: &Option<String>, limit: usize) -> bool {
+    value
+        .as_ref()
+        .is_some_and(|text| text.len() > limit || text.chars().any(char::is_control))
+}
+
+fn deserialize_author<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum AuthorValue {
+        Name(String),
+        Object { name: Option<String> },
+    }
+
+    Ok(
+        Option::<AuthorValue>::deserialize(deserializer)?.and_then(|author| match author {
+            AuthorValue::Name(name) => Some(name),
+            AuthorValue::Object { name } => name,
+        }),
+    )
 }
 
 pub fn invalid_response() -> AppErrorDto {
@@ -199,6 +353,8 @@ mod tests {
             q: None,
             page: 1,
             page_size: 20,
+            sort: Some(McpMarketSort::InstallCount),
+            order: Some(McpMarketSortOrder::Desc),
         }
     }
 
@@ -221,6 +377,14 @@ mod tests {
             req.query_params()
                 .contains(&("q".into(), "--page=99 & calc.exe".into()))
         );
+        assert!(
+            req.query_params()
+                .contains(&("sort".into(), "installCount".into()))
+        );
+        assert!(
+            req.query_params()
+                .contains(&("order".into(), "desc".into()))
+        );
     }
 
     #[test]
@@ -240,6 +404,23 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn whitelists_every_supported_market_sort() {
+        for (sort, expected) in [
+            (McpMarketSort::InstallCount, "installCount"),
+            (McpMarketSort::IsValidated, "isValidated"),
+            (McpMarketSort::Stars, "stars"),
+            (McpMarketSort::UpdatedAt, "updatedAt"),
+        ] {
+            let mut req = request();
+            req.sort = Some(sort);
+            assert!(
+                req.query_params()
+                    .contains(&("sort".into(), expected.into()))
+            );
+        }
     }
 
     #[test]
@@ -271,10 +452,19 @@ mod tests {
                 identifier: "example".into(),
                 name: "Example".into(),
                 description: String::new(),
+                author: None,
                 category: None,
                 connection_type: None,
                 rating_average: None,
                 install_count: None,
+                icon: None,
+                created_at: None,
+                updated_at: None,
+                github: None,
+                is_validated: None,
+                tools_count: None,
+                resources_count: None,
+                prompts_count: None,
             }],
             categories: vec![],
             current_page: 96038,
@@ -283,5 +473,54 @@ mod tests {
             page_size: 1,
         };
         assert!(page.validate(&req).is_ok());
+    }
+
+    #[test]
+    fn accepts_market_author_shapes_and_rejects_unsafe_github_urls() {
+        let from_name: McpMarketItem = serde_json::from_value(serde_json::json!({
+            "identifier": "named-author",
+            "name": "Named author",
+            "author": "Example Studio"
+        }))
+        .expect("string author");
+        assert_eq!(from_name.author.as_deref(), Some("Example Studio"));
+
+        let mut from_object: McpMarketItem = serde_json::from_value(serde_json::json!({
+            "identifier": "object-author",
+            "name": "Object author",
+            "author": { "name": "Example Team" },
+            "github": { "url": "https://github.com/example/project", "stars": 42 }
+        }))
+        .expect("object author");
+        assert_eq!(from_object.author.as_deref(), Some("Example Team"));
+        assert!(validate_item(&from_object).is_ok());
+
+        from_object.github.as_mut().expect("github").url = "javascript:alert(1)".into();
+        assert!(validate_item(&from_object).is_err());
+    }
+
+    #[test]
+    fn list_items_preserve_capability_counts_and_reject_invalid_counts() {
+        let data = serde_json::json!({
+            "identifier": "example", "name": "Example",
+            "toolsCount": 22, "resourcesCount": 0, "promptsCount": 1
+        });
+        let item: McpMarketItem = serde_json::from_value(data.clone()).expect("list item");
+        assert_eq!(item.tools_count, Some(22));
+        assert_eq!(item.resources_count, Some(0));
+        assert_eq!(item.prompts_count, Some(1));
+        let serialized = serde_json::to_value(item).expect("IPC item");
+        assert_eq!(serialized["toolsCount"], 22);
+        assert_eq!(serialized["resourcesCount"], 0);
+        assert_eq!(serialized["promptsCount"], 1);
+        for value in [
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("22"),
+        ] {
+            let mut invalid = data.clone();
+            invalid["toolsCount"] = value;
+            assert!(serde_json::from_value::<McpMarketItem>(invalid).is_err());
+        }
     }
 }

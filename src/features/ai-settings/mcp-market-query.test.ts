@@ -1,19 +1,53 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { commands } from "../../lib/ipc/bindings";
-import { createMarketRequests } from "./mcp-market-query";
+import { createMarketRequests, loadMappedMarketPage, loadMarketCategoryCounts } from "./mcp-market-query";
 import { marketQueryOptions, retainMarketQueries } from "./mcp-market-query";
 import { QueryClient, QueryObserver, onlineManager } from "@tanstack/react-query";
 
 vi.mock("../../lib/ipc/bindings", () => ({
-  commands: { cancelMcpMarket: vi.fn() },
+  commands: { cancelMcpMarket: vi.fn(), getMcpMarketCategoryCounts: vi.fn(),
+    searchMcpMarket: vi.fn(), viewMcpMarketService: vi.fn() },
 }));
 const cancelled = vi.mocked(commands.cancelMcpMarket);
 beforeEach(() => {
   cancelled.mockReset();
   cancelled.mockResolvedValue({ status: "ok", data: null });
+  vi.mocked(commands.getMcpMarketCategoryCounts).mockReset();
+  vi.mocked(commands.searchMcpMarket).mockReset();
+  vi.mocked(commands.viewMcpMarketService).mockReset();
 });
 
 describe("MCP market request ownership", () => {
+  it("loads a default market page with one list request and no per-item detail lookups", async () => {
+    const page = { items: [], categories: ["developer"], currentPage: 1, pageSize: 20,
+      totalCount: 0, totalPages: 0 };
+    vi.mocked(commands.searchMcpMarket).mockResolvedValue({ status: "ok", data: page });
+    await expect(loadMappedMarketPage(createMarketRequests(), new AbortController().signal, {
+      category: "all", q: "", page: 1, pageSize: 20, rawCategories: ["developer"], sort: "installCount",
+    })).resolves.toEqual(page);
+    expect(commands.searchMcpMarket).toHaveBeenCalledOnce();
+    expect(commands.viewMcpMarketService).not.toHaveBeenCalled();
+  });
+
+  it("loads approximate persisted counts with one typed command even when totals change", async () => {
+    const cached = { sourceTotalCount: 10, counts: [{ category: "developer", count: 8 }] };
+    const load = vi.mocked(commands.getMcpMarketCategoryCounts);
+    load.mockResolvedValue({ status: "ok", data: cached });
+    await expect(loadMarketCategoryCounts(createMarketRequests(), new AbortController().signal,
+      ["developer", "developer", "", "weather"], 20)).resolves.toEqual(cached);
+    expect(load).toHaveBeenCalledOnce();
+    expect(load).toHaveBeenCalledWith({ ownerId: expect.any(String), sourceTotalCount: 20,
+      categories: ["developer", "weather"] });
+  });
+
+  it("does not read or fill category caches after cancellation", async () => {
+    const abort = new AbortController();
+    abort.abort();
+    await expect(loadMarketCategoryCounts(createMarketRequests(), abort.signal,
+      ["developer"], 20)).rejects.toMatchObject({ name: "AbortError" });
+    expect(commands.getMcpMarketCategoryCounts).not.toHaveBeenCalled();
+  });
+
   it("retains a newly created search while eight older pages are cached", async () => {
     const client = new QueryClient();
     for (let page = 1; page <= 8; page++) {

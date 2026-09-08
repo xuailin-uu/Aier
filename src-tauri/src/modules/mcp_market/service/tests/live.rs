@@ -25,6 +25,8 @@ impl Matrix {
             q: keyword.map(str::to_owned),
             page,
             page_size,
+            sort: Some(McpMarketSort::InstallCount),
+            order: Some(McpMarketSortOrder::Desc),
         };
         let started = std::time::Instant::now();
         let result = self
@@ -103,9 +105,14 @@ async fn live_market_interface_matrix() {
         .unwrap_or(20);
     assert!((1..=MAX_PAGE_SIZE).contains(&baseline_page_size));
     let started_at = chrono::Utc::now().to_rfc3339();
+    let cache_directory = tempfile::tempdir().expect("isolated market cache");
     let mut suite = Matrix {
-        service: McpMarketService::new(TaskRegistry::default(), Arc::new(Semaphore::new(4)))
-            .expect("production Windows service"),
+        service: McpMarketService::new(
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+            cache_directory.path(),
+        )
+        .expect("production Windows service"),
         records: Vec::new(),
         failures: 0,
         consecutive_failures: 0,

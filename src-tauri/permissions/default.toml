@@ -6,6 +6,8 @@ permissions = [
   "allow-fetch-all-mcp-market",
   "allow-search-mcp-market",
   "allow-view-mcp-market-service",
+  "allow-open-mcp-market-repository",
+  "allow-get-mcp-market-category-counts",
 
   "allow-test-terminal-connection",
   "allow-cancel-terminal-connection-test",

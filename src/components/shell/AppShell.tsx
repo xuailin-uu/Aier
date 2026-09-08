@@ -1,10 +1,11 @@
 import ConfigProvider from "antd/es/config-provider";
 import antDesignTheme from "antd/es/theme";
-import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Outlet, useLocation } from "react-router-dom";
 
 import { useUiStore, type ThemePreference } from "../../stores/ui-store";
+import { createMcpMarketPreauthentication } from "../../features/ai-settings/preload";
 import { PrimaryNavigation } from "./PrimaryNavigation";
 import { WorkspaceTabs } from "./WorkspaceTabs";
 
@@ -46,6 +47,8 @@ function useApplyTheme(): ResolvedTheme {
 }
 
 export function AppShell({ renderWorkspaceRoute }: AppShellProps) {
+  const [marketPreauthentication] = useState(createMcpMarketPreauthentication);
+  useEffect(() => () => { void marketPreauthentication.cancel(); }, [marketPreauthentication]);
   const location = useLocation();
   const isSettingsRoute = location.pathname.startsWith("/settings");
   const navigationLayout = useUiStore((state) => state.navigationLayout);
@@ -72,7 +75,12 @@ export function AppShell({ renderWorkspaceRoute }: AppShellProps) {
     <ConfigProvider theme={componentTheme}>
       <div className="app-shell">
         <div className={bodyClassName}>
-          {!isSettingsRoute && <PrimaryNavigation layout={navigationLayout} />}
+          {!isSettingsRoute && (
+            <PrimaryNavigation
+              layout={navigationLayout}
+              onOpenSettings={() => { void marketPreauthentication.start(); }}
+            />
+          )}
 
           <WorkspaceTabs
             key="workspace"

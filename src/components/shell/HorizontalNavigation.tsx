@@ -14,7 +14,7 @@ import { navigationGroups } from "../../lib/workspace-navigation";
 import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 
-export function HorizontalNavigation() {
+export function HorizontalNavigation({ onOpenSettings }: { onOpenSettings: () => void }) {
   const location = useLocation();
   const queryClient = useQueryClient();
 
@@ -114,6 +114,7 @@ export function HorizontalNavigation() {
           to="/settings"
           aria-label="打开系统自定义设置"
           title="设置"
+          onClick={onOpenSettings}
         >
           <Settings size={16} aria-hidden="true" />
         </NavLink>

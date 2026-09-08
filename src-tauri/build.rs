@@ -5,6 +5,8 @@ fn main() {
         "fetch_all_mcp_market",
         "search_mcp_market",
         "view_mcp_market_service",
+        "open_mcp_market_repository",
+        "get_mcp_market_category_counts",
         "get_ai_general_settings",
         "update_ai_general_settings",
         "list_ai_providers",

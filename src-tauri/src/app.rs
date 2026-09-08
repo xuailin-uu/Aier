@@ -120,6 +120,7 @@ impl AppState {
             mcp_market: crate::modules::mcp_market::McpMarketService::new(
                 tasks.clone(),
                 blocking_slots.clone(),
+                app_data,
             )?,
             persistence,
             ai,

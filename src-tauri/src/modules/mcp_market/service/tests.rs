@@ -25,6 +25,7 @@ enum Call {
 }
 
 struct FakeTransport {
+    cache_directory: tempfile::TempDir,
     steps: Mutex<VecDeque<Step>>,
     calls: Mutex<Vec<Call>>,
     started: tokio::sync::Notify,
@@ -126,6 +127,7 @@ fn failure(kind: &str) -> Step {
 }
 fn service(steps: Vec<Step>) -> (McpMarketService, Arc<FakeTransport>) {
     let fake = Arc::new(FakeTransport {
+        cache_directory: tempfile::tempdir().expect("cache directory"),
         steps: Mutex::new(steps.into()),
         calls: Mutex::new(vec![]),
         started: tokio::sync::Notify::new(),
@@ -144,6 +146,8 @@ fn service(steps: Vec<Step>) -> (McpMarketService, Arc<FakeTransport>) {
             encrypted_credentials: Mutex::new(None),
             access_token: Mutex::new(None),
             blocking_slots: Arc::new(Semaphore::new(4)),
+            category_cache: McpMarketCacheRepository::new(fake.cache_directory.path()),
+            category_counts_lock: tokio::sync::Mutex::new(()),
         }),
     };
     (service, fake)
@@ -155,6 +159,8 @@ fn request() -> McpMarketSearchRequest {
         q: None,
         page: 1,
         page_size: 20,
+        sort: Some(McpMarketSort::InstallCount),
+        order: Some(McpMarketSortOrder::Desc),
     }
 }
 fn item(id: &str) -> serde_json::Value {
@@ -166,6 +172,146 @@ fn page(number: u32, items: Vec<serde_json::Value>) -> serde_json::Value {
 
 fn search_page(number: u32) -> serde_json::Value {
     json!({"items":[item(&format!("item-{number}"))],"categories":["developer"],"currentPage":number,"pageSize":20,"totalPages":2,"totalCount":21})
+}
+
+fn category_counts_request() -> McpMarketCategoryCountsRequest {
+    McpMarketCategoryCountsRequest {
+        owner_id: uuid::Uuid::new_v4().to_string(),
+        source_total_count: 12,
+        categories: vec!["developer".into()],
+    }
+}
+
+#[tokio::test]
+async fn preauthentication_reuses_credentials_and_token_for_later_searches() {
+    let (service, http) = service(vec![registration(), token(), reply(search_page(1))]);
+    service
+        .authenticate(&uuid::Uuid::new_v4().to_string())
+        .await
+        .expect("preauthenticate");
+    service
+        .authenticate(&uuid::Uuid::new_v4().to_string())
+        .await
+        .expect("reuse authentication");
+    service.search(request()).await.expect("warm search");
+    assert_eq!(
+        http.calls.lock().len(),
+        3,
+        "one registration and one token, then the list request"
+    );
+    assert!(service.inner.operations.lock().active.is_empty());
+}
+
+#[tokio::test]
+async fn preauthentication_and_search_share_single_flight_registration() {
+    let (service, http) = service(vec![registration(), token(), reply(search_page(1))]);
+    let owner = uuid::Uuid::new_v4().to_string();
+    let (authentication, search) =
+        tokio::join!(service.authenticate(&owner), service.search(request()));
+    authentication.expect("preauthenticate");
+    search.expect("search");
+    assert_eq!(http.calls.lock().len(), 3);
+}
+
+fn category_count_page() -> serde_json::Value {
+    json!({"items": [item("one")], "categories": ["developer"],
+        "currentPage": 1, "pageSize": 1, "totalCount": 12, "totalPages": 12})
+}
+
+#[tokio::test]
+async fn category_counts_reuse_disk_after_restart_and_ignore_catalog_drift() {
+    let (first, first_http) = service(vec![registration(), token(), reply(category_count_page())]);
+    let counts = first
+        .category_counts(category_counts_request())
+        .await
+        .expect("fill cache");
+    assert_eq!(counts.counts[0].count, 12);
+    assert_eq!(first_http.calls.lock().len(), 3);
+    let (mut reopened, second_http) = service(vec![]);
+    Arc::get_mut(&mut reopened.inner)
+        .expect("unique service")
+        .category_cache = first.inner.category_cache.clone();
+    let mut changed = category_counts_request();
+    changed.source_total_count = 999;
+    changed.categories = vec!["weather".into()];
+    let cached = reopened
+        .category_counts(changed)
+        .await
+        .expect("read persisted snapshot");
+    assert_eq!(cached.source_total_count, 12);
+    assert_eq!(cached.counts[0].category, "developer");
+    assert!(
+        second_http.calls.lock().is_empty(),
+        "cache hit must not authenticate or query HTTP"
+    );
+}
+
+#[tokio::test]
+async fn simultaneous_category_requests_fill_once() {
+    let (service, http) = service(vec![registration(), token(), reply(category_count_page())]);
+    let (first, second) = tokio::join!(
+        service.category_counts(category_counts_request()),
+        service.category_counts(category_counts_request()),
+    );
+    assert_eq!(first.expect("first count").counts[0].count, 12);
+    assert_eq!(second.expect("second count").counts[0].count, 12);
+    assert_eq!(
+        http.calls.lock().len(),
+        3,
+        "single registration, token and list request"
+    );
+    assert!(service.inner.operations.lock().active.is_empty());
+}
+
+#[tokio::test]
+async fn cancelling_category_fill_does_not_persist_partial_counts() {
+    let (service, http) = service(vec![
+        registration(),
+        token(),
+        reply(category_count_page()),
+        Step::WaitForCancel,
+    ]);
+    let mut request = category_counts_request();
+    request.categories.push("weather".into());
+    let owner = request.owner_id.clone();
+    let (result, ()) = tokio::join!(service.category_counts(request), async {
+        loop {
+            let notified = http.started.notified();
+            if http.calls.lock().len() == 4 {
+                break;
+            }
+            notified.await;
+        }
+        service.cancel(&owner).await.expect("cancel cache fill");
+    });
+    assert_eq!(result.expect_err("cancelled").code, "mcp_market.cancelled");
+    assert!(
+        service
+            .inner
+            .category_cache
+            .load()
+            .expect("cache read")
+            .is_none()
+    );
+    assert!(service.inner.operations.lock().active.is_empty());
+}
+
+#[tokio::test]
+async fn invalid_category_count_requests_do_not_reach_http() {
+    let (service, http) = service(vec![]);
+    for categories in [
+        vec![],
+        vec!["developer".into(), "developer".into()],
+        vec!["bad\nname".into()],
+        (0..=MAX_CATEGORIES)
+            .map(|index| format!("category-{index}"))
+            .collect(),
+    ] {
+        let mut request = category_counts_request();
+        request.categories = categories;
+        assert!(service.category_counts(request).await.is_err());
+    }
+    assert!(http.calls.lock().is_empty());
 }
 
 // Explicitly opt in: exercises the production HTTP client, token cache and DTO validation.
@@ -232,6 +378,8 @@ async fn full_fetch_reads_pages_sequentially_and_deduplicates_identifiers() {
                 ("page".into(), "1".into()),
                 ("pageSize".into(), "40".into()),
                 ("locale".into(), "zh-CN".into()),
+                ("sort".into(), "installCount".into()),
+                ("order".into(), "desc".into()),
             ],
         }
     );
@@ -243,6 +391,8 @@ async fn full_fetch_reads_pages_sequentially_and_deduplicates_identifiers() {
                 ("page".into(), "2".into()),
                 ("pageSize".into(), "40".into()),
                 ("locale".into(), "zh-CN".into()),
+                ("sort".into(), "installCount".into()),
+                ("order".into(), "desc".into()),
             ],
         }
     );
@@ -436,6 +586,14 @@ fn collector_rejects_catalog_drift_and_budget_overflow() {
 async fn detail_uses_identifier_and_does_not_export_market_tool_schemas() {
     let mut detail = item("one");
     detail["version"] = json!("1.0");
+    detail["isClaimed"] = json!(false);
+    detail["toolsCount"] = json!(4);
+    detail["promptsCount"] = json!(0);
+    detail["resourcesCount"] = json!(0);
+    detail["deploymentOptions"] = json!([{
+        "installationMethod": "npm",
+        "connection": {"command": "untrusted"}
+    }]);
     detail["tools"] = json!([{"name":"untrusted","inputSchema":{"type":"object"}}]);
     let (service, fake) = service(vec![reply(detail)]);
     let result = service
@@ -445,6 +603,11 @@ async fn detail_uses_identifier_and_does_not_export_market_tool_schemas() {
         })
         .await
         .expect("detail");
+    assert_eq!(result.service.tools_count, Some(4));
+    assert_eq!(result.service.prompts_count, Some(0));
+    assert_eq!(result.service.resources_count, Some(0));
+    let serialized = serde_json::to_value(&result).expect("serialize detail");
+    assert!(serialized.get("deploymentOptions").is_none());
     assert_eq!(
         fake.calls.lock()[0],
         Call::Get {

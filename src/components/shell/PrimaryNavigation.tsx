@@ -44,9 +44,10 @@ const HorizontalNavigation = lazy(() =>
 
 type PrimaryNavigationProps = {
   layout: NavigationLayout;
+  onOpenSettings: () => void;
 };
 
-export function PrimaryNavigation({ layout }: PrimaryNavigationProps) {
+export function PrimaryNavigation({ layout, onOpenSettings }: PrimaryNavigationProps) {
   return layout === "horizontal" ? (
     <Suspense
       fallback={
@@ -55,14 +56,14 @@ export function PrimaryNavigation({ layout }: PrimaryNavigationProps) {
         </div>
       }
     >
-      <HorizontalNavigation />
+      <HorizontalNavigation onOpenSettings={onOpenSettings} />
     </Suspense>
   ) : (
-    <VerticalNavigation />
+    <VerticalNavigation onOpenSettings={onOpenSettings} />
   );
 }
 
-function VerticalNavigation() {
+function VerticalNavigation({ onOpenSettings }: { onOpenSettings: () => void }) {
   const location = useLocation();
   const queryClient = useQueryClient();
   const sidebarCollapsed = useUiStore((state) => state.sidebarCollapsed);
@@ -196,7 +197,7 @@ function VerticalNavigation() {
                 isActive={location.pathname.startsWith("/settings")}
                 title={sidebarCollapsed ? "设置" : undefined}
               >
-                <NavLink to="/settings" aria-label="打开系统自定义设置">
+                <NavLink to="/settings" aria-label="打开系统自定义设置" onClick={onOpenSettings}>
                   <Settings size={17} aria-hidden="true" />
                   {!sidebarCollapsed && <span>设置</span>}
                 </NavLink>

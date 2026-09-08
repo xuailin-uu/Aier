@@ -7,9 +7,11 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	authenticateMcpMarket: (ownerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("authenticate_mcp_market", { ownerId })),
 	cancelMcpMarket: (ownerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_mcp_market", { ownerId })),
-	fetchAllMcpMarket: (request: McpMarketSearchRequest) => typedError<McpMarketCollection, AppErrorDto>(__TAURI_INVOKE("fetch_all_mcp_market", { request })),
-	searchMcpMarket: (request: McpMarketSearchRequest) => typedError<McpMarketPage, AppErrorDto>(__TAURI_INVOKE("search_mcp_market", { request })),
-	viewMcpMarketService: (request: McpMarketDetailRequest) => typedError<McpMarketDetail, AppErrorDto>(__TAURI_INVOKE("view_mcp_market_service", { request })),
+	fetchAllMcpMarket: (request: McpMarketSearchRequest) => typedError<McpMarketCollection_Serialize, AppErrorDto>(__TAURI_INVOKE("fetch_all_mcp_market", { request })),
+	searchMcpMarket: (request: McpMarketSearchRequest) => typedError<McpMarketPage_Serialize, AppErrorDto>(__TAURI_INVOKE("search_mcp_market", { request })),
+	viewMcpMarketService: (request: McpMarketDetailRequest) => typedError<McpMarketDetail_Serialize, AppErrorDto>(__TAURI_INVOKE("view_mcp_market_service", { request })),
+	openMcpMarketRepository: (url: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_mcp_market_repository", { url })),
+	getMcpMarketCategoryCounts: (request: McpMarketCategoryCountsRequest) => typedError<McpMarketCategoryCounts, AppErrorDto>(__TAURI_INVOKE("get_mcp_market_category_counts", { request })),
 	getAiGeneralSettings: () => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("get_ai_general_settings")),
 	updateAiGeneralSettings: (request: UpdateAiGeneralSettingsRequest) => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("update_ai_general_settings", { request })),
 	listAiProviders: () => typedError<AiProvider[], AppErrorDto>(__TAURI_INVOKE("list_ai_providers")),
@@ -1055,32 +1057,102 @@ export type ListTerminalCommandBlocksRequest = {
 	limit: number,
 };
 
-export type McpMarketCollection = {
-	items: McpMarketItem[],
+export type McpMarketCategoryCount = {
+	category: string,
+	count: number,
+};
+
+export type McpMarketCategoryCounts = {
+	sourceTotalCount: number,
+	counts: McpMarketCategoryCount[],
+};
+
+export type McpMarketCategoryCountsRequest = {
+	ownerId: string,
+	sourceTotalCount: number,
+	categories: string[],
+};
+
+export type McpMarketCollection = McpMarketCollection_Serialize | McpMarketCollection_Deserialize;
+
+export type McpMarketCollection_Deserialize = {
+	items: McpMarketItem_Deserialize[],
 	categories: string[],
 	sourceTotalCount: number,
 	fetchedPages: number,
 };
 
-export type McpMarketDetail = {
-	version: string | null,
-	homepage: string | null,
-	overview: McpMarketOverview | null,
-} & McpMarketItem;
+export type McpMarketCollection_Serialize = {
+	items: McpMarketItem_Serialize[],
+	categories: string[],
+	sourceTotalCount: number,
+	fetchedPages: number,
+};
+
+export type McpMarketDetail = McpMarketDetail_Serialize | McpMarketDetail_Deserialize;
 
 export type McpMarketDetailRequest = {
 	ownerId: string,
 	identifier: string,
 };
 
-export type McpMarketItem = {
+export type McpMarketDetail_Deserialize = {
+	version: string | null,
+	homepage: string | null,
+	overview: McpMarketOverview | null,
+} & McpMarketItem_Deserialize;
+
+export type McpMarketDetail_Serialize = {
+	version: string | null,
+	homepage: string | null,
+	overview: McpMarketOverview | null,
+} & McpMarketItem_Serialize;
+
+export type McpMarketGithub = {
+	url: string,
+	stars: number | null,
+	language: string | null,
+	license: string | null,
+};
+
+export type McpMarketItem = McpMarketItem_Serialize | McpMarketItem_Deserialize;
+
+export type McpMarketItem_Deserialize = {
 	identifier: string,
 	name: string,
 	description?: string,
+	author?: string | null,
 	category: string | null,
 	connectionType: string | null,
 	ratingAverage: number | null,
 	installCount: number | null,
+	icon: string | null,
+	createdAt: string | null,
+	updatedAt: string | null,
+	github: McpMarketGithub | null,
+	isValidated: boolean | null,
+	toolsCount: number | null,
+	resourcesCount: number | null,
+	promptsCount: number | null,
+};
+
+export type McpMarketItem_Serialize = {
+	identifier: string,
+	name: string,
+	description: string,
+	author: string | null,
+	category: string | null,
+	connectionType: string | null,
+	ratingAverage: number | null,
+	installCount: number | null,
+	icon: string | null,
+	createdAt: string | null,
+	updatedAt: string | null,
+	github: McpMarketGithub | null,
+	isValidated: boolean | null,
+	toolsCount: number | null,
+	resourcesCount: number | null,
+	promptsCount: number | null,
 };
 
 export type McpMarketOverview = {
@@ -1088,8 +1160,19 @@ export type McpMarketOverview = {
 	readme: string | null,
 };
 
-export type McpMarketPage = {
-	items: McpMarketItem[],
+export type McpMarketPage = McpMarketPage_Serialize | McpMarketPage_Deserialize;
+
+export type McpMarketPage_Deserialize = {
+	items: McpMarketItem_Deserialize[],
+	categories: string[],
+	currentPage: number,
+	totalPages: number,
+	totalCount: number,
+	pageSize: number,
+};
+
+export type McpMarketPage_Serialize = {
+	items: McpMarketItem_Serialize[],
 	categories: string[],
 	currentPage: number,
 	totalPages: number,
@@ -1103,7 +1186,13 @@ export type McpMarketSearchRequest = {
 	q: string | null,
 	page: number,
 	pageSize: number,
+	sort: McpMarketSort | null,
+	order: McpMarketSortOrder | null,
 };
+
+export type McpMarketSort = "installCount" | "isValidated" | "stars" | "updatedAt";
+
+export type McpMarketSortOrder = "asc" | "desc";
 
 export type MoveAiChatConversationRequest = {
 	conversationId: string,

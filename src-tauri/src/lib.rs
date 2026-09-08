@@ -55,7 +55,8 @@ use commands::file_manager::{
     search_everything_files,
 };
 use commands::mcp_market::{
-    authenticate_mcp_market, cancel_mcp_market, fetch_all_mcp_market, search_mcp_market,
+    authenticate_mcp_market, cancel_mcp_market, fetch_all_mcp_market,
+    get_mcp_market_category_counts, open_mcp_market_repository, search_mcp_market,
     view_mcp_market_service,
 };
 use commands::network::{
@@ -119,6 +120,8 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             fetch_all_mcp_market::<CommandMetadataRuntime>,
             search_mcp_market::<CommandMetadataRuntime>,
             view_mcp_market_service::<CommandMetadataRuntime>,
+            open_mcp_market_repository::<CommandMetadataRuntime>,
+            get_mcp_market_category_counts::<CommandMetadataRuntime>,
             get_ai_general_settings,
             update_ai_general_settings,
             list_ai_providers,

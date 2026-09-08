@@ -21,6 +21,28 @@ fn authorize_label(label: &str) -> AppResult<()> {
 
 #[tauri::command]
 #[specta::specta]
+pub async fn get_mcp_market_category_counts<R: tauri::Runtime>(
+    window: Window<R>,
+    state: State<'_, AppState>,
+    request: McpMarketCategoryCountsRequest,
+) -> AppResult<McpMarketCategoryCounts> {
+    authorize(&window)?;
+    state.mcp_market.category_counts(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn open_mcp_market_repository<R: tauri::Runtime>(
+    window: Window<R>,
+    state: State<'_, AppState>,
+    url: String,
+) -> AppResult<()> {
+    authorize(&window)?;
+    crate::modules::mcp_market::browser::open_repository(url, state.blocking_slots.clone()).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn search_mcp_market<R: tauri::Runtime>(
     window: Window<R>,
     state: State<'_, AppState>,

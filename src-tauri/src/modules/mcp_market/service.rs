@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
+    path::Path,
     pin::Pin,
     sync::Arc,
     time::Duration,
@@ -15,6 +16,7 @@ use super::domain::*;
 use crate::{
     error::{AppErrorDto, AppResult},
     infrastructure::{
+        mcp_market_cache::McpMarketCacheRepository,
         mcp_market_http::{
             MarketAccessToken, MarketCredentials, McpMarketHttp, cancelled, market_error,
         },
@@ -28,6 +30,8 @@ const MAX_ATTEMPTS: u32 = 3;
 const INTERACTIVE_TIMEOUT: Duration = Duration::from_secs(20);
 const COLLECTION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const AUTH_QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
+
+mod category_counts;
 
 type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = AppResult<T>> + Send + 'a>>;
 trait MarketTransport: Send + Sync {
@@ -108,6 +112,8 @@ struct Inner {
     encrypted_credentials: Mutex<Option<Zeroizing<Vec<u8>>>>,
     access_token: Mutex<Option<CachedAccessToken>>,
     blocking_slots: Arc<Semaphore>,
+    category_cache: McpMarketCacheRepository,
+    category_counts_lock: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -150,10 +156,15 @@ struct InteractiveDeadline {
     at: tokio::time::Instant,
     cancellation: CancellationToken,
     task: tokio::task::JoinHandle<()>,
+    timeout: Duration,
 }
 impl InteractiveDeadline {
     fn new(parent: &CancellationToken) -> Self {
-        let at = tokio::time::Instant::now() + INTERACTIVE_TIMEOUT;
+        Self::with_timeout(parent, INTERACTIVE_TIMEOUT)
+    }
+
+    fn with_timeout(parent: &CancellationToken, timeout: Duration) -> Self {
+        let at = tokio::time::Instant::now() + timeout;
         let cancellation = parent.child_token();
         let timeout_token = cancellation.clone();
         let task = tokio::spawn(async move {
@@ -164,6 +175,7 @@ impl InteractiveDeadline {
             at,
             cancellation,
             task,
+            timeout,
         }
     }
 
@@ -171,7 +183,10 @@ impl InteractiveDeadline {
         if !parent.is_cancelled() && tokio::time::Instant::now() >= self.at {
             return Err(AppErrorDto::new(
                 "mcp_market.request_timeout",
-                "市场请求超过 20 秒，已停止等待。请检查网络或代理后重试",
+                format!(
+                    "市场请求超过 {} 秒，已停止等待。请检查网络或代理后重试",
+                    self.timeout.as_secs()
+                ),
             )
             .retryable());
         }
@@ -201,7 +216,11 @@ impl Drop for Operation {
 }
 
 impl McpMarketService {
-    pub fn new(registry: TaskRegistry, blocking_slots: Arc<Semaphore>) -> AppResult<Self> {
+    pub fn new(
+        registry: TaskRegistry,
+        blocking_slots: Arc<Semaphore>,
+        app_data: &Path,
+    ) -> AppResult<Self> {
         Ok(Self {
             inner: Arc::new(Inner {
                 operations: Mutex::new(Operations {
@@ -216,6 +235,8 @@ impl McpMarketService {
                 encrypted_credentials: Mutex::new(None),
                 access_token: Mutex::new(None),
                 blocking_slots,
+                category_cache: McpMarketCacheRepository::new(app_data),
+                category_counts_lock: tokio::sync::Mutex::new(()),
             }),
         })
     }
@@ -264,16 +285,14 @@ impl McpMarketService {
 
     pub async fn authenticate(&self, owner: &str) -> AppResult<()> {
         let operation = self.start(owner)?;
-        let result = async {
-            let _lock = self.lock_authentication(&operation.cancellation).await?;
-            self.inner.access_token.lock().take();
-            self.inner.encrypted_credentials.lock().take();
-            let credentials = self.register(&operation.cancellation).await?;
-            self.fetch_access_token(&credentials, &operation.cancellation)
-                .await
-                .map(|_| ())
-        }
-        .await;
+        let deadline = InteractiveDeadline::new(&operation.cancellation);
+        // Settings-entry prewarming shares the list path's single-flight token cache.
+        // A click must not discard valid credentials or force a new registration.
+        let result = self
+            .access_token(false, &deadline.cancellation)
+            .await
+            .map(|_| ());
+        let result = deadline.finish(&operation.cancellation, result);
         operation.finish(result)
     }
 
