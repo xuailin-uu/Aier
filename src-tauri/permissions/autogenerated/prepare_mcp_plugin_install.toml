@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-prepare-mcp-plugin-install"
+description = "Enables the prepare_mcp_plugin_install command without any pre-configured scope."
+commands.allow = ["prepare_mcp_plugin_install"]
+
+[[permission]]
+identifier = "deny-prepare-mcp-plugin-install"
+description = "Denies the prepare_mcp_plugin_install command without any pre-configured scope."
+commands.deny = ["prepare_mcp_plugin_install"]

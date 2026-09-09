@@ -189,7 +189,31 @@ mod platform {
             ))
         }
 
+        pub fn attach_with_budget(
+            _process_id: Option<u32>,
+            _memory_bytes: Option<usize>,
+        ) -> AppResult<Self> {
+            Err(AppErrorDto::new(
+                "platform.windows_required",
+                "进程作业仅支持 Windows",
+            ))
+        }
+
+        pub fn attach_with_process_budget(
+            _process_id: Option<u32>,
+            _budget: Option<(u32, usize)>,
+        ) -> AppResult<Self> {
+            Err(AppErrorDto::new(
+                "platform.windows_required",
+                "进程作业仅支持 Windows",
+            ))
+        }
+
         pub fn terminate(&self) {}
+
+        pub fn terminate_and_wait(&self, _timeout: std::time::Duration) -> AppResult<()> {
+            Ok(())
+        }
 
         pub fn contains(&self, _process_id: u32) -> bool {
             false

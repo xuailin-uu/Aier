@@ -15,6 +15,7 @@ import ConfigProvider from "antd/es/config-provider";
 import InputNumber from "antd/es/input-number";
 import Skeleton from "antd/es/skeleton";
 import { Collapsible, Dialog, ScrollArea, Tabs } from "radix-ui";
+import { useNavigate } from "react-router-dom";
 import { Icon, type IconifyIcon } from "@iconify/react";
 import pythonIcon from "@iconify/icons-vscode-icons/file-type-python";
 import typescriptIcon from "@iconify/icons-vscode-icons/file-type-typescript";
@@ -77,10 +78,12 @@ import type {
   McpMarketResource,
   McpMarketSkill,
   McpMarketSort,
+  McpPluginSummary,
 } from "../../lib/ipc/bindings";
 import { commands } from "../../lib/ipc/bindings";
 import { AiEntityIcon } from "./AiEntityIcon";
 import { AiCommandError, commandData, errorMessage } from "./ipc";
+import { McpInstallDialog } from "./McpInstallDialog";
 import {
   aggregateMarketCategoryCounts,
   defaultMarketSort,
@@ -178,7 +181,7 @@ const marketLanguageIcons: Readonly<Record<string, IconifyIcon>> = {
 function requireDesktopRuntime() {
   if (!isTauri()) {
     throw new Error(
-      "当前只启动了前端 Vite 服务，无法调用 MCP 市场后端。请在 Windows CMD 中使用 pnpm tauri:dev 启动完整应用。",
+      "当前只启动了前端预览，无法调用 MCP 市场后端。请关闭预览并双击桌面的 DeveloperToolbox-Dev.cmd 启动完整应用。",
     );
   }
 }
@@ -204,7 +207,8 @@ function ServiceTypeIcon({ type }: { type: string | null | undefined }) {
   ) : null;
 }
 
-function MarketCard({ item, onOpen }: {
+function MarketCard({ installed, item, onOpen }: {
+  installed: boolean;
   item: McpMarketItem;
   onOpen: () => void;
 }) {
@@ -242,6 +246,12 @@ function MarketCard({ item, onOpen }: {
             </span>
           </span>
           <span className="mcp-market__badges">
+            {installed && (
+              <span className="mcp-market__installed">
+                <Check size={13} aria-hidden="true" />
+                已安装
+              </span>
+            )}
             {item.isValidated !== null && (
               <span className={item.isValidated ? "is-validated" : undefined}>
                 <BadgeCheck size={13} aria-hidden="true" />
@@ -495,12 +505,14 @@ function MarketResourceDetail({ resource }: { resource: McpMarketResource }) {
 
 function MarketDetailView({
   detail,
-  installNotice,
+  installedPluginId,
   onInstall,
+  onManage,
 }: {
   detail: McpMarketDetail;
-  installNotice: string | null;
+  installedPluginId: string | null;
   onInstall: () => void;
+  onManage: (pluginId: string) => void;
 }) {
   const updatedAt = formatMarketDate(detail.updatedAt);
   const installs = formatMarketCount(detail.installCount);
@@ -713,23 +725,28 @@ function MarketDetailView({
         <span className="mcp-market-detail__install-icon">
           <Server size={22} aria-hidden="true" />
         </span>
-        <h3>安装 MCP 服务</h3>
-        <p>安装流程将在后续阶段接入；届时可在服务管理中配置连接参数与凭据。</p>
-        <Button className="settings-action settings-action--primary" onClick={onInstall}>
-          <Download size={15} aria-hidden="true" />
-          安装服务
+        <h3>{installedPluginId ? "MCP 服务已安装" : "安装 MCP 服务"}</h3>
+        <p>
+          {installedPluginId
+            ? "可在插件页查看能力、修改连接配置、测试或卸载。"
+            : "应用会优先选择可信的远程连接或固定版本安装包，并只要求填写必要参数。"}
+        </p>
+        <Button
+          className="settings-action settings-action--primary"
+          onClick={() => installedPluginId ? onManage(installedPluginId) : onInstall()}
+        >
+          {installedPluginId
+            ? <Server size={15} aria-hidden="true" />
+            : <Download size={15} aria-hidden="true" />}
+          {installedPluginId ? "管理插件" : "安装服务"}
         </Button>
-        {installNotice && (
-          <p className="mcp-market-detail__install-notice" role="status">
-            {installNotice}
-          </p>
-        )}
       </aside>
     </div>
   );
 }
 
 export function McpMarketPage() {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const prefix = marketQueryPrefix;
   const [requests] = useState(createMarketRequests);
@@ -741,8 +758,8 @@ export function McpMarketPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [identifier, setIdentifier] = useState<string | null>(null);
+  const [installIdentifier, setInstallIdentifier] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [installNotice, setInstallNotice] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [paused, setPaused] = useState(false);
   const [catalogFallback, setCatalogFallback] = useState<{
@@ -751,6 +768,30 @@ export function McpMarketPage() {
   } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [columns, setColumns] = useState(1);
+
+  const installedPluginsQuery = useQuery({
+    ...queryOptions,
+    queryKey: ["mcp-plugins", "market-index"],
+    queryFn: async () => {
+      requireDesktopRuntime();
+      const installed: McpPluginSummary[] = [];
+      let targetPage = 1;
+      let totalPages = 1;
+      do {
+        const result = await commandData(commands.listMcpPlugins({
+          query: null,
+          filter: "all",
+          page: targetPage,
+          pageSize: 50,
+        }));
+        installed.push(...result.items);
+        totalPages = result.totalPages;
+        targetPage += 1;
+      } while (targetPage <= totalPages);
+      return new Map(installed.map((plugin) => [plugin.marketIdentifier, plugin.id]));
+    },
+  });
+  const installedByMarketIdentifier = installedPluginsQuery.data ?? new Map<string, string>();
 
   const catalogQuery = useQuery({
     ...queryOptions,
@@ -1172,10 +1213,10 @@ export function McpMarketPage() {
                       .slice(row.index * columns, (row.index + 1) * columns)
                       .map((item) => (
                         <MarketCard
+                          installed={installedByMarketIdentifier.has(item.identifier)}
                           key={item.identifier}
                           item={item}
                           onOpen={() => {
-                            setInstallNotice(null);
                             setIdentifier(item.identifier);
                           }}
                         />
@@ -1254,7 +1295,6 @@ export function McpMarketPage() {
         onOpenChange={(open) => {
           if (!open) {
             setIdentifier(null);
-            setInstallNotice(null);
           }
         }}
       >
@@ -1291,10 +1331,12 @@ export function McpMarketPage() {
             {detailQuery.data && !detailQuery.error && (
               <MarketDetailView
                 detail={detailQuery.data}
-                installNotice={installNotice}
-                onInstall={() =>
-                  setInstallNotice("安装功能正在接入，当前未修改任何本机配置。")
-                }
+                installedPluginId={installedByMarketIdentifier.get(detailQuery.data.identifier) ?? null}
+                onInstall={() => {
+                  setIdentifier(null);
+                  setInstallIdentifier(detailQuery.data.identifier);
+                }}
+                onManage={(pluginId) => navigate(`/settings/ai/plugins?plugin=${encodeURIComponent(pluginId)}`)}
               />
             )}
             <div className="dialog-actions">
@@ -1305,6 +1347,22 @@ export function McpMarketPage() {
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
+      <McpInstallDialog
+        identifier={installIdentifier}
+        open={installIdentifier !== null}
+        onInstalled={(plugin) => {
+          setInstallIdentifier(null);
+          void queryClient.invalidateQueries({ queryKey: ["mcp-plugins"] });
+          navigate(`/settings/ai/plugins?plugin=${encodeURIComponent(plugin.id)}`);
+        }}
+        onManage={(pluginId) => {
+          setInstallIdentifier(null);
+          navigate(`/settings/ai/plugins?plugin=${encodeURIComponent(pluginId)}`);
+        }}
+        onOpenChange={(open) => {
+          if (!open) setInstallIdentifier(null);
+        }}
+      />
     </section>
   );
 }

@@ -59,6 +59,12 @@ use commands::mcp_market::{
     get_mcp_market_category_counts, open_mcp_market_repository, search_mcp_market,
     view_mcp_market_service,
 };
+use commands::mcp_plugins::{
+    authorize_mcp_plugin, cancel_mcp_plugin_operation, get_mcp_plugin, install_mcp_plugin,
+    list_mcp_plugins, prepare_mcp_plugin_install, preview_uninstall_mcp_plugin,
+    select_mcp_plugin_path, set_mcp_plugin_enabled, test_mcp_plugin_connection,
+    uninstall_mcp_plugin, update_mcp_plugin,
+};
 use commands::network::{
     delete_network_latency_site, delete_network_speed_site, get_network_details,
     get_network_snapshot, list_network_latency_sites, list_network_speed_sites,
@@ -122,6 +128,18 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             view_mcp_market_service::<CommandMetadataRuntime>,
             open_mcp_market_repository::<CommandMetadataRuntime>,
             get_mcp_market_category_counts::<CommandMetadataRuntime>,
+            prepare_mcp_plugin_install::<CommandMetadataRuntime>,
+            install_mcp_plugin::<CommandMetadataRuntime>,
+            list_mcp_plugins::<CommandMetadataRuntime>,
+            get_mcp_plugin::<CommandMetadataRuntime>,
+            update_mcp_plugin::<CommandMetadataRuntime>,
+            set_mcp_plugin_enabled::<CommandMetadataRuntime>,
+            test_mcp_plugin_connection::<CommandMetadataRuntime>,
+            authorize_mcp_plugin::<CommandMetadataRuntime>,
+            select_mcp_plugin_path::<CommandMetadataRuntime>,
+            preview_uninstall_mcp_plugin::<CommandMetadataRuntime>,
+            uninstall_mcp_plugin::<CommandMetadataRuntime>,
+            cancel_mcp_plugin_operation::<CommandMetadataRuntime>,
             get_ai_general_settings,
             update_ai_general_settings,
             list_ai_providers,
@@ -319,6 +337,7 @@ pub fn run() -> tauri::Result<()> {
             state
                 .terminal_connections
                 .set_dialog_app(app.handle().clone());
+            state.mcp_plugins.set_app_handle(app.handle().clone());
             app.manage(state);
             Ok(())
         })

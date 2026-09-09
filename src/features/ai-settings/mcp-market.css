@@ -565,6 +565,11 @@
   background: color-mix(in oklab, var(--success) 10%, var(--card));
 }
 
+.mcp-market .mcp-market__badges > .mcp-market__installed {
+  color: var(--settings-primary);
+  background: color-mix(in oklab, var(--settings-primary) 10%, var(--card));
+}
+
 .mcp-market .mcp-market__badges > .mcp-market__capability-counts {
   gap: var(--space-2);
   white-space: nowrap;

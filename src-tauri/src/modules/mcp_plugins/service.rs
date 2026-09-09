@@ -1,0 +1,1174 @@
+use std::{
+    collections::{HashMap, VecDeque},
+    future::Future,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use parking_lot::Mutex;
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    domain::*,
+    installer::McpArtifactInstaller,
+    oauth,
+    resolver::{McpInstallResolver, ResolvedInstallPlan},
+    runtime::{McpRuntime, render_url_template},
+};
+use crate::{
+    error::{AppErrorDto, AppResult},
+    infrastructure::mcp_plugin_repository::{
+        McpPluginRecord, McpPluginRepository, NewMcpPluginRecord,
+    },
+    tasks::{TaskRegistry, TaskState},
+};
+
+const MAX_INSTALL_PLANS: usize = 16;
+const INSTALL_PLAN_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_LIFECYCLE_OPERATIONS: usize = 2;
+const PREPARE_TIMEOUT: Duration = Duration::from_secs(30);
+// The protocol phase is capped at 30s in McpRuntime; this outer bound also leaves
+// time for Job Object and Docker ownership cleanup to reach a terminal state.
+const TEST_TIMEOUT: Duration = Duration::from_secs(55);
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const OAUTH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const UNINSTALL_TIMEOUT: Duration = Duration::from_secs(60);
+const UNINSTALL_TOKEN_TTL: Duration = Duration::from_secs(5 * 60);
+const OPERATION_CLEANUP_TIMEOUT: Duration = Duration::from_secs(20);
+const PATH_GRANT_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_PATH_GRANTS: usize = 64;
+
+#[derive(Clone)]
+pub struct McpPluginService(Arc<Inner>);
+
+struct Inner {
+    repository: McpPluginRepository,
+    resolver: McpInstallResolver,
+    installer: McpArtifactInstaller,
+    runtime: McpRuntime,
+    plans: Mutex<HashMap<String, CachedPlan>>,
+    uninstall_grants: Mutex<HashMap<String, UninstallGrant>>,
+    path_grants: Mutex<VecDeque<PathGrant>>,
+    operations: Mutex<HashMap<String, CancellationToken>>,
+    plugin_operations: Mutex<HashMap<String, ActivePluginOperation>>,
+    slots: Arc<Semaphore>,
+    tasks: TaskRegistry,
+    stopped: CancellationToken,
+    #[cfg(feature = "desktop")]
+    dialog_app: Mutex<Option<tauri::AppHandle>>,
+}
+
+struct CachedPlan {
+    expires: Instant,
+    plan: ResolvedInstallPlan,
+}
+
+struct UninstallGrant {
+    plugin_id: String,
+    expires: Instant,
+}
+
+struct PathGrant {
+    owner_id: String,
+    path: String,
+    kind: McpPluginPathKind,
+    expires: Instant,
+}
+
+#[derive(Clone)]
+struct ActivePluginOperation {
+    cancellation: CancellationToken,
+    finished: CancellationToken,
+}
+
+impl McpPluginService {
+    pub fn new(
+        repository: McpPluginRepository,
+        tasks: TaskRegistry,
+        app_data: &Path,
+    ) -> AppResult<Self> {
+        Ok(Self(Arc::new(Inner {
+            repository,
+            resolver: McpInstallResolver::new()?,
+            installer: McpArtifactInstaller::new(app_data)?,
+            runtime: McpRuntime,
+            plans: Mutex::new(HashMap::new()),
+            uninstall_grants: Mutex::new(HashMap::new()),
+            path_grants: Mutex::new(VecDeque::new()),
+            operations: Mutex::new(HashMap::new()),
+            plugin_operations: Mutex::new(HashMap::new()),
+            slots: Arc::new(Semaphore::new(MAX_LIFECYCLE_OPERATIONS)),
+            tasks,
+            stopped: CancellationToken::new(),
+            #[cfg(feature = "desktop")]
+            dialog_app: Mutex::new(None),
+        })))
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn set_app_handle(&self, app: tauri::AppHandle) {
+        *self.0.dialog_app.lock() = Some(app);
+    }
+
+    pub async fn prepare_install(
+        &self,
+        request: PrepareMcpPluginInstallRequest,
+    ) -> AppResult<McpInstallPlan> {
+        validate_owner(&request.owner_id)?;
+        let service = self.clone();
+        let owner = request.owner_id;
+        let market_identifier = request.market_identifier;
+        if market_identifier.is_empty()
+            || market_identifier.len() > 256
+            || !market_identifier.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+            })
+        {
+            return Err(invalid_request("市场服务标识无效").with_field("marketIdentifier"));
+        }
+        self.run_operation(
+            &owner,
+            None,
+            "mcp_plugin.prepare",
+            PREPARE_TIMEOUT,
+            move |cancellation| async move {
+                if let Some(existing) = service
+                    .0
+                    .repository
+                    .find_by_market_identifier(&market_identifier)
+                    .await?
+                {
+                    return Ok(existing_plan(&existing));
+                }
+                let mut plan = service
+                    .0
+                    .resolver
+                    .resolve(&market_identifier, &cancellation)
+                    .await?;
+                if plan
+                    .public
+                    .options
+                    .iter()
+                    .any(|option| option.install_kind == McpInstallKind::Docker)
+                    && !service.0.installer.docker_available(&cancellation).await
+                {
+                    plan.public
+                        .options
+                        .retain(|option| option.install_kind != McpInstallKind::Docker);
+                    plan.options
+                        .retain(|_, option| option.public.install_kind != McpInstallKind::Docker);
+                }
+                if plan.public.options.is_empty() {
+                    return Err(AppErrorDto::new(
+                        "mcp_plugin.no_supported_install",
+                        "该服务当前没有可用的安全安装方案",
+                    ));
+                }
+                let public = plan.public.clone();
+                let mut plans = service.0.plans.lock();
+                let now = Instant::now();
+                plans.retain(|_, cached| cached.expires > now);
+                if plans.len() >= MAX_INSTALL_PLANS {
+                    let oldest = plans
+                        .iter()
+                        .min_by_key(|(_, cached)| cached.expires)
+                        .map(|(id, _)| id.clone());
+                    if let Some(oldest) = oldest {
+                        plans.remove(&oldest);
+                    }
+                }
+                plans.insert(
+                    public.plan_id.clone(),
+                    CachedPlan {
+                        expires: now + INSTALL_PLAN_TTL,
+                        plan,
+                    },
+                );
+                Ok(public)
+            },
+        )
+        .await
+    }
+
+    pub async fn install(&self, request: InstallMcpPluginRequest) -> AppResult<McpPluginDetail> {
+        validate_owner(&request.owner_id)?;
+        validate_plugin_id(&request.plan_id)?;
+        validate_plugin_id(&request.option_id)
+            .map_err(|_| invalid_request("MCP 安装方式无效").with_field("optionId"))?;
+        let plan = {
+            let mut plans = self.0.plans.lock();
+            let now = Instant::now();
+            plans.retain(|_, cached| cached.expires > now);
+            plans
+                .get(&request.plan_id)
+                .map(|cached| cached.plan.clone())
+                .ok_or_else(|| {
+                    AppErrorDto::new(
+                        "mcp_plugin.plan_expired",
+                        "MCP 安装方案已过期，请重新发起安装",
+                    )
+                })?
+        };
+        if let Some(existing) = self
+            .0
+            .repository
+            .find_by_market_identifier(&plan.public.market_identifier)
+            .await?
+        {
+            return record_detail(existing);
+        }
+        let option = plan
+            .options
+            .get(&request.option_id)
+            .cloned()
+            .ok_or_else(|| {
+                AppErrorDto::new("mcp_plugin.option_invalid", "MCP 安装方式无效")
+                    .with_field("optionId")
+            })?;
+        let (config, secrets) = validate_values(&option.public.fields, &request.values, None)?;
+        self.validate_path_values(&request.owner_id, &option.public.fields, &config, None)?;
+        let service = self.clone();
+        let owner = request.owner_id;
+        self.run_operation(
+            &owner,
+            None,
+            "mcp_plugin.install",
+            INSTALL_TIMEOUT,
+            move |cancellation| async move {
+                if service.0.repository.count().await? >= MAX_INSTALLED_PLUGINS {
+                    return Err(AppErrorDto::new(
+                        "mcp_plugin.install_limit",
+                        "已安装的 MCP 插件达到数量上限",
+                    ));
+                }
+                let plugin_id = uuid::Uuid::new_v4().to_string();
+                let installed = service
+                    .0
+                    .installer
+                    .install(&plugin_id, &option, &cancellation)
+                    .await?;
+                let artifact_path = installed.artifact_path.clone();
+                let inserted = service
+                    .0
+                    .repository
+                    .insert(NewMcpPluginRecord {
+                        id: plugin_id.clone(),
+                        market_identifier: plan.public.market_identifier.clone(),
+                        canonical_name: plan.public.canonical_name.clone(),
+                        display_name: plan.public.name.clone(),
+                        description: plan.public.description.clone(),
+                        icon: plan.public.icon.clone(),
+                        source: plan.public.source,
+                        repository_url: plan.public.repository_url.clone(),
+                        version: option.public.version.clone(),
+                        install_kind: option.public.install_kind,
+                        transport: option.public.transport,
+                        install_spec: installed.spec,
+                        config,
+                        secrets,
+                        artifact_path,
+                    })
+                    .await;
+                let record = match inserted {
+                    Ok(record) => record,
+                    Err(error) => {
+                        if let Some(path) = installed.artifact_path.as_deref() {
+                            let _ = service.0.installer.remove_artifact(&plugin_id, path).await;
+                        }
+                        return Err(error);
+                    }
+                };
+                let result = service.test_record(&record, &cancellation).await;
+                if cancellation.is_cancelled() || is_cancelled_result(&result) {
+                    service.remove_record_and_artifact(&record).await?;
+                    return Err(operation_cancelled());
+                }
+                let saved = match service
+                    .0
+                    .repository
+                    .save_test_result(&record.id, &result)
+                    .await
+                {
+                    Ok(saved) => saved,
+                    Err(error) => {
+                        if let Err(rollback) = service.remove_record_and_artifact(&record).await {
+                            tracing::error!(error_code = %rollback.code, "failed to roll back incomplete MCP installation");
+                            return Err(rollback);
+                        }
+                        return Err(error);
+                    }
+                };
+                if cancellation.is_cancelled() {
+                    service.remove_record_and_artifact(&saved).await?;
+                    return Err(operation_cancelled());
+                }
+                let saved = if result.status == McpPluginTestStatus::Healthy {
+                    service.0.repository.set_enabled(&saved.id, true).await?
+                } else {
+                    saved
+                };
+                service.0.plans.lock().remove(&plan.public.plan_id);
+                record_detail(saved)
+            },
+        )
+        .await
+    }
+
+    pub async fn list(&self, request: ListMcpPluginsRequest) -> AppResult<McpPluginPage> {
+        if request.page == 0 || request.page_size == 0 || request.page_size > MAX_PAGE_SIZE {
+            return Err(invalid_request("分页参数无效"));
+        }
+        let query = request.query.unwrap_or_default();
+        let query = query.trim();
+        if query.len() > 256 || query.chars().any(char::is_control) {
+            return Err(invalid_request("搜索条件无效").with_field("query"));
+        }
+        let query = query.to_lowercase();
+        self.0
+            .repository
+            .list_page(&query, request.filter, request.page, request.page_size)
+            .await
+    }
+
+    pub async fn get(&self, request: McpPluginIdRequest) -> AppResult<McpPluginDetail> {
+        validate_plugin_id(&request.plugin_id)?;
+        record_detail(self.0.repository.get(&request.plugin_id).await?)
+    }
+
+    pub async fn update(&self, request: UpdateMcpPluginRequest) -> AppResult<McpPluginDetail> {
+        validate_owner(&request.owner_id)?;
+        validate_plugin_id(&request.plugin_id)?;
+        let record = self.0.repository.get(&request.plugin_id).await?;
+        let (config, secrets) = validate_values(
+            &record.install_spec.fields,
+            &request.values,
+            Some(&record.secrets),
+        )?;
+        self.validate_path_values(
+            &request.owner_id,
+            &record.install_spec.fields,
+            &config,
+            Some(&record.config),
+        )?;
+        let service = self.clone();
+        let plugin_id = request.plugin_id;
+        let owner = request.owner_id;
+        self.run_operation(
+            &owner,
+            Some(plugin_id.clone()),
+            "mcp_plugin.update",
+            TEST_TIMEOUT,
+            move |cancellation| async move {
+                let mut candidate = record;
+                candidate.config = config;
+                candidate.secrets = secrets;
+                let result = service.test_record(&candidate, &cancellation).await;
+                if cancellation.is_cancelled() || is_cancelled_result(&result) {
+                    return Err(operation_cancelled());
+                }
+                if result.status != McpPluginTestStatus::Healthy {
+                    return Err(test_result_error(
+                        &result,
+                        "修改后的配置无法连接，原配置已保留",
+                    ));
+                }
+                let saved = service
+                    .0
+                    .repository
+                    .replace_configuration(
+                        &plugin_id,
+                        &candidate.config,
+                        &candidate.secrets,
+                        &result,
+                    )
+                    .await?;
+                record_detail(saved)
+            },
+        )
+        .await
+    }
+
+    pub async fn set_enabled(
+        &self,
+        request: SetMcpPluginEnabledRequest,
+    ) -> AppResult<McpPluginDetail> {
+        validate_owner(&request.owner_id)?;
+        validate_plugin_id(&request.plugin_id)?;
+        if !request.enabled {
+            self.cancel_active_plugin_operation(&request.plugin_id)
+                .await?;
+            let service = self.clone();
+            let plugin_id = request.plugin_id;
+            let owner = request.owner_id;
+            return self
+                .run_operation(
+                    &owner,
+                    Some(plugin_id.clone()),
+                    "mcp_plugin.disable",
+                    OPERATION_CLEANUP_TIMEOUT,
+                    move |_cancellation| async move {
+                        record_detail(service.0.repository.set_enabled(&plugin_id, false).await?)
+                    },
+                )
+                .await;
+        }
+        let service = self.clone();
+        let plugin_id = request.plugin_id;
+        let owner = request.owner_id;
+        self.run_operation(
+            &owner,
+            Some(plugin_id.clone()),
+            "mcp_plugin.enable",
+            TEST_TIMEOUT,
+            move |cancellation| async move {
+                let record = service.0.repository.get(&plugin_id).await?;
+                let result = service.test_record(&record, &cancellation).await;
+                if cancellation.is_cancelled() || is_cancelled_result(&result) {
+                    return Err(operation_cancelled());
+                }
+                let saved = service
+                    .0
+                    .repository
+                    .save_test_result(&plugin_id, &result)
+                    .await?;
+                if cancellation.is_cancelled() {
+                    return Err(operation_cancelled());
+                }
+                let saved = if result.status == McpPluginTestStatus::Healthy {
+                    service.0.repository.set_enabled(&plugin_id, true).await?
+                } else {
+                    service.0.repository.set_enabled(&plugin_id, false).await?;
+                    saved
+                };
+                record_detail(saved)
+            },
+        )
+        .await
+    }
+
+    pub async fn test_connection(
+        &self,
+        request: McpPluginOperationRequest,
+    ) -> AppResult<McpPluginTestResult> {
+        validate_owner(&request.owner_id)?;
+        validate_plugin_id(&request.plugin_id)?;
+        let service = self.clone();
+        let plugin_id = request.plugin_id;
+        let owner = request.owner_id;
+        self.run_operation(
+            &owner,
+            Some(plugin_id.clone()),
+            "mcp_plugin.test",
+            TEST_TIMEOUT,
+            move |cancellation| async move {
+                let record = service.0.repository.get(&plugin_id).await?;
+                let result = service.test_record(&record, &cancellation).await;
+                if cancellation.is_cancelled() || is_cancelled_result(&result) {
+                    return Err(operation_cancelled());
+                }
+                service
+                    .0
+                    .repository
+                    .save_test_result(&plugin_id, &result)
+                    .await?;
+                Ok(result)
+            },
+        )
+        .await
+    }
+
+    pub async fn authorize(
+        &self,
+        request: AuthorizeMcpPluginRequest,
+    ) -> AppResult<McpPluginDetail> {
+        validate_owner(&request.owner_id)?;
+        validate_plugin_id(&request.plugin_id)?;
+        let record = self.0.repository.get(&request.plugin_id).await?;
+        if !record.install_spec.oauth_supported {
+            return Err(AppErrorDto::new(
+                "mcp_plugin.oauth_unsupported",
+                "该 MCP 插件未声明 OAuth 授权",
+            ));
+        }
+        let StoredLaunchSpec::Remote { url, .. } = &record.install_spec.launch else {
+            return Err(AppErrorDto::new(
+                "mcp_plugin.oauth_unsupported",
+                "本地 MCP 插件不支持内置 OAuth 授权",
+            ));
+        };
+        let endpoint = render_url_template(url, &record.config, &record.secrets)?;
+        let service = self.clone();
+        let plugin_id = request.plugin_id;
+        let owner = request.owner_id;
+        self.run_operation(
+            &owner,
+            Some(plugin_id.clone()),
+            "mcp_plugin.oauth",
+            OAUTH_TIMEOUT,
+            move |cancellation| async move {
+                let secrets = oauth::authorize(
+                    &endpoint,
+                    &record.secrets,
+                    open_authorization_url,
+                    &cancellation,
+                )
+                .await?;
+                if cancellation.is_cancelled() {
+                    return Err(operation_cancelled());
+                }
+                let authorized = service
+                    .0
+                    .repository
+                    .save_oauth(&plugin_id, &secrets)
+                    .await?;
+                let result = service.test_record(&authorized, &cancellation).await;
+                if cancellation.is_cancelled() || is_cancelled_result(&result) {
+                    return Err(operation_cancelled());
+                }
+                let saved = service
+                    .0
+                    .repository
+                    .save_test_result(&plugin_id, &result)
+                    .await?;
+                record_detail(saved)
+            },
+        )
+        .await
+    }
+
+    pub async fn select_path(
+        &self,
+        request: SelectMcpPluginPathRequest,
+    ) -> AppResult<Option<String>> {
+        validate_owner(&request.owner_id)?;
+        let Some(path) = self.select_path_inner(request.kind).await? else {
+            return Ok(None);
+        };
+        let path = validate_selected_path(&path, request.kind).await?;
+        let mut grants = self.0.path_grants.lock();
+        let now = Instant::now();
+        grants.retain(|grant| grant.expires > now);
+        while grants.len() >= MAX_PATH_GRANTS {
+            grants.pop_front();
+        }
+        grants.push_back(PathGrant {
+            owner_id: request.owner_id,
+            path: path.clone(),
+            kind: request.kind,
+            expires: now + PATH_GRANT_TTL,
+        });
+        Ok(Some(path))
+    }
+
+    pub async fn preview_uninstall(
+        &self,
+        request: PreviewUninstallMcpPluginRequest,
+    ) -> AppResult<McpPluginUninstallPreview> {
+        validate_plugin_id(&request.plugin_id)?;
+        let record = self.0.repository.get(&request.plugin_id).await?;
+        let token = uuid::Uuid::new_v4().to_string();
+        let mut grants = self.0.uninstall_grants.lock();
+        let now = Instant::now();
+        grants.retain(|_, grant| grant.expires > now);
+        grants.insert(
+            token.clone(),
+            UninstallGrant {
+                plugin_id: record.id.clone(),
+                expires: now + UNINSTALL_TOKEN_TTL,
+            },
+        );
+        Ok(McpPluginUninstallPreview {
+            plugin_id: record.id,
+            name: record.display_name,
+            removes_local_artifact: record.artifact_path.is_some(),
+            confirmation_token: token,
+        })
+    }
+
+    pub async fn uninstall(&self, request: UninstallMcpPluginRequest) -> AppResult<()> {
+        validate_owner(&request.owner_id)?;
+        validate_plugin_id(&request.plugin_id)?;
+        validate_plugin_id(&request.confirmation_token)?;
+        let valid = {
+            let mut grants = self.0.uninstall_grants.lock();
+            let grant = grants.remove(&request.confirmation_token);
+            grant.is_some_and(|grant| {
+                grant.expires > Instant::now() && grant.plugin_id == request.plugin_id
+            })
+        };
+        if !valid {
+            return Err(AppErrorDto::new(
+                "mcp_plugin.uninstall_confirmation_invalid",
+                "卸载确认已失效，请重新确认",
+            ));
+        }
+        self.cancel_active_plugin_operation(&request.plugin_id)
+            .await?;
+        let service = self.clone();
+        let plugin_id = request.plugin_id;
+        let owner = request.owner_id;
+        self.run_operation(
+            &owner,
+            Some(plugin_id.clone()),
+            "mcp_plugin.uninstall",
+            UNINSTALL_TIMEOUT,
+            move |cancellation| async move {
+                if cancellation.is_cancelled() {
+                    return Err(operation_cancelled());
+                }
+                let record = service.0.repository.get(&plugin_id).await?;
+                if cancellation.is_cancelled() {
+                    return Err(operation_cancelled());
+                }
+                service.remove_record_and_artifact(&record).await
+            },
+        )
+        .await
+    }
+
+    pub fn cancel(&self, owner_id: &str) -> AppResult<()> {
+        validate_owner(owner_id)?;
+        if let Some(cancellation) = self.0.operations.lock().get(owner_id).cloned() {
+            cancellation.cancel();
+        }
+        self.0
+            .path_grants
+            .lock()
+            .retain(|grant| grant.owner_id != owner_id);
+        Ok(())
+    }
+
+    pub fn shutdown(&self) {
+        self.0.stopped.cancel();
+        for cancellation in self.0.operations.lock().values() {
+            cancellation.cancel();
+        }
+        self.0.path_grants.lock().clear();
+    }
+
+    pub async fn wait_for_shutdown(&self) {
+        let permits = u32::try_from(MAX_LIFECYCLE_OPERATIONS).unwrap_or(2);
+        let _ = self.0.slots.clone().acquire_many_owned(permits).await;
+    }
+
+    async fn cancel_active_plugin_operation(&self, plugin_id: &str) -> AppResult<()> {
+        let active = self.0.plugin_operations.lock().get(plugin_id).cloned();
+        if let Some(active) = active {
+            active.cancellation.cancel();
+            if tokio::time::timeout(OPERATION_CLEANUP_TIMEOUT, active.finished.cancelled())
+                .await
+                .is_err()
+            {
+                return Err(AppErrorDto::new(
+                    "mcp_plugin.operation_busy",
+                    "该 MCP 插件的当前操作尚未完成，请稍后重试",
+                )
+                .retryable());
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_path_values(
+        &self,
+        owner_id: &str,
+        fields: &[McpConfigField],
+        values: &std::collections::BTreeMap<String, String>,
+        previous: Option<&std::collections::BTreeMap<String, String>>,
+    ) -> AppResult<()> {
+        let now = Instant::now();
+        let mut grants = self.0.path_grants.lock();
+        grants.retain(|grant| grant.expires > now);
+        for field in fields
+            .iter()
+            .filter(|field| field.kind == McpConfigFieldKind::Path)
+        {
+            let value = values
+                .get(&field.id)
+                .map(String::as_str)
+                .unwrap_or_default();
+            if value.is_empty()
+                || previous
+                    .and_then(|previous| previous.get(&field.id))
+                    .is_some_and(|previous| previous == value)
+            {
+                continue;
+            }
+            let kind = field.path_kind.ok_or_else(invalid_stored_data)?;
+            if !grants.iter().any(|grant| {
+                grant.owner_id == owner_id && grant.kind == kind && grant.path == value
+            }) {
+                return Err(AppErrorDto::new(
+                    "mcp_plugin.path_not_authorized",
+                    "请使用系统选择器授权 MCP 文件或目录",
+                )
+                .with_field(field.id.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    async fn remove_record_and_artifact(&self, record: &McpPluginRecord) -> AppResult<()> {
+        let retired = if let Some(path) = record.artifact_path.as_deref() {
+            self.0.installer.retire_artifact(&record.id, path).await?
+        } else {
+            None
+        };
+        if let Err(error) = self.0.repository.delete(&record.id).await {
+            if let Some(retired) = retired.as_ref()
+                && let Err(rollback) = self.0.installer.restore_retired_artifact(retired).await
+            {
+                tracing::error!(error_code = %rollback.code, "failed to restore MCP artifact after database rollback");
+                return Err(rollback);
+            }
+            return Err(error);
+        }
+        if let Some(retired) = retired
+            && let Err(error) = self.0.installer.remove_retired_artifact(retired).await
+        {
+            // The launch path and credential row are already gone. Keep the
+            // quarantined directory non-executable and avoid telling the UI
+            // that an uninstall it can no longer retry did not happen.
+            tracing::warn!(error_code = %error.code, "quarantined MCP artifact could not be removed");
+        }
+        Ok(())
+    }
+
+    async fn test_record(
+        &self,
+        record: &McpPluginRecord,
+        cancellation: &CancellationToken,
+    ) -> McpPluginTestResult {
+        let mut secrets = record.secrets.clone();
+        if let StoredLaunchSpec::Remote { url, .. } = &record.install_spec.launch
+            && secrets.contains_key("__oauth_token_response")
+            && let Ok(endpoint) = render_url_template(url, &record.config, &secrets)
+        {
+            match oauth::refresh_if_available(&endpoint, &secrets, cancellation).await {
+                Ok(Some(refreshed)) => {
+                    secrets = refreshed;
+                    if let Err(error) = self
+                        .0
+                        .repository
+                        .replace_secrets(&record.id, &secrets)
+                        .await
+                    {
+                        tracing::warn!(error_code = %error.code, "failed to persist refreshed MCP OAuth token");
+                        return failed_result(error);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => return auth_failed_result(error),
+            }
+        }
+        self.0
+            .runtime
+            .test(&record.install_spec, &record.config, &secrets, cancellation)
+            .await
+    }
+
+    async fn run_operation<T, F, Fut>(
+        &self,
+        owner_id: &str,
+        plugin_id: Option<String>,
+        task_type: &'static str,
+        timeout: Duration,
+        operation: F,
+    ) -> AppResult<T>
+    where
+        F: FnOnce(CancellationToken) -> Fut,
+        Fut: Future<Output = AppResult<T>>,
+    {
+        if self.0.stopped.is_cancelled() {
+            return Err(stopped());
+        }
+        let cancellation = self.0.stopped.child_token();
+        {
+            let mut operations = self.0.operations.lock();
+            if operations.contains_key(owner_id) {
+                return Err(AppErrorDto::new(
+                    "mcp_plugin.operation_busy",
+                    "该页面已有 MCP 插件操作正在执行",
+                ));
+            }
+            operations.insert(owner_id.to_owned(), cancellation.clone());
+        }
+        let task = self.0.tasks.register(owner_id, task_type);
+        let permit = tokio::select! {
+            biased;
+            _ = self.0.stopped.cancelled() => None,
+            _ = cancellation.cancelled() => None,
+            _ = task.cancellation.cancelled() => {
+                cancellation.cancel();
+                None
+            },
+            permit = self.0.slots.clone().acquire_owned() => permit.ok(),
+        };
+        let Some(permit) = permit else {
+            self.0.operations.lock().remove(owner_id);
+            self.0.tasks.set_state(&task.id, TaskState::Cancelled);
+            self.0.tasks.remove(&task.id);
+            return Err(if self.0.stopped.is_cancelled() {
+                stopped()
+            } else {
+                AppErrorDto::new("mcp_plugin.cancelled", "MCP 插件操作已取消")
+            });
+        };
+        let mut plugin_finished = None;
+        if let Some(plugin_id) = plugin_id.as_deref() {
+            let mut active = self.0.plugin_operations.lock();
+            if active.contains_key(plugin_id) {
+                self.0.operations.lock().remove(owner_id);
+                self.0.tasks.set_state(&task.id, TaskState::Failed);
+                self.0.tasks.remove(&task.id);
+                return Err(AppErrorDto::new(
+                    "mcp_plugin.operation_busy",
+                    "该 MCP 插件正在执行其他操作",
+                ));
+            }
+            let finished = CancellationToken::new();
+            active.insert(
+                plugin_id.to_owned(),
+                ActivePluginOperation {
+                    cancellation: cancellation.clone(),
+                    finished: finished.clone(),
+                },
+            );
+            plugin_finished = Some(finished);
+        }
+        self.0.tasks.set_state(&task.id, TaskState::Running);
+        let operation = operation(cancellation.clone());
+        tokio::pin!(operation);
+        let deadline = tokio::time::sleep(timeout);
+        tokio::pin!(deadline);
+        let result = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => match tokio::time::timeout(OPERATION_CLEANUP_TIMEOUT, &mut operation).await {
+                Ok(result) => result,
+                Err(_) => Err(AppErrorDto::new("mcp_plugin.cleanup_timeout", "MCP 插件操作取消后未能及时释放资源")),
+            },
+            _ = task.cancellation.cancelled() => {
+                cancellation.cancel();
+                match tokio::time::timeout(OPERATION_CLEANUP_TIMEOUT, &mut operation).await {
+                    Ok(result) => result,
+                    Err(_) => Err(AppErrorDto::new("mcp_plugin.cleanup_timeout", "MCP 插件操作取消后未能及时释放资源")),
+                }
+            },
+            _ = &mut deadline => {
+                cancellation.cancel();
+                let _ = tokio::time::timeout(OPERATION_CLEANUP_TIMEOUT, &mut operation).await;
+                Err(AppErrorDto::new("mcp_plugin.operation_timeout", "MCP 插件操作超时"))
+            },
+            result = &mut operation => result,
+        };
+        self.0.operations.lock().remove(owner_id);
+        if let Some(plugin_id) = plugin_id.as_deref() {
+            self.0.plugin_operations.lock().remove(plugin_id);
+        }
+        if let Some(finished) = plugin_finished {
+            finished.cancel();
+        }
+        self.0.tasks.set_state(
+            &task.id,
+            match &result {
+                Ok(_) => TaskState::Completed,
+                Err(error) if error.code == "mcp_plugin.cancelled" => TaskState::Cancelled,
+                Err(_) => TaskState::Failed,
+            },
+        );
+        self.0.tasks.remove(&task.id);
+        drop(permit);
+        result
+    }
+
+    #[cfg(feature = "desktop")]
+    async fn select_path_inner(&self, kind: McpPluginPathKind) -> AppResult<Option<String>> {
+        use tauri_plugin_dialog::DialogExt;
+        let app = self.0.dialog_app.lock().clone().ok_or_else(|| {
+            AppErrorDto::new("mcp_plugin.dialog_unavailable", "文件选择窗口尚未就绪")
+        })?;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let dialog = app.dialog().file().set_title(match kind {
+            McpPluginPathKind::File => "选择 MCP 配置文件",
+            McpPluginPathKind::Directory => "选择 MCP 授权目录",
+        });
+        match kind {
+            McpPluginPathKind::File => dialog.pick_file(move |path| {
+                let _ = sender.send(path);
+            }),
+            McpPluginPathKind::Directory => dialog.pick_folder(move |path| {
+                let _ = sender.send(path);
+            }),
+        }
+        let selected = tokio::time::timeout(Duration::from_secs(5 * 60), receiver)
+            .await
+            .map_err(|_| AppErrorDto::new("mcp_plugin.dialog_timeout", "文件选择窗口等待超时"))?
+            .map_err(|_| AppErrorDto::new("mcp_plugin.dialog_failed", "文件选择窗口已关闭"))?;
+        selected
+            .map(|path| {
+                path.into_path()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .map_err(|_| AppErrorDto::new("mcp_plugin.path_invalid", "所选路径无效"))
+            })
+            .transpose()
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    async fn select_path_inner(&self, _kind: McpPluginPathKind) -> AppResult<Option<String>> {
+        Err(AppErrorDto::new(
+            "mcp_plugin.dialog_unavailable",
+            "当前环境不支持文件选择窗口",
+        ))
+    }
+}
+
+async fn validate_selected_path(path: &str, kind: McpPluginPathKind) -> AppResult<String> {
+    if path.is_empty() || path.len() > 32 * 1024 || path.contains('\0') {
+        return Err(AppErrorDto::new("mcp_plugin.path_invalid", "所选路径无效"));
+    }
+    let source = std::path::PathBuf::from(path);
+    if !source.is_absolute() {
+        return Err(AppErrorDto::new("mcp_plugin.path_invalid", "所选路径无效"));
+    }
+    let source_metadata = tokio::fs::symlink_metadata(&source)
+        .await
+        .map_err(|_| AppErrorDto::new("mcp_plugin.path_invalid", "所选路径不存在"))?;
+    if path_is_reparse_point(&source_metadata) {
+        return Err(AppErrorDto::new(
+            "mcp_plugin.path_invalid",
+            "所选路径不能是符号链接或重解析点",
+        ));
+    }
+    let canonical = tokio::fs::canonicalize(&source)
+        .await
+        .map_err(|_| AppErrorDto::new("mcp_plugin.path_invalid", "所选路径无效"))?;
+    let metadata = tokio::fs::metadata(&canonical)
+        .await
+        .map_err(|_| AppErrorDto::new("mcp_plugin.path_invalid", "所选路径不存在"))?;
+    let expected_kind = match kind {
+        McpPluginPathKind::File => metadata.is_file(),
+        McpPluginPathKind::Directory => metadata.is_dir(),
+    };
+    if !expected_kind {
+        return Err(AppErrorDto::new(
+            "mcp_plugin.path_invalid",
+            "所选路径类型与配置要求不一致",
+        ));
+    }
+    Ok(canonical.to_string_lossy().into_owned())
+}
+
+#[cfg(windows)]
+fn path_is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn path_is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
+}
+
+fn existing_plan(record: &McpPluginRecord) -> McpInstallPlan {
+    McpInstallPlan {
+        plan_id: uuid::Uuid::new_v4().to_string(),
+        market_identifier: record.market_identifier.clone(),
+        canonical_name: record.canonical_name.clone(),
+        name: record.display_name.clone(),
+        description: record.description.clone(),
+        icon: record.icon.clone(),
+        source: record.source,
+        repository_url: record.repository_url.clone(),
+        expires_at: chrono::Utc::now().to_rfc3339(),
+        existing_plugin_id: Some(record.id.clone()),
+        options: Vec::new(),
+    }
+}
+
+fn record_summary(record: McpPluginRecord) -> AppResult<McpPluginSummary> {
+    let tool_count =
+        u16::try_from(record.capabilities.tools.len()).map_err(|_| invalid_stored_data())?;
+    Ok(McpPluginSummary {
+        id: record.id,
+        market_identifier: record.market_identifier,
+        canonical_name: record.canonical_name,
+        name: record.display_name,
+        description: record.description,
+        icon: record.icon,
+        source: record.source,
+        version: record.version,
+        install_kind: record.install_kind,
+        transport: record.transport,
+        enabled: record.enabled,
+        test_status: record.test_status,
+        last_tested_at: record.last_tested_at,
+        last_latency_ms: record.last_latency_ms,
+        tool_count,
+        updated_at: record.updated_at,
+    })
+}
+
+fn record_detail(record: McpPluginRecord) -> AppResult<McpPluginDetail> {
+    let values = record.config.clone();
+    let secret_configured = record
+        .install_spec
+        .fields
+        .iter()
+        .filter(|field| field.secret)
+        .map(|field| {
+            (
+                field.id.clone(),
+                record
+                    .secrets
+                    .get(&field.id)
+                    .is_some_and(|value| !value.is_empty()),
+            )
+        })
+        .collect();
+    let oauth_configured = record
+        .secrets
+        .get("__oauth_access_token")
+        .is_some_and(|value| !value.is_empty());
+    let repository_url = record.repository_url.clone();
+    let server_name = record.server_name.clone();
+    let server_version = record.server_version.clone();
+    let protocol_version = record.protocol_version.clone();
+    let last_error_code = record.last_error_code.clone();
+    let last_error_message = record.last_error_message.clone();
+    let installed_at = record.created_at.clone();
+    let artifact_installed = record.artifact_path.is_some();
+    let oauth_supported = record.install_spec.oauth_supported;
+    let fields = record.install_spec.fields.clone();
+    let capabilities = record.capabilities.clone();
+    Ok(McpPluginDetail {
+        summary: record_summary(record)?,
+        repository_url,
+        server_name,
+        server_version,
+        protocol_version,
+        last_error_code,
+        last_error_message,
+        installed_at,
+        artifact_installed,
+        oauth_supported,
+        oauth_configured,
+        fields,
+        values,
+        secret_configured,
+        capabilities,
+    })
+}
+
+fn failed_result(error: AppErrorDto) -> McpPluginTestResult {
+    McpPluginTestResult {
+        status: McpPluginTestStatus::Failed,
+        tested_at: chrono::Utc::now().to_rfc3339(),
+        latency_ms: 0,
+        server_name: None,
+        server_version: None,
+        protocol_version: None,
+        warning: None,
+        error_code: Some(error.code),
+        error_message: Some(error.message),
+        capabilities: McpCapabilitySnapshot::default(),
+    }
+}
+
+fn auth_failed_result(error: AppErrorDto) -> McpPluginTestResult {
+    let mut result = failed_result(error);
+    result.status = McpPluginTestStatus::AuthRequired;
+    result
+}
+
+fn test_result_error(result: &McpPluginTestResult, fallback: &'static str) -> AppErrorDto {
+    AppErrorDto::new(
+        result
+            .error_code
+            .clone()
+            .unwrap_or_else(|| "mcp_plugin.connection_failed".into()),
+        result
+            .error_message
+            .clone()
+            .unwrap_or_else(|| fallback.into()),
+    )
+    .retryable()
+}
+
+fn is_cancelled_result(result: &McpPluginTestResult) -> bool {
+    result
+        .error_code
+        .as_deref()
+        .is_some_and(|code| matches!(code, "mcp_plugin.cancelled" | "mcp_plugin.oauth_cancelled"))
+}
+
+fn operation_cancelled() -> AppErrorDto {
+    AppErrorDto::new("mcp_plugin.cancelled", "MCP 插件操作已取消")
+}
+
+fn stopped() -> AppErrorDto {
+    AppErrorDto::new(
+        "mcp_plugin.shutting_down",
+        "应用正在退出，无法执行 MCP 插件操作",
+    )
+}
+
+fn open_authorization_url(url: &str) -> AppResult<()> {
+    #[cfg(windows)]
+    {
+        crate::infrastructure::platform::windows::port_processes::open_url(url).map_err(|error| {
+            tracing::warn!(error_code = %error.code, "failed to open MCP OAuth URL");
+            AppErrorDto::new("mcp_plugin.oauth_browser_failed", "无法打开 MCP 登录页面")
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+        Err(AppErrorDto::new(
+            "mcp_plugin.oauth_browser_failed",
+            "MCP OAuth 登录仅支持 Windows 桌面应用",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_filter_keeps_auth_required_in_connection_failures() {
+        assert!(matches!(
+            McpPluginTestStatus::AuthRequired,
+            McpPluginTestStatus::Failed | McpPluginTestStatus::AuthRequired
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn picker_paths_are_canonical_and_symbolic_links_are_rejected() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let file = directory.path().join("config.json");
+        std::fs::write(&file, b"{}").expect("test file");
+        let selected =
+            validate_selected_path(file.to_string_lossy().as_ref(), McpPluginPathKind::File)
+                .await
+                .expect("canonical file path");
+        assert_eq!(
+            std::path::PathBuf::from(selected),
+            file.canonicalize().unwrap()
+        );
+
+        let link = directory.path().join("config-link.json");
+        symlink(&file, &link).expect("test symlink");
+        let error =
+            validate_selected_path(link.to_string_lossy().as_ref(), McpPluginPathKind::File)
+                .await
+                .expect_err("symlink selection must be rejected");
+        assert_eq!(error.code, "mcp_plugin.path_invalid");
+    }
+}

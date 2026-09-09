@@ -4,6 +4,7 @@ pub mod database;
 pub mod logging;
 pub mod mcp_market_cache;
 pub mod mcp_market_http;
+pub mod mcp_plugin_repository;
 pub mod network_site_repository;
 pub mod platform;
 pub mod port_marker_repository;

@@ -1,10 +1,10 @@
-# LobeHub MCP 市场接入与验证
+# MCP 市场、安装与插件管理
 
 ## 范围与来源
 
-入口为「设置 → AI → MCP 市场」，路由 `/settings/ai/mcp-market`。进入页面后立即按页获取，支持关键词搜索、实际分类筛选和按 identifier 查看详情；页面不再提供“重试认证”“获取服务”或“获取全部”按钮。市场用于服务发现；详情页通过有界、只读的 IPC 契约预览市场返回的 versions、tools、prompts、resources 及 Schema，但这些发现数据不用于执行工具。实际能力及参数仍以连接对应 MCP 服务后返回的 `tools/list`、`prompts/list` 和 `resources/list` 为准，本切片不启动或安装市场内的服务。
+入口为「设置 → AI → MCP 市场」，路由 `/settings/ai/mcp-market`。进入页面后立即按页获取，支持关键词搜索、实际分类筛选和按 identifier 查看详情；页面不再提供“重试认证”“获取服务”或“获取全部”按钮。市场用于服务发现；详情页通过有界、只读的 IPC 契约预览市场返回的 versions、tools、prompts、resources 及 Schema，但这些发现数据不用于执行工具。详情中的“安装服务”会进入安全安装向导；已安装服务显示“管理插件”并跳转到「设置 → AI → 插件」(`/settings/ai/plugins`)。
 
-MCP 市场依赖 Windows Tauri/Rust 后端。单独运行 `pnpm dev` 只提供 Vite 页面预览，页面会立即提示改用 Windows CMD 中的 `pnpm tauri:dev`，不会把缺少 IPC 后端显示成持续加载。
+MCP 市场依赖 Windows Tauri/Rust 后端。单独打开前端预览时，页面会立即提示通过桌面上的 `DeveloperToolbox-Dev.cmd` 启动完整应用，不会把缺少 IPC 后端显示成持续加载。
 
 2026-09-08 核对的市场入口和官方客户端实现：
 
@@ -21,6 +21,23 @@ Rust 复用 `UserDataProtector`，只在内存中保存当前 Windows 用户 DPA
 查询收到 401 时清除旧 token，单航班重新获取一次并重试；再次失败返回稳定的 `mcp_market.auth_required`，不会作为空列表成功。其他常见错误映射为 `forbidden`、`not_found`、`rate_limited`、`unavailable`、`timeout`、`response_too_large`、`invalid_response` 等稳定错误码；IPC 继续包含 requestId 和脱敏消息。HTTP 客户端禁用重定向，限制连接/请求超时和最大响应体，取消时直接终止对应异步请求。
 
 后端只允许主窗口调用相关命令，并通过已有 main WebView capability 授权。市场访问不创建额外进程、线程池或无界队列；原有终端/Agent 的进程 Job 行为不受影响。
+
+## 安装与插件管理
+
+「插件」页只负责 MCP 的安装、配置、授权、连通性测试、启停和卸载。本切片不把 MCP 工具接入 Agent，也不会在测试过程中调用任何工具。市场预览仍以 LobeHub 为发现来源；可执行安装方案按 Official Registry → 应用兼容修正 → 经过净化的 LobeHub `deploymentOptions` 顺序解析。只有能转换为内部结构化 `InstallPlan` 的固定版本、固定哈希或固定 digest 方案才能执行，原始 Shell 字符串和 `latest` 不会进入进程启动路径。
+
+首版支持以下方案：
+
+- 远程 Streamable HTTP，作为首选；旧版两端点 SSE 仅作为显式兼容方案。
+- Windows Node 类型 MCPB，以及固定版本 npm 包；MCPB 会校验包内 `manifest.json`、Windows 兼容声明、`mcp_config`/`win32` 覆盖和 `user_config` 引用，下载后不得新增安装向导未展示的必填字段。运行时使用应用数据目录内隔离的 Node 24.20.0 与 pnpm 11.14.0，不读写仓库 `node_modules`。
+- 已安装 Docker Desktop 时可选择 digest 固定的 OCI/Docker 方案；未检测到 Docker 时不展示该选项。
+- 远程服务支持 OAuth 浏览器登录、Bearer/API Key 及清单声明的自定义机密请求头。密码、Token、OAuth client/token 数据只保存在 DPAPI 保护的字段中；前端只得到“是否已配置”，不接收明文。
+
+安装向导主区只显示必填字段并自动填入可信默认值，可选项收在“高级配置”；文件和目录参数使用系统选择器。远程“安装”只保存配置并做一次临时连接，npm/MCPB 会先下载并校验再创建独占插件目录。连接成功后自动启用；最终测试失败时保留已经保存的配置或本地文件，但保持停用，便于编辑后重试。一个市场 identifier 首版只允许一个已安装实例。
+
+启用是持久选择，不等于常驻连接。启用前会创建一次临时连接，完成 MCP 初始化、兼容 ping、`tools/list`、`prompts/list`、`resources/list` 后立即关闭；停用不再发起连接。显式“测试连接”更新测试结果但不擅自改变启用选择；编辑使用候选配置先测试，失败时旧配置和凭据不变。卸载需一次性确认令牌，先取消并有界等待同插件操作，再删除数据库记录、DPAPI 凭据和独占安装目录。
+
+安装方案最多缓存 16 份并在 10 分钟后过期；最多同时执行 2 个安装/测试/授权/卸载生命周期操作。单次连接测试 30 秒，本地安装 10 分钟，OAuth 5 分钟；单进程内存上限 512 MiB，能力快照最多 512 项和 2 MiB，响应、stderr、参数、环境变量及配置字段均有硬上限。远程连接仅接受 HTTPS，禁用代理和重定向，并在连接前后拒绝私网、环回及保留地址；本地子进程清空环境后只注入 Windows 最小环境和清单声明字段，并纳入 Job Object 回收。
 
 ## 查询和资源预算
 

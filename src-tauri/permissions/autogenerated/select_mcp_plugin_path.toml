@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-select-mcp-plugin-path"
+description = "Enables the select_mcp_plugin_path command without any pre-configured scope."
+commands.allow = ["select_mcp_plugin_path"]
+
+[[permission]]
+identifier = "deny-select-mcp-plugin-path"
+description = "Denies the select_mcp_plugin_path command without any pre-configured scope."
+commands.deny = ["select_mcp_plugin_path"]

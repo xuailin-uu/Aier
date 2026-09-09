@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-mcp-plugins"
+description = "Enables the list_mcp_plugins command without any pre-configured scope."
+commands.allow = ["list_mcp_plugins"]
+
+[[permission]]
+identifier = "deny-list-mcp-plugins"
+description = "Denies the list_mcp_plugins command without any pre-configured scope."
+commands.deny = ["list_mcp_plugins"]

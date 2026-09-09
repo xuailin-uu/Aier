@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-authorize-mcp-plugin"
+description = "Enables the authorize_mcp_plugin command without any pre-configured scope."
+commands.allow = ["authorize_mcp_plugin"]
+
+[[permission]]
+identifier = "deny-authorize-mcp-plugin"
+description = "Denies the authorize_mcp_plugin command without any pre-configured scope."
+commands.deny = ["authorize_mcp_plugin"]

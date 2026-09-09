@@ -9,6 +9,7 @@ use tokio::sync::Semaphore;
 use crate::error::AppResult;
 use crate::infrastructure::ai_repository::AiRepository;
 use crate::infrastructure::database::Persistence;
+use crate::infrastructure::mcp_plugin_repository::McpPluginRepository;
 use crate::infrastructure::network_site_repository::NetworkSiteRepository;
 use crate::infrastructure::port_marker_repository::PortMarkerRepository;
 use crate::infrastructure::prompt_repository::PromptRepository;
@@ -49,6 +50,7 @@ pub struct AppState {
     pub persistence: Persistence,
     pub ai: Arc<AiService>,
     pub mcp_market: crate::modules::mcp_market::McpMarketService,
+    pub mcp_plugins: crate::modules::mcp_plugins::McpPluginService,
     pub ai_chat: AiChatService,
     pub ai_transient_chat: AiTransientChatService,
     pub translation: Arc<TranslationService>,
@@ -122,6 +124,11 @@ impl AppState {
                 blocking_slots.clone(),
                 app_data,
             )?,
+            mcp_plugins: crate::modules::mcp_plugins::McpPluginService::new(
+                McpPluginRepository::from_persistence(&persistence, blocking_slots.clone()),
+                tasks.clone(),
+                app_data,
+            )?,
             persistence,
             ai,
             ai_chat,
@@ -158,6 +165,7 @@ impl AppState {
         }
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
         self.mcp_market.shutdown();
+        self.mcp_plugins.shutdown();
         self.blocking_slots.close();
         self.terminal_connections.shutdown();
         self.port_processes.shutdown();
@@ -175,6 +183,7 @@ impl AppState {
         let close_result = (!remaining.is_zero()).then(|| {
             block_on_with_timeout(remaining, async {
                 self.mcp_market.wait_for_shutdown().await;
+                self.mcp_plugins.wait_for_shutdown().await;
                 self.port_processes.wait_for_shutdown().await;
                 self.terminal_connections.wait_for_shutdown().await;
                 self.network.wait_for_shutdown().await;

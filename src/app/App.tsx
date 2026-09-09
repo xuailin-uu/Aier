@@ -31,6 +31,12 @@ const McpMarketPage = lazy(() =>
   })),
 );
 
+const McpPluginsPage = lazy(() =>
+  import("../features/ai-settings").then((module) => ({
+    default: module.McpPluginsPage,
+  })),
+);
+
 const AiModelsPage = lazy(() =>
   import("../features/ai-settings").then((module) => ({
     default: module.AiModelsPage,
@@ -112,6 +118,14 @@ export function App() {
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
                   <McpMarketPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="ai/plugins"
+              element={
+                <Suspense fallback={<SettingsRouteFallback />}>
+                  <McpPluginsPage />
                 </Suspense>
               }
             />

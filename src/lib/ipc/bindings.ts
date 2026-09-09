@@ -12,6 +12,18 @@ export const commands = {
 	viewMcpMarketService: (request: McpMarketDetailRequest) => typedError<McpMarketDetail_Serialize, AppErrorDto>(__TAURI_INVOKE("view_mcp_market_service", { request })),
 	openMcpMarketRepository: (url: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_mcp_market_repository", { url })),
 	getMcpMarketCategoryCounts: (request: McpMarketCategoryCountsRequest) => typedError<McpMarketCategoryCounts, AppErrorDto>(__TAURI_INVOKE("get_mcp_market_category_counts", { request })),
+	prepareMcpPluginInstall: (request: PrepareMcpPluginInstallRequest) => typedError<McpInstallPlan, AppErrorDto>(__TAURI_INVOKE("prepare_mcp_plugin_install", { request })),
+	installMcpPlugin: (request: InstallMcpPluginRequest) => typedError<McpPluginDetail, AppErrorDto>(__TAURI_INVOKE("install_mcp_plugin", { request })),
+	listMcpPlugins: (request: ListMcpPluginsRequest) => typedError<McpPluginPage, AppErrorDto>(__TAURI_INVOKE("list_mcp_plugins", { request })),
+	getMcpPlugin: (request: McpPluginIdRequest) => typedError<McpPluginDetail, AppErrorDto>(__TAURI_INVOKE("get_mcp_plugin", { request })),
+	updateMcpPlugin: (request: UpdateMcpPluginRequest) => typedError<McpPluginDetail, AppErrorDto>(__TAURI_INVOKE("update_mcp_plugin", { request })),
+	setMcpPluginEnabled: (request: SetMcpPluginEnabledRequest) => typedError<McpPluginDetail, AppErrorDto>(__TAURI_INVOKE("set_mcp_plugin_enabled", { request })),
+	testMcpPluginConnection: (request: McpPluginOperationRequest) => typedError<McpPluginTestResult, AppErrorDto>(__TAURI_INVOKE("test_mcp_plugin_connection", { request })),
+	authorizeMcpPlugin: (request: AuthorizeMcpPluginRequest) => typedError<McpPluginDetail, AppErrorDto>(__TAURI_INVOKE("authorize_mcp_plugin", { request })),
+	selectMcpPluginPath: (request: SelectMcpPluginPathRequest) => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("select_mcp_plugin_path", { request })),
+	previewUninstallMcpPlugin: (request: PreviewUninstallMcpPluginRequest) => typedError<McpPluginUninstallPreview, AppErrorDto>(__TAURI_INVOKE("preview_uninstall_mcp_plugin", { request })),
+	uninstallMcpPlugin: (request: UninstallMcpPluginRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("uninstall_mcp_plugin", { request })),
+	cancelMcpPluginOperation: (ownerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_mcp_plugin_operation", { ownerId })),
 	getAiGeneralSettings: () => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("get_ai_general_settings")),
 	updateAiGeneralSettings: (request: UpdateAiGeneralSettingsRequest) => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("update_ai_general_settings", { request })),
 	listAiProviders: () => typedError<AiProvider[], AppErrorDto>(__TAURI_INVOKE("list_ai_providers")),
@@ -573,6 +585,11 @@ export type ApplicationIcon = {
 	dataUrl: string,
 };
 
+export type AuthorizeMcpPluginRequest = {
+	ownerId: string,
+	pluginId: string,
+};
+
 export type BuiltInToolKind = "webSearch" | "webExtractor" | "codeInterpreter";
 
 export type CalculateDirectorySizeRequest = {
@@ -1014,6 +1031,13 @@ export type GenerationDefaults = {
 	presencePenalty: number | null,
 };
 
+export type InstallMcpPluginRequest = {
+	ownerId: string,
+	planId: string,
+	optionId: string,
+	values?: { [key in string]: string },
+};
+
 export type JsonValue = null | boolean | number | null | string | JsonValue[] | { [key in string]: JsonValue };
 
 export type ListAiChatConversationsRequest = {
@@ -1041,6 +1065,13 @@ export type ListDirectoryEntriesRequest = {
 	directoryRef: string,
 };
 
+export type ListMcpPluginsRequest = {
+	query: string | null,
+	filter: McpPluginListFilter,
+	page: number,
+	pageSize: number,
+};
+
 export type ListPortProcessesRequest = {
 	forceRefresh: boolean,
 };
@@ -1055,6 +1086,62 @@ export type ListSshProcessesRequest = {
 export type ListTerminalCommandBlocksRequest = {
 	paneId: string,
 	limit: number,
+};
+
+export type McpCapabilityItem = {
+	name: string,
+	description: string | null,
+	uri: string | null,
+};
+
+export type McpCapabilitySnapshot = {
+	tools?: McpCapabilityItem[],
+	prompts?: McpCapabilityItem[],
+	resources?: McpCapabilityItem[],
+};
+
+export type McpConfigField = {
+	id: string,
+	label: string,
+	description: string | null,
+	kind: McpConfigFieldKind,
+	pathKind: McpPluginPathKind | null,
+	required: boolean,
+	secret: boolean,
+	advanced: boolean,
+	defaultValue: string | null,
+	placeholder: string | null,
+	choices?: string[],
+};
+
+export type McpConfigFieldKind = "text" | "secret" | "path" | "number" | "boolean" | "choice";
+
+export type McpInstallKind = "remote" | "npm" | "mcpb" | "docker";
+
+export type McpInstallOption = {
+	id: string,
+	label: string,
+	installKind: McpInstallKind,
+	transport: McpTransportKind,
+	version: string,
+	recommended: boolean,
+	compatibilityMode: boolean,
+	oauthSupported: boolean,
+	fields?: McpConfigField[],
+};
+
+export type McpInstallPlan = {
+	planId: string,
+	marketIdentifier: string,
+	canonicalName: string,
+	name: string,
+	description: string,
+	icon: string | null,
+	source: McpPluginSource,
+	repositoryUrl: string | null,
+	expiresAt: string,
+	existingPluginId: string | null,
+	options?: McpInstallOption[],
 };
 
 export type McpMarketCategoryCount = {
@@ -1237,6 +1324,89 @@ export type McpMarketVersion = {
 	createdAt: string,
 };
 
+export type McpPluginDetail = {
+	repositoryUrl: string | null,
+	serverName: string | null,
+	serverVersion: string | null,
+	protocolVersion: string | null,
+	lastErrorCode: string | null,
+	lastErrorMessage: string | null,
+	installedAt: string,
+	artifactInstalled: boolean,
+	oauthSupported: boolean,
+	oauthConfigured: boolean,
+	fields: McpConfigField[],
+	values: { [key in string]: string },
+	secretConfigured: { [key in string]: boolean },
+	capabilities: McpCapabilitySnapshot,
+} & McpPluginSummary;
+
+export type McpPluginIdRequest = {
+	pluginId: string,
+};
+
+export type McpPluginListFilter = "all" | "enabled" | "disabled" | "failed" | "local" | "remote";
+
+export type McpPluginOperationRequest = {
+	ownerId: string,
+	pluginId: string,
+};
+
+export type McpPluginPage = {
+	items: McpPluginSummary[],
+	currentPage: number,
+	pageSize: number,
+	totalCount: number,
+	totalPages: number,
+};
+
+export type McpPluginPathKind = "file" | "directory";
+
+export type McpPluginSource = "officialRegistry" | "curated" | "lobeHub";
+
+export type McpPluginSummary = {
+	id: string,
+	marketIdentifier: string,
+	canonicalName: string,
+	name: string,
+	description: string,
+	icon: string | null,
+	source: McpPluginSource,
+	version: string,
+	installKind: McpInstallKind,
+	transport: McpTransportKind,
+	enabled: boolean,
+	testStatus: McpPluginTestStatus,
+	lastTestedAt: string | null,
+	lastLatencyMs: number | null,
+	toolCount: number,
+	updatedAt: string,
+};
+
+export type McpPluginTestResult = {
+	status: McpPluginTestStatus,
+	testedAt: string,
+	latencyMs: number,
+	serverName: string | null,
+	serverVersion: string | null,
+	protocolVersion: string | null,
+	warning: string | null,
+	errorCode: string | null,
+	errorMessage: string | null,
+	capabilities: McpCapabilitySnapshot,
+};
+
+export type McpPluginTestStatus = "untested" | "healthy" | "failed" | "authRequired";
+
+export type McpPluginUninstallPreview = {
+	pluginId: string,
+	name: string,
+	removesLocalArtifact: boolean,
+	confirmationToken: string,
+};
+
+export type McpTransportKind = "streamableHttp" | "legacySse" | "stdio";
+
 export type MoveAiChatConversationRequest = {
 	conversationId: string,
 	groupId: string | null,
@@ -1405,6 +1575,15 @@ export type PortProcessSummary = {
 	developmentProcesses: number,
 	reachableServices: number,
 	suspectedConflicts: number,
+};
+
+export type PrepareMcpPluginInstallRequest = {
+	ownerId: string,
+	marketIdentifier: string,
+};
+
+export type PreviewUninstallMcpPluginRequest = {
+	pluginId: string,
 };
 
 export type PrivateKeyMutation = {
@@ -1746,6 +1925,11 @@ export type SearchEverythingFilesRequest = {
 	offset?: number,
 };
 
+export type SelectMcpPluginPathRequest = {
+	ownerId: string,
+	kind: McpPluginPathKind,
+};
+
 export type SelectedPrivateKeyFile = {
 	token: string,
 	fileName: string,
@@ -1780,6 +1964,12 @@ export type SetAiChatConversationModelRequest = {
 export type SetAiChatConversationPinnedRequest = {
 	conversationId: string,
 	isPinned: boolean,
+};
+
+export type SetMcpPluginEnabledRequest = {
+	ownerId: string,
+	pluginId: string,
+	enabled: boolean,
 };
 
 export type SetPortDevelopmentMarkerRequest = {
@@ -2130,6 +2320,12 @@ export type UnifiedWebSearchResult = {
 	score: number | null,
 };
 
+export type UninstallMcpPluginRequest = {
+	ownerId: string,
+	pluginId: string,
+	confirmationToken: string,
+};
+
 export type UpdateAiGeneralSettingsRequest = {
 	contextCompressionMaxTokens: number,
 };
@@ -2173,6 +2369,12 @@ export type UpdateFirecrawlConfigRequest = {
 	concurrency: number,
 	scrapeTimeoutMs: number,
 	maxSourcesForLlm: number,
+};
+
+export type UpdateMcpPluginRequest = {
+	ownerId: string,
+	pluginId: string,
+	values?: { [key in string]: string },
 };
 
 export type UpdatePromptCategoryRequest = {
