@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   aggregateMarketCategoryCounts,
   formatMarketCount,
+  formatMarketReleaseDate,
   mapMarketCategory,
   marketCategories,
   marketServiceTypeLabel,
@@ -18,6 +19,14 @@ describe("MCP market configuration", () => {
   });
   it.each([null, undefined, -1, NaN, Infinity])("omits invalid count %s", (value) => {
     expect(formatMarketCount(value)).toBeNull();
+  });
+
+  it("formats version release dates with the local weekday", () => {
+    const localNoon = new Date(2026, 4, 24, 12).toISOString();
+    expect(formatMarketReleaseDate(localNoon)).toContain("2026");
+    expect(formatMarketReleaseDate(localNoon)).toContain("5月24日");
+    expect(formatMarketReleaseDate(localNoon)).toContain("星期日");
+    expect(formatMarketReleaseDate("invalid")).toBeNull();
   });
 
   it("keeps the image categories fixed, with all and fallback entries", () => {

@@ -583,18 +583,45 @@ fn collector_rejects_catalog_drift_and_budget_overflow() {
 }
 
 #[tokio::test]
-async fn detail_uses_identifier_and_does_not_export_market_tool_schemas() {
+async fn detail_uses_identifier_and_exports_bounded_capability_details() {
     let mut detail = item("one");
     detail["version"] = json!("1.0");
     detail["isClaimed"] = json!(false);
-    detail["toolsCount"] = json!(4);
-    detail["promptsCount"] = json!(0);
-    detail["resourcesCount"] = json!(0);
+    detail["toolsCount"] = json!(1);
+    detail["promptsCount"] = json!(1);
+    detail["resourcesCount"] = json!(1);
     detail["deploymentOptions"] = json!([{
         "installationMethod": "npm",
         "connection": {"command": "untrusted"}
     }]);
-    detail["tools"] = json!([{"name":"untrusted","inputSchema":{"type":"object"}}]);
+    detail["versions"] = json!([{
+        "version": "1.0",
+        "isLatest": true,
+        "isValidated": true,
+        "createdAt": "2026-09-09T01:02:03Z",
+        "releaseNotes": "unknown metadata stays outside IPC"
+    }]);
+    detail["tools"] = json!([{
+        "name": "search",
+        "description": "Search the web",
+        "annotations": {"destructiveHint": false},
+        "inputSchema": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"]
+        }
+    }]);
+    detail["prompts"] = json!([{
+        "name": "research",
+        "description": "Start a research task",
+        "arguments": [{"name": "topic", "description": "Research topic", "required": true}]
+    }]);
+    detail["resources"] = json!([{
+        "uri": "docs://getting-started",
+        "name": "Getting started",
+        "description": "Setup documentation",
+        "mimeType": "text/markdown"
+    }]);
     let (service, fake) = service(vec![reply(detail)]);
     let result = service
         .detail(McpMarketDetailRequest {
@@ -603,23 +630,28 @@ async fn detail_uses_identifier_and_does_not_export_market_tool_schemas() {
         })
         .await
         .expect("detail");
-    assert_eq!(result.service.tools_count, Some(4));
-    assert_eq!(result.service.prompts_count, Some(0));
-    assert_eq!(result.service.resources_count, Some(0));
+    assert_eq!(result.service.tools_count, Some(1));
+    assert_eq!(result.service.prompts_count, Some(1));
+    assert_eq!(result.service.resources_count, Some(1));
+    assert_eq!(result.versions[0].version, "1.0");
+    assert!(result.versions[0].is_latest);
+    assert_eq!(result.tools[0].name, "search");
+    assert_eq!(result.prompts[0].arguments[0].name, "topic");
+    assert_eq!(result.resources[0].uri, "docs://getting-started");
     let serialized = serde_json::to_value(&result).expect("serialize detail");
     assert!(serialized.get("deploymentOptions").is_none());
+    assert_eq!(serialized["versions"][0]["isLatest"], true);
+    assert!(serialized["versions"][0].get("releaseNotes").is_none());
+    assert_eq!(serialized["tools"][0]["inputSchema"]["type"], "object");
+    assert!(serialized["tools"][0].get("annotations").is_none());
+    assert_eq!(serialized["prompts"][0]["arguments"][0]["required"], true);
+    assert_eq!(serialized["resources"][0]["mimeType"], "text/markdown");
     assert_eq!(
         fake.calls.lock()[0],
         Call::Get {
             path: vec!["v1".into(), "plugins".into(), "one".into()],
             query: vec![("locale".into(), "zh-CN".into())],
         }
-    );
-    assert!(
-        serde_json::to_value(result)
-            .expect("serialize")
-            .get("tools")
-            .is_none()
     );
 }
 

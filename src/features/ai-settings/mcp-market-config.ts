@@ -219,6 +219,16 @@ const marketDate = new Intl.DateTimeFormat("zh-CN", {
   day: "2-digit",
 });
 
+const marketReleaseDate = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric",
+  month: "long",
+  day: "numeric",
+});
+
+const marketReleaseWeekday = new Intl.DateTimeFormat("zh-CN", {
+  weekday: "long",
+});
+
 export function formatMarketCount(value: number | null | undefined): string | null {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
   return value > 1000 ? `${(value / 1000).toFixed(1)}k` : String(value);
@@ -228,6 +238,14 @@ export function formatMarketDate(value: string | null | undefined): string | nul
   if (!value) return null;
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : marketDate.format(date);
+}
+
+export function formatMarketReleaseDate(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? null
+    : `${marketReleaseDate.format(date)} ${marketReleaseWeekday.format(date)}`;
 }
 
 export function safeMarketUrl(value: string | null | undefined): string | null {

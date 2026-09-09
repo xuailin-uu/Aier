@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -13,7 +14,7 @@ import { toast } from "sonner";
 import ConfigProvider from "antd/es/config-provider";
 import InputNumber from "antd/es/input-number";
 import Skeleton from "antd/es/skeleton";
-import { Dialog, ScrollArea } from "radix-ui";
+import { Collapsible, Dialog, ScrollArea, Tabs } from "radix-ui";
 import { Icon, type IconifyIcon } from "@iconify/react";
 import pythonIcon from "@iconify/icons-vscode-icons/file-type-python";
 import typescriptIcon from "@iconify/icons-vscode-icons/file-type-typescript";
@@ -26,6 +27,9 @@ import cppIcon from "@iconify/icons-vscode-icons/file-type-cpp";
 import csharpIcon from "@iconify/icons-vscode-icons/file-type-csharp";
 import {
   BadgeCheck,
+  BookOpenText,
+  Check,
+  ChevronRight,
   Clock3,
   Cloud,
   Code2,
@@ -33,9 +37,14 @@ import {
   ExternalLink,
   Files,
   Hammer,
+  History,
+  Inbox,
   Laptop,
+  Link2,
+  ListChecks,
   LoaderCircle,
   MessageSquareQuote,
+  Scale,
   Search,
   Server,
   Square,
@@ -54,11 +63,21 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
   ToggleGroup,
   ToggleGroupItem,
 } from "../../components/ui";
 import type {
+  McpMarketDetail_Serialize as McpMarketDetail,
   McpMarketItem_Serialize as McpMarketItem,
+  McpMarketPrompt,
+  McpMarketResource,
+  McpMarketSkill,
   McpMarketSort,
 } from "../../lib/ipc/bindings";
 import { commands } from "../../lib/ipc/bindings";
@@ -70,6 +89,7 @@ import {
   emptyMarketCategoryCounts,
   formatMarketCount,
   formatMarketDate,
+  formatMarketReleaseDate,
   marketCategories,
   marketCategoryLabel,
   marketServiceTypeLabel,
@@ -302,6 +322,513 @@ function MarketCard({ item, onOpen }: {
         </div>
       )}
     </Card>
+  );
+}
+
+function MarketDetailTabPanel({
+  value,
+  children,
+}: {
+  value: string;
+  children: ReactNode;
+}) {
+  return (
+    <Tabs.Content className="mcp-market-detail__tab-content" value={value}>
+      <ScrollArea.Root className="mcp-market-detail__tab-scroll">
+        <ScrollArea.Viewport className="mcp-market-detail__viewport">
+          <div className="mcp-market-detail__tab-panel">{children}</div>
+        </ScrollArea.Viewport>
+        <ScrollArea.Scrollbar orientation="vertical" className="mcp-market__scrollbar">
+          <ScrollArea.Thumb className="mcp-market__scroll-thumb" />
+        </ScrollArea.Scrollbar>
+      </ScrollArea.Root>
+    </Tabs.Content>
+  );
+}
+
+type CapabilityViewMode = "document" | "json";
+
+function MarketCapabilityCollection<T>({
+  title,
+  description,
+  items,
+  emptyLabel,
+  getKey,
+  renderItem,
+}: {
+  title: string;
+  description: string;
+  items: readonly T[];
+  emptyLabel: string;
+  getKey: (item: T) => string;
+  renderItem: (item: T) => ReactNode;
+}) {
+  const [viewMode, setViewMode] = useState<CapabilityViewMode>("document");
+
+  return (
+    <section className="mcp-market-detail__capability-section">
+      <div className="mcp-market-detail__capability-heading">
+        <h3>
+          {title}
+          <span className="mcp-market-detail__section-count">{items.length}</span>
+        </h3>
+        <ToggleGroup
+          type="single"
+          value={viewMode}
+          className="mcp-market-detail__view-toggle"
+          aria-label={`${title}显示方式`}
+          onValueChange={(value) => {
+            if (value) setViewMode(value as CapabilityViewMode);
+          }}
+        >
+          <ToggleGroupItem value="document">文档</ToggleGroupItem>
+          <ToggleGroupItem value="json">JSON</ToggleGroupItem>
+        </ToggleGroup>
+      </div>
+      <p className="mcp-market-detail__capability-description">{description}</p>
+      {viewMode === "json" ? (
+        <pre className="mcp-market-detail__json" tabIndex={0} aria-label={`${title} JSON`}>
+          <code>{JSON.stringify(items, null, 2)}</code>
+        </pre>
+      ) : items.length > 0 ? (
+        <div className="mcp-market-detail__detail-list">
+          {items.map((item) => (
+            <div key={getKey(item)}>{renderItem(item)}</div>
+          ))}
+        </div>
+      ) : (
+        <div className="mcp-market-detail__capability-empty" role="status">
+          <Inbox size={36} strokeWidth={1.25} aria-hidden="true" />
+          <span>{emptyLabel}</span>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function MarketCapabilityDisclosure({
+  name,
+  description,
+  children,
+}: {
+  name: string;
+  description: string | null;
+  children: ReactNode;
+}) {
+  return (
+    <Collapsible.Root className="mcp-market-detail__disclosure">
+      <Collapsible.Trigger className="mcp-market-detail__disclosure-trigger">
+        <span>
+          <strong>{name}</strong>
+          {description && <small>{description}</small>}
+        </span>
+        <ChevronRight className="mcp-market-detail__disclosure-chevron" size={17} aria-hidden="true" />
+      </Collapsible.Trigger>
+      <Collapsible.Content className="mcp-market-detail__disclosure-content">
+        {children}
+      </Collapsible.Content>
+    </Collapsible.Root>
+  );
+}
+
+function MarketSkillDetail({ skill }: { skill: McpMarketSkill }) {
+  return (
+    <MarketCapabilityDisclosure name={skill.name} description={skill.description}>
+      {skill.inputSchema !== null ? (
+        <div className="mcp-market-detail__schema">
+          <strong>输入参数 Schema</strong>
+          <pre tabIndex={0}><code>{JSON.stringify(skill.inputSchema, null, 2)}</code></pre>
+        </div>
+      ) : (
+        <p className="mcp-market-detail__inline-empty">暂无输入参数 Schema。</p>
+      )}
+      {skill.outputSchema !== null && (
+        <div className="mcp-market-detail__schema">
+          <strong>输出结果 Schema</strong>
+          <pre tabIndex={0}><code>{JSON.stringify(skill.outputSchema, null, 2)}</code></pre>
+        </div>
+      )}
+    </MarketCapabilityDisclosure>
+  );
+}
+
+function MarketPromptDetail({ prompt }: { prompt: McpMarketPrompt }) {
+  const argumentsList = prompt.arguments ?? [];
+  return (
+    <MarketCapabilityDisclosure name={prompt.name} description={prompt.description}>
+      {argumentsList.length > 0 ? (
+        <dl className="mcp-market-detail__argument-list">
+          {argumentsList.map((argument) => (
+            <div key={argument.name}>
+              <dt>
+                <code>{argument.name}</code>
+                <span>{argument.required ? "必填" : "可选"}</span>
+              </dt>
+              <dd>{argument.description || "暂无参数说明"}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <p className="mcp-market-detail__inline-empty">此提示词没有参数。</p>
+      )}
+    </MarketCapabilityDisclosure>
+  );
+}
+
+function MarketResourceDetail({ resource }: { resource: McpMarketResource }) {
+  return (
+    <MarketCapabilityDisclosure
+      name={resource.name || resource.uri}
+      description={resource.description}
+    >
+      <dl className="mcp-market-detail__resource-detail">
+        <div>
+          <dt>资源 URI</dt>
+          <dd><code>{resource.uri}</code></dd>
+        </div>
+        <div>
+          <dt>MIME 类型</dt>
+          <dd>{resource.mimeType || "未提供"}</dd>
+        </div>
+      </dl>
+    </MarketCapabilityDisclosure>
+  );
+}
+
+function MarketDetailView({
+  detail,
+  installNotice,
+  onInstall,
+}: {
+  detail: McpMarketDetail;
+  installNotice: string | null;
+  onInstall: () => void;
+}) {
+  const updatedAt = formatMarketDate(detail.updatedAt);
+  const installs = formatMarketCount(detail.installCount);
+  const stars = formatMarketCount(detail.github?.stars);
+  const serviceType = marketServiceTypeLabel(detail.connectionType);
+  const repositoryUrl = safeMarketUrl(detail.github?.url);
+  const homepageUrl = safeMarketUrl(detail.homepage);
+  const homepageIsDistinct = homepageUrl && homepageUrl !== repositoryUrl;
+  const projectLinkCount = Number(Boolean(repositoryUrl)) + Number(Boolean(homepageIsDistinct));
+  const capabilityTotal = detail.tools.length + detail.prompts.length + detail.resources.length;
+
+  return (
+    <div className="mcp-market-detail__layout">
+      <div className="mcp-market-detail__content">
+        <header className="mcp-market-detail__summary">
+          <div className="mcp-market-detail__hero">
+            <MarketIcon item={detail} size={64} />
+            <div className="mcp-market-detail__identity">
+              <div className="mcp-market-detail__title-row">
+                <Dialog.Title title={detail.name}>{detail.name}</Dialog.Title>
+                {detail.isValidated !== null && (
+                  <span
+                    className={`mcp-market-detail__validation${
+                      detail.isValidated ? " is-validated" : ""
+                    }`}
+                  >
+                    <BadgeCheck size={15} aria-hidden="true" />
+                    {detail.isValidated ? "已验证" : "未验证"}
+                  </span>
+                )}
+                {detail.toolsCount !== null && (
+                  <span
+                    className="mcp-market-detail__tool-count"
+                    aria-label={`工具：${detail.toolsCount}`}
+                  >
+                    <Hammer size={15} aria-hidden="true" />
+                    {formatMarketCount(detail.toolsCount)}
+                  </span>
+                )}
+              </div>
+              <Dialog.Description className="mcp-market-detail__hero-meta">
+                {detail.version && <span className="mcp-market-detail__version">{detail.version}</span>}
+                <span className="mcp-market-detail__author">
+                  {detail.author ?? `ID · ${detail.identifier}`}
+                </span>
+                {updatedAt && <span>{updatedAt}</span>}
+              </Dialog.Description>
+            </div>
+          </div>
+
+          <div className="mcp-market-detail__facts" aria-label="服务摘要">
+            <span className="mcp-market-detail__fact mcp-market-detail__fact--category">
+              <Search size={14} aria-hidden="true" />
+              {marketCategoryLabel(detail.category)}
+            </span>
+            {serviceType && (
+              <span className="mcp-market-detail__fact">
+                <ServiceTypeIcon type={detail.connectionType} />
+                {serviceType}服务
+              </span>
+            )}
+            {detail.github?.language && (
+              <span className="mcp-market-detail__fact">
+                <span className="mcp-market-detail__language-dot" aria-hidden="true" />
+                {detail.github.language}
+              </span>
+            )}
+            {detail.github?.license && (
+              <span className="mcp-market-detail__fact">
+                <Scale size={14} aria-hidden="true" />
+                {detail.github.license}
+              </span>
+            )}
+            {installs && (
+              <span className="mcp-market-detail__fact" title={`${detail.installCount?.toLocaleString()} 次安装`}>
+                <Download size={14} aria-hidden="true" />
+                {installs}
+              </span>
+            )}
+            {stars && (
+              <span className="mcp-market-detail__fact" title={`${detail.github?.stars?.toLocaleString()} GitHub Stars`}>
+                <Star size={14} aria-hidden="true" />
+                {stars}
+              </span>
+            )}
+            {detail.ratingAverage !== null && (
+              <span className="mcp-market-detail__fact" title="市场评分">
+                <Star size={14} aria-hidden="true" />
+                {detail.ratingAverage} / 5
+              </span>
+            )}
+          </div>
+        </header>
+
+        <Tabs.Root className="mcp-market-detail__tabs" defaultValue="overview">
+          <Tabs.List className="mcp-market-detail__tab-list" aria-label="MCP 服务详情内容">
+            <Tabs.Trigger className="mcp-market-detail__tab" value="overview">
+              <BookOpenText size={15} aria-hidden="true" />
+              概览
+            </Tabs.Trigger>
+            <Tabs.Trigger className="mcp-market-detail__tab" value="capabilities">
+              <ListChecks size={15} aria-hidden="true" />
+              服务器特性
+              {capabilityTotal > 0 && (
+                <span className="mcp-market-detail__tab-count">{formatMarketCount(capabilityTotal)}</span>
+              )}
+            </Tabs.Trigger>
+            <Tabs.Trigger className="mcp-market-detail__tab" value="project">
+              <Link2 size={15} aria-hidden="true" />
+              项目信息
+              {projectLinkCount > 0 && (
+                <span className="mcp-market-detail__tab-count">{projectLinkCount}</span>
+              )}
+            </Tabs.Trigger>
+            <Tabs.Trigger className="mcp-market-detail__tab" value="versions">
+              <History size={15} aria-hidden="true" />
+              版本信息
+            </Tabs.Trigger>
+          </Tabs.List>
+
+          <MarketDetailTabPanel value="overview">
+            <section className="mcp-market-detail__section">
+              <h3>服务简介</h3>
+              <p className="mcp-market-detail__description">
+                {detail.description || "暂无描述"}
+              </p>
+            </section>
+            {(detail.overview?.readme || detail.overview?.summary) ? (
+              <section className="mcp-market-detail__overview">
+                <h3>服务介绍</h3>
+                <MarkdownPreview
+                  content={detail.overview.readme || detail.overview.summary || ""}
+                />
+              </section>
+            ) : (
+              <p className="mcp-market-detail__empty">暂无更多服务介绍。</p>
+            )}
+          </MarketDetailTabPanel>
+
+          <MarketDetailTabPanel value="capabilities">
+            <MarketCapabilityCollection
+              title="Skill 列表"
+              description="向大语言模型（LLM）暴露的功能接口以执行操作。"
+              items={detail.tools}
+              emptyLabel="暂无 Skill"
+              getKey={(skill) => skill.name}
+              renderItem={(skill) => <MarketSkillDetail skill={skill} />}
+            />
+            <MarketCapabilityCollection
+              title="提示词列表"
+              description="由用户选择触发的交互式模板。"
+              items={detail.prompts}
+              emptyLabel="暂无提示词"
+              getKey={(prompt) => prompt.name}
+              renderItem={(prompt) => <MarketPromptDetail prompt={prompt} />}
+            />
+            <MarketCapabilityCollection
+              title="资源列表"
+              description="由客户端附加和管理的上下文数据。"
+              items={detail.resources}
+              emptyLabel="暂无资源"
+              getKey={(resource) => resource.uri}
+              renderItem={(resource) => <MarketResourceDetail resource={resource} />}
+            />
+          </MarketDetailTabPanel>
+
+          <MarketDetailTabPanel value="project">
+            <section className="mcp-market-detail__section">
+              <h3>市场信息</h3>
+              <dl className="mcp-market-detail__metadata">
+                <div>
+                  <dt>分类</dt>
+                  <dd>{marketCategoryLabel(detail.category)}</dd>
+                </div>
+                {serviceType && (
+                  <div>
+                    <dt>服务类型</dt>
+                    <dd>{serviceType}服务</dd>
+                  </div>
+                )}
+                {detail.installCount !== null && (
+                  <div>
+                    <dt>安装量</dt>
+                    <dd>{formatMarketCount(detail.installCount)}</dd>
+                  </div>
+                )}
+                {detail.ratingAverage !== null && (
+                  <div>
+                    <dt>市场评分</dt>
+                    <dd>{detail.ratingAverage} / 5</dd>
+                  </div>
+                )}
+                {detail.isValidated !== null && (
+                  <div>
+                    <dt>验证状态</dt>
+                    <dd>{detail.isValidated ? "已验证" : "未验证"}</dd>
+                  </div>
+                )}
+                {detail.github?.stars !== null && detail.github?.stars !== undefined && (
+                  <div>
+                    <dt>GitHub Star</dt>
+                    <dd>{formatMarketCount(detail.github.stars)}</dd>
+                  </div>
+                )}
+              </dl>
+            </section>
+            <section className="mcp-market-detail__section">
+              <h3>项目资料</h3>
+              <dl className="mcp-market-detail__metadata">
+                <div>
+                  <dt>服务标识</dt>
+                  <dd title={detail.identifier}>{detail.identifier}</dd>
+                </div>
+                {detail.author && (
+                  <div>
+                    <dt>作者</dt>
+                    <dd title={detail.author}>{detail.author}</dd>
+                  </div>
+                )}
+                {detail.github?.language && (
+                  <div>
+                    <dt>主要语言</dt>
+                    <dd>{detail.github.language}</dd>
+                  </div>
+                )}
+                {detail.github?.license && (
+                  <div>
+                    <dt>许可证</dt>
+                    <dd>{detail.github.license}</dd>
+                  </div>
+                )}
+              </dl>
+            </section>
+            <section className="mcp-market-detail__section">
+              <h3>项目地址</h3>
+              {projectLinkCount > 0 ? (
+                <div className="mcp-market-detail__links">
+                  {repositoryUrl && (
+                    <a href={repositoryUrl} target="_blank" rel="noreferrer noopener">
+                      GitHub
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  )}
+                  {homepageIsDistinct && (
+                    <a href={homepageUrl ?? undefined} target="_blank" rel="noreferrer noopener">
+                      项目主页
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              ) : (
+                <p className="mcp-market-detail__empty">暂无可用的项目地址。</p>
+              )}
+            </section>
+          </MarketDetailTabPanel>
+
+          <MarketDetailTabPanel value="versions">
+            {detail.versions.length > 0 ? (
+              <section className="mcp-market-detail__version-history">
+                <h3>版本历史</h3>
+                <div className="mcp-market-detail__version-table-frame">
+                  <Table className="mcp-market-detail__version-table">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>版本</TableHead>
+                        <TableHead>通过验证</TableHead>
+                        <TableHead>发布时间</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {detail.versions.map((version) => (
+                        <TableRow key={version.version}>
+                          <TableCell>
+                            <span className="mcp-market-detail__version-number">
+                              <code>{version.version}</code>
+                              {version.isLatest && (
+                                <span className="mcp-market-detail__latest-version">最新版本</span>
+                              )}
+                            </span>
+                          </TableCell>
+                          <TableCell>
+                            <span
+                              className={`mcp-market-detail__version-validation${
+                                version.isValidated ? " is-validated" : ""
+                              }`}
+                              aria-label={version.isValidated ? "已通过验证" : "未通过验证"}
+                              title={version.isValidated ? "已通过验证" : "未通过验证"}
+                            >
+                              {version.isValidated ? <Check size={16} aria-hidden="true" /> : "—"}
+                            </span>
+                          </TableCell>
+                          <TableCell>
+                            <time dateTime={version.createdAt}>
+                              {formatMarketReleaseDate(version.createdAt) ?? "—"}
+                            </time>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </section>
+            ) : (
+              <p className="mcp-market-detail__empty">暂无版本历史。</p>
+            )}
+          </MarketDetailTabPanel>
+        </Tabs.Root>
+      </div>
+
+      <aside className="mcp-market-detail__install" aria-label="安装服务">
+        <span className="mcp-market-detail__install-icon">
+          <Server size={22} aria-hidden="true" />
+        </span>
+        <h3>安装 MCP 服务</h3>
+        <p>安装流程将在后续阶段接入；届时可在服务管理中配置连接参数与凭据。</p>
+        <Button className="settings-action settings-action--primary" onClick={onInstall}>
+          <Download size={15} aria-hidden="true" />
+          安装服务
+        </Button>
+        {installNotice && (
+          <p className="mcp-market-detail__install-notice" role="status">
+            {installNotice}
+          </p>
+        )}
+      </aside>
+    </div>
   );
 }
 
@@ -865,151 +1392,13 @@ export function McpMarketPage() {
               </div>
             )}
             {detailQuery.data && !detailQuery.error && (
-              <div className="mcp-market-detail__layout">
-                <ScrollArea.Root className="mcp-market-detail__scroll">
-                  <ScrollArea.Viewport className="mcp-market-detail__viewport">
-                    <div className="mcp-market-detail__main">
-                      <div className="mcp-market-detail__hero">
-                        <MarketIcon item={detailQuery.data} size={56} />
-                        <div>
-                          <Dialog.Title>{detailQuery.data.name}</Dialog.Title>
-                          <Dialog.Description>
-                            {detailQuery.data.author ?? `ID · ${detailQuery.data.identifier}`}
-                          </Dialog.Description>
-                        </div>
-                      </div>
-                      <p className="mcp-market-detail__description">
-                        {detailQuery.data.description || "暂无描述"}
-                      </p>
-                      <dl className="mcp-market-detail__metadata">
-                        <div>
-                          <dt>分类</dt>
-                          <dd>{marketCategoryLabel(detailQuery.data.category)}</dd>
-                        </div>
-                        {marketServiceTypeLabel(detailQuery.data.connectionType) && (
-                          <div>
-                            <dt>服务类型</dt>
-                            <dd>{marketServiceTypeLabel(detailQuery.data.connectionType)}服务</dd>
-                          </div>
-                        )}
-                        {detailQuery.data.installCount !== null && (
-                          <div>
-                            <dt>安装量</dt>
-                            <dd>{formatMarketCount(detailQuery.data.installCount)}</dd>
-                          </div>
-                        )}
-                        {detailQuery.data.ratingAverage !== null && (
-                          <div>
-                            <dt>市场评分</dt>
-                            <dd>{detailQuery.data.ratingAverage} / 5</dd>
-                          </div>
-                        )}
-                        {detailQuery.data.isValidated !== null && (
-                          <div>
-                            <dt>验证状态</dt>
-                            <dd>{detailQuery.data.isValidated ? "已验证" : "未验证"}</dd>
-                          </div>
-                        )}
-                        {detailQuery.data.github?.stars !== null &&
-                          detailQuery.data.github?.stars !== undefined && (
-                            <div>
-                              <dt>GitHub Star</dt>
-                              <dd>{formatMarketCount(detailQuery.data.github.stars)}</dd>
-                            </div>
-                          )}
-                        {detailQuery.data.github?.language && (
-                          <div>
-                            <dt>主要语言</dt>
-                            <dd>{detailQuery.data.github.language}</dd>
-                          </div>
-                        )}
-                        {detailQuery.data.github?.license && (
-                          <div>
-                            <dt>许可证</dt>
-                            <dd>{detailQuery.data.github.license}</dd>
-                          </div>
-                        )}
-                        {formatMarketDate(detailQuery.data.updatedAt) && (
-                          <div>
-                            <dt>更新时间</dt>
-                            <dd>{formatMarketDate(detailQuery.data.updatedAt)}</dd>
-                          </div>
-                        )}
-                        {detailQuery.data.version && (
-                          <div>
-                            <dt>版本</dt>
-                            <dd>{detailQuery.data.version}</dd>
-                          </div>
-                        )}
-                      </dl>
-                      {(safeMarketUrl(detailQuery.data.github?.url) ||
-                        safeMarketUrl(detailQuery.data.homepage)) && (
-                        <div className="mcp-market-detail__links">
-                          {safeMarketUrl(detailQuery.data.github?.url) && (
-                            <a
-                              href={safeMarketUrl(detailQuery.data.github?.url) ?? undefined}
-                              target="_blank"
-                              rel="noreferrer noopener"
-                            >
-                              GitHub
-                              <ExternalLink size={12} aria-hidden="true" />
-                            </a>
-                          )}
-                          {safeMarketUrl(detailQuery.data.homepage) &&
-                            safeMarketUrl(detailQuery.data.homepage) !==
-                              safeMarketUrl(detailQuery.data.github?.url) && (
-                              <a
-                                href={safeMarketUrl(detailQuery.data.homepage) ?? undefined}
-                                target="_blank"
-                                rel="noreferrer noopener"
-                              >
-                                <ExternalLink size={15} aria-hidden="true" />
-                                项目主页
-                              </a>
-                            )}
-                        </div>
-                      )}
-                      {(detailQuery.data.overview?.readme ||
-                        detailQuery.data.overview?.summary) && (
-                        <div className="mcp-market-detail__overview">
-                          <h3>服务介绍</h3>
-                          <MarkdownPreview
-                            content={
-                              detailQuery.data.overview.readme ||
-                              detailQuery.data.overview.summary ||
-                              ""
-                            }
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </ScrollArea.Viewport>
-                  <ScrollArea.Scrollbar orientation="vertical" className="mcp-market__scrollbar">
-                    <ScrollArea.Thumb className="mcp-market__scroll-thumb" />
-                  </ScrollArea.Scrollbar>
-                </ScrollArea.Root>
-                <aside className="mcp-market-detail__install" aria-label="安装服务">
-                  <span className="mcp-market-detail__install-icon">
-                    <Server size={22} aria-hidden="true" />
-                  </span>
-                  <h3>安装 MCP 服务</h3>
-                  <p>安装流程将在后续阶段接入；届时可在服务管理中配置连接参数与凭据。</p>
-                  <Button
-                    className="settings-action settings-action--primary"
-                    onClick={() =>
-                      setInstallNotice("安装功能正在接入，当前未修改任何本机配置。")
-                    }
-                  >
-                    <Download size={15} aria-hidden="true" />
-                    安装服务
-                  </Button>
-                  {installNotice && (
-                    <p className="mcp-market-detail__install-notice" role="status">
-                      {installNotice}
-                    </p>
-                  )}
-                </aside>
-              </div>
+              <MarketDetailView
+                detail={detailQuery.data}
+                installNotice={installNotice}
+                onInstall={() =>
+                  setInstallNotice("安装功能正在接入，当前未修改任何本机配置。")
+                }
+              />
             )}
             <div className="dialog-actions">
               <Dialog.Close asChild>

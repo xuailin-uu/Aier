@@ -2,7 +2,7 @@
 
 ## 范围与来源
 
-入口为「设置 → AI → MCP 市场」，路由 `/settings/ai/mcp-market`。进入页面后立即按页获取，支持关键词搜索、实际分类筛选和按 identifier 查看详情；页面不再提供“重试认证”“获取服务”或“获取全部”按钮。市场用于服务发现；市场返回的 tools/schema 不进入应用 IPC 契约，也不用于执行工具。实际工具及参数必须在连接对应 MCP 服务后通过 `tools/list` 获取，本切片不启动或安装市场内的服务。
+入口为「设置 → AI → MCP 市场」，路由 `/settings/ai/mcp-market`。进入页面后立即按页获取，支持关键词搜索、实际分类筛选和按 identifier 查看详情；页面不再提供“重试认证”“获取服务”或“获取全部”按钮。市场用于服务发现；详情页通过有界、只读的 IPC 契约预览市场返回的 versions、tools、prompts、resources 及 Schema，但这些发现数据不用于执行工具。实际能力及参数仍以连接对应 MCP 服务后返回的 `tools/list`、`prompts/list` 和 `resources/list` 为准，本切片不启动或安装市场内的服务。
 
 MCP 市场依赖 Windows Tauri/Rust 后端。单独运行 `pnpm dev` 只提供 Vite 页面预览，页面会立即提示改用 Windows CMD 中的 `pnpm tauri:dev`，不会把缺少 IPC 后端显示成持续加载。
 
@@ -28,6 +28,8 @@ Rust 复用 `UserDataProtector`，只在内存中保存当前 Windows 用户 DPA
 - `page >= 1`，`page-size` 为 1–40。Windows 原生请求实测服务端对 50、51、100 均返回 `maximum: 40` 校验错误；页面与 Rust 使用同一上限。普通分页按响应的 `currentPage`、`totalPages`、`totalCount` 驱动；包括每页 1 项时的大页数。响应的页码、每页数量、总页数、分类匹配及必要字段均在 Rust 校验。
 - 市场当前返回 `categories: string[]`，没有独立中文显示名，因此分类文字与标识使用同一原值，保持大小写、空格和连字符；不硬编码 65 个分类，也不合并相似名字。分类响应最多接受 512 项。
 - 保留 identifier、name、description、category、connectionType、ratingAverage、installCount。缺失评分/安装量不伪造为零；连接类型保留市场原值，如 local、hybrid。
+- 单个详情最多接纳 512 个 Skill、512 个提示词和 512 个资源；名称、说明、URI、MIME 类型均有长度上限，名称和 URI 在各自列表内必须唯一。单份输入/输出 Schema 序列化后最多 1 MiB、嵌套深度最多 32；市场声明的能力数量与实际详情数组不一致时拒绝响应。
+- 版本历史最多接纳 512 项，版本号必须唯一，并且非空历史必须且只能标记一个与详情当前版本一致的最新版本；未知版本元数据不进入 IPC。详情页以版本、验证状态、发布时间三列表格展示，最新项使用语义标记。
 - 最多接纳 4 个市场操作，普通 HTTP 查询可以并发；重复 ownerId 拒绝。注册和 token 刷新使用单航班锁，最多排队 30 秒；DPAPI 操作复用全应用已有 4 个阻塞槽位。
 - 应用级客户端每个主机最多保留 2 个空闲连接，空闲连接保留 90 秒，TCP keepalive 为 30 秒；连接超时 5 秒，单个 HTTP 请求超时 15 秒，响应体最多 16 MiB（认证响应最多 1 MiB）。
 - 首屏分类和服务列表复用同一次市场响应。页面保留 5 分钟新鲜缓存、10 分钟闲置缓存（仍限制 8 项闲置数据），并在当前页成功后预取下一页；切换筛选时取消不再使用的预取，翻页已激活的请求继续复用。缓存数据后台刷新时保持可见，不重复展示整块加载提示。公网请求自身受 DNS、TLS、服务端和链路影响，不能硬性保证 0.5 秒。
@@ -41,7 +43,7 @@ Rust 复用 `UserDataProtector`，只在内存中保存当前 Windows 用户 DPA
 
 ## 组件复用
 
-沿用模型池的标题、左右分栏、筛选面板和结果区样式。按钮、卡片、分页复用项目 Element 组件；分类使用现有 Radix ToggleGroup 与官方 ScrollArea，弹窗使用 Radix Dialog 与统一底部操作区，Markdown 复用已有预览组件，图标来自 Lucide。
+沿用模型池的标题、左右分栏、筛选面板和结果区样式。按钮、卡片、分页复用项目 Element 组件；分类和详情内的“文档 / JSON”切换使用现有 Radix ToggleGroup，详情卡片使用 Radix Collapsible，版本历史复用已有 shadcn Table，滚动区使用 Radix ScrollArea，弹窗使用 Radix Dialog 与统一底部操作区，Markdown 复用已有预览组件，图标来自 Lucide。详情主体固定为“概览 / 服务器特性 / 项目信息 / 版本信息”四个标签；服务器特性按 Skill、提示词、资源从上到下展示，并为无数据列表提供统一空状态。
 
 已检索 Element React、shadcn/ui、Kibo UI、Chánh Đại Components 和 AI SDK Elements。Element React 1.4.34 的 Input 仍使用 string refs，不兼容当前 React 19；文本搜索和每页数量使用项目已安装的 Ant Design Input/InputNumber，没有自制输入、分页、卡片或弹窗基础控件，也未新增项目依赖。新增样式限定于 MCP 市场及详情弹窗边界，并映射现有语义令牌。
 
@@ -57,7 +59,7 @@ Rust 复用 `UserDataProtector`，只在内存中保存当前 Windows 用户 DPA
 | 关键词 playwright，每页 1 | 成功；500 项，500 页，返回 1 项 |
 | microsoft-playwright-mcp 详情 | 未通过；返回 invalid_token，执行官方 auth refresh 后重试仍被拒绝；适配层报告 auth_required |
 
-上述为早期接入记录。21:04 的复测已定位并修复详情认证问题：列表端点要求 M2M bearer token，公开详情端点不要求认证且拒绝该 token；现在详情请求不带 Authorization，不注册设备或刷新列表令牌。详情成功分支已通过真实接口验证，返回的 tools/schema 仍不进入 IPC 契约。未连接或运行任何市场 MCP 工具。
+上述为早期接入记录。21:04 的复测已定位并修复详情认证问题：列表端点要求 M2M bearer token，公开详情端点不要求认证且拒绝该 token；现在详情请求不带 Authorization，不注册设备或刷新列表令牌。详情成功分支已通过真实接口验证；当前只将经过数量、长度、大小、深度和唯一性校验的能力预览映射进 IPC，不传递部署选项或未知市场元数据，也未连接或运行任何市场 MCP 工具。
 
 重复直接请求验证（脚本仅输出脱敏 JSON 摘要，任一检查失败时退出码为 1）：
 
@@ -150,7 +152,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --features 
 ```
 
 - 先前 CLI 接入阶段的前端全量回归：392 通过，0 失败；本次直接 HTTP 修改后，市场取消逻辑 3 项和 TypeScript 检查重新通过。
-- Rust 市场测试：17 通过，0 失败；覆盖 API URL 编码、JWT 签名、注册响应契约、分类/分页边界、全量去重、连接/token 复用、有限重试、持续认证失败、半途失败、取消与迟到请求、容量和退出门禁、详情标识及工具契约隔离。
+- Rust 市场测试覆盖 API URL 编码、JWT 签名、注册响应契约、分类/分页边界、全量去重、连接/token 复用、有限重试、持续认证失败、半途失败、取消与迟到请求、容量和退出门禁，以及详情能力导出、计数一致性、唯一性和 Schema 深度边界。
 - TypeScript、前端构建、Windows 目标编译及 Windows 目标 Clippy 通过。Vite 有大于 500 kB 的分块提示，不是构建错误。
 - 先前接入阶段的 Windows `cargo check --all-targets` 通过；`cargo clippy --all-targets -D warnings` 被未修改的 AI 测试代码中 3 个已有告警阻断（`agent.rs` 1 个、`chat.rs` 2 个）。
 - Linux Clippy 曾报告已有 `src-tauri/src/modules/port_processes/service.rs:106` 的 `default_constructed_unit_structs`，未修改无关模块；本任务新增的 Clippy 问题已修复，Windows 目标 `-D warnings` 通过。

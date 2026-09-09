@@ -321,12 +321,12 @@ impl McpMarketService {
                 .await?;
             let detail: McpMarketDetail =
                 serde_json::from_value(value).map_err(|_| invalid_response())?;
-            validate_item(&detail.service)?;
+            detail.validate()?;
             if detail.service.identifier != request.identifier {
                 return Err(invalid_response());
             }
-            // Market tools and schema metadata are deliberately absent from the IPC contract.
-            // Actual tool definitions must come from the selected server's MCP tools/list.
+            // Market capability metadata is discovery-only. Runtime execution still uses the
+            // connected server's authoritative tools/list, prompts/list and resources/list.
             Ok(detail)
         }
         .await;

@@ -1100,12 +1100,20 @@ export type McpMarketDetail_Deserialize = {
 	version: string | null,
 	homepage: string | null,
 	overview: McpMarketOverview | null,
+	versions?: McpMarketVersion[],
+	tools?: McpMarketSkill[],
+	prompts?: McpMarketPrompt[],
+	resources?: McpMarketResource[],
 } & McpMarketItem_Deserialize;
 
 export type McpMarketDetail_Serialize = {
 	version: string | null,
 	homepage: string | null,
 	overview: McpMarketOverview | null,
+	versions: McpMarketVersion[],
+	tools: McpMarketSkill[],
+	prompts: McpMarketPrompt[],
+	resources: McpMarketResource[],
 } & McpMarketItem_Serialize;
 
 export type McpMarketGithub = {
@@ -1155,6 +1163,8 @@ export type McpMarketItem_Serialize = {
 	promptsCount: number | null,
 };
 
+export type McpMarketJsonValue = null | boolean | number | null | string | McpMarketJsonValue[] | { [key in string]: McpMarketJsonValue };
+
 export type McpMarketOverview = {
 	summary: string | null,
 	readme: string | null,
@@ -1180,6 +1190,25 @@ export type McpMarketPage_Serialize = {
 	pageSize: number,
 };
 
+export type McpMarketPrompt = {
+	name: string,
+	description: string | null,
+	arguments?: McpMarketPromptArgument[],
+};
+
+export type McpMarketPromptArgument = {
+	name: string,
+	description: string | null,
+	required?: boolean,
+};
+
+export type McpMarketResource = {
+	uri: string,
+	name: string | null,
+	description: string | null,
+	mimeType: string | null,
+};
+
 export type McpMarketSearchRequest = {
 	ownerId: string,
 	category: string | null,
@@ -1190,9 +1219,23 @@ export type McpMarketSearchRequest = {
 	order: McpMarketSortOrder | null,
 };
 
+export type McpMarketSkill = {
+	name: string,
+	description: string | null,
+	inputSchema: McpMarketJsonValue | null,
+	outputSchema: McpMarketJsonValue | null,
+};
+
 export type McpMarketSort = "installCount" | "isValidated" | "stars" | "updatedAt";
 
 export type McpMarketSortOrder = "asc" | "desc";
+
+export type McpMarketVersion = {
+	version: string,
+	isLatest: boolean,
+	isValidated: boolean,
+	createdAt: string,
+};
 
 export type MoveAiChatConversationRequest = {
 	conversationId: string,
