@@ -43,7 +43,7 @@ Rust 复用 `UserDataProtector`，只在内存中保存当前 Windows 用户 DPA
 
 ## 组件复用
 
-沿用模型池的标题、左右分栏、筛选面板和结果区样式。按钮、卡片、分页复用项目 Element 组件；分类和详情内的“文档 / JSON”切换使用现有 Radix ToggleGroup，详情卡片使用 Radix Collapsible，版本历史复用已有 shadcn Table，滚动区使用 Radix ScrollArea，弹窗使用 Radix Dialog 与统一底部操作区，Markdown 复用已有预览组件，图标来自 Lucide。详情主体固定为“概览 / 服务器特性 / 项目信息 / 版本信息”四个标签；服务器特性按 Skill、提示词、资源从上到下展示，并为无数据列表提供统一空状态。
+沿用模型池的标题、左右分栏、筛选面板和结果区样式。按钮、卡片、分页复用项目 Element 组件；分类和详情内的“文档 / JSON”切换使用现有 Radix ToggleGroup，详情卡片使用 Radix Collapsible，版本历史复用已有 shadcn Table，滚动区使用 Radix ScrollArea，弹窗使用 Radix Dialog 与统一底部操作区，Markdown 复用已有预览组件，图标来自 Lucide。详情主体固定为“概览 / 服务器特性 / 版本信息”三个标签；服务器特性按 Skill、提示词、资源从上到下展示，并为无数据列表提供统一空状态。
 
 已检索 Element React、shadcn/ui、Kibo UI、Chánh Đại Components 和 AI SDK Elements。Element React 1.4.34 的 Input 仍使用 string refs，不兼容当前 React 19；文本搜索和每页数量使用项目已安装的 Ant Design Input/InputNumber，没有自制输入、分页、卡片或弹窗基础控件，也未新增项目依赖。新增样式限定于 MCP 市场及详情弹窗边界，并映射现有语义令牌。
 

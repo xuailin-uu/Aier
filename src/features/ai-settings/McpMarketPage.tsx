@@ -34,13 +34,11 @@ import {
   Cloud,
   Code2,
   Download,
-  ExternalLink,
   Files,
   Hammer,
   History,
   Inbox,
   Laptop,
-  Link2,
   ListChecks,
   LoaderCircle,
   MessageSquareQuote,
@@ -508,10 +506,6 @@ function MarketDetailView({
   const installs = formatMarketCount(detail.installCount);
   const stars = formatMarketCount(detail.github?.stars);
   const serviceType = marketServiceTypeLabel(detail.connectionType);
-  const repositoryUrl = safeMarketUrl(detail.github?.url);
-  const homepageUrl = safeMarketUrl(detail.homepage);
-  const homepageIsDistinct = homepageUrl && homepageUrl !== repositoryUrl;
-  const projectLinkCount = Number(Boolean(repositoryUrl)) + Number(Boolean(homepageIsDistinct));
   const capabilityTotal = detail.tools.length + detail.prompts.length + detail.resources.length;
 
   return (
@@ -610,13 +604,6 @@ function MarketDetailView({
                 <span className="mcp-market-detail__tab-count">{formatMarketCount(capabilityTotal)}</span>
               )}
             </Tabs.Trigger>
-            <Tabs.Trigger className="mcp-market-detail__tab" value="project">
-              <Link2 size={15} aria-hidden="true" />
-              项目信息
-              {projectLinkCount > 0 && (
-                <span className="mcp-market-detail__tab-count">{projectLinkCount}</span>
-              )}
-            </Tabs.Trigger>
             <Tabs.Trigger className="mcp-market-detail__tab" value="versions">
               <History size={15} aria-hidden="true" />
               版本信息
@@ -667,96 +654,6 @@ function MarketDetailView({
               getKey={(resource) => resource.uri}
               renderItem={(resource) => <MarketResourceDetail resource={resource} />}
             />
-          </MarketDetailTabPanel>
-
-          <MarketDetailTabPanel value="project">
-            <section className="mcp-market-detail__section">
-              <h3>市场信息</h3>
-              <dl className="mcp-market-detail__metadata">
-                <div>
-                  <dt>分类</dt>
-                  <dd>{marketCategoryLabel(detail.category)}</dd>
-                </div>
-                {serviceType && (
-                  <div>
-                    <dt>服务类型</dt>
-                    <dd>{serviceType}服务</dd>
-                  </div>
-                )}
-                {detail.installCount !== null && (
-                  <div>
-                    <dt>安装量</dt>
-                    <dd>{formatMarketCount(detail.installCount)}</dd>
-                  </div>
-                )}
-                {detail.ratingAverage !== null && (
-                  <div>
-                    <dt>市场评分</dt>
-                    <dd>{detail.ratingAverage} / 5</dd>
-                  </div>
-                )}
-                {detail.isValidated !== null && (
-                  <div>
-                    <dt>验证状态</dt>
-                    <dd>{detail.isValidated ? "已验证" : "未验证"}</dd>
-                  </div>
-                )}
-                {detail.github?.stars !== null && detail.github?.stars !== undefined && (
-                  <div>
-                    <dt>GitHub Star</dt>
-                    <dd>{formatMarketCount(detail.github.stars)}</dd>
-                  </div>
-                )}
-              </dl>
-            </section>
-            <section className="mcp-market-detail__section">
-              <h3>项目资料</h3>
-              <dl className="mcp-market-detail__metadata">
-                <div>
-                  <dt>服务标识</dt>
-                  <dd title={detail.identifier}>{detail.identifier}</dd>
-                </div>
-                {detail.author && (
-                  <div>
-                    <dt>作者</dt>
-                    <dd title={detail.author}>{detail.author}</dd>
-                  </div>
-                )}
-                {detail.github?.language && (
-                  <div>
-                    <dt>主要语言</dt>
-                    <dd>{detail.github.language}</dd>
-                  </div>
-                )}
-                {detail.github?.license && (
-                  <div>
-                    <dt>许可证</dt>
-                    <dd>{detail.github.license}</dd>
-                  </div>
-                )}
-              </dl>
-            </section>
-            <section className="mcp-market-detail__section">
-              <h3>项目地址</h3>
-              {projectLinkCount > 0 ? (
-                <div className="mcp-market-detail__links">
-                  {repositoryUrl && (
-                    <a href={repositoryUrl} target="_blank" rel="noreferrer noopener">
-                      GitHub
-                      <ExternalLink size={12} aria-hidden="true" />
-                    </a>
-                  )}
-                  {homepageIsDistinct && (
-                    <a href={homepageUrl ?? undefined} target="_blank" rel="noreferrer noopener">
-                      项目主页
-                      <ExternalLink size={12} aria-hidden="true" />
-                    </a>
-                  )}
-                </div>
-              ) : (
-                <p className="mcp-market-detail__empty">暂无可用的项目地址。</p>
-              )}
-            </section>
           </MarketDetailTabPanel>
 
           <MarketDetailTabPanel value="versions">
