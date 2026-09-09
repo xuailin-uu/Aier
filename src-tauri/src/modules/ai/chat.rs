@@ -26,6 +26,7 @@ use crate::modules::ai::service::{
     AiChatRequestMessage, AiChatRequestPart, AiImageGenerationRequest, AiImageGenerationResult,
     AiImageInput, AiService, AiStreamResult, AiStreamUsage,
 };
+use crate::modules::mcp_plugins::McpPluginService;
 use crate::modules::web_search::WebSearchService;
 use crate::modules::web_search::domain::{
     WebSearchOutput, WebSearchProviderKind, WebSearchSource, WebSourceParseStatus,
@@ -530,6 +531,8 @@ pub struct StartAiChatGenerationRequest {
     #[serde(default)]
     pub extra_body_selections: Vec<ExtraBodySelection>,
     #[serde(default)]
+    pub mcp_plugin_ids: Vec<String>,
+    #[serde(default)]
     pub image_generation_options: Option<AiImageGenerationOptions>,
 }
 
@@ -701,6 +704,7 @@ pub struct AiChatService {
 }
 
 struct AiChatInner {
+    mcp_plugins: Option<McpPluginService>,
     shutting_down: AtomicBool,
     pool: Option<SqlitePool>,
     attachment_root: PathBuf,
@@ -724,6 +728,7 @@ struct ActiveChatTask {
     delivered_bytes: Arc<AtomicUsize>,
     event_lock: Arc<Mutex<()>>,
     extra_body_selections: Arc<Vec<ExtraBodySelection>>,
+    mcp_plugin_ids: Arc<Vec<String>>,
     web_search_query: Option<String>,
     image_generation_options: AiImageGenerationOptions,
     generation_kind: AiChatGenerationKind,
@@ -778,9 +783,11 @@ impl AiChatService {
         app_data: &Path,
         tasks: TaskRegistry,
         blocking_slots: Arc<Semaphore>,
+        mcp_plugins: Option<McpPluginService>,
     ) -> Self {
         Self {
             inner: Arc::new(AiChatInner {
+                mcp_plugins,
                 shutting_down: AtomicBool::new(false),
                 pool: persistence.pool_handle(),
                 attachment_root: app_data.join("ai-chat-attachments"),
@@ -1795,6 +1802,29 @@ impl AiChatService {
         request: StartAiChatGenerationRequest,
         channel: Channel<AiChatStreamEvent>,
     ) -> AppResult<AiChatTask> {
+        crate::modules::mcp_plugins::validate_agent_plugin_ids(&request.mcp_plugin_ids)?;
+        if !request.mcp_plugin_ids.is_empty() {
+            if request.context_compression || request.generation_kind != AiChatGenerationKind::Chat
+            {
+                return Err(AppErrorDto::new(
+                    "ai.agent_invalid_request",
+                    "MCP 工具仅用于 Agent 文本对话",
+                ));
+            }
+            let conversation = self.conversation(&request.conversation_id).await?;
+            if !conversation.agent_mode {
+                return Err(AppErrorDto::new(
+                    "ai.agent_invalid_request",
+                    "请先切换到 Agent 模式再使用 MCP 工具",
+                ));
+            }
+            self.inner
+                .mcp_plugins
+                .as_ref()
+                .ok_or_else(|| AppErrorDto::new("mcp_plugin.unavailable", "MCP 服务尚未初始化"))?
+                .validate_agent_selection(&request.mcp_plugin_ids)
+                .await?;
+        }
         if request.generation_kind == AiChatGenerationKind::Translation {
             return Err(AppErrorDto::new(
                 "ai.translation_invalid_request",
@@ -2019,6 +2049,7 @@ impl AiChatService {
             delivered_bytes: Arc::new(AtomicUsize::new(0)),
             event_lock: Arc::new(Mutex::new(())),
             extra_body_selections: Arc::new(request.extra_body_selections.clone()),
+            mcp_plugin_ids: Arc::new(request.mcp_plugin_ids.clone()),
             web_search_query,
             image_generation_options,
             generation_kind: request.generation_kind,
@@ -3149,6 +3180,8 @@ impl AiChatService {
                             .map(|item| item.request.clone())
                             .collect::<Vec<_>>(),
                         selections: active.extra_body_selections.as_slice(),
+                        mcp_plugins: self.inner.mcp_plugins.clone(),
+                        mcp_plugin_ids: active.mcp_plugin_ids.as_slice(),
                         cancellation: &active.cancellation,
                         control: active.agent_control.subscribe(),
                         blocking_slots: self.inner.blocking_slots.clone(),
@@ -5483,6 +5516,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
@@ -5703,6 +5737,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
@@ -5728,6 +5763,7 @@ mod tests {
                     generation_kind: AiChatGenerationKind::ImageGeneration,
                     context_compression: false,
                     extra_body_selections: Vec::new(),
+                    mcp_plugin_ids: Vec::new(),
                     image_generation_options: Some(AiImageGenerationOptions {
                         count: EXPECTED_REQUESTS as u8,
                         ..AiImageGenerationOptions::default()
@@ -5807,6 +5843,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
@@ -5826,6 +5863,7 @@ mod tests {
             generation_kind: AiChatGenerationKind::ImageGeneration,
             context_compression: false,
             extra_body_selections: Vec::new(),
+            mcp_plugin_ids: Vec::new(),
             image_generation_options: Some(AiImageGenerationOptions::default()),
         };
         let (user, assistant) = service
@@ -5855,6 +5893,7 @@ mod tests {
             delivered_bytes: Arc::new(AtomicUsize::new(0)),
             event_lock: Arc::new(Mutex::new(())),
             extra_body_selections: Arc::new(Vec::new()),
+            mcp_plugin_ids: Arc::new(Vec::new()),
             web_search_query: None,
             image_generation_options: AiImageGenerationOptions::default(),
             generation_kind: AiChatGenerationKind::ImageGeneration,
@@ -6050,6 +6089,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
@@ -6342,6 +6382,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         let mut conversations = Vec::new();
         for title in ["会话一", "会话二", "会话三"] {
@@ -6449,6 +6490,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         service.recover_interrupted().await.expect("recover");
         let group = service
@@ -6519,6 +6561,7 @@ mod tests {
                 generation_kind: AiChatGenerationKind::Chat,
                 context_compression: false,
                 extra_body_selections: Vec::new(),
+                mcp_plugin_ids: Vec::new(),
                 image_generation_options: None,
             })
             .await
@@ -6534,6 +6577,7 @@ mod tests {
                     generation_kind: AiChatGenerationKind::Chat,
                     context_compression: false,
                     extra_body_selections: Vec::new(),
+                    mcp_plugin_ids: Vec::new(),
                     image_generation_options: None,
                 },
                 &selected,
@@ -6585,6 +6629,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
@@ -6614,6 +6659,7 @@ mod tests {
             generation_kind: AiChatGenerationKind::Chat,
             context_compression: false,
             extra_body_selections: Vec::new(),
+            mcp_plugin_ids: Vec::new(),
             image_generation_options: None,
         };
         let selected = service
@@ -6651,6 +6697,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
@@ -6723,6 +6770,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
@@ -6810,6 +6858,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
@@ -6874,6 +6923,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
@@ -7005,6 +7055,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
@@ -7056,6 +7107,7 @@ mod tests {
             delivered_bytes: Arc::new(AtomicUsize::new(0)),
             event_lock: Arc::new(Mutex::new(())),
             extra_body_selections: Arc::new(Vec::new()),
+            mcp_plugin_ids: Arc::new(Vec::new()),
             web_search_query: None,
             image_generation_options: AiImageGenerationOptions::default(),
             generation_kind: AiChatGenerationKind::Chat,
@@ -7161,6 +7213,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
@@ -7185,6 +7238,7 @@ mod tests {
                     generation_kind: AiChatGenerationKind::Chat,
                     context_compression: false,
                     extra_body_selections: Vec::new(),
+                    mcp_plugin_ids: Vec::new(),
                     image_generation_options: None,
                 },
                 channel,
@@ -7287,6 +7341,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
@@ -7314,6 +7369,7 @@ mod tests {
                     generation_kind: AiChatGenerationKind::Chat,
                     context_compression: false,
                     extra_body_selections: Vec::new(),
+                    mcp_plugin_ids: Vec::new(),
                     image_generation_options: None,
                 },
                 channel,
@@ -7345,6 +7401,7 @@ mod tests {
             directory.path(),
             TaskRegistry::default(),
             Arc::new(Semaphore::new(4)),
+            None,
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {

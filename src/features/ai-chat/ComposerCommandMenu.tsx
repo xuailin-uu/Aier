@@ -1,5 +1,5 @@
 import { Command } from "cmdk";
-import { BookOpenText, FileArchive, Globe2, ImagePlus, Languages } from "lucide-react";
+import { BookOpenText, FileArchive, Globe2, ImagePlus, Languages, Plug } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Popover, PopoverAnchor, PopoverContent } from "../../components/ui";
@@ -20,6 +20,8 @@ type ComposerCommandMenuProps = {
 
 export function ComposerCommandIcon({ id }: { id: ComposerCommandId }) {
   switch (id) {
+    case "mcp":
+      return <Plug aria-hidden="true" size={18} />;
     case "contextCompression":
       return <FileArchive aria-hidden="true" size={18} />;
     case "webSearch":

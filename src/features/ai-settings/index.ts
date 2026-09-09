@@ -6,4 +6,5 @@ export { WebSearchSettingsPage } from "./WebSearchSettingsPage";
 export { TranslationSettingsPage } from "./TranslationSettingsPage";
 export { McpMarketPage } from "./McpMarketPage";
 export { McpPluginsPage } from "./McpPluginsPage";
+export { McpPicker } from "./McpPicker";
 export { createMcpMarketPreauthentication } from "./preload";

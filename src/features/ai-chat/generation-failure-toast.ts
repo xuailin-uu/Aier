@@ -26,6 +26,20 @@ const failureTitles: Readonly<Record<string, string>> = {
   "ai.agent_busy": "Agent 任务已达到并发上限",
   "ai.agent_step_limit": "Agent 已达到执行步数上限",
   "ai.agent_tool_not_allowed": "Agent 工具未注册",
+  "mcp_plugin.disabled": "所选 MCP 服务已关闭",
+  "mcp_plugin.not_found": "所选 MCP 服务已卸载",
+  "mcp_plugin.unavailable": "MCP 服务尚未就绪",
+  "mcp_plugin.operation_busy": "MCP 服务正在使用中",
+  "mcp_plugin.connection_failed": "MCP 服务连接失败",
+  "mcp_plugin.connection_timeout": "MCP 服务连接超时",
+  "mcp_plugin.auth_required": "MCP 服务需要授权",
+  "mcp_plugin.tool_discovery_failed": "MCP 工具列表读取失败",
+  "mcp_plugin.tool_schema_invalid": "MCP 工具参数定义无效",
+  "mcp_plugin.tool_limit": "MCP 工具数量超过上限",
+  "mcp_plugin.no_tools": "MCP 服务没有可调用工具",
+  "mcp_plugin.cleanup_timeout": "MCP 服务退出超时",
+  "mcp_plugin.cleanup_failed": "MCP 服务资源回收失败",
+  "mcp_plugin.process_cleanup_failed": "MCP 服务进程回收失败",
   "ai.authentication_failed": "模型鉴权失败",
   "ai.background_request_deferred": "模型服务繁忙",
   "ai.client_unavailable": "模型服务尚未就绪",
@@ -45,6 +59,7 @@ const failureTitles: Readonly<Record<string, string>> = {
 };
 
 function fallbackFailureTitle(code: string): string {
+  if (code.startsWith("mcp_plugin.")) return "MCP 服务调用失败";
   if (code.startsWith("web_search.")) return "联网搜索失败";
   if (code.includes("context_compression")) return "对话上下文处理失败";
   return "AI 回复生成失败";

@@ -70,7 +70,7 @@ describe("输入面板工具按钮样式", () => {
   });
 
   it("提示词面板匹配完整输入面板宽度", () => {
-    expect(aiChatPageSource).toContain("matchComposerWidth={surfacePromptPickerOpen}");
+    expect(aiChatPageSource).toContain("matchComposerWidth={surfacePromptPickerOpen || surfaceMcpPickerOpen}");
     expect(commandMenuSource).toContain("ai-chat-command-menu--composer-width");
     expect(appStyles).toMatch(
       /\.ai-chat-command-menu--composer-width \{\s*width: calc\(var\(--radix-popover-trigger-width\) \+ var\(--space-4\) \+ 2px\);\s*margin-left: calc\(0px - var\(--space-2\) - 1px\);\s*\}/,

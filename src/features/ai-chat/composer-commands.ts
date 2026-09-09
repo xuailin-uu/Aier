@@ -1,6 +1,7 @@
 export type ComposerCommandId =
   | "contextCompression"
   | "imageGeneration"
+  | "mcp"
   | "promptLibrary"
   | "translation"
   | "webSearch";
@@ -17,6 +18,16 @@ export type ComposerCommand = {
 };
 
 export const composerCommands: readonly ComposerCommand[] = [
+  {
+    id: "mcp",
+    trigger: "mcp",
+    label: "MCP 服务",
+    description: "选择已安装的 MCP 服务，并管理启用状态",
+    keywords: ["mcp", "插件", "服务", "工具"],
+    generationKind: "chat",
+    allowsAttachments: true,
+    promptPlaceholder: "输入消息…",
+  },
   {
     id: "contextCompression",
     trigger: "压缩",

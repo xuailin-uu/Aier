@@ -7,3 +7,4 @@ mod runtime;
 mod service;
 
 pub use service::McpPluginService;
+pub(crate) use service::agent::{AgentMcpSession, validate_agent_plugin_ids};

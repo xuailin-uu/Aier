@@ -64,6 +64,8 @@ pub struct AiInvocationService {
 pub type AiService = AiInvocationService;
 
 pub(super) struct AgentInvocation<'a> {
+    pub mcp_plugins: Option<crate::modules::mcp_plugins::McpPluginService>,
+    pub mcp_plugin_ids: &'a [String],
     pub model_id: &'a str,
     pub messages: &'a [AiChatRequestMessage],
     pub selections: &'a [ExtraBodySelection],
@@ -779,6 +781,8 @@ impl AiInvocationService {
         E: FnMut(super::agent::AgentEvent) -> AppResult<()> + Send,
     {
         let AgentInvocation {
+            mcp_plugins,
+            mcp_plugin_ids,
             model_id,
             messages,
             selections,
@@ -835,6 +839,18 @@ impl AiInvocationService {
                 parameters.remove(key);
             }
         }
+        let mut mcp_session = if mcp_plugin_ids.is_empty() {
+            None
+        } else {
+            let service = mcp_plugins
+                .ok_or_else(|| AppErrorDto::new("mcp_plugin.unavailable", "MCP 服务尚未初始化"))?;
+            Some(
+                service
+                    .open_agent_session(mcp_plugin_ids, blocking_slots.clone(), cancellation)
+                    .await?,
+            )
+        };
+        let result = async {
         let configuration = json!({
             "model": model.model_id,
             "baseUrl": credentials.provider.base_url,
@@ -842,6 +858,7 @@ impl AiInvocationService {
             "format": credentials.provider.api_format,
             "parameters": body,
             "contextLimit": model.config.context_window.unwrap_or(128_000),
+            "mcpTools": mcp_session.as_ref().map(|session| session.tools()).unwrap_or(&[]),
             "messages": messages.iter().map(|message| render_chat_request_message(AiApiFormat::ChatCompletions, message)).collect::<AppResult<Vec<_>>>()?,
         });
         // Never log configuration; credentials travel only over the inherited stdin pipe.
@@ -856,15 +873,21 @@ impl AiInvocationService {
                 "Agent 请求超过 64MB 上限",
             ));
         }
-        let (text, usage) = super::agent::stream(
+        super::agent::stream(
             encoded,
             cancellation,
             control,
             blocking_slots,
+            mcp_session.as_ref(),
             on_delta,
             on_event,
         )
-        .await?;
+        .await
+        }.await;
+        if let Some(session) = mcp_session.as_mut() {
+            session.close().await?;
+        }
+        let (text, usage) = result?;
         Ok(AiStreamResult {
             model,
             text,

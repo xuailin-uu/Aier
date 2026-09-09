@@ -7,6 +7,11 @@ import {
 } from "./composer-commands";
 
 describe("composer commands", () => {
+  it("finds the installed MCP service picker from /mcp", () => {
+    expect(composerCommandQuery("/MCP")).toBe("mcp");
+    expect(matchingComposerCommands("mcp").map((command) => command.id)).toEqual(["mcp"]);
+    expect(composerCommandQuery("/mcp question")).toBeNull();
+  });
   it("opens only for a slash-prefixed command fragment", () => {
     expect(composerCommandQuery("/")).toBe("");
     expect(composerCommandQuery("/生")).toBe("生");

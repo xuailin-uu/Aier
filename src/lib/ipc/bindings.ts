@@ -2076,6 +2076,7 @@ export type StartAiChatGenerationRequest = {
 	generationKind?: AiChatGenerationKind,
 	contextCompression?: boolean,
 	extraBodySelections?: ExtraBodySelection[],
+	mcpPluginIds?: string[],
 	imageGenerationOptions?: AiImageGenerationOptions | null,
 };
 

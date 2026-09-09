@@ -12,7 +12,7 @@ Agent 消息明确分为任务执行和最终结果。执行中只保留一个�
 
 任务执行中在思考链路上方显示“已处理 {n分钟n秒}”，耗时文字正下方通过 `--border-subtle` 显示浅灰分割线并随主题适配。耗时包含启动和暂停等待，按实际时间差每秒局部刷新，完成、失败、取消或组件卸载时清理定时器；重新生成从本轮重新计时。任务成功后执行链路自动折叠为“已处理 {时长} >”，其下直接显示最终回复；回复文本仍沿用现有流式通路。只有状态为 `completed` 且已有文本或附件结果时才显示消息操作工具栏，失败与取消状态只保留明确的状态信息。页面最多保留最近 60 轮的开始时间，并保护活动任务不被淘汰；离开页面或重启后历史工具链仍可展开，但不推算历史耗时（旧消息创建时间不代表重新生成时间）。不新增数据库字段或后端轮询。
 
-Agent 不提供命令菜单。上下文面板中的压缩按钮仍然可用。模型选择和参数调整在轮次之间生效；运行或暂停中的任务保持当前配置。
+Agent 命令菜单提供 `/mcp`：输入后向上展开已安装服务面板，支持搜索、本地/远程部署分类、多选和全局启停。勾选只影响当前会话；普通模式可管理选择，但只有 Agent 发送和重新生成时才携带选择。上下文面板中的压缩按钮仍然可用。模型选择和参数调整在轮次之间生效；运行或暂停中的任务保持当前配置。
 
 ## 生命周期
 
@@ -31,7 +31,9 @@ Agent 不提供命令菜单。上下文面板中的压缩按钮仍然可用。�
 
 ## 工具接口与预算
 
-`agent-runtime/runtime.py` 中的 `ToolRegistry` 接受 LangChain `StructuredTool`，`RegisteredToolsMiddleware` 统一执行工具白名单、参数 schema、步骤预算、串行调度、超时及错误脱敏。未来 MCP/RAG 适配器通过这个注册入口提供工具。本阶段只注册 `current_datetime(timezone)`，默认 `Asia/Shanghai`，接受 IANA 时区并返回 ISO 8601、星期和 Unix 秒。安装 `tzdata` 确保 Windows 的时区查询可用。
+`agent-runtime/runtime.py` 中的 `ToolRegistry` 接受 LangChain `StructuredTool`，`RegisteredToolsMiddleware` 统一执行工具白名单、参数 schema、步骤预算、串行调度、超时及错误脱敏。内置 `current_datetime(timezone)` 默认使用 `Asia/Shanghai`，接受 IANA 时区并返回 ISO 8601、星期和 Unix 秒。安装 `tzdata` 确保 Windows 的时区查询可用。
+
+所选 MCP 服务通过 Rust 持有的连接执行：发送前重新校验已安装和启用状态，读取真实工具 Schema，注册带服务命名空间的 `StructuredTool`；Python 经私有管道请求 Rust 执行 `tools/call`，结果回送模型并进入现有工具记录。服务凭据不进入模型配置。每轮最多选择 2 个服务，复用全局 MCP 生命周期槽，合计最多 31 个 MCP 工具；每次工具参数和结果最多 16 KiB、执行超时 8 秒。Schema 禁止外部引用，限制深度、节点及总量。连接保留至轮次结束，禁用服务、取消、断开和退出复用已有取消与资源回收路径；超时调用不自动重放。
 
 Deep Agents 自带的文件、Shell、规划和子 Agent 工具不会暴露给模型，工具执行端也拒绝未注册名称。没有本地 HTTP 监听器、任意路径或 Shell IPC 权限；运行时路径固定，凭据只通过父进程管道传递，不放在 argv、环境变量、前端或普通数据库中。运行时关闭 LangSmith tracing，异常正文不进入协议。
 
@@ -158,3 +160,12 @@ cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features
 - [Deep Agents 流式输出](https://docs.langchain.com/oss/python/deepagents/streaming)
 - [AI Elements 工具调用展示](https://elements.ai-sdk.dev/components/tool)
 - [Tauri 附加资源与目录映射](https://v2.tauri.app/develop/resources/)
+
+
+## MCP 接入验证（2026-09-09）
+
+- 前端：Windows CMD 调用同一 WSL Node/pnpm 环境执行 `pnpm typecheck`、`pnpm test`、`pnpm build`。84 个测试文件、439 项测试通过，0 失败；构建仍提示部分分块超过 500 kB。这是前端验证产物，不是 Windows 发行包。
+- Rust：`cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib`，355 通过、0 失败、4 个需要独立环境的测试忽略。新增 MCP 协议测试覆盖真实握手、同连接重复调用、Schema 拒绝、未选工具拒绝、凭据脱敏、错误结果、过大结果和释放。
+- Python：`uv run --project agent-runtime --locked python -m unittest discover -s agent-runtime -p 'test_*.py' -v`，21 通过、0 失败，包含真实 Deep Agents 图的多 MCP 工具注册、结果消费和取消。
+- Windows 实机：在隔离临时数据库安装并启用两个 Node stdio MCP 服务，运行 `cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib mcp_agent_windows -- --ignored --nocapture --test-threads=1`，2 通过、0 失败。真实模型测试仅在明确授权并设置 `TOOLS_DESKTOP_ALLOW_LIVE_MCP_AGENT=1` 后执行，密钥来自本地配置且不进入输出。验收同时断言两个服务的工具均完成、最终回答包含只有工具返回的随机标记、结果值正确、禁用/关闭后 fixture PID 已退出，临时数据库和目录已释放。
+- 严格 Linux Clippy 的 4 条现有告警位于 `port_processes/service.rs`、`ai/agent.rs` 和 `ai/chat.rs`（unit struct default、测试模块顺序、测试 clone 和同类型转换），未为本任务改写无关代码。放行上述告警后，`--lib --tests` 又被现有无 desktop feature 的二进制测试入口阻断（`main.rs` 引用了被 feature 排除的 `run`）。契约导出一致性、rustfmt 和差异空白检查通过。桌面面板的 Light/Dark/System 实际视觉和真实远程 HTTP/SSE/OAuth 服务调用尚未验收；未保留本任务后台服务。

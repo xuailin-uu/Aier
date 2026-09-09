@@ -74,6 +74,7 @@ async fn fixture(
         directory.path(),
         TaskRegistry::default(),
         Arc::new(Semaphore::new(4)),
+        None,
     );
     (directory, chat, ai, first, second)
 }
@@ -103,6 +104,7 @@ fn request(conversation_id: &str, content: &str) -> StartAiChatGenerationRequest
         generation_kind: AiChatGenerationKind::Chat,
         context_compression: false,
         extra_body_selections: vec![],
+        mcp_plugin_ids: Vec::new(),
         image_generation_options: None,
     }
 }

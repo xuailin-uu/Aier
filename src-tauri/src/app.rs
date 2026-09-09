@@ -106,11 +106,17 @@ impl AppState {
         let translation = Arc::new(TranslationService::new(
             TranslationRepository::from_persistence(&persistence),
         )?);
+        let mcp_plugins = crate::modules::mcp_plugins::McpPluginService::new(
+            McpPluginRepository::from_persistence(&persistence, blocking_slots.clone()),
+            tasks.clone(),
+            app_data,
+        )?;
         let ai_chat = AiChatService::new(
             &persistence,
             app_data,
             tasks.clone(),
             blocking_slots.clone(),
+            Some(mcp_plugins.clone()),
         );
         let ai_transient_chat = AiTransientChatService::new(tasks.clone(), blocking_slots.clone());
         let prompts = PromptService::new(PromptRepository::from_persistence(&persistence));
@@ -124,11 +130,7 @@ impl AppState {
                 blocking_slots.clone(),
                 app_data,
             )?,
-            mcp_plugins: crate::modules::mcp_plugins::McpPluginService::new(
-                McpPluginRepository::from_persistence(&persistence, blocking_slots.clone()),
-                tasks.clone(),
-                app_data,
-            )?,
+            mcp_plugins,
             persistence,
             ai,
             ai_chat,

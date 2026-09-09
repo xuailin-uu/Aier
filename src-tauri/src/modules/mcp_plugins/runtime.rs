@@ -1,3 +1,7 @@
+pub(super) mod agent;
+#[cfg(test)]
+mod agent_tests;
+
 use std::{
     collections::{BTreeMap, HashMap},
     net::SocketAddr,
@@ -117,6 +121,25 @@ impl McpRuntime {
         secrets: &BTreeMap<String, String>,
         cancellation: &CancellationToken,
     ) -> AppResult<McpPluginTestResult> {
+        self.execute_operation(
+            spec,
+            config,
+            secrets,
+            cancellation,
+            agent::SessionOperation::Inspect,
+        )
+        .await?
+        .ok_or_else(|| runtime_error("connection_failed", "MCP 连接测试未返回结果"))
+    }
+
+    async fn execute_operation(
+        &self,
+        spec: &StoredInstallSpec,
+        config: &BTreeMap<String, String>,
+        secrets: &BTreeMap<String, String>,
+        cancellation: &CancellationToken,
+        operation: agent::SessionOperation,
+    ) -> AppResult<Option<McpPluginTestResult>> {
         match &spec.launch {
             StoredLaunchSpec::Remote { url, headers } => {
                 let rendered_url = render_url_template(url, config, secrets)?;
@@ -141,7 +164,7 @@ impl McpRuntime {
                             .serve_with_ct(transport, cancellation.clone())
                             .await
                             .map_err(|error| classify_connection_error(&error.to_string()))?;
-                        inspect_and_close(service, cancellation).await
+                        agent::operate_and_close(service, cancellation, operation).await
                     }
                     McpTransportKind::StreamableHttp => {
                         let mut custom_headers = HashMap::new();
@@ -166,7 +189,7 @@ impl McpRuntime {
                             .serve_with_ct(transport, cancellation.clone())
                             .await
                             .map_err(|error| classify_connection_error(&error.to_string()))?;
-                        inspect_and_close(service, cancellation).await
+                        agent::operate_and_close(service, cancellation, operation).await
                     }
                     McpTransportKind::Stdio => Err(runtime_error(
                         "stored_spec_invalid",
@@ -204,6 +227,7 @@ impl McpRuntime {
                     working_directory.as_deref(),
                     cleanup.as_ref(),
                     cancellation,
+                    operation,
                 )
                 .await
             }
@@ -218,7 +242,8 @@ async fn run_stdio(
     working_directory: Option<&str>,
     cleanup: Option<&StoredCleanupSpec>,
     cancellation: &CancellationToken,
-) -> AppResult<McpPluginTestResult> {
+    operation: agent::SessionOperation,
+) -> AppResult<Option<McpPluginTestResult>> {
     if let Some(cleanup) = cleanup {
         cleanup_local_resource(cleanup).await?;
     }
@@ -283,7 +308,7 @@ async fn run_stdio(
             .serve_with_ct(transport, cancellation.clone())
             .await
             .map_err(|error| classify_connection_error(&error.to_string()))?;
-        inspect_and_close(service, cancellation).await
+        agent::operate_and_close(service, cancellation, operation).await
     }
     .await;
     if result.is_err() {

@@ -112,7 +112,7 @@ import {
   keepConversationAtBottomAfterSend,
   type ConversationScrollContext,
 } from "./conversation-scroll";
-import { AiEntityIcon } from "../ai-settings";
+import { AiEntityIcon, McpPicker } from "../ai-settings";
 import { PromptPicker } from "../prompts";
 import {
   eligibleTranslationProviders,
@@ -480,6 +480,8 @@ export function AiChatPage() {
   const [commandMenuDismissed, setCommandMenuDismissed] = useState(false);
   const [selectedCommandId, setSelectedCommandId] = useState<ComposerCommandId | null>(null);
   const [promptPickerOpen, setPromptPickerOpen] = useState(false);
+  const [mcpPickerOpen, setMcpPickerOpen] = useState(false);
+  const [mcpSelections, setMcpSelections] = useState<Record<string, string[]>>({});
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [activeTasks, setActiveTasks] = useState<Record<string, AiChatTask>>({});
   const [creatingSession, setCreatingSession] = useState(false);
@@ -602,10 +604,11 @@ export function AiChatPage() {
     null;
   const activeCommand = composerCommand(activeCommandId);
   const isImageCommand = activeCommand?.generationKind === "imageGeneration";
-  const commandQuery = agentMode || activeCommand || translationMode ? null : composerCommandQuery(input);
+  const selectedMcpPluginIds = selectedId ? mcpSelections[selectedId] ?? [] : [];
+  const commandQuery = activeCommand || translationMode ? null : composerCommandQuery(input);
   const commandMatches = useMemo(
-    () => matchingComposerCommands(commandQuery ?? ""),
-    [commandQuery],
+    () => matchingComposerCommands(commandQuery ?? "").filter((command) => !agentMode || command.id === "mcp"),
+    [agentMode, commandQuery],
   );
   const extraBodySelectionScope = selected && model ? `${selected.id}:${model.id}` : null;
   const extraBodySelectionState = extraBodySelectionScope
@@ -665,6 +668,7 @@ export function AiChatPage() {
   useEffect(() => {
     selectedIdRef.current = selectedId;
     setPromptPickerOpen(false);
+    setMcpPickerOpen(false);
   }, [selectedId]);
 
   useEffect(() => {
@@ -1617,6 +1621,7 @@ export function AiChatPage() {
         webSearchEnabled: generationKind === "chat" && message.webSearch !== null,
         generationKind,
         contextCompression: false,
+        mcpPluginIds: agentMode && generationKind === "chat" ? selectedMcpPluginIds : [],
         extraBodySelections: generationKind === "chat"
           ? buildExtraBodySelections(extraBodyControls, extraBodySelectionState)
           : [],
@@ -1687,6 +1692,18 @@ export function AiChatPage() {
   };
 
   const selectComposerCommand = (command: ComposerCommandDefinition) => {
+    if (command.id === "mcp") {
+      setActiveCommandId(null);
+      setTranslationMode(false);
+      setCommandMenuDismissed(true);
+      setSelectedCommandId(null);
+      setInput("");
+      setPromptPickerOpen(false);
+      setMcpPickerOpen(true);
+      setNotice(null);
+      return;
+    }
+    setMcpPickerOpen(false);
     if (command.id === "promptLibrary") {
       setActiveCommandId(null);
       setTranslationMode(false);
@@ -1721,6 +1738,7 @@ export function AiChatPage() {
   };
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing) return;
     if (commandMenuOpen) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
@@ -1928,6 +1946,7 @@ export function AiChatPage() {
             webSearchEnabled,
             generationKind,
             contextCompression,
+            mcpPluginIds: agentMode && !contextCompression ? selectedMcpPluginIds : [],
             extraBodySelections,
             imageGenerationOptions:
               generationKind === "imageGeneration" ? imageGenerationOptions : null,
@@ -2066,7 +2085,8 @@ export function AiChatPage() {
       commandMenuOpen && activeComposerSurface === surface;
     const surfacePromptPickerOpen =
       !agentMode && promptPickerOpen && activeComposerSurface === surface;
-    const surfaceComposerMenuOpen = surfaceCommandMenuOpen || surfacePromptPickerOpen;
+    const surfaceMcpPickerOpen = mcpPickerOpen && activeComposerSurface === surface;
+    const surfaceComposerMenuOpen = surfaceCommandMenuOpen || surfacePromptPickerOpen || surfaceMcpPickerOpen;
     const commandMenuListId = `ai-chat-command-menu-list-${surface}`;
     const surfaceFileInputRef = primaryFileInputRef;
     const selectedTranslationConfig = eligibleTranslationProviderConfigs.find(
@@ -2126,18 +2146,47 @@ export function AiChatPage() {
           </div>
         )}
         {notice && <p className="ai-chat-notice">{notice}</p>}
+        {selectedMcpPluginIds.length > 0 && (
+          <button type="button" className="ai-chat-mcp-selection"
+            onClick={() => {
+              setActiveComposerSurface(surface);
+              setPromptPickerOpen(false);
+              setMcpPickerOpen(true);
+            }}>
+            <ComposerCommandIcon id="mcp" />
+            已选 {selectedMcpPluginIds.length} 个 MCP 服务{agentMode ? "" : "（仅 Agent 模式使用）"}
+          </button>
+        )}
         <ComposerCommandMenu
           commands={commandMatches}
-          content={surfacePromptPickerOpen ? (
+          content={surfaceMcpPickerOpen ? (
+            <McpPicker listId={commandMenuListId} selectedIds={selectedMcpPluginIds}
+              disabled={isGenerating || switchingMode || !selected}
+              agentMode={agentMode}
+              onSelectionChange={(ids) => {
+                if (!selectedId) return;
+                setMcpSelections((current) => {
+                  const entries = Object.entries(current).filter(([id]) => id !== selectedId);
+                  // Bound session-scoped UI choices while keeping recent conversations.
+                  return Object.fromEntries([...entries.slice(-59), [selectedId, ids]]);
+                });
+              }}
+              onEnableAgent={() => void switchMode(true)}
+              onClose={() => {
+                setMcpPickerOpen(false);
+                composerTextareaRefs.current[surface]?.focus();
+              }} />
+          ) : surfacePromptPickerOpen ? (
             <PromptPicker listId={commandMenuListId} onSelect={selectPrompt} />
           ) : undefined}
           listId={commandMenuListId}
-          matchComposerWidth={surfacePromptPickerOpen}
+          matchComposerWidth={surfacePromptPickerOpen || surfaceMcpPickerOpen}
           onOpenChange={(open) => {
             if (open) setActiveComposerSurface(surface);
             if (!open) {
               setCommandMenuDismissed(true);
               setPromptPickerOpen(false);
+              setMcpPickerOpen(false);
             }
           }}
           onSelect={selectComposerCommand}
@@ -2172,14 +2221,20 @@ export function AiChatPage() {
               aria-autocomplete={surfaceComposerMenuOpen ? "list" : undefined}
               aria-controls={surfaceComposerMenuOpen ? commandMenuListId : undefined}
               aria-expanded={surfaceComposerMenuOpen}
-              aria-haspopup="listbox"
+              aria-haspopup={surfaceMcpPickerOpen ? "dialog" : "listbox"}
               role="combobox"
               value={input}
               onChange={(event) => {
                 setActiveComposerSurface(surface);
+                if (/^\/mcp$/iu.test(event.target.value.trim()) && !isGenerating) {
+                  const command = composerCommand("mcp");
+                  if (command) selectComposerCommand(command);
+                  return;
+                }
                 setInput(event.target.value);
                 setCommandMenuDismissed(false);
                 setPromptPickerOpen(false);
+                setMcpPickerOpen(false);
               }}
               onPaste={(event) => void pasteAttachments(event)}
               onScroll={(event) => {

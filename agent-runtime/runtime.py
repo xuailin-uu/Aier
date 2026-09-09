@@ -4,6 +4,8 @@ import json
 import os
 import sys
 import threading
+import uuid
+import re
 from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property
 from datetime import datetime
@@ -29,7 +31,7 @@ if __name__ == "__main__" and "--wsl-bridge" in sys.argv:
 from deepagents import create_deep_agent
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
-from langchain_core.tools import StructuredTool
+from langchain_core.tools import StructuredTool, ToolException
 from pydantic import BaseModel, ConfigDict, Field
 
 MAX_EVENTS_BYTES = 4 * 1024 * 1024
@@ -81,7 +83,7 @@ async def current_datetime(timezone="Asia/Shanghai"):
 
 
 class ToolRegistry:
-    """Future MCP/RAG adapters register validated StructuredTools at this boundary."""
+    """Built-in and Rust-brokered MCP tools share the same bounded registry."""
     def __init__(self):
         self._tools = {}
 
@@ -100,6 +102,61 @@ def default_registry():
         coroutine=current_datetime, name="current_datetime", args_schema=DateTimeInput,
         description="Query the current date and time in an IANA timezone. Use for current time/date questions."))
     return registry
+
+
+class McpToolBridge:
+    """Single outstanding request over the inherited pipes; no service credentials."""
+    def __init__(self, emit):
+        self.emit = emit
+        self.pending = None
+
+    async def call(self, name, arguments):
+        if self.pending is not None:
+            raise AgentFailure("ai.agent_protocol_error")
+        if len(json.dumps(arguments, ensure_ascii=False).encode()) > 16384:
+            raise AgentFailure("ai.agent_tool_arguments_invalid")
+        request_id = uuid.uuid4().hex
+        future = asyncio.get_running_loop().create_future()
+        self.pending = (request_id, future)
+        try:
+            await self.emit({"type": "mcpRequest", "id": request_id, "name": name, "arguments": arguments})
+            result = await asyncio.wait_for(future, timeout=9.5)
+            if result["isError"]:
+                raise ToolException(result["output"])
+            return result["output"]
+        finally:
+            self.pending = None
+
+    def deliver(self, result):
+        if (not isinstance(result, dict) or set(result) != {"id", "output", "isError"}
+                or not isinstance(result["output"], str) or type(result["isError"]) is not bool
+                or len(result["output"].encode()) > 16384 or self.pending is None):
+            return False
+        request_id, future = self.pending
+        if result["id"] != request_id or future.done():
+            return False
+        future.set_result(result)
+        return True
+
+    def register(self, registry, definitions):
+        if not isinstance(definitions, list) or len(definitions) > 31:
+            raise AgentFailure("ai.agent_tool_limit")
+        for definition in definitions:
+            if (not isinstance(definition, dict)
+                    or not isinstance(definition.get("name"), str)
+                    or not re.fullmatch(r"mcp__[A-Za-z0-9_-]{1,59}", definition["name"])
+                    or not isinstance(definition.get("description"), str)
+                    or not isinstance(definition.get("inputSchema"), dict)):
+                raise AgentFailure("ai.agent_protocol_error")
+            def bind(name):
+                async def invoke(**arguments):
+                    return await self.call(name, arguments)
+                return invoke
+            registry.register(StructuredTool(
+                name=definition["name"], description=definition["description"],
+                args_schema=definition["inputSchema"], coroutine=bind(definition["name"]),
+                handle_tool_error=True,
+            ))
 
 
 class RunControl:
@@ -233,12 +290,16 @@ def create_model(config):
                           limits=httpx.Limits(max_connections=1, max_keepalive_connections=1))), maximum
 
 
-async def run(config, emit, control, model=None, registry=None):
+async def run(config, emit, control, model=None, registry=None, mcp_bridge=None):
     if model is None:
         model, output_limit = create_model(config)
     else:
         output_limit = 1024
     registry = registry or default_registry()
+    if config.get("mcpTools"):
+        if mcp_bridge is None:
+            raise AgentFailure("ai.agent_protocol_error")
+        mcp_bridge.register(registry, config["mcpTools"])
     policy = RegisteredToolsMiddleware(registry, control, emit,
                                       config.get("contextLimit", 128000), output_limit)
     agent = create_deep_agent(model=model, tools=registry.tools(), subagents=[],
@@ -330,24 +391,33 @@ async def main():
         sys.stdout.buffer.write(payload)
         sys.stdout.buffer.flush()
     control = RunControl(emit)
+    mcp_bridge = McpToolBridge(emit)
     loop = asyncio.get_running_loop()
     loop.set_default_executor(ThreadPoolExecutor(max_workers=2, thread_name_prefix="agent-io"))
     task = asyncio.current_task()
+    def receive_mcp_result(result):
+        if not mcp_bridge.deliver(result):
+            task.cancel()
     def read_control():
         while True:
-            line = reader.readline(256)
+            line = reader.readline(128 * 1024)
             if not line:
                 loop.call_soon_threadsafe(task.cancel)
                 return
             try:
                 command = json.loads(line)
-                loop.call_soon_threadsafe(control.set_paused, bool(command["paused"]))
+                if isinstance(command, dict) and set(command) == {"paused"} and type(command["paused"]) is bool:
+                    loop.call_soon_threadsafe(control.set_paused, command["paused"])
+                elif isinstance(command, dict) and set(command) == {"mcpResult"}:
+                    loop.call_soon_threadsafe(receive_mcp_result, command["mcpResult"])
+                else:
+                    raise ValueError("Invalid control frame")
             except (ValueError, KeyError):
                 loop.call_soon_threadsafe(task.cancel)
                 return
     threading.Thread(target=read_control, daemon=True, name="agent-control").start()
     try:
-        await asyncio.wait_for(run(config, emit, control), timeout=600)
+        await asyncio.wait_for(run(config, emit, control, mcp_bridge=mcp_bridge), timeout=600)
     except asyncio.CancelledError:
         pass
     except Exception as error:

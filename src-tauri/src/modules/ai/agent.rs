@@ -49,6 +49,11 @@ pub struct ControlAgentRequest {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AgentEvent {
+    McpRequest {
+        id: String,
+        name: String,
+        arguments: serde_json::Value,
+    },
     Delta {
         text: String,
     },
@@ -141,11 +146,12 @@ fn runtime_command() -> AppResult<(tokio::process::Command, bool)> {
     Ok((command, uses_wsl))
 }
 
-pub async fn stream<F, E>(
+pub(crate) async fn stream<F, E>(
     mut configuration: Zeroizing<String>,
     cancellation: &CancellationToken,
     mut control: watch::Receiver<bool>,
     blocking_slots: Arc<Semaphore>,
+    mcp_session: Option<&crate::modules::mcp_plugins::AgentMcpSession>,
     mut on_delta: F,
     mut on_event: E,
 ) -> AppResult<(String, AiStreamUsage)>
@@ -216,6 +222,7 @@ where
         let mut reader = BufReader::new(output);
         let mut text = String::new();
         let mut bytes = 0_usize;
+        let mut mcp_request_ids = std::collections::HashSet::new();
         let mut idle = tokio::time::Instant::now() + Duration::from_secs(90);
         let mut line = Vec::new();
         loop {
@@ -250,6 +257,50 @@ where
                 .app_error("ai.agent_protocol_error", "Agent 流格式无效")?;
             line.clear();
             match event {
+                AgentEvent::McpRequest {
+                    id,
+                    name,
+                    arguments,
+                } => {
+                    if id.is_empty()
+                        || id.len() > 64
+                        || name.len() > 64
+                        || mcp_request_ids.len() >= 32
+                        || !mcp_request_ids.insert(id.clone())
+                    {
+                        return Err(AppErrorDto::new(
+                            "ai.agent_protocol_error",
+                            "MCP 工具请求无效或重复",
+                        ));
+                    }
+                    let session = mcp_session.ok_or_else(|| {
+                        AppErrorDto::new("ai.agent_tool_not_allowed", "本轮未选择 MCP 服务")
+                    })?;
+                    let reply = tokio::time::timeout(
+                        Duration::from_secs(9),
+                        session.call(&name, arguments),
+                    )
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(AppErrorDto::new(
+                            "mcp_plugin.tool_timeout",
+                            "MCP 工具调用超时",
+                        ))
+                    });
+                    let (output, is_error) = match reply {
+                        Ok(reply) => (reply.output, reply.is_error),
+                        Err(error) => (format!("{}: {}", error.code, error.message), true),
+                    };
+                    let mut response = serde_json::to_vec(&serde_json::json!({
+                        "mcpResult": { "id": id, "output": output, "isError": is_error },
+                    }))
+                    .app_error("ai.agent_protocol_error", "无法编码 MCP 工具结果")?;
+                    response.push(b'\n');
+                    input
+                        .write_all(&response)
+                        .await
+                        .app_error("ai.agent_runtime_failed", "无法返回 MCP 工具结果")?;
+                }
                 AgentEvent::Tool { ref call }
                     if call.id.len() > 128
                         || call.name.len() > 64

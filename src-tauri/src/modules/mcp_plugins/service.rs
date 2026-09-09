@@ -1,3 +1,7 @@
+pub(crate) mod agent;
+#[cfg(test)]
+mod agent_tests;
+
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
