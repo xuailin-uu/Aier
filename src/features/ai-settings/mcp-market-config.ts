@@ -49,7 +49,7 @@ export type MarketCategoryId = (typeof marketCategories)[number]["id"];
 export type MarketCategoryCounts = Record<MarketCategoryId, number>;
 
 export const marketSortOptions = [
-  { value: "installCount", label: "安装数推荐" },
+  { value: "installCount", label: "安装数" },
   { value: "isValidated", label: "已验证服务器" },
   { value: "stars", label: "GitHub 星标" },
   { value: "updatedAt", label: "最近更新" },

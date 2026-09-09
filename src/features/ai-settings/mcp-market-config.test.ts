@@ -7,6 +7,7 @@ import {
   mapMarketCategory,
   marketCategories,
   marketServiceTypeLabel,
+  marketSortOptions,
 } from "./mcp-market-config";
 
 describe("MCP market configuration", () => {
@@ -27,6 +28,10 @@ describe("MCP market configuration", () => {
     expect(formatMarketReleaseDate(localNoon)).toContain("5月24日");
     expect(formatMarketReleaseDate(localNoon)).toContain("星期日");
     expect(formatMarketReleaseDate("invalid")).toBeNull();
+  });
+
+  it("labels install-count sorting without implying recommendation", () => {
+    expect(marketSortOptions[0]).toEqual({ value: "installCount", label: "安装数" });
   });
 
   it("keeps the image categories fixed, with all and fallback entries", () => {
