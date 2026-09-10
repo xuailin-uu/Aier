@@ -73,7 +73,7 @@
 
 - Rust 使用固定 stable、rustfmt、Clippy；生产路径禁止用 `unwrap/expect/panic` 处理可预期错误，`unsafe` 需最小封装和 Safety 说明。
 - TS/React 使用语义命名、可辨识联合和穷尽检查；组件单一职责，不建万能 Store、Service、组件或无边界 `utils`。
-- 注释解释原因与约束；不修改无关格式、不顺手清理旧代码，重叠改动先停下说明，不覆盖用户工作。
+- 注释解释原因与约束；不修改无关格式、不顺手清理旧代码。
 
 ## 本地开发与 Git
 
