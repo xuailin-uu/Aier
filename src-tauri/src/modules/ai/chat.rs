@@ -2373,6 +2373,12 @@ impl AiChatService {
         Ok(())
     }
 
+    #[tracing::instrument(name = "ai_generation", skip_all, fields(
+        task_id = %active.task.task_id,
+        conversation_id = %active.task.conversation_id,
+        message_id = %active.task.assistant_message_id,
+        agent_mode = active.agent_mode
+    ))]
     async fn run_generation(
         &self,
         ai: Arc<AiService>,
@@ -2825,6 +2831,12 @@ impl AiChatService {
     }
 
     async fn finish_failed_generation(&self, active: &ActiveChatTask, error: AppErrorDto) {
+        if active.agent_mode {
+            tracing::warn!(target: "ai_agent::diagnostics",
+                task_id = %active.task.task_id, request_id = %error.request_id,
+                error_code = %error.code, retryable = error.retryable,
+                "Agent task failed");
+        }
         let text = active.text.lock().clone();
         let payload = AiChatStreamPayload::Failed {
             code: error.code,

@@ -55,6 +55,15 @@ pub struct ControlAgentRequest {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AgentEvent {
+    Diagnostic {
+        stage: DiagnosticStage,
+        outcome: DiagnosticOutcome,
+        step: u32,
+        elapsed_ms: u64,
+        error_code: Option<String>,
+        exception_kind: String,
+        http_status: Option<u16>,
+    },
     McpRequest {
         id: String,
         name: String,
@@ -77,6 +86,50 @@ pub enum AgentEvent {
     Error {
         code: String,
     },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiagnosticStage {
+    Runtime,
+    Model,
+    Tool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiagnosticOutcome {
+    Started,
+    Completed,
+    Failed,
+}
+
+fn diagnostic_exception_kind(value: &str) -> &'static str {
+    // Do not trust even the private child to supply arbitrary log text.
+    const KINDS: &[&str] = &[
+        "none",
+        "AgentFailure",
+        "TimeoutError",
+        "APITimeoutError",
+        "APIConnectionError",
+        "BadRequestError",
+        "AuthenticationError",
+        "PermissionDeniedError",
+        "RateLimitError",
+        "InternalServerError",
+        "ValidationError",
+        "ValueError",
+        "TypeError",
+        "KeyError",
+        "MemoryError",
+        "GraphRecursionError",
+        "ToolException",
+    ];
+    KINDS
+        .iter()
+        .copied()
+        .find(|kind| *kind == value)
+        .unwrap_or("unknown")
 }
 
 fn wsl_project(manifest: &str) -> Option<(String, String)> {
@@ -165,6 +218,8 @@ where
     F: FnMut(&str) -> AppResult<()> + Send,
     E: FnMut(AgentEvent) -> AppResult<()> + Send,
 {
+    let started = std::time::Instant::now();
+    tracing::info!(target: "ai_agent::diagnostics", "Agent runtime starting");
     if cancellation.is_cancelled() {
         return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
     }
@@ -181,6 +236,8 @@ where
         "ai.agent_runtime_missing",
         "Agent 运行时未安装，请先安装锁定的 Python 依赖",
     )?;
+    tracing::info!(target: "ai_agent::diagnostics", pid = child.id(), uses_wsl,
+        "Agent runtime spawned");
     let work = async {
         #[cfg(windows)]
         // A Windows Job cannot constrain the Linux process behind wsl.exe.
@@ -228,6 +285,7 @@ where
         let mut reader = BufReader::new(output);
         let mut text = String::new();
         let mut bytes = 0_usize;
+        let mut diagnostics = 0_u32;
         let mut mcp_request_ids = std::collections::HashSet::new();
         let mut idle = tokio::time::Instant::now() + Duration::from_secs(90);
         let mut line = Vec::new();
@@ -247,12 +305,17 @@ where
                     continue;
                 }
                 _ = tokio::time::sleep_until(idle), if !*control.borrow() => {
+                    tracing::warn!(target: "ai_agent::diagnostics", timeout_kind = "protocol_idle",
+                        limit_seconds = 90, "Agent timed out");
                     return Err(AppErrorDto::new("ai.agent_timeout", "Agent 响应超时"));
                 }
                 result = bounded.read_until(b'\n', &mut line) => result.app_error("ai.agent_runtime_failed", "Agent 流读取失败")?,
             };
             bytes += line.len();
             if read == 0 || line.last() != Some(&b'\n') || bytes > 4 * 1024 * 1024 {
+                tracing::warn!(target: "ai_agent::diagnostics", eof = read == 0,
+                    frame_bytes = line.len(), total_bytes = bytes,
+                    "Agent protocol ended or exceeded budget before completion");
                 return Err(AppErrorDto::new(
                     "ai.agent_incomplete_response",
                     "Agent 响应未完整结束",
@@ -263,6 +326,29 @@ where
                 .app_error("ai.agent_protocol_error", "Agent 流格式无效")?;
             line.clear();
             match event {
+                AgentEvent::Diagnostic {
+                    stage,
+                    outcome,
+                    step,
+                    elapsed_ms,
+                    error_code,
+                    exception_kind,
+                    http_status,
+                } => {
+                    diagnostics += 1;
+                    if diagnostics > 128 {
+                        return Err(AppErrorDto::new(
+                            "ai.agent_protocol_error",
+                            "Agent 诊断记录超过上限",
+                        ));
+                    }
+                    let code = error_code.as_deref().map(runtime_error);
+                    tracing::info!(target: "ai_agent::diagnostics", ?stage, ?outcome, step,
+                        elapsed_ms, error_code = code.as_ref().map(|error| error.code.as_str()),
+                        exception_kind = diagnostic_exception_kind(&exception_kind),
+                        http_status = http_status.filter(|status| (100..=599).contains(status)),
+                        "Agent runtime step");
+                }
                 AgentEvent::McpRequest {
                     id,
                     name,
@@ -282,6 +368,9 @@ where
                     let session = mcp_session.ok_or_else(|| {
                         AppErrorDto::new("ai.agent_tool_not_allowed", "本轮未选择 MCP 服务")
                     })?;
+                    let call_started = std::time::Instant::now();
+                    tracing::info!(target: "ai_agent::diagnostics", tool = ?name,
+                        call_index = mcp_request_ids.len(), "Agent MCP call started");
                     let reply = tokio::time::timeout(
                         Duration::from_secs(9),
                         session.call(&name, arguments),
@@ -293,6 +382,11 @@ where
                             "MCP 工具调用超时",
                         ))
                     });
+                    tracing::info!(target: "ai_agent::diagnostics", tool = ?name,
+                        call_index = mcp_request_ids.len(), elapsed_ms = call_started.elapsed().as_millis() as u64,
+                        is_error = reply.as_ref().map(|value| value.is_error).unwrap_or(true),
+                        error_code = reply.as_ref().err().map(|error| error.code.as_str()),
+                        "Agent MCP call finished");
                     let (output, is_error) = match reply {
                         Ok(reply) => (reply.output, reply.is_error),
                         Err(error) => (format!("{}: {}", error.code, error.message), true),
@@ -357,8 +451,16 @@ where
     let result = tokio::select! {
         biased;
         _ = cancellation.cancelled() => Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
-        result = tokio::time::timeout(Duration::from_secs(600), work) => result.unwrap_or_else(|_| Err(AppErrorDto::new("ai.agent_timeout", "Agent 已达到 10 分钟总时限"))),
+        result = tokio::time::timeout(Duration::from_secs(600), work) => result.unwrap_or_else(|_| {
+            tracing::warn!(target: "ai_agent::diagnostics", timeout_kind = "runtime_total",
+                limit_seconds = 600, "Agent timed out");
+            Err(AppErrorDto::new("ai.agent_timeout", "Agent 已达到 10 分钟总时限"))
+        }),
     };
+    tracing::info!(target: "ai_agent::diagnostics", elapsed_ms = started.elapsed().as_millis() as u64,
+        error_code = result.as_ref().err().map(|error| error.code.as_str()),
+        request_id = result.as_ref().err().map(|error| error.request_id.as_str()),
+        "Agent runtime execution finished");
     // The caller only settles the task after the sole child owner has reaped it.
     let cleanup = async {
         // Dropping work closed stdin. Let Linux acknowledge EOF and exit before
@@ -371,16 +473,49 @@ where
         let _ = child.start_kill();
         child.wait().await
     };
-    tokio::time::timeout(Duration::from_secs(2), cleanup)
+    let exit_status = tokio::time::timeout(Duration::from_secs(2), cleanup)
         .await
         .map_err(|_| AppErrorDto::new("ai.agent_cleanup_timeout", "Agent 运行时退出超时"))?
         .app_error("ai.agent_cleanup_failed", "Agent 运行时回收失败")?;
+    tracing::info!(target: "ai_agent::diagnostics", exit_code = exit_status.code(),
+        elapsed_ms = started.elapsed().as_millis() as u64, "Agent runtime reaped");
     result
 }
 
 #[cfg(test)]
 mod runtime_path_tests {
     use super::{AgentEvent, wsl_project};
+
+    #[test]
+    fn diagnostics_accept_only_known_stages_and_safe_error_metadata() {
+        let raw = r#"{"type":"diagnostic","stage":"model","outcome":"failed","step":2,"elapsed_ms":60000,"error_code":"ai.agent_timeout","exception_kind":"APITimeoutError","http_status":null}"#;
+        assert!(matches!(
+            serde_json::from_str::<AgentEvent>(raw),
+            Ok(AgentEvent::Diagnostic { step: 2, .. })
+        ));
+        assert!(serde_json::from_str::<AgentEvent>(&raw.replace("model", "SECRET")).is_err());
+        assert_eq!(
+            super::diagnostic_exception_kind("Bearer SECRET\nforged"),
+            "unknown"
+        );
+        assert_eq!(
+            super::diagnostic_exception_kind("APITimeoutError"),
+            "APITimeoutError"
+        );
+        assert_eq!(
+            super::runtime_error("SECRET").code,
+            "ai.agent_generation_failed"
+        );
+        for code in [
+            "ai.agent_tool_arguments_invalid",
+            "ai.agent_tool_result_invalid",
+            "ai.agent_tool_result_too_large",
+            "ai.agent_protocol_error",
+            "ai.agent_empty_response",
+        ] {
+            assert_eq!(super::runtime_error(code).code, code);
+        }
+    }
 
     #[test]
     fn maps_wsl_unc_roots_without_assuming_a_distribution_or_user() {
@@ -440,6 +575,19 @@ fn runtime_error(code: &str) -> AppErrorDto {
             "模型响应被截断，请调整输出参数后重试",
         ),
         "ai.agent_tool_not_allowed" => ("ai.agent_tool_not_allowed", "Agent 请求了未注册的工具"),
+        "ai.agent_protocol_error" => ("ai.agent_protocol_error", "Agent 内部通信格式无效"),
+        "ai.agent_tool_arguments_invalid" => (
+            "ai.agent_tool_arguments_invalid",
+            "Agent 工具参数无效或超过上限",
+        ),
+        "ai.agent_tool_result_invalid" => {
+            ("ai.agent_tool_result_invalid", "Agent 工具结果格式无效")
+        }
+        "ai.agent_tool_result_too_large" => (
+            "ai.agent_tool_result_too_large",
+            "Agent 工具结果超过 16 KiB 上限",
+        ),
+        "ai.agent_empty_response" => ("ai.agent_empty_response", "Agent 未返回文本"),
         _ => (
             "ai.agent_generation_failed",
             "Agent 生成失败，请检查模型协议、工具调用能力和参数",

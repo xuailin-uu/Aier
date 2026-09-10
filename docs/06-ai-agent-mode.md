@@ -51,6 +51,27 @@ Deep Agents 自带的文件、Shell、规划和子 Agent 工具不会暴露给�
 
 上表的 Windows Job 预算适用于原生 Windows Python 和发行运行时。WSL 开发入口每任务拥有 1 个 Windows `wsl.exe` 转发进程和 1 个 Linux Python 进程；Windows Job 不能限制 Linux 进程，因此 Linux 侧设置 512 MiB 地址空间硬上限，并增加 1 个基于 `poll` 的管道断开监视线程（没有轮询循环）。监视器在第三方依赖加载前启动，父管道断开时直接退出；Rust 关闭 stdin 后先等待转发进程退出，再进入有界强制清理。Linux 地址空间限制与 Windows committed memory 的度量不同，均不代表已测实际内存占用。
 
+## Agent 失败诊断日志
+
+Agent 链路通过 `ai_agent::diagnostics` 写入现有 `%APPDATA%\com.toolsdesktop.app\logs\web-search-performance.log`，并输出至开发终端。沿用全局日志预算：每文件 10 MiB、共保留 5 个文件、1024 行有界异步队列；队列满时允许丢弃，日志不可用不改变任务结果。默认 `info` 级别记录步骤，主动设置更高的 `RUST_LOG` 级别会过滤步骤日志。
+
+桌面生成任务以 tracing span 关联 `task_id`、`conversation_id` 和 `message_id`；最终失败另外记录错误 `request_id`、稳定错误码与可重试标记。记录并发槽等待、模型配置解析、MCP 连接、运行时启动/PID、模型和工具步骤序号与耗时、MCP 工具别名与调用序号、运行时结束、进程退出码以及 MCP 连接回收。模型失败附带白名单异常类型和 HTTP 状态，不写异常正文、请求头、URL、密钥、提示词、工具参数或结果。Python 诊断帧仅供 Rust 日志消费，不进入聊天消息或前端契约，每轮最多 128 帧且计入既有协议大小预算。
+
+排查时按 `task_id` 关联最后一个失败步骤：`model` 的 HTTP 状态用于区分鉴权、限流和服务异常；MCP 的 `error_code` 用于区分调用超时等代理错误，`is_error=true` 且无错误码表示工具返回了错误结果；`protocol_idle` 与 `runtime_total` 分别表示 90 秒协议空闲与 10 分钟总时限。协议提前结束记录 EOF、单帧/累计字节数，随后结合退出码判断进程异常；启动前的导入失败仍可能只有 EOF/退出信息，日志不会保存原始 stderr。未知异常按 `unknown` 分类，不能仅凭通用错误码断言供应商或具体工具的根因。
+
+工具参数无效、结果格式无效、结果超过 16 KiB、内部协议错误和空回复保留各自稳定错误码，不再全部归并为 `ai.agent_generation_failed`。这里增加诊断，不放宽原有超时、重试或资源预算。
+
+诊断改动验证（2026-09-10）：以下命令均通过，未调用外部模型。Python 24 项通过；Rust 库测试 362 项通过、4 项默认忽略，其中 2 项运行时联测另行执行并通过。Windows 目标 Clippy 仅代表交叉编译静态检查，桌面实机日志落盘与截图中的真实服务失败尚未复现。
+
+```bash
+uv run --project agent-runtime --locked python -m unittest discover -s agent-runtime -p 'test_*.py' -v
+cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib
+cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib agent_runtime -- --ignored --nocapture --test-threads=1
+cargo clippy --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --no-default-features --features binding-export --lib -- -D warnings
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+git diff --check
+```
+
 ## 安装与打包
 
 **现有桌面 `DeveloperToolbox-Dev.cmd` 入口**：前端和 Agent Python 使用 WSL，Tauri 后端是 Windows 进程。`tauri-dev.cmd` / `tauri-dev.ps1` 在启动前自动执行 WSL `uv sync --project agent-runtime --locked`，使用 `agent-runtime/.venv`；Windows 后端根据编译时仓库的 WSL UNC 路径确定发行版和 Linux 路径，通过 `wsl.exe` 启动该解释器。此入口只要求 WSL 已安装 uv，不要求 Windows uv 或 `.venv-windows`。改动后需退出旧开发窗口并重新打开桌面脚本，因为该入口使用 `--no-watch`。

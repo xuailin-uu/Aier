@@ -790,6 +790,8 @@ impl AiInvocationService {
             control,
             blocking_slots,
         } = request;
+        tracing::info!(target: "ai_agent::diagnostics", stage = "acquire_slots",
+            selected_mcp_services = mcp_plugin_ids.len(), "Agent preparation");
         static AGENT_SLOTS: Semaphore = Semaphore::const_new(2);
         let _agent_slot = AGENT_SLOTS.try_acquire().map_err(|_| {
             AppErrorDto::new("ai.agent_busy", "最多同时运行 2 个 Agent 任务").retryable()
@@ -802,6 +804,7 @@ impl AiInvocationService {
                 .map_err(|_| AppErrorDto::new("ai.agent_busy", "等待模型并发槽超时").retryable())?
                 .map_err(|_| AppErrorDto::new("ai.cancelled", "AI 服务已关闭"))?,
         };
+        tracing::info!(target: "ai_agent::diagnostics", stage = "resolve_model", "Agent preparation");
         let model = self.resolve_chat_model(Some(model_id)).await?;
         let credentials = self
             .repository
@@ -839,6 +842,7 @@ impl AiInvocationService {
                 parameters.remove(key);
             }
         }
+        tracing::info!(target: "ai_agent::diagnostics", stage = "open_mcp_session", "Agent preparation");
         let mut mcp_session = if mcp_plugin_ids.is_empty() {
             None
         } else {
@@ -885,7 +889,9 @@ impl AiInvocationService {
         .await
         }.await;
         if let Some(session) = mcp_session.as_mut() {
+            tracing::info!(target: "ai_agent::diagnostics", stage = "close_mcp_session", "Agent cleanup");
             session.close().await?;
+            tracing::info!(target: "ai_agent::diagnostics", stage = "mcp_session_closed", "Agent cleanup");
         }
         let (text, usage) = result?;
         Ok(AiStreamResult {

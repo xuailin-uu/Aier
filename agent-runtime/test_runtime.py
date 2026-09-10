@@ -10,7 +10,7 @@ from pydantic import Field, ValidationError
 
 from runtime import (AgentFailure, DateTimeInput, RegisteredToolsMiddleware,
                      RunControl, StdinProtocol, create_model, current_datetime,
-                     default_registry, failure_code, run)
+                     default_registry, diagnostic, failure_code, run)
 
 
 class ToolModel(FakeMessagesListChatModel):
@@ -22,6 +22,40 @@ class ToolModel(FakeMessagesListChatModel):
 
 
 class RuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_diagnostics_keep_http_status_without_exception_content(self):
+        events = []
+        async def emit(event): events.append(event)
+        error = ValueError("SECRET provider body Authorization: Bearer SECRET")
+        error.status_code = 429
+        await diagnostic(emit, "model", "failed", 2, error=error)
+        self.assertEqual(events[0]["error_code"], "ai.rate_limited")
+        self.assertEqual(events[0]["http_status"], 429)
+        self.assertEqual(events[0]["exception_kind"], "ValueError")
+        self.assertNotIn("SECRET", str(events))
+
+    async def test_diagnostics_reject_arbitrary_exception_names_and_status(self):
+        events = []
+        async def emit(event): events.append(event)
+        error = type("SECRET", (Exception,), {"status_code": "SECRET"})("SECRET")
+        await diagnostic(emit, "runtime", "failed", error=error)
+        self.assertEqual(events[0]["exception_kind"], "unknown")
+        self.assertIsNone(events[0]["http_status"])
+        self.assertNotIn("SECRET", str(events))
+
+    async def test_model_failure_has_step_diagnostics_and_preserves_exception(self):
+        events = []
+        async def emit(event): events.append(event)
+        policy = RegisteredToolsMiddleware(default_registry(), RunControl(emit), emit, 128000, 1024)
+        request = SimpleNamespace(messages=[HumanMessage(content="SECRET")], override=lambda **kwargs: kwargs)
+        async def handler(request): raise TimeoutError("SECRET")
+        with self.assertRaises(TimeoutError):
+            await policy.awrap_model_call(request, handler)
+        self.assertEqual([e["outcome"] for e in events], ["started", "failed"])
+        self.assertEqual(events[-1]["step"], 1)
+        self.assertEqual(events[-1]["error_code"], "ai.agent_timeout")
+        self.assertGreaterEqual(events[-1]["elapsed_ms"], 0)
+        self.assertNotIn("SECRET", str(events))
+
     async def test_anthropic_gateway_uses_exact_configured_endpoint_and_both_auth_headers(self):
         import httpx2 as httpx
         requests = []

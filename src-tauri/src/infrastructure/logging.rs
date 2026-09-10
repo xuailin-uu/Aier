@@ -16,6 +16,7 @@ fn should_write_to_file(target: &str) -> bool {
             | "file_browser::performance"
             | "mcp_market::performance"
             | "app::logging"
+            | "ai_agent::diagnostics"
     )
 }
 
@@ -297,6 +298,7 @@ mod tests {
         assert!(should_write_to_file("file_browser::performance"));
         assert!(should_write_to_file("app::logging"));
         assert!(should_write_to_file("mcp_market::performance"));
+        assert!(should_write_to_file("ai_agent::diagnostics"));
         assert!(!should_write_to_file("ai::request"));
         assert!(!should_write_to_file("web_search::provider_response"));
     }

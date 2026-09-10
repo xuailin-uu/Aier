@@ -6,6 +6,7 @@ import sys
 import threading
 import uuid
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property
 from datetime import datetime
@@ -36,6 +37,23 @@ from pydantic import BaseModel, ConfigDict, Field
 
 MAX_EVENTS_BYTES = 4 * 1024 * 1024
 MAX_TOOL_CALLS = 32
+
+
+async def diagnostic(emit, stage, outcome, step=0, started=None, error=None):
+    """Only fixed categories and numbers cross the diagnostic boundary; never str(error)."""
+    status = getattr(error, "status_code", None)
+    kind = type(error).__name__ if error is not None else "none"
+    if kind not in {"none", "AgentFailure", "TimeoutError", "APITimeoutError",
+                    "APIConnectionError", "BadRequestError", "AuthenticationError",
+                    "PermissionDeniedError", "RateLimitError", "InternalServerError",
+                    "ValidationError", "ValueError", "TypeError", "KeyError",
+                    "MemoryError", "GraphRecursionError", "ToolException"}:
+        kind = "unknown"
+    await emit({"type": "diagnostic", "stage": stage, "outcome": outcome,
+                "step": step, "elapsed_ms": int((time.monotonic() - started) * 1000) if started else 0,
+                "error_code": failure_code(error) if error is not None else None,
+                "exception_kind": kind,
+                "http_status": status if type(status) is int and 100 <= status <= 599 else None})
 
 
 class StdinProtocol:
@@ -210,8 +228,16 @@ class RegisteredToolsMiddleware(AgentMiddleware):
             if len(humans) < 2:
                 raise AgentFailure("ai.context_length_exceeded")
             messages = messages[humans[1]:]
-        return await handler(request.override(
-            tools=self.registry.tools(), system_message=prompt, messages=messages))
+        started = time.monotonic()
+        await diagnostic(self.emit, "model", "started", self.model_calls)
+        try:
+            result = await handler(request.override(
+                tools=self.registry.tools(), system_message=prompt, messages=messages))
+        except Exception as error:
+            await diagnostic(self.emit, "model", "failed", self.model_calls, started, error)
+            raise
+        await diagnostic(self.emit, "model", "completed", self.model_calls, started)
+        return result
 
     async def awrap_tool_call(self, request, handler):
         async with self.tool_slot:
@@ -229,6 +255,8 @@ class RegisteredToolsMiddleware(AgentMiddleware):
                   "arguments": json.dumps(call["args"], ensure_ascii=False),
                   "status": "running", "output": None}
         await self.emit({"type": "tool", "call": record.copy()})
+        started = time.monotonic()
+        await diagnostic(self.emit, "tool", "started", self.calls)
         try:
             result = await asyncio.wait_for(handler(request), timeout=10)
             if not isinstance(result, ToolMessage):
@@ -237,13 +265,16 @@ class RegisteredToolsMiddleware(AgentMiddleware):
             if len(output.encode()) > 16384:
                 raise AgentFailure("ai.agent_tool_result_too_large")
             record.update(status="failed" if result.status == "error" else "completed", output=output)
+            await diagnostic(self.emit, "tool", record["status"], self.calls, started)
             await self.emit({"type": "tool", "call": record})
             return result
-        except AgentFailure:
+        except AgentFailure as error:
+            await diagnostic(self.emit, "tool", "failed", self.calls, started, error)
             record.update(status="failed", output="工具执行失败")
             await self.emit({"type": "tool", "call": record})
             raise
-        except Exception:
+        except Exception as error:
+            await diagnostic(self.emit, "tool", "failed", self.calls, started, error)
             record.update(status="failed", output="工具执行失败")
             await self.emit({"type": "tool", "call": record})
             return ToolMessage(content="Tool failed", tool_call_id=call["id"], status="error")
@@ -417,11 +448,13 @@ async def main():
                 return
     threading.Thread(target=read_control, daemon=True, name="agent-control").start()
     try:
+        await diagnostic(emit, "runtime", "started")
         await asyncio.wait_for(run(config, emit, control, mcp_bridge=mcp_bridge), timeout=600)
     except asyncio.CancelledError:
         pass
     except Exception as error:
         code = failure_code(error)
+        await diagnostic(emit, "runtime", "failed", error=error)
         # Never serialize exceptions: SDK errors may contain headers or provider content.
         await emit({"type": "error", "code": code})
 
