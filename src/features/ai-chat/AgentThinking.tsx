@@ -91,9 +91,11 @@ function ToolStage({ stage, now }: {
     <Collapsible.Root className="ai-chat-agent-tool">
       <Collapsible.Trigger className="ai-chat-agent-tool__trigger">
         <ToolIcon aria-hidden="true" className="ai-chat-agent-stage__kind" size={14} />
-        <span className="ai-chat-agent-stage__label">
-          {presentation.toolName}
-        </span>
+        {call.status === "running" ? (
+          <Shimmer as="span" className="ai-chat-agent-stage__label">{presentation.toolName}</Shimmer>
+        ) : (
+          <span className="ai-chat-agent-stage__label">{presentation.toolName}</span>
+        )}
         <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
       </Collapsible.Trigger>
       <Collapsible.Content className="ai-chat-agent-tool__content">
@@ -113,13 +115,17 @@ function ToolGroup({ group, now }: { group: AgentToolGroup; now: number }) {
   if (!first) return null;
   if (group.stages.length === 1) return <ToolStage now={now} stage={first} />;
   const ToolIcon = first.presentation.kind === "mcp" ? Blocks : Wrench;
+  const running = group.stages.some((stage) => stage.call.status === "running");
+  const label = `${first.presentation.toolName} · ${group.stages.length} 次调用`;
   return (
     <Collapsible.Root className="ai-chat-agent-tool">
       <Collapsible.Trigger className="ai-chat-agent-tool__trigger">
         <ToolIcon aria-hidden="true" className="ai-chat-agent-stage__kind" size={14} />
-        <span className="ai-chat-agent-stage__label">
-          {first.presentation.toolName} · {group.stages.length} 次调用
-        </span>
+        {running ? (
+          <Shimmer as="span" className="ai-chat-agent-stage__label">{label}</Shimmer>
+        ) : (
+          <span className="ai-chat-agent-stage__label">{label}</span>
+        )}
         <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
       </Collapsible.Trigger>
       <Collapsible.Content className="ai-chat-agent-tool__children">
@@ -135,13 +141,16 @@ function CallGroup({ group, now }: { group: AgentCallGroup; now: number }) {
   const children = group.tools.map((tool) => <ToolGroup group={tool} key={tool.key} now={now} />);
   if (group.integrationName === null) return <>{children}</>;
   const running = group.tools.some((tool) => tool.stages.some((stage) => stage.call.status === "running"));
+  const label = `${running ? "正在使用" : "已使用"} ${group.integrationName} MCP`;
   return (
     <Collapsible.Root className="ai-chat-agent-tool">
       <Collapsible.Trigger className="ai-chat-agent-tool__trigger">
         <Blocks aria-hidden="true" className="ai-chat-agent-stage__kind" size={14} />
-        <span className="ai-chat-agent-stage__label">
-          {running ? "正在使用" : "已使用"} {group.integrationName} MCP
-        </span>
+        {running ? (
+          <Shimmer as="span" className="ai-chat-agent-stage__label">{label}</Shimmer>
+        ) : (
+          <span className="ai-chat-agent-stage__label">{label}</span>
+        )}
         <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
       </Collapsible.Trigger>
       <Collapsible.Content className="ai-chat-agent-tool__children">{children}</Collapsible.Content>
@@ -223,23 +232,6 @@ export function AgentExecution({
     now,
   });
   const { stages, result } = buildAgentExecutionLayout(calls, content, status, taskStatus);
-
-  if (status === "completed") {
-    return (
-      <>
-        <Collapsible.Root className="ai-chat-agent-thinking ai-chat-agent-thinking--completed">
-          <Collapsible.Trigger className="ai-chat-agent-thinking__summary">
-            <span>{formatProcessedDuration(duration ?? "0分钟0秒")}</span>
-            <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
-          </Collapsible.Trigger>
-          <Collapsible.Content>
-            <ExecutionStages now={now} stages={stages} streaming={false} />
-          </Collapsible.Content>
-        </Collapsible.Root>
-        <AgentResult content={result} streaming={false} />
-      </>
-    );
-  }
 
   return (
     <section aria-label="任务执行" className="ai-chat-agent-thinking">

@@ -149,7 +149,13 @@ export function buildAgentExecutionLayout(
     contentOffset = callOffset;
   }
 
-  const result = content.slice(contentOffset);
+  const trailingText = content.slice(contentOffset);
+  // Until completion this is another execution text segment, not a separate
+  // result below the live status. Keep the current stage after all visible text.
+  const result = status === "completed" ? trailingText : "";
+  if (status !== "completed" && trailingText.trim()) {
+    stages.push({ kind: "text", content: trailingText });
+  }
 
   if (status === "failed") return { stages: [...stages, { kind: "current", state: "failed" }], result };
   if (status === "cancelled") {

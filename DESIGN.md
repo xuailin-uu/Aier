@@ -637,3 +637,8 @@ pnpm build
 ## 13. 参考来源
 
 本规范由项目自身需求制定，视觉方法参考 `awesome-design-md` 中的 Linear、Raycast 与 GitHub/Primer 资料，并已去除品牌专属元素、仓库业务语义和专用图标要求。参考文件只作为灵感来源，不是项目运行依赖。
+
+### Agent 调用链文本
+
+- 工具调用行、过程文本和思考状态与“已处理”共用左边线，外层横向内边距为 0。
+- `--agent-thought-foreground` 用于过程正文及执行中的工具名称：Light 为 `#000000`，Dark 映射 `--foreground`，System 跟随实际主题。“正在思考”使用灰色 `--muted-foreground` 作为闪光基色；执行中的工具、MCP 服务名称保留 Shimmer 闪光，以 `--agent-thought-foreground` 作为渐变基色；执行结束后恢复静态中性色，失败状态保留错误语义色。减少动态效果偏好下显示静态文本。

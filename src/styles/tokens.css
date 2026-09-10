@@ -54,6 +54,7 @@
   --copy-action-foreground: var(--foreground);
   --copy-action-border: var(--border);
   --chat-composer-control-hover: #e9ebf1;
+  --agent-thought-foreground: #000000;
   --success: oklch(0.524 0.14 148);
   --success-foreground: oklch(0.99 0 0);
   --warning: oklch(0.75 0.14 80);
@@ -228,6 +229,7 @@
   --copy-action-foreground: var(--foreground);
   --copy-action-border: var(--border);
   --chat-composer-control-hover: var(--muted);
+  --agent-thought-foreground: var(--foreground);
   --success: oklch(0.622 0.166 146);
   --success-foreground: oklch(0.16 0.03 146);
   --warning: oklch(0.72 0.14 80);

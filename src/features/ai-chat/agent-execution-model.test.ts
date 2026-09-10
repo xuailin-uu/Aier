@@ -28,6 +28,43 @@ function toolCall(
 }
 
 describe("Agent 执行链路", () => {
+  it.each([undefined, "running", "paused", "pausing", "cancelling"] as const)(
+    "已有文本时当前状态永远排在文本之后：%s", (taskStatus) => {
+      const layout = buildAgentExecutionLayout([], "已经输出的内容", "streaming", taskStatus);
+      expect(layout.stages.map((stage) => stage.kind)).toEqual(["text", "current"]);
+      expect(layout.stages[0]).toEqual({ kind: "text", content: "已经输出的内容" });
+      expect(layout.result).toBe("");
+    },
+  );
+
+  it("工具间和工具后的文本按顺序直接显示，思考状态只在最后", () => {
+    const content = "先说明\n工具后的解释\n正在回答";
+    const calls = [
+      { ...toolCall("one", "completed"), textOffsetUtf16: 4 },
+      { ...toolCall("two", "completed"), textOffsetUtf16: 11 },
+    ];
+    const layout = buildAgentExecutionLayout(calls, content, "streaming");
+    expect(groupAgentExecutionStages(layout.stages).map((stage) => stage.kind))
+      .toEqual(["text", "calls", "text", "calls", "text", "current"]);
+    expect(layout.stages.filter((stage) => stage.kind === "text").map((stage) => stage.content).join(""))
+      .toBe(content);
+    expect(layout.stages.at(-1)).toEqual({ kind: "current", state: "thinking" });
+    expect(layout.result).toBe("");
+  });
+
+  it.each(["failed", "cancelled"] as const)("%s 保留部分输出并在文字下方显示终态", (status) => {
+    const layout = buildAgentExecutionLayout([toolCall("one", "completed")], "部分回复", status);
+    expect(layout.stages.map((stage) => stage.kind)).toEqual(["tool", "text", "current"]);
+    expect(layout.stages.at(-1)).toEqual({ kind: "current", state: status });
+    expect(layout.result).toBe("");
+  });
+
+  it("工具仍运行时保留尾部文本，不插入思考占位", () => {
+    const layout = buildAgentExecutionLayout([toolCall("one", "running")], "已收到文本", "streaming");
+    expect(layout.stages.map((stage) => stage.kind)).toEqual(["tool", "text"]);
+    expect(layout.result).toBe("");
+  });
+
   it("没有工具事件时只展示唯一一条正在思考", () => {
     expect(buildAgentExecutionStages([], "streaming")).toEqual([
       { kind: "current", state: "thinking" },
