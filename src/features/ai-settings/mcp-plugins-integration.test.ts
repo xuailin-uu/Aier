@@ -68,4 +68,21 @@ describe("MCP 插件安装与管理入口", () => {
     expect(plugins).toContain("showSaveSuccessToast");
     expect(plugins).toContain("mcp-plugin-editor__last-test");
   });
+
+  it("列表显示安装时间和操作表头", () => {
+    expect(plugins).toContain('<th className="mcp-plugins__installed-at">安装时间</th>');
+    expect(plugins).toContain('dateTime={plugin.installedAt}');
+    expect(plugins).toContain('<th className="settings-table__actions-column">操作</th>');
+    expect(plugins).toContain('<td className="settings-table__actions-column">');
+  });
+
+  it("插件配置头部沿用市场详情的标签与链接样式", () => {
+    expect(plugins).not.toContain("<Tag");
+    expect(plugins).toContain('className="mcp-market-detail__version" title="已安装版本"');
+    expect(plugins).toContain('className="mcp-market-detail__author"');
+    expect(styles).not.toContain(".mcp-market-detail.mcp-plugin-editor .mcp-market-detail__version");
+    expect(styles).not.toContain(".mcp-market-detail.mcp-plugin-editor .mcp-market-detail__author");
+    expect(styles).toMatch(/\.mcp-plugin-editor__repository-link \{[^}]*width: 24px;[^}]*height: 24px;/s);
+    expect(styles).toContain("outline-offset: var(--focus-ring-offset);");
+  });
 });

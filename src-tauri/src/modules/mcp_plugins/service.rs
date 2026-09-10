@@ -1017,6 +1017,7 @@ fn record_summary(record: McpPluginRecord) -> AppResult<McpPluginSummary> {
         last_tested_at: record.last_tested_at,
         last_latency_ms: record.last_latency_ms,
         tool_count,
+        installed_at: record.created_at,
         updated_at: record.updated_at,
     })
 }
@@ -1061,7 +1062,6 @@ fn record_detail(record: McpPluginRecord) -> AppResult<McpPluginDetail> {
     let protocol_version = record.protocol_version.clone();
     let last_error_code = record.last_error_code.clone();
     let last_error_message = record.last_error_message.clone();
-    let installed_at = record.created_at.clone();
     let artifact_installed = record.artifact_path.is_some();
     let oauth_supported = record.install_spec.oauth_supported;
     let fields = record.install_spec.fields.clone();
@@ -1074,7 +1074,6 @@ fn record_detail(record: McpPluginRecord) -> AppResult<McpPluginDetail> {
         protocol_version,
         last_error_code,
         last_error_message,
-        installed_at,
         artifact_installed,
         oauth_supported,
         oauth_configured,

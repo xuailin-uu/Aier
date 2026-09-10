@@ -7,7 +7,8 @@ function plugin(id: string, options: Partial<McpPluginSummary> = {}): McpPluginS
     id, name: id, canonicalName: id, marketIdentifier: id, description: "", icon: null,
     source: "curated", version: "1.0.0", installKind: "remote", transport: "streamableHttp",
     enabled: true, testStatus: "healthy", lastTestedAt: null, lastLatencyMs: null,
-    toolCount: 1, updatedAt: "2026-09-09T00:00:00Z", ...options,
+    toolCount: 1, installedAt: "2026-09-09T00:00:00Z",
+    updatedAt: "2026-09-09T00:00:00Z", ...options,
   };
 }
 

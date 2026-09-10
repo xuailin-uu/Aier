@@ -1338,7 +1338,6 @@ export type McpPluginDetail = {
 	protocolVersion: string | null,
 	lastErrorCode: string | null,
 	lastErrorMessage: string | null,
-	installedAt: string,
 	artifactInstalled: boolean,
 	oauthSupported: boolean,
 	oauthConfigured: boolean,
@@ -1388,6 +1387,7 @@ export type McpPluginSummary = {
 	lastTestedAt: string | null,
 	lastLatencyMs: number | null,
 	toolCount: number,
+	installedAt: string,
 	updatedAt: string,
 };
 

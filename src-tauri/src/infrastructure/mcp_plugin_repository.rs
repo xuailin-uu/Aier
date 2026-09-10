@@ -141,7 +141,7 @@ impl McpPluginRepository {
              OR (?2 = 'remote' AND install_kind = 'remote'))";
         const SELECT_SQL: &str = "SELECT id, market_identifier, canonical_name, display_name, description, icon, \
              source, version, install_kind, transport, enabled, test_status, last_tested_at, \
-             last_latency_ms, updated_at, \
+             last_latency_ms, created_at AS installed_at, updated_at, \
              COALESCE(json_array_length(capability_snapshot_json, '$.tools'), -1) AS tool_count \
              FROM mcp_plugins \
              WHERE (?1 = '' OR instr(lower(display_name), ?1) > 0 \
@@ -152,7 +152,7 @@ impl McpPluginRepository {
              OR (?2 = 'failed' AND test_status IN ('failed', 'authRequired')) \
              OR (?2 = 'local' AND install_kind != 'remote') \
              OR (?2 = 'remote' AND install_kind = 'remote')) \
-             ORDER BY updated_at DESC, id ASC LIMIT ?3 OFFSET ?4";
+             ORDER BY created_at DESC, id ASC LIMIT ?3 OFFSET ?4";
         let filter = match filter {
             McpPluginListFilter::All => "all",
             McpPluginListFilter::Enabled => "enabled",
@@ -597,6 +597,9 @@ fn decode_summary_row(row: sqlx::sqlite::SqliteRow) -> AppResult<McpPluginSummar
     let updated_at: String = row
         .try_get("updated_at")
         .map_err(|_| invalid_stored_data())?;
+    let installed_at: String = row
+        .try_get("installed_at")
+        .map_err(|_| invalid_stored_data())?;
     if validate_plugin_id(&id).is_err()
         || market_identifier.is_empty()
         || market_identifier.len() > 256
@@ -612,6 +615,7 @@ fn decode_summary_row(row: sqlx::sqlite::SqliteRow) -> AppResult<McpPluginSummar
         || last_tested_at
             .as_deref()
             .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_err())
+        || chrono::DateTime::parse_from_rfc3339(&installed_at).is_err()
         || chrono::DateTime::parse_from_rfc3339(&updated_at).is_err()
     {
         return Err(invalid_stored_data());
@@ -650,6 +654,7 @@ fn decode_summary_row(row: sqlx::sqlite::SqliteRow) -> AppResult<McpPluginSummar
                 .map_err(|_| invalid_stored_data())?,
         )
         .map_err(|_| invalid_stored_data())?,
+        installed_at,
         updated_at,
     })
 }
@@ -971,6 +976,75 @@ mod tests {
         assert_eq!(page.total_count, 1);
         assert_eq!(page.items[0].id, "plugin-1");
         assert_eq!(unprotects.load(Ordering::Relaxed), 0);
+        persistence.close().await;
+    }
+
+    #[tokio::test]
+    async fn summary_order_stays_stable_when_a_connection_test_updates_a_plugin() {
+        let (_directory, persistence, repository) = test_repository().await;
+        let mut older = remote_record("plugin-older");
+        older.market_identifier = "example-older".into();
+        repository.insert(older).await.expect("insert older record");
+
+        let mut newer = remote_record("plugin-newer");
+        newer.market_identifier = "example-newer".into();
+        repository.insert(newer).await.expect("insert newer record");
+
+        sqlx::query(
+            "UPDATE mcp_plugins SET created_at = CASE id \
+             WHEN 'plugin-older' THEN '2026-09-09T00:00:00Z' \
+             WHEN 'plugin-newer' THEN '2026-09-10T00:00:00Z' END",
+        )
+        .execute(repository.pool().expect("test pool"))
+        .await
+        .expect("set deterministic install times");
+
+        let before = repository
+            .list_page("", McpPluginListFilter::All, 1, 50)
+            .await
+            .expect("list before connection test");
+        assert_eq!(
+            before
+                .items
+                .iter()
+                .map(|plugin| plugin.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["plugin-newer", "plugin-older"]
+        );
+        assert_eq!(before.items[0].installed_at, "2026-09-10T00:00:00Z");
+
+        repository
+            .save_test_result(
+                "plugin-older",
+                &McpPluginTestResult {
+                    status: McpPluginTestStatus::Healthy,
+                    tested_at: Utc::now().to_rfc3339(),
+                    latency_ms: 8,
+                    server_name: Some("Example".into()),
+                    server_version: Some("1.0.0".into()),
+                    protocol_version: Some("2025-06-18".into()),
+                    warning: None,
+                    error_code: None,
+                    error_message: None,
+                    capabilities: McpCapabilitySnapshot::default(),
+                },
+            )
+            .await
+            .expect("save connection test");
+
+        let after = repository
+            .list_page("", McpPluginListFilter::All, 1, 50)
+            .await
+            .expect("list after connection test");
+        assert_eq!(
+            after
+                .items
+                .iter()
+                .map(|plugin| plugin.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["plugin-newer", "plugin-older"]
+        );
+        assert_eq!(after.items[1].installed_at, "2026-09-09T00:00:00Z");
         persistence.close().await;
     }
 }

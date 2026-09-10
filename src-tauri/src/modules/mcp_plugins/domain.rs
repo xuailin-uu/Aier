@@ -748,6 +748,7 @@ pub struct McpPluginSummary {
     pub last_tested_at: Option<String>,
     pub last_latency_ms: Option<u64>,
     pub tool_count: u16,
+    pub installed_at: String,
     pub updated_at: String,
 }
 
@@ -762,7 +763,6 @@ pub struct McpPluginDetail {
     pub protocol_version: Option<String>,
     pub last_error_code: Option<String>,
     pub last_error_message: Option<String>,
-    pub installed_at: String,
     pub artifact_installed: bool,
     pub oauth_supported: bool,
     pub oauth_configured: bool,

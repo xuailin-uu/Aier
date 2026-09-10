@@ -17,7 +17,6 @@ import {
   Store,
   TestTube2,
   Trash2,
-  Tag,
   X,
 } from "lucide-react";
 import { AlertDialog, Dialog, ScrollArea, Tabs } from "radix-ui";
@@ -315,8 +314,9 @@ export function McpPluginsPage() {
                   <th>接入方式</th>
                   <th>连通性</th>
                   <th>工具数</th>
+                  <th className="mcp-plugins__installed-at">安装时间</th>
                   <th>启用</th>
-                  <th><span className="sr-only">操作</span></th>
+                  <th className="settings-table__actions-column">操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -347,6 +347,15 @@ export function McpPluginsPage() {
                       </td>
                       <td><PluginStatus plugin={plugin} /></td>
                       <td>{plugin.toolCount}</td>
+                      <td className="mcp-plugins__installed-at">
+                        <time
+                          className="settings-table__timestamp"
+                          dateTime={plugin.installedAt}
+                          title={new Date(plugin.installedAt).toLocaleString()}
+                        >
+                          {new Date(plugin.installedAt).toLocaleString()}
+                        </time>
+                      </td>
                       <td>
                         <Switch
                           aria-label={`${plugin.enabled ? "停用" : "启用"} ${plugin.name}`}
@@ -355,7 +364,7 @@ export function McpPluginsPage() {
                           onCheckedChange={(checked) => void setEnabled(plugin, checked)}
                         />
                       </td>
-                      <td>
+                      <td className="settings-table__actions-column">
                         <div className="row-actions">
                           <Button
                             aria-label={`测试 ${plugin.name}`}
@@ -583,13 +592,13 @@ function PluginEditorDialog({
                       <div className="mcp-market-detail__title-row">
                         <Dialog.Title title={detail.name}>{detail.name}</Dialog.Title>
                         <span className="mcp-market-detail__tool-count" title="工具数量" aria-label={`工具：${detail.toolCount}`}>
-                          <Hammer size={16} aria-hidden="true" />
+                          <Hammer size={15} aria-hidden="true" />
                           {detail.toolCount}
                         </span>
                       </div>
                       <Dialog.Description className="mcp-market-detail__hero-meta">
                         <span className="mcp-market-detail__version" title="已安装版本">
-                          <Tag size={16} aria-hidden="true" />{detail.version}
+                          {detail.version}
                         </span>
                         <span className="mcp-market-detail__author">{detail.canonicalName}</span>
                       </Dialog.Description>
@@ -597,7 +606,7 @@ function PluginEditorDialog({
                   </div>
                   <div className="mcp-market-detail__facts" aria-label="插件摘要">
                     <span className="mcp-market-detail__fact mcp-market-detail__fact--category">
-                      <Store size={16} aria-hidden="true" />
+                      <Store size={14} aria-hidden="true" />
                       {detail.source === "officialRegistry"
                         ? "Official Registry"
                         : detail.source === "curated"
@@ -606,20 +615,20 @@ function PluginEditorDialog({
                     </span>
                     <span className="mcp-market-detail__fact">
                       {detail.transport === "stdio"
-                        ? <Boxes size={16} aria-hidden="true" />
-                        : <Cloud size={16} aria-hidden="true" />}
+                        ? <Boxes size={14} aria-hidden="true" />
+                        : <Cloud size={14} aria-hidden="true" />}
                       {transportLabels[detail.transport]}
                     </span>
                     <span className="mcp-market-detail__fact" title="安装方式">
-                      <Package size={16} aria-hidden="true" />
+                      <Package size={14} aria-hidden="true" />
                       <span className="sr-only">安装方式：</span>{detail.installKind.toUpperCase()}
                     </span>
                     <span className="mcp-market-detail__fact">
-                      <CalendarPlus size={16} aria-hidden="true" />
+                      <CalendarPlus size={14} aria-hidden="true" />
                       安装于 <time dateTime={detail.installedAt}>{new Date(detail.installedAt).toLocaleString()}</time>
                     </span>
                     <span className="mcp-market-detail__fact">
-                      <Clock3 size={16} aria-hidden="true" />
+                      <Clock3 size={14} aria-hidden="true" />
                       更新于 <time dateTime={detail.updatedAt}>{new Date(detail.updatedAt).toLocaleString()}</time>
                     </span>
                     {repositoryUrl && (

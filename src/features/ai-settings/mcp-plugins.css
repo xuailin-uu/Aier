@@ -17,6 +17,10 @@
   width: 10rem;
 }
 
+.mcp-plugins__table .mcp-plugins__installed-at {
+  width: 11rem;
+}
+
 .mcp-plugins__name-cell .settings-entity-link {
   display: inline-flex;
   max-width: 100%;
@@ -129,54 +133,6 @@
   overflow-y: auto;
 }
 
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__facts {
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  gap: var(--space-3);
-}
-
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__fact {
-  flex: 0 0 auto;
-}
-
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__hero-meta,
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__fact,
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__tool-count {
-  font-size: var(--text-base);
-}
-
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__hero-meta > span {
-  gap: var(--space-1);
-  display: inline-flex;
-  align-items: center;
-  line-height: 1.5;
-}
-
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__hero-meta {
-  align-items: center;
-  flex-wrap: nowrap;
-}
-
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__version {
-  flex: 0 0 auto;
-  font-family: inherit;
-}
-
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__hero-meta > span + span::before {
-  content: "";
-  display: block;
-  width: var(--space-1);
-  height: var(--space-1);
-  flex: 0 0 auto;
-  margin-right: var(--space-1);
-  border-radius: var(--radius-full);
-  background: var(--muted-foreground);
-}
-
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__author {
-  color: var(--muted-foreground);
-}
-
 .mcp-market-detail.mcp-plugin-editor .mcp-market-detail__summary svg {
   flex: 0 0 auto;
 }
@@ -190,33 +146,13 @@
   object-fit: contain;
 }
 
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__fact > svg,
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__tool-count > svg,
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__hero-meta > span > svg {
-  color: var(--decorative-blue);
-}
-
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__hero-meta > span > .lucide-tag {
-  color: var(--decorative-yellow);
-}
-
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__fact > .lucide-package {
-  color: var(--decorative-amber);
-}
-
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__fact > .lucide-calendar-plus,
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__fact > .lucide-clock-3,
-.mcp-market-detail.mcp-plugin-editor .mcp-market-detail__tool-count > svg {
-  color: var(--muted-foreground);
-}
-
 .mcp-plugin-editor__repository-link {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  width: var(--control-height-sm);
-  height: var(--control-height-sm);
+  width: 24px;
+  height: 24px;
   border-radius: var(--radius-sm);
   color: var(--muted-foreground);
 }
@@ -224,12 +160,11 @@
 .mcp-plugin-editor__repository-link:hover,
 .mcp-plugin-editor__repository-link:active {
   color: var(--foreground);
-  background: var(--muted);
 }
 
 .mcp-plugin-editor__repository-link:focus-visible {
   outline: var(--focus-ring-width) solid var(--ring);
-  outline-offset: 2px;
+  outline-offset: var(--focus-ring-offset);
 }
 
 .mcp-plugin-editor__close {
