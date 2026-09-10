@@ -1,52 +1,53 @@
 import {
   Blocks,
   ChevronRight,
-  CircleCheck,
+  CodeXml,
   CirclePause,
   CircleStop,
   CircleX,
-  LoaderCircle,
   Wrench,
 } from "lucide-react";
 import { Collapsible } from "radix-ui";
 import { useEffect, useState } from "react";
 
-import { Shimmer } from "../../components/ai-elements";
+import { MessageResponse, Shimmer } from "../../components/ai-elements";
 import type { AgentToolCall, AiChatMessageStatus, AiChatTaskStatus } from "../../lib/ipc/bindings";
 import {
-  agentToolStageLabel,
-  buildAgentExecutionStages,
+  formatToolPayload,
+  groupAgentExecutionStages,
+  type AgentCallGroup,
+  type AgentToolGroup,
+  buildAgentExecutionLayout,
   currentStageLabel,
   type AgentExecutionStage,
 } from "./agent-execution-model";
-import { formatElapsedDuration, formatProcessedDuration } from "./message-time";
+import {
+  formatProcessedDuration,
+  formatProcessingDuration,
+  formatToolDuration,
+  resolveToolDurationMs,
+} from "./message-time";
 
 type AgentExecutionProps = {
   calls: AgentToolCall[];
+  content: string;
   status: AiChatMessageStatus;
   taskStatus?: AiChatTaskStatus | undefined;
   startedAt?: number | undefined;
+  createdAt?: string | undefined;
   updatedAt?: string | undefined;
 };
 
-function useProcessingDuration({ startedAt, updatedAt, running }: {
-  startedAt: number | undefined;
-  updatedAt: string | undefined;
-  running: boolean;
-}): string | null {
+function useProcessingNow(running: boolean): number {
   const [now, setNow] = useState(Date.now);
 
   useEffect(() => {
-    if (!running || startedAt === undefined) return;
-    // Only this label refreshes; streaming Markdown and the tool chain do not rerender.
+    if (!running) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1_000);
     return () => window.clearInterval(timer);
-  }, [running, startedAt]);
+  }, [running]);
 
-  if (startedAt === undefined) return null;
-  const parsedEnd = updatedAt ? Date.parse(updatedAt) : Number.NaN;
-  const end = !running && Number.isFinite(parsedEnd) ? parsedEnd : now;
-  return formatElapsedDuration(startedAt, end);
+  return now;
 }
 
 function ProcessingDuration({ duration }: { duration: string | null }) {
@@ -58,36 +59,92 @@ function ProcessingDuration({ duration }: { duration: string | null }) {
   );
 }
 
-function StageStatusIcon({ status }: { status: AgentToolCall["status"] }) {
-  if (status === "running") {
-    return <LoaderCircle aria-label="进行中" className="ai-chat-agent-stage__status is-spinning" size={14} />;
-  }
-  if (status === "completed") {
-    return <CircleCheck aria-label="成功" className="ai-chat-agent-stage__status" size={14} />;
-  }
-  if (status === "failed") {
-    return <CircleX aria-label="失败" className="ai-chat-agent-stage__status" size={14} />;
-  }
-  return <CircleStop aria-label="已中断" className="ai-chat-agent-stage__status" size={14} />;
+function ToolPayload({ label, value }: { label: string; value: string }) {
+  const payload = formatToolPayload(value);
+  return (
+    <section aria-label={label} className="ai-chat-agent-tool__payload">
+      <div className="ai-chat-agent-tool__payload-header">
+        <CodeXml aria-hidden="true" size={16} />
+        <span>{payload.language}</span><span>{label}</span>
+      </div>
+      <pre>{payload.content}</pre>
+    </section>
+  );
 }
 
-function ToolStage({ stage }: { stage: Extract<AgentExecutionStage, { kind: "tool" }> }) {
+function ToolStage({ stage, now }: {
+  stage: Extract<AgentExecutionStage, { kind: "tool" }>;
+  now: number;
+}) {
   const { call, presentation } = stage;
   const ToolIcon = presentation.kind === "mcp" ? Blocks : Wrench;
+  const durationMs = resolveToolDurationMs({
+    startedAtMs: call.startedAtMs,
+    durationMs: call.durationMs,
+    running: call.status === "running",
+    now,
+  });
+  const statusLabel = {
+    running: "执行中", completed: "执行成功", failed: "执行失败", interrupted: "已中断",
+  }[call.status];
   return (
-    <Collapsible.Root className="ai-chat-agent-tool" data-status={call.status}>
+    <Collapsible.Root className="ai-chat-agent-tool">
       <Collapsible.Trigger className="ai-chat-agent-tool__trigger">
         <ToolIcon aria-hidden="true" className="ai-chat-agent-stage__kind" size={14} />
         <span className="ai-chat-agent-stage__label">
-          {agentToolStageLabel(call, presentation)}
+          {presentation.toolName}
         </span>
-        <StageStatusIcon status={call.status} />
         <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
       </Collapsible.Trigger>
       <Collapsible.Content className="ai-chat-agent-tool__content">
-        <p>参数</p><pre>{call.arguments}</pre>
-        {call.output !== null && <><p>结果</p><pre>{call.output}</pre></>}
+        <div className="ai-chat-agent-tool__metadata">
+          <span>{statusLabel}</span>
+          <span>耗时 {durationMs === null ? "未记录" : formatToolDuration(durationMs)}</span>
+        </div>
+        <ToolPayload label="参数" value={call.arguments} />
+        {call.output !== null && <ToolPayload label="结果" value={call.output} />}
       </Collapsible.Content>
+    </Collapsible.Root>
+  );
+}
+
+function ToolGroup({ group, now }: { group: AgentToolGroup; now: number }) {
+  const first = group.stages[0];
+  if (!first) return null;
+  if (group.stages.length === 1) return <ToolStage now={now} stage={first} />;
+  const ToolIcon = first.presentation.kind === "mcp" ? Blocks : Wrench;
+  return (
+    <Collapsible.Root className="ai-chat-agent-tool">
+      <Collapsible.Trigger className="ai-chat-agent-tool__trigger">
+        <ToolIcon aria-hidden="true" className="ai-chat-agent-stage__kind" size={14} />
+        <span className="ai-chat-agent-stage__label">
+          {first.presentation.toolName} · {group.stages.length} 次调用
+        </span>
+        <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
+      </Collapsible.Trigger>
+      <Collapsible.Content className="ai-chat-agent-tool__children">
+        {group.stages.map((stage) => (
+          <ToolStage key={stage.call.id} now={now} stage={stage} />
+        ))}
+      </Collapsible.Content>
+    </Collapsible.Root>
+  );
+}
+
+function CallGroup({ group, now }: { group: AgentCallGroup; now: number }) {
+  const children = group.tools.map((tool) => <ToolGroup group={tool} key={tool.key} now={now} />);
+  if (group.integrationName === null) return <>{children}</>;
+  const running = group.tools.some((tool) => tool.stages.some((stage) => stage.call.status === "running"));
+  return (
+    <Collapsible.Root className="ai-chat-agent-tool">
+      <Collapsible.Trigger className="ai-chat-agent-tool__trigger">
+        <Blocks aria-hidden="true" className="ai-chat-agent-stage__kind" size={14} />
+        <span className="ai-chat-agent-stage__label">
+          {running ? "正在使用" : "已使用"} {group.integrationName} MCP
+        </span>
+        <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
+      </Collapsible.Trigger>
+      <Collapsible.Content className="ai-chat-agent-tool__children">{children}</Collapsible.Content>
     </Collapsible.Root>
   );
 }
@@ -114,47 +171,81 @@ function CurrentStage({ stage }: {
   );
 }
 
-function ExecutionStages({ stages }: { stages: AgentExecutionStage[] }) {
+function ExecutionStages({ stages, streaming, now }: {
+  stages: AgentExecutionStage[];
+  streaming: boolean;
+  now: number;
+}) {
   return (
     <div className="ai-chat-agent-thinking__content">
-      {stages.map((stage, index) => stage.kind === "tool" ? (
-        <ToolStage key={stage.call.id} stage={stage} />
-      ) : (
-        <CurrentStage key={`${stage.state}-${index}`} stage={stage} />
-      ))}
+      {groupAgentExecutionStages(stages).map((stage, index) => {
+        if (stage.kind === "calls") {
+          return <CallGroup group={stage} key={stage.key} now={now} />;
+        }
+        if (stage.kind === "text") {
+          return (
+            <div className="ai-chat-agent-thinking__text" key={`text-${index}`}>
+              <MessageResponse isAnimating={streaming}>{stage.content}</MessageResponse>
+            </div>
+          );
+        }
+        return <CurrentStage key={`${stage.state}-${index}`} stage={stage} />;
+      })}
     </div>
+  );
+}
+
+function AgentResult({ content, streaming }: { content: string; streaming: boolean }) {
+  if (!content.trim()) return null;
+  return (
+    <section aria-label="最终结果" className="ai-chat-agent-result">
+      <MessageResponse isAnimating={streaming}>{content}</MessageResponse>
+    </section>
   );
 }
 
 export function AgentExecution({
   calls,
+  content,
   status,
   taskStatus,
   startedAt,
+  createdAt,
   updatedAt,
 }: AgentExecutionProps) {
   const running = status === "streaming";
-  const duration = useProcessingDuration({ startedAt, updatedAt, running });
-  const stages = buildAgentExecutionStages(calls, status, taskStatus);
+  const now = useProcessingNow(running);
+  const duration = formatProcessingDuration({
+    liveStartedAt: startedAt,
+    createdAt,
+    updatedAt,
+    running,
+    now,
+  });
+  const { stages, result } = buildAgentExecutionLayout(calls, content, status, taskStatus);
 
   if (status === "completed") {
     return (
-      <Collapsible.Root className="ai-chat-agent-thinking ai-chat-agent-thinking--completed">
-        <Collapsible.Trigger className="ai-chat-agent-thinking__summary">
-          <span>{duration === null ? "已处理" : formatProcessedDuration(duration)}</span>
-          <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
-        </Collapsible.Trigger>
-        <Collapsible.Content>
-          <ExecutionStages stages={stages} />
-        </Collapsible.Content>
-      </Collapsible.Root>
+      <>
+        <Collapsible.Root className="ai-chat-agent-thinking ai-chat-agent-thinking--completed">
+          <Collapsible.Trigger className="ai-chat-agent-thinking__summary">
+            <span>{formatProcessedDuration(duration ?? "0分钟0秒")}</span>
+            <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
+          </Collapsible.Trigger>
+          <Collapsible.Content>
+            <ExecutionStages now={now} stages={stages} streaming={false} />
+          </Collapsible.Content>
+        </Collapsible.Root>
+        <AgentResult content={result} streaming={false} />
+      </>
     );
   }
 
   return (
     <section aria-label="任务执行" className="ai-chat-agent-thinking">
       <ProcessingDuration duration={duration} />
-      <ExecutionStages stages={stages} />
+      <ExecutionStages now={now} stages={stages} streaming={running} />
+      <AgentResult content={result} streaming={running} />
     </section>
   );
 }

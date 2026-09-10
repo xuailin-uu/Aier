@@ -1297,16 +1297,13 @@ export function AiChatPage() {
     }
   };
 
-  const controlAgent = async (action: "pause" | "resume" | "terminate") => {
+  const controlAgent = async (action: "pause" | "resume") => {
     const task = selectedId ? activeTasksRef.current[selectedId] : undefined;
     if (!task) return;
     try {
       await commandData(commands.controlAiAgentTask({
         conversationId: task.conversationId, taskId: task.taskId, action,
       }));
-      if (action === "terminate") {
-        settleCancelledTask(task.conversationId, task.taskId, task.assistantMessageId);
-      }
     } catch (error) { setNotice(errorMessage(error)); }
   };
 
@@ -2545,17 +2542,13 @@ export function AiChatPage() {
               </Context>
             )}
             {agentMode && activeTask && (
-              <>
-                <button className="icon-button" type="button"
-                  disabled={activeTask?.status === "cancelling"}
-                  aria-label={activeTask?.status === "paused" || activeTask?.status === "pausing" ? "恢复 Agent" : "暂停 Agent"}
-                  title={activeTask?.status === "pausing" ? "等待当前步骤结束；点击恢复" : undefined}
-                  onClick={() => void controlAgent(activeTask?.status === "paused" || activeTask?.status === "pausing" ? "resume" : "pause")}>
-                  {activeTask?.status === "paused" || activeTask?.status === "pausing" ? <Play size={14} /> : <Pause size={14} />}
-                </button>
-                <button className="icon-button" type="button" aria-label="终止 Agent"
-                  onClick={() => void controlAgent("terminate")}><Square size={14} /></button>
-              </>
+              <button className="icon-button" type="button"
+                disabled={activeTask?.status === "cancelling"}
+                aria-label={activeTask?.status === "paused" || activeTask?.status === "pausing" ? "恢复 Agent" : "暂停 Agent"}
+                title={activeTask?.status === "pausing" ? "等待当前步骤结束；点击恢复" : undefined}
+                onClick={() => void controlAgent(activeTask?.status === "paused" || activeTask?.status === "pausing" ? "resume" : "pause")}>
+                {activeTask?.status === "paused" || activeTask?.status === "pausing" ? <Play size={14} /> : <Pause size={14} />}
+              </button>
             )}
             {isGenerating ? (
               <button
@@ -2779,17 +2772,18 @@ export function AiChatPage() {
                         <WebSearchSources search={message.webSearch} />
                       )}
                       <MessageContent>
-                        {showAgentExecution && (
+                        {showAgentExecution ? (
                           <AgentExecution
                             key={generationStartsRef.current.get(message.id) ?? message.id}
                             calls={message.toolCalls}
+                            content={message.content}
                             status={message.status}
                             taskStatus={activeTasks[message.conversationId]?.status}
                             startedAt={generationStartsRef.current.get(message.id)}
+                            createdAt={message.createdAt}
                             updatedAt={message.updatedAt}
                           />
-                        )}
-                        {message.contextCompression && message.role === "assistant" ? (
+                        ) : message.contextCompression && message.role === "assistant" ? (
                           message.status === "streaming" ? (
                             <p className="ai-chat-compression-status">
                               <FileArchive aria-hidden="true" size={14} />
@@ -2812,17 +2806,9 @@ export function AiChatPage() {
                             {message.content && <span>{message.content}</span>}
                           </div>
                         ) : message.content ? (
-                          showAgentExecution ? (
-                            <section aria-label="最终结果" className="ai-chat-agent-result">
-                              <MessageResponse isAnimating={message.status === "streaming"}>
-                                {message.content}
-                              </MessageResponse>
-                            </section>
-                          ) : (
-                            <MessageResponse isAnimating={message.status === "streaming"}>
-                              {message.content}
-                            </MessageResponse>
-                          )
+                          <MessageResponse isAnimating={message.status === "streaming"}>
+                            {message.content}
+                          </MessageResponse>
                         ) : message.status === "streaming" && !generatedImage && !showAgentExecution ? (
                           <Shimmer as="span" className="ai-chat-thinking">
                             正在思考…
@@ -2926,6 +2912,7 @@ export function AiChatPage() {
                       <AgentExecution
                         key={selected.id}
                         calls={[]}
+                        content=""
                         status="streaming"
                         startedAt={pendingRef.current[selected.id]?.startedAt}
                       />

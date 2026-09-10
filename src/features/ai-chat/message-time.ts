@@ -11,6 +11,66 @@ export function formatElapsedDuration(startedAt: number, now: number): string {
 export function formatProcessedDuration(duration: string): string {
   return `已处理 ${duration}`;
 }
+
+export function formatToolDuration(durationMs: number): string {
+  const elapsed = Number.isFinite(durationMs) ? Math.max(0, Math.floor(durationMs)) : 0;
+  if (elapsed < 1_000) return `${elapsed}毫秒`;
+  if (elapsed < 60_000) {
+    return `${Number((elapsed / 1_000).toFixed(1))}秒`;
+  }
+  const seconds = Math.floor(elapsed / 1_000);
+  return `${Math.floor(seconds / 60)}分钟${seconds % 60}秒`;
+}
+
+export function resolveToolDurationMs({
+  startedAtMs,
+  durationMs,
+  running,
+  now,
+}: {
+  startedAtMs: number | null | undefined;
+  durationMs: number | null | undefined;
+  running: boolean;
+  now: number;
+}): number | null {
+  if (durationMs !== null && durationMs !== undefined && Number.isFinite(durationMs)) {
+    return Math.max(0, durationMs);
+  }
+  if (running && startedAtMs !== null && startedAtMs !== undefined
+    && Number.isFinite(startedAtMs) && Number.isFinite(now)) {
+    return Math.max(0, now - startedAtMs);
+  }
+  return null;
+}
+
+export function processingStartedAt(
+  liveStartedAt: number | undefined,
+  createdAt: string | undefined,
+): number | null {
+  if (liveStartedAt !== undefined && Number.isFinite(liveStartedAt)) return liveStartedAt;
+  const persistedStartedAt = createdAt ? Date.parse(createdAt) : Number.NaN;
+  return Number.isFinite(persistedStartedAt) ? persistedStartedAt : null;
+}
+
+export function formatProcessingDuration({
+  liveStartedAt,
+  createdAt,
+  updatedAt,
+  running,
+  now,
+}: {
+  liveStartedAt: number | undefined;
+  createdAt: string | undefined;
+  updatedAt: string | undefined;
+  running: boolean;
+  now: number;
+}): string | null {
+  const startedAt = processingStartedAt(liveStartedAt, createdAt);
+  if (startedAt === null) return null;
+  const persistedEnd = updatedAt ? Date.parse(updatedAt) : Number.NaN;
+  const endedAt = !running && Number.isFinite(persistedEnd) ? persistedEnd : now;
+  return formatElapsedDuration(startedAt, endedAt);
+}
 const weekdayLabels = [
   "星期日",
   "星期一",

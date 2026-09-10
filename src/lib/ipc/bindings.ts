@@ -249,6 +249,12 @@ export type AgentToolCall = {
 	arguments: string,
 	status: AgentToolStatus,
 	output: string | null,
+	/**  Position in the accumulated text, matching JavaScript String indices. */
+	textOffsetUtf16: number | null,
+	/**  Wall-clock start used for the live duration shown by the WebView. */
+	startedAtMs: number | null,
+	/**  Final observed duration; kept in the existing persisted tool-call JSON. */
+	durationMs: number | null,
 };
 
 export type AgentToolStatus = "running" | "completed" | "failed" | "interrupted";

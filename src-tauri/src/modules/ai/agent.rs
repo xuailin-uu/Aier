@@ -19,6 +19,12 @@ pub struct AgentToolCall {
     pub arguments: String,
     pub status: AgentToolStatus,
     pub output: Option<String>,
+    /// Position in the accumulated text, matching JavaScript String indices.
+    pub text_offset_utf16: Option<usize>,
+    /// Wall-clock start used for the live duration shown by the WebView.
+    pub started_at_ms: Option<u64>,
+    /// Final observed duration; kept in the existing persisted tool-call JSON.
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -374,7 +380,7 @@ where
 
 #[cfg(test)]
 mod runtime_path_tests {
-    use super::wsl_project;
+    use super::{AgentEvent, wsl_project};
 
     #[test]
     fn maps_wsl_unc_roots_without_assuming_a_distribution_or_user() {
@@ -393,6 +399,20 @@ mod runtime_path_tests {
         );
         assert_eq!(wsl_project("/home/developer/tools/src-tauri"), None);
         assert_eq!(wsl_project("\\\\server\\share\\src-tauri"), None);
+    }
+
+    #[test]
+    fn accepts_legacy_tool_events_without_a_text_offset() {
+        let event: AgentEvent = serde_json::from_str(
+            r#"{"type":"tool","call":{"id":"one","name":"current_datetime","arguments":"{}","status":"completed","output":"result"}}"#,
+        )
+        .expect("legacy event");
+        let AgentEvent::Tool { call } = event else {
+            panic!("tool event expected");
+        };
+        assert_eq!(call.text_offset_utf16, None);
+        assert_eq!(call.started_at_ms, None);
+        assert_eq!(call.duration_ms, None);
     }
 }
 

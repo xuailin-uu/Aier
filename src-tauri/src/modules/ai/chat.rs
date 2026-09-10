@@ -2429,12 +2429,16 @@ impl AiChatService {
         }
         if active.agent_mode {
             {
+                let interrupted_at_ms = current_epoch_millis();
                 let mut calls = active.tool_calls.lock();
                 for call in calls
                     .iter_mut()
                     .filter(|call| call.status == super::agent::AgentToolStatus::Running)
                 {
                     call.status = super::agent::AgentToolStatus::Interrupted;
+                    call.duration_ms = call
+                        .started_at_ms
+                        .map(|started_at_ms| interrupted_at_ms.saturating_sub(started_at_ms));
                 }
             }
             if let Err(error) = self.persist_agent_tools(&active).await {
@@ -3224,19 +3228,15 @@ impl AiChatService {
                                 }
                             }
                             super::agent::AgentEvent::Tool { call } => {
+                                let current_text_offset =
+                                    event_active.text.lock().encode_utf16().count();
                                 let mut calls = event_active.tool_calls.lock();
-                                if let Some(existing) =
-                                    calls.iter_mut().find(|item| item.id == call.id)
-                                {
-                                    *existing = call;
-                                } else if calls.len() < 32 {
-                                    calls.push(call);
-                                } else {
-                                    return Err(AppErrorDto::new(
-                                        "ai.agent_tool_limit",
-                                        "工具调用已达到上限",
-                                    ));
-                                }
+                                record_agent_tool_call(
+                                    &mut calls,
+                                    call,
+                                    current_text_offset,
+                                    current_epoch_millis(),
+                                )?;
                                 let snapshot = calls.clone();
                                 drop(calls);
                                 send_active(
@@ -4807,6 +4807,38 @@ fn chat_cancelled_error() -> AppErrorDto {
     AppErrorDto::new("ai.cancelled", "AI 请求已取消")
 }
 
+fn record_agent_tool_call(
+    calls: &mut Vec<super::agent::AgentToolCall>,
+    mut call: super::agent::AgentToolCall,
+    current_text_offset_utf16: usize,
+    observed_at_ms: u64,
+) -> AppResult<()> {
+    if let Some(existing) = calls.iter_mut().find(|item| item.id == call.id) {
+        let started_at_ms = existing.started_at_ms.unwrap_or(observed_at_ms);
+        call.text_offset_utf16 = existing.text_offset_utf16;
+        call.started_at_ms = Some(started_at_ms);
+        call.duration_ms = (call.status != super::agent::AgentToolStatus::Running)
+            .then_some(observed_at_ms.saturating_sub(started_at_ms));
+        *existing = call;
+        return Ok(());
+    }
+    if calls.len() >= 32 {
+        return Err(AppErrorDto::new(
+            "ai.agent_tool_limit",
+            "工具调用已达到上限",
+        ));
+    }
+    call.text_offset_utf16 = Some(current_text_offset_utf16);
+    call.started_at_ms = Some(observed_at_ms);
+    call.duration_ms = (call.status != super::agent::AgentToolStatus::Running).then_some(0);
+    calls.push(call);
+    Ok(())
+}
+
+fn current_epoch_millis() -> u64 {
+    u64::try_from(Utc::now().timestamp_millis()).unwrap_or(0)
+}
+
 fn send_active(active: &ActiveChatTask, payload: AiChatStreamPayload) {
     let _event_guard = active.event_lock.lock();
     send_active_unlocked(active, payload);
@@ -5380,8 +5412,36 @@ fn stored_attachment_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<Stored
 mod tests {
     use super::*;
     use crate::infrastructure::protection::{DataProtector, TestDataProtector};
+    use crate::modules::ai::agent::{AgentToolCall, AgentToolStatus};
     use crate::modules::ai::domain::{AiModel, AiModelCategory, AiModelConfig, AiModelPurpose};
     use crate::modules::web_search::domain::{UnifiedWebSearchResult, WebSourceContentOrigin};
+
+    #[test]
+    fn agent_tool_updates_keep_the_original_text_position() {
+        let running = AgentToolCall {
+            id: "one".into(),
+            name: "current_datetime".into(),
+            arguments: "{}".into(),
+            status: AgentToolStatus::Running,
+            output: None,
+            text_offset_utf16: None,
+            started_at_ms: None,
+            duration_ms: None,
+        };
+        let mut completed = running.clone();
+        completed.status = AgentToolStatus::Completed;
+        completed.output = Some("result".into());
+        let mut calls = Vec::new();
+
+        record_agent_tool_call(&mut calls, running, 4, 1_000).expect("running tool");
+        record_agent_tool_call(&mut calls, completed, 12, 1_425).expect("completed tool");
+
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].text_offset_utf16, Some(4));
+        assert_eq!(calls[0].status, AgentToolStatus::Completed);
+        assert_eq!(calls[0].started_at_ms, Some(1_000));
+        assert_eq!(calls[0].duration_ms, Some(425));
+    }
 
     #[test]
     fn auto_title_accepts_only_complete_bounded_final_output() {

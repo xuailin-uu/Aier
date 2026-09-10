@@ -7,9 +7,13 @@ import {
   formatElapsedDuration,
   formatMessageDateTime,
   formatProcessedDuration,
+  formatProcessingDuration,
+  formatToolDuration,
+  resolveToolDurationMs,
 } from "./message-time";
 
 const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
+const agentThinkingSource = readFileSync(new URL("./AgentThinking.tsx", import.meta.url), "utf8");
 
 describe("formatProcessedDuration", () => {
   it("按完整秒显示处理耗时并在一分钟处进位", () => {
@@ -22,6 +26,45 @@ describe("formatProcessedDuration", () => {
 
   it("按真实时间差计算长任务耗时，不依赖刷新次数", () => {
     expect(formatElapsedDuration(10_000, 3_671_000)).toBe("61分钟1秒");
+  });
+
+  it("MCP 工具耗时在短调用时保留毫秒，长调用时保持易读", () => {
+    expect(formatToolDuration(425)).toBe("425毫秒");
+    expect(formatToolDuration(1_250)).toBe("1.3秒");
+    expect(formatToolDuration(65_999)).toBe("1分钟5秒");
+    expect(resolveToolDurationMs({
+      startedAtMs: 1_000,
+      durationMs: null,
+      running: true,
+      now: 2_250,
+    })).toBe(1_250);
+    expect(resolveToolDurationMs({
+      startedAtMs: 1_000,
+      durationMs: 425,
+      running: false,
+      now: 9_000,
+    })).toBe(425);
+    expect(agentThinkingSource).toContain('耗时 {durationMs === null ? "未记录" : formatToolDuration(durationMs)}');
+    expect(appStyles).toMatch(
+      /\.ai-chat-agent-tool__metadata \{[^}]*font-variant-numeric:tabular-nums;/,
+    );
+  });
+
+  it("重载历史消息后使用持久化消息时间显示最终耗时", () => {
+    expect(formatProcessingDuration({
+      liveStartedAt: undefined,
+      createdAt: "2026-09-10T12:00:00.000Z",
+      updatedAt: "2026-09-10T12:01:05.000Z",
+      running: false,
+      now: Date.parse("2026-09-10T13:00:00.000Z"),
+    })).toBe("1分钟5秒");
+  });
+
+  it("完成摘要即使遇到无效旧时间也不退回静态文案", () => {
+    expect(agentThinkingSource).toContain(
+      'formatProcessedDuration(duration ?? "0分钟0秒")',
+    );
+    expect(agentThinkingSource).not.toContain('duration === null ? "已处理"');
   });
 
   it("系统时钟回拨或无效时间不会显示负数和 NaN", () => {
@@ -37,6 +80,16 @@ describe("formatProcessedDuration", () => {
     expect(appStyles).not.toMatch(
       /\.ai-chat-agent-thinking \{[^}]*border-bottom:/,
     );
+  });
+
+  it("完成摘要使用更大的语义字号且悬停只改变展开图标", () => {
+    expect(appStyles).toMatch(
+      /\.ai-chat-agent-thinking__duration,.ai-chat-agent-thinking__summary \{[^}]*font-size:var\(--text-sm\);/,
+    );
+    expect(appStyles).toContain(
+      ".ai-chat-agent-thinking__summary:hover .ai-chat-agent-stage__chevron",
+    );
+    expect(appStyles).not.toMatch(/\.ai-chat-agent-thinking__summary:hover \{/);
   });
 });
 

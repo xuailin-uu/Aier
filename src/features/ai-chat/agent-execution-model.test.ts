@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 import type { AgentToolCall } from "../../lib/ipc/bindings";
 import {
   agentToolStageLabel,
+  groupAgentExecutionStages,
+  formatToolPayload,
+  buildAgentExecutionLayout,
   buildAgentExecutionStages,
   presentAgentTool,
 } from "./agent-execution-model";
@@ -12,7 +15,16 @@ function toolCall(
   status: AgentToolCall["status"],
   name = "current_datetime",
 ): AgentToolCall {
-  return { id, name, arguments: "{}", status, output: status === "running" ? null : "result" };
+  return {
+    id,
+    name,
+    arguments: "{}",
+    status,
+    output: status === "running" ? null : "result",
+    textOffsetUtf16: 0,
+    startedAtMs: null,
+    durationMs: null,
+  };
 }
 
 describe("Agent 执行链路", () => {
@@ -57,7 +69,7 @@ describe("Agent 执行链路", () => {
   });
 
   it("识别 MCP 工具命名并生成集成说明", () => {
-    const call = toolCall("one", "completed", "mcp__github__search_issues");
+    const call = toolCall("one", "completed", "mcp__github_a31f__search_issues_09de");
     const presentation = presentAgentTool(call.name);
     expect(presentation).toEqual({
       kind: "mcp",
@@ -65,7 +77,99 @@ describe("Agent 执行链路", () => {
       toolName: "search issues",
     });
     expect(agentToolStageLabel(call, presentation)).toBe(
-      "已使用 github MCP 集成的 search issues",
+      "已使用 github 集成的 search issues",
     );
+  });
+
+  it("只在服务和工具都带内部哈希时隐藏后缀", () => {
+    expect(presentAgentTool("mcp__github__search_issues")).toEqual({
+      kind: "mcp",
+      integrationName: "github",
+      toolName: "search issues",
+    });
+    expect(presentAgentTool("mcp:github_dead:search_dead")).toEqual({
+      kind: "mcp",
+      integrationName: "github dead",
+      toolName: "search dead",
+    });
+  });
+
+  it("按工具发生时的 UTF-16 文本位置交错执行记录并保留最终回复", () => {
+    const first = { ...toolCall("one", "completed"), textOffsetUtf16: 4 };
+    const second = { ...toolCall("two", "completed"), textOffsetUtf16: 9 };
+    const layout = buildAgentExecutionLayout(
+      [first, second],
+      "先思考\n继续分析\n最终答案",
+      "completed",
+    );
+
+    expect(layout.stages.map((stage) => stage.kind)).toEqual([
+      "text",
+      "tool",
+      "text",
+      "tool",
+    ]);
+    expect(layout.stages[0]).toEqual({ kind: "text", content: "先思考\n" });
+    expect(layout.result).toBe("最终答案");
+  });
+
+  it("含代理对字符时按浏览器的 UTF-16 索引切分", () => {
+    const call = { ...toolCall("one", "completed"), textOffsetUtf16: 4 };
+    const layout = buildAgentExecutionLayout([call], "想🤔\n答案", "completed");
+
+    expect(layout.stages[0]).toEqual({ kind: "text", content: "想🤔\n" });
+    expect(layout.result).toBe("答案");
+  });
+});
+
+
+describe("工具调用分层合并", () => {
+  it("按 MCP 和同名工具合并，保留每次调用的状态和参数", () => {
+    const calls = [
+      toolCall("a", "completed", "mcp__memory__search"),
+      toolCall("b", "failed", "mcp__memory__read"),
+      toolCall("c", "running", "mcp__memory__search"),
+      toolCall("d", "completed", "mcp__github__search"),
+    ];
+    const rows = groupAgentExecutionStages(buildAgentExecutionStages(calls, "streaming"));
+    expect(rows).toHaveLength(2);
+    const first = rows[0];
+    expect(first?.kind).toBe("calls");
+    if (first?.kind !== "calls") throw new Error("Expected call group");
+    expect(first.count).toBe(3);
+    expect(first.tools).toHaveLength(2);
+    expect(first.tools[0]?.stages.map((stage) => stage.call)).toEqual([calls[0], calls[2]]);
+  });
+
+  it("普通工具重复调用合并，但不跨越解释文字", () => {
+    const calls = [toolCall("a", "completed"), toolCall("b", "completed")];
+    const grouped = groupAgentExecutionStages(buildAgentExecutionStages(calls, "completed"));
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]).toMatchObject({ integrationName: null, count: 2 });
+    const layout = buildAgentExecutionLayout([
+      calls[0]!, { ...calls[1]!, textOffsetUtf16: 2 },
+    ], "说明结果", "completed");
+    expect(groupAgentExecutionStages(layout.stages).map((row) => row.kind))
+      .toEqual(["calls", "text", "calls"]);
+    expect(layout.result).toBe("结果");
+  });
+
+  it("显示名称相同的不同 MCP 实例保持独立", () => {
+    const rows = groupAgentExecutionStages(buildAgentExecutionStages([
+      toolCall("a", "completed", "mcp__memory_abcd__search_1234"),
+      toolCall("b", "completed", "mcp__memory_efab__search_1234"),
+    ], "completed"));
+    expect(rows).toHaveLength(2);
+  });
+
+  it("格式化 JSON 对象、数组和原始值，原样保留非 JSON 或不完整内容", () => {
+    expect(formatToolPayload('{"nested":{"ok":true}}')).toEqual({
+      language: "json", content: '{\n  "nested": {\n    "ok": true\n  }\n}',
+    });
+    expect(formatToolPayload('[1,2]').content).toBe('[\n  1,\n  2\n]');
+    expect(formatToolPayload('null')).toEqual({ language: "json", content: "null" });
+    for (const value of ['plain output', '{"partial":', '']) {
+      expect(formatToolPayload(value)).toEqual({ language: "text", content: value });
+    }
   });
 });

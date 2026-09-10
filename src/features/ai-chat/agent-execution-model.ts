@@ -10,10 +10,75 @@ export type AgentToolPresentation =
 
 export type AgentExecutionStage =
   | { kind: "tool"; call: AgentToolCall; presentation: AgentToolPresentation }
+  | { kind: "text"; content: string }
   | {
       kind: "current";
       state: "thinking" | "pausing" | "paused" | "cancelling" | "failed" | "cancelled";
     };
+
+export type AgentExecutionLayout = {
+  stages: AgentExecutionStage[];
+  result: string;
+};
+
+type ToolStage = Extract<AgentExecutionStage, { kind: "tool" }>;
+export type AgentToolGroup = { key: string; stages: ToolStage[] };
+export type AgentCallGroup = {
+  kind: "calls";
+  key: string;
+  integrationName: string | null;
+  tools: AgentToolGroup[];
+  count: number;
+};
+export type AgentExecutionRow = Exclude<AgentExecutionStage, ToolStage> | AgentCallGroup;
+
+// Text separates execution phases; never move a call across an explanation.
+// Use raw identifiers for identity so similarly displayed MCP names stay distinct.
+export function groupAgentExecutionStages(stages: AgentExecutionStage[]): AgentExecutionRow[] {
+  const rows: AgentExecutionRow[] = [];
+  const groups = new Map<string, AgentCallGroup>();
+  const toolGroups = new Map<string, AgentToolGroup>();
+  for (const stage of stages) {
+    if (stage.kind !== "tool") {
+      rows.push(stage);
+      groups.clear();
+      toolGroups.clear();
+      continue;
+    }
+    const match = /^mcp__([^]+?)__(.+)$/i.exec(stage.call.name)
+      ?? /^mcp:([^:]+):(.+)$/i.exec(stage.call.name);
+    const groupKey = stage.presentation.kind === "mcp"
+      ? `mcp:${match?.[1] ?? stage.call.name}` : `tool:${stage.call.name}`;
+    let group = groups.get(groupKey);
+    if (!group) {
+      group = {
+        kind: "calls", key: stage.call.id,
+        integrationName: stage.presentation.kind === "mcp" ? stage.presentation.integrationName : null,
+        tools: [], count: 0,
+      };
+      groups.set(groupKey, group);
+      rows.push(group);
+    }
+    let tool = toolGroups.get(stage.call.name);
+    if (!tool) {
+      tool = { key: stage.call.id, stages: [] };
+      toolGroups.set(stage.call.name, tool);
+      group.tools.push(tool);
+    }
+    tool.stages.push(stage);
+    group.count += 1;
+  }
+  return rows;
+}
+
+export function formatToolPayload(value: string): { language: "json" | "text"; content: string } {
+  try {
+    return { language: "json", content: JSON.stringify(JSON.parse(value) as unknown, null, 2) };
+  } catch {
+    // Interrupted streams and plain-text tool output must remain readable.
+    return { language: "text", content: value };
+  }
+}
 
 const knownToolNames: Readonly<Record<string, string>> = {
   current_datetime: "日期时间查询",
@@ -24,15 +89,30 @@ function readableIdentifier(value: string): string {
   return readable || value;
 }
 
+function withoutInternalAliasHash(value: string): string {
+  return value.replace(/_[0-9a-f]{4}$/i, "");
+}
+
 export function presentAgentTool(name: string): AgentToolPresentation {
   const doubleUnderscore = /^mcp__([^]+?)__(.+)$/i.exec(name);
   const colon = /^mcp:([^:]+):(.+)$/i.exec(name);
   const match = doubleUnderscore ?? colon;
   if (match?.[1] && match[2]) {
+    const internalHashedAlias = doubleUnderscore !== null
+      && /_[0-9a-f]{4}$/i.test(match[1])
+      && /_[0-9a-f]{4}$/i.test(match[2]);
+    const integrationIdentifier = internalHashedAlias
+      ? withoutInternalAliasHash(match[1])
+      : match[1];
+    const toolIdentifier = internalHashedAlias
+      ? withoutInternalAliasHash(match[2])
+      : match[2];
     return {
       kind: "mcp",
-      integrationName: readableIdentifier(match[1].replace(/(?:_mcp|-mcp)$/i, "")),
-      toolName: readableIdentifier(match[2]),
+      integrationName: readableIdentifier(
+        integrationIdentifier.replace(/(?:_mcp|-mcp)$/i, ""),
+      ),
+      toolName: readableIdentifier(toolIdentifier),
     };
   }
   return { kind: "tool", toolName: knownToolNames[name] ?? readableIdentifier(name) };
@@ -43,21 +123,47 @@ export function buildAgentExecutionStages(
   status: AiChatMessageStatus,
   taskStatus?: AiChatTaskStatus,
 ): AgentExecutionStage[] {
-  const stages: AgentExecutionStage[] = calls.map((call) => ({
-    kind: "tool",
-    call,
-    presentation: presentAgentTool(call.name),
-  }));
+  return buildAgentExecutionLayout(calls, "", status, taskStatus).stages;
+}
 
-  if (status === "failed") return [...stages, { kind: "current", state: "failed" }];
-  if (status === "cancelled") return [...stages, { kind: "current", state: "cancelled" }];
-  if (status !== "streaming" || calls.some((call) => call.status === "running")) return stages;
+export function buildAgentExecutionLayout(
+  calls: AgentToolCall[],
+  content: string,
+  status: AiChatMessageStatus,
+  taskStatus?: AiChatTaskStatus,
+): AgentExecutionLayout {
+  const stages: AgentExecutionStage[] = [];
+  let contentOffset = 0;
+
+  for (const call of calls) {
+    const requestedOffset = typeof call.textOffsetUtf16 === "number"
+      && Number.isSafeInteger(call.textOffsetUtf16)
+      ? call.textOffsetUtf16
+      : contentOffset;
+    const callOffset = Math.min(content.length, Math.max(contentOffset, requestedOffset));
+    const precedingText = content.slice(contentOffset, callOffset);
+    if (precedingText.trim()) {
+      stages.push({ kind: "text", content: precedingText });
+    }
+    stages.push({ kind: "tool", call, presentation: presentAgentTool(call.name) });
+    contentOffset = callOffset;
+  }
+
+  const result = content.slice(contentOffset);
+
+  if (status === "failed") return { stages: [...stages, { kind: "current", state: "failed" }], result };
+  if (status === "cancelled") {
+    return { stages: [...stages, { kind: "current", state: "cancelled" }], result };
+  }
+  if (status !== "streaming" || calls.some((call) => call.status === "running")) {
+    return { stages, result };
+  }
 
   const state = taskStatus === "paused" ? "paused"
     : taskStatus === "pausing" ? "pausing"
       : taskStatus === "cancelling" ? "cancelling"
         : "thinking";
-  return [...stages, { kind: "current", state }];
+  return { stages: [...stages, { kind: "current", state }], result };
 }
 
 export function agentToolStageLabel(
@@ -65,7 +171,7 @@ export function agentToolStageLabel(
   presentation: AgentToolPresentation,
 ): string {
   if (presentation.kind === "mcp") {
-    const target = `${presentation.integrationName} MCP 集成的 ${presentation.toolName}`;
+    const target = `${presentation.integrationName} 集成的 ${presentation.toolName}`;
     if (call.status === "running") return `正在使用 ${target}`;
     if (call.status === "completed") return `已使用 ${target}`;
     if (call.status === "failed") return `使用 ${target} 失败`;
