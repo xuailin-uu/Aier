@@ -4631,6 +4631,26 @@ a:focus-visible {
   text-underline-offset: 0.15em;
 }
 
+.ai-element-message__response :where(.ai-markdown-linked-image) {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: var(--space-3) 0;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  text-decoration: none;
+}
+
+.ai-element-message__response :where(.ai-markdown-image, .ai-markdown-linked-image > img) {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: min(70vh, 42rem);
+  border-radius: var(--radius-md);
+  object-fit: contain;
+}
+
 .ai-element-message__response :where(blockquote) {
   margin: 1em 0;
   padding: var(--space-2) var(--space-3);

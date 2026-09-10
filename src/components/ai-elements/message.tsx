@@ -9,8 +9,16 @@ import XMarkdown, {
 import Latex from "@ant-design/x-markdown/plugins/Latex";
 import antDesignTheme from "antd/es/theme";
 import { clsx } from "clsx";
-import { memo, useMemo, type ComponentProps, type HTMLAttributes } from "react";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type HTMLAttributes,
+} from "react";
 
+import { isRenderableImageUrl } from "../markdown/markdown-image-url";
 import { promptStyleXMarkdownExtensions } from "../markdown/promptMarkdownStyle";
 
 const latexOptions = {
@@ -171,8 +179,80 @@ function MarkdownCode({
   );
 }
 
+function MarkdownLink({
+  children,
+  className,
+  domNode: _domNode,
+  streamStatus: _streamStatus,
+  ...rawProps
+}: XMarkdownComponentProps) {
+  const [imageLoadFailed, setImageLoadFailed] = useState(false);
+  const href = typeof rawProps.href === "string" ? rawProps.href : undefined;
+  const title = typeof rawProps.title === "string" ? rawProps.title : undefined;
+
+  useEffect(() => setImageLoadFailed(false), [href]);
+
+  if (!isRenderableImageUrl(href) || imageLoadFailed) {
+    return (
+      <a
+        className={className}
+        href={href}
+        rel="noopener noreferrer"
+        target="_blank"
+        title={title}
+      >
+        {children}
+      </a>
+    );
+  }
+
+  const alt = typeof children === "string" && children.trim() ? children : title ?? "回复中的图片";
+  return (
+    <a
+      className={clsx(className, "ai-markdown-linked-image")}
+      href={href}
+      rel="noopener noreferrer"
+      target="_blank"
+      title={title}
+    >
+      <img
+        alt={alt}
+        decoding="async"
+        loading="lazy"
+        onError={() => setImageLoadFailed(true)}
+        referrerPolicy="no-referrer"
+        src={href}
+      />
+    </a>
+  );
+}
+
+function MarkdownImage({
+  className,
+  domNode: _domNode,
+  streamStatus: _streamStatus,
+  ...rawProps
+}: XMarkdownComponentProps) {
+  const alt = typeof rawProps.alt === "string" ? rawProps.alt : "回复中的图片";
+  const src = typeof rawProps.src === "string" ? rawProps.src : undefined;
+  const title = typeof rawProps.title === "string" ? rawProps.title : undefined;
+  return (
+    <img
+      alt={alt}
+      className={clsx(className, "ai-markdown-image")}
+      decoding="async"
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      src={src}
+      title={title}
+    />
+  );
+}
+
 const markdownComponents: NonNullable<XMarkdownProps["components"]> = {
+  a: MarkdownLink,
   code: MarkdownCode,
+  img: MarkdownImage,
 };
 
 export const MessageResponse = memo(
