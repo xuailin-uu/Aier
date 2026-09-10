@@ -20,6 +20,7 @@ type Props = {
   idPrefix: string;
   ownerId: string;
   secretConfigured?: Record<string, boolean>;
+  secretPreviews?: Record<string, string>;
   values: Record<string, string>;
   onChange: (id: string, value: string) => void;
 };
@@ -30,6 +31,7 @@ export function McpConfigFields({
   idPrefix,
   ownerId,
   secretConfigured = {},
+  secretPreviews = {},
   values,
   onChange,
 }: Props) {
@@ -61,8 +63,9 @@ export function McpConfigFields({
   const renderField = (field: McpConfigField) => {
     const controlId = `${idPrefix}-${field.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
     const value = values[field.id] ?? "";
+    const secretPreview = secretPreviews[field.id];
     const hint = field.secret && secretConfigured[field.id]
-      ? "已配置；留空保持现有凭据。"
+      ? "已配置；后端仅返回掩码，留空保持现有凭据。"
       : field.description;
 
     return (
@@ -107,8 +110,10 @@ export function McpConfigFields({
               maxLength={32768}
               readOnly={field.kind === "path"}
               placeholder={
-                field.secret && secretConfigured[field.id]
-                  ? "已配置，留空保持不变"
+                field.secret && secretPreview
+                  ? `${secretPreview}；输入新值可替换`
+                  : field.secret && secretConfigured[field.id]
+                    ? "******；输入新值可替换"
                   : field.placeholder ?? undefined
               }
               type={field.secret ? "password" : field.kind === "number" ? "number" : "text"}

@@ -585,6 +585,38 @@ pub struct McpInstallPlan {
 pub struct PrepareMcpPluginInstallRequest {
     pub owner_id: String,
     pub market_identifier: String,
+    #[serde(default)]
+    pub manual: Option<ManualMcpInstallRequest>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManualMcpInstallRequest {
+    pub display_name: String,
+    pub config: ManualMcpInstallConfig,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Type)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ManualMcpInstallConfig {
+    Npm {
+        package: String,
+        version: String,
+        #[serde(default)]
+        entry: Option<String>,
+        args: Vec<String>,
+        environment_names: Vec<String>,
+    },
+    Remote {
+        url: String,
+        transport: McpTransportKind,
+        header_names: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Type)]
@@ -737,6 +769,7 @@ pub struct McpPluginDetail {
     pub fields: Vec<McpConfigField>,
     pub values: BTreeMap<String, String>,
     pub secret_configured: BTreeMap<String, bool>,
+    pub secret_previews: BTreeMap<String, String>,
     pub capabilities: McpCapabilitySnapshot,
 }
 
@@ -852,6 +885,19 @@ pub fn validate_plugin_id(value: &str) -> AppResult<()> {
     validate_id(value, "pluginId")
 }
 
+pub fn mask_secret_preview(value: &str) -> String {
+    let characters = value.chars().collect::<Vec<_>>();
+    if characters.len() <= 10 {
+        return "******".to_string();
+    }
+    let prefix = characters.iter().take(6).collect::<String>();
+    let suffix = characters
+        .iter()
+        .skip(characters.len() - 4)
+        .collect::<String>();
+    format!("{prefix}******{suffix}")
+}
+
 pub fn validate_values(
     fields: &[McpConfigField],
     values: &BTreeMap<String, String>,
@@ -893,7 +939,10 @@ pub fn validate_values(
             return Err(invalid_request("请填写必填配置").with_field(field.id.clone()));
         }
         if field.secret {
-            if !supplied.is_empty() {
+            let is_unchanged_preview = previous_secrets
+                .and_then(|previous| previous.get(&field.id))
+                .is_some_and(|previous| mask_secret_preview(previous) == supplied);
+            if !supplied.is_empty() && !is_unchanged_preview {
                 secrets.insert(field.id.clone(), supplied.to_owned());
             }
         } else {
@@ -970,6 +1019,21 @@ mod tests {
         let (_, secrets) = validate_values(&[required_secret()], &BTreeMap::new(), Some(&previous))
             .expect("saved secret satisfies required field");
         assert_eq!(secrets.get("TOKEN").map(String::as_str), Some("existing"));
+
+        let preview = BTreeMap::from([("TOKEN".into(), "******".into())]);
+        let (_, secrets) = validate_values(&[required_secret()], &preview, Some(&previous))
+            .expect("masked preview must not replace the saved secret");
+        assert_eq!(secrets.get("TOKEN").map(String::as_str), Some("existing"));
+    }
+
+    #[test]
+    fn secret_previews_keep_only_the_allowed_prefix_and_suffix() {
+        assert_eq!(
+            mask_secret_preview("sk-project-secret-value-8X2a"),
+            "sk-pro******8X2a"
+        );
+        assert_eq!(mask_secret_preview("short"), "******");
+        assert_eq!(mask_secret_preview("1234567890"), "******");
     }
 
     #[test]

@@ -737,11 +737,19 @@
   overflow: hidden;
 }
 
+.mcp-market-detail.dialog-content.is-installing {
+  width: min(78rem, calc(100vw - var(--space-8)));
+}
+
 .mcp-market-detail .mcp-market-detail__layout {
   display: grid;
   min-width: 0;
   min-height: 0;
   grid-template-columns: minmax(0, 1fr) 18rem;
+}
+
+.mcp-market-detail.is-installing .mcp-market-detail__layout {
+  grid-template-columns: minmax(0, 1fr) minmax(22rem, 26rem);
 }
 
 .mcp-market-detail .mcp-market-detail__content {

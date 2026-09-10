@@ -64,6 +64,7 @@
   --decorative-cyan: oklch(0.68 0.12 215);
   --decorative-green: oklch(0.65 0.14 151);
   --decorative-amber: oklch(0.76 0.15 78);
+  --decorative-yellow: oklch(0.62 0.13 98);
   --decorative-purple: oklch(0.63 0.16 305);
   --decorative-rose: oklch(0.65 0.18 12);
   --overlay: oklch(0.16 0.01 264 / 0.42);
@@ -237,6 +238,7 @@
   --decorative-cyan: oklch(0.74 0.12 215);
   --decorative-green: oklch(0.72 0.14 151);
   --decorative-amber: oklch(0.78 0.13 78);
+  --decorative-yellow: oklch(0.82 0.15 98);
   --decorative-purple: oklch(0.72 0.14 305);
   --decorative-rose: oklch(0.72 0.17 12);
   --overlay: oklch(0.06 0.01 264 / 0.66);

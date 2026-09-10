@@ -29,9 +29,13 @@ Rust 复用 `UserDataProtector`，只在内存中保存当前 Windows 用户 DPA
 首版支持以下方案：
 
 - 远程 Streamable HTTP，作为首选；旧版两端点 SSE 仅作为显式兼容方案。
-- Windows Node 类型 MCPB，以及固定版本 npm 包；MCPB 会校验包内 `manifest.json`、Windows 兼容声明、`mcp_config`/`win32` 覆盖和 `user_config` 引用，下载后不得新增安装向导未展示的必填字段。运行时使用应用数据目录内隔离的 Node 24.20.0 与 pnpm 11.14.0，不读写仓库 `node_modules`。
+- Windows Node 类型 MCPB，以及固定版本 npm 包；MCPB 会校验包内 `manifest.json`、Windows 兼容声明、`mcp_config`/`win32` 覆盖和 `user_config` 引用，下载后不得新增安装向导未展示的必填字段。安装前最多检测 PATH 中 64 个目录和一组本机 Node.js/npm（Node.js ≥22、npm ≥10，各探测最多 5 秒）；可用时以绝对路径调用该 npm CLI 自动安装。没有可用环境时，自动下载并校验隔离的 Node 24.20.0，使用其自带 npm。安装固定包版本到应用数据目录的独占插件目录，禁用生命周期脚本、审计与用户/全局 npm 配置，启用引擎检查；不执行全局安装、不读写仓库 `node_modules`。
 - 已安装 Docker Desktop 时可选择 digest 固定的 OCI/Docker 方案；未检测到 Docker 时不展示该选项。
 - 远程服务支持 OAuth 浏览器登录、Bearer/API Key 及清单声明的自定义机密请求头。密码、Token、OAuth client/token 数据只保存在 DPAPI 保护的字段中；前端只得到“是否已配置”，不接收明文。
+
+自动识别失败时，详情弹窗右侧的安装面板提供“手动配置安装”；没有支持方案时直接展开配置表单。安装期间左侧市场详情、仓库说明和版本信息保持可见并可切换，便于对照文档填写。用户可填写 npm 包名、固定版本、可选的包内启动入口、参数数组和环境变量名称，或 HTTPS Streamable HTTP/SSE 地址与请求头名称；下一步继续复用原安装、加密凭据与连接测试流程，不要求用户手动执行终端命令。npm 启动入口留空时依次读取 `package.json` 的 `bin` 和 `main`；存在多个 `bin` 时优先选择与包名一致的命令，仍无法识别时才要求填写包内相对文件路径。手动配置不依赖市场清单请求成功，不执行 Shell 字符串；参数/URL 中的变量和请求头值均在下一步作为机密字段填写。市场仍作为发现来源保存为 `lobeHub`，`manual/` 标识和安装向导区分手动配置，不修改既有数据库结构。
+
+Firecrawl 的旧仓库 `mendableai/firecrawl-mcp-server` 精确映射到官方 `io.github.firecrawl/firecrawl-mcp-server`，避免仓库组织迁移导致无法匹配固定版本 npm 清单；注册表不可用时，使用发布者 `server.json` 已核对的 `firecrawl-mcp@3.24.0` 兼容清单。npm 下载缓存随本次临时安装目录回收。npm 安装失败按包/版本不存在、引擎不兼容、文件权限或网络错误返回稳定错误码；不把 npm 原始输出或凭据返回界面。
 
 安装向导主区只显示必填字段并自动填入可信默认值，可选项收在“高级配置”；文件和目录参数使用系统选择器。远程“安装”只保存配置并做一次临时连接，npm/MCPB 会先下载并校验再创建独占插件目录。连接成功后自动启用；最终测试失败时保留已经保存的配置或本地文件，但保持停用，便于编辑后重试。一个市场 identifier 首版只允许一个已安装实例。
 
@@ -176,3 +180,23 @@ cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --features 
 - 最新真实市场检查：9 项通过，0 失败，包括公开详情；此前 401 已通过按接口区分认证修复。未完成 Windows 实机启动、主题视觉、内存峰值验证；未运行外部 AI 或 MCP 工具。
 
 未创建分支或提交/推送；当前为 develop，无 Git 远端，无法核对 origin/develop 同步。未启动开发服务器或浏览器，验证子进程均已退出。
+
+
+## 2026-09-09 安装问题回归记录
+
+本次先将既有 MCP 插件功能提交为 `1b607b5`，再修复安装流程。复现发现图表原安装命令被 pnpm 11 拒绝（`Unknown option: userconfig`）；Firecrawl 市场记录仍使用旧仓库且 npm artifact 缺少版本。固定备用版本依据 [Firecrawl 发布者清单](https://github.com/firecrawl/firecrawl-mcp-server/blob/main/server.json)。
+
+验证环境：Windows 10 19045，检测到本机 Node.js 24.12.0 / npm 11.6.2；Rust 1.97.1 的 Windows CMD 进程使用既有 `DeveloperToolbox/cargo-target`。前端继续使用已有 WSL Node.js 24.18.0 / pnpm 11.14.0 和 `/root/.local/share/pnpm/store/v11`，未混用 Windows `node_modules`。
+
+| 已执行验证 | 结果 |
+| --- | --- |
+| Windows `cargo test --locked --no-default-features --features binding-export --manifest-path src-tauri/Cargo.toml modules::mcp_plugins --lib -- --include-ignored --nocapture` | 42 通过，0 失败，0 忽略 |
+| 上述真实安装矩阵 | 图表 `@antv/mcp-server-chart@0.9.0-beta.1` 自动安装、MCP 握手及 25 项工具列表通过；`firecrawl-mcp@3.24.0` 自动解析和安装通过；Context7 实际方案解析通过 |
+| `pnpm test -- src/features/ai-settings/mcp-manual-install.test.ts src/features/ai-settings/mcp-plugins-integration.test.ts` | 该脚本实际运行全部前端测试，83 文件 / 435 项通过 |
+| `pnpm exec vitest run src/features/ai-settings/mcp-manual-install.test.ts src/features/ai-settings/mcp-plugins-integration.test.ts` | 定向 2 文件 / 13 项通过 |
+| `pnpm typecheck`、Windows `export-bindings.exe --check`、`cargo fmt --manifest-path src-tauri/Cargo.toml --check`、`git diff --check` | 均通过 |
+| Windows `cargo clippy --locked --manifest-path src-tauri/Cargo.toml --lib --bins -- -D warnings`（desktop 默认功能） | 通过 |
+
+额外尝试的 binding-export `--lib --tests` Clippy 未通过：AI 模块测试已有 3 条 lint（测试模块位置、克隆构建切片、无效类型转换），且该组合包含需要 desktop 功能的主二进制；未修改这些无关模块。Windows MCPB 单测中的路径分隔符断言改为使用平台 Path 拼接，行为断言在 Windows 通过。
+
+真实包测试使用独立临时应用目录，成功后显式卸载并关闭临时目录，检查未遗留测试 Node 或 Rust 测试进程；未启动桌面服务或接管既有共享服务。Firecrawl 的真实 API Key 认证、实际爬取、无本机 npm 时首次下载运行时，以及 Light/Dark/System 的人工界面复核未执行；没有调用 Firecrawl 工具或外部 AI，也没有改写实际应用数据库。

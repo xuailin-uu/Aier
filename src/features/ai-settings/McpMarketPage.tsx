@@ -82,8 +82,9 @@ import type {
 } from "../../lib/ipc/bindings";
 import { commands } from "../../lib/ipc/bindings";
 import { AiEntityIcon } from "./AiEntityIcon";
+import { McpRepositoryIcon } from "./McpRepositoryIcon";
 import { AiCommandError, commandData, errorMessage } from "./ipc";
-import { McpInstallDialog } from "./McpInstallDialog";
+import { McpInstallPanel } from "./McpInstallDialog";
 import {
   aggregateMarketCategoryCounts,
   defaultMarketSort,
@@ -322,9 +323,7 @@ function MarketCard({ installed, item, onOpen }: {
                   toast.error("无法打开 GitHub 仓库", { description: errorMessage(error) });
                 });
               }}>
-              <svg fill="currentColor" width="20" height="20" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                <path d="M12 0c6.63 0 12 5.276 12 11.79-.001 5.067-3.29 9.567-8.175 11.187-.6.118-.825-.25-.825-.56 0-.398.015-1.665.015-3.242 0-1.105-.375-1.813-.81-2.181 2.67-.295 5.475-1.297 5.475-5.822 0-1.297-.465-2.344-1.23-3.169.12-.295.54-1.503-.12-3.125 0 0-1.005-.324-3.3 1.209a11.32 11.32 0 00-3-.398c-1.02 0-2.04.133-3 .398-2.295-1.518-3.3-1.209-3.3-1.209-.66 1.622-.24 2.83-.12 3.125-.765.825-1.23 1.887-1.23 3.169 0 4.51 2.79 5.527 5.46 5.822-.345.294-.66.81-.765 1.577-.69.31-2.415.81-3.495-.973-.225-.354-.9-1.223-1.845-1.209-1.005.015-.405.56.015.781.51.28 1.095 1.327 1.23 1.666.24.663 1.02 1.93 4.035 1.385 0 .988.015 1.916.015 2.196 0 .31-.225.664-.825.56C3.303 21.374-.003 16.867 0 11.791 0 5.276 5.37 0 12 0z" />
-              </svg>
+              <McpRepositoryIcon />
             </a>
           )}
         </div>
@@ -506,11 +505,13 @@ function MarketResourceDetail({ resource }: { resource: McpMarketResource }) {
 function MarketDetailView({
   detail,
   installedPluginId,
+  installPanel,
   onInstall,
   onManage,
 }: {
   detail: McpMarketDetail;
   installedPluginId: string | null;
+  installPanel?: ReactNode;
   onInstall: () => void;
   onManage: (pluginId: string) => void;
 }) {
@@ -622,126 +623,136 @@ function MarketDetailView({
             </Tabs.Trigger>
           </Tabs.List>
 
-          <MarketDetailTabPanel value="overview">
-            <section className="mcp-market-detail__section">
-              <h3>服务简介</h3>
-              <p className="mcp-market-detail__description">
-                {detail.description || "暂无描述"}
-              </p>
-            </section>
-            {(detail.overview?.readme || detail.overview?.summary) ? (
-              <section className="mcp-market-detail__overview">
-                <h3>服务介绍</h3>
-                <MarkdownPreview
-                  content={detail.overview.readme || detail.overview.summary || ""}
-                />
-              </section>
-            ) : (
-              <p className="mcp-market-detail__empty">暂无更多服务介绍。</p>
-            )}
-          </MarketDetailTabPanel>
-
-          <MarketDetailTabPanel value="capabilities">
-            <MarketCapabilityCollection
-              title="Skill 列表"
-              description="向大语言模型（LLM）暴露的功能接口以执行操作。"
-              items={detail.tools}
-              emptyLabel="暂无 Skill"
-              getKey={(skill) => skill.name}
-              renderItem={(skill) => <MarketSkillDetail skill={skill} />}
-            />
-            <MarketCapabilityCollection
-              title="提示词列表"
-              description="由用户选择触发的交互式模板。"
-              items={detail.prompts}
-              emptyLabel="暂无提示词"
-              getKey={(prompt) => prompt.name}
-              renderItem={(prompt) => <MarketPromptDetail prompt={prompt} />}
-            />
-            <MarketCapabilityCollection
-              title="资源列表"
-              description="由客户端附加和管理的上下文数据。"
-              items={detail.resources}
-              emptyLabel="暂无资源"
-              getKey={(resource) => resource.uri}
-              renderItem={(resource) => <MarketResourceDetail resource={resource} />}
-            />
-          </MarketDetailTabPanel>
-
-          <MarketDetailTabPanel value="versions">
-            {detail.versions.length > 0 ? (
-              <section className="mcp-market-detail__version-history">
-                <h3>版本历史</h3>
-                <div className="mcp-market-detail__version-table-frame">
-                  <Table className="mcp-market-detail__version-table">
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>版本</TableHead>
-                        <TableHead>通过验证</TableHead>
-                        <TableHead>发布时间</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {detail.versions.map((version) => (
-                        <TableRow key={version.version}>
-                          <TableCell>
-                            <span className="mcp-market-detail__version-number">
-                              <code>{version.version}</code>
-                              {version.isLatest && (
-                                <span className="mcp-market-detail__latest-version">最新版本</span>
-                              )}
-                            </span>
-                          </TableCell>
-                          <TableCell>
-                            <span
-                              className={`mcp-market-detail__version-validation${
-                                version.isValidated ? " is-validated" : ""
-                              }`}
-                              aria-label={version.isValidated ? "已通过验证" : "未通过验证"}
-                              title={version.isValidated ? "已通过验证" : "未通过验证"}
-                            >
-                              {version.isValidated ? <Check size={16} aria-hidden="true" /> : "—"}
-                            </span>
-                          </TableCell>
-                          <TableCell>
-                            <time dateTime={version.createdAt}>
-                              {formatMarketReleaseDate(version.createdAt) ?? "—"}
-                            </time>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              </section>
-            ) : (
-              <p className="mcp-market-detail__empty">暂无版本历史。</p>
-            )}
-          </MarketDetailTabPanel>
+          <MarketDetailPanels detail={detail} />
         </Tabs.Root>
       </div>
 
-      <aside className="mcp-market-detail__install" aria-label="安装服务">
-        <span className="mcp-market-detail__install-icon">
-          <Server size={22} aria-hidden="true" />
-        </span>
-        <h3>{installedPluginId ? "MCP 服务已安装" : "安装 MCP 服务"}</h3>
-        <p>
-          {installedPluginId
-            ? "可在插件页查看能力、修改连接配置、测试或卸载。"
-            : "应用会优先选择可信的远程连接或固定版本安装包，并只要求填写必要参数。"}
-        </p>
-        <Button
-          className="settings-action settings-action--primary"
-          onClick={() => installedPluginId ? onManage(installedPluginId) : onInstall()}
-        >
-          {installedPluginId
-            ? <Server size={15} aria-hidden="true" />
-            : <Download size={15} aria-hidden="true" />}
-          {installedPluginId ? "管理插件" : "安装服务"}
-        </Button>
-      </aside>
+      {installPanel ?? (
+        <aside className="mcp-market-detail__install" aria-label="安装服务">
+          <span className="mcp-market-detail__install-icon">
+            <Server size={22} aria-hidden="true" />
+          </span>
+          <h3>{installedPluginId ? "MCP 服务已安装" : "安装 MCP 服务"}</h3>
+          <p>
+            {installedPluginId
+              ? "可在插件页查看能力、修改连接配置、测试或卸载。"
+              : "应用会优先选择可信的远程连接或固定版本安装包，并只要求填写必要参数。"}
+          </p>
+          <Button
+            className="settings-action settings-action--primary"
+            onClick={() => installedPluginId ? onManage(installedPluginId) : onInstall()}
+          >
+            {installedPluginId
+              ? <Server size={15} aria-hidden="true" />
+              : <Download size={15} aria-hidden="true" />}
+            {installedPluginId ? "管理插件" : "安装服务"}
+          </Button>
+        </aside>
+      )}
     </div>
+  );
+}
+
+export function MarketDetailPanels({ detail }: { detail: McpMarketDetail }) {
+  return (
+    <>
+      <MarketDetailTabPanel value="overview">
+        <section className="mcp-market-detail__section">
+          <h3>服务简介</h3>
+          <p className="mcp-market-detail__description">
+            {detail.description || "暂无描述"}
+          </p>
+        </section>
+        {(detail.overview?.readme || detail.overview?.summary) ? (
+          <section className="mcp-market-detail__overview">
+            <h3>服务介绍</h3>
+            <MarkdownPreview
+              content={detail.overview.readme || detail.overview.summary || ""}
+            />
+          </section>
+        ) : (
+          <p className="mcp-market-detail__empty">暂无更多服务介绍。</p>
+        )}
+      </MarketDetailTabPanel>
+
+      <MarketDetailTabPanel value="capabilities">
+        <MarketCapabilityCollection
+          title="Skill 列表"
+          description="向大语言模型（LLM）暴露的功能接口以执行操作。"
+          items={detail.tools}
+          emptyLabel="暂无 Skill"
+          getKey={(skill) => skill.name}
+          renderItem={(skill) => <MarketSkillDetail skill={skill} />}
+        />
+        <MarketCapabilityCollection
+          title="提示词列表"
+          description="由用户选择触发的交互式模板。"
+          items={detail.prompts}
+          emptyLabel="暂无提示词"
+          getKey={(prompt) => prompt.name}
+          renderItem={(prompt) => <MarketPromptDetail prompt={prompt} />}
+        />
+        <MarketCapabilityCollection
+          title="资源列表"
+          description="由客户端附加和管理的上下文数据。"
+          items={detail.resources}
+          emptyLabel="暂无资源"
+          getKey={(resource) => resource.uri}
+          renderItem={(resource) => <MarketResourceDetail resource={resource} />}
+        />
+      </MarketDetailTabPanel>
+
+      <MarketDetailTabPanel value="versions">
+        {detail.versions.length > 0 ? (
+          <section className="mcp-market-detail__version-history">
+            <h3>版本历史</h3>
+            <div className="mcp-market-detail__version-table-frame">
+              <Table className="mcp-market-detail__version-table">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>版本</TableHead>
+                    <TableHead>通过验证</TableHead>
+                    <TableHead>发布时间</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {detail.versions.map((version) => (
+                    <TableRow key={version.version}>
+                      <TableCell>
+                        <span className="mcp-market-detail__version-number">
+                          <code>{version.version}</code>
+                          {version.isLatest && (
+                            <span className="mcp-market-detail__latest-version">最新版本</span>
+                          )}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        <span
+                          className={`mcp-market-detail__version-validation${
+                            version.isValidated ? " is-validated" : ""
+                          }`}
+                          aria-label={version.isValidated ? "已通过验证" : "未通过验证"}
+                          title={version.isValidated ? "已通过验证" : "未通过验证"}
+                        >
+                          {version.isValidated ? <Check size={16} aria-hidden="true" /> : "—"}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        <time dateTime={version.createdAt}>
+                          {formatMarketReleaseDate(version.createdAt) ?? "—"}
+                        </time>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </section>
+        ) : (
+          <p className="mcp-market-detail__empty">暂无版本历史。</p>
+        )}
+      </MarketDetailTabPanel>
+    </>
   );
 }
 
@@ -1295,12 +1306,15 @@ export function McpMarketPage() {
         onOpenChange={(open) => {
           if (!open) {
             setIdentifier(null);
+            setInstallIdentifier(null);
           }
         }}
       >
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay" />
-          <Dialog.Content className="dialog-content mcp-market-detail">
+          <Dialog.Content
+            className={`dialog-content mcp-market-detail${installIdentifier ? " is-installing" : ""}`}
+          >
             {detailQuery.isFetching && !detailQuery.data && !detailQuery.error && (
               <div className="settings-state" role="status">
                 <Dialog.Title className="sr-only">MCP 服务详情</Dialog.Title>
@@ -1332,8 +1346,24 @@ export function McpMarketPage() {
               <MarketDetailView
                 detail={detailQuery.data}
                 installedPluginId={installedByMarketIdentifier.get(detailQuery.data.identifier) ?? null}
+                installPanel={installIdentifier === detailQuery.data.identifier ? (
+                  <McpInstallPanel
+                    key={detailQuery.data.identifier}
+                    identifier={detailQuery.data.identifier}
+                    displayName={detailQuery.data.name}
+                    onInstalled={(plugin) => {
+                      setInstallIdentifier(null);
+                      void queryClient.invalidateQueries({ queryKey: ["mcp-plugins"] });
+                      navigate(`/settings/ai/plugins?plugin=${encodeURIComponent(plugin.id)}`);
+                    }}
+                    onManage={(pluginId) => {
+                      setInstallIdentifier(null);
+                      navigate(`/settings/ai/plugins?plugin=${encodeURIComponent(pluginId)}`);
+                    }}
+                    onClose={() => setInstallIdentifier(null)}
+                  />
+                ) : undefined}
                 onInstall={() => {
-                  setIdentifier(null);
                   setInstallIdentifier(detailQuery.data.identifier);
                 }}
                 onManage={(pluginId) => navigate(`/settings/ai/plugins?plugin=${encodeURIComponent(pluginId)}`)}
@@ -1347,22 +1377,6 @@ export function McpMarketPage() {
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
-      <McpInstallDialog
-        identifier={installIdentifier}
-        open={installIdentifier !== null}
-        onInstalled={(plugin) => {
-          setInstallIdentifier(null);
-          void queryClient.invalidateQueries({ queryKey: ["mcp-plugins"] });
-          navigate(`/settings/ai/plugins?plugin=${encodeURIComponent(plugin.id)}`);
-        }}
-        onManage={(pluginId) => {
-          setInstallIdentifier(null);
-          navigate(`/settings/ai/plugins?plugin=${encodeURIComponent(pluginId)}`);
-        }}
-        onOpenChange={(open) => {
-          if (!open) setInstallIdentifier(null);
-        }}
-      />
     </section>
   );
 }

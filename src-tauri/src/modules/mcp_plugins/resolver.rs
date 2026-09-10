@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     io,
     net::{IpAddr, SocketAddr},
+    path::{Component, Path},
     sync::Arc,
     time::Duration,
 };
@@ -13,8 +14,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::domain::{
     MAX_CONFIG_FIELDS, MAX_FIELD_VALUE_BYTES, MAX_STORED_ARGUMENTS, MAX_STORED_ENVIRONMENT,
-    McpConfigField, McpConfigFieldKind, McpInstallKind, McpInstallOption, McpInstallPlan,
-    McpPluginPathKind, McpPluginSource, McpTransportKind, StoredArgument, StoredHeader,
+    ManualMcpInstallConfig, ManualMcpInstallRequest, McpConfigField, McpConfigFieldKind,
+    McpInstallKind, McpInstallOption, McpInstallPlan, McpPluginPathKind, McpPluginSource,
+    McpTransportKind, StoredArgument, StoredHeader,
 };
 use crate::error::{AppErrorDto, AppResult};
 
@@ -48,6 +50,7 @@ pub(crate) enum ResolvedLaunch {
     Npm {
         package: String,
         version: String,
+        entry: Option<String>,
         args: Vec<StoredArgument>,
         environment: BTreeMap<String, String>,
     },
@@ -318,11 +321,223 @@ impl McpInstallResolver {
     }
 }
 
+pub(crate) fn resolve_manual_install(
+    market_identifier: &str,
+    request: ManualMcpInstallRequest,
+) -> AppResult<ResolvedInstallPlan> {
+    validate_market_identifier(market_identifier)?;
+    let name = request.display_name.trim();
+    if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
+        return Err(resolver_error("invalid_request", "请填写有效的插件名称"));
+    }
+    let mut fields = Vec::new();
+    let option = match request.config {
+        ManualMcpInstallConfig::Npm {
+            package,
+            version,
+            entry,
+            args,
+            environment_names,
+        } => {
+            validate_npm_package(&package)?;
+            validate_exact_version(&version)?;
+            let entry = validate_manual_npm_entry(entry)?;
+            // npm also accepts tags such as beta1; manual installation must pin
+            // a concrete semver, not a mutable tag or a repository revision.
+            let release = version.split(['-', '+']).next().unwrap_or_default();
+            let parts = release.split('.').collect::<Vec<_>>();
+            if parts.len() != 3
+                || parts
+                    .iter()
+                    .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return Err(resolver_error(
+                    "version_unpinned",
+                    "请填写完整 npm 版本号，例如 1.2.3",
+                ));
+            }
+            if args.len() >= MAX_STORED_ARGUMENTS
+                || environment_names.len() > MAX_STORED_ENVIRONMENT
+            {
+                return Err(resolver_error(
+                    "field_limit",
+                    "MCP 参数或环境变量超过数量上限",
+                ));
+            }
+            let mut environment = BTreeMap::new();
+            for id in environment_names {
+                validate_environment_name(&id)?;
+                if environment
+                    .insert(id.clone(), format!("{{{id}}}"))
+                    .is_some()
+                {
+                    return Err(resolver_error("field_invalid", "MCP 环境变量名称重复"));
+                }
+                fields.push(manual_secret_field(&id, &id));
+            }
+            let mut arguments = Vec::new();
+            for value in args {
+                if value.len() > 4096 || value.chars().any(char::is_control) {
+                    return Err(resolver_error("command_invalid", "MCP 启动参数无效"));
+                }
+                let ids = placeholders(&value)?;
+                for id in &ids {
+                    if !fields.iter().any(|field| field.id == *id) {
+                        fields.push(manual_secret_field(id, id));
+                    }
+                }
+                arguments.push(StoredArgument {
+                    value,
+                    include_if: ids,
+                });
+            }
+            deduplicate_fields(&mut fields)?;
+            ResolvedInstallOption {
+                public: McpInstallOption {
+                    id: "manual-npm".into(),
+                    label: "本地 npm（自动安装）".into(),
+                    install_kind: McpInstallKind::Npm,
+                    transport: McpTransportKind::Stdio,
+                    version: version.clone(),
+                    recommended: true,
+                    compatibility_mode: false,
+                    oauth_supported: false,
+                    fields,
+                },
+                launch: ResolvedLaunch::Npm {
+                    package,
+                    version,
+                    entry,
+                    args: arguments,
+                    environment,
+                },
+            }
+        }
+        ManualMcpInstallConfig::Remote {
+            url,
+            transport,
+            header_names,
+        } => {
+            if !matches!(
+                transport,
+                McpTransportKind::StreamableHttp | McpTransportKind::LegacySse
+            ) {
+                return Err(resolver_error(
+                    "transport_invalid",
+                    "远程服务请选择 Streamable HTTP 或 SSE",
+                ));
+            }
+            validate_remote_template(&url)?;
+            for id in placeholders(&url)? {
+                fields.push(manual_secret_field(&id, &id));
+            }
+            if header_names.len() > MAX_CONFIG_FIELDS {
+                return Err(resolver_error("field_limit", "MCP 请求头超过数量上限"));
+            }
+            let mut headers = BTreeMap::new();
+            for (index, name) in header_names.iter().enumerate() {
+                let normalized = name.to_ascii_lowercase();
+                if name.len() > 128
+                    || name.parse::<http::HeaderName>().is_err()
+                    || super::domain::is_reserved_remote_header(&normalized)
+                    || headers.contains_key(&normalized)
+                {
+                    return Err(resolver_error(
+                        "header_invalid",
+                        "MCP 请求头名称无效、重复或不允许设置",
+                    ));
+                }
+                let id = format!("header.{index}");
+                if fields.iter().any(|field| field.id == id) {
+                    return Err(resolver_error(
+                        "field_invalid",
+                        "地址变量与请求头字段名称冲突",
+                    ));
+                }
+                fields.push(manual_secret_field(&id, name));
+                headers.insert(
+                    normalized.clone(),
+                    StoredHeader {
+                        value: if normalized == "authorization" {
+                            format!("Bearer {{{id}}}")
+                        } else {
+                            format!("{{{id}}}")
+                        },
+                        include_if: vec![id],
+                    },
+                );
+            }
+            deduplicate_fields(&mut fields)?;
+            ResolvedInstallOption {
+                public: McpInstallOption {
+                    id: "manual-remote".into(),
+                    label: "远程连接".into(),
+                    install_kind: McpInstallKind::Remote,
+                    transport,
+                    version: "1.0.0".into(),
+                    recommended: true,
+                    compatibility_mode: transport == McpTransportKind::LegacySse,
+                    oauth_supported: false,
+                    fields,
+                },
+                launch: ResolvedLaunch::Remote { url, headers },
+            }
+        }
+    };
+    finish_plan(
+        PlanMetadata {
+            market_identifier: market_identifier.into(),
+            canonical_name: format!("manual/{market_identifier}"),
+            name: name.into(),
+            description: "根据仓库文档手动配置的市场服务".into(),
+            icon: None,
+            source: McpPluginSource::LobeHub,
+            repository_url: None,
+        },
+        BTreeMap::from([(option.public.id.clone(), option)]),
+    )
+}
+
+fn manual_secret_field(id: &str, label: &str) -> McpConfigField {
+    config_field(ConfigFieldDefinition {
+        id: id.into(),
+        label: label.into(),
+        description: Some("仅保存在本机加密凭据中"),
+        required: true,
+        secret: true,
+        advanced: false,
+        default_value: None,
+        choices: Vec::new(),
+        format: None,
+    })
+}
+
 fn curated_fallback_plan(
     market_identifier: &str,
     lobe: &Value,
     canonical_name: &str,
 ) -> AppResult<Option<ResolvedInstallPlan>> {
+    if canonical_name == "io.github.firecrawl/firecrawl-mcp-server" {
+        // Publisher's server.json pins this npm release. Keep a bounded, explicit
+        // fallback when the registry is unavailable and LobeHub omits a version.
+        let mut plan = parse_official(
+            market_identifier,
+            lobe,
+            serde_json::json!({
+                "name": canonical_name,
+                "version": "3.24.0",
+                "repository": {"url": "https://github.com/firecrawl/firecrawl-mcp-server"},
+                "packages": [{
+                    "registryType": "npm", "identifier": "firecrawl-mcp", "version": "3.24.0",
+                    "transport": {"type": "stdio"},
+                    "environmentVariables": [{"name": "FIRECRAWL_API_KEY", "isSecret": true,
+                        "description": "Firecrawl API Key"}]
+                }]
+            }),
+        )?;
+        plan.public.source = McpPluginSource::Curated;
+        return Ok(Some(plan));
+    }
     let (url, oauth_supported, headers, fields) = match canonical_name {
         "com.atlassian/atlassian-mcp-server" => (
             "https://mcp.atlassian.com/v2/mcp",
@@ -597,6 +812,7 @@ fn parse_official_package(
                 ResolvedLaunch::Npm {
                     package: identifier,
                     version: version.clone(),
+                    entry: None,
                     args: package_args,
                     environment,
                 },
@@ -757,6 +973,7 @@ fn parse_lobehub_fallback(market_identifier: &str, lobe: Value) -> AppResult<Res
                     launch: ResolvedLaunch::Npm {
                         package: package.into(),
                         version: version.into(),
+                        entry: None,
                         args,
                         environment,
                     },
@@ -878,7 +1095,7 @@ fn finish_plan(
     if options.is_empty() {
         return Err(resolver_error(
             "no_supported_install",
-            "该服务没有可安全自动安装的方案，请查看仓库文档",
+            "未识别到自动安装方案，可根据仓库文档手动配置安装",
         ));
     }
     let mut public_options: Vec<_> = options
@@ -1654,18 +1871,70 @@ fn validate_exact_version(value: &str) -> AppResult<()> {
 }
 
 fn validate_npm_package(value: &str) -> AppResult<()> {
-    if value.is_empty()
-        || value.len() > 512
-        || value.starts_with('-')
-        || value.contains("..")
-        || value.contains(':')
-        || !value.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '@' | '/' | '-' | '_' | '.')
-        })
-    {
+    let valid_segment = |segment: &str| {
+        !segment.is_empty()
+            && !segment.starts_with(['.', '_', '-'])
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    };
+    let valid = if let Some(scoped) = value.strip_prefix('@') {
+        scoped
+            .split_once('/')
+            .is_some_and(|(scope, name)| valid_segment(scope) && valid_segment(name))
+    } else {
+        valid_segment(value)
+    };
+    if value.len() > 214 || !valid {
         return Err(resolver_error("package_invalid", "npm 包标识无效"));
     }
     Ok(())
+}
+
+fn validate_manual_npm_entry(value: Option<String>) -> AppResult<Option<String>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let path = Path::new(value);
+    let mut has_file_component = false;
+    let invalid_component = path.components().any(|component| match component {
+        Component::Normal(component) => {
+            has_file_component = true;
+            let component = component.to_string_lossy();
+            let base = component
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            component.is_empty()
+                || component.ends_with([' ', '.'])
+                || component.chars().any(char::is_control)
+                || matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                || (base.len() == 4
+                    && (base.starts_with("COM") || base.starts_with("LPT"))
+                    && matches!(base.as_bytes()[3], b'1'..=b'9'))
+        }
+        Component::CurDir => false,
+        _ => true,
+    });
+    if value.len() > 4096
+        || value.contains(['\\', ':'])
+        || value.ends_with('/')
+        || value.contains("//")
+        || path.is_absolute()
+        || invalid_component
+        || !has_file_component
+    {
+        return Err(resolver_error(
+            "entry_invalid",
+            "npm 启动入口必须是包内安全相对文件路径",
+        ));
+    }
+    Ok(Some(value.to_owned()))
 }
 
 fn validate_remote_template(value: &str) -> AppResult<()> {
@@ -1849,6 +2118,13 @@ fn curated_canonical_name(identifier: &str, repository: Option<&str>) -> Option<
     let repo = repository.unwrap_or_default();
     if identifier == "upstash-context7" || repo.ends_with("/upstash/context7") {
         Some("io.github.upstash/context7")
+    } else if matches!(
+        repo,
+        "https://github.com/mendableai/firecrawl-mcp-server"
+            | "https://github.com/firecrawl/firecrawl-mcp-server"
+    ) {
+        // LobeHub still advertises the repository before the organization rename.
+        Some("io.github.firecrawl/firecrawl-mcp-server")
     } else if repo.ends_with("/github/github-mcp-server") {
         Some("io.github.github/github-mcp-server")
     } else if repo.ends_with("/getsentry/sentry-mcp") {
@@ -1931,6 +2207,213 @@ fn cancelled() -> AppErrorDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firecrawl_repository_rename_matches_only_the_known_repositories() {
+        for repo in [
+            "https://github.com/mendableai/firecrawl-mcp-server",
+            "https://github.com/firecrawl/firecrawl-mcp-server.git",
+        ] {
+            let normalized = normalize_repository_url(repo).expect("repository");
+            assert_eq!(
+                curated_canonical_name("mendableai-firecrawl-mcp-server", Some(&normalized)),
+                Some("io.github.firecrawl/firecrawl-mcp-server")
+            );
+        }
+        assert_eq!(
+            curated_canonical_name(
+                "mendableai-firecrawl-mcp-server",
+                Some("https://github.com/other/firecrawl-mcp-server")
+            ),
+            None
+        );
+        assert_eq!(
+            curated_canonical_name("mendableai-firecrawl-mcp-server", None),
+            None
+        );
+    }
+
+    #[test]
+    fn firecrawl_fallback_pins_the_publisher_release_when_market_has_no_package_version() {
+        let lobe = serde_json::json!({"name":"Firecrawl MCP Server", "artifacts":{"npm":{"packageName":"firecrawl-mcp"}}});
+        let plan = curated_fallback_plan(
+            "mendableai-firecrawl-mcp-server",
+            &lobe,
+            "io.github.firecrawl/firecrawl-mcp-server",
+        )
+        .expect("valid fallback")
+        .expect("curated npm plan");
+        assert_eq!(plan.public.source, McpPluginSource::Curated);
+        let option = plan.options.values().next().expect("option");
+        assert_eq!(option.public.version, "3.24.0");
+        assert!(
+            option
+                .public
+                .fields
+                .iter()
+                .any(|field| field.id == "FIRECRAWL_API_KEY" && field.secret)
+        );
+        assert!(
+            matches!(&option.launch, ResolvedLaunch::Npm {package, version, ..} if package == "firecrawl-mcp" && version == "3.24.0")
+        );
+    }
+
+    fn manual_npm(package: &str, version: &str) -> ManualMcpInstallRequest {
+        ManualMcpInstallRequest {
+            display_name: "Manual MCP".into(),
+            config: ManualMcpInstallConfig::Npm {
+                package: package.into(),
+                version: version.into(),
+                entry: Some("dist/server.js".into()),
+                args: vec!["--token".into(), "{TOKEN}".into()],
+                environment_names: vec!["API_KEY".into()],
+            },
+        }
+    }
+
+    #[test]
+    fn manual_npm_creates_an_automatic_pinned_install_with_secret_fields() {
+        let plan = resolve_manual_install("example", manual_npm("@scope/server", "1.2.3-beta.1"))
+            .expect("manual plan");
+        let option = plan.options.get("manual-npm").expect("npm");
+        assert_eq!(option.public.fields.len(), 2);
+        assert!(
+            option
+                .public
+                .fields
+                .iter()
+                .all(|field| field.secret && field.required)
+        );
+        let ResolvedLaunch::Npm {
+            package,
+            version,
+            entry,
+            environment,
+            args,
+        } = &option.launch
+        else {
+            panic!("npm");
+        };
+        assert_eq!(package, "@scope/server");
+        assert_eq!(version, "1.2.3-beta.1");
+        assert_eq!(entry.as_deref(), Some("dist/server.js"));
+        assert_eq!(
+            environment.get("API_KEY").map(String::as_str),
+            Some("{API_KEY}")
+        );
+        assert_eq!(args[1].include_if, ["TOKEN"]);
+    }
+
+    #[test]
+    fn manual_npm_rejects_shell_paths_mutable_versions_and_oversized_input() {
+        for package in [
+            "../server",
+            "C:/server",
+            "https://example.com/pkg.tgz",
+            "name@1.0.0",
+            "scope/server",
+            "@scope/name/other",
+            "-g",
+            "foo && evil",
+        ] {
+            assert!(
+                resolve_manual_install("example", manual_npm(package, "1.2.3")).is_err(),
+                "{package}"
+            );
+        }
+        for version in ["latest", "^1.2.3", "beta1", "1", "1.2", "1.2.3 --global"] {
+            assert!(
+                resolve_manual_install("example", manual_npm("server", version)).is_err(),
+                "{version}"
+            );
+        }
+        let mut request = manual_npm("server", "1.2.3");
+        if let ManualMcpInstallConfig::Npm { args, .. } = &mut request.config {
+            *args = vec!["x".into(); MAX_STORED_ARGUMENTS];
+        }
+        assert!(resolve_manual_install("example", request).is_err());
+    }
+
+    #[test]
+    fn manual_npm_accepts_an_omitted_entry_and_rejects_unsafe_entry_paths() {
+        let mut request = manual_npm("server", "1.2.3");
+        if let ManualMcpInstallConfig::Npm { entry, .. } = &mut request.config {
+            *entry = None;
+        }
+        let plan = resolve_manual_install("example", request).expect("automatic bin lookup");
+        assert!(matches!(
+            plan.options["manual-npm"].launch,
+            ResolvedLaunch::Npm { entry: None, .. }
+        ));
+
+        for value in [
+            "../outside.js",
+            "/outside.js",
+            "C:/outside.js",
+            "dist\\server.js",
+            "dist/CON.js",
+            "dist/",
+            "dist//server.js",
+        ] {
+            let mut request = manual_npm("server", "1.2.3");
+            if let ManualMcpInstallConfig::Npm { entry, .. } = &mut request.config {
+                *entry = Some(value.into());
+            }
+            assert!(
+                resolve_manual_install("example", request).is_err(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn manual_remote_uses_encrypted_fields_for_headers_and_url_variables() {
+        let plan = resolve_manual_install(
+            "example",
+            ManualMcpInstallRequest {
+                display_name: "Remote MCP".into(),
+                config: ManualMcpInstallConfig::Remote {
+                    url: "https://mcp.example.com/{API_KEY}/mcp".into(),
+                    transport: McpTransportKind::StreamableHttp,
+                    header_names: vec!["Authorization".into(), "X-API-Key".into()],
+                },
+            },
+        )
+        .expect("remote plan");
+        let option = plan.options.get("manual-remote").expect("remote");
+        assert_eq!(option.public.fields.len(), 3);
+        assert!(option.public.fields.iter().all(|field| field.secret));
+        let ResolvedLaunch::Remote { headers, .. } = &option.launch else {
+            panic!("remote");
+        };
+        assert_eq!(headers["authorization"].value, "Bearer {header.0}");
+        assert_eq!(headers["x-api-key"].value, "{header.1}");
+    }
+
+    #[test]
+    fn manual_remote_rejects_private_destinations_and_reserved_headers() {
+        for (url, headers) in [
+            ("http://example.com/mcp", vec![]),
+            ("https://127.0.0.1/mcp", vec![]),
+            ("https://mcp.example.com/mcp", vec!["Host"]),
+            ("https://mcp.example.com/mcp", vec!["X-Key", "x-key"]),
+        ] {
+            assert!(
+                resolve_manual_install(
+                    "example",
+                    ManualMcpInstallRequest {
+                        display_name: "Remote".into(),
+                        config: ManualMcpInstallConfig::Remote {
+                            url: url.into(),
+                            transport: McpTransportKind::StreamableHttp,
+                            header_names: headers.into_iter().map(str::to_owned).collect()
+                        },
+                    }
+                )
+                .is_err()
+            );
+        }
+    }
 
     #[test]
     fn official_remote_generates_secret_header_field_without_exposing_a_command() {
@@ -2057,6 +2540,7 @@ mod tests {
                         ResolvedLaunch::Npm {
                             package: "example-mcp".into(),
                             version: "1.0.0".into(),
+                            entry: None,
                             args: Vec::new(),
                             environment: BTreeMap::new(),
                         }

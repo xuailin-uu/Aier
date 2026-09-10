@@ -1088,6 +1088,13 @@ export type ListTerminalCommandBlocksRequest = {
 	limit: number,
 };
 
+export type ManualMcpInstallConfig = { type: "npm"; package: string; version: string; entry?: string | null; args: string[]; environmentNames: string[] } | { type: "remote"; url: string; transport: McpTransportKind; headerNames: string[] };
+
+export type ManualMcpInstallRequest = {
+	displayName: string,
+	config: ManualMcpInstallConfig,
+};
+
 export type McpCapabilityItem = {
 	name: string,
 	description: string | null,
@@ -1338,6 +1345,7 @@ export type McpPluginDetail = {
 	fields: McpConfigField[],
 	values: { [key in string]: string },
 	secretConfigured: { [key in string]: boolean },
+	secretPreviews: { [key in string]: string },
 	capabilities: McpCapabilitySnapshot,
 } & McpPluginSummary;
 
@@ -1580,6 +1588,7 @@ export type PortProcessSummary = {
 export type PrepareMcpPluginInstallRequest = {
 	ownerId: string,
 	marketIdentifier: string,
+	manual?: ManualMcpInstallRequest | null,
 };
 
 export type PreviewUninstallMcpPluginRequest = {

@@ -18,7 +18,7 @@ use super::{
     domain::*,
     installer::McpArtifactInstaller,
     oauth,
-    resolver::{McpInstallResolver, ResolvedInstallPlan},
+    resolver::{McpInstallResolver, ResolvedInstallPlan, resolve_manual_install},
     runtime::{McpRuntime, render_url_template},
 };
 use crate::{
@@ -146,11 +146,16 @@ impl McpPluginService {
                 {
                     return Ok(existing_plan(&existing));
                 }
-                let mut plan = service
-                    .0
-                    .resolver
-                    .resolve(&market_identifier, &cancellation)
-                    .await?;
+                let mut plan = match request.manual {
+                    Some(manual) => resolve_manual_install(&market_identifier, manual)?,
+                    None => {
+                        service
+                            .0
+                            .resolver
+                            .resolve(&market_identifier, &cancellation)
+                            .await?
+                    }
+                };
                 if plan
                     .public
                     .options
@@ -167,7 +172,7 @@ impl McpPluginService {
                 if plan.public.options.is_empty() {
                     return Err(AppErrorDto::new(
                         "mcp_plugin.no_supported_install",
-                        "该服务当前没有可用的安全安装方案",
+                        "未找到当前环境可用的自动安装方案，可手动配置安装",
                     ));
                 }
                 let public = plan.public.clone();
@@ -1033,6 +1038,19 @@ fn record_detail(record: McpPluginRecord) -> AppResult<McpPluginDetail> {
             )
         })
         .collect();
+    let secret_previews = record
+        .install_spec
+        .fields
+        .iter()
+        .filter(|field| field.secret)
+        .filter_map(|field| {
+            record
+                .secrets
+                .get(&field.id)
+                .filter(|value| !value.is_empty())
+                .map(|value| (field.id.clone(), mask_secret_preview(value)))
+        })
+        .collect();
     let oauth_configured = record
         .secrets
         .get("__oauth_access_token")
@@ -1063,6 +1081,7 @@ fn record_detail(record: McpPluginRecord) -> AppResult<McpPluginDetail> {
         fields,
         values,
         secret_configured,
+        secret_previews,
         capabilities,
     })
 }

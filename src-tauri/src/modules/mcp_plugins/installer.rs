@@ -29,7 +29,6 @@ use crate::{
 };
 
 const NODE_VERSION: &str = "24.20.0";
-const PNPM_VERSION: &str = "11.14.0";
 const NODE_WIN_X64_SHA256: &str =
     "6cac9ffbca8f6a47091e4b5c772e0606049c3871cb67d900c0cedde630e545ba";
 const NODE_WIN_ARM64_SHA256: &str =
@@ -108,6 +107,7 @@ impl McpArtifactInstaller {
             ResolvedLaunch::Npm {
                 package,
                 version,
+                entry,
                 args,
                 environment,
             } => {
@@ -119,6 +119,7 @@ impl McpArtifactInstaller {
                     },
                     package,
                     version,
+                    entry.as_deref(),
                     args,
                     environment,
                 )
@@ -241,6 +242,7 @@ impl McpArtifactInstaller {
         context: LocalInstallContext<'_>,
         package: &str,
         version: &str,
+        entry: Option<&str>,
         args: &[StoredArgument],
         environment: &BTreeMap<String, String>,
     ) -> AppResult<InstalledLaunch> {
@@ -253,26 +255,14 @@ impl McpArtifactInstaller {
         let runtime = self.ensure_node_runtime(cancellation).await?;
         let (staging, final_directory) = self.staging_paths(plugin_id)?;
         recreate_directory(&staging).await?;
-        let package_spec = format!("{package}@{version}");
-        let store = self.root.join("store").join(format!("pnpm-{PNPM_VERSION}"));
-        let install_args = vec![
-            runtime.pnpm.to_string_lossy().into_owned(),
-            "add".into(),
-            "--dir".into(),
-            staging.to_string_lossy().into_owned(),
-            "--ignore-scripts".into(),
-            "--save-exact".into(),
-            "--userconfig=NUL".into(),
-            "--store-dir".into(),
-            store.to_string_lossy().into_owned(),
-            "--registry=https://registry.npmjs.org/".into(),
-            package_spec,
-        ];
+        let cache = staging.join(".npm-cache");
+        let install_args = npm_install_arguments(&runtime, &staging, &cache, package, version);
         let install_result = run_lifecycle_command(
             &runtime.node,
             &install_args,
-            None,
+            Some(&staging),
             cancellation,
+            INSTALL_TIMEOUT,
             "npm_install_failed",
             "无法安装 npm MCP 插件",
         )
@@ -281,8 +271,11 @@ impl McpArtifactInstaller {
             cleanup_staging(&staging).await;
             return Err(error);
         }
+        // npm's download cache belongs to this install only; retire it with the
+        // staging directory instead of growing an application-wide cache.
+        cleanup_staging(&cache).await;
         let package_directory = staging.join("node_modules").join(npm_package_path(package));
-        let entry = match resolve_npm_entry(&package_directory).await {
+        let entry = match resolve_npm_entry(&package_directory, entry).await {
             Ok(entry) => entry,
             Err(error) => {
                 cleanup_staging(&staging).await;
@@ -538,6 +531,7 @@ impl McpArtifactInstaller {
             &["pull".into(), image.into()],
             None,
             cancellation,
+            INSTALL_TIMEOUT,
             "docker_pull_failed",
             "无法拉取 Docker MCP 镜像",
         )
@@ -594,6 +588,9 @@ impl McpArtifactInstaller {
             _ = cancellation.cancelled() => return Err(installer_error("cancelled", "MCP 安装已取消")),
             guard = self.runtime_lock.lock() => guard,
         };
+        if let Some(runtime) = detect_system_node_runtime(cancellation).await? {
+            return Ok(runtime);
+        }
         let architecture = if cfg!(target_arch = "x86_64") {
             "x64"
         } else if cfg!(target_arch = "aarch64") {
@@ -607,31 +604,23 @@ impl McpArtifactInstaller {
         let runtime_root = self.root.join("runtime");
         let node_root = runtime_root.join(format!("node-{NODE_VERSION}-{architecture}"));
         let node = node_root.join("node.exe");
-        let pnpm_root = runtime_root.join(format!("pnpm-{PNPM_VERSION}"));
-        let pnpm = pnpm_root
+        let npm = node_root
             .join("node_modules")
-            .join("pnpm")
+            .join("npm")
             .join("bin")
-            .join("pnpm.cjs");
+            .join("npm-cli.js");
         if tokio::fs::try_exists(&node).await.unwrap_or(false)
-            && tokio::fs::try_exists(&pnpm).await.unwrap_or(false)
+            && tokio::fs::try_exists(&npm).await.unwrap_or(false)
         {
-            return Ok(NodeRuntime { node, pnpm });
+            return Ok(NodeRuntime { node, npm });
         }
         tokio::fs::create_dir_all(&runtime_root)
             .await
             .map_err(|_| installer_error("runtime_install_failed", "无法创建 MCP 运行时目录"))?;
-        if tokio::fs::try_exists(&node_root).await.unwrap_or(false)
-            && !tokio::fs::try_exists(&node).await.unwrap_or(false)
-        {
+        if tokio::fs::try_exists(&node_root).await.unwrap_or(false) {
             cleanup_staging(&node_root).await;
         }
-        if tokio::fs::try_exists(&pnpm_root).await.unwrap_or(false)
-            && !tokio::fs::try_exists(&pnpm).await.unwrap_or(false)
         {
-            cleanup_staging(&pnpm_root).await;
-        }
-        if !tokio::fs::try_exists(&node).await.unwrap_or(false) {
             let staging = runtime_root.join(format!(".node-{}", uuid::Uuid::new_v4()));
             recreate_directory(&staging).await?;
             let archive = staging.with_extension("zip.download");
@@ -698,59 +687,15 @@ impl McpArtifactInstaller {
                 }
             }
         }
-        if !tokio::fs::try_exists(&pnpm).await.unwrap_or(false) {
-            let npm_cli = node_root
-                .join("node_modules")
-                .join("npm")
-                .join("bin")
-                .join("npm-cli.js");
-            let pnpm_staging = runtime_root.join(format!(".pnpm-{}", uuid::Uuid::new_v4()));
-            let npm_cache = runtime_root.join("npm-cache");
-            recreate_directory(&pnpm_staging).await?;
-            let args = vec![
-                npm_cli.to_string_lossy().into_owned(),
-                "install".into(),
-                "--global".into(),
-                "--prefix".into(),
-                pnpm_staging.to_string_lossy().into_owned(),
-                "--ignore-scripts".into(),
-                "--no-audit".into(),
-                "--no-fund".into(),
-                "--userconfig=NUL".into(),
-                "--cache".into(),
-                npm_cache.to_string_lossy().into_owned(),
-                "--registry=https://registry.npmjs.org/".into(),
-                format!("pnpm@{PNPM_VERSION}"),
-            ];
-            if let Err(error) = run_lifecycle_command(
-                &node,
-                &args,
-                None,
-                cancellation,
-                "runtime_install_failed",
-                "无法安装固定版本 pnpm 运行时",
-            )
-            .await
-            {
-                cleanup_staging(&pnpm_staging).await;
-                return Err(error);
-            }
-            if let Err(error) = replace_directory(&pnpm_staging, &pnpm_root).await {
-                cleanup_staging(&pnpm_staging).await;
-                if !tokio::fs::try_exists(&pnpm).await.unwrap_or(false) {
-                    return Err(error);
-                }
-            }
-        }
         if !tokio::fs::try_exists(&node).await.unwrap_or(false)
-            || !tokio::fs::try_exists(&pnpm).await.unwrap_or(false)
+            || !tokio::fs::try_exists(&npm).await.unwrap_or(false)
         {
             return Err(installer_error(
                 "runtime_install_failed",
-                "MCP Node 运行时安装不完整",
+                "MCP Node/npm 运行时安装不完整",
             ));
         }
-        Ok(NodeRuntime { node, pnpm })
+        Ok(NodeRuntime { node, npm })
     }
 
     async fn download_to_file(
@@ -1165,10 +1110,13 @@ const MAX_RESPONSE_MANIFEST_BYTES: usize = 1024 * 1024;
 
 struct NodeRuntime {
     node: PathBuf,
-    pnpm: PathBuf,
+    npm: PathBuf,
 }
 
-async fn resolve_npm_entry(package_directory: &Path) -> AppResult<PathBuf> {
+async fn resolve_npm_entry(
+    package_directory: &Path,
+    configured_entry: Option<&str>,
+) -> AppResult<PathBuf> {
     let bytes = tokio::fs::read(package_directory.join("package.json"))
         .await
         .map_err(|_| installer_error("package_invalid", "npm MCP 包缺少 package.json"))?;
@@ -1180,23 +1128,61 @@ async fn resolve_npm_entry(package_directory: &Path) -> AppResult<PathBuf> {
     }
     let manifest: Value = serde_json::from_slice(&bytes)
         .map_err(|_| installer_error("package_invalid", "npm MCP 包清单格式无效"))?;
-    let entry = match manifest.get("bin") {
+    let entry = configured_entry
+        .or_else(|| declared_npm_entry(&manifest))
+        .ok_or_else(|| {
+            installer_error(
+                "package_invalid",
+                "npm MCP 包没有可自动识别的启动入口，请在手动配置中填写包内启动入口",
+            )
+        })?;
+    let entry = safe_relative_path(entry)?;
+    let path = package_directory.join(entry);
+    let metadata = tokio::fs::symlink_metadata(&path)
+        .await
+        .map_err(|_| installer_error("package_invalid", "npm MCP 包启动入口不存在"))?;
+    if !metadata.is_file() || metadata_is_reparse_point(&metadata) {
+        return Err(installer_error(
+            "package_invalid",
+            "npm MCP 包启动入口不是安全的普通文件",
+        ));
+    }
+    let canonical_package = tokio::fs::canonicalize(package_directory)
+        .await
+        .map_err(|_| installer_error("package_invalid", "npm MCP 包目录无效"))?;
+    let canonical_entry = tokio::fs::canonicalize(&path)
+        .await
+        .map_err(|_| installer_error("package_invalid", "npm MCP 包启动入口无效"))?;
+    if !canonical_entry.starts_with(canonical_package) {
+        return Err(installer_error(
+            "package_invalid",
+            "npm MCP 包启动入口超出包目录",
+        ));
+    }
+    Ok(path)
+}
+
+fn declared_npm_entry(manifest: &Value) -> Option<&str> {
+    let binary = match manifest.get("bin") {
         Some(Value::String(value)) => Some(value.as_str()),
         Some(Value::Object(values)) if values.len() == 1 => {
             values.values().next().and_then(Value::as_str)
         }
+        Some(Value::Object(values)) => {
+            manifest
+                .get("name")
+                .and_then(Value::as_str)
+                .and_then(|package_name| {
+                    let executable_name = package_name.rsplit('/').next().unwrap_or(package_name);
+                    values
+                        .get(package_name)
+                        .or_else(|| values.get(executable_name))
+                        .and_then(Value::as_str)
+                })
+        }
         _ => None,
-    }
-    .ok_or_else(|| installer_error("package_invalid", "npm MCP 包未声明唯一启动入口"))?;
-    let entry = safe_relative_path(entry)?;
-    let path = package_directory.join(entry);
-    if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
-        return Err(installer_error(
-            "package_invalid",
-            "npm MCP 包启动入口不存在",
-        ));
-    }
-    Ok(path)
+    };
+    binary.or_else(|| manifest.get("main").and_then(Value::as_str))
 }
 
 fn npm_package_path(package: &str) -> PathBuf {
@@ -1340,14 +1326,181 @@ fn extract_zip(archive: &Path, destination: &Path, strip_root: bool) -> AppResul
     Ok(())
 }
 
+fn npm_install_arguments(
+    runtime: &NodeRuntime,
+    staging: &Path,
+    cache: &Path,
+    package: &str,
+    version: &str,
+) -> Vec<String> {
+    vec![
+        runtime.npm.to_string_lossy().into_owned(),
+        "install".into(),
+        "--prefix".into(),
+        staging.to_string_lossy().into_owned(),
+        "--ignore-scripts".into(),
+        "--save-exact".into(),
+        "--engine-strict".into(),
+        "--no-audit".into(),
+        "--no-fund".into(),
+        "--userconfig=NUL".into(),
+        format!(
+            "--globalconfig={}",
+            staging.join(".empty-global.npmrc").display()
+        ),
+        "--cache".into(),
+        cache.to_string_lossy().into_owned(),
+        "--registry=https://registry.npmjs.org/".into(),
+        format!("{package}@{version}"),
+    ]
+}
+
+// Probe only a bounded number of PATH entries and one Node/npm pair. The actual
+// install always uses absolute paths and a private prefix, never a global install.
+async fn detect_system_node_runtime(
+    cancellation: &CancellationToken,
+) -> AppResult<Option<NodeRuntime>> {
+    let Some(path) = std::env::var_os("PATH") else {
+        return Ok(None);
+    };
+    for directory in std::env::split_paths(&path).take(64) {
+        if cancellation.is_cancelled() {
+            return Err(installer_error("cancelled", "MCP 安装已取消"));
+        }
+        if !directory.is_absolute() {
+            continue;
+        }
+        let node = directory.join("node.exe");
+        let npm = directory
+            .join("node_modules")
+            .join("npm")
+            .join("bin")
+            .join("npm-cli.js");
+        if !tokio::fs::try_exists(&node).await.unwrap_or(false)
+            || !tokio::fs::try_exists(&npm).await.unwrap_or(false)
+        {
+            continue;
+        }
+        let node_version = run_lifecycle_command(
+            &node,
+            &["--version".into()],
+            Some(&directory),
+            cancellation,
+            Duration::from_secs(5),
+            "runtime_unavailable",
+            "本机 Node.js 不可用",
+        )
+        .await;
+        let node_version = match node_version {
+            Ok(output) if runtime_version_at_least(&output, 22) => output,
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "mcp_plugin.cancelled" | "mcp_plugin.process_cleanup_failed"
+                ) =>
+            {
+                return Err(error);
+            }
+            _ => return Ok(None),
+        };
+        let npm_version = run_lifecycle_command(
+            &node,
+            &[
+                npm.to_string_lossy().into_owned(),
+                "--version".into(),
+                "--userconfig=NUL".into(),
+            ],
+            Some(&directory),
+            cancellation,
+            Duration::from_secs(5),
+            "runtime_unavailable",
+            "本机 npm 不可用",
+        )
+        .await;
+        match npm_version {
+            Ok(output) if runtime_version_at_least(&output, 10) => {
+                tracing::info!(node_version = %String::from_utf8_lossy(&node_version).trim(), "using detected Node/npm for MCP install");
+                return Ok(Some(NodeRuntime { node, npm }));
+            }
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "mcp_plugin.cancelled" | "mcp_plugin.process_cleanup_failed"
+                ) =>
+            {
+                return Err(error);
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
+fn runtime_version_at_least(output: &[u8], minimum: u32) -> bool {
+    let Ok(version) = std::str::from_utf8(output) else {
+        return false;
+    };
+    let version = version.trim().trim_start_matches('v');
+    let parts = version.split('.').collect::<Vec<_>>();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        && parts[0].parse::<u32>().is_ok_and(|major| major >= minimum)
+}
+
+fn npm_install_error(stderr: &[u8]) -> AppErrorDto {
+    // Only translate known codes; npm output can contain paths, URLs or secrets.
+    let output = String::from_utf8_lossy(stderr);
+    let code = output
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("npm error code ")
+                .or_else(|| line.strip_prefix("npm ERR! code "))
+        })
+        .map(str::trim);
+    match code {
+        Some("E404" | "ETARGET") => installer_error(
+            "npm_package_not_found",
+            "npm 包或指定版本不存在，请检查包名和版本",
+        ),
+        Some("EBADENGINE") => installer_error(
+            "npm_engine_unsupported",
+            "当前 Node.js/npm 版本不满足该插件要求",
+        ),
+        Some("EACCES" | "EPERM") => installer_error(
+            "npm_access_denied",
+            "无法写入 MCP 安装目录，请检查目录权限或文件占用",
+        ),
+        Some(
+            "ENOTFOUND"
+            | "EAI_AGAIN"
+            | "ECONNRESET"
+            | "ECONNREFUSED"
+            | "ETIMEDOUT"
+            | "CERT_HAS_EXPIRED"
+            | "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+        ) => installer_error(
+            "npm_network_failed",
+            "无法连接 npm 包仓库，请检查网络或证书后重试",
+        )
+        .retryable(),
+        _ => installer_error(
+            "npm_install_failed",
+            "npm MCP 插件安装失败，请检查网络、包版本及本机运行环境后重试",
+        ),
+    }
+}
+
 async fn run_lifecycle_command(
     command: &Path,
     args: &[String],
     current_directory: Option<&Path>,
     cancellation: &CancellationToken,
+    timeout: Duration,
     error_code: &'static str,
     error_message: &'static str,
-) -> AppResult<()> {
+) -> AppResult<Vec<u8>> {
     let mut process = tokio::process::Command::new(command);
     process
         .args(args)
@@ -1368,8 +1521,28 @@ async fn run_lifecycle_command(
         tracing::warn!(%error, executable = %command.display(), "failed to start MCP lifecycle command");
         installer_error(error_code, error_message)
     })?;
-    let job = ProcessJob::attach_with_process_budget(child.id(), Some((16, PROCESS_MEMORY_BYTES)))
-        .map_err(|_| installer_error("process_isolation_failed", "无法隔离 MCP 安装进程"))?;
+    let job = match ProcessJob::attach_with_process_budget(
+        child.id(),
+        Some((16, PROCESS_MEMORY_BYTES)),
+    ) {
+        Ok(job) => job,
+        Err(_) => {
+            let _ = child.start_kill();
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(2), child.wait()).await,
+                Ok(Ok(_))
+            ) {
+                return Err(installer_error(
+                    "process_cleanup_failed",
+                    "MCP 安装进程未能完整释放",
+                ));
+            }
+            return Err(installer_error(
+                "process_isolation_failed",
+                "无法隔离 MCP 安装进程",
+            ));
+        }
+    };
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let mut output_task =
@@ -1380,9 +1553,12 @@ async fn run_lifecycle_command(
             job.terminate();
             Err(installer_error("cancelled", "MCP 安装已取消"))
         }
-        result = tokio::time::timeout(INSTALL_TIMEOUT, child.wait()) => match result {
+        result = tokio::time::timeout(timeout, child.wait()) => match result {
             Ok(Ok(status)) if status.success() => Ok(()),
-            Ok(Ok(_)) => Err(installer_error(error_code, error_message)),
+            Ok(Ok(status)) => {
+                tracing::warn!(exit_code = status.code(), error_code, "MCP lifecycle command failed");
+                Err(installer_error(error_code, error_message))
+            },
             Ok(Err(_)) => Err(installer_error(error_code, error_message)),
             Err(_) => {
                 job.terminate();
@@ -1390,13 +1566,16 @@ async fn run_lifecycle_command(
             }
         },
     };
-    if tokio::time::timeout(Duration::from_secs(2), &mut output_task)
-        .await
-        .is_err()
-    {
-        output_task.abort();
-        let _ = output_task.await;
-    }
+    let (stdout, stderr) =
+        match tokio::time::timeout(Duration::from_secs(2), &mut output_task).await {
+            Ok(Ok(output)) => output,
+            Ok(Err(_)) => (Vec::new(), Vec::new()),
+            Err(_) => {
+                output_task.abort();
+                let _ = output_task.await;
+                (Vec::new(), Vec::new())
+            }
+        };
     let cleanup =
         tokio::task::spawn_blocking(move || job.terminate_and_wait(Duration::from_secs(2))).await;
     if !matches!(cleanup, Ok(Ok(()))) {
@@ -1405,7 +1584,13 @@ async fn run_lifecycle_command(
             "MCP 安装进程未能完整释放",
         ));
     }
-    wait
+    wait.map(|()| stdout).map_err(|error| {
+        if error.code == "mcp_plugin.npm_install_failed" {
+            npm_install_error(&stderr)
+        } else {
+            error
+        }
+    })
 }
 
 async fn read_bounded(stream: Option<impl tokio::io::AsyncRead + Unpin>) -> Vec<u8> {
@@ -1550,6 +1735,134 @@ mod tests {
     }
 
     #[test]
+    fn npm_errors_are_actionable_without_returning_raw_output() {
+        let error = npm_install_error(b"npm error code ETARGET\nnpm error secret=do-not-expose");
+        assert_eq!(error.code, "mcp_plugin.npm_package_not_found");
+        assert!(!error.message.contains("do-not-expose"));
+        assert!(npm_install_error(b"npm ERR! code ETIMEDOUT").retryable);
+        assert_eq!(
+            npm_install_error(b"npm error code EBADENGINE").code,
+            "mcp_plugin.npm_engine_unsupported"
+        );
+        assert_eq!(
+            npm_install_error(b"unexpected secret=do-not-expose").code,
+            "mcp_plugin.npm_install_failed"
+        );
+    }
+
+    #[test]
+    fn runtime_probe_requires_a_supported_numeric_version() {
+        assert!(runtime_version_at_least(b"v24.20.0\r\n", 22));
+        assert!(runtime_version_at_least(b"11.19.0\n", 10));
+        assert!(!runtime_version_at_least(b"v18.0.0", 22));
+        assert!(!runtime_version_at_least(b"24.20.0\nother output", 22));
+        assert!(!runtime_version_at_least(b"24.20.0-nightly", 22));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "downloads pinned npm packages into a disposable Windows directory"]
+    async fn live_npm_install_matrix_uses_detected_runtime_and_cleans_up() {
+        use super::super::{
+            domain::{McpInstallKind, McpPluginTestStatus},
+            resolver::McpInstallResolver,
+            runtime::McpRuntime,
+        };
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_test_writer()
+            .try_init();
+        let cancellation = CancellationToken::new();
+        let detected = detect_system_node_runtime(&cancellation)
+            .await
+            .expect("probe system Node/npm")
+            .expect("usable system Node/npm");
+        let directory = tempfile::tempdir().expect("isolated app data");
+        let installer = McpArtifactInstaller::new(directory.path()).expect("installer");
+        let resolver = McpInstallResolver::new().expect("resolver");
+        for identifier in ["antvis-mcp-server-chart", "mendableai-firecrawl-mcp-server"] {
+            let plan = resolver
+                .resolve(identifier, &cancellation)
+                .await
+                .expect("automatic install plan");
+            println!("{}: resolved {:?}", identifier, plan.public.source);
+            let option = plan
+                .options
+                .values()
+                .find(|option| option.public.install_kind == McpInstallKind::Npm)
+                .expect("npm install option");
+            let plugin_id = uuid::Uuid::new_v4().to_string();
+            let installed = installer
+                .install(&plugin_id, option, &cancellation)
+                .await
+                .expect("automatic npm install");
+            let StoredLaunchSpec::Stdio { command, .. } = &installed.spec.launch else {
+                panic!("local npm launch");
+            };
+            assert_eq!(Path::new(command), detected.node);
+            let ResolvedLaunch::Npm {
+                package, version, ..
+            } = &option.launch
+            else {
+                panic!("npm plan");
+            };
+            let artifact = installed.artifact_path.as_ref().expect("local artifact");
+            let manifest: Value = serde_json::from_slice(
+                &tokio::fs::read(
+                    Path::new(artifact)
+                        .join("node_modules")
+                        .join(npm_package_path(package))
+                        .join("package.json"),
+                )
+                .await
+                .expect("installed manifest"),
+            )
+            .expect("package JSON");
+            assert_eq!(manifest["version"].as_str(), Some(version.as_str()));
+            if identifier == "antvis-mcp-server-chart" {
+                let config = installed
+                    .spec
+                    .fields
+                    .iter()
+                    .filter_map(|field| {
+                        field
+                            .default_value
+                            .as_ref()
+                            .map(|value| (field.id.clone(), value.clone()))
+                    })
+                    .collect();
+                let result = McpRuntime
+                    .test(&installed.spec, &config, &BTreeMap::new(), &cancellation)
+                    .await;
+                assert_eq!(
+                    result.status,
+                    McpPluginTestStatus::Healthy,
+                    "{:?}: {:?}",
+                    result.error_code,
+                    result.error_message
+                );
+                assert!(!result.capabilities.tools.is_empty());
+                println!(
+                    "chart: installed {}, MCP handshake and tools/list passed ({} tools)",
+                    version,
+                    result.capabilities.tools.len()
+                );
+            } else {
+                // No user API key and no Firecrawl API calls in this test.
+                println!("firecrawl: installed pinned npm {}", version);
+            }
+            installer
+                .remove_artifact(&plugin_id, artifact)
+                .await
+                .expect("remove installed package");
+            assert!(!Path::new(artifact).exists());
+        }
+        directory
+            .close()
+            .expect("all npm files and process handles released");
+    }
+
+    #[test]
     fn package_and_archive_paths_cannot_escape_the_install_root() {
         assert_eq!(
             npm_package_path("@scope/server"),
@@ -1561,6 +1874,56 @@ mod tests {
         assert!(safe_relative_path("server/CON.txt").is_err());
         assert!(safe_relative_path("server/name. ").is_err());
         assert!(safe_relative_path("server/file:name").is_err());
+    }
+
+    #[tokio::test]
+    async fn npm_entry_uses_manual_path_or_the_matching_named_binary() {
+        let directory = tempfile::tempdir().expect("temporary package");
+        let package = directory.path();
+        std::fs::create_dir_all(package.join("dist")).expect("dist directory");
+        std::fs::write(package.join("dist/manual.js"), "manual").expect("manual entry");
+        std::fs::write(package.join("dist/server.js"), "server").expect("server entry");
+        std::fs::write(package.join("dist/helper.js"), "helper").expect("helper entry");
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"@scope/server","version":"1.0.0"}"#,
+        )
+        .expect("package manifest");
+
+        assert_eq!(
+            resolve_npm_entry(package, Some("dist/manual.js"))
+                .await
+                .expect("manual entry"),
+            package.join("dist/manual.js")
+        );
+        let error = resolve_npm_entry(package, None)
+            .await
+            .expect_err("missing bin must require a manual entry");
+        assert_eq!(error.code, "mcp_plugin.package_invalid");
+
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"@scope/server","version":"1.0.0","main":"dist/server.js"}"#,
+        )
+        .expect("main manifest");
+        assert_eq!(
+            resolve_npm_entry(package, None)
+                .await
+                .expect("package main entry"),
+            package.join("dist/server.js")
+        );
+
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"@scope/server","version":"1.0.0","bin":{"helper":"dist/helper.js","server":"dist/server.js"}}"#,
+        )
+        .expect("multi-bin manifest");
+        assert_eq!(
+            resolve_npm_entry(package, None)
+                .await
+                .expect("matching package binary"),
+            package.join("dist/server.js")
+        );
     }
 
     #[test]
@@ -1640,7 +2003,12 @@ mod tests {
             &fields,
         )
         .expect("supported Node MCPB config");
-        assert_eq!(arguments[0].value, "C:\\Mcp\\plugin/server/index.js");
+        assert_eq!(
+            arguments[0].value,
+            Path::new("C:\\Mcp\\plugin")
+                .join("server/index.js")
+                .to_string_lossy()
+        );
         assert_eq!(arguments[1].include_if, ["workspace"]);
         assert_eq!(arguments[2].value, "{workspace}");
         assert_eq!(

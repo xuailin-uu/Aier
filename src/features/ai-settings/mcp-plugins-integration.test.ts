@@ -8,7 +8,7 @@ const read = (relative: string) =>
 const app = read("../../app/App.tsx");
 const settings = read("../../routes/SettingsPage.tsx");
 const market = read("./McpMarketPage.tsx");
-const installDialog = read("./McpInstallDialog.tsx");
+const installPanel = read("./McpInstallDialog.tsx");
 const plugins = read("./McpPluginsPage.tsx");
 const configFields = read("./McpConfigFields.tsx");
 const styles = read("./mcp-plugins.css");
@@ -25,15 +25,15 @@ describe("MCP 插件安装与管理入口", () => {
   });
 
   it("市场安装完成后进入插件页，已安装服务直接进入管理", () => {
-    expect(market).toContain("<McpInstallDialog");
+    expect(market).toContain("<McpInstallPanel");
     expect(market).toContain("installedByMarketIdentifier.get");
     expect(market).toContain('navigate(`/settings/ai/plugins?plugin=');
-    expect(installDialog).toContain("commands.prepareMcpPluginInstall");
-    expect(installDialog).toContain("commands.installMcpPlugin");
-    expect(installDialog).toContain("commands.authorizeMcpPlugin");
+    expect(installPanel).toContain("commands.prepareMcpPluginInstall");
+    expect(installPanel).toContain("commands.installMcpPlugin");
+    expect(installPanel).toContain("commands.authorizeMcpPlugin");
   });
 
-  it("管理页覆盖查看、编辑、测试、启停和确认卸载且不接入 Agent", () => {
+  it("管理页使用同一编辑窗口覆盖详情、配置、测试、启停和确认卸载", () => {
     for (const command of [
       "commands.getMcpPlugin",
       "commands.updateMcpPlugin",
@@ -46,19 +46,26 @@ describe("MCP 插件安装与管理入口", () => {
     }
     expect(plugins).not.toContain("startAiChatGeneration");
     expect(plugins).not.toContain("controlAiAgentTask");
+    expect(plugins).not.toContain("PluginEditDialog");
+    expect(plugins).not.toContain("<Eye");
+    expect(plugins).toContain('className="dialog-content mcp-market-detail mcp-plugin-editor"');
+    expect(plugins).toContain('value="configuration"');
+    expect(plugins).toContain("secretPreviews={detail.secretPreviews}");
     expect(configFields).toContain('kind: field.pathKind ?? "directory"');
     expect(configFields).toContain("ownerId,");
     expect(configFields).toContain('readOnly={field.kind === "path"}');
+    expect(configFields).toContain("`${secretPreview}；输入新值可替换`");
   });
 
   it("沿用设置页语义令牌和统一弹窗按钮", () => {
     expect(styles).not.toMatch(/#[0-9a-f]{3,8}/i);
     expect(styles).not.toContain("--font-size-");
     expect(styles).not.toContain("--font-weight-");
-    expect(installDialog).toContain("settings-action--primary");
-    expect(installDialog).toContain("settings-action--quiet");
+    expect(installPanel).toContain("settings-action--primary");
+    expect(installPanel).toContain("settings-action--quiet");
     expect(plugins).toContain("settings-action--edit");
     expect(plugins).toContain("settings-action--delete");
     expect(plugins).toContain("showSaveSuccessToast");
+    expect(plugins).toContain("mcp-plugin-editor__last-test");
   });
 });

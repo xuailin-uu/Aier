@@ -7074,7 +7074,13 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 }
 
 .dialog-content .dialog-actions .button--destructive:hover:not(:disabled),
-.dialog-content .dialog-actions .settings-action.settings-action--delete.el-button:hover:not(:disabled) {
+.dialog-content .dialog-actions .button--destructive:focus:not(:disabled),
+.dialog-content .dialog-actions .button--destructive:active:not(:disabled),
+.dialog-content .dialog-actions .settings-action.settings-action--delete.el-button:hover:not(:disabled),
+.dialog-content .dialog-actions .settings-action.settings-action--delete.el-button:focus:not(:disabled),
+.dialog-content .dialog-actions .settings-action.settings-action--delete.el-button:active:not(:disabled) {
+  border-color: transparent;
+  color: var(--dialog-action-foreground);
   background: color-mix(in oklab, var(--dialog-delete-background) 90%, #000000);
 }
 
