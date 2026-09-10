@@ -10,7 +10,14 @@ use serde_json::json;
 fn mcp_agent_selection_rejects_duplicates_invalid_ids_and_excess_connections() {
     assert!(validate_agent_plugin_ids(&["first".into(), "second".into()]).is_ok());
     assert!(validate_agent_plugin_ids(&["same".into(), "same".into()]).is_err());
-    assert!(validate_agent_plugin_ids(&["first".into(), "second".into(), "third".into()]).is_err());
+    assert!(validate_agent_plugin_ids(&["first".into(), "second".into(), "third".into()]).is_ok());
+    let ids = (0..MAX_SELECTED_MCP_PLUGINS)
+        .map(|index| format!("service-{index}"))
+        .collect::<Vec<_>>();
+    assert!(validate_agent_plugin_ids(&ids).is_ok());
+    let mut too_many = ids;
+    too_many.push("excess".into());
+    assert!(validate_agent_plugin_ids(&too_many).is_err());
     assert!(validate_agent_plugin_ids(&["../foreign".into()]).is_err());
 }
 
@@ -27,6 +34,10 @@ struct InstalledFixture {
 #[cfg(windows)]
 impl InstalledFixture {
     async fn new() -> Self {
+        Self::with_count(2).await
+    }
+
+    async fn with_count(count: usize) -> Self {
         let directory = tempfile::tempdir().expect("isolated app directory");
         let persistence = Persistence::for_test(
             &directory.path().join("mcp-agent.sqlite"),
@@ -58,14 +69,15 @@ impl InstalledFixture {
         );
         let mut ids = Vec::new();
         let mut markers = Vec::new();
-        for name in ["verification_a", "verification_b"] {
+        for index in 0..count {
+            let name = format!("verification_{index}");
             let id = uuid::Uuid::new_v4().to_string();
             let marker = format!("MCP-VERIFIED-{}", uuid::Uuid::new_v4());
             repository
                 .insert(NewMcpPluginRecord {
                     id: id.clone(),
-                    market_identifier: name.into(),
-                    canonical_name: name.into(),
+                    market_identifier: name.clone(),
+                    canonical_name: name.clone(),
                     display_name: name.into(),
                     description: "Isolated Agent MCP verification service".into(),
                     icon: None,
@@ -160,6 +172,87 @@ fn assert_process_exited(pid: u32) {
         let _ = unsafe { CloseHandle(handle) };
         result.expect("query fixture process exit");
         assert_ne!(code, 259, "MCP fixture process survived cleanup");
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "Isolated Windows Node MCP resource baseline for two and three services; no external model"]
+async fn mcp_agent_windows_multiple_services_budget_and_cleanup() {
+    for count in [2, 3] {
+        let fixture = InstalledFixture::with_count(count).await;
+        fixture.enable_all().await;
+        let started = Instant::now();
+        let mut session = fixture
+            .service
+            .open_agent_session(
+                &fixture.ids,
+                fixture.blocking_slots.clone(),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("multiple services connect");
+        let startup_ms = started.elapsed().as_millis();
+        assert_eq!(session.tools().len(), count);
+        assert_eq!(
+            fixture.service.0.slots.available_permits(),
+            MAX_LIFECYCLE_OPERATIONS
+        );
+        assert_eq!(
+            fixture.service.0.agent_slots.available_permits(),
+            MAX_AGENT_CONNECTIONS - count
+        );
+        let mut pids = Vec::new();
+        for (index, tool) in session.tools().iter().enumerate() {
+            let reply = reply_value(
+                &session
+                    .call(&tool.name, json!({"value": 21}))
+                    .await
+                    .unwrap()
+                    .output,
+            );
+            assert_eq!(reply["marker"], fixture.markers[index]);
+            pids.push(reply["pid"].as_u64().unwrap() as u32);
+        }
+        // Sample only fixture-owned processes. PeakWorkingSet64 is the OS-reported
+        // high-water mark; handle/thread/private-memory figures are live samples.
+        let ids = pids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let sample = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+                .args(["-NoProfile", "-Command", &format!(
+                    "Get-Process -Id {ids} | Select-Object Id,PeakWorkingSet64,PrivateMemorySize64,HandleCount,@{{n='ThreadCount';e={{$_.Threads.Count}}}} | ConvertTo-Json -Compress"
+                )]).output().expect("fixture resource sample")
+        }).await.unwrap();
+        assert!(sample.status.success());
+        println!(
+            "MCP_RESOURCE_SAMPLE count={count} startup_ms={startup_ms} processes={}",
+            String::from_utf8_lossy(&sample.stdout).trim()
+        );
+        let cleanup_started = Instant::now();
+        fixture.service.shutdown();
+        tokio::time::timeout(Duration::from_secs(5), fixture.service.wait_for_shutdown())
+            .await
+            .expect("shutdown waits for all agent connections");
+        session
+            .close()
+            .await
+            .expect("idempotent cleanup after shutdown");
+        for pid in pids {
+            assert_process_exited(pid);
+        }
+        assert_eq!(
+            fixture.service.0.agent_slots.available_permits(),
+            MAX_AGENT_CONNECTIONS
+        );
+        println!(
+            "MCP_RESOURCE_RELEASE count={count} cleanup_ms={} remaining_connections=0",
+            cleanup_started.elapsed().as_millis()
+        );
+        fixture.close().await;
     }
 }
 

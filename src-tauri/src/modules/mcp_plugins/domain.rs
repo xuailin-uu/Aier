@@ -668,11 +668,13 @@ pub struct McpCapabilitySnapshot {
     pub prompts: Vec<McpCapabilityItem>,
     #[serde(default)]
     pub resources: Vec<McpCapabilityItem>,
+    #[serde(default)]
+    pub resource_templates: Vec<McpCapabilityItem>,
 }
 
 impl McpCapabilitySnapshot {
     pub fn total(&self) -> usize {
-        self.tools.len() + self.prompts.len() + self.resources.len()
+        self.tools.len() + self.prompts.len() + self.resources.len() + self.resource_templates.len()
     }
 
     pub fn validate(&self) -> AppResult<()> {
@@ -682,6 +684,7 @@ impl McpCapabilitySnapshot {
                 .iter()
                 .chain(&self.prompts)
                 .chain(&self.resources)
+                .chain(&self.resource_templates)
                 .any(|item| {
                     item.name.is_empty()
                         || item.name.chars().count() > 512
@@ -748,6 +751,9 @@ pub struct McpPluginSummary {
     pub last_tested_at: Option<String>,
     pub last_latency_ms: Option<u64>,
     pub tool_count: u16,
+    pub prompt_count: u16,
+    pub resource_count: u16,
+    pub resource_template_count: u16,
     pub installed_at: String,
     pub updated_at: String,
 }

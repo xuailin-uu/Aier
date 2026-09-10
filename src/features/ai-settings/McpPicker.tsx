@@ -1,18 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Check, LoaderCircle, Search } from "lucide-react";
+import { Check, Cloud, Files, Hammer, Laptop, LayoutTemplate, MessageSquareQuote, Search } from "lucide-react";
 import { Checkbox } from "radix-ui";
-import { toast } from "sonner";
 
 import {
   ElementButton as Button,
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch,
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "../../components/ui";
 import { commands, type McpPluginSummary } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "./ipc";
 import {
-  filterMcpPlugins, maxSelectedMcpPlugins, maxSelectedMcpTools,
+  filterMcpPlugins,
   mcpPickerQueryKey, mcpSelectionBlockReason, type McpPickerCategory,
 } from "./mcp-picker-model";
 import "./mcp-picker.css";
@@ -23,7 +22,7 @@ async function installedPlugins(signal: AbortSignal): Promise<McpPluginSummary[]
   for (let page = 1; page <= 11; page += 1) {
     signal.throwIfAborted();
     const result = await commandData(commands.listMcpPlugins({
-      query: null, filter: "all", page, pageSize: 50,
+      query: null, filter: "enabled", page, pageSize: 50,
     }));
     signal.throwIfAborted();
     for (const plugin of result.items) plugins.set(plugin.id, plugin);
@@ -46,18 +45,11 @@ type McpPickerProps = {
 export function McpPicker({
   listId, selectedIds, disabled, agentMode, onSelectionChange, onEnableAgent, onClose,
 }: McpPickerProps) {
-  const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<McpPickerCategory>("all");
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [ownerId] = useState(() => `mcp-picker-${crypto.randomUUID()}`);
-  const busyRef = useRef(false);
-  const mountedRef = useRef(true);
   const searchRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const selectionRef = useRef(selectedIds);
   const pendingFocusRef = useRef<string | null>(null);
-  selectionRef.current = selectedIds;
   const libraryQuery = useQuery({
     queryKey: mcpPickerQueryKey,
     queryFn: ({ signal }) => installedPlugins(signal),
@@ -78,13 +70,8 @@ export function McpPicker({
   });
 
   useEffect(() => {
-    mountedRef.current = true;
     searchRef.current?.focus();
-    return () => {
-      mountedRef.current = false;
-      void commands.cancelMcpPluginOperation(ownerId);
-    };
-  }, [ownerId]);
+  }, []);
   useEffect(() => {
     virtualizer.scrollToOffset(0);
   }, [query, category, virtualizer]);
@@ -95,15 +82,18 @@ export function McpPicker({
     if (next.length !== selectedIds.length) onSelectionChange(next);
   }, [libraryQuery.data, selectedIds, onSelectionChange]);
 
-  const focusRow = (index: number) => {
-    const plugin = visible[index];
-    if (!plugin) return;
-    const selectionDisabled = disabled || busyId !== null
-      || Boolean(mcpSelectionBlockReason(plugin, selectedIds, plugins));
-    const id = `${listId}-${plugin.id}-${selectionDisabled ? "enabled" : "selected"}`;
-    pendingFocusRef.current = id;
-    virtualizer.scrollToIndex(index, { align: "auto" });
-    document.getElementById(id)?.focus();
+  const focusRow = (index: number, direction: 1 | -1 = 1) => {
+    if (disabled) return;
+    for (let current = index; current >= 0 && current < visible.length; current += direction) {
+      const plugin = visible[current];
+      if (!plugin || mcpSelectionBlockReason(plugin, selectedIds, plugins)) continue;
+      const id = `${listId}-${plugin.id}-selected`;
+      pendingFocusRef.current = id;
+      virtualizer.scrollToIndex(current, { align: "auto" });
+      document.getElementById(id)?.focus();
+      return;
+    }
+    if (direction === -1) searchRef.current?.focus();
   };
 
   const focusMountedControl = (node: HTMLButtonElement | null) => {
@@ -113,38 +103,13 @@ export function McpPicker({
     }
   };
 
-  const toggleEnabled = async (plugin: McpPluginSummary, enabled: boolean) => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setBusyId(plugin.id);
-    try {
-      const result = await commandData(commands.setMcpPluginEnabled({
-        ownerId, pluginId: plugin.id, enabled,
-      }));
-      if (mountedRef.current && !result.enabled) {
-        onSelectionChange(selectionRef.current.filter((id) => id !== plugin.id));
-      }
-      await queryClient.invalidateQueries({ queryKey: ["mcp-plugins"] });
-      if (enabled && !result.enabled) {
-        toast.warning("MCP 服务未能启用", {
-          description: result.lastErrorMessage ?? "连接测试未通过，请到插件设置检查配置。",
-        });
-      }
-    } catch (error) {
-      if (mountedRef.current) toast.error("MCP 状态更新失败", { description: errorMessage(error) });
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusyId(null);
-    }
-  };
-
   return (
     <section className="mcp-picker" aria-label="选择 MCP 服务">
       <header className="mcp-picker__header">
-        <label className="mcp-picker__search">
+        <label className="search-field model-pool-search mcp-picker__search">
           <Search aria-hidden="true" size={15} />
-          <input ref={searchRef} type="search" aria-label="搜索已安装的 MCP 服务"
-            placeholder="搜索已安装的服务…" maxLength={256} value={query}
+          <input ref={searchRef} type="search" aria-label="搜索已启用的 MCP 服务"
+            placeholder="搜索已启用的 MCP 服务…" maxLength={256} value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "ArrowDown" && !event.nativeEvent.isComposing) {
@@ -157,16 +122,15 @@ export function McpPicker({
           if (value === "all" || value === "local" || value === "remote") setCategory(value);
         }}>
           <SelectTrigger aria-label="按部署类型分类" size="sm"><SelectValue /></SelectTrigger>
-          <SelectContent>
+          <SelectContent className="mcp-picker-category">
             <SelectItem value="all">全部分类</SelectItem>
             <SelectItem value="local">本地服务</SelectItem>
             <SelectItem value="remote">远程服务</SelectItem>
           </SelectContent>
         </Select>
       </header>
-      <p className="mcp-picker__hint">勾选供当前会话的 Agent 使用；开关控制服务全局启停。</p>
       {libraryQuery.isPending ? (
-        <div className="mcp-picker__status" role="status">正在加载已安装服务…</div>
+        <div className="mcp-picker__status" role="status">正在加载已启用服务…</div>
       ) : libraryQuery.isError ? (
         <div className="mcp-picker__status" role="alert">
           <span>{errorMessage(libraryQuery.error)}</span>
@@ -174,16 +138,28 @@ export function McpPicker({
         </div>
       ) : visible.length === 0 ? (
         <div className="mcp-picker__status">
-          {plugins.length === 0 ? "尚未安装 MCP 服务，请先到设置 → AI → MCP 市场安装。" : "没有匹配的服务"}
+          {plugins.length === 0 ? "暂无已启用的 MCP 服务，请到设置中管理。" : "没有匹配的服务"}
         </div>
       ) : (
-        <div ref={scrollRef} className="mcp-picker__list" id={listId} role="group" aria-label="已安装的 MCP 服务">
+        <div ref={scrollRef} className="mcp-picker__list" id={listId} role="group" aria-label="已启用的 MCP 服务">
           <div className="mcp-picker__space" style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((row) => {
               const plugin = visible[row.index];
               if (!plugin) return null;
               const checked = selectedIds.includes(plugin.id);
               const blockReason = mcpSelectionBlockReason(plugin, selectedIds, plugins);
+              const remote = plugin.installKind === "remote";
+              const LocationIcon = remote ? Cloud : Laptop;
+              const connectionStatus = plugin.testStatus === "failed" ? "连接异常"
+                : plugin.testStatus === "authRequired" ? "需要授权" : null;
+              const description = [connectionStatus, blockReason ?? plugin.description].filter(Boolean).join(" · ");
+              // The market's Skill collection is its tools list, so count it once.
+              const capabilities = [
+                { label: "工具 / Skill", count: plugin.toolCount, icon: Hammer },
+                { label: "提示词", count: plugin.promptCount, icon: MessageSquareQuote },
+                { label: "上下文资源", count: plugin.resourceCount, icon: Files },
+                { label: "资源模板", count: plugin.resourceTemplateCount, icon: LayoutTemplate },
+              ].filter(({ count }) => count > 0);
               return (
                 <div key={plugin.id} className="mcp-picker__row" data-selected={checked || undefined}
                   style={{ height: row.size, transform: `translateY(${row.start}px)` }}
@@ -192,30 +168,33 @@ export function McpPicker({
                       event.preventDefault();
                       const next = row.index + (event.key === "ArrowDown" ? 1 : -1);
                       if (next < 0) searchRef.current?.focus();
-                      else focusRow(Math.min(next, visible.length - 1));
+                      else focusRow(next, event.key === "ArrowDown" ? 1 : -1);
                     }
                   }}>
                   <Checkbox.Root className="mcp-picker__checkbox" checked={checked}
                     id={`${listId}-${plugin.id}-selected`} ref={focusMountedControl}
-                    disabled={disabled || busyId !== null || Boolean(blockReason)}
+                    disabled={disabled || Boolean(blockReason)}
                     aria-label={`选择 ${plugin.name}`} title={blockReason ?? `选择 ${plugin.name}`}
                     onCheckedChange={(next) => onSelectionChange(next === true
                       ? [...selectedIds, plugin.id] : selectedIds.filter((id) => id !== plugin.id))}>
                     <Checkbox.Indicator><Check aria-hidden="true" size={13} /></Checkbox.Indicator>
                   </Checkbox.Root>
                   <div className="mcp-picker__identity" title={plugin.description}>
-                    <strong>{plugin.name}</strong>
-                    <span>{plugin.toolCount} 个工具 · {plugin.installKind === "remote" ? "远程" : "本地"}
-                      {plugin.testStatus === "failed" ? " · 连接异常" : plugin.testStatus === "authRequired" ? " · 需要授权" : ""}</span>
-                    <small>{blockReason ?? plugin.description}</small>
-                  </div>
-                  <div className="mcp-picker__enabled">
-                    {busyId === plugin.id ? <LoaderCircle className="mcp-picker__spinner" aria-label="正在更新" size={14} />
-                      : <span>{plugin.enabled ? "已启用" : "已关闭"}</span>}
-                    <Switch aria-label={`${plugin.enabled ? "关闭" : "启用"} ${plugin.name}`}
-                      id={`${listId}-${plugin.id}-enabled`} ref={focusMountedControl}
-                      checked={plugin.enabled} disabled={busyId !== null}
-                      onCheckedChange={(enabled) => void toggleEnabled(plugin, enabled)} />
+                    <div className="mcp-picker__name-row">
+                      <strong title={plugin.name}>{plugin.name}</strong>
+                      <span className="mcp-picker__features">
+                        {capabilities.map(({ label, count, icon: CapabilityIcon }) => (
+                          <span key={label} className="mcp-picker__capability" title={`${label}：${count}`} aria-label={`${label}：${count}`}>
+                            <CapabilityIcon size={13} aria-hidden="true" />{count}
+                          </span>
+                        ))}
+                      </span>
+                      <span className="mcp-picker__location" data-location={remote ? "remote" : "local"}>
+                        <LocationIcon size={13} aria-hidden="true" />
+                        {remote ? "远程" : "本地"}
+                      </span>
+                    </div>
+                    <small title={description}>{description}</small>
                   </div>
                 </div>
               );
@@ -224,10 +203,10 @@ export function McpPicker({
         </div>
       )}
       <footer className="mcp-picker__footer">
-        <span aria-live="polite">已选 {selectedIds.length}/{maxSelectedMcpPlugins} · 最多 {maxSelectedMcpTools} 个工具</span>
+        <span aria-live="polite">已选 {selectedIds.length} 个服务</span>
         <Button disabled={disabled || selectedIds.length === 0} onClick={() => onSelectionChange([])}>清空</Button>
-        {!agentMode && <Button className="mcp-picker__primary" disabled={disabled} onClick={onEnableAgent}>切换到 Agent</Button>}
-        <Button className={agentMode ? "mcp-picker__primary" : ""} onClick={onClose}>完成</Button>
+        {!agentMode && <Button disabled={disabled} onClick={onEnableAgent}>切换到 Agent</Button>}
+        <Button onClick={onClose}>完成</Button>
       </footer>
     </section>
   );

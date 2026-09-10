@@ -32,6 +32,9 @@ use crate::{
 const MAX_INSTALL_PLANS: usize = 16;
 const INSTALL_PLAN_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_LIFECYCLE_OPERATIONS: usize = 2;
+// Agent connections live for a turn; management operations have a separate budget.
+// A registered service needs at least one of the Agent's 31 MCP tool slots.
+const MAX_AGENT_CONNECTIONS: usize = super::runtime::agent::MAX_AGENT_MCP_TOOLS;
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(30);
 // The protocol phase is capped at 30s in McpRuntime; this outer bound also leaves
 // time for Job Object and Docker ownership cleanup to reach a terminal state.
@@ -58,6 +61,7 @@ struct Inner {
     operations: Mutex<HashMap<String, CancellationToken>>,
     plugin_operations: Mutex<HashMap<String, ActivePluginOperation>>,
     slots: Arc<Semaphore>,
+    agent_slots: Arc<Semaphore>,
     tasks: TaskRegistry,
     stopped: CancellationToken,
     #[cfg(feature = "desktop")]
@@ -104,6 +108,7 @@ impl McpPluginService {
             operations: Mutex::new(HashMap::new()),
             plugin_operations: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(MAX_LIFECYCLE_OPERATIONS)),
+            agent_slots: Arc::new(Semaphore::new(MAX_AGENT_CONNECTIONS)),
             tasks,
             stopped: CancellationToken::new(),
             #[cfg(feature = "desktop")]
@@ -659,7 +664,13 @@ impl McpPluginService {
 
     pub async fn wait_for_shutdown(&self) {
         let permits = u32::try_from(MAX_LIFECYCLE_OPERATIONS).unwrap_or(2);
-        let _ = self.0.slots.clone().acquire_many_owned(permits).await;
+        let _management = self.0.slots.clone().acquire_many_owned(permits).await;
+        let _agents = self
+            .0
+            .agent_slots
+            .clone()
+            .acquire_many_owned(MAX_AGENT_CONNECTIONS as u32)
+            .await;
     }
 
     async fn cancel_active_plugin_operation(&self, plugin_id: &str) -> AppResult<()> {
@@ -1017,6 +1028,12 @@ fn record_summary(record: McpPluginRecord) -> AppResult<McpPluginSummary> {
         last_tested_at: record.last_tested_at,
         last_latency_ms: record.last_latency_ms,
         tool_count,
+        prompt_count: u16::try_from(record.capabilities.prompts.len())
+            .map_err(|_| invalid_stored_data())?,
+        resource_count: u16::try_from(record.capabilities.resources.len())
+            .map_err(|_| invalid_stored_data())?,
+        resource_template_count: u16::try_from(record.capabilities.resource_templates.len())
+            .map_err(|_| invalid_stored_data())?,
         installed_at: record.created_at,
         updated_at: record.updated_at,
     })

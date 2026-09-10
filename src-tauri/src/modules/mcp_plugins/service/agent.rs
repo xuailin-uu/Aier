@@ -13,12 +13,14 @@ use super::super::runtime::agent::{
 use super::*;
 
 pub(crate) use super::super::runtime::agent::{AgentMcpTool, McpToolReply};
-pub(crate) const MAX_SELECTED_MCP_PLUGINS: usize = MAX_LIFECYCLE_OPERATIONS;
+pub(crate) const MAX_SELECTED_MCP_PLUGINS: usize = MAX_AGENT_MCP_TOOLS;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+// More selections must not multiply startup latency without a whole-session bound.
+const SESSION_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) fn validate_agent_plugin_ids(ids: &[String]) -> AppResult<()> {
     if ids.len() > MAX_SELECTED_MCP_PLUGINS {
-        return Err(invalid_request("Agent 最多同时选择 2 个 MCP 服务"));
+        return Err(invalid_request("所选 MCP 服务超过 Agent 的 31 个工具容量"));
     }
     let mut unique = HashSet::new();
     for id in ids {
@@ -146,11 +148,11 @@ impl McpPluginService {
         cancellation: &CancellationToken,
     ) -> AppResult<AgentMcpSession> {
         self.validate_agent_selection(ids).await?;
-        // Reserve the complete selection atomically: two Agent turns cannot each
-        // retain one slot while waiting for the other's second slot.
+        // Reserve persistent connections atomically, separately from the two
+        // installation/test/startup slots. Never partially reserve and wait.
         let mut permits = self
             .0
-            .slots
+            .agent_slots
             .clone()
             .try_acquire_many_owned(ids.len() as u32)
             .map_err(|_| {
@@ -165,7 +167,17 @@ impl McpPluginService {
             routes: HashMap::new(),
         };
         let result = async {
+            let startup_deadline = tokio::time::Instant::now() + SESSION_STARTUP_TIMEOUT;
             for id in ids {
+                let step_deadline = startup_deadline.min(tokio::time::Instant::now() + STARTUP_TIMEOUT);
+                let startup_permit = tokio::select! {
+                    biased;
+                    _ = cancellation.cancelled() => return Err(operation_cancelled()),
+                    _ = self.0.stopped.cancelled() => return Err(stopped()),
+                    result = tokio::time::timeout_at(step_deadline, self.0.slots.clone().acquire_owned()) => result
+                        .map_err(|_| AppErrorDto::new("mcp_plugin.operation_busy", "等待 MCP 启动槽超时").retryable())?
+                        .map_err(|_| stopped())?,
+                };
                 let record = self.0.repository.get(id).await?;
                 let permit = permits.split(1).ok_or_else(stopped)?;
                 let guard = self.claim_agent_operation(id, permit)?;
@@ -182,10 +194,11 @@ impl McpPluginService {
                 let tools = tokio::select! {
                     biased;
                     _ = cancellation.cancelled() => return Err(operation_cancelled()),
-                    result = tokio::time::timeout(STARTUP_TIMEOUT, receiver) => result
+                    result = tokio::time::timeout_at(step_deadline, receiver) => result
                         .map_err(|_| AppErrorDto::new("mcp_plugin.connection_timeout", "等待 MCP 服务连接超时"))?
                         .map_err(|_| AppErrorDto::new("mcp_plugin.connection_failed", "MCP 服务无法连接或已关闭"))??,
                 };
+                drop(startup_permit);
                 if tools.is_empty() {
                     return Err(AppErrorDto::new("mcp_plugin.no_tools", "所选 MCP 服务没有可调用的工具"));
                 }

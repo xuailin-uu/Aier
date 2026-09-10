@@ -96,6 +96,7 @@ import {
 } from "../../components/ai-elements";
 import { AiChatSidebar } from "./AiChatSidebar";
 import { AgentExecution } from "./AgentThinking";
+import { useAgentPreferences } from "../../stores/agent-preferences";
 import {
   AiChatCompanionPanel,
   useAiChatCompanionTabs,
@@ -481,7 +482,8 @@ export function AiChatPage() {
   const [selectedCommandId, setSelectedCommandId] = useState<ComposerCommandId | null>(null);
   const [promptPickerOpen, setPromptPickerOpen] = useState(false);
   const [mcpPickerOpen, setMcpPickerOpen] = useState(false);
-  const [mcpSelections, setMcpSelections] = useState<Record<string, string[]>>({});
+  const selectedMcpPluginIds = useAgentPreferences((state) => state.mcpPluginIds);
+  const setSelectedMcpPluginIds = useAgentPreferences((state) => state.setMcpPluginIds);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [activeTasks, setActiveTasks] = useState<Record<string, AiChatTask>>({});
   const [creatingSession, setCreatingSession] = useState(false);
@@ -525,6 +527,8 @@ export function AiChatPage() {
   const conversationScrollContextRef = useRef<ConversationScrollContext>(null);
   const primaryFileInputRef = useRef<HTMLInputElement>(null);
   const composerTextareaRefs = useRef<Partial<Record<ComposerSurface, HTMLTextAreaElement | null>>>({});
+  const primaryComposerRef = useRef<HTMLFormElement>(null);
+  const sideComposerRef = useRef<HTMLFormElement>(null);
   const pendingComposerFocusRef = useRef<ComposerSurface | null>(null);
   const loadEarlierRef = useRef<HTMLDivElement>(null);
   const pendingScrollAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
@@ -604,7 +608,6 @@ export function AiChatPage() {
     null;
   const activeCommand = composerCommand(activeCommandId);
   const isImageCommand = activeCommand?.generationKind === "imageGeneration";
-  const selectedMcpPluginIds = selectedId ? mcpSelections[selectedId] ?? [] : [];
   const commandQuery = activeCommand || translationMode ? null : composerCommandQuery(input);
   const commandMatches = useMemo(
     () => matchingComposerCommands(commandQuery ?? "").filter((command) => !agentMode || command.id === "mcp"),
@@ -2095,6 +2098,7 @@ export function AiChatPage() {
     return (
       <form
         className="ai-chat-composer"
+        ref={surface === "primary" ? primaryComposerRef : sideComposerRef}
         onSubmit={send}
         onFocusCapture={() => setActiveComposerSurface(surface)}
         onDragOver={(event) => event.preventDefault()}
@@ -2160,14 +2164,7 @@ export function AiChatPage() {
             <McpPicker listId={commandMenuListId} selectedIds={selectedMcpPluginIds}
               disabled={isGenerating || switchingMode || !selected}
               agentMode={agentMode}
-              onSelectionChange={(ids) => {
-                if (!selectedId) return;
-                setMcpSelections((current) => {
-                  const entries = Object.entries(current).filter(([id]) => id !== selectedId);
-                  // Bound session-scoped UI choices while keeping recent conversations.
-                  return Object.fromEntries([...entries.slice(-59), [selectedId, ids]]);
-                });
-              }}
+              onSelectionChange={setSelectedMcpPluginIds}
               onEnableAgent={() => void switchMode(true)}
               onClose={() => {
                 setMcpPickerOpen(false);
@@ -2178,6 +2175,8 @@ export function AiChatPage() {
           ) : undefined}
           listId={commandMenuListId}
           matchComposerWidth={surfacePromptPickerOpen || surfaceMcpPickerOpen}
+          composerAnchorRef={surface === "primary" ? primaryComposerRef : sideComposerRef}
+          anchorToComposer={surfaceMcpPickerOpen}
           onOpenChange={(open) => {
             if (open) setActiveComposerSurface(surface);
             if (!open) {

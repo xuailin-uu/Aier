@@ -642,3 +642,11 @@ pnpm build
 
 - 工具调用行、过程文本和思考状态与“已处理”共用左边线，外层横向内边距为 0。
 - `--agent-thought-foreground` 用于过程正文及执行中的工具名称：Light 为 `#000000`，Dark 映射 `--foreground`，System 跟随实际主题。“正在思考”使用灰色 `--muted-foreground` 作为闪光基色；执行中的工具、MCP 服务名称保留 Shimmer 闪光，以 `--agent-thought-foreground` 作为渐变基色；执行结束后恢复静态中性色，失败状态保留错误语义色。减少动态效果偏好下显示静态文本。
+
+### 聊天 MCP 选择面板
+
+- 只呈现已启用服务；服务启停操作位于设置页。搜索框复用模型池的 `search-field model-pool-search` 外观与聚焦样式，与右侧分类下拉框统一使用 `--control-height`；不显示已启用范围与自动保存说明。
+- 列表项使用语义圆角与分割线；服务名称同行右侧显示能力胶囊及本地/远程图标与文字。能力按非零数量显示工具/Skill（Hammer）、提示词（MessageSquareQuote）、上下文资源（Files）、资源模板（LayoutTemplate），胶囊使用 `--secondary` 表面与 `--radius-full`；本地/远程沿用 MCP 市场的 Laptop/Cloud 图标与配色。
+- MCP 弹出面板锚定整个输入表单，与其等宽、上边缘间隔 1px；附件和已选服务提示不得改变该间距，切换命令菜单时不得重挂载输入框。
+- 选中行不增加背景，复选框选中时使用 `--primary` 蓝色填充与 `--primary-foreground` 白色对勾；列表悬停与聚焦保持中性灰色反馈，禁用态仍清晰。
+- 分类弹层使用独立 `.mcp-picker-category` 边界覆盖中性悬停令牌；底部操作保持中性色，面板收缩时列表滚动而非裁掉底部操作。

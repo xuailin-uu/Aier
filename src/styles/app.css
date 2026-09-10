@@ -4909,6 +4909,10 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   margin-left: calc(0px - var(--space-2) - 1px);
 }
 
+.ai-chat-command-menu--composer-anchor {
+  width: var(--radix-popover-trigger-width);
+}
+
 .ai-chat-command-menu__list {
   max-height: min(23rem, var(--radix-popover-content-available-height));
   overflow-y: auto;

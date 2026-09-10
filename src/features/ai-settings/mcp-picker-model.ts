@@ -1,10 +1,8 @@
 import type { McpPluginSummary } from "../../lib/ipc/bindings";
+import { maxAgentMcpTools } from "../../lib/agent-limits";
 
-// Match the existing MCP lifecycle slots and the Agent's 32-tool registry
-// (one slot belongs to current_datetime). Connections are reused for a turn.
-export const maxSelectedMcpPlugins = 2;
-export const maxSelectedMcpTools = 31;
-export const mcpPickerQueryKey = ["mcp-plugins", "picker"] as const;
+export const maxSelectedMcpTools = maxAgentMcpTools;
+export const mcpPickerQueryKey = ["mcp-plugins", "picker", "enabled"] as const;
 
 export type McpPickerCategory = "all" | "local" | "remote";
 
@@ -15,6 +13,7 @@ export function filterMcpPlugins(
 ): McpPluginSummary[] {
   const search = query.trim().toLocaleLowerCase("zh-CN");
   return plugins.filter((plugin) => {
+    if (!plugin.enabled) return false;
     if (category === "local" && plugin.installKind === "remote") return false;
     if (category === "remote" && plugin.installKind !== "remote") return false;
     return !search || [plugin.name, plugin.canonicalName, plugin.description]
@@ -28,9 +27,8 @@ export function mcpSelectionBlockReason(
   plugins: readonly McpPluginSummary[],
 ): string | null {
   if (selectedIds.includes(plugin.id)) return null;
-  if (!plugin.enabled) return "请先启用此服务";
+  if (!plugin.enabled) return "此服务已停用，请到设置中管理";
   if (plugin.toolCount === 0) return "此服务尚未提供可调用工具";
-  if (selectedIds.length >= maxSelectedMcpPlugins) return `最多选择 ${maxSelectedMcpPlugins} 个服务`;
   const toolCount = plugins.reduce(
     (count, item) => count + (selectedIds.includes(item.id) ? item.toolCount : 0), 0,
   );

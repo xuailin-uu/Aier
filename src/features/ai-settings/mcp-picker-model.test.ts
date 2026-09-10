@@ -7,7 +7,8 @@ function plugin(id: string, options: Partial<McpPluginSummary> = {}): McpPluginS
     id, name: id, canonicalName: id, marketIdentifier: id, description: "", icon: null,
     source: "curated", version: "1.0.0", installKind: "remote", transport: "streamableHttp",
     enabled: true, testStatus: "healthy", lastTestedAt: null, lastLatencyMs: null,
-    toolCount: 1, installedAt: "2026-09-09T00:00:00Z",
+    toolCount: 1, promptCount: 0, resourceCount: 0, resourceTemplateCount: 0,
+    installedAt: "2026-09-09T00:00:00Z",
     updatedAt: "2026-09-09T00:00:00Z", ...options,
   };
 }
@@ -26,14 +27,21 @@ describe("MCP selection", () => {
     const second = plugin("second");
     expect(mcpSelectionBlockReason(second, [first.id], [first, second])).toBeNull();
     expect(mcpSelectionBlockReason({ ...first, enabled: false }, [first.id], [first])).toBeNull();
-    expect(mcpSelectionBlockReason({ ...second, enabled: false }, [], [second])).toBe("请先启用此服务");
+    expect(mcpSelectionBlockReason({ ...second, enabled: false }, [], [second])).toContain("已停用");
   });
 
-  it("enforces connection and aggregate tool budgets without silently dropping services", () => {
+  it("allows a third service and enforces aggregate tool capacity instead of management concurrency", () => {
     const first = plugin("first", { toolCount: 25 });
     const second = plugin("second", { toolCount: 7 });
     expect(mcpSelectionBlockReason(second, [first.id], [first, second])).toContain("31");
-    expect(mcpSelectionBlockReason(plugin("third"), [first.id, second.id], [first, second])).toContain("2");
+    const enabled = [plugin("one"), plugin("two"), plugin("three")];
+    expect(mcpSelectionBlockReason(enabled[2]!, ["one", "two"], enabled)).toBeNull();
     expect(mcpSelectionBlockReason(plugin("empty", { toolCount: 0 }), [], [])).toContain("尚未提供");
+  });
+
+  it("never displays disabled services, even when their names match the search", () => {
+    const plugins = [plugin("enabled"), plugin("disabled", { enabled: false })];
+    expect(filterMcpPlugins(plugins, "", "all").map((item) => item.id)).toEqual(["enabled"]);
+    expect(filterMcpPlugins(plugins, "disabled", "remote")).toEqual([]);
   });
 });

@@ -1111,6 +1111,7 @@ export type McpCapabilitySnapshot = {
 	tools?: McpCapabilityItem[],
 	prompts?: McpCapabilityItem[],
 	resources?: McpCapabilityItem[],
+	resourceTemplates?: McpCapabilityItem[],
 };
 
 export type McpConfigField = {
@@ -1393,6 +1394,9 @@ export type McpPluginSummary = {
 	lastTestedAt: string | null,
 	lastLatencyMs: number | null,
 	toolCount: number,
+	promptCount: number,
+	resourceCount: number,
+	resourceTemplateCount: number,
 	installedAt: string,
 	updatedAt: string,
 };

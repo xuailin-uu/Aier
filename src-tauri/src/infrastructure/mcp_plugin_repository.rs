@@ -142,7 +142,10 @@ impl McpPluginRepository {
         const SELECT_SQL: &str = "SELECT id, market_identifier, canonical_name, display_name, description, icon, \
              source, version, install_kind, transport, enabled, test_status, last_tested_at, \
              last_latency_ms, created_at AS installed_at, updated_at, \
-             COALESCE(json_array_length(capability_snapshot_json, '$.tools'), -1) AS tool_count \
+             COALESCE(json_array_length(capability_snapshot_json, '$.tools'), -1) AS tool_count, \
+             COALESCE(json_array_length(capability_snapshot_json, '$.prompts'), -1) AS prompt_count, \
+             COALESCE(json_array_length(capability_snapshot_json, '$.resources'), -1) AS resource_count, \
+             COALESCE(json_array_length(capability_snapshot_json, '$.resourceTemplates'), 0) AS resource_template_count \
              FROM mcp_plugins \
              WHERE (?1 = '' OR instr(lower(display_name), ?1) > 0 \
              OR instr(lower(canonical_name), ?1) > 0 OR instr(lower(description), ?1) > 0) \
@@ -655,6 +658,21 @@ fn decode_summary_row(row: sqlx::sqlite::SqliteRow) -> AppResult<McpPluginSummar
         )
         .map_err(|_| invalid_stored_data())?,
         installed_at,
+        prompt_count: u16::try_from(
+            row.try_get::<i64, _>("prompt_count")
+                .map_err(|_| invalid_stored_data())?,
+        )
+        .map_err(|_| invalid_stored_data())?,
+        resource_count: u16::try_from(
+            row.try_get::<i64, _>("resource_count")
+                .map_err(|_| invalid_stored_data())?,
+        )
+        .map_err(|_| invalid_stored_data())?,
+        resource_template_count: u16::try_from(
+            row.try_get::<i64, _>("resource_template_count")
+                .map_err(|_| invalid_stored_data())?,
+        )
+        .map_err(|_| invalid_stored_data())?,
         updated_at,
     })
 }
@@ -976,6 +994,52 @@ mod tests {
         assert_eq!(page.total_count, 1);
         assert_eq!(page.items[0].id, "plugin-1");
         assert_eq!(unprotects.load(Ordering::Relaxed), 0);
+        persistence.close().await;
+    }
+
+    #[tokio::test]
+    async fn summaries_include_all_capability_counts_and_accept_legacy_snapshots() {
+        let (_directory, persistence, repository) = test_repository().await;
+        repository
+            .insert(remote_record("plugin-1"))
+            .await
+            .expect("insert");
+        for include_templates in [false, true] {
+            let mut snapshot = serde_json::json!({
+                "tools": [{"name": "tool"}],
+                "prompts": [{"name": "prompt-1"}, {"name": "prompt-2"}],
+                "resources": [{"name": "resource", "uri": "test://resource"}]
+            });
+            if include_templates {
+                snapshot["resourceTemplates"] = serde_json::json!([
+                    {"name": "template", "uri": "test://{id}"}
+                ]);
+            }
+            sqlx::query(
+                "UPDATE mcp_plugins SET capability_snapshot_json = ? WHERE id = 'plugin-1'",
+            )
+            .bind(snapshot.to_string())
+            .execute(repository.pool().expect("pool"))
+            .await
+            .expect("store snapshot");
+            let page = repository
+                .list_page("", McpPluginListFilter::All, 1, 50)
+                .await
+                .expect("list");
+            let summary = &page.items[0];
+            assert_eq!(summary.tool_count, 1);
+            assert_eq!(summary.prompt_count, 2);
+            assert_eq!(summary.resource_count, 1);
+            assert_eq!(
+                summary.resource_template_count,
+                u16::from(include_templates)
+            );
+            let detail = repository.get("plugin-1").await.expect("read snapshot");
+            assert_eq!(
+                detail.capabilities.resource_templates.len(),
+                usize::from(include_templates)
+            );
+        }
         persistence.close().await;
     }
 

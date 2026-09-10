@@ -1,6 +1,6 @@
 import { Command } from "cmdk";
 import { BookOpenText, FileArchive, Globe2, ImagePlus, Languages, Plug } from "lucide-react";
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode, type RefObject } from "react";
 
 import { Popover, PopoverAnchor, PopoverContent } from "../../components/ui";
 import type { ComposerCommand, ComposerCommandId } from "./composer-commands";
@@ -10,6 +10,8 @@ type ComposerCommandMenuProps = {
   content?: ReactNode;
   listId?: string;
   matchComposerWidth?: boolean;
+  composerAnchorRef?: RefObject<HTMLFormElement | null>;
+  anchorToComposer?: boolean;
   open: boolean;
   selectedId: ComposerCommandId | null;
   children: ReactNode;
@@ -41,23 +43,36 @@ export function ComposerCommandMenu({
   content,
   listId = "ai-chat-command-menu-list",
   matchComposerWidth = false,
+  composerAnchorRef,
+  anchorToComposer = false,
   onOpenChange,
   onSelect,
   onSelectedIdChange,
   open,
   selectedId,
 }: ComposerCommandMenuProps) {
+  // Keep the textarea mounted when switching between command, prompt and MCP menus.
+  const anchorRef = useMemo(() => ({
+    get current() {
+      const composer = composerAnchorRef?.current;
+      return anchorToComposer ? composer ?? null
+        : composer?.querySelector<HTMLDivElement>(".ai-chat-composer__input") ?? null;
+    },
+  }), [composerAnchorRef, anchorToComposer]);
   return (
     <Popover onOpenChange={onOpenChange} open={open}>
-      <PopoverAnchor asChild>{children}</PopoverAnchor>
+      {composerAnchorRef ? (
+        <><PopoverAnchor virtualRef={anchorRef} />{children}</>
+      ) : <PopoverAnchor asChild>{children}</PopoverAnchor>}
       <PopoverContent
         align="start"
         className={`ai-chat-command-menu${
-          matchComposerWidth ? " ai-chat-command-menu--composer-width" : ""
+          anchorToComposer ? " ai-chat-command-menu--composer-anchor"
+            : matchComposerWidth ? " ai-chat-command-menu--composer-width" : ""
         }`}
         onOpenAutoFocus={content ? undefined : (event) => event.preventDefault()}
         side="top"
-        sideOffset={8}
+        sideOffset={anchorToComposer ? 1 : 8}
       >
         {content ?? (
           <Command

@@ -12,7 +12,7 @@ Agent 消息明确分为任务执行和最终结果。执行中只保留一个�
 
 任务执行中在思考链路上方显示“已处理 {n分钟n秒}”，耗时文字正下方通过 `--border-subtle` 显示浅灰分割线并随主题适配。耗时包含启动和暂停等待，按实际时间差每秒局部刷新，完成、失败、取消或组件卸载时清理定时器；重新生成从本轮重新计时。生成过程中，工具前后的过程文本与最新输出按 UTF-16 位置直接插入执行链路，唯一的“正在思考”始终位于所有已输出文本之后，不再把最新文本放到思考状态下方的独立结果区。失败、取消和暂停状态同样位于已输出文字之后；工具执行中不额外显示思考占位。任务成功后保留“已处理 {时长}”和直接可见的过程文本，不再整体自动折叠执行链路；工具参数、结果仍可单独展开，最终回复继续直接显示。回复文本仍沿用现有流式通路。只有状态为 `completed` 且已有文本或附件结果时才显示消息操作工具栏，失败与取消状态只保留明确的状态信息。页面最多保留最近 60 轮的开始时间，并保护活动任务不被淘汰；离开页面或重启后历史工具链仍可展开；总耗时回退到持久化消息时间，旧消息或重新生成记录的时间精度受已有时间字段限制。单次调用优先显示持久化工具耗时，未记录时明确显示“未记录”。过程正文使用 `--agent-thought-foreground`：浅色为黑色，深色为主文本色，System 跟随解析后的主题；思考状态与执行中的工具、MCP 服务名称复用 Shimmer 闪光效果；“正在思考”的渐变基色为灰色 `--muted-foreground`，执行中的工具名称仍使用 `--agent-thought-foreground`，不再用移除背景的方式修改文字颜色；重复调用分组中只要仍有执行中记录，分组标题也保持闪光。调用进入终态后恢复静态文字；系统要求减少动态效果时显示静态文本。不新增数据库字段或后端轮询。
 
-Agent 命令菜单提供 `/mcp`：输入后向上展开已安装服务面板，支持搜索、本地/远程部署分类、多选和全局启停。勾选只影响当前会话；普通模式可管理选择，但只有 Agent 发送和重新生成时才携带选择。上下文面板中的压缩按钮仍然可用。模型选择和参数调整在轮次之间生效；运行或暂停中的任务保持当前配置。
+Agent 命令菜单提供 `/mcp`：输入后向上展开已启用服务面板，支持搜索、本地/远程部署分类和多选。面板只读查询已启用服务，不提供启用、停用或其他服务管理操作；服务管理统一在设置中完成。搜索框复用模型池搜索组件样式，分类和底部操作使用简约灰色样式；列表项增加圆角与分割线，名称同行右侧显示市场同款本地/远程图标与文字，能力胶囊显示工具/Skill、提示词、上下文资源及资源模板的图标与非零数量，Skill 沿用市场 tools 定义不重复计数；搜索框与分类框等高，移除范围与自动保存说明，弹层以整个输入表单为锚点保持 1px 间距；选中行不增加背景色，复选框选中使用蓝色填充与白色对勾，Light/Dark/System 使用语义令牌。勾选保存为跨会话共享的本地偏好，切换会话、离开页面和重启应用后继续沿用；清空与取消勾选同步保存。只存非敏感服务 ID，使用版本化校验与工具容量对应的最多 31 项存储上限，损坏数据恢复为空选择；全局停用或卸载的服务在面板加载后从选择中移除，执行前仍由 Rust 重新校验。普通模式可管理选择，但只有 Agent 发送和重新生成时才携带选择。上下文面板中的压缩按钮仍然可用。模型选择和参数调整在轮次之间生效；运行或暂停中的任务保持当前配置。
 
 ## 生命周期
 
@@ -33,7 +33,7 @@ Agent 命令菜单提供 `/mcp`：输入后向上展开已安装服务面板，�
 
 `agent-runtime/runtime.py` 中的 `ToolRegistry` 接受 LangChain `StructuredTool`，`RegisteredToolsMiddleware` 统一执行工具白名单、参数 schema、步骤预算、串行调度、超时及错误脱敏。内置 `current_datetime(timezone)` 默认使用 `Asia/Shanghai`，接受 IANA 时区并返回 ISO 8601、星期和 Unix 秒。安装 `tzdata` 确保 Windows 的时区查询可用。
 
-所选 MCP 服务通过 Rust 持有的连接执行：发送前重新校验已安装和启用状态，读取真实工具 Schema，注册带服务命名空间的 `StructuredTool`；Python 经私有管道请求 Rust 执行 `tools/call`，结果回送模型并进入现有工具记录。服务凭据不进入模型配置。每轮最多选择 2 个服务，复用全局 MCP 生命周期槽，合计最多 31 个 MCP 工具；每次工具参数和结果最多 16 KiB、执行超时 8 秒。Schema 禁止外部引用，限制深度、节点及总量。连接保留至轮次结束，禁用服务、取消、断开和退出复用已有取消与资源回收路径；超时调用不自动重放。
+所选 MCP 服务通过 Rust 持有的连接执行：发送前重新校验已安装和启用状态，读取真实工具 Schema，注册带服务命名空间的 `StructuredTool`；Python 经私有管道请求 Rust 执行 `tools/call`，结果回送模型并进入现有工具记录。服务凭据不进入模型配置。服务选择不再受管理操作的 2 个并发槽限制，合计仍最多 31 个 MCP 工具。每个服务至少提供 1 个工具，因此每轮最多容纳 31 个服务。全应用持久 Agent 连接另设 31 个硬槽，整轮一次性预留，避免多个任务部分占用后互等；每个服务仍只有一个连接所有者，连接一直保留到本轮结束。初始化临时占用原有的 2 个管理/启动槽，收到 Schema 后释放；每个启动步骤最多 30 秒，整轮初始化最多 60 秒，取消或失败等待已创建连接回收后返回。应用退出同时等待管理槽和 Agent 连接槽归还。每次工具参数和结果最多 16 KiB、执行超时 8 秒。Schema 禁止外部引用，限制深度、节点及总量。连接保留至轮次结束，禁用服务、取消、断开和退出复用已有取消与资源回收路径；超时调用不自动重放。
 
 Deep Agents 自带的文件、Shell、规划和子 Agent 工具不会暴露给模型，工具执行端也拒绝未注册名称。没有本地 HTTP 监听器、任意路径或 Shell IPC 权限；运行时路径固定，凭据只通过父进程管道传递，不放在 argv、环境变量、前端或普通数据库中。运行时关闭 LangSmith tracing，异常正文不进入协议。
 
@@ -175,6 +175,34 @@ uv run --project agent-runtime --locked python agent-runtime/live_check.py --all
 cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib conversation_mode_switch
 ```
 
+## MCP 面板与多服务连接验证（2026-09-10）
+
+移除了将生命周期并发数直接用作服务选择上限的约束。面板只读查询已启用服务，没有启停控件；服务选择继续持久化，第三个服务可选择并实际调用。工具总量仍为 31，持久连接全应用最多 31，管理与初始化最多并发 2。资源预算是硬边界，不代表已对 31 个真实服务做峰值性能验收。
+
+同一 Windows 环境、同一 Node stdio fixture、每服务一次工具调用、同一次测试进程内按 2→3 服务运行，最终结果如下。进程退出均逐 PID 校验，TaskRegistry 和操作表为空，连接槽全部归还。工作集列为各进程 OS 记录的峰值之和，不等同于同时刻总峰值；私有内存、句柄和线程为调用后的采样值。
+
+| 服务数 | 启动耗时 | 工作集峰值合计 | 私有内存合计 | 句柄/线程合计 | 回收耗时 | 残留连接 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 229ms | 67.71MiB | 42.61MiB | 354 / 26 | 6ms | 0 |
+| 3 | 190ms | 101.54MiB | 63.72MiB | 531 / 39 | 8ms | 0 |
+
+这组数据只验证多服务可用性、资源量级和回收；不据此宣称性能提升，也不代表其他真实 MCP 服务的内存开销。
+
+验证命令（由智能体执行）：前端经 Windows CMD 调用同一 WSL Node v24.18.0 / pnpm 11.14.0 和同一 store；Windows 测试使用原生 Windows Cargo 与隔离临时数据库，不调用外部模型。
+
+```text
+pnpm typecheck
+pnpm test src/stores/agent-preferences.test.ts src/features/ai-chat/agent-execution-model.test.ts src/features/ai-chat/AgentThinking.test.tsx src/features/ai-settings/mcp-picker-model.test.ts src/features/ai-settings/McpPicker.test.tsx
+pnpm build
+cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib mcp_
+cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib mcp_agent_windows_ -- --ignored --skip mcp_agent_windows_live_model_roundtrip --nocapture --test-threads=1
+cargo clippy --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --no-default-features --features binding-export --lib -- -D warnings
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+git diff --check
+```
+
+前端 34 项通过；Rust MCP 相关 92 项通过、2 项外部环境用例忽略；Windows 实机 2 项通过，0 失败。类型检查、样式构建、Windows 目标严格 Clippy 和格式检查通过。构建保留既有部分分块超过 500kB 的提示；产物仅作 WSL 前端验证，不是 Windows 发行包。没有保留本任务测试服务或进程，未重启用户桌面应用，Light/Dark/System 的实际桌面视觉尚未验收。
+
 ## 参考资料
 
 - [Deep Agents 启动与定制](https://docs.langchain.com/oss/python/deepagents/customization)
@@ -190,3 +218,5 @@ cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features
 - Python：`uv run --project agent-runtime --locked python -m unittest discover -s agent-runtime -p 'test_*.py' -v`，21 通过、0 失败，包含真实 Deep Agents 图的多 MCP 工具注册、结果消费和取消。
 - Windows 实机：在隔离临时数据库安装并启用两个 Node stdio MCP 服务，运行 `cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib mcp_agent_windows -- --ignored --nocapture --test-threads=1`，2 通过、0 失败。真实模型测试仅在明确授权并设置 `TOOLS_DESKTOP_ALLOW_LIVE_MCP_AGENT=1` 后执行，密钥来自本地配置且不进入输出。验收同时断言两个服务的工具均完成、最终回答包含只有工具返回的随机标记、结果值正确、禁用/关闭后 fixture PID 已退出，临时数据库和目录已释放。
 - 严格 Linux Clippy 的 4 条现有告警位于 `port_processes/service.rs`、`ai/agent.rs` 和 `ai/chat.rs`（unit struct default、测试模块顺序、测试 clone 和同类型转换），未为本任务改写无关代码。放行上述告警后，`--lib --tests` 又被现有无 desktop feature 的二进制测试入口阻断（`main.rs` 引用了被 feature 排除的 `run`）。契约导出一致性、rustfmt 和差异空白检查通过。桌面面板的 Light/Dark/System 实际视觉和真实远程 HTTP/SSE/OAuth 服务调用尚未验收；未保留本任务后台服务。
+
+MCP 能力数量由已保存的连接测试快照提供，列表查询直接投影各能力数组数量，不为显示胶囊逐个连接服务。资源模板通过标准 `resources/templates/list` 发现，与其他能力共用 512 项和原有字节预算，额外限制最多 512 页，并受原有连接测试超时与关闭流程约束；旧服务未实现该方法时按兼容模式跳过，其他错误仍报告。旧快照缺少 `resourceTemplates` 时按空数组读取，重新测试连接后刷新模板数量，无需数据库迁移。

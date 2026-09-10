@@ -655,7 +655,52 @@ async fn collect_capabilities(
             }
         }
     }
+    if declared.resources.is_some() {
+        collect_resource_templates(service, &mut snapshot).await?;
+    }
     Ok(snapshot)
+}
+
+async fn collect_resource_templates(
+    service: &RunningService<RoleClient, ()>,
+    snapshot: &mut McpCapabilitySnapshot,
+) -> AppResult<()> {
+    let mut cursor = None;
+    // Bound empty or repeated pages as well as the existing item and byte budgets.
+    for page in 0..MAX_CAPABILITY_ITEMS {
+        let result = match service
+            .list_resource_templates(Some(PaginatedRequestParams::default().with_cursor(cursor)))
+            .await
+        {
+            Ok(result) => result,
+            // Older resource servers may not implement the optional template endpoint.
+            Err(ServiceError::McpError(error))
+                if page == 0 && error.code == ErrorCode::METHOD_NOT_FOUND =>
+            {
+                return Ok(());
+            }
+            Err(error) => return Err(classify_connection_error(&error.to_string())),
+        };
+        for template in result.resource_templates {
+            snapshot.resource_templates.push(McpCapabilityItem {
+                name: bounded_single_line(&template.name, 512),
+                description: template
+                    .description
+                    .as_deref()
+                    .map(|value| bounded_text(value, 4096)),
+                uri: Some(bounded_single_line(&template.uri_template, 4096)),
+            });
+            enforce_snapshot_budget(snapshot)?;
+        }
+        cursor = result.next_cursor;
+        if cursor.is_none() {
+            return Ok(());
+        }
+    }
+    Err(runtime_error(
+        "capability_limit",
+        "MCP 服务公布的能力分页超过安全上限",
+    ))
 }
 
 fn enforce_snapshot_budget(snapshot: &McpCapabilitySnapshot) -> AppResult<()> {
@@ -1263,6 +1308,113 @@ fn validate_legacy_endpoint(base: &Url, value: &str) -> AppResult<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn template_fixture(
+        error_code: Option<i32>,
+        mut snapshot: McpCapabilitySnapshot,
+    ) -> AppResult<McpCapabilitySnapshot> {
+        use serde_json::json;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (client, server) = tokio::io::duplex(16 * 1024);
+        let server = tokio::spawn(async move {
+            let (read, mut write) = tokio::io::split(server);
+            let mut lines = BufReader::new(read).lines();
+            while let Some(line) = lines.next_line().await.expect("fixture request") {
+                let request: serde_json::Value = serde_json::from_str(&line).expect("request JSON");
+                let Some(id) = request.get("id") else {
+                    continue;
+                };
+                let mut response = json!({"jsonrpc": "2.0", "id": id});
+                match request["method"].as_str().expect("method") {
+                    "initialize" => {
+                        response["result"] = json!({"protocolVersion": "2025-03-26",
+                        "capabilities": {"resources": {}}, "serverInfo": {"name": "fixture", "version": "1"}})
+                    }
+                    "resources/templates/list" => {
+                        if let Some(code) = error_code {
+                            response["error"] = json!({"code": code, "message": "fixture error"});
+                        } else if request["params"]["cursor"] == "second" {
+                            response["result"] = json!({"resourceTemplates": [{"name": "second", "uriTemplate": "test://second/{id}"}]});
+                        } else {
+                            response["result"] = json!({"resourceTemplates": [{"name": "first", "uriTemplate": "test://first/{id}"}], "nextCursor": "second"});
+                        }
+                    }
+                    method => panic!("unexpected method: {method}"),
+                }
+                let mut bytes = serde_json::to_vec(&response).expect("response JSON");
+                bytes.push(b'\n');
+                if write.write_all(&bytes).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut service = ().serve(client).await.expect("handshake");
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            collect_resource_templates(&service, &mut snapshot),
+        )
+        .await
+        .expect("bounded discovery");
+        service
+            .close_with_timeout(CLOSE_TIMEOUT)
+            .await
+            .expect("close service");
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .expect("fixture stopped")
+            .expect("fixture task");
+        result.map(|()| snapshot)
+    }
+
+    #[tokio::test]
+    async fn resource_templates_collect_pages_and_preserve_uri_templates() {
+        let snapshot = template_fixture(None, McpCapabilitySnapshot::default())
+            .await
+            .expect("templates");
+        assert_eq!(snapshot.resource_templates.len(), 2);
+        assert_eq!(
+            snapshot.resource_templates[1].uri.as_deref(),
+            Some("test://second/{id}")
+        );
+    }
+
+    #[tokio::test]
+    async fn resource_templates_accept_missing_method_but_surface_real_errors() {
+        assert!(
+            template_fixture(Some(-32601), McpCapabilitySnapshot::default())
+                .await
+                .expect("legacy server")
+                .resource_templates
+                .is_empty()
+        );
+        assert!(
+            template_fixture(Some(-32603), McpCapabilitySnapshot::default())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn resource_templates_share_the_total_capability_budget() {
+        let snapshot = McpCapabilitySnapshot {
+            tools: vec![
+                McpCapabilityItem {
+                    name: "tool".into(),
+                    description: None,
+                    uri: None
+                };
+                MAX_CAPABILITY_ITEMS
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            template_fixture(None, snapshot)
+                .await
+                .expect_err("shared item limit")
+                .code,
+            "mcp_plugin.capability_limit"
+        );
+    }
 
     #[test]
     fn url_values_are_percent_encoded_but_header_values_are_not() {
