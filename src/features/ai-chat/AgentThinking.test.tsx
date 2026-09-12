@@ -17,15 +17,13 @@ const call: AgentToolCall = {
 };
 
 describe("Agent 文本展示顺序", () => {
-  it("生成中的最后一段文字始终位于正在思考之前", () => {
+  it("连续输出的文字保持原有顺序且不显示正在思考", () => {
     const html = renderToStaticMarkup(
       <AgentExecution calls={[call]} content="过程说明最新输出" status="streaming" />,
     );
     expect(html).toContain("过程说明");
     expect(html.indexOf("最新输出")).toBeGreaterThan(html.indexOf("日期时间查询"));
-    expect(html.indexOf("正在思考")).toBeGreaterThan(html.indexOf("最新输出"));
-    expect(html.match(/正在思考/g)).toHaveLength(1);
-    expect(html).toContain('data-shimmer="true">正在思考');
+    expect(html).not.toContain("正在思考");
   });
 
   it("MCP 服务执行中显示闪光，结束后停止", () => {

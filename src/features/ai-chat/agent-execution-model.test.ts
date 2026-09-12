@@ -28,7 +28,7 @@ function toolCall(
 }
 
 describe("Agent 执行链路", () => {
-  it.each([undefined, "running", "paused", "pausing", "cancelling"] as const)(
+  it.each(["paused", "pausing", "cancelling"] as const)(
     "已有文本时当前状态永远排在文本之后：%s", (taskStatus) => {
       const layout = buildAgentExecutionLayout([], "已经输出的内容", "streaming", taskStatus);
       expect(layout.stages.map((stage) => stage.kind)).toEqual(["text", "current"]);
@@ -37,7 +37,7 @@ describe("Agent 执行链路", () => {
     },
   );
 
-  it("工具间和工具后的文本按顺序直接显示，思考状态只在最后", () => {
+  it("工具间和工具后的文本按顺序直接显示，连续输出时隐藏思考状态", () => {
     const content = "先说明\n工具后的解释\n正在回答";
     const calls = [
       { ...toolCall("one", "completed"), textOffsetUtf16: 4 },
@@ -45,11 +45,30 @@ describe("Agent 执行链路", () => {
     ];
     const layout = buildAgentExecutionLayout(calls, content, "streaming");
     expect(groupAgentExecutionStages(layout.stages).map((stage) => stage.kind))
-      .toEqual(["text", "calls", "text", "calls", "text", "current"]);
+      .toEqual(["text", "calls", "text", "calls", "text"]);
     expect(layout.stages.filter((stage) => stage.kind === "text").map((stage) => stage.content).join(""))
       .toBe(content);
-    expect(layout.stages.at(-1)).toEqual({ kind: "current", state: "thinking" });
+    expect(layout.stages.at(-1)).toEqual({ kind: "text", content: "正在回答" });
     expect(layout.result).toBe("");
+  });
+
+  it.each([undefined, "running"] as const)("纯文本持续输出时隐藏思考占位：%s", (taskStatus) => {
+    for (const content of ["开始说明", "开始说明，继续输出"]) {
+      expect(buildAgentExecutionLayout([], content, "streaming", taskStatus).stages)
+        .toEqual([{ kind: "text", content }]);
+    }
+  });
+
+  it("文本转入工具阶段后恢复等待提示，后续文字输出时再次隐藏", () => {
+    const content = "查询前的说明";
+    const call = { ...toolCall("one", "running"), textOffsetUtf16: content.length };
+    expect(buildAgentExecutionLayout([call], content, "streaming").stages.map((stage) => stage.kind))
+      .toEqual(["text", "tool"]);
+    const completed = { ...call, status: "completed" as const };
+    expect(buildAgentExecutionLayout([completed], content, "streaming").stages.at(-1))
+      .toEqual({ kind: "current", state: "thinking" });
+    expect(buildAgentExecutionLayout([completed], content + "继续说明", "streaming").stages.at(-1))
+      .toEqual({ kind: "text", content: "继续说明" });
   });
 
   it.each(["failed", "cancelled"] as const)("%s 保留部分输出并在文字下方显示终态", (status) => {

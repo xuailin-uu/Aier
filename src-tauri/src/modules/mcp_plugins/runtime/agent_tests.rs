@@ -200,7 +200,7 @@ async fn mcp_agent_preserves_tool_errors_and_redacts_credentials() {
 async fn mcp_agent_rejects_large_results_without_returning_partial_success() {
     let mut fixture = Fixture::new(
         vec![probe()],
-        json!({"content": [{"type": "text", "text": "x".repeat(16384)}]}),
+        json!({"content": [{"type": "text", "text": "x".repeat(MAX_TOOL_RESULT_BYTES)}]}),
     )
     .await;
     (&mut fixture.ready).await.unwrap().unwrap();
@@ -225,6 +225,24 @@ async fn mcp_agent_rejects_external_schema_references_and_duplicate_tools() {
         let result = (&mut fixture.ready).await.unwrap();
         assert_eq!(result.err().unwrap().code, "mcp_plugin.tool_schema_invalid");
         assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+        fixture.close().await;
+    }
+}
+
+#[tokio::test]
+async fn mcp_agent_accepts_results_above_old_limit_and_at_new_boundary() {
+    for size in [16 * 1024 + 1, MAX_TOOL_RESULT_BYTES] {
+        let empty = json!({"content": [{"type": "text", "text": ""}]});
+        let overhead = serde_json::to_string(&empty).unwrap().len();
+        let mut fixture = Fixture::new(
+            vec![probe()],
+            json!({"content": [{"type": "text", "text": "x".repeat(size - overhead)}]}),
+        )
+        .await;
+        (&mut fixture.ready).await.unwrap().unwrap();
+        let reply = fixture.call("probe", json!({"value": 1})).await.unwrap();
+        assert!(!reply.is_error);
+        assert_eq!(reply.output.len(), size);
         fixture.close().await;
     }
 }

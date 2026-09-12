@@ -9,6 +9,11 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use super::service::AiStreamUsage;
+use crate::modules::mcp_plugins::MAX_TOOL_RESULT_BYTES;
+
+// Includes worst-case JSON escaping of a 10 MiB result plus protocol metadata.
+const MAX_PROTOCOL_FRAME_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PROTOCOL_BYTES: usize = 64 * 1024 * 1024;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -291,7 +296,7 @@ where
         let mut line = Vec::new();
         loop {
             // take() bounds allocation even if a broken runtime never sends a newline.
-            let remaining = (128 * 1024_usize).saturating_sub(line.len());
+            let remaining = MAX_PROTOCOL_FRAME_BYTES.saturating_sub(line.len());
             let mut bounded = (&mut reader).take(remaining as u64);
             let read = tokio::select! {
                 biased;
@@ -312,7 +317,7 @@ where
                 result = bounded.read_until(b'\n', &mut line) => result.app_error("ai.agent_runtime_failed", "Agent 流读取失败")?,
             };
             bytes += line.len();
-            if read == 0 || line.last() != Some(&b'\n') || bytes > 4 * 1024 * 1024 {
+            if read == 0 || line.last() != Some(&b'\n') || bytes > MAX_PROTOCOL_BYTES {
                 tracing::warn!(target: "ai_agent::diagnostics", eof = read == 0,
                     frame_bytes = line.len(), total_bytes = bytes,
                     "Agent protocol ended or exceeded budget before completion");
@@ -408,7 +413,7 @@ where
                         || call
                             .output
                             .as_ref()
-                            .is_some_and(|output| output.len() > 16 * 1024) =>
+                            .is_some_and(|output| output.len() > MAX_TOOL_RESULT_BYTES) =>
                 {
                     return Err(AppErrorDto::new(
                         "ai.agent_protocol_error",
@@ -585,7 +590,7 @@ fn runtime_error(code: &str) -> AppErrorDto {
         }
         "ai.agent_tool_result_too_large" => (
             "ai.agent_tool_result_too_large",
-            "Agent 工具结果超过 16 KiB 上限",
+            "Agent 工具结果超过 10 MiB 上限",
         ),
         "ai.agent_empty_response" => ("ai.agent_empty_response", "Agent 未返回文本"),
         _ => (

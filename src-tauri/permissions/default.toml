@@ -63,6 +63,7 @@ permissions = [
   "allow-subscribe-ai-chat-task",
   "allow-cancel-ai-chat-task",
   "allow-control-ai-agent-task",
+  "allow-open-ai-message-link",
   "allow-start-ai-transient-chat",
   "allow-cancel-ai-transient-chat",
   "allow-list-terminal-profiles",

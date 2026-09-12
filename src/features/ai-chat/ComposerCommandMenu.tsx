@@ -71,6 +71,18 @@ export function ComposerCommandMenu({
             : matchComposerWidth ? " ai-chat-command-menu--composer-width" : ""
         }`}
         onOpenAutoFocus={content ? undefined : (event) => event.preventDefault()}
+        onInteractOutside={(event) => {
+          const target = event.target;
+          // Let the toolbar button toggle its own panel without an outside-click race.
+          if (anchorToComposer && target instanceof Element
+            && composerAnchorRef?.current?.contains(target)
+            && target.closest(".ai-chat-mcp-selection")) event.preventDefault();
+        }}
+        onEscapeKeyDown={() => {
+          if (anchorToComposer) {
+            composerAnchorRef?.current?.querySelector("textarea")?.focus();
+          }
+        }}
         side="top"
         sideOffset={anchorToComposer ? 1 : 8}
       >

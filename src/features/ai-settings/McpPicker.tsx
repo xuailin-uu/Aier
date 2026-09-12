@@ -36,14 +36,11 @@ type McpPickerProps = {
   listId: string;
   selectedIds: readonly string[];
   disabled: boolean;
-  agentMode: boolean;
   onSelectionChange: (ids: string[]) => void;
-  onEnableAgent: () => void;
-  onClose: () => void;
 };
 
 export function McpPicker({
-  listId, selectedIds, disabled, agentMode, onSelectionChange, onEnableAgent, onClose,
+  listId, selectedIds, disabled, onSelectionChange,
 }: McpPickerProps) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<McpPickerCategory>("all");
@@ -202,12 +199,6 @@ export function McpPicker({
           </div>
         </div>
       )}
-      <footer className="mcp-picker__footer">
-        <span aria-live="polite">已选 {selectedIds.length} 个服务</span>
-        <Button disabled={disabled || selectedIds.length === 0} onClick={() => onSelectionChange([])}>清空</Button>
-        {!agentMode && <Button disabled={disabled} onClick={onEnableAgent}>切换到 Agent</Button>}
-        <Button onClick={onClose}>完成</Button>
-      </footer>
     </section>
   );
 }

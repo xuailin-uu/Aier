@@ -4,7 +4,8 @@ import unittest
 
 from langchain_core.messages import AIMessage
 
-from runtime import AgentFailure, McpToolBridge, RunControl, default_registry, run
+from runtime import (AgentFailure, McpToolBridge, RunControl, default_registry, run,
+                     MAX_TOOL_RESULT_BYTES, MAX_PROTOCOL_FRAME_BYTES, StdinProtocol)
 from test_runtime import ToolModel
 
 
@@ -67,6 +68,48 @@ class McpBridgeTests(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertIsNone(bridge.pending)
         self.assertFalse(bridge.deliver({"id": requests[0]["id"], "output": "late", "isError": False}))
+
+    async def test_large_result_crosses_bridge_and_escaped_control_frame(self):
+        events = []
+        output = "\x01" * MAX_TOOL_RESULT_BYTES
+        async def emit(event): events.append(event)
+        bridge = McpToolBridge(emit)
+        task = asyncio.create_task(bridge.call("mcp__fixture__probe", {"value": 1}))
+        await asyncio.sleep(0)
+        result = {"id": events[0]["id"], "output": output, "isError": False}
+        self.assertFalse(bridge.deliver({**result, "output": output + "x"}))
+        payload = json.dumps({"mcpResult": result}).encode() + b"\n"
+        self.assertLess(len(payload), MAX_PROTOCOL_FRAME_BYTES)
+        reader = StdinProtocol()
+        reader.pending.extend(payload)
+        decoded = json.loads(reader.readline(MAX_PROTOCOL_FRAME_BYTES))["mcpResult"]
+        self.assertTrue(bridge.deliver(decoded))
+        self.assertEqual(await task, output)
+        self.assertIsNone(bridge.pending)
+
+    async def test_oversize_error_allows_corrected_tool_call_and_task_completion(self):
+        events, requests = [], []
+        name = "mcp__fixture__probe"
+        async def emit(event):
+            events.append(event)
+            if event["type"] == "mcpRequest":
+                requests.append(event["arguments"])
+                failed = len(requests) == 1
+                bridge.deliver({"id": event["id"], "isError": failed,
+                               "output": "mcp_plugin.tool_result_too_large: 10 MiB" if failed else "42"})
+        bridge = McpToolBridge(emit)
+        model = ToolModel(responses=[
+            AIMessage(content="", tool_calls=[{"id": "large", "name": name, "args": {"value": 100}}]),
+            AIMessage(content="", tool_calls=[{"id": "smaller", "name": name, "args": {"value": 1}}]),
+            AIMessage(content="The narrowed query returned 42."),
+        ])
+        await run({"messages": [{"role": "user", "content": "Check"}], "mcpTools": [definition(name)]},
+                  emit, RunControl(emit), model=model, mcp_bridge=bridge)
+        self.assertEqual(requests, [{"value": 100}, {"value": 1}])
+        calls = [e["call"] for e in events if e["type"] == "tool"]
+        self.assertEqual([c["status"] for c in calls], ["running", "failed", "running", "completed"])
+        self.assertIn("Narrow the query", calls[1]["output"])
+        self.assertEqual(events[-1]["type"], "done")
 
     async def test_registration_rejects_unbounded_or_non_mcp_names(self):
         async def emit(event): pass

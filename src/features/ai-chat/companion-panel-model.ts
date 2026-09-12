@@ -16,10 +16,13 @@ export type BrowserCompanionTab = {
   browser: BrowserTabState;
 };
 
+export type ChatDraftRequest = { id: string; text: string };
+
 export type ChatCompanionTab = {
   id: string;
   kind: "chat";
   title: string;
+  draftRequest?: ChatDraftRequest;
 };
 
 export type CompanionTab = BrowserCompanionTab | ChatCompanionTab;

@@ -46,7 +46,8 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const OPERATION_CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
 const DOCKER_COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
-const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+// Transport envelope allows JSON escaping; decoded tool results still have a 10 MiB cap.
+const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 const LOCAL_PROCESS_MEMORY_BYTES: usize = 512 * 1024 * 1024;
 const TRANSPORT_CHANNEL_CAPACITY: usize = 16;

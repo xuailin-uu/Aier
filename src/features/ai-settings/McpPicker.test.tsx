@@ -41,7 +41,7 @@ beforeEach(() => {
 
 function renderPicker() {
   return renderToStaticMarkup(<McpPicker listId="picker" selectedIds={["服务甲", "服务乙"]}
-    disabled={false} agentMode onSelectionChange={vi.fn()} onEnableAgent={vi.fn()} onClose={vi.fn()} />);
+    disabled={false} onSelectionChange={vi.fn()} />);
 }
 
 describe("聊天 MCP 面板", () => {
@@ -53,7 +53,10 @@ describe("聊天 MCP 面板", () => {
     expect(html).not.toContain("mcp-picker__enabled");
     expect(html).not.toContain("最多选择");
     expect(html).toContain("搜索已启用的 MCP 服务");
-    expect(html).toContain("已选 2 个服务");
+    expect(html).not.toContain("已选 2 个服务");
+    expect(html).not.toContain("<footer");
+    expect(html).not.toContain("清空");
+    expect(html).not.toContain("完成");
     expect(html).toContain("search-field model-pool-search mcp-picker__search");
     expect(html).toContain('aria-label="工具 / Skill：1"');
     expect(html).not.toContain("仅显示已启用服务；选择会自动保存并供所有会话共用。");

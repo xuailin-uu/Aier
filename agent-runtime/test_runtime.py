@@ -10,7 +10,7 @@ from pydantic import Field, ValidationError
 
 from runtime import (AgentFailure, DateTimeInput, RegisteredToolsMiddleware,
                      RunControl, StdinProtocol, create_model, current_datetime,
-                     default_registry, diagnostic, failure_code, run)
+                     default_registry, diagnostic, failure_code, run, MAX_TOOL_RESULT_BYTES, TOOL_RESULT_RETRY)
 
 
 class ToolModel(FakeMessagesListChatModel):
@@ -254,6 +254,53 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(AgentFailure) as error:
             await policy.awrap_model_call(request, handler)
         self.assertEqual(error.exception.code, "ai.context_length_exceeded")
+
+    async def test_context_oversized_tool_result_returns_retry_feedback_with_call_id(self):
+        async def emit(event): pass
+        policy = RegisteredToolsMiddleware(default_registry(), RunControl(emit), emit, 4096, 1024)
+        original = ToolMessage(content="x" * 20000, tool_call_id="large")
+        messages = [HumanMessage(content="query"),
+                    AIMessage(content="", tool_calls=[{"id": "large", "name": "current_datetime", "args": {}}]),
+                    original]
+        seen = []
+        async def handler(request): seen.extend(request.messages)
+        await policy.awrap_model_call(SimpleNamespace(messages=messages,
+            override=lambda **kwargs: SimpleNamespace(**kwargs)), handler)
+        self.assertEqual(seen[-1].content, TOOL_RESULT_RETRY)
+        self.assertEqual(seen[-1].tool_call_id, "large")
+        self.assertEqual(seen[-1].status, "error")
+        self.assertEqual(original.content, "x" * 20000)
+
+    async def test_tool_result_size_boundary_and_recoverable_overflow(self):
+        events = []
+        async def emit(event): events.append(event)
+        policy = RegisteredToolsMiddleware(default_registry(), RunControl(emit), emit, 128000, 1024)
+        request = SimpleNamespace(tool_call={"id": "large", "name": "current_datetime", "args": {}})
+        for size in (16 * 1024 + 1, MAX_TOOL_RESULT_BYTES, MAX_TOOL_RESULT_BYTES + 1):
+            async def handler(request):
+                return ToolMessage(content="x" * size, tool_call_id="large")
+            result = await policy.awrap_tool_call(request, handler)
+            if size <= MAX_TOOL_RESULT_BYTES:
+                self.assertEqual(result.status, "success")
+                self.assertEqual(len(events[-1]["call"]["output"]), size)
+            else:
+                self.assertEqual(result.status, "error")
+                self.assertIn("ai.agent_tool_result_too_large", result.content)
+                self.assertEqual(events[-1]["call"]["status"], "failed")
+
+    async def test_corrective_retries_remain_within_tool_call_budget(self):
+        async def emit(event): pass
+        policy = RegisteredToolsMiddleware(default_registry(), RunControl(emit), emit, 8192, 1024)
+        policy.calls = 32
+        called = False
+        async def handler(request):
+            nonlocal called
+            called = True
+        with self.assertRaises(AgentFailure) as error:
+            await policy.awrap_tool_call(SimpleNamespace(tool_call={
+                "id": "retry", "name": "current_datetime", "args": {}}), handler)
+        self.assertEqual(error.exception.code, "ai.agent_tool_limit")
+        self.assertFalse(called)
 
     async def test_model_and_parameter_switching_preserves_protocol(self):
         config = {"model": "first", "apiKey": "test-only", "baseUrl": "http://127.0.0.1:1/v1",

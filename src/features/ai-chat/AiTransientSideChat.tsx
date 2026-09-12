@@ -1,3 +1,6 @@
+import { ReplyContextMenu, type ReplyContextActions } from "./ReplyContextMenu";
+import { appendReplySelection } from "./message-context-actions";
+import type { ChatDraftRequest } from "./companion-panel-model";
 import { Channel } from "@tauri-apps/api/core";
 import {
   Bot,
@@ -217,12 +220,29 @@ function AttachmentCard({
 export function AiTransientSideChat({
   models,
   sessionId,
-}: {
+  active,
+  draftRequest,
+  ...replyContextActions
+}: ReplyContextActions & {
   models: AiModel[];
   sessionId: string;
+  active: boolean;
+  draftRequest: ChatDraftRequest | undefined;
 }) {
   const [messages, setMessages] = useState<TransientMessage[]>([]);
   const [input, setInput] = useState("");
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
+  const appliedDraftRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!active || !draftRequest || appliedDraftRef.current === draftRequest.id) return;
+    appliedDraftRef.current = draftRequest.id;
+    try {
+      setInput(appendReplySelection(input, draftRequest.text));
+      composerInputRef.current?.focus();
+    } catch (error) {
+      setNotice(errorMessage(error));
+    }
+  }, [active, draftRequest, input]);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -533,23 +553,25 @@ export function AiTransientSideChat({
                 ))}
               </Attachments>
             )}
-            <MessageContent>
-              {message.content ? (
-                <MessageResponse isAnimating={message.status === "streaming"}>
-                  {message.content}
-                </MessageResponse>
-              ) : message.status === "streaming" ? (
-                <Shimmer as="span" className="ai-chat-thinking">正在思考…</Shimmer>
-              ) : null}
-              {message.status === "failed" && (
-                <small className="ai-chat-message__status">生成失败</small>
-              )}
-              {message.status === "cancelled" && (
-                <small className="ai-chat-message__status ai-chat-message__status--cancelled">
-                  本次回复已终止
-                </small>
-              )}
-            </MessageContent>
+            <ReplyContextMenu {...replyContextActions} enabled={message.role === "assistant"}>
+              <MessageContent>
+                {message.content ? (
+                  <MessageResponse isAnimating={message.status === "streaming"}>
+                    {message.content}
+                  </MessageResponse>
+                ) : message.status === "streaming" ? (
+                  <Shimmer as="span" className="ai-chat-thinking">正在思考…</Shimmer>
+                ) : null}
+                {message.status === "failed" && (
+                  <small className="ai-chat-message__status">生成失败</small>
+                )}
+                {message.status === "cancelled" && (
+                  <small className="ai-chat-message__status ai-chat-message__status--cancelled">
+                    本次回复已终止
+                  </small>
+                )}
+              </MessageContent>
+            </ReplyContextMenu>
           </Message>
         ))}
       </div>
@@ -594,6 +616,7 @@ export function AiTransientSideChat({
         {notice && <p className="ai-chat-notice">{notice}</p>}
         <div className="ai-chat-composer__input">
           <textarea
+            ref={composerInputRef}
             value={input}
             onChange={(event) => setInput(event.target.value)}
             onPaste={(event) => void pasteAttachments(event)}
@@ -704,7 +727,7 @@ export function AiTransientSideChat({
               }))}
             />
             {model?.config.builtInTools.map((tool) => (
-              <span className="ai-chat-tool" key={tool}>
+              <span className="ai-chat-tool" key={tool} title={toolLabel(tool)} aria-label={toolLabel(tool)}>
                 {tool === "webSearch" ? <Globe2 size={13} /> : <Code2 size={13} />}
                 {toolLabel(tool)}
               </span>

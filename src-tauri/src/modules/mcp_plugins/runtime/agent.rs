@@ -11,6 +11,7 @@ use super::*;
 
 pub(crate) const MAX_AGENT_MCP_TOOLS: usize = 31;
 pub(crate) const MAX_TOOL_PAYLOAD_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_TOOL_RESULT_BYTES: usize = 10 * 1024 * 1024;
 const MAX_TOOL_SCHEMAS_BYTES: usize = 512 * 1024;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -289,10 +290,10 @@ async fn call_tool(
     let is_error = result.is_error.unwrap_or(false);
     let mut output = serde_json::to_string(&result)
         .map_err(|_| runtime_error("tool_result_invalid", "MCP 工具结果格式无效"))?;
-    if output.len() > MAX_TOOL_PAYLOAD_BYTES {
+    if output.len() > MAX_TOOL_RESULT_BYTES {
         return Err(runtime_error(
             "tool_result_too_large",
-            "MCP 工具结果超过 16 KiB 上限",
+            "MCP 工具结果超过 10 MiB 上限；请缩小查询范围或分页后重试",
         ));
     }
     for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
@@ -304,10 +305,10 @@ async fn call_tool(
         );
         output = output.replace(&encoded[1..encoded.len() - 1], "[REDACTED]");
     }
-    if output.len() > MAX_TOOL_PAYLOAD_BYTES {
+    if output.len() > MAX_TOOL_RESULT_BYTES {
         return Err(runtime_error(
             "tool_result_too_large",
-            "MCP 工具结果超过 16 KiB 上限",
+            "MCP 工具结果超过 10 MiB 上限；请缩小查询范围或分页后重试",
         ));
     }
     Ok(McpToolReply { output, is_error })

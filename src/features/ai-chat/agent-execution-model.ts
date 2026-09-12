@@ -151,7 +151,7 @@ export function buildAgentExecutionLayout(
 
   const trailingText = content.slice(contentOffset);
   // Until completion this is another execution text segment, not a separate
-  // result below the live status. Keep the current stage after all visible text.
+  // result below the live status.
   const result = status === "completed" ? trailingText : "";
   if (status !== "completed" && trailingText.trim()) {
     stages.push({ kind: "text", content: trailingText });
@@ -169,6 +169,9 @@ export function buildAgentExecutionLayout(
     : taskStatus === "pausing" ? "pausing"
       : taskStatus === "cancelling" ? "cancelling"
         : "thinking";
+  // Visible text already signals progress. A new tool boundary consumes this
+  // trailing segment and allows the waiting indicator to appear again.
+  if (state === "thinking" && trailingText.trim()) return { stages, result };
   return { stages: [...stages, { kind: "current", state }], result };
 }
 

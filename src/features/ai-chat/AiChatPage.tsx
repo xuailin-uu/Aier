@@ -95,6 +95,8 @@ import {
   type AttachmentData,
 } from "../../components/ai-elements";
 import { AiChatSidebar } from "./AiChatSidebar";
+import { ReplyContextMenu } from "./ReplyContextMenu";
+import { appendReplySelection } from "./message-context-actions";
 import { AgentExecution } from "./AgentThinking";
 import { useAgentPreferences } from "../../stores/agent-preferences";
 import {
@@ -1302,7 +1304,7 @@ export function AiChatPage() {
 
   const controlAgent = async (action: "pause" | "resume") => {
     const task = selectedId ? activeTasksRef.current[selectedId] : undefined;
-    if (!task) return;
+    if (!task || task.status === "cancelling") return;
     try {
       await commandData(commands.controlAiAgentTask({
         conversationId: task.conversationId, taskId: task.taskId, action,
@@ -1997,6 +1999,29 @@ export function AiChatPage() {
     }
   };
 
+  const appendSelectionToComposer = (text: string) => {
+    const next = appendReplySelection(input, text);
+    pendingComposerFocusRef.current = "primary";
+    setActiveComposerSurface("primary");
+    setInput(next);
+  };
+
+  const openReplyCompanion = (kind: CompanionTabKind, content: string) => {
+    setModelMenuSurface(null);
+    setCommandMenuDismissed(true);
+    setPromptPickerOpen(false);
+    setMcpPickerOpen(false);
+    if (!openCompanionTab(kind, true, content)) {
+      throw new Error(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
+    }
+  };
+
+  const replyContextActions = {
+    onAppendToComposer: appendSelectionToComposer,
+    onOpenSideBrowser: (url: string) => openReplyCompanion("browser", url),
+    onAskSideChat: (text: string) => openReplyCompanion("chat", text),
+  };
+
   const stop = async () => {
     const conversationId = selectedIdRef.current;
     if (!conversationId) return;
@@ -2147,29 +2172,12 @@ export function AiChatPage() {
           </div>
         )}
         {notice && <p className="ai-chat-notice">{notice}</p>}
-        {selectedMcpPluginIds.length > 0 && (
-          <button type="button" className="ai-chat-mcp-selection"
-            onClick={() => {
-              setActiveComposerSurface(surface);
-              setPromptPickerOpen(false);
-              setMcpPickerOpen(true);
-            }}>
-            <ComposerCommandIcon id="mcp" />
-            已选 {selectedMcpPluginIds.length} 个 MCP 服务{agentMode ? "" : "（仅 Agent 模式使用）"}
-          </button>
-        )}
         <ComposerCommandMenu
           commands={commandMatches}
           content={surfaceMcpPickerOpen ? (
             <McpPicker listId={commandMenuListId} selectedIds={selectedMcpPluginIds}
               disabled={isGenerating || switchingMode || !selected}
-              agentMode={agentMode}
-              onSelectionChange={setSelectedMcpPluginIds}
-              onEnableAgent={() => void switchMode(true)}
-              onClose={() => {
-                setMcpPickerOpen(false);
-                composerTextareaRefs.current[surface]?.focus();
-              }} />
+              onSelectionChange={setSelectedMcpPluginIds} />
           ) : surfacePromptPickerOpen ? (
             <PromptPicker listId={commandMenuListId} onSelect={selectPrompt} />
           ) : undefined}
@@ -2280,6 +2288,26 @@ export function AiChatPage() {
                 : CHAT_ATTACHMENT_INPUT_ACCEPT}
               onChange={(event) => void changeAttachments(event)}
             />
+            <button
+              type="button"
+              className="ai-chat-mcp-selection"
+              aria-label={`选择 MCP 服务，已选 ${selectedMcpPluginIds.length} 个`}
+              title={`已选 ${selectedMcpPluginIds.length} 个 MCP 服务${agentMode ? "" : "（仅 Agent 模式使用）"}`}
+              aria-haspopup="dialog"
+              aria-expanded={surfaceMcpPickerOpen}
+              aria-controls={surfaceMcpPickerOpen ? commandMenuListId : undefined}
+              data-state={surfaceMcpPickerOpen ? "open" : "closed"}
+              disabled={isGenerating || switchingMode || !selected}
+              onClick={() => {
+                setActiveComposerSurface(surface);
+                setPromptPickerOpen(false);
+                setCommandMenuDismissed(true);
+                setMcpPickerOpen(!surfaceMcpPickerOpen);
+              }}
+            >
+              <ComposerCommandIcon id="mcp" />
+              <span aria-live="polite">{selectedMcpPluginIds.length}</span>
+            </button>
             <div className={translationMode ? "ai-chat-translation-controls" : "ai-chat-model"}>
               {translationMode ? (
                 <>
@@ -2498,7 +2526,7 @@ export function AiChatPage() {
               />
             )}
             {!agentMode && !translationMode && !isImageCommand && model?.config.builtInTools.map((tool) => (
-              <span className="ai-chat-tool" key={tool}>
+              <span className="ai-chat-tool" key={tool} title={toolLabel(tool)} aria-label={toolLabel(tool)}>
                 {tool === "webSearch" ? <Globe2 size={13} /> : <Code2 size={13} />}
                 {toolLabel(tool)}
               </span>
@@ -2540,24 +2568,30 @@ export function AiChatPage() {
                 </ContextContent>
               </Context>
             )}
-            {agentMode && activeTask && (
-              <button className="icon-button" type="button"
-                disabled={activeTask?.status === "cancelling"}
-                aria-label={activeTask?.status === "paused" || activeTask?.status === "pausing" ? "恢复 Agent" : "暂停 Agent"}
-                title={activeTask?.status === "pausing" ? "等待当前步骤结束；点击恢复" : undefined}
-                onClick={() => void controlAgent(activeTask?.status === "paused" || activeTask?.status === "pausing" ? "resume" : "pause")}>
-                {activeTask?.status === "paused" || activeTask?.status === "pausing" ? <Play size={14} /> : <Pause size={14} />}
-              </button>
-            )}
             {isGenerating ? (
-              <button
-                className="ai-chat-send"
-                type="button"
-                onClick={() => void stop()}
-                aria-label={agentMode ? "取消本轮 Agent" : "停止生成"}
-              >
-                <Square size={14} />
-              </button>
+              agentMode ? (
+                <button
+                  className="ai-chat-send"
+                  type="button"
+                  disabled={!activeTask || activeTask.status === "cancelling"}
+                  aria-label={activeTask?.status === "paused" || activeTask?.status === "pausing" ? "恢复 Agent" : "暂停 Agent"}
+                  title={activeTask?.status === "pausing" ? "等待当前步骤结束；点击恢复" : undefined}
+                  onClick={() => void controlAgent(activeTask?.status === "paused" || activeTask?.status === "pausing" ? "resume" : "pause")}
+                >
+                  {activeTask?.status === "paused" || activeTask?.status === "pausing"
+                    ? <Play size={14} aria-hidden="true" />
+                    : <Pause size={14} aria-hidden="true" />}
+                </button>
+              ) : (
+                <button
+                  className="ai-chat-send"
+                  type="button"
+                  onClick={() => void stop()}
+                  aria-label="停止生成"
+                >
+                  <Square size={14} />
+                </button>
+              )
             ) : (
               <button
                 className="ai-chat-send"
@@ -2770,53 +2804,55 @@ export function AiChatPage() {
                       && message.webSearch && (
                         <WebSearchSources search={message.webSearch} />
                       )}
-                      <MessageContent>
-                        {showAgentExecution ? (
-                          <AgentExecution
-                            key={generationStartsRef.current.get(message.id) ?? message.id}
-                            calls={message.toolCalls}
-                            content={message.content}
-                            status={message.status}
-                            taskStatus={activeTasks[message.conversationId]?.status}
-                            startedAt={generationStartsRef.current.get(message.id)}
-                            createdAt={message.createdAt}
-                            updatedAt={message.updatedAt}
-                          />
-                        ) : message.contextCompression && message.role === "assistant" ? (
-                          message.status === "streaming" ? (
-                            <p className="ai-chat-compression-status">
-                              <FileArchive aria-hidden="true" size={14} />
-                              <Shimmer as="span" className="ai-chat-thinking">
-                                正在压缩上下文…
-                              </Shimmer>
-                            </p>
-                          ) : (
-                            <p className="ai-chat-compression-status">
-                              <FileArchive aria-hidden="true" size={14} />
-                              {message.status === "completed" ? "上下文已压缩" : "上下文压缩未完成"}
-                            </p>
-                          )
-                        ) : message.generationKind === "imageGeneration" && message.role === "user" ? (
-                          <div className="ai-chat-command-message">
-                            <span className="ai-chat-command-token">
-                              <ImagePlus aria-hidden="true" size={16} />
-                              生图
-                            </span>
-                            {message.content && <span>{message.content}</span>}
-                          </div>
-                        ) : message.content ? (
-                          <MessageResponse isAnimating={message.status === "streaming"}>
-                            {message.content}
-                          </MessageResponse>
-                        ) : message.status === "streaming" && !generatedImage && !showAgentExecution ? (
-                          <Shimmer as="span" className="ai-chat-thinking">
-                            正在思考…
-                          </Shimmer>
-                        ) : null}
-                      </MessageContent>
-                      {message.role === "assistant" && message.webSearch && (
-                        <WebSearchCitationLinks search={message.webSearch} />
-                      )}
+                      <ReplyContextMenu {...replyContextActions} enabled={message.role === "assistant"}>
+                        <MessageContent>
+                          {showAgentExecution ? (
+                            <AgentExecution
+                              key={generationStartsRef.current.get(message.id) ?? message.id}
+                              calls={message.toolCalls}
+                              content={message.content}
+                              status={message.status}
+                              taskStatus={activeTasks[message.conversationId]?.status}
+                              startedAt={generationStartsRef.current.get(message.id)}
+                              createdAt={message.createdAt}
+                              updatedAt={message.updatedAt}
+                            />
+                          ) : message.contextCompression && message.role === "assistant" ? (
+                            message.status === "streaming" ? (
+                              <p className="ai-chat-compression-status">
+                                <FileArchive aria-hidden="true" size={14} />
+                                <Shimmer as="span" className="ai-chat-thinking">
+                                  正在压缩上下文…
+                                </Shimmer>
+                              </p>
+                            ) : (
+                              <p className="ai-chat-compression-status">
+                                <FileArchive aria-hidden="true" size={14} />
+                                {message.status === "completed" ? "上下文已压缩" : "上下文压缩未完成"}
+                              </p>
+                            )
+                          ) : message.generationKind === "imageGeneration" && message.role === "user" ? (
+                            <div className="ai-chat-command-message">
+                              <span className="ai-chat-command-token">
+                                <ImagePlus aria-hidden="true" size={16} />
+                                生图
+                              </span>
+                              {message.content && <span>{message.content}</span>}
+                            </div>
+                          ) : message.content ? (
+                            <MessageResponse isAnimating={message.status === "streaming"}>
+                              {message.content}
+                            </MessageResponse>
+                          ) : message.status === "streaming" && !generatedImage && !showAgentExecution ? (
+                            <Shimmer as="span" className="ai-chat-thinking">
+                              正在思考…
+                            </Shimmer>
+                          ) : null}
+                        {message.role === "assistant" && message.webSearch && (
+                          <WebSearchCitationLinks search={message.webSearch} />
+                        )}
+                        </MessageContent>
+                      </ReplyContextMenu>
                       {!message.contextCompression
                       && (message.status === "failed" || message.status === "cancelled") && (
                         <div className="ai-chat-message__terminal-meta">
@@ -2948,6 +2984,7 @@ export function AiChatPage() {
               />
               <ResizablePanel defaultSize="38%" minSize="28.25rem">
                 <AiChatCompanionPanel
+                  {...replyContextActions}
                   activeTabId={activeCompanionTabId}
                   models={chatModels}
                   tabs={companionTabs}

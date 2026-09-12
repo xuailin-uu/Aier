@@ -30,6 +30,7 @@ import {
   DropdownMenuTrigger,
 } from "../../components/ui";
 import type { AiModel } from "../../lib/ipc/bindings";
+import type { ReplyContextActions } from "./ReplyContextMenu";
 import { AiTransientSideChat } from "./AiTransientSideChat";
 import {
   commitBrowserAddress,
@@ -47,21 +48,29 @@ export function useAiChatCompanionTabs() {
   const [tabs, setTabs] = useState<CompanionTab[]>([]);
   const [activeTabId, setActiveTabId] = useState("");
 
-  const openTab = useCallback((kind: CompanionTabKind, reuseExisting = false): boolean => {
+  const openTab = useCallback((kind: CompanionTabKind, reuseExisting = false, content?: string): boolean => {
+    const prepare = (tab: CompanionTab): CompanionTab => content === undefined ? tab
+      : tab.kind === "browser" ? commitBrowserAddress(tab, content)
+        : { ...tab, draftRequest: { id: crypto.randomUUID(), text: content } };
     if (reuseExisting) {
-      const existing = tabs.find((tab) => tab.kind === kind);
+      const existing = tabs.find((tab) => tab.id === activeTabId && tab.kind === kind)
+        ?? tabs.find((tab) => tab.kind === kind);
       if (existing) {
+        if (content !== undefined) {
+          const prepared = prepare(existing);
+          setTabs((current) => current.map((tab) => tab.id === existing.id ? prepared : tab));
+        }
         setActiveTabId(existing.id);
         return true;
       }
     }
     if (tabs.length >= maxCompanionTabs) return false;
     const id = `${kind}-${crypto.randomUUID()}`;
-    const tab = createCompanionTab(kind, id);
+    const tab = prepare(createCompanionTab(kind, id));
     setTabs((current) => [...current, tab]);
     setActiveTabId(id);
     return true;
-  }, [tabs]);
+  }, [tabs, activeTabId]);
 
   const closeTab = useCallback((tabId: string) => {
     setTabs((current) => {
@@ -89,7 +98,7 @@ export function useAiChatCompanionTabs() {
   };
 }
 
-type AiChatCompanionPanelProps = {
+type AiChatCompanionPanelProps = ReplyContextActions & {
   activeTabId: string;
   models: AiModel[];
   tabs: CompanionTab[];
@@ -107,6 +116,9 @@ export function AiChatCompanionPanel({
   onAddTab,
   onCloseTab,
   onUpdateTab,
+  onAppendToComposer,
+  onOpenSideBrowser,
+  onAskSideChat,
 }: AiChatCompanionPanelProps) {
   const tabListRef = useRef<HTMLDivElement>(null);
 
@@ -200,7 +212,12 @@ export function AiChatCompanionPanel({
             {tab.kind === "browser" ? (
               <BrowserTab tab={tab} onChange={onUpdateTab} />
             ) : (
-              <AiTransientSideChat models={models} sessionId={tab.id} />
+              <AiTransientSideChat models={models} sessionId={tab.id}
+                active={tab.id === activeTabId}
+                draftRequest={tab.draftRequest}
+                onAppendToComposer={onAppendToComposer}
+                onOpenSideBrowser={onOpenSideBrowser}
+                onAskSideChat={onAskSideChat} />
             )}
           </Tabs.Content>
         ))}

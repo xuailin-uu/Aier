@@ -289,3 +289,14 @@ pub async fn set_ai_chat_conversation_mode(
 ) -> AppResult<AiChatConversation> {
     state.ai_chat.set_conversation_mode(request).await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn open_ai_message_link<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    url: String,
+) -> AppResult<()> {
+    crate::modules::ai::message_links::authorize_window(window.label())?;
+    crate::modules::ai::message_links::open_link(url, state.blocking_slots.clone()).await
+}
