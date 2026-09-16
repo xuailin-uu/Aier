@@ -532,7 +532,7 @@ export type AiProviderIdRequest = {
 	providerId: string,
 };
 
-export type AiProviderTestEvidence = "text" | "reasoning";
+export type AiProviderTestEvidence = "text" | "reasoning" | "embedding" | "rerank";
 
 export type AiProviderTestResult = {
 	providerId: string,

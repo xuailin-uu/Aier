@@ -87,7 +87,7 @@ impl AiRepository {
         let rows = sqlx::query(
             "SELECT p.id, p.name, p.icon_json, p.base_url, p.api_format, p.created_at, p.updated_at, \
              COUNT(m.id) AS model_count, \
-             COALESCE(MAX(CASE WHEN m.category IN ('text', 'multimodal') THEN 1 ELSE 0 END), 0) \
+             COALESCE(MAX(CASE WHEN m.category <> 'image' THEN 1 ELSE 0 END), 0) \
                AS has_testable_model \
              FROM ai_providers p LEFT JOIN ai_models m ON m.provider_id = p.id \
              GROUP BY p.id ORDER BY p.name COLLATE NOCASE ASC",
@@ -102,7 +102,7 @@ impl AiRepository {
         let row = sqlx::query(
             "SELECT p.id, p.name, p.icon_json, p.base_url, p.api_format, p.created_at, p.updated_at, \
              COUNT(m.id) AS model_count, \
-             COALESCE(MAX(CASE WHEN m.category IN ('text', 'multimodal') THEN 1 ELSE 0 END), 0) \
+             COALESCE(MAX(CASE WHEN m.category <> 'image' THEN 1 ELSE 0 END), 0) \
                AS has_testable_model \
              FROM ai_providers p LEFT JOIN ai_models m ON m.provider_id = p.id \
              WHERE p.id = ? GROUP BY p.id",
@@ -899,6 +899,13 @@ mod tests {
             .await
             .expect("model");
         assert_eq!(model.config.embedding_dimensions, vec![768, 1536]);
+        assert!(
+            repository
+                .get_provider(&provider.id)
+                .await
+                .expect("provider with embedding model")
+                .has_testable_model
+        );
         assert!(
             repository
                 .create_model(AiModelInput {

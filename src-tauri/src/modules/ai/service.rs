@@ -14,9 +14,9 @@ use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult};
 use crate::infrastructure::ai_repository::{AiModelInput, AiProviderCredentials, AiRepository};
 use crate::modules::ai::domain::{
-    AiApiFormat, AiGeneralSettings, AiModel, AiModelConfig, AiModelIdRequest, AiModelPurpose,
-    AiProvider, AiProviderIdRequest, AiProviderTestEvidence, AiProviderTestResult, ApiKeyChange,
-    CreateAiModelRequest, CreateAiProviderRequest, DeleteAiProviderPreview,
+    AiApiFormat, AiGeneralSettings, AiModel, AiModelCategory, AiModelConfig, AiModelIdRequest,
+    AiModelPurpose, AiProvider, AiProviderIdRequest, AiProviderTestEvidence, AiProviderTestResult,
+    ApiKeyChange, CreateAiModelRequest, CreateAiProviderRequest, DeleteAiProviderPreview,
     DeleteAiProviderRequest, ExtraBodySelection, FetchAiModelsResponse, GenerationDefaults,
     RemoteAiModel, ReorderAiModelsRequest, RevealedAiProviderApiKey, SemanticAiOptions,
     TextInvocationOptions, UpdateAiGeneralSettingsRequest, UpdateAiModelRequest,
@@ -38,6 +38,7 @@ const ERROR_BODY_LOG_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_STREAM_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const DELETE_CONFIRMATION_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_MODEL_LIST_BYTES: usize = 2 * 1024 * 1024;
+const MAX_MODEL_TEST_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_IMAGE_RESPONSE_BYTES: usize = 28 * 1024 * 1024;
 const MAX_REMOTE_MODELS: usize = 2_000;
 const MAX_DELETE_CONFIRMATIONS: usize = 256;
@@ -456,10 +457,10 @@ impl AiInvocationService {
     async fn test_model_inner(&self, request: AiModelIdRequest) -> AppResult<AiProviderTestResult> {
         let started = Instant::now();
         let model = self.repository.get_model(&request.model_id).await?;
-        if !model.category.supports_text_test() {
+        if model.category == AiModelCategory::Image {
             return Err(AppErrorDto::new(
                 "ai.model_not_testable",
-                "仅文本或多模态模型支持对话测试",
+                "图像模型暂不支持模型测试",
             ));
         }
         let credentials = self
@@ -467,6 +468,12 @@ impl AiInvocationService {
             .provider_credentials(&model.provider_id)
             .await?;
         let format = credentials.provider.api_format;
+        if model.category == AiModelCategory::Embedding {
+            return self.test_embedding_model(started, model, credentials).await;
+        }
+        if model.category == AiModelCategory::Reranker {
+            return self.test_reranker_model(started, model, credentials).await;
+        }
         let endpoint = match format {
             AiApiFormat::ChatCompletions => {
                 format!("{}/chat/completions", credentials.provider.base_url)
@@ -521,6 +528,8 @@ impl AiInvocationService {
         let response_excerpt = match evidence {
             AiProviderTestEvidence::Text => result.text.trim().chars().take(256).collect(),
             AiProviderTestEvidence::Reasoning => "已收到推理增量".to_string(),
+            AiProviderTestEvidence::Embedding => "已收到向量数据".to_string(),
+            AiProviderTestEvidence::Rerank => "已收到重排序结果".to_string(),
         };
         Ok(AiProviderTestResult {
             provider_id: model.provider_id,
@@ -530,6 +539,106 @@ impl AiInvocationService {
             latency_ms: elapsed_millis(started),
             response_excerpt,
         })
+    }
+
+    async fn test_embedding_model(
+        &self,
+        started: Instant,
+        model: AiModel,
+        credentials: AiProviderCredentials,
+    ) -> AppResult<AiProviderTestResult> {
+        let format = credentials.provider.api_format;
+        let endpoint = format!("{}/embeddings", credentials.provider.base_url);
+        let response = self
+            .request_model_test_json(
+                &credentials,
+                &endpoint,
+                json!({
+                    "model": model.model_id,
+                    "input": "用于验证向量接口的短文本"
+                }),
+                "test_embedding_model",
+                "/embeddings",
+            )
+            .await?;
+        let dimension = embedding_dimension(&response)?;
+        Ok(AiProviderTestResult {
+            provider_id: model.provider_id,
+            model_id: model.model_id,
+            api_format: format,
+            evidence: AiProviderTestEvidence::Embedding,
+            latency_ms: elapsed_millis(started),
+            response_excerpt: format!("{dimension} 维向量"),
+        })
+    }
+
+    async fn test_reranker_model(
+        &self,
+        started: Instant,
+        model: AiModel,
+        credentials: AiProviderCredentials,
+    ) -> AppResult<AiProviderTestResult> {
+        let format = credentials.provider.api_format;
+        let endpoint = format!("{}/rerank", credentials.provider.base_url);
+        let response = self
+            .request_model_test_json(
+                &credentials,
+                &endpoint,
+                json!({
+                    "model": model.model_id,
+                    "query": "北京是中国的首都",
+                    "documents": [
+                        "北京是中国的首都，也是全国政治中心。",
+                        "香蕉是一种常见水果。"
+                    ],
+                    "top_n": 2
+                }),
+                "test_reranker_model",
+                "/rerank",
+            )
+            .await?;
+        let relevant_score = rerank_relevant_score(&response)?;
+        Ok(AiProviderTestResult {
+            provider_id: model.provider_id,
+            model_id: model.model_id,
+            api_format: format,
+            evidence: AiProviderTestEvidence::Rerank,
+            latency_ms: elapsed_millis(started),
+            response_excerpt: format!("相关文本第 1 名，得分 {relevant_score:.4}"),
+        })
+    }
+
+    async fn request_model_test_json(
+        &self,
+        credentials: &AiProviderCredentials,
+        url: &str,
+        body: Value,
+        action: &'static str,
+        endpoint: &'static str,
+    ) -> AppResult<Value> {
+        let _model_test_permit = tokio::select! {
+            _ = self.shutdown.cancelled() => {
+                return Err(AppErrorDto::new("app.shutting_down", "应用正在退出"));
+            }
+            result = self.model_test_slots.clone().acquire_owned() => {
+                result.map_err(|_| AppErrorDto::new("app.shutting_down", "应用正在退出"))?
+            }
+        };
+        self.request_json(
+            credentials,
+            JsonRequestSpec {
+                method: Method::POST,
+                url,
+                body: Some(body),
+                multipart: None,
+                max_bytes: MAX_MODEL_TEST_RESPONSE_BYTES,
+                action,
+                endpoint,
+                auth_strategy: HttpAuthStrategy::ProviderDefault,
+                cancellation: None,
+            },
+        )
+        .await
     }
 
     pub async fn list_models(&self) -> AppResult<Vec<AiModel>> {
@@ -2264,6 +2373,74 @@ fn usage_from_json(format: AiApiFormat, value: &Value) -> AiStreamUsage {
     }
 }
 
+fn embedding_dimension(value: &Value) -> AppResult<usize> {
+    let embedding = value
+        .pointer("/data/0/embedding")
+        .or_else(|| value.as_array()?.first()?.get("embedding"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            AppErrorDto::new(
+                "ai.embedding_invalid_response",
+                "向量模型未返回可用的向量数据",
+            )
+        })?;
+    // llama.cpp's legacy `/embeddings` route wraps a single vector in one
+    // additional array, while OpenAI-compatible `/v1/embeddings` is flat.
+    let embedding = embedding
+        .first()
+        .and_then(Value::as_array)
+        .unwrap_or(embedding);
+    if embedding.is_empty() || embedding.iter().any(|value| value.as_f64().is_none()) {
+        return Err(AppErrorDto::new(
+            "ai.embedding_invalid_response",
+            "向量模型未返回可用的向量数据",
+        ));
+    }
+    Ok(embedding.len())
+}
+
+fn rerank_relevant_score(value: &Value) -> AppResult<f64> {
+    let invalid_response = || {
+        AppErrorDto::new(
+            "ai.rerank_invalid_response",
+            "重排序模型未返回可用的排序结果",
+        )
+    };
+    let results = value
+        .get("results")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid_response)?;
+    let parsed = results
+        .iter()
+        .map(|item| {
+            let index = item.get("index").and_then(Value::as_u64)?;
+            let score = item
+                .get("relevance_score")
+                .or_else(|| item.get("relevanceScore"))
+                .or_else(|| item.get("score"))
+                .and_then(Value::as_f64)?;
+            score.is_finite().then_some((index, score))
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(invalid_response)?;
+    let relevant_position = parsed
+        .iter()
+        .position(|(index, _)| *index == 0)
+        .ok_or_else(invalid_response)?;
+    let relevant_score = parsed[relevant_position].1;
+    let unrelated_score = parsed
+        .iter()
+        .find_map(|(index, score)| (*index == 1).then_some(*score))
+        .ok_or_else(invalid_response)?;
+    if relevant_position != 0 || relevant_score <= unrelated_score {
+        return Err(AppErrorDto::new(
+            "ai.rerank_unexpected_order",
+            "重排序模型未将相关文本排在首位",
+        ));
+    }
+    Ok(relevant_score)
+}
+
 fn parse_model_list(value: &Value) -> AppResult<FetchAiModelsResponse> {
     // OpenAI and Anthropic both use `data`, while a number of otherwise
     // compatible gateways return either a top-level array or `models`. Keep
@@ -2835,6 +3012,128 @@ mod tests {
         assert!(body.get("stream_options").is_none());
         assert!(body.get("enable_thinking").is_none());
         assert!(body.get("tools").is_none());
+    }
+
+    #[tokio::test]
+    async fn embedding_test_uses_standard_endpoint_and_reports_dimensions() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: json!({
+                "data": [{"index": 0, "embedding": [0.25, -0.5, 0.75]}],
+                "model": "mock-model"
+            })
+            .to_string(),
+            headers: Vec::new(),
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_directory, service, _provider, model) = test_service_for_category(
+            &base_url,
+            AiApiFormat::ChatCompletions,
+            AiModelConfig::default(),
+            AiModelCategory::Embedding,
+        )
+        .await;
+
+        let result = service
+            .test_model(AiModelIdRequest { model_id: model.id })
+            .await
+            .expect("test embedding model");
+        let request = request.await.expect("mock request");
+        let body: Value =
+            serde_json::from_str(request.split("\r\n\r\n").nth(1).expect("request body"))
+                .expect("JSON request body");
+
+        assert!(request.starts_with("POST /v1/embeddings HTTP/1.1"));
+        assert_eq!(body["model"], "mock-model");
+        assert_eq!(body["input"], "用于验证向量接口的短文本");
+        assert!(body.get("dimensions").is_none());
+        assert_eq!(result.evidence, AiProviderTestEvidence::Embedding);
+        assert_eq!(result.response_excerpt, "3 维向量");
+    }
+
+    #[tokio::test]
+    async fn embedding_test_accepts_llama_cpp_legacy_response_shape() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: json!([{"index": 0, "embedding": [[0.25, -0.5, 0.75, 1.0]]}]).to_string(),
+            headers: Vec::new(),
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_directory, service, _provider, model) = test_service_for_category(
+            &base_url,
+            AiApiFormat::ChatCompletions,
+            AiModelConfig::default(),
+            AiModelCategory::Embedding,
+        )
+        .await;
+
+        let result = service
+            .test_model(AiModelIdRequest { model_id: model.id })
+            .await
+            .expect("test llama.cpp embedding model");
+
+        assert_eq!(result.evidence, AiProviderTestEvidence::Embedding);
+        assert_eq!(result.response_excerpt, "4 维向量");
+        request.await.expect("mock request");
+    }
+
+    #[tokio::test]
+    async fn reranker_test_uses_rerank_endpoint_and_verifies_order() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: json!({
+                "model": "mock-model",
+                "results": [
+                    {"index": 0, "relevance_score": 0.9987},
+                    {"index": 1, "relevance_score": 0.0021}
+                ]
+            })
+            .to_string(),
+            headers: Vec::new(),
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_directory, service, _provider, model) = test_service_for_category(
+            &base_url,
+            AiApiFormat::ChatCompletions,
+            AiModelConfig::default(),
+            AiModelCategory::Reranker,
+        )
+        .await;
+
+        let result = service
+            .test_model(AiModelIdRequest { model_id: model.id })
+            .await
+            .expect("test reranker model");
+        let request = request.await.expect("mock request");
+        let body: Value =
+            serde_json::from_str(request.split("\r\n\r\n").nth(1).expect("request body"))
+                .expect("JSON request body");
+
+        assert!(request.starts_with("POST /v1/rerank HTTP/1.1"));
+        assert_eq!(body["model"], "mock-model");
+        assert_eq!(body["top_n"], 2);
+        assert_eq!(body["documents"].as_array().map(Vec::len), Some(2));
+        assert_eq!(result.evidence, AiProviderTestEvidence::Rerank);
+        assert_eq!(result.response_excerpt, "相关文本第 1 名，得分 0.9987");
+    }
+
+    #[test]
+    fn specialized_model_test_responses_reject_empty_vectors_and_wrong_order() {
+        let embedding_error = embedding_dimension(&json!({"data": [{"embedding": []}]}))
+            .expect_err("empty embedding must fail");
+        assert_eq!(embedding_error.code, "ai.embedding_invalid_response");
+
+        let rerank_error = rerank_relevant_score(&json!({
+            "results": [
+                {"index": 1, "relevance_score": 0.9},
+                {"index": 0, "relevance_score": 0.1}
+            ]
+        }))
+        .expect_err("irrelevant result ranked first must fail");
+        assert_eq!(rerank_error.code, "ai.rerank_unexpected_order");
     }
 
     #[tokio::test]

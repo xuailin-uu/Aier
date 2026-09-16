@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   categoryPurpose,
+  categorySupportsModelTest,
   changeExtraBodyArrayBehavior,
   changeExtraBodyArrayItemType,
   changeExtraBodyArraySelectionMode,
@@ -28,6 +29,14 @@ describe("AI 模型配置", () => {
     expect(categoryPurpose("text")).toBe("chat");
     expect(categoryPurpose("multimodal")).toBe("chat");
     expect(categoryPurpose("embedding")).toBe("embedding");
+  });
+
+  it("允许对话、向量和重排序模型执行对应协议测试", () => {
+    expect(categorySupportsModelTest("text")).toBe(true);
+    expect(categorySupportsModelTest("multimodal")).toBe(true);
+    expect(categorySupportsModelTest("embedding")).toBe(true);
+    expect(categorySupportsModelTest("reranker")).toBe(true);
+    expect(categorySupportsModelTest("image")).toBe(false);
   });
 
   it("解析并排序去重向量维度", () => {

@@ -666,6 +666,8 @@ pub struct FetchAiModelsResponse {
 pub enum AiProviderTestEvidence {
     Text,
     Reasoning,
+    Embedding,
+    Rerank,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]

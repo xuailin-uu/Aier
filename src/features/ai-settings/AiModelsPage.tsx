@@ -94,6 +94,7 @@ import {
   changeExtraBodyValueType,
   categoryLabels,
   categoryPurpose,
+  categorySupportsModelTest,
   contextWindowInput,
   createExtraBodyJsonPreview,
   createDefaultModelConfig,
@@ -1116,7 +1117,7 @@ function ModelActionGroup({
 }: Omit<ModelItemProps, "apiFormat">) {
   return (
     <div className="row-actions model-actions" role="group" aria-label={`${model.displayName} 操作`}>
-      {model.purpose === "chat" && (
+      {categorySupportsModelTest(model.category) && (
         <Button
           aria-label={testing ? `正在测试 ${model.displayName}` : `测试 ${model.displayName}`}
           className="settings-action settings-action--test settings-action--icon"
@@ -1477,6 +1478,21 @@ function TestResultDialog({ result, models, onOpenChange }: { result: AiProvider
   const testedModel = result
     ? models.find((model) => model.providerId === result.providerId && model.modelId === result.modelId)
     : null;
+  const resultCopy = result
+    ? result.evidence === "embedding"
+      ? { description: "向量接口请求成功并返回了有效向量。", protocol: "Embeddings", evidence: "向量数据" }
+      : result.evidence === "rerank"
+        ? { description: "重排序接口请求成功并将相关文本排在首位。", protocol: "Rerank", evidence: "排序结果" }
+        : {
+            description: "协议请求成功并收到了可用的流式增量。",
+            protocol: result.apiFormat === "responses"
+              ? "Responses"
+              : result.apiFormat === "anthropicMessages"
+                ? "Anthropic Messages"
+                : "Chat Completions",
+            evidence: result.evidence === "reasoning" ? "推理增量" : "文本增量",
+          }
+    : null;
   return (
     <Dialog.Root open={result !== null} onOpenChange={onOpenChange}>
       <Dialog.Portal>
@@ -1485,7 +1501,7 @@ function TestResultDialog({ result, models, onOpenChange }: { result: AiProvider
           <div className="dialog-heading">
             <div>
               <Dialog.Title>模型测试成功</Dialog.Title>
-              <Dialog.Description>协议请求成功并收到了可用的流式增量。</Dialog.Description>
+              <Dialog.Description>{resultCopy?.description}</Dialog.Description>
             </div>
             <Dialog.Close
               aria-label="关闭"
@@ -1500,8 +1516,8 @@ function TestResultDialog({ result, models, onOpenChange }: { result: AiProvider
             <dl>
               <div><dt>模型</dt><dd><AiIconName icon={testedModel?.icon ?? testedModel?.providerIcon} kind="model">{testedModel?.displayName ?? result?.modelId}</AiIconName></dd></div>
               <div><dt>耗时</dt><dd>{result?.latencyMs} ms</dd></div>
-              <div><dt>协议</dt><dd>{result?.apiFormat === "responses" ? "Responses" : result?.apiFormat === "anthropicMessages" ? "Anthropic Messages" : "Chat Completions"}</dd></div>
-              <div><dt>依据</dt><dd>{result?.evidence === "reasoning" ? "推理增量" : "文本增量"}</dd></div>
+              <div><dt>协议</dt><dd>{resultCopy?.protocol}</dd></div>
+              <div><dt>依据</dt><dd>{resultCopy?.evidence}</dd></div>
               <div><dt>响应</dt><dd>{result?.responseExcerpt}</dd></div>
             </dl>
           </div>

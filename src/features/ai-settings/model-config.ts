@@ -208,6 +208,10 @@ export function categoryPurpose(category: AiModelCategory): AiModelPurpose {
   }
 }
 
+export function categorySupportsModelTest(category: AiModelCategory): boolean {
+  return category !== "image";
+}
+
 export function modelOrderAfterDrop(
   models: readonly Pick<AiModel, "id" | "purpose" | "sortOrder">[],
   draggedModelId: string,
