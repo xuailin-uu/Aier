@@ -18,12 +18,8 @@ const markdownMenuSource = readFileSync(
   new URL("./MarkdownContextMenu.tsx", import.meta.url),
   "utf8",
 );
-const promptMarkdownSource = readFileSync(
-  new URL("../prompts/PromptMarkdown.tsx", import.meta.url),
-  "utf8",
-);
-const promptMarkdownStyleMenuSource = readFileSync(
-  new URL("../prompts/PromptMarkdownStyleMenu.tsx", import.meta.url),
+const wangMarkdownSource = readFileSync(
+  new URL("./WangMarkdownEditor.tsx", import.meta.url),
   "utf8",
 );
 const resizableSource = readFileSync(
@@ -32,9 +28,9 @@ const resizableSource = readFileSync(
 );
 
 describe("quick draft integration", () => {
-  it("routes Markdown drafts to Milkdown and other drafts to the shared text editor", () => {
+  it("routes Markdown drafts to wangEditor and other drafts to the shared text editor", () => {
     expect(pageSource).toContain("<TextCodeEditor");
-    expect(pageSource).toContain("<PromptMarkdownEditor");
+    expect(pageSource).toContain("<WangMarkdownEditor");
     expect(pageSource).toContain("isMarkdownDraft(activeDraft.name)");
     expect(pageSource).not.toContain("<MarkdownFindBar");
   });
@@ -56,15 +52,56 @@ describe("quick draft integration", () => {
     );
   });
 
-  it("keeps the shared Markdown font and background color menu visible", () => {
-    expect(pageSource).toContain("<PromptMarkdownEditor");
-    expect(promptMarkdownSource).toContain("<PromptMarkdownStyleMenu");
-    expect(promptMarkdownSource).toContain('addItem("prompt-style"');
-    expect(promptMarkdownStyleMenuSource).toContain("<Popover");
-    expect(promptMarkdownStyleMenuSource).toContain("字体颜色");
-    expect(promptMarkdownStyleMenuSource).toContain("背景颜色");
-    expect(pageStyles).not.toContain('[data-toolbar-item="prompt-style"]');
-    expect(pageStyles).not.toContain("[data-prompt-background-color]");
+  it("uses wangEditor default mode with its complete toolbar and Markdown input plugin", () => {
+    expect(pageSource).toContain("<WangMarkdownEditor");
+    expect(wangMarkdownSource).toContain('from "@wangeditor/editor-for-react"');
+    expect(wangMarkdownSource).toContain("Boot.registerModule(markdownModule)");
+    expect(wangMarkdownSource).toContain("<Toolbar");
+    expect(wangMarkdownSource).toContain('mode="default"');
+    expect(wangMarkdownSource).toContain("useMemo<Partial<IToolbarConfig>>(() => ({}), [])");
+    expect(wangMarkdownSource).not.toContain("excludeKeys");
+  });
+
+  it("gives each native wangEditor heading level a visible semantic size", () => {
+    const headingSizes = ["2xl", "xl", "lg", "base", "sm"];
+
+    headingSizes.forEach((size, index) => {
+      expect(pageStyles).toContain(
+        `.quick-draft-wang-editor__content [data-slate-editor] h${index + 1} { font-size: var(--text-${size}); }`,
+      );
+    });
+    expect(pageStyles).not.toContain('[data-slate-editor="true"]');
+  });
+
+  it("keeps the capacity counter at the editor edge and renders a tocbot outline", () => {
+    expect(wangMarkdownSource).toContain('import tocbot from "tocbot"');
+    expect(wangMarkdownSource).toContain("tocbot.init({");
+    expect(wangMarkdownSource).toContain('headingSelector: "h1, h2, h3, h4, h5"');
+    expect(wangMarkdownSource).toContain("hasInnerContainers: false");
+    expect(wangMarkdownSource).toContain("disableTocScrollSync: true");
+    expect(wangMarkdownSource).toContain("new MutationObserver(scheduleOutlineRefresh)");
+    expect(wangMarkdownSource).toContain('outline.addEventListener("click", outlineClickHandler)');
+    expect(wangMarkdownSource).toContain("scrollContainer.scrollTo({");
+    expect(wangMarkdownSource).toContain("outlineSyncSuppressedUntil = performance.now() + outlineClickScrollSuppression");
+    expect(wangMarkdownSource).toContain('scrollContainer.addEventListener("scroll", editorScrollHandler');
+    expect(wangMarkdownSource).toContain("const centeredOutlineTop = outline.scrollTop");
+    expect(wangMarkdownSource).toContain("- (outline.clientHeight - activeRect.height) / 2");
+    expect(wangMarkdownSource).toContain("outline.scrollTo({");
+    expect(wangMarkdownSource).toContain('editorScrollElement.removeEventListener("scroll", editorScrollHandler)');
+    expect(wangMarkdownSource).toContain('outlineElement.removeEventListener("click", outlineClickHandler)');
+    expect(wangMarkdownSource).toContain("tocbot.destroy()");
+    expect(wangMarkdownSource).toContain('className="quick-draft-wang-editor__outline"');
+    expect(wangMarkdownSource).toContain('className="quick-draft-wang-editor__toc"');
+    expect(pageStyles).toMatch(
+      /\.quick-draft-wang-editor__content \{[^}]*height: 100%;[^}]*overflow: hidden;/s,
+    );
+    expect(pageStyles).toMatch(
+      /\.quick-draft-wang-editor__content \.w-e-max-length-info \{[^}]*right: var\(--space-3\);[^}]*bottom: var\(--space-2\);/s,
+    );
+    expect(pageStyles).toContain("grid-template-columns: minmax(0, 1fr) clamp(10rem, 17vw, 14rem)");
+    expect(pageStyles).toContain(".quick-draft-wang-editor__toc .toc-link.is-active-link");
+    expect(pageStyles).toContain('.quick-draft-wang-editor__content [data-slate-editor]:focus-visible { outline: 0; }');
+    expect(pageStyles).not.toContain("box-shadow: inset 0 0 0 var(--focus-ring-width) var(--ring)");
   });
 
   it("publishes recovery and editor metrics to both global status slots", () => {
@@ -158,7 +195,7 @@ describe("quick draft integration", () => {
   it("keeps editor selection and reusable focus states", () => {
     expect(pageStyles).toContain("--terminal-cursor: var(--foreground)");
     expect(pageStyles).toContain("var(--decorative-blue) 38%");
-    expect(pageStyles).toContain(".quick-draft-markdown .milkdown .ProseMirror *::selection");
+    expect(pageStyles).toContain('.quick-draft-wang-editor__content [data-slate-editor] *::selection');
     expect(pageStyles).toContain("background-color: var(--selection) !important");
     expect(pageStyles).toContain("border-radius: var(--radius-sm)");
     expect(textEditorStyles).toContain(".cm-selectionBackground");

@@ -1,4 +1,10 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ClipboardPaste,
   Copy,
@@ -17,8 +23,14 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "../../components/ui";
+import type { WangMarkdownEditorHandle } from "./WangMarkdownEditor";
 
-export function MarkdownContextMenu({ children }: { children: ReactNode }) {
+type MarkdownContextMenuProps = {
+  children: ReactNode;
+  editorRef: RefObject<WangMarkdownEditorHandle | null>;
+};
+
+export function MarkdownContextMenu({ children, editorRef }: MarkdownContextMenuProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [hasSelection, setHasSelection] = useState(false);
 
@@ -38,25 +50,21 @@ export function MarkdownContextMenu({ children }: { children: ReactNode }) {
   }, []);
 
   const run = (command: "copy" | "cut" | "delete" | "undo" | "redo" | "selectAll") => {
-    const editor = rootRef.current?.querySelector<HTMLElement>(".ProseMirror");
-    editor?.focus();
-    if (command === "selectAll" && editor) {
-      const selection = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(editor);
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-      return;
+    const editor = editorRef.current;
+    if (command === "undo") editor?.undo();
+    else if (command === "redo") editor?.redo();
+    else if (command === "delete") editor?.deleteSelection();
+    else if (command === "selectAll") editor?.selectAll();
+    else {
+      editor?.focus();
+      document.execCommand(command);
     }
-    document.execCommand(command);
   };
 
   const paste = async () => {
-    const editor = rootRef.current?.querySelector<HTMLElement>(".ProseMirror");
     try {
       const text = await navigator.clipboard.readText();
-      editor?.focus();
-      document.execCommand("insertText", false, text);
+      editorRef.current?.insertText(text);
     } catch {
       toast.error("无法读取系统剪贴板");
     }

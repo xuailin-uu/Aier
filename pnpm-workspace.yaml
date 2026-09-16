@@ -1,2 +1,4 @@
+allowBuilds:
+  es5-ext: false
 patchedDependencies:
   '@xterm/xterm@6.1.0-beta.303': patches/@xterm__xterm@6.1.0-beta.303.patch

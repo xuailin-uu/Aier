@@ -49,6 +49,7 @@ import {
 import type { QuickDraft } from "../../lib/ipc/bindings";
 import { commands } from "../../lib/ipc/bindings";
 import { MarkdownContextMenu } from "./MarkdownContextMenu";
+import type { WangMarkdownEditorHandle } from "./WangMarkdownEditor";
 import { quickDraftCommandData, quickDraftErrorMessage } from "./ipc";
 import {
   isMarkdownDraft,
@@ -61,8 +62,8 @@ import {
 } from "./model";
 import "./quick-drafts.css";
 
-const PromptMarkdownEditor = lazy(() => import("../prompts/PromptMarkdown").then((module) => ({
-  default: module.PromptMarkdownEditor,
+const WangMarkdownEditor = lazy(() => import("./WangMarkdownEditor").then((module) => ({
+  default: module.WangMarkdownEditor,
 })));
 
 type AutosaveState = "idle" | "pending" | "saving" | "saved" | "error";
@@ -85,6 +86,7 @@ function replaceDraft(list: QuickDraft[], next: QuickDraft): QuickDraft[] {
 export function QuickDraftPage() {
   const location = useLocation();
   const codeEditorRef = useRef<TextCodeEditorHandle>(null);
+  const markdownEditorRef = useRef<WangMarkdownEditorHandle>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const cancelRenameRef = useRef(false);
   const renameFromContextMenuRef = useRef(false);
@@ -223,12 +225,16 @@ export function QuickDraftPage() {
   }, [persistDraft]);
 
   useEffect(() => () => {
+    markdownEditorRef.current?.flush();
     if (autosaveTimerRef.current !== null) window.clearTimeout(autosaveTimerRef.current);
     void persistDraft(latestDraftRef.current);
   }, [persistDraft]);
 
   useEffect(() => {
-    const flushRecoveryCopy = () => void persistDraft(latestDraftRef.current);
+    const flushRecoveryCopy = () => {
+      markdownEditorRef.current?.flush();
+      void persistDraft(latestDraftRef.current);
+    };
     const flushWhenHidden = () => {
       if (document.visibilityState === "hidden") flushRecoveryCopy();
     };
@@ -286,6 +292,7 @@ export function QuickDraftPage() {
 
   const activateDraft = (draftId: string) => {
     if (draftId === activeId) return;
+    markdownEditorRef.current?.flush();
     void persistDraft(latestDraftRef.current);
     setRenamingId(null);
     setActiveId(draftId);
@@ -300,6 +307,9 @@ export function QuickDraftPage() {
   };
 
   const saveFile = useCallback(async (target?: QuickDraft) => {
+    if (!target || target.id === latestDraftRef.current?.id) {
+      markdownEditorRef.current?.flush();
+    }
     const current = target ?? latestDraftRef.current;
     if (!current || busyAction) return;
     const persisted = await persistDraft(current);
@@ -510,13 +520,14 @@ export function QuickDraftPage() {
               data-kind={markdown ? "markdown" : "text"}
             >
               {markdown ? (
-                <MarkdownContextMenu>
+                <MarkdownContextMenu editorRef={markdownEditorRef}>
                   <Suspense fallback={<div className="quick-draft-loading"><LoaderCircle className="is-spinning" size={22} />正在加载 Markdown 编辑器…</div>}>
-                    <PromptMarkdownEditor
+                    <WangMarkdownEditor
+                      ref={markdownEditorRef}
+                      key={activeDraft.id}
                       disabled={false}
                       value={activeDraft.content}
                       onChange={updateActiveContent}
-                      onSave={() => void saveFile()}
                     />
                   </Suspense>
                 </MarkdownContextMenu>
