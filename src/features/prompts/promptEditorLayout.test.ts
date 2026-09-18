@@ -5,8 +5,15 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const editorSource = readFileSync(new URL("./PromptEditorPage.tsx", import.meta.url), "utf8");
-const blockDragSource = readFileSync(new URL("./promptBlockDrag.ts", import.meta.url), "utf8");
-const markdownSource = readFileSync(new URL("./PromptMarkdown.tsx", import.meta.url), "utf8");
+const preloadSource = readFileSync(new URL("./prompt-preload.ts", import.meta.url), "utf8");
+const wangEditorSource = readFileSync(
+  new URL("../quick-drafts/WangMarkdownEditor.tsx", import.meta.url),
+  "utf8",
+);
+const wangEditorStyles = readFileSync(
+  new URL("../quick-drafts/wang-markdown-editor.css", import.meta.url),
+  "utf8",
+);
 const appCss = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
 
 describe("prompt editor layout", () => {
@@ -26,62 +33,40 @@ describe("prompt editor layout", () => {
     expect(editorSource).not.toContain("button button--secondary prompt-editor-page__back");
   });
 
-  it("opens the outline without narrowing or wrapping the desktop toolbar", () => {
-    expect(appCss).toMatch(
-      /\.prompt-markdown-outline\s*\{[^}]*position: absolute;[^}]*width: 15rem;/s,
+  it("reuses the wangEditor component with its responsive outline", () => {
+    expect(editorSource).toContain("<WangMarkdownEditor");
+    expect(editorSource).not.toContain("<PromptMarkdownEditor");
+    expect(editorSource).toContain('className="prompt-wang-markdown-editor"');
+    expect(editorSource).toContain("maxLength={promptContentMaxLength}");
+    expect(preloadSource).toContain('import("../quick-drafts/markdown-editor")');
+    expect(wangEditorSource).toContain("tocbot.init({");
+    expect(wangEditorSource).toContain('headingSelector: "h1, h2, h3, h4, h5"');
+    expect(wangEditorStyles).toContain(
+      "grid-template-columns: minmax(0, 1fr) clamp(10rem, 17vw, 14rem)",
     );
     expect(appCss).toMatch(
-      /\.prompt-milkdown-editor \.milkdown-top-bar\s*\{[^}]*height: var\(--prompt-editor-toolbar-height\);[^}]*flex-wrap: nowrap;/s,
+      /\.prompt-wang-markdown-editor\s*\{[^}]*min-height: 18rem;[^}]*border: 1px solid var\(--border\);/s,
     );
-    expect(appCss).toMatch(
-      /\.prompt-milkdown-editor \.milkdown-top-bar\s*\{[^}]*overflow-x: auto;[^}]*overflow-y: hidden;/s,
-    );
-    expect(appCss).toContain("--prompt-editor-toolbar-scrollbar-size: var(--space-1)");
-    expect(appCss).toContain(
-      "--prompt-editor-toolbar-height: calc(2.75rem + var(--prompt-editor-toolbar-scrollbar-size))",
-    );
-    expect(appCss).toMatch(
-      /\.prompt-milkdown-editor \.milkdown-top-bar::\-webkit-scrollbar\s*\{[^}]*height: var\(--prompt-editor-toolbar-scrollbar-size\);/s,
-    );
-    expect(appCss).toMatch(
-      /\.prompt-milkdown-editor \.milkdown-top-bar::\-webkit-scrollbar-thumb\s*\{[^}]*background: color-mix\(in srgb, var\(--muted-foreground\) 28%, transparent\);[^}]*background-clip: content-box;/s,
-    );
-    expect(appCss).toMatch(
-      /\.prompt-milkdown-editor \.milkdown-top-bar \.top-bar-inner\s*\{[^}]*min-width: max-content;[^}]*flex-wrap: nowrap;/s,
-    );
-    expect(appCss).toMatch(
-      /\.prompt-milkdown-editor \.milkdown-top-bar:has\(\.top-bar-heading-dropdown\)\s*\{[^}]*overflow: visible;/s,
-    );
-    expect(appCss).toMatch(
-      /\.prompt-milkdown-editor \.milkdown-top-bar \.top-bar-heading-dropdown\s*\{[^}]*z-index: var\(--z-popover\);/s,
-    );
-    expect(appCss).not.toMatch(
-      /\.prompt-milkdown-editor \.milkdown-top-bar(?: \.top-bar-inner)?\s*\{[^}]*flex-wrap: wrap;/s,
-    );
-    expect(appCss).toMatch(
-      /\.prompt-markdown-workspace\[data-outline-collapsed="false"\][^{]*\.ProseMirror\s*\{[^}]*padding-right: calc\(15rem \+ var\(--space-8\)\);/s,
-    );
+    expect(wangEditorSource).toMatch(/<Toolbar[\s\S]*?\/>\s*<Editor/);
+    expect(wangEditorStyles).toContain(".quick-draft-wang-editor.w-e-full-screen-container");
   });
 
-  it("binds outline tracking to nested editor scrolling and layout changes", () => {
-    expect(markdownSource).toContain(
-      'root.addEventListener("scroll", scheduleOutlineScrollSync, { capture: true, passive: true })',
-    );
-    expect(markdownSource).toContain("new ResizeObserver(scheduleOutlineScrollSync)");
-    expect(markdownSource).toContain("syncOutlineFromScrollRef.current()");
+  it("flushes pending rich text before button and keyboard saves", () => {
+    expect(editorSource).toContain("markdownEditorRef.current?.flush() ?? value.content");
+    expect(editorSource).toContain("await onSubmit(nextValue)");
+    expect(editorSource).toContain("onSave={() => formRef.current?.requestSubmit()}");
+    expect(wangEditorSource).toContain('event.key.toLowerCase() !== "s"');
+    expect(wangEditorSource).toContain("onSaveRef.current?.()");
   });
 
-  it("bridges pointer dragging into Milkdown's complete drag event chain", () => {
-    expect(markdownSource).toContain("ctx.get(block.blockServiceInstance.key)");
-    expect(markdownSource).toContain("service.removeEvent(handle)");
-    expect(markdownSource).toContain("handle.draggable = false");
-    expect(markdownSource).toContain("dragControl.draggable = false");
-    expect(markdownSource).toContain("service.addEvent(dragControl)");
-    expect(markdownSource).toContain("bindPointerDragBridge");
-    expect(blockDragSource).toContain('createDragEvent("dragstart"');
-    expect(blockDragSource).toContain('createDragEvent("dragover"');
-    expect(blockDragSource).toContain('createDragEvent("drop"');
-    expect(blockDragSource).toContain("if (!isDragging())");
-    expect(markdownSource).toContain("blockHandleObserver = new MutationObserver");
+  it("keeps outline clicks fixed while content scrolling follows the active heading", () => {
+    expect(wangEditorSource).toContain("disableTocScrollSync: true");
+    expect(wangEditorSource).toContain(
+      "outlineSyncSuppressedUntil = performance.now() + outlineClickScrollSuppression",
+    );
+    expect(wangEditorSource).toContain(
+      'scrollContainer.addEventListener("scroll", editorScrollHandler',
+    );
+    expect(wangEditorSource).toContain("centerActiveOutlineLink");
   });
 });

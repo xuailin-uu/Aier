@@ -34,7 +34,7 @@ describe("prompt card interactions and preloading", () => {
     expect(pageSource).toContain("new IntersectionObserver(");
     expect(pageSource).toContain('rootMargin: "280px 0px"');
     expect(preloadSource).toContain("queryClient.prefetchQuery");
-    expect(preloadSource).toContain("preloadPromptMarkdownEditor");
+    expect(preloadSource).toContain("loadPromptEditorModule");
     expect(preloadSource).toContain("requestIdleCallback");
   });
 });

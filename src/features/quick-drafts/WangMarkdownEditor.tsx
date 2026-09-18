@@ -6,6 +6,7 @@ import {
 } from "@wangeditor/editor";
 import { Editor, Toolbar } from "@wangeditor/editor-for-react";
 import markdownModule from "@wangeditor/plugin-md";
+import { createPortal } from "react-dom";
 import {
   forwardRef,
   useCallback,
@@ -15,14 +16,16 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { ListTree } from "lucide-react";
+import { ListTree, Maximize2, Minimize2 } from "lucide-react";
 import { toast } from "sonner";
 import tocbot from "tocbot";
 
 import { markdownToWangEditorHtml, wangEditorHtmlToMarkdown } from "./wang-markdown";
 
 import "@wangeditor/editor/dist/css/style.css";
+import "./wang-markdown-editor.css";
 
 const markdownRegistration = globalThis as typeof globalThis & {
   __TOOLS_DESKTOP_WANG_MARKDOWN_REGISTERED__?: boolean;
@@ -33,7 +36,7 @@ if (!markdownRegistration.__TOOLS_DESKTOP_WANG_MARKDOWN_REGISTERED__) {
   markdownRegistration.__TOOLS_DESKTOP_WANG_MARKDOWN_REGISTERED__ = true;
 }
 
-const maxDraftBytes = 2 * 1024 * 1024;
+const defaultMaxLength = 2 * 1024 * 1024;
 const markdownUpdateDelay = 120;
 const outlineClickScrollSuppression = 160;
 const outlineScrollSyncDelay = 80;
@@ -43,7 +46,7 @@ type InsertImage = (url: string, alt?: string, href?: string) => void;
 
 export type WangMarkdownEditorHandle = {
   deleteSelection: () => void;
-  flush: () => void;
+  flush: () => string;
   focus: () => void;
   insertText: (text: string) => void;
   redo: () => void;
@@ -51,9 +54,14 @@ export type WangMarkdownEditorHandle = {
   undo: () => void;
 };
 
-type WangMarkdownEditorProps = {
+export type WangMarkdownEditorProps = {
+  ariaLabel?: string;
+  className?: string;
   disabled: boolean;
+  maxLength?: number;
   onChange: (markdown: string) => void;
+  onSave?: () => void;
+  placeholder?: string;
   value: string;
 };
 
@@ -70,24 +78,37 @@ function fileAsDataUrl(file: File): Promise<string> {
 }
 
 export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkdownEditorProps>(
-  function WangMarkdownEditor({ disabled, onChange, value }, ref) {
+  function WangMarkdownEditor({
+    ariaLabel = "Markdown 编辑器",
+    className,
+    disabled,
+    maxLength = defaultMaxLength,
+    onChange,
+    onSave,
+    placeholder = "输入 Markdown 内容…",
+    value,
+  }, ref) {
     const reactId = useId();
     const editorDomId = `quick-draft-wang-${reactId.replace(/[^a-zA-Z0-9_-]/gu, "")}`;
     const editorRef = useRef<IDomEditor | null>(null);
-    const editorRegionRef = useRef<HTMLDivElement>(null);
+    const editorContainerRef = useRef<HTMLDivElement>(null);
     const outlineRef = useRef<HTMLElement>(null);
     const onChangeRef = useRef(onChange);
+    const onSaveRef = useRef(onSave);
     const valueRef = useRef(value);
     const lastEmittedMarkdownRef = useRef<string | null>(null);
     const pendingHtmlRef = useRef<string | null>(null);
     const updateTimerRef = useRef<number | null>(null);
     const [editor, setEditor] = useState<IDomEditor | null>(null);
+    const [fullScreenButton, setFullScreenButton] = useState<HTMLButtonElement | null>(null);
     const [html, setHtml] = useState(() => markdownToWangEditorHtml(value));
+    const [isFullScreen, setIsFullScreen] = useState(false);
 
     onChangeRef.current = onChange;
+    onSaveRef.current = onSave;
     valueRef.current = value;
 
-    const emitMarkdown = useCallback((nextHtml: string) => {
+    const emitMarkdown = useCallback((nextHtml: string): string => {
       if (updateTimerRef.current !== null) {
         window.clearTimeout(updateTimerRef.current);
         updateTimerRef.current = null;
@@ -95,15 +116,23 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
       pendingHtmlRef.current = null;
       const markdown = wangEditorHtmlToMarkdown(nextHtml);
       lastEmittedMarkdownRef.current = markdown;
-      if (markdown === valueRef.current) return;
+      if (markdown === valueRef.current) return markdown;
       valueRef.current = markdown;
       onChangeRef.current(markdown);
+      return markdown;
     }, []);
 
-    const flush = useCallback(() => {
+    const flush = useCallback((): string => {
       const pendingHtml = pendingHtmlRef.current;
-      if (pendingHtml !== null) emitMarkdown(pendingHtml);
+      return pendingHtml !== null ? emitMarkdown(pendingHtml) : valueRef.current;
     }, [emitMarkdown]);
+
+    const handleKeyDownCapture = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (disabled || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return;
+      event.preventDefault();
+      flush();
+      onSaveRef.current?.();
+    }, [disabled, flush]);
 
     useImperativeHandle(ref, () => ({
       deleteSelection: () => {
@@ -150,6 +179,41 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
     useEffect(() => {
       if (!editor) return;
 
+      let active = true;
+      const syncFullScreenButton = (fullScreen: boolean) => {
+        if (!active) return;
+        const button = editorContainerRef.current?.querySelector<HTMLButtonElement>(
+          'button[data-menu-key="fullScreen"]',
+        );
+        if (!button) return;
+
+        const label = fullScreen ? "取消全屏" : "全屏";
+        button.dataset.tooltip = label;
+        button.setAttribute("aria-label", label);
+        button.setAttribute("aria-pressed", fullScreen ? "true" : "false");
+        setFullScreenButton(button);
+        setIsFullScreen(fullScreen);
+      };
+      const handleFullScreen = () => syncFullScreenButton(true);
+      const handleUnFullScreen = () => syncFullScreenButton(false);
+      const initializeFrame = window.requestAnimationFrame(() => {
+        syncFullScreenButton(editor.isFullScreen);
+      });
+
+      editor.on("fullScreen", handleFullScreen);
+      editor.on("unFullScreen", handleUnFullScreen);
+
+      return () => {
+        active = false;
+        window.cancelAnimationFrame(initializeFrame);
+        editor.off("fullScreen", handleFullScreen);
+        editor.off("unFullScreen", handleUnFullScreen);
+      };
+    }, [editor]);
+
+    useEffect(() => {
+      if (!editor) return;
+
       let observer: MutationObserver | null = null;
       let editorScrollHandler: (() => void) | null = null;
       let editorScrollElement: HTMLElement | null = null;
@@ -162,7 +226,7 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
       const previousHashChange = window.onhashchange;
       const previousScrollEnd = window.onscrollend;
       const initializeFrame = window.requestAnimationFrame(() => {
-        const region = editorRegionRef.current;
+        const region = editorContainerRef.current;
         const outline = outlineRef.current;
         const content = region?.querySelector<HTMLElement>("[data-slate-editor]");
         const scrollContainer = region?.querySelector<HTMLElement>(".w-e-scroll");
@@ -306,14 +370,14 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
         else if (type === "success") toast.success(info);
         else toast.info(info);
       },
-      maxLength: maxDraftBytes,
+      maxLength,
       MENU_CONF: {
         uploadImage: {
           allowedFileTypes: ["image/*"],
           async customUpload(file: File, insertImage: InsertImage) {
             const estimatedDataUrlLength = Math.ceil(file.size / 3) * 4 + file.type.length + 16;
-            if (estimatedDataUrlLength + valueRef.current.length > maxDraftBytes) {
-              toast.error("图片过大，插入后将超过草稿内容上限");
+            if (estimatedDataUrlLength + valueRef.current.length > maxLength) {
+              toast.error("图片过大，插入后将超过内容上限");
               return;
             }
             try {
@@ -323,14 +387,14 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
               toast.error(error instanceof Error ? error.message : "无法读取图片");
             }
           },
-          maxFileSize: maxDraftBytes,
+          maxFileSize: maxLength,
           maxNumberOfFiles: 20,
         },
       },
-      placeholder: "输入 Markdown 内容…",
+      placeholder,
       readOnly: disabled,
       scroll: true,
-    }), [disabled]);
+    }), [disabled, maxLength, placeholder]);
 
     const handleCreated = useCallback((createdEditor: IDomEditor) => {
       editorRef.current = createdEditor;
@@ -347,9 +411,13 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
 
     return (
       <div
+        ref={editorContainerRef}
         id={editorDomId}
-        className="quick-draft-wang-editor"
+        className={["quick-draft-wang-editor", className].filter(Boolean).join(" ")}
         data-disabled={disabled ? "true" : "false"}
+        aria-label={ariaLabel}
+        onKeyDownCapture={handleKeyDownCapture}
+        role="group"
       >
         <Toolbar
           className="quick-draft-wang-editor__toolbar"
@@ -357,30 +425,34 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
           defaultConfig={toolbarConfig}
           mode="default"
         />
-        <div className="quick-draft-wang-editor__body">
-          <div ref={editorRegionRef} className="quick-draft-wang-editor__editor-region">
-            <Editor
-              className="quick-draft-wang-editor__content"
-              defaultConfig={editorConfig}
-              value={html}
-              onCreated={handleCreated}
-              onChange={handleChange}
-              mode="default"
-            />
-          </div>
-          <aside className="quick-draft-wang-editor__outline" aria-label="Markdown 大纲">
-            <header className="quick-draft-wang-editor__outline-header">
-              <ListTree size={14} aria-hidden="true" />
-              <strong>大纲</strong>
-            </header>
-            <nav
-              ref={outlineRef}
-              className="quick-draft-wang-editor__toc"
-              aria-label="Markdown 标题导航"
-            />
-            <p className="quick-draft-wang-editor__outline-empty">暂无标题</p>
-          </aside>
-        </div>
+        <Editor
+          className="quick-draft-wang-editor__content"
+          defaultConfig={editorConfig}
+          value={html}
+          onCreated={handleCreated}
+          onChange={handleChange}
+          mode="default"
+        />
+        <aside className="quick-draft-wang-editor__outline" aria-label="Markdown 大纲">
+          <header className="quick-draft-wang-editor__outline-header">
+            <ListTree size={14} aria-hidden="true" />
+            <strong>大纲</strong>
+          </header>
+          <nav
+            ref={outlineRef}
+            className="quick-draft-wang-editor__toc"
+            aria-label="Markdown 标题导航"
+          />
+          <p className="quick-draft-wang-editor__outline-empty">暂无标题</p>
+        </aside>
+        {fullScreenButton
+          ? createPortal(
+              isFullScreen
+                ? <Minimize2 className="quick-draft-wang-editor__fullscreen-icon" aria-hidden="true" />
+                : <Maximize2 className="quick-draft-wang-editor__fullscreen-icon" aria-hidden="true" />,
+              fullScreenButton,
+            )
+          : null}
       </div>
     );
   },

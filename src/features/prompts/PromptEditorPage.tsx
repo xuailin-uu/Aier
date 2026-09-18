@@ -9,15 +9,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../components/ui";
+import type { WangMarkdownEditorHandle } from "../quick-drafts/markdown-editor";
 import type {
   PromptCategory,
   PromptEntry,
   PromptTag,
 } from "../../lib/ipc/bindings";
-import { loadPromptMarkdownModule } from "./prompt-preload";
+import { loadPromptEditorModule, loadPromptMarkdownModule } from "./prompt-preload";
 
-const PromptMarkdownEditor = lazy(() =>
-  loadPromptMarkdownModule().then((module) => ({ default: module.PromptMarkdownEditor })),
+const WangMarkdownEditor = lazy(() =>
+  loadPromptEditorModule().then((module) => ({ default: module.WangMarkdownEditor })),
 );
 const PromptMarkdownPreview = lazy(() =>
   loadPromptMarkdownModule().then((module) => ({ default: module.PromptMarkdownPreview })),
@@ -45,6 +46,7 @@ const emptyValue: PromptEditorValue = {
   tagIds: [],
   title: "",
 };
+const promptContentMaxLength = 131_072;
 
 function valueFromPrompt(prompt: PromptEntry | null): PromptEditorValue {
   return prompt
@@ -68,6 +70,7 @@ export function PromptEditorPage({
   const [value, setValue] = useState<PromptEditorValue>(() => valueFromPrompt(prompt));
   const [error, setError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const markdownEditorRef = useRef<WangMarkdownEditorHandle>(null);
 
   useEffect(() => {
     setValue(valueFromPrompt(prompt));
@@ -76,17 +79,20 @@ export function PromptEditorPage({
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!value.title.trim()) {
+    const content = markdownEditorRef.current?.flush() ?? value.content;
+    const nextValue = content === value.content ? value : { ...value, content };
+    if (nextValue !== value) setValue(nextValue);
+    if (!nextValue.title.trim()) {
       setError("请输入提示词标题");
       return;
     }
-    if (!value.content.trim()) {
+    if (!nextValue.content.trim()) {
       setError("请输入 Markdown 提示词内容");
       return;
     }
     setError(null);
     try {
-      await onSubmit(value);
+      await onSubmit(nextValue);
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "保存提示词失败");
     }
@@ -199,11 +205,16 @@ export function PromptEditorPage({
           </Tabs.List>
           <Tabs.Content value="edit">
             <Suspense fallback={<div className="prompt-markdown-loading">正在加载 Markdown 编辑器…</div>}>
-              <PromptMarkdownEditor
+              <WangMarkdownEditor
+                ref={markdownEditorRef}
+                ariaLabel="提示词 Markdown 内容"
+                className="prompt-wang-markdown-editor"
                 disabled={busy}
+                maxLength={promptContentMaxLength}
                 value={value.content}
                 onChange={(content) => setValue((current) => ({ ...current, content }))}
                 onSave={() => formRef.current?.requestSubmit()}
+                placeholder="输入 Markdown 提示词内容…"
               />
             </Suspense>
           </Tabs.Content>

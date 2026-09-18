@@ -22,6 +22,10 @@ const wangMarkdownSource = readFileSync(
   new URL("./WangMarkdownEditor.tsx", import.meta.url),
   "utf8",
 );
+const wangMarkdownStyles = readFileSync(
+  new URL("./wang-markdown-editor.css", import.meta.url),
+  "utf8",
+);
 const resizableSource = readFileSync(
   new URL("../../components/ui/Resizable.tsx", import.meta.url),
   "utf8",
@@ -62,15 +66,36 @@ describe("quick draft integration", () => {
     expect(wangMarkdownSource).not.toContain("excludeKeys");
   });
 
+  it("keeps the toolbar and editable area as direct siblings for native fullscreen", () => {
+    expect(wangMarkdownSource).toContain("ref={editorContainerRef}");
+    expect(wangMarkdownSource).toMatch(/<Toolbar[\s\S]*?\/>\s*<Editor/);
+    expect(wangMarkdownSource).not.toContain('className="quick-draft-wang-editor__body"');
+    expect(wangMarkdownStyles).toMatch(
+      /\.quick-draft-wang-editor\.w-e-full-screen-container\s*\{[^}]*z-index: var\(--z-dialog\);[^}]*display: grid !important;/s,
+    );
+  });
+
+  it("switches the fullscreen action to an accessible exit state", () => {
+    expect(wangMarkdownSource).toContain("<Maximize2");
+    expect(wangMarkdownSource).toContain("<Minimize2");
+    expect(wangMarkdownSource).toContain('const label = fullScreen ? "取消全屏" : "全屏"');
+    expect(wangMarkdownSource).toContain('button.setAttribute("aria-pressed", fullScreen ? "true" : "false")');
+    expect(wangMarkdownSource).toContain('editor.on("fullScreen", handleFullScreen)');
+    expect(wangMarkdownSource).toContain('editor.off("unFullScreen", handleUnFullScreen)');
+    expect(wangMarkdownStyles).toContain(
+      '> svg:not(.quick-draft-wang-editor__fullscreen-icon)',
+    );
+  });
+
   it("gives each native wangEditor heading level a visible semantic size", () => {
     const headingSizes = ["2xl", "xl", "lg", "base", "sm"];
 
     headingSizes.forEach((size, index) => {
-      expect(pageStyles).toContain(
+      expect(wangMarkdownStyles).toContain(
         `.quick-draft-wang-editor__content [data-slate-editor] h${index + 1} { font-size: var(--text-${size}); }`,
       );
     });
-    expect(pageStyles).not.toContain('[data-slate-editor="true"]');
+    expect(wangMarkdownStyles).not.toContain('[data-slate-editor="true"]');
   });
 
   it("keeps the capacity counter at the editor edge and renders a tocbot outline", () => {
@@ -92,16 +117,16 @@ describe("quick draft integration", () => {
     expect(wangMarkdownSource).toContain("tocbot.destroy()");
     expect(wangMarkdownSource).toContain('className="quick-draft-wang-editor__outline"');
     expect(wangMarkdownSource).toContain('className="quick-draft-wang-editor__toc"');
-    expect(pageStyles).toMatch(
+    expect(wangMarkdownStyles).toMatch(
       /\.quick-draft-wang-editor__content \{[^}]*height: 100%;[^}]*overflow: hidden;/s,
     );
-    expect(pageStyles).toMatch(
+    expect(wangMarkdownStyles).toMatch(
       /\.quick-draft-wang-editor__content \.w-e-max-length-info \{[^}]*right: var\(--space-3\);[^}]*bottom: var\(--space-2\);/s,
     );
-    expect(pageStyles).toContain("grid-template-columns: minmax(0, 1fr) clamp(10rem, 17vw, 14rem)");
-    expect(pageStyles).toContain(".quick-draft-wang-editor__toc .toc-link.is-active-link");
-    expect(pageStyles).toContain('.quick-draft-wang-editor__content [data-slate-editor]:focus-visible { outline: 0; }');
-    expect(pageStyles).not.toContain("box-shadow: inset 0 0 0 var(--focus-ring-width) var(--ring)");
+    expect(wangMarkdownStyles).toContain("grid-template-columns: minmax(0, 1fr) clamp(10rem, 17vw, 14rem)");
+    expect(wangMarkdownStyles).toContain(".quick-draft-wang-editor__toc .toc-link.is-active-link");
+    expect(wangMarkdownStyles).toContain('.quick-draft-wang-editor__content [data-slate-editor]:focus-visible { outline: 0; }');
+    expect(wangMarkdownStyles).not.toContain("box-shadow: inset 0 0 0 var(--focus-ring-width) var(--ring)");
   });
 
   it("publishes recovery and editor metrics to both global status slots", () => {
@@ -195,8 +220,8 @@ describe("quick draft integration", () => {
   it("keeps editor selection and reusable focus states", () => {
     expect(pageStyles).toContain("--terminal-cursor: var(--foreground)");
     expect(pageStyles).toContain("var(--decorative-blue) 38%");
-    expect(pageStyles).toContain('.quick-draft-wang-editor__content [data-slate-editor] *::selection');
-    expect(pageStyles).toContain("background-color: var(--selection) !important");
+    expect(wangMarkdownStyles).toContain('.quick-draft-wang-editor__content [data-slate-editor] *::selection');
+    expect(wangMarkdownStyles).toContain("background-color: var(--selection) !important");
     expect(pageStyles).toContain("border-radius: var(--radius-sm)");
     expect(textEditorStyles).toContain(".cm-selectionBackground");
     expect(textEditorStyles).toContain("border-color: var(--ring)");

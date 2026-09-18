@@ -4,6 +4,7 @@ import { commands } from "../../lib/ipc/bindings";
 import { commandData } from "./ipc";
 
 type PromptMarkdownModule = typeof import("./PromptMarkdown");
+type PromptEditorModule = typeof import("../quick-drafts/markdown-editor");
 
 type IdleWindow = Window & {
   cancelIdleCallback?: (handle: number) => void;
@@ -13,6 +14,17 @@ type IdleWindow = Window & {
 export const promptLibraryQueryKey = ["prompts", "library"] as const;
 
 let promptMarkdownModulePromise: Promise<PromptMarkdownModule> | null = null;
+let promptEditorModulePromise: Promise<PromptEditorModule> | null = null;
+
+export function loadPromptEditorModule(): Promise<PromptEditorModule> {
+  if (!promptEditorModulePromise) {
+    promptEditorModulePromise = import("../quick-drafts/markdown-editor").catch((error: unknown) => {
+      promptEditorModulePromise = null;
+      throw error;
+    });
+  }
+  return promptEditorModulePromise;
+}
 
 export function loadPromptMarkdownModule(): Promise<PromptMarkdownModule> {
   if (!promptMarkdownModulePromise) {
@@ -34,8 +46,7 @@ export function promptLibraryQueryOptions() {
 
 export async function preloadPromptEditor(): Promise<void> {
   try {
-    const module = await loadPromptMarkdownModule();
-    await module.preloadPromptMarkdownEditor();
+    await loadPromptEditorModule();
   } catch {
     // Preloading is opportunistic. The visible Suspense boundary owns retry/error behavior.
   }

@@ -8154,6 +8154,13 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   font-size: var(--text-sm);
 }
 
+.prompt-wang-markdown-editor {
+  min-height: 18rem;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+
 .prompt-milkdown-editor {
   position: relative;
   height: 100%;
