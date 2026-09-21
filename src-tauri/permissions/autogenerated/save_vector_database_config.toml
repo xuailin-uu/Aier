@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-vector-database-config"
+description = "Enables the save_vector_database_config command without any pre-configured scope."
+commands.allow = ["save_vector_database_config"]
+
+[[permission]]
+identifier = "deny-save-vector-database-config"
+description = "Denies the save_vector_database_config command without any pre-configured scope."
+commands.deny = ["save_vector_database_config"]

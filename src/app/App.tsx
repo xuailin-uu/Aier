@@ -55,6 +55,12 @@ const TranslationSettingsPage = lazy(() =>
   })),
 );
 
+const VectorDatabaseSettingsPage = lazy(() =>
+  import("../features/ai-settings").then((module) => ({
+    default: module.VectorDatabaseSettingsPage,
+  })),
+);
+
 function SettingsRouteFallback() {
   return <div className="route-loading">正在加载设置…</div>;
 }
@@ -150,6 +156,14 @@ export function App() {
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
                   <TranslationSettingsPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="ai/vector-databases"
+              element={
+                <Suspense fallback={<SettingsRouteFallback />}>
+                  <VectorDatabaseSettingsPage />
                 </Suspense>
               }
             />

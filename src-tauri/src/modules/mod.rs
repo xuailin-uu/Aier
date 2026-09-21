@@ -12,5 +12,6 @@ pub mod terminal;
 pub mod terminal_assets;
 pub mod terminal_connections;
 pub mod translation;
+pub mod vector_databases;
 pub mod web_search;
 pub(crate) mod windows_path;

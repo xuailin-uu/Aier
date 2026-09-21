@@ -1,6 +1,7 @@
 import {
   ChevronLeft,
   Cpu,
+  Database,
   Globe2,
   Monitor,
   Moon,
@@ -98,6 +99,7 @@ const settingsNavigationGroups = [
       { icon: Settings2, label: "通用", path: "/settings/ai/general" },
       { icon: ServerCog, label: "模型供应商", path: "/settings/ai/providers" },
       { icon: Cpu, label: "模型池", path: "/settings/ai/models" },
+      { icon: Database, label: "向量数据库引擎", path: "/settings/ai/vector-databases" },
       { icon: Store, label: "MCP 市场", path: "/settings/ai/mcp-market" },
       { icon: Puzzle, label: "插件", path: "/settings/ai/plugins" },
       { icon: Globe2, label: "联网搜索", path: "/settings/ai/web-search" },

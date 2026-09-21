@@ -102,6 +102,11 @@ use commands::translation::{
     get_translation_settings, regenerate_ai_chat_translation, test_translation_provider,
     translate_text, update_translation_preferences, update_translation_provider,
 };
+use commands::vector_databases::{
+    delete_vector_database_config, get_vector_database_settings, reveal_vector_database_secret,
+    save_vector_database_config, set_default_vector_database_engine,
+    test_vector_database_connection,
+};
 use commands::web_search::{
     get_web_search_settings, test_firecrawl, test_web_search_provider, update_firecrawl_config,
     update_web_search_preferences, update_web_search_provider,
@@ -300,6 +305,12 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             update_web_search_preferences,
             update_firecrawl_config,
             test_firecrawl,
+            get_vector_database_settings,
+            save_vector_database_config,
+            test_vector_database_connection,
+            reveal_vector_database_secret,
+            set_default_vector_database_engine,
+            delete_vector_database_config,
         ])
         // Durations and file sizes are bounded well below JavaScript's safe integer range.
         .dangerously_cast_bigints_to_number()

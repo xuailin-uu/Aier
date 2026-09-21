@@ -1,5 +1,5 @@
 [default]
-description = "Allows the main window to use typed AI, web search and translation settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
+description = "Allows the main window to use typed AI, vector database, web search and translation settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
 permissions = [
   "allow-authenticate-mcp-market",
   "allow-cancel-mcp-market",
@@ -90,6 +90,12 @@ permissions = [
   "allow-test-translation-provider",
   "allow-translate-text",
   "allow-regenerate-ai-chat-translation",
+  "allow-get-vector-database-settings",
+  "allow-save-vector-database-config",
+  "allow-test-vector-database-connection",
+  "allow-reveal-vector-database-secret",
+  "allow-set-default-vector-database-engine",
+  "allow-delete-vector-database-config",
   "allow-open-directory-scope",
   "allow-open-remote-directory-scope",
   "allow-list-directory-entries",

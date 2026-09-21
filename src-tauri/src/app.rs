@@ -16,6 +16,7 @@ use crate::infrastructure::prompt_repository::PromptRepository;
 use crate::infrastructure::quick_draft_repository::QuickDraftRepository;
 use crate::infrastructure::terminal_asset_repository::TerminalAssetRepository;
 use crate::infrastructure::translation_repository::TranslationRepository;
+use crate::infrastructure::vector_database_repository::VectorDatabaseRepository;
 use crate::infrastructure::web_search_repository::WebSearchRepository;
 use crate::modules::ai::AiService;
 use crate::modules::ai::chat::AiChatService;
@@ -29,6 +30,7 @@ use crate::modules::prompts::PromptService;
 use crate::modules::quick_drafts::QuickDraftService;
 use crate::modules::terminal::TerminalService;
 use crate::modules::translation::TranslationService;
+use crate::modules::vector_databases::VectorDatabaseService;
 use crate::modules::web_search::WebSearchService;
 use crate::tasks::TaskRegistry;
 
@@ -54,6 +56,7 @@ pub struct AppState {
     pub ai_chat: AiChatService,
     pub ai_transient_chat: AiTransientChatService,
     pub translation: Arc<TranslationService>,
+    pub vector_databases: Arc<VectorDatabaseService>,
     pub web_search: Arc<WebSearchService>,
     pub terminal: TerminalService,
     pub terminal_assets: TerminalAssetRepository,
@@ -106,6 +109,9 @@ impl AppState {
         let translation = Arc::new(TranslationService::new(
             TranslationRepository::from_persistence(&persistence),
         )?);
+        let vector_databases = Arc::new(VectorDatabaseService::new(
+            VectorDatabaseRepository::from_persistence(&persistence),
+        )?);
         let mcp_plugins = crate::modules::mcp_plugins::McpPluginService::new(
             McpPluginRepository::from_persistence(&persistence, blocking_slots.clone()),
             tasks.clone(),
@@ -136,6 +142,7 @@ impl AppState {
             ai_chat,
             ai_transient_chat,
             translation,
+            vector_databases,
             web_search,
             terminal,
             terminal_assets,

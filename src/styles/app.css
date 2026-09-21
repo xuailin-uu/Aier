@@ -1848,6 +1848,333 @@ a:focus-visible {
   margin: 0 auto;
 }
 
+.vector-database-settings {
+  --vector-database-engine-width: 13.75rem;
+}
+
+.vector-database-notice {
+  justify-content: flex-start;
+  color: var(--destructive);
+}
+
+.vector-database-basic-card,
+.vector-database-engine-card,
+.vector-database-connection-card {
+  border-color: var(--border);
+  background: var(--card);
+}
+
+.vector-database-basic-card {
+  margin-bottom: var(--space-4);
+}
+
+.vector-database-card-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.vector-database-card-heading > span {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.vector-database-card-heading p {
+  font-size: var(--text-sm);
+}
+
+.vector-database-basic-grid {
+  display: grid;
+  grid-template-columns: minmax(16rem, 1fr) minmax(12rem, .55fr);
+  align-items: end;
+  gap: var(--space-4);
+}
+
+.vector-database-default-control {
+  display: grid;
+  min-height: 4.25rem;
+  align-content: end;
+  justify-items: start;
+  gap: var(--space-2);
+}
+
+.vector-database-default-control .settings-action.el-button {
+  margin: 0;
+}
+
+.vector-database-default-control small {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.vector-database-default-badge {
+  display: inline-flex;
+  height: var(--control-height-sm);
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  border: 1px solid color-mix(in oklab, var(--settings-primary) 24%, var(--border));
+  border-radius: var(--radius-sm);
+  color: var(--settings-primary);
+  background: color-mix(in oklab, var(--settings-primary) 8%, var(--card));
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.vector-database-workbench {
+  display: grid;
+  grid-template-columns: var(--vector-database-engine-width) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-4);
+}
+
+.vector-database-engine-list {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.settings-page .vector-database-engine-option.el-radio {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border-radius: var(--radius-sm);
+}
+
+.settings-page .vector-database-engine-option.el-radio .el-radio__input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.settings-page .vector-database-engine-option.el-radio .el-radio__label {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: 2rem minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  background: transparent;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.settings-page .vector-database-engine-option.el-radio:hover .el-radio__label {
+  background: var(--settings-navigation-hover);
+}
+
+.settings-page .vector-database-engine-option.el-radio.is-active .el-radio__label {
+  border-color: var(--border);
+  background: var(--settings-navigation-active);
+}
+
+.settings-page .vector-database-engine-option.el-radio:focus-within .el-radio__label {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.vector-database-engine-icon {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.vector-database-engine-copy {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.vector-database-engine-copy strong,
+.vector-database-engine-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vector-database-engine-copy strong {
+  font-weight: var(--weight-medium);
+}
+
+.vector-database-engine-copy span {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.vector-database-engine-default {
+  color: var(--settings-primary);
+  fill: currentColor;
+}
+
+.vector-database-status-icon {
+  flex: 0 0 auto;
+}
+
+.vector-database-status-icon.is-healthy {
+  color: var(--success);
+}
+
+.vector-database-status-icon.is-warning {
+  color: var(--warning);
+}
+
+.vector-database-status-icon.is-failed {
+  color: var(--destructive);
+}
+
+.vector-database-status-icon.is-untested {
+  color: var(--muted-foreground);
+}
+
+.vector-database-form {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.vector-database-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 var(--space-3);
+}
+
+.vector-database-field-grid--three {
+  grid-template-columns: minmax(12rem, 1.5fr) repeat(2, minmax(7rem, .5fr));
+}
+
+.vector-database-field {
+  min-width: 0;
+}
+
+.vector-database-field .settings-field-control,
+.vector-database-field [data-slot="select-trigger"] {
+  width: 100%;
+}
+
+.vector-database-switch-field {
+  display: flex;
+  min-height: 4.25rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.vector-database-switch-field > div {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.vector-database-switch-field small {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.vector-database-advanced {
+  display: grid;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.vector-database-advanced__heading h4 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+}
+
+.vector-database-advanced__heading p {
+  font-size: var(--text-xs);
+}
+
+.vector-database-test-result {
+  display: grid;
+  min-height: 3.5rem;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--muted);
+}
+
+.vector-database-test-result > .vector-database-status-icon {
+  margin-top: 2px;
+}
+
+.vector-database-test-result strong {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.vector-database-test-result p,
+.vector-database-test-result small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.vector-database-test-result.is-failed {
+  border-left: 3px solid var(--destructive);
+}
+
+.vector-database-test-result.is-warning {
+  border-left: 3px solid var(--warning);
+}
+
+.vector-database-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.vector-database-actions .settings-action.el-button {
+  margin: 0;
+}
+
+.vector-database-actions__spacer {
+  flex: 1 1 auto;
+}
+
+@media (max-width: 900px) {
+  .vector-database-workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .vector-database-engine-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .vector-database-basic-grid,
+  .vector-database-field-grid,
+  .vector-database-field-grid--three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .settings-section-heading {
   display: flex;
   align-items: flex-start;

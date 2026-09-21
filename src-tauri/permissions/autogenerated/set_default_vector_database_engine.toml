@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-default-vector-database-engine"
+description = "Enables the set_default_vector_database_engine command without any pre-configured scope."
+commands.allow = ["set_default_vector_database_engine"]
+
+[[permission]]
+identifier = "deny-set-default-vector-database-engine"
+description = "Denies the set_default_vector_database_engine command without any pre-configured scope."
+commands.deny = ["set_default_vector_database_engine"]

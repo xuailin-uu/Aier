@@ -229,6 +229,12 @@ export const commands = {
 	updateWebSearchPreferences: (request: UpdateWebSearchPreferencesRequest) => typedError<WebSearchSettings, AppErrorDto>(__TAURI_INVOKE("update_web_search_preferences", { request })),
 	updateFirecrawlConfig: (request: UpdateFirecrawlConfigRequest) => typedError<WebSearchSettings, AppErrorDto>(__TAURI_INVOKE("update_firecrawl_config", { request })),
 	testFirecrawl: () => typedError<FirecrawlTestResult, AppErrorDto>(__TAURI_INVOKE("test_firecrawl")),
+	getVectorDatabaseSettings: () => typedError<VectorDatabaseSettings, AppErrorDto>(__TAURI_INVOKE("get_vector_database_settings")),
+	saveVectorDatabaseConfig: (request: SaveVectorDatabaseConfigRequest) => typedError<VectorDatabaseConfig, AppErrorDto>(__TAURI_INVOKE("save_vector_database_config", { request })),
+	testVectorDatabaseConnection: (request: TestVectorDatabaseConnectionRequest) => typedError<VectorDatabaseTestResult, AppErrorDto>(__TAURI_INVOKE("test_vector_database_connection", { request })),
+	revealVectorDatabaseSecret: (request: VectorDatabaseEngineRequest) => typedError<RevealedVectorDatabaseSecret, AppErrorDto>(__TAURI_INVOKE("reveal_vector_database_secret", { request })),
+	setDefaultVectorDatabaseEngine: (request: VectorDatabaseEngineRequest) => typedError<VectorDatabaseSettings, AppErrorDto>(__TAURI_INVOKE("set_default_vector_database_engine", { request })),
+	deleteVectorDatabaseConfig: (request: VectorDatabaseEngineRequest) => typedError<VectorDatabaseSettings, AppErrorDto>(__TAURI_INVOKE("delete_vector_database_config", { request })),
 };
 
 /** Events */
@@ -1596,6 +1602,8 @@ export type PortProcessSummary = {
 	suspectedConflicts: number,
 };
 
+export type PostgreSqlSslMode = "disable" | "prefer" | "require" | "verifyFull";
+
 export type PrepareMcpPluginInstallRequest = {
 	ownerId: string,
 	marketIdentifier: string,
@@ -1862,6 +1870,10 @@ export type RevealedAiProviderApiKey = {
 	apiKey: string,
 };
 
+export type RevealedVectorDatabaseSecret = {
+	secret: string,
+};
+
 export type RunNetworkLatencyTestsRequest = {
 	siteId?: string | null,
 };
@@ -1922,6 +1934,13 @@ export type SaveTextFileResponse = {
 	revision: string,
 	modifiedAt: string | null,
 	sizeBytes: number,
+};
+
+export type SaveVectorDatabaseConfigRequest = {
+	name: string,
+	connection: VectorDatabaseConnection,
+	secretChange: VectorSecretChange,
+	testReceipt: string | null,
 };
 
 export type SavedWifiProfile = {
@@ -2225,6 +2244,11 @@ export type TestTranslationProviderRequest = {
 	provider: TranslationProviderKind,
 };
 
+export type TestVectorDatabaseConnectionRequest = {
+	connection: VectorDatabaseConnection,
+	secretChange: VectorSecretChange,
+};
+
 export type TestWebSearchProviderRequest = {
 	provider: WebSearchProviderKind,
 };
@@ -2454,6 +2478,57 @@ export type UploadAiChatAttachmentRequest = {
 	mediaType: string,
 	dataBase64: string,
 };
+
+export type VectorDatabaseConfig = {
+	engine: VectorDatabaseEngine,
+	name: string,
+	connection: VectorDatabaseConnection,
+	hasSecret: boolean,
+	testStatus: VectorDatabaseTestStatus,
+	lastTestedAt: string | null,
+	lastLatencyMs: number | null,
+	lastResultCode: string | null,
+	lastResultMessage: string | null,
+	testDetails: VectorDatabaseTestDetails,
+	createdAt: string,
+	updatedAt: string,
+};
+
+export type VectorDatabaseConnection = { type: "postgresql"; host: string; port: number; database: string; username: string; sslMode: PostgreSqlSslMode } | { type: "qdrant"; host: string; port?: number | null; useTls?: boolean; collectionPrefix?: string; shardNumber?: number | null; replicationFactor?: number | null } | { type: "milvus"; address: string; database?: string; username?: string; collectionName?: string; shardsNum?: number | null; replicaNumber?: number | null } | { type: "weaviate"; host: string; grpcAddress?: string; schema?: WeaviateSchema | null; collectionPrefix?: string; desireShardCount?: number | null; replicationFactor?: number | null } | { type: "elasticsearch"; addr: string; username?: string; indexName?: string; numberOfShards?: number | null; numberOfReplicas?: number | null };
+
+export type VectorDatabaseEngine = "postgresql" | "qdrant" | "milvus" | "weaviate" | "elasticsearch";
+
+export type VectorDatabaseEngineRequest = {
+	engine: VectorDatabaseEngine,
+};
+
+export type VectorDatabaseSettings = {
+	defaultEngine: VectorDatabaseEngine | null,
+	configs: VectorDatabaseConfig[],
+};
+
+export type VectorDatabaseTestDetails = {
+	warnings: string[],
+	pgvectorVersion: string | null,
+};
+
+export type VectorDatabaseTestResult = {
+	engine: VectorDatabaseEngine,
+	status: VectorDatabaseTestStatus,
+	latencyMs: number,
+	testedAt: string,
+	code: string,
+	message: string,
+	warnings: string[],
+	pgvectorVersion: string | null,
+	receiptId: string,
+};
+
+export type VectorDatabaseTestStatus = "untested" | "healthy" | "warning" | "failed";
+
+export type VectorSecretChange = { type: "unchanged" } | { type: "replace"; value: string } | { type: "clear" };
+
+export type WeaviateSchema = "http" | "https";
 
 export type WebSearchApiKeyChange = { type: "unchanged" } | { type: "replace"; value: string } | { type: "clear" };
 

@@ -12,4 +12,5 @@ pub mod quick_drafts;
 pub mod terminal;
 pub mod terminal_assets;
 pub mod translation;
+pub mod vector_databases;
 pub mod web_search;
