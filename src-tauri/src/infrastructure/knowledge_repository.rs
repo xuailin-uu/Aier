@@ -1,0 +1,304 @@
+use chrono::Utc;
+use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
+
+use crate::error::{AppErrorDto, AppResult, ResultExt};
+use crate::infrastructure::database::Persistence;
+use crate::modules::knowledge::domain::{
+    KnowledgeBase, KnowledgeCoverKind, MAX_KNOWLEDGE_BASES, ValidatedKnowledgeInput,
+};
+
+#[derive(Clone)]
+pub struct KnowledgeRepository {
+    pool: Option<SqlitePool>,
+}
+
+impl KnowledgeRepository {
+    pub fn from_persistence(persistence: &Persistence) -> Self {
+        Self {
+            pool: persistence.pool_handle(),
+        }
+    }
+
+    fn pool(&self) -> AppResult<&SqlitePool> {
+        self.pool
+            .as_ref()
+            .ok_or_else(|| AppErrorDto::new("storage.unavailable", "本地存储不可用"))
+    }
+
+    pub async fn list(&self) -> AppResult<Vec<KnowledgeBase>> {
+        let rows = sqlx::query("SELECT id, name, description, favorite, cover_kind, CASE WHEN cover_kind = 'remote' THEN cover_value ELSE NULL END AS cover_url, created_at, updated_at FROM knowledge_bases ORDER BY updated_at DESC, id ASC LIMIT ?")
+            .bind(MAX_KNOWLEDGE_BASES)
+            .fetch_all(self.pool()?).await.app_error("knowledge.read_failed", "无法读取知识库列表")?;
+        rows.iter().map(from_row).collect()
+    }
+
+    async fn get(&self, id: &str) -> AppResult<KnowledgeBase> {
+        let row = sqlx::query("SELECT id, name, description, favorite, cover_kind, CASE WHEN cover_kind = 'remote' THEN cover_value ELSE NULL END AS cover_url, created_at, updated_at FROM knowledge_bases WHERE id = ?")
+            .bind(id).fetch_optional(self.pool()?).await.app_error("knowledge.read_failed", "无法读取知识库")?
+            .ok_or_else(not_found)?;
+        from_row(&row)
+    }
+
+    pub async fn create(&self, input: ValidatedKnowledgeInput) -> AppResult<KnowledgeBase> {
+        let now = Utc::now().to_rfc3339();
+        let (kind, value) = input
+            .cover
+            .as_ref()
+            .map_or(("none", ""), |cover| (cover.kind, cover.value.as_str()));
+        // Capacity check and insert are one atomic SQLite statement, including concurrent creates.
+        sqlx::query("INSERT INTO knowledge_bases (id, name, description, cover_kind, cover_value, created_at, updated_at) \
+            SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM knowledge_bases) < ? \
+            ON CONFLICT(id) DO NOTHING")
+            .bind(&input.id).bind(input.name).bind(input.description).bind(kind).bind(value)
+            .bind(&now).bind(&now).bind(MAX_KNOWLEDGE_BASES)
+            .execute(self.pool()?).await.app_error("knowledge.write_failed", "无法创建知识库")?;
+        match self.get(&input.id).await {
+            Err(error) if error.code == "knowledge.not_found" => Err(AppErrorDto::new(
+                "knowledge.limit_reached",
+                "最多创建 256 个知识库",
+            )),
+            result => result,
+        }
+    }
+
+    pub async fn update(&self, input: ValidatedKnowledgeInput) -> AppResult<KnowledgeBase> {
+        let has_cover = input.cover.is_some();
+        let (kind, value) = input
+            .cover
+            .as_ref()
+            .map_or(("none", ""), |cover| (cover.kind, cover.value.as_str()));
+        let result = sqlx::query(
+            "UPDATE knowledge_bases SET name = ?, description = ?, \
+            cover_kind = CASE WHEN ? THEN ? ELSE cover_kind END, \
+            cover_value = CASE WHEN ? THEN ? ELSE cover_value END, updated_at = ? WHERE id = ?",
+        )
+        .bind(input.name)
+        .bind(input.description)
+        .bind(has_cover)
+        .bind(kind)
+        .bind(has_cover)
+        .bind(value)
+        .bind(Utc::now().to_rfc3339())
+        .bind(&input.id)
+        .execute(self.pool()?)
+        .await
+        .app_error("knowledge.write_failed", "无法保存知识库")?;
+        if result.rows_affected() == 0 {
+            return Err(not_found());
+        }
+        self.get(&input.id).await
+    }
+
+    pub async fn rename(&self, id: &str, name: &str) -> AppResult<KnowledgeBase> {
+        let result =
+            sqlx::query("UPDATE knowledge_bases SET name = ?, updated_at = ? WHERE id = ?")
+                .bind(name)
+                .bind(Utc::now().to_rfc3339())
+                .bind(id)
+                .execute(self.pool()?)
+                .await
+                .app_error("knowledge.write_failed", "无法重命名知识库")?;
+        if result.rows_affected() == 0 {
+            return Err(not_found());
+        }
+        self.get(id).await
+    }
+
+    pub async fn set_favorite(&self, id: &str, favorite: bool) -> AppResult<KnowledgeBase> {
+        let result = sqlx::query("UPDATE knowledge_bases SET favorite = ? WHERE id = ?")
+            .bind(favorite)
+            .bind(id)
+            .execute(self.pool()?)
+            .await
+            .app_error("knowledge.write_failed", "无法更新收藏状态")?;
+        if result.rows_affected() == 0 {
+            return Err(not_found());
+        }
+        self.get(id).await
+    }
+
+    pub async fn read_cover(&self, id: &str) -> AppResult<Option<String>> {
+        let value: String =
+            sqlx::query_scalar("SELECT cover_value FROM knowledge_bases WHERE id = ?")
+                .bind(id)
+                .fetch_optional(self.pool()?)
+                .await
+                .app_error("knowledge.read_failed", "无法读取知识库封面")?
+                .ok_or_else(not_found)?;
+        Ok((!value.is_empty()).then_some(value))
+    }
+
+    pub async fn delete(&self, id: &str) -> AppResult<()> {
+        // Idempotent: deleting an already removed base is a completed operation.
+        sqlx::query("DELETE FROM knowledge_bases WHERE id = ?")
+            .bind(id)
+            .execute(self.pool()?)
+            .await
+            .app_error("knowledge.write_failed", "无法删除知识库")?;
+        Ok(())
+    }
+}
+
+fn not_found() -> AppErrorDto {
+    AppErrorDto::new("knowledge.not_found", "知识库不存在或已删除")
+}
+
+fn from_row(row: &SqliteRow) -> AppResult<KnowledgeBase> {
+    let decode = || -> Result<KnowledgeBase, sqlx::Error> {
+        let kind: String = row.try_get("cover_kind")?;
+        let cover_kind = match kind.as_str() {
+            "remote" => KnowledgeCoverKind::Remote,
+            "local" => KnowledgeCoverKind::Local,
+            _ => KnowledgeCoverKind::None,
+        };
+        Ok(KnowledgeBase {
+            id: row.try_get("id")?,
+            name: row.try_get("name")?,
+            description: row.try_get("description")?,
+            favorite: row.try_get("favorite")?,
+            cover_kind,
+            cover_url: row.try_get("cover_url")?,
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+        })
+    };
+    decode().app_error("knowledge.invalid_stored_data", "知识库数据无效")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::knowledge::domain::{SaveKnowledgeBaseRequest, validate_input};
+
+    async fn repository(path: &std::path::Path) -> KnowledgeRepository {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        KnowledgeRepository { pool: Some(pool) }
+    }
+
+    fn input(id: &str, name: &str, cover: Option<&str>) -> ValidatedKnowledgeInput {
+        validate_input(SaveKnowledgeBaseRequest {
+            knowledge_base_id: id.into(),
+            name: name.into(),
+            description: "说明".into(),
+            cover: cover.map(str::to_owned),
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn crud_preserves_cover_and_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("knowledge.sqlite");
+        let repo = repository(&path).await;
+        let id = uuid::Uuid::new_v4().to_string();
+        let cover = "https://example.com/image.png";
+        repo.create(input(&id, "手册", Some(cover))).await.unwrap();
+        repo.create(input(&id, "重复请求", None)).await.unwrap();
+        assert_eq!(repo.list().await.unwrap().len(), 1);
+        repo.set_favorite(&id, true).await.unwrap();
+        repo.rename(&id, "重命名").await.unwrap();
+        repo.update(input(&id, "新名称", None)).await.unwrap();
+        assert_eq!(repo.read_cover(&id).await.unwrap().as_deref(), Some(cover));
+        repo.pool().unwrap().close().await;
+        let reopened = repository(&path).await;
+        let base = reopened.get(&id).await.unwrap();
+        assert_eq!(base.name, "新名称");
+        assert!(base.favorite);
+        reopened
+            .update(input(&id, "新名称", Some("")))
+            .await
+            .unwrap();
+        assert!(reopened.read_cover(&id).await.unwrap().is_none());
+        reopened.delete(&id).await.unwrap();
+        reopened.delete(&id).await.unwrap();
+        assert!(reopened.list().await.unwrap().is_empty());
+        assert_eq!(
+            reopened.rename(&id, "不存在").await.unwrap_err().code,
+            "knowledge.not_found"
+        );
+        reopened.pool().unwrap().close().await;
+    }
+
+    #[tokio::test]
+    async fn capacity_and_missing_ids_are_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repository(&dir.path().join("limit.sqlite")).await;
+        for _ in 0..MAX_KNOWLEDGE_BASES {
+            repo.create(input(&uuid::Uuid::new_v4().to_string(), "知识库", None))
+                .await
+                .unwrap();
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        assert_eq!(
+            repo.create(input(&id, "超出上限", None))
+                .await
+                .unwrap_err()
+                .code,
+            "knowledge.limit_reached"
+        );
+        assert_eq!(
+            repo.update(input(&id, "不存在", None))
+                .await
+                .unwrap_err()
+                .code,
+            "knowledge.not_found"
+        );
+        assert_eq!(
+            repo.read_cover(&id).await.unwrap_err().code,
+            "knowledge.not_found"
+        );
+        repo.pool().unwrap().close().await;
+    }
+
+    #[tokio::test]
+    async fn upgrade_preserves_existing_data_and_local_payload_is_not_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("upgrade.sqlite");
+        let pool = SqlitePool::connect(&format!("sqlite://{}?mode=rwc", path.display()))
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        let previous = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Owned(
+                migrator
+                    .iter()
+                    .filter(|migration| migration.version < 22)
+                    .cloned()
+                    .collect(),
+            ),
+            ..sqlx::migrate::Migrator::DEFAULT
+        };
+        previous.run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO quick_drafts (id, name, content, encoding, file_dirty, created_at, updated_at) VALUES ('existing', 'existing.txt', 'keep', 'utf8', 0, 'now', 'now')")
+            .execute(&pool).await.unwrap();
+        migrator.run(&pool).await.unwrap();
+        let content: String =
+            sqlx::query_scalar("SELECT content FROM quick_drafts WHERE id = 'existing'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(content, "keep");
+        let repo = KnowledgeRepository { pool: Some(pool) };
+        let id = uuid::Uuid::new_v4().to_string();
+        let cover = "data:image/png;base64,iVBORw0KGgo=";
+        repo.create(input(&id, "本地封面", Some(cover)))
+            .await
+            .unwrap();
+        let list = repo.list().await.unwrap();
+        assert_eq!(list[0].cover_kind, KnowledgeCoverKind::Local);
+        assert!(list[0].cover_url.is_none());
+        assert_eq!(repo.read_cover(&id).await.unwrap().as_deref(), Some(cover));
+        repo.pool().unwrap().close().await;
+    }
+}

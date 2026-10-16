@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-read-knowledge-cover"
+description = "Enables the read_knowledge_cover command without any pre-configured scope."
+commands.allow = ["read_knowledge_cover"]
+
+[[permission]]
+identifier = "deny-read-knowledge-cover"
+description = "Denies the read_knowledge_cover command without any pre-configured scope."
+commands.deny = ["read_knowledge_cover"]

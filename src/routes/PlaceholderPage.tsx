@@ -1,6 +1,5 @@
 import {
   FileText,
-  Image,
   MessageSquare,
   Server,
   Terminal,
@@ -10,7 +9,6 @@ import {
 
 type RouteKey =
   | "ai-chat"
-  | "ai-image"
   | "prompt"
   | "local-terminal"
   | "ssh";
@@ -28,10 +26,6 @@ const pageMeta: Record<RouteKey, PageMeta> = {
   "ai-chat": {
     title: "AI 对话",
     icon: MessageSquare,
-  },
-  "ai-image": {
-    title: "AI 生图",
-    icon: Image,
   },
   prompt: {
     title: "Prompt",

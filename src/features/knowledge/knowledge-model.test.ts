@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+
+import type { KnowledgeBase, SaveKnowledgeBaseRequest } from "../../lib/ipc/bindings";
+import { filterKnowledgeBases, knowledgeCoverSource, readKnowledgeCoverFile, validateKnowledgeDraft } from "./knowledge-model";
+
+const base: KnowledgeBase = {
+  id: "d0a013c5-dd7d-4967-8c17-645bf28b759a", name: "客服 Guide", description: "中文服务说明", favorite: true,
+  coverKind: "none", coverUrl: null, createdAt: "2026-10-16T00:00:00Z", updatedAt: "2026-10-16T00:00:00Z",
+};
+const draft: SaveKnowledgeBaseRequest = { knowledgeBaseId: base.id, name: base.name, description: base.description, cover: null };
+
+describe("知识库筛选与输入", () => {
+  it("同时匹配名称、描述与收藏，忽略大小写和多余空格", () => {
+    const items = [base, { ...base, id: "other", favorite: false }];
+    expect(filterKnowledgeBases(items, " GUIDE   中文 ", true)).toEqual([base]);
+    expect(filterKnowledgeBases(items, "guide", false)).toHaveLength(2);
+    expect(filterKnowledgeBases(items, "不存在", false)).toEqual([]);
+    expect(filterKnowledgeBases(items, "", true)).toEqual([base]);
+  });
+
+  it("拒绝空名称、超长描述与非法网络图片地址", () => {
+    expect(validateKnowledgeDraft(draft)).toBeNull();
+    expect(validateKnowledgeDraft({ ...draft, name: "   " })).not.toBeNull();
+    expect(validateKnowledgeDraft({ ...draft, name: "名".repeat(121) })).not.toBeNull();
+    expect(validateKnowledgeDraft({ ...draft, description: "字".repeat(2001) })).not.toBeNull();
+    for (const cover of ["file:///secret.png", "http://example.com/a.png", "https://user:secret@example.com/a.png", "not-a-url"]) {
+      expect(validateKnowledgeDraft({ ...draft, cover })).not.toBeNull();
+    }
+    expect(validateKnowledgeDraft({ ...draft, cover: "https://example.com/a.png" })).toBeNull();
+    expect(validateKnowledgeDraft({ ...draft, cover: "" })).toBeNull();
+  });
+
+  it("本地图片读取有类型与大小上限", async () => {
+    await expect(readKnowledgeCoverFile(new File(["<svg/>"], "active.svg", { type: "image/svg+xml" }))).rejects.toThrow("PNG/JPEG/WebP");
+    await expect(readKnowledgeCoverFile(new File([new Uint8Array(256 * 1024 + 1)], "large.png", { type: "image/png" }))).rejects.toThrow("256 KiB");
+    await expect(readKnowledgeCoverFile(new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "image.png", { type: "image/png" }))).resolves.toBe("data:image/png;base64,iVBORw==");
+  });
+
+  it("预览时也拒绝凭据链接、本地协议与主动内容", () => {
+    for (const value of ["https://user:secret@example.com/a.png", "file:///secret.png", "javascript:alert(1)", "data:image/svg+xml;base64,PHN2Zz4="]) {
+      expect(knowledgeCoverSource(value)).toBeNull();
+    }
+    expect(knowledgeCoverSource(" HTTPS://example.com/a.png ")).toBe("https://example.com/a.png");
+  });
+});

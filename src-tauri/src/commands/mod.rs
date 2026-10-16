@@ -3,6 +3,7 @@ pub mod ai_chat;
 pub mod environment_variables;
 pub mod file_browser;
 pub mod file_manager;
+pub mod knowledge;
 pub mod mcp_market;
 pub mod mcp_plugins;
 pub mod network;

@@ -54,6 +54,10 @@ use commands::file_manager::{
     open_file_manager_scope, read_file_preview, retry_everything_connection,
     search_everything_files,
 };
+use commands::knowledge::{
+    create_knowledge_base, delete_knowledge_base, list_knowledge_bases, read_knowledge_cover,
+    rename_knowledge_base, set_knowledge_base_favorite, update_knowledge_base,
+};
 use commands::mcp_market::{
     authenticate_mcp_market, cancel_mcp_market, fetch_all_mcp_market,
     get_mcp_market_category_counts, open_mcp_market_repository, search_mcp_market,
@@ -268,6 +272,13 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             open_everything_download_page,
             search_everything_files,
             read_file_preview,
+            list_knowledge_bases,
+            create_knowledge_base,
+            update_knowledge_base,
+            rename_knowledge_base,
+            set_knowledge_base_favorite,
+            read_knowledge_cover,
+            delete_knowledge_base,
             list_prompt_library,
             create_prompt,
             update_prompt,

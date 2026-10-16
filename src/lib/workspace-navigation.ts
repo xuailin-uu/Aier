@@ -4,7 +4,7 @@ import {
   Cpu,
   FileText,
   FolderSearch2,
-  Image,
+  BookOpen,
   MessageSquare,
   Network,
   Sparkles,
@@ -33,7 +33,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
     icon: Sparkles,
     children: [
       { label: "AI 对话", path: "/ai/chat", icon: MessageSquare },
-      { label: "AI 生图", path: "/ai/image", icon: Image },
+      { label: "知识库", path: "/ai/knowledge", icon: BookOpen },
       { label: "提示词", path: "/ai/prompt", icon: FileText },
     ],
   },

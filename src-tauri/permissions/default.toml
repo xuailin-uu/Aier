@@ -1,6 +1,14 @@
 [default]
 description = "Allows the main window to use typed AI, vector database, web search and translation settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
 permissions = [
+  "allow-list-knowledge-bases",
+  "allow-create-knowledge-base",
+  "allow-update-knowledge-base",
+  "allow-rename-knowledge-base",
+  "allow-set-knowledge-base-favorite",
+  "allow-read-knowledge-cover",
+  "allow-delete-knowledge-base",
+
   "allow-authenticate-mcp-market",
   "allow-cancel-mcp-market",
   "allow-fetch-all-mcp-market",

@@ -2,7 +2,7 @@ import { lazy, memo, Suspense } from "react";
 
 import { workspaceEmptyPath } from "../lib/workspace-navigation";
 import { loadPromptFeature } from "../lib/workspace-preload";
-import { PlaceholderPage, WorkspaceEmptyPage } from "../routes";
+import { WorkspaceEmptyPage } from "../routes";
 
 const LocalTerminalPage = lazy(() =>
   import("../features/local-terminal").then((module) => ({
@@ -12,6 +12,10 @@ const LocalTerminalPage = lazy(() =>
 
 const AiChatPage = lazy(() =>
   import("../features/ai-chat").then((module) => ({ default: module.AiChatPage })),
+);
+
+const KnowledgeLibraryPage = lazy(() =>
+  import("../features/knowledge").then((module) => ({ default: module.KnowledgeLibraryPage })),
 );
 
 const PromptLibraryPage = lazy(() =>
@@ -60,8 +64,12 @@ export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: Wor
           <AiChatPage />
         </Suspense>
       );
-    case "/ai/image":
-      return <PlaceholderPage routeKey="ai-image" />;
+    case "/ai/knowledge":
+      return (
+        <Suspense fallback={<div className="route-loading">正在加载知识库…</div>}>
+          <KnowledgeLibraryPage />
+        </Suspense>
+      );
     case "/ai/prompt":
       return (
         <Suspense fallback={<div className="route-loading">正在加载提示词…</div>}>

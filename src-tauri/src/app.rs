@@ -9,6 +9,7 @@ use tokio::sync::Semaphore;
 use crate::error::AppResult;
 use crate::infrastructure::ai_repository::AiRepository;
 use crate::infrastructure::database::Persistence;
+use crate::infrastructure::knowledge_repository::KnowledgeRepository;
 use crate::infrastructure::mcp_plugin_repository::McpPluginRepository;
 use crate::infrastructure::network_site_repository::NetworkSiteRepository;
 use crate::infrastructure::parser_engine_repository::ParserEngineRepository;
@@ -25,6 +26,7 @@ use crate::modules::ai::transient_chat::AiTransientChatService;
 use crate::modules::environment_variables::EnvironmentVariableService;
 use crate::modules::everything::EverythingSearchService;
 use crate::modules::file_browser::FileBrowserService;
+use crate::modules::knowledge::KnowledgeService;
 use crate::modules::network::NetworkService;
 use crate::modules::parser_engines::ParserEngineService;
 use crate::modules::port_processes::PortProcessService;
@@ -68,6 +70,7 @@ pub struct AppState {
     pub environment_variables: EnvironmentVariableService,
     pub network: NetworkService,
     pub parser_engines: Arc<ParserEngineService>,
+    pub knowledge: KnowledgeService,
     pub prompts: PromptService,
     pub quick_drafts: QuickDraftService,
     pub port_processes: PortProcessService,
@@ -133,6 +136,7 @@ impl AppState {
             Some(mcp_plugins.clone()),
         );
         let ai_transient_chat = AiTransientChatService::new(tasks.clone(), blocking_slots.clone());
+        let knowledge = KnowledgeService::new(KnowledgeRepository::from_persistence(&persistence));
         let prompts = PromptService::new(PromptRepository::from_persistence(&persistence));
         let quick_drafts = QuickDraftService::new(
             QuickDraftRepository::from_persistence(&persistence),
@@ -160,6 +164,7 @@ impl AppState {
             environment_variables,
             network,
             parser_engines,
+            knowledge,
             prompts,
             quick_drafts,
             port_processes,

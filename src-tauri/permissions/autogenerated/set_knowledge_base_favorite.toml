@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-knowledge-base-favorite"
+description = "Enables the set_knowledge_base_favorite command without any pre-configured scope."
+commands.allow = ["set_knowledge_base_favorite"]
+
+[[permission]]
+identifier = "deny-set-knowledge-base-favorite"
+description = "Denies the set_knowledge_base_favorite command without any pre-configured scope."
+commands.deny = ["set_knowledge_base_favorite"]
