@@ -7,6 +7,25 @@ use crate::modules::knowledge::domain::{
     KnowledgeBase, KnowledgeBaseIdRequest, RenameKnowledgeBaseRequest, SaveKnowledgeBaseRequest,
     SetKnowledgeBaseFavoriteRequest,
 };
+use crate::modules::knowledge::settings::{KnowledgeSettings, SaveKnowledgeSettingsRequest};
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_knowledge_base_settings(
+    state: State<'_, AppState>,
+    request: KnowledgeBaseIdRequest,
+) -> AppResult<KnowledgeSettings> {
+    state.knowledge.get_settings(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_knowledge_base_settings(
+    state: State<'_, AppState>,
+    request: SaveKnowledgeSettingsRequest,
+) -> AppResult<KnowledgeSettings> {
+    state.knowledge.save_settings(request).await
+}
 
 #[tauri::command]
 #[specta::specta]

@@ -144,6 +144,8 @@ fn main() {
         "delete_quick_draft",
         "open_quick_draft_file",
         "save_quick_draft_file",
+        "get_knowledge_base_settings",
+        "save_knowledge_base_settings",
         "list_knowledge_bases",
         "create_knowledge_base",
         "update_knowledge_base",

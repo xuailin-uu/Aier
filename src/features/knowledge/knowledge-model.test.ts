@@ -30,9 +30,9 @@ describe("知识库筛选与输入", () => {
     expect(validateKnowledgeDraft({ ...draft, cover: "" })).toBeNull();
   });
 
-  it("本地图片读取有类型与大小上限", async () => {
+  it("本地图片保留格式校验且接受超过旧限制的文件", async () => {
     await expect(readKnowledgeCoverFile(new File(["<svg/>"], "active.svg", { type: "image/svg+xml" }))).rejects.toThrow("PNG/JPEG/WebP");
-    await expect(readKnowledgeCoverFile(new File([new Uint8Array(256 * 1024 + 1)], "large.png", { type: "image/png" }))).rejects.toThrow("256 KiB");
+    expect((await readKnowledgeCoverFile(new File([new Uint8Array(1024 * 1024)], "large.png", { type: "image/png" }))).startsWith("data:image/png;base64,")).toBe(true);
     await expect(readKnowledgeCoverFile(new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "image.png", { type: "image/png" }))).resolves.toBe("data:image/png;base64,iVBORw==");
   });
 

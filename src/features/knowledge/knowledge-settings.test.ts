@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+import type { KnowledgeSettings } from "../../lib/ipc/bindings";
+import { knowledgePatch, validateKnowledgeSettings } from "./knowledge-settings";
+
+function settings(): KnowledgeSettings {
+  return {
+    schemaVersion: 1,
+    models: { llmModelId: null, embeddingModelId: null, rerankModelId: null, embeddingDimensions: null, embeddingBatchSize: 32 },
+    storage: { engine: null, dimensions: null, connectionUpdatedAt: null },
+    parsing: { rules: [] },
+    chunking: { strategy: "auto", chunkSize: 512, overlap: 80, separators: ["\n\n", "。"], parentChild: false, parentSize: 4096, childSize: 384, generateQuestions: false, questionCount: 3, questionRequirements: "" },
+  };
+}
+
+describe("知识库配置", () => {
+  it("保存当前分组时不携带其他页面的修改", () => {
+    const draft = settings();
+    expect(knowledgePatch("models", draft)).toEqual({ section: "models", value: draft.models });
+    expect(knowledgePatch("storage", draft)).toEqual({ section: "storage", value: draft.storage });
+    expect(knowledgePatch("parsing", draft)).toEqual({ section: "parsing", value: draft.parsing });
+    expect(knowledgePatch("chunking", draft)).toEqual({ section: "chunking", value: draft.chunking });
+  });
+
+  it("拦截维度、批次与分块边界冲突", () => {
+    const draft = settings();
+    expect(validateKnowledgeSettings(draft)).toBeNull();
+    draft.models.embeddingBatchSize = 257;
+    expect(validateKnowledgeSettings(draft)).toContain("批次");
+    draft.models.embeddingBatchSize = 32;
+    draft.models.embeddingDimensions = 1024;
+    draft.storage.dimensions = 1536;
+    expect(validateKnowledgeSettings(draft)).toContain("维度");
+    draft.storage.dimensions = 1024;
+    draft.chunking.overlap = draft.chunking.chunkSize;
+    expect(validateKnowledgeSettings(draft)).toContain("重叠");
+  });
+
+  it("问题生成必须有 LLM，空分隔符和无效父子大小不可保存", () => {
+    const draft = settings();
+    draft.chunking.generateQuestions = true;
+    expect(validateKnowledgeSettings(draft)).toContain("LLM");
+    draft.models.llmModelId = "model";
+    expect(validateKnowledgeSettings(draft)).toBeNull();
+    draft.chunking.separators = [];
+    expect(validateKnowledgeSettings(draft)).toContain("分隔符");
+    draft.chunking.separators = ["。"];
+    draft.chunking.parentSize = draft.chunking.childSize;
+    expect(validateKnowledgeSettings(draft)).toContain("父块");
+  });
+});

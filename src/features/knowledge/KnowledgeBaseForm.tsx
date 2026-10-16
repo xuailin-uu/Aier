@@ -86,7 +86,7 @@ export function KnowledgeBaseForm({ base, pending, onSave, onDirtyChange, dialog
                 finally { if (version === fileReadVersion.current) setReadingFile(false); }
               }} />
               {coverMode === "remote" && <input aria-label="HTTPS 封面图片链接" type="url" maxLength={2048} placeholder="https://example.com/cover.png" value={cover !== null && !cover.startsWith("data:") ? cover : cover === null ? base?.coverUrl ?? "" : ""} onChange={(event) => { ++fileReadVersion.current; setReadingFile(false); setCover(event.target.value); changed(); }} />}
-              <small>本地 PNG/JPEG/WebP，最大 256 KiB；网络图片使用 HTTPS 链接。</small>
+              <small>本地 PNG/JPEG/WebP；网络图片使用 HTTPS 链接。</small>
             </div>
           </div>
         </div>

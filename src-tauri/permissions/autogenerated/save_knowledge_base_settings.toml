@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-knowledge-base-settings"
+description = "Enables the save_knowledge_base_settings command without any pre-configured scope."
+commands.allow = ["save_knowledge_base_settings"]
+
+[[permission]]
+identifier = "deny-save-knowledge-base-settings"
+description = "Denies the save_knowledge_base_settings command without any pre-configured scope."
+commands.deny = ["save_knowledge_base_settings"]

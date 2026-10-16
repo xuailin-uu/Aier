@@ -1,7 +1,6 @@
 import type { KnowledgeBase, SaveKnowledgeBaseRequest } from "../../lib/ipc/bindings";
 
 export const knowledgePageSize = 24;
-export const maxKnowledgeCoverBytes = 256 * 1024;
 
 export function knowledgeCoverSource(value: string | null | undefined): string | null {
   if (!value) return null;
@@ -32,12 +31,16 @@ export function validateKnowledgeDraft(draft: SaveKnowledgeBaseRequest): string 
 }
 
 export async function readKnowledgeCoverFile(file: File): Promise<string> {
-  if (file.size > maxKnowledgeCoverBytes || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
-    throw new Error("请选择不超过 256 KiB 的 PNG/JPEG/WebP 图片");
+  if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+    throw new Error("请选择 PNG/JPEG/WebP 图片");
   }
   const bytes = new Uint8Array(await file.arrayBuffer());
-  // 256 KiB is deliberately small; avoid a large spread on the JS call stack.
+  // Encode in bounded slices without spreading the whole image onto the JS stack.
   let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
+  const parts: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += 8192) {
+    parts.push(String.fromCharCode(...bytes.subarray(offset, offset + 8192)));
+  }
+  binary = parts.join("");
   return `data:${file.type};base64,${btoa(binary)}`;
 }

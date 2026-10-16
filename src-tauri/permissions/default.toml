@@ -1,6 +1,8 @@
 [default]
 description = "Allows the main window to use typed AI, vector database, web search and translation settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
 permissions = [
+  "allow-get-knowledge-base-settings",
+  "allow-save-knowledge-base-settings",
   "allow-list-knowledge-bases",
   "allow-create-knowledge-base",
   "allow-update-knowledge-base",

@@ -6,7 +6,6 @@ use crate::error::{AppErrorDto, AppResult};
 
 // Metadata stays bounded; cover payloads are loaded only for the visible page.
 pub const MAX_KNOWLEDGE_BASES: i64 = 256;
-pub const MAX_COVER_BYTES: usize = 256 * 1024;
 pub const MAX_NAME_CHARS: usize = 120;
 pub const MAX_DESCRIPTION_CHARS: usize = 2000;
 
@@ -117,7 +116,7 @@ fn validate_cover(value: String) -> AppResult<ValidatedCover> {
     let error = || {
         invalid(
             "invalid_cover",
-            "请选择不超过 256 KiB 的 PNG/JPEG/WebP 图片，或填写有效 HTTPS 图片链接",
+            "请选择 PNG/JPEG/WebP 图片，或填写有效 HTTPS 图片链接",
             "cover",
         )
     };
@@ -128,12 +127,22 @@ fn validate_cover(value: String) -> AppResult<ValidatedCover> {
         });
     }
     if value.starts_with("data:") {
-        // Reject active formats (SVG/HTML) and bound allocations before decoding.
-        if value.len() > MAX_COVER_BYTES.div_ceil(3) * 4 + 32 {
-            return Err(error());
-        }
+        // Reject active formats (SVG/HTML); the user explicitly allows large covers.
         let (header, encoded) = value.split_once(',').ok_or_else(error)?;
-        let bytes = STANDARD.decode(encoded).map_err(|_| error())?;
+        // Validate base64 with a fixed buffer instead of allocating a second full image.
+        let mut buffer = [0_u8; 6144];
+        let mut bytes = Vec::with_capacity(12);
+        for (index, chunk) in encoded.as_bytes().chunks(8192).enumerate() {
+            if (index + 1) * 8192 < encoded.len() && chunk.contains(&b'=') {
+                return Err(error());
+            }
+            let count = STANDARD
+                .decode_slice(chunk, &mut buffer)
+                .map_err(|_| error())?;
+            if index == 0 {
+                bytes.extend_from_slice(&buffer[..count.min(12)]);
+            }
+        }
         let valid = match header {
             "data:image/png;base64" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
             "data:image/jpeg;base64" => bytes.starts_with(b"\xff\xd8\xff"),
@@ -142,7 +151,7 @@ fn validate_cover(value: String) -> AppResult<ValidatedCover> {
             }
             _ => false,
         };
-        if !valid || bytes.len() > MAX_COVER_BYTES {
+        if !valid {
             return Err(error());
         }
         return Ok(ValidatedCover {
@@ -190,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn covers_reject_active_formats_credentials_and_oversized_data() {
+    fn covers_reject_active_formats_and_credentials() {
         for cover in [
             "javascript:alert(1)",
             "file:///C:/secret.png",
@@ -201,13 +210,6 @@ mod tests {
         ] {
             assert!(validate_cover(cover.into()).is_err(), "{cover}");
         }
-        assert!(
-            validate_cover(format!(
-                "data:image/png;base64,{}",
-                "A".repeat(MAX_COVER_BYTES * 2)
-            ))
-            .is_err()
-        );
         assert!(validate_cover("https://example.com/cover.png".into()).is_ok());
         assert!(validate_cover("".into()).is_ok());
         assert!(

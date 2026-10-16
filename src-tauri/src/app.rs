@@ -136,7 +136,12 @@ impl AppState {
             Some(mcp_plugins.clone()),
         );
         let ai_transient_chat = AiTransientChatService::new(tasks.clone(), blocking_slots.clone());
-        let knowledge = KnowledgeService::new(KnowledgeRepository::from_persistence(&persistence));
+        let knowledge = KnowledgeService::new(
+            KnowledgeRepository::from_persistence(&persistence),
+            AiRepository::from_persistence(&persistence),
+            VectorDatabaseRepository::from_persistence(&persistence),
+            blocking_slots.clone(),
+        );
         let prompts = PromptService::new(PromptRepository::from_persistence(&persistence));
         let quick_drafts = QuickDraftService::new(
             QuickDraftRepository::from_persistence(&persistence),

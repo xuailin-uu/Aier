@@ -1,0 +1,377 @@
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use crate::error::{AppErrorDto, AppResult};
+use crate::modules::parser_engines::domain::ParserEngineKind;
+use crate::modules::vector_databases::domain::VectorDatabaseEngine;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeModelSettings {
+    pub llm_model_id: Option<String>,
+    pub embedding_model_id: Option<String>,
+    pub rerank_model_id: Option<String>,
+    pub embedding_dimensions: Option<u32>,
+    pub embedding_batch_size: u16,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeStorageSettings {
+    pub engine: Option<VectorDatabaseEngine>,
+    pub dimensions: Option<u32>,
+    pub connection_updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeParserRule {
+    pub file_type: String,
+    pub engine: ParserEngineKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeParsingSettings {
+    pub rules: Vec<KnowledgeParserRule>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum KnowledgeChunkStrategy {
+    #[default]
+    Auto,
+    Heading,
+    Structure,
+    Length,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeChunkSettings {
+    pub strategy: KnowledgeChunkStrategy,
+    pub chunk_size: u16,
+    pub overlap: u16,
+    pub separators: Vec<String>,
+    pub parent_child: bool,
+    pub parent_size: u16,
+    pub child_size: u16,
+    pub generate_questions: bool,
+    pub question_count: u8,
+    pub question_requirements: String,
+}
+
+impl Default for KnowledgeChunkSettings {
+    fn default() -> Self {
+        Self {
+            strategy: KnowledgeChunkStrategy::Auto,
+            chunk_size: 512,
+            overlap: 80,
+            separators: vec![
+                "\n\n".into(),
+                "\n".into(),
+                "。".into(),
+                "！".into(),
+                "?".into(),
+                "；".into(),
+                ";".into(),
+            ],
+            parent_child: false,
+            parent_size: 4096,
+            child_size: 384,
+            generate_questions: false,
+            question_count: 3,
+            question_requirements: String::new(),
+        }
+    }
+}
+
+pub const KNOWLEDGE_FILE_TYPES: [&str; 13] = [
+    "docx",
+    "pptx",
+    "pdf",
+    "html",
+    "htm",
+    "txt",
+    "md",
+    "csv",
+    "json",
+    "xml",
+    "image",
+    "scannedPdf",
+    "complexPdf",
+];
+pub const KNOWLEDGE_SEPARATORS: [&str; 8] = ["\n\n", "\n", "。", "！", "?", "；", ";", " "];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeSettings {
+    pub schema_version: u32,
+    pub models: KnowledgeModelSettings,
+    pub storage: KnowledgeStorageSettings,
+    pub parsing: KnowledgeParsingSettings,
+    pub chunking: KnowledgeChunkSettings,
+}
+
+impl Default for KnowledgeSettings {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            models: KnowledgeModelSettings {
+                embedding_batch_size: 32,
+                ..Default::default()
+            },
+            storage: KnowledgeStorageSettings::default(),
+            parsing: KnowledgeParsingSettings {
+                rules: KNOWLEDGE_FILE_TYPES
+                    .iter()
+                    .map(|file_type| KnowledgeParserRule {
+                        file_type: (*file_type).into(),
+                        engine: if matches!(*file_type, "image" | "scannedPdf" | "complexPdf") {
+                            ParserEngineKind::MinerU
+                        } else {
+                            ParserEngineKind::MarkItDown
+                        },
+                    })
+                    .collect(),
+            },
+            chunking: KnowledgeChunkSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(
+    tag = "section",
+    content = "value",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
+pub enum KnowledgeSettingsPatch {
+    Models(KnowledgeModelSettings),
+    Storage(KnowledgeStorageSettings),
+    Parsing(KnowledgeParsingSettings),
+    Chunking(KnowledgeChunkSettings),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveKnowledgeSettingsRequest {
+    pub knowledge_base_id: String,
+    pub patch: KnowledgeSettingsPatch,
+}
+
+pub fn settings_error(code: &str, message: &str) -> AppErrorDto {
+    AppErrorDto::new(format!("knowledge.{code}"), message)
+}
+
+impl KnowledgeSettings {
+    pub fn validate(&self) -> AppResult<()> {
+        if self.schema_version != 1 {
+            return Err(settings_error("invalid_schema", "知识库配置版本不受支持"));
+        }
+        if !(1..=256).contains(&self.models.embedding_batch_size) {
+            return Err(settings_error(
+                "invalid_batch_size",
+                "向量模型单次批次必须为 1–256",
+            ));
+        }
+        for dimensions in [self.models.embedding_dimensions, self.storage.dimensions]
+            .into_iter()
+            .flatten()
+        {
+            if !(1..=65536).contains(&dimensions) {
+                return Err(settings_error(
+                    "invalid_dimensions",
+                    "向量维度必须为 1–65536",
+                ));
+            }
+        }
+        if self.models.embedding_dimensions.is_some()
+            && self.storage.dimensions.is_some()
+            && self.models.embedding_dimensions != self.storage.dimensions
+        {
+            return Err(settings_error(
+                "dimension_mismatch",
+                "Embedding 模型维度与向量存储维度不一致",
+            ));
+        }
+        if self.storage.engine.is_some() && self.storage.dimensions.is_none() {
+            return Err(settings_error(
+                "storage_dimensions_required",
+                "选择向量存储后请配置索引维度",
+            ));
+        }
+        let chunks = &self.chunking;
+        if !(100..=4000).contains(&chunks.chunk_size)
+            || chunks.overlap > 500
+            || chunks.overlap >= chunks.chunk_size
+        {
+            return Err(settings_error(
+                "invalid_chunk_size",
+                "分块大小需为 100–4000，重叠需为 0–500 且小于分块大小",
+            ));
+        }
+        if !(512..=8192).contains(&chunks.parent_size)
+            || !(64..=2048).contains(&chunks.child_size)
+            || chunks.parent_size <= chunks.child_size
+        {
+            return Err(settings_error(
+                "invalid_parent_child",
+                "父块需为 512–8192，子块需为 64–2048，且父块大于子块",
+            ));
+        }
+        if !(1..=10).contains(&chunks.question_count)
+            || chunks.question_requirements.chars().count() > 2000
+            || chunks.question_requirements.contains('\0')
+        {
+            return Err(settings_error(
+                "invalid_questions",
+                "问题数量需为 1–10，生成要求不能超过 2000 字符或包含空字符",
+            ));
+        }
+        if chunks.generate_questions && self.models.llm_model_id.is_none() {
+            return Err(settings_error(
+                "llm_required",
+                "启用 AI 问题生成前，请先在模型配置中选择 LLM",
+            ));
+        }
+        let mut unique = std::collections::BTreeSet::new();
+        if chunks.separators.is_empty()
+            || chunks.separators.len() > KNOWLEDGE_SEPARATORS.len()
+            || chunks.separators.iter().any(|value| {
+                !KNOWLEDGE_SEPARATORS.contains(&value.as_str()) || !unique.insert(value)
+            })
+        {
+            return Err(settings_error(
+                "invalid_separators",
+                "请按优先级选择不重复的有效分隔符",
+            ));
+        }
+        let mut types = std::collections::BTreeSet::new();
+        if self.parsing.rules.len() != KNOWLEDGE_FILE_TYPES.len() {
+            return Err(settings_error(
+                "invalid_parser_rules",
+                "请为全部文件类型指定解析引擎",
+            ));
+        }
+        for rule in &self.parsing.rules {
+            let file_type = rule.file_type.as_str();
+            if !KNOWLEDGE_FILE_TYPES.contains(&file_type) || !types.insert(file_type) {
+                return Err(settings_error(
+                    "invalid_parser_rules",
+                    "解析规则包含未知或重复文件类型",
+                ));
+            }
+            let miner_only = matches!(file_type, "image" | "scannedPdf" | "complexPdf");
+            if (miner_only && rule.engine != ParserEngineKind::MinerU)
+                || (!miner_only
+                    && file_type != "pdf"
+                    && rule.engine != ParserEngineKind::MarkItDown)
+            {
+                return Err(settings_error(
+                    "unsupported_parser",
+                    "所选解析引擎不支持该文件类型",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn apply(&mut self, patch: KnowledgeSettingsPatch) {
+        match patch {
+            KnowledgeSettingsPatch::Models(value) => self.models = value,
+            KnowledgeSettingsPatch::Storage(value) => self.storage = value,
+            KnowledgeSettingsPatch::Parsing(value) => self.parsing = value,
+            KnowledgeSettingsPatch::Chunking(value) => self.chunking = value,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_and_boundary_settings_are_valid() {
+        let mut value = KnowledgeSettings::default();
+        assert!(value.validate().is_ok());
+        value.chunking.chunk_size = 100;
+        value.chunking.overlap = 0;
+        value.chunking.parent_size = 8192;
+        value.chunking.child_size = 2048;
+        value.models.embedding_batch_size = 256;
+        assert!(value.validate().is_ok());
+        value.models.embedding_batch_size = 257;
+        assert_eq!(
+            value.validate().unwrap_err().code,
+            "knowledge.invalid_batch_size"
+        );
+    }
+
+    #[test]
+    fn mismatched_dimensions_and_invalid_structures_are_rejected() {
+        let mut value = KnowledgeSettings::default();
+        value.models.embedding_dimensions = Some(1024);
+        value.storage.dimensions = Some(1536);
+        assert_eq!(
+            value.validate().unwrap_err().code,
+            "knowledge.dimension_mismatch"
+        );
+        value.storage.dimensions = Some(1024);
+        value.chunking.overlap = 512;
+        assert_eq!(
+            value.validate().unwrap_err().code,
+            "knowledge.invalid_chunk_size"
+        );
+        value.chunking.overlap = 80;
+        value.chunking.parent_size = value.chunking.child_size;
+        assert_eq!(
+            value.validate().unwrap_err().code,
+            "knowledge.invalid_parent_child"
+        );
+    }
+
+    #[test]
+    fn questions_require_llm_and_separators_are_whitelisted() {
+        let mut value = KnowledgeSettings::default();
+        value.chunking.generate_questions = true;
+        assert_eq!(value.validate().unwrap_err().code, "knowledge.llm_required");
+        value.models.llm_model_id = Some(uuid::Uuid::new_v4().to_string());
+        value.chunking.question_count = 11;
+        assert_eq!(
+            value.validate().unwrap_err().code,
+            "knowledge.invalid_questions"
+        );
+        value.chunking.question_count = 10;
+        value.chunking.separators = vec!["x".into()];
+        assert_eq!(
+            value.validate().unwrap_err().code,
+            "knowledge.invalid_separators"
+        );
+        value.chunking.separators = vec!["。".into(), "。".into()];
+        assert!(value.validate().is_err());
+    }
+
+    #[test]
+    fn parser_mapping_rejects_unknown_duplicate_or_unsupported_types() {
+        let mut value = KnowledgeSettings::default();
+        value.parsing.rules[0].engine = ParserEngineKind::MinerU;
+        assert_eq!(
+            value.validate().unwrap_err().code,
+            "knowledge.unsupported_parser"
+        );
+        value.parsing.rules[0].engine = ParserEngineKind::MarkItDown;
+        value.parsing.rules[0].file_type = "unknown".into();
+        assert_eq!(
+            value.validate().unwrap_err().code,
+            "knowledge.invalid_parser_rules"
+        );
+        assert!(
+            serde_json::from_value::<KnowledgeSettingsPatch>(serde_json::json!({
+                "section": "chunking", "value": {"unknown": true}
+            }))
+            .is_err()
+        );
+    }
+}

@@ -10,6 +10,8 @@ import { ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, Dro
 import { commands, type KnowledgeBase, type SaveKnowledgeBaseRequest } from "../../lib/ipc/bindings";
 import { KnowledgeBaseForm } from "./KnowledgeBaseForm";
 import { KnowledgeCover } from "./KnowledgeCover";
+import { KnowledgeConfiguration } from "./KnowledgeConfiguration";
+import { knowledgeSections, type KnowledgeSection } from "./knowledge-settings";
 import { commandData, knowledgeErrorMessage } from "./ipc";
 import { filterKnowledgeBases, knowledgePageSize } from "./knowledge-model";
 import "./knowledge.css";
@@ -40,6 +42,10 @@ export function KnowledgeLibraryPage() {
   const [deleteTarget, setDeleteTarget] = useState<KnowledgeBase | null>(null);
   const [dirty, setDirty] = useState(false);
   const [confirmBack, setConfirmBack] = useState(false);
+  const [section, setSection] = useState<KnowledgeSection>("general");
+  const [nextSection, setNextSection] = useState<KnowledgeSection | null>(null);
+  const [configPending, setConfigPending] = useState(false);
+  const sectionMeta = knowledgeSections.find((entry) => entry.id === section)!;
   const filtered = useMemo(() => filterKnowledgeBases(bases, deferredSearch, filter === "favorites"), [bases, deferredSearch, filter]);
   const pages = Math.max(1, Math.ceil(filtered.length / knowledgePageSize));
   const safePage = Math.min(page, pages - 1);
@@ -62,7 +68,7 @@ export function KnowledgeLibraryPage() {
         if (result) next.push(result);
         return next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
       });
-      if (action.kind === "create") { setCreating(false); setSelectedId(result!.id); setDirty(false); }
+      if (action.kind === "create") { setCreating(false); setSection("general"); setSelectedId(result!.id); setDirty(false); }
       if (action.kind === "update") setDirty(false);
       if (action.kind === "rename") setRenameTarget(null);
       if (action.kind === "delete") {
@@ -76,10 +82,14 @@ export function KnowledgeLibraryPage() {
     },
     onError: (error) => toast.error("知识库操作失败", { description: knowledgeErrorMessage(error) }),
   });
-  const pending = mutation.isPending;
+  const pending = mutation.isPending || configPending;
 
-  function open(base: KnowledgeBase) { setDirty(false); setSelectedId(base.id); }
-  function back() { if (dirty) setConfirmBack(true); else setSelectedId(null); }
+  function open(base: KnowledgeBase) { setDirty(false); setSection("general"); setSelectedId(base.id); }
+  function navigateSection(value: KnowledgeSection) {
+    if (value === section || pending) return;
+    if (dirty) { setNextSection(value); setConfirmBack(true); } else { setDirty(false); setSection(value); }
+  }
+  function back() { setNextSection(null); if (dirty) setConfirmBack(true); else setSelectedId(null); }
   // Event handlers consume rejections; mutation state and Toast own the feedback.
   async function run(action: Mutation) { try { await mutation.mutateAsync(action); } catch { /* shown by onError */ } }
 
@@ -92,21 +102,24 @@ export function KnowledgeLibraryPage() {
             <strong className="knowledge-navigation-title" title={selected.name}>{selected.name}</strong>
             <div className="knowledge-navigation-group">
               <span>基础</span>
-              <Button className="settings-action knowledge-navigation-item is-active" aria-label="基本信息，当前页面"><Info size={15} aria-hidden="true" />基本信息</Button>
-              <Button className="settings-action knowledge-navigation-item" disabled title="此配置暂未开放"><SlidersHorizontal size={15} aria-hidden="true" />模型配置</Button>
-              <Button className="settings-action knowledge-navigation-item" disabled title="此配置暂未开放"><Database size={15} aria-hidden="true" />向量存储</Button>
+              {knowledgeSections.slice(0, 3).map((entry, index) => {
+                const Icon = [Info, SlidersHorizontal, Database][index]!;
+                return <Button key={entry.id} className={`settings-action knowledge-navigation-item${section === entry.id ? " is-active" : ""}`} disabled={pending} aria-label={`${entry.label}${section === entry.id ? "，当前页面" : ""}`} onClick={() => navigateSection(entry.id)}><Icon size={15} aria-hidden="true" />{entry.label}</Button>;
+              })}
             </div>
             <div className="knowledge-navigation-group">
               <span>索引与解析</span>
-              <Button className="settings-action knowledge-navigation-item" disabled title="此配置暂未开放"><FileScan size={15} aria-hidden="true" />解析引擎</Button>
-              <Button className="settings-action knowledge-navigation-item" disabled title="此配置暂未开放"><Layers size={15} aria-hidden="true" />分块设置</Button>
+              {knowledgeSections.slice(3).map((entry, index) => {
+                const Icon = [FileScan, Layers][index]!;
+                return <Button key={entry.id} className={`settings-action knowledge-navigation-item${section === entry.id ? " is-active" : ""}`} disabled={pending} aria-label={`${entry.label}${section === entry.id ? "，当前页面" : ""}`} onClick={() => navigateSection(entry.id)}><Icon size={15} aria-hidden="true" />{entry.label}</Button>;
+              })}
             </div>
           </aside>
           <div className="knowledge-detail-content">
-            <header className="knowledge-detail-header"><div><h2>基本信息</h2><p>设置知识库名称、描述与封面。</p></div>
+            <header className="knowledge-detail-header"><div><h2>{sectionMeta.label}</h2><p>{sectionMeta.description}</p></div>
               <Button className="settings-action settings-action--delete" disabled={pending} onClick={() => setDeleteTarget(selected)}><Trash2 size={15} aria-hidden="true" />删除知识库</Button>
             </header>
-            <KnowledgeBaseForm key={`${selected.id}:${selected.updatedAt}`} base={selected} pending={pending} onDirtyChange={setDirty} onSave={async (value) => { await mutation.mutateAsync({ kind: "update", value }); }} />
+            {section === "general" ? <KnowledgeBaseForm key={`${selected.id}:${selected.updatedAt}`} base={selected} pending={pending} onDirtyChange={setDirty} onSave={async (value) => { await mutation.mutateAsync({ kind: "update", value }); }} /> : <KnowledgeConfiguration key={`${selected.id}:${section}`} id={selected.id} section={section} onDirtyChange={setDirty} onPendingChange={setConfigPending} />}
             <dl className="knowledge-dates"><dt>创建时间</dt><dd>{new Date(selected.createdAt).toLocaleString()}</dd><dt>更新时间</dt><dd>{new Date(selected.updatedAt).toLocaleString()}</dd></dl>
           </div>
         </div>
@@ -168,7 +181,7 @@ export function KnowledgeLibraryPage() {
         </Dialog.Content></Dialog.Portal>
       </Dialog.Root>
       <ConfirmDialog open={deleteTarget !== null} title="删除知识库？" description={`将删除“${deleteTarget?.name ?? ""}”及其封面，此操作无法撤销。`} pending={pending} contentClassName="workspace-dialog" onOpenChange={(value) => { if (!value) setDeleteTarget(null); }} onConfirm={async () => { if (deleteTarget && !pending) await run({ kind: "delete", id: deleteTarget.id }); }} />
-      <ConfirmDialog open={confirmBack} title="放弃未保存的更改？" description="返回列表会丢弃本次基本信息修改。" confirmLabel="放弃更改" onOpenChange={setConfirmBack} onConfirm={() => { setDirty(false); setSelectedId(null); setConfirmBack(false); }} />
+      <ConfirmDialog open={confirmBack} title="放弃未保存的更改？" description="离开当前页面会丢弃本次未保存的修改。" confirmLabel="放弃更改" onOpenChange={setConfirmBack} onConfirm={() => { setDirty(false); if (nextSection) setSection(nextSection); else setSelectedId(null); setNextSection(null); setConfirmBack(false); }} />
     </section>
   );
 }

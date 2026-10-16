@@ -6,6 +6,7 @@ use crate::infrastructure::database::Persistence;
 use crate::modules::knowledge::domain::{
     KnowledgeBase, KnowledgeCoverKind, MAX_KNOWLEDGE_BASES, ValidatedKnowledgeInput,
 };
+use crate::modules::knowledge::settings::{KnowledgeSettings, KnowledgeSettingsPatch};
 
 #[derive(Clone)]
 pub struct KnowledgeRepository {
@@ -136,6 +137,70 @@ impl KnowledgeRepository {
             .await
             .app_error("knowledge.write_failed", "无法删除知识库")?;
         Ok(())
+    }
+
+    pub async fn get_settings(&self, id: &str) -> AppResult<KnowledgeSettings> {
+        self.get(id).await?;
+        let json: Option<String> = sqlx::query_scalar(
+            "SELECT settings_json FROM knowledge_base_settings WHERE knowledge_base_id = ?",
+        )
+        .bind(id)
+        .fetch_optional(self.pool()?)
+        .await
+        .app_error("knowledge.read_failed", "无法读取知识库配置")?;
+        match json {
+            Some(json) => {
+                let settings: KnowledgeSettings = serde_json::from_str(&json)
+                    .app_error("knowledge.invalid_stored_settings", "知识库配置无效")?;
+                settings.validate()?;
+                Ok(settings)
+            }
+            None => Ok(KnowledgeSettings::default()),
+        }
+    }
+
+    pub async fn save_settings(
+        &self,
+        id: &str,
+        patch: KnowledgeSettingsPatch,
+    ) -> AppResult<KnowledgeSettings> {
+        // Acquire the write lock before reading to merge independent sections without lost updates.
+        let mut tx = self
+            .pool()?
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .app_error("knowledge.write_failed", "无法保存知识库配置")?;
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM knowledge_bases WHERE id = ?)")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await
+                .app_error("knowledge.read_failed", "无法读取知识库")?;
+        if !exists {
+            return Err(not_found());
+        }
+        let json: Option<String> = sqlx::query_scalar(
+            "SELECT settings_json FROM knowledge_base_settings WHERE knowledge_base_id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .app_error("knowledge.read_failed", "无法读取知识库配置")?;
+        let mut settings = match json {
+            Some(json) => serde_json::from_str::<KnowledgeSettings>(&json)
+                .app_error("knowledge.invalid_stored_settings", "知识库配置无效")?,
+            None => KnowledgeSettings::default(),
+        };
+        settings.apply(patch);
+        settings.validate()?;
+        let json = serde_json::to_string(&settings)
+            .app_error("knowledge.write_failed", "无法编码知识库配置")?;
+        sqlx::query("INSERT INTO knowledge_base_settings (knowledge_base_id, schema_version, settings_json, updated_at) VALUES (?, 1, ?, ?) ON CONFLICT(knowledge_base_id) DO UPDATE SET settings_json = excluded.settings_json, updated_at = excluded.updated_at")
+            .bind(id).bind(json).bind(Utc::now().to_rfc3339()).execute(&mut *tx).await.app_error("knowledge.write_failed", "无法保存知识库配置")?;
+        tx.commit()
+            .await
+            .app_error("knowledge.write_failed", "无法提交知识库配置")?;
+        Ok(settings)
     }
 }
 
@@ -299,6 +364,91 @@ mod tests {
         assert_eq!(list[0].cover_kind, KnowledgeCoverKind::Local);
         assert!(list[0].cover_url.is_none());
         assert_eq!(repo.read_cover(&id).await.unwrap().as_deref(), Some(cover));
+        repo.pool().unwrap().close().await;
+    }
+    #[tokio::test]
+    async fn settings_merge_isolate_reopen_and_rollback_invalid_changes() {
+        use crate::modules::knowledge::settings::{
+            KnowledgeChunkSettings, KnowledgeModelSettings, KnowledgeSettingsPatch,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.sqlite");
+        let repo = repository(&path).await;
+        let first = uuid::Uuid::new_v4().to_string();
+        let second = uuid::Uuid::new_v4().to_string();
+        repo.create(input(&first, "第一库", None)).await.unwrap();
+        repo.create(input(&second, "第二库", None)).await.unwrap();
+        let models = KnowledgeSettingsPatch::Models(KnowledgeModelSettings {
+            embedding_batch_size: 64,
+            ..Default::default()
+        });
+        let chunks = KnowledgeSettingsPatch::Chunking(KnowledgeChunkSettings {
+            chunk_size: 1000,
+            overlap: 120,
+            ..Default::default()
+        });
+        let (a, b) = tokio::join!(
+            repo.save_settings(&first, models),
+            repo.save_settings(&first, chunks)
+        );
+        a.unwrap();
+        b.unwrap();
+        let saved = repo.get_settings(&first).await.unwrap();
+        assert_eq!(saved.models.embedding_batch_size, 64);
+        assert_eq!(saved.chunking.chunk_size, 1000);
+        assert_eq!(
+            repo.get_settings(&second)
+                .await
+                .unwrap()
+                .chunking
+                .chunk_size,
+            512
+        );
+        let invalid = KnowledgeSettingsPatch::Chunking(KnowledgeChunkSettings {
+            overlap: 999,
+            ..Default::default()
+        });
+        assert!(repo.save_settings(&first, invalid).await.is_err());
+        assert_eq!(
+            repo.get_settings(&first).await.unwrap().chunking.chunk_size,
+            1000
+        );
+        repo.pool().unwrap().close().await;
+        let reopened = repository(&path).await;
+        assert_eq!(reopened.get_settings(&first).await.unwrap(), saved);
+        reopened.delete(&first).await.unwrap();
+        assert_eq!(
+            reopened.get_settings(&first).await.unwrap_err().code,
+            "knowledge.not_found"
+        );
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM knowledge_base_settings WHERE knowledge_base_id = ?",
+        )
+        .bind(&first)
+        .fetch_one(reopened.pool().unwrap())
+        .await
+        .unwrap();
+        assert_eq!(count, 0);
+        reopened.pool().unwrap().close().await;
+    }
+
+    #[tokio::test]
+    async fn large_cover_is_saved_without_the_old_size_limit() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repository(&dir.path().join("cover.sqlite")).await;
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut bytes = vec![0_u8; 1024 * 1024];
+        bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        let cover = format!("data:image/png;base64,{}", STANDARD.encode(bytes));
+        repo.create(input(&id, "大封面", Some(&cover)))
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.read_cover(&id).await.unwrap().as_deref(),
+            Some(cover.as_str())
+        );
+        assert!(repo.list().await.unwrap()[0].cover_url.is_none());
         repo.pool().unwrap().close().await;
     }
 }

@@ -166,6 +166,8 @@ export const commands = {
 	openEverythingDownloadPage: () => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_everything_download_page")),
 	searchEverythingFiles: (request: SearchEverythingFilesRequest) => typedError<FileSearchResponse, AppErrorDto>(__TAURI_INVOKE("search_everything_files", { request })),
 	readFilePreview: (request: ReadFilePreviewRequest) => typedError<FilePreview, AppErrorDto>(__TAURI_INVOKE("read_file_preview", { request })),
+	getKnowledgeBaseSettings: (request: KnowledgeBaseIdRequest) => typedError<KnowledgeSettings, AppErrorDto>(__TAURI_INVOKE("get_knowledge_base_settings", { request })),
+	saveKnowledgeBaseSettings: (request: SaveKnowledgeSettingsRequest) => typedError<KnowledgeSettings, AppErrorDto>(__TAURI_INVOKE("save_knowledge_base_settings", { request })),
 	listKnowledgeBases: () => typedError<KnowledgeBase[], AppErrorDto>(__TAURI_INVOKE("list_knowledge_bases")),
 	createKnowledgeBase: (request: SaveKnowledgeBaseRequest) => typedError<KnowledgeBase, AppErrorDto>(__TAURI_INVOKE("create_knowledge_base", { request })),
 	updateKnowledgeBase: (request: SaveKnowledgeBaseRequest) => typedError<KnowledgeBase, AppErrorDto>(__TAURI_INVOKE("update_knowledge_base", { request })),
@@ -1081,7 +1083,55 @@ export type KnowledgeBaseIdRequest = {
 	knowledgeBaseId: string,
 };
 
+export type KnowledgeChunkSettings = {
+	strategy: KnowledgeChunkStrategy,
+	chunkSize: number,
+	overlap: number,
+	separators: string[],
+	parentChild: boolean,
+	parentSize: number,
+	childSize: number,
+	generateQuestions: boolean,
+	questionCount: number,
+	questionRequirements: string,
+};
+
+export type KnowledgeChunkStrategy = "auto" | "heading" | "structure" | "length";
+
 export type KnowledgeCoverKind = "none" | "remote" | "local";
+
+export type KnowledgeModelSettings = {
+	llmModelId: string | null,
+	embeddingModelId: string | null,
+	rerankModelId: string | null,
+	embeddingDimensions: number | null,
+	embeddingBatchSize: number,
+};
+
+export type KnowledgeParserRule = {
+	fileType: string,
+	engine: ParserEngineKind,
+};
+
+export type KnowledgeParsingSettings = {
+	rules: KnowledgeParserRule[],
+};
+
+export type KnowledgeSettings = {
+	schemaVersion: number,
+	models: KnowledgeModelSettings,
+	storage: KnowledgeStorageSettings,
+	parsing: KnowledgeParsingSettings,
+	chunking: KnowledgeChunkSettings,
+};
+
+export type KnowledgeSettingsPatch = { section: "models"; value: KnowledgeModelSettings } | { section: "storage"; value: KnowledgeStorageSettings } | { section: "parsing"; value: KnowledgeParsingSettings } | { section: "chunking"; value: KnowledgeChunkSettings };
+
+export type KnowledgeStorageSettings = {
+	engine: VectorDatabaseEngine | null,
+	dimensions: number | null,
+	connectionUpdatedAt: string | null,
+};
 
 export type ListAiChatConversationsRequest = {
 	cursor: AiChatConversationCursor | null,
@@ -2017,6 +2067,11 @@ export type SaveKnowledgeBaseRequest = {
 	description: string,
 	/**  None preserves an existing cover; an empty string removes it. */
 	cover: string | null,
+};
+
+export type SaveKnowledgeSettingsRequest = {
+	knowledgeBaseId: string,
+	patch: KnowledgeSettingsPatch,
 };
 
 export type SaveMarkItDownConfigRequest = {

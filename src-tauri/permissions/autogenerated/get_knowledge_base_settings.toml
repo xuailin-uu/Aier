@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-knowledge-base-settings"
+description = "Enables the get_knowledge_base_settings command without any pre-configured scope."
+commands.allow = ["get_knowledge_base_settings"]
+
+[[permission]]
+identifier = "deny-get-knowledge-base-settings"
+description = "Denies the get_knowledge_base_settings command without any pre-configured scope."
+commands.deny = ["get_knowledge_base_settings"]
