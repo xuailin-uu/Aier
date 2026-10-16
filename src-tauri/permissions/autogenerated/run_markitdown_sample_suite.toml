@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-run-markitdown-sample-suite"
+description = "Enables the run_markitdown_sample_suite command without any pre-configured scope."
+commands.allow = ["run_markitdown_sample_suite"]
+
+[[permission]]
+identifier = "deny-run-markitdown-sample-suite"
+description = "Denies the run_markitdown_sample_suite command without any pre-configured scope."
+commands.deny = ["run_markitdown_sample_suite"]

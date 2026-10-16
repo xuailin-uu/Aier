@@ -61,6 +61,12 @@ const VectorDatabaseSettingsPage = lazy(() =>
   })),
 );
 
+const ParserEngineSettingsPage = lazy(() =>
+  import("../features/ai-settings").then((module) => ({
+    default: module.ParserEngineSettingsPage,
+  })),
+);
+
 function SettingsRouteFallback() {
   return <div className="route-loading">正在加载设置…</div>;
 }
@@ -164,6 +170,14 @@ export function App() {
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
                   <VectorDatabaseSettingsPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="ai/parser-engines"
+              element={
+                <Suspense fallback={<SettingsRouteFallback />}>
+                  <ParserEngineSettingsPage />
                 </Suspense>
               }
             />

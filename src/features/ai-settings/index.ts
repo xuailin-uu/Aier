@@ -5,6 +5,7 @@ export { AiEntityIcon, AiIconName } from "./AiEntityIcon";
 export { WebSearchSettingsPage } from "./WebSearchSettingsPage";
 export { TranslationSettingsPage } from "./TranslationSettingsPage";
 export { VectorDatabaseSettingsPage } from "./VectorDatabaseSettingsPage";
+export { ParserEngineSettingsPage } from "./ParserEngineSettingsPage";
 export { McpMarketPage } from "./McpMarketPage";
 export { McpPluginsPage } from "./McpPluginsPage";
 export { McpPicker } from "./McpPicker";

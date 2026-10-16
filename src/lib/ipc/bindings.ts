@@ -229,6 +229,12 @@ export const commands = {
 	updateWebSearchPreferences: (request: UpdateWebSearchPreferencesRequest) => typedError<WebSearchSettings, AppErrorDto>(__TAURI_INVOKE("update_web_search_preferences", { request })),
 	updateFirecrawlConfig: (request: UpdateFirecrawlConfigRequest) => typedError<WebSearchSettings, AppErrorDto>(__TAURI_INVOKE("update_firecrawl_config", { request })),
 	testFirecrawl: () => typedError<FirecrawlTestResult, AppErrorDto>(__TAURI_INVOKE("test_firecrawl")),
+	getParserEngineSettings: () => typedError<ParserEngineSettings, AppErrorDto>(__TAURI_INVOKE("get_parser_engine_settings")),
+	saveMarkitdownConfig: (request: SaveMarkItDownConfigRequest) => typedError<MarkItDownSettings, AppErrorDto>(__TAURI_INVOKE("save_markitdown_config", { request })),
+	saveMineruConfig: (request: SaveMinerUConfigRequest) => typedError<MinerUSettings, AppErrorDto>(__TAURI_INVOKE("save_mineru_config", { request })),
+	testMarkitdown: (request: TestMarkItDownRequest) => typedError<ParserEngineTestResult, AppErrorDto>(__TAURI_INVOKE("test_markitdown", { request })),
+	testMineruConnection: (request: TestMinerURequest) => typedError<ParserEngineTestResult, AppErrorDto>(__TAURI_INVOKE("test_mineru_connection", { request })),
+	runMarkitdownSampleSuite: (request: RunMarkItDownSamplesRequest) => typedError<MarkItDownSampleSuiteResult, AppErrorDto>(__TAURI_INVOKE("run_markitdown_sample_suite", { request })),
 	getVectorDatabaseSettings: () => typedError<VectorDatabaseSettings, AppErrorDto>(__TAURI_INVOKE("get_vector_database_settings")),
 	saveVectorDatabaseConfig: (request: SaveVectorDatabaseConfigRequest) => typedError<VectorDatabaseConfig, AppErrorDto>(__TAURI_INVOKE("save_vector_database_config", { request })),
 	testVectorDatabaseConnection: (request: TestVectorDatabaseConnectionRequest) => typedError<VectorDatabaseTestResult, AppErrorDto>(__TAURI_INVOKE("test_vector_database_connection", { request })),
@@ -1108,6 +1114,34 @@ export type ManualMcpInstallRequest = {
 	config: ManualMcpInstallConfig,
 };
 
+export type MarkItDownConfig = {
+	executablePath: string,
+	timeoutSeconds: number,
+};
+
+export type MarkItDownSampleResult = {
+	fileName: string,
+	format: string,
+	success: boolean,
+	latencyMs: number,
+	outputPath: string | null,
+	preview: string | null,
+	message: string,
+};
+
+export type MarkItDownSampleSuiteResult = {
+	outputDirectory: string,
+	succeeded: number,
+	failed: number,
+	results: MarkItDownSampleResult[],
+};
+
+export type MarkItDownSettings = {
+	config: MarkItDownConfig,
+	test: ParserEngineTestSnapshot,
+	updatedAt: string,
+};
+
 export type McpCapabilityItem = {
 	name: string,
 	description: string | null,
@@ -1432,6 +1466,25 @@ export type McpPluginUninstallPreview = {
 
 export type McpTransportKind = "streamableHttp" | "legacySse" | "stdio";
 
+export type MinerUConfig = {
+	mode: MinerUInvocationMode,
+	executablePath: string,
+	apiBaseUrl: string,
+	tier: MinerUTier,
+	timeoutSeconds: number,
+};
+
+export type MinerUInvocationMode = "local" | "api";
+
+export type MinerUSettings = {
+	config: MinerUConfig,
+	hasApiKey: boolean,
+	test: ParserEngineTestSnapshot,
+	updatedAt: string,
+};
+
+export type MinerUTier = "flash" | "basic" | "standard" | "advanced";
+
 export type MoveAiChatConversationRequest = {
 	conversationId: string,
 	groupId: string | null,
@@ -1547,6 +1600,36 @@ export type OpenFileManagerScopeRequest = {
 export type OpenLocalServiceRequest = {
 	rowId: string,
 };
+
+export type ParserEngineKind = "markitdown" | "mineru";
+
+export type ParserEngineSettings = {
+	markItDown: MarkItDownSettings,
+	minerU: MinerUSettings,
+};
+
+export type ParserEngineTestResult = {
+	engine: ParserEngineKind,
+	status: ParserEngineTestStatus,
+	latencyMs: number,
+	testedAt: string,
+	code: string,
+	message: string,
+	details: string | null,
+};
+
+export type ParserEngineTestSnapshot = {
+	status: ParserEngineTestStatus,
+	lastTestedAt: string | null,
+	lastLatencyMs: number | null,
+	lastResultCode: string | null,
+	lastResultMessage: string | null,
+	lastResultDetails: string | null,
+};
+
+export type ParserEngineTestStatus = "untested" | "healthy" | "failed";
+
+export type ParserSecretChange = { type: "unchanged" } | { type: "replace"; value: string } | { type: "clear" };
 
 export type PortConflict = {
 	groupId: string,
@@ -1874,6 +1957,10 @@ export type RevealedVectorDatabaseSecret = {
 	secret: string,
 };
 
+export type RunMarkItDownSamplesRequest = {
+	config: MarkItDownConfig,
+};
+
 export type RunNetworkLatencyTestsRequest = {
 	siteId?: string | null,
 };
@@ -1892,6 +1979,15 @@ export type SaveEnvironmentVariableRequest = {
 	value: string,
 	valueKind: EnvironmentValueKind,
 	pathEntries: string[] | null,
+};
+
+export type SaveMarkItDownConfigRequest = {
+	config: MarkItDownConfig,
+};
+
+export type SaveMinerUConfigRequest = {
+	config: MinerUConfig,
+	apiKeyChange: ParserSecretChange,
 };
 
 export type SaveNetworkLatencySiteRequest = {
@@ -2232,6 +2328,15 @@ export type TerminalWorkspaceSnapshot = {
 	activeTabId: string,
 	fileTreeWidth: number,
 	tabs: TerminalTabSnapshot[],
+};
+
+export type TestMarkItDownRequest = {
+	config: MarkItDownConfig,
+};
+
+export type TestMinerURequest = {
+	config: MinerUConfig,
+	apiKeyChange: ParserSecretChange,
 };
 
 export type TestTerminalConnectionRequest = {

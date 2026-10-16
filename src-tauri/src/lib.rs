@@ -71,6 +71,10 @@ use commands::network::{
     list_saved_wifi_profiles, run_network_latency_tests, run_network_speed_tests,
     save_network_latency_site, save_network_speed_site, show_saved_wifi_password,
 };
+use commands::parser_engines::{
+    get_parser_engine_settings, run_markitdown_sample_suite, save_markitdown_config,
+    save_mineru_config, test_markitdown, test_mineru_connection,
+};
 use commands::port_processes::{
     list_port_processes, open_local_service, preview_process_stop, set_port_development_marker,
     stop_process,
@@ -305,6 +309,12 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             update_web_search_preferences,
             update_firecrawl_config,
             test_firecrawl,
+            get_parser_engine_settings,
+            save_markitdown_config,
+            save_mineru_config,
+            test_markitdown,
+            test_mineru_connection,
+            run_markitdown_sample_suite,
             get_vector_database_settings,
             save_vector_database_config,
             test_vector_database_connection,

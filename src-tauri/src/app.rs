@@ -11,6 +11,7 @@ use crate::infrastructure::ai_repository::AiRepository;
 use crate::infrastructure::database::Persistence;
 use crate::infrastructure::mcp_plugin_repository::McpPluginRepository;
 use crate::infrastructure::network_site_repository::NetworkSiteRepository;
+use crate::infrastructure::parser_engine_repository::ParserEngineRepository;
 use crate::infrastructure::port_marker_repository::PortMarkerRepository;
 use crate::infrastructure::prompt_repository::PromptRepository;
 use crate::infrastructure::quick_draft_repository::QuickDraftRepository;
@@ -25,6 +26,7 @@ use crate::modules::environment_variables::EnvironmentVariableService;
 use crate::modules::everything::EverythingSearchService;
 use crate::modules::file_browser::FileBrowserService;
 use crate::modules::network::NetworkService;
+use crate::modules::parser_engines::ParserEngineService;
 use crate::modules::port_processes::PortProcessService;
 use crate::modules::prompts::PromptService;
 use crate::modules::quick_drafts::QuickDraftService;
@@ -65,6 +67,7 @@ pub struct AppState {
     pub everything: EverythingSearchService,
     pub environment_variables: EnvironmentVariableService,
     pub network: NetworkService,
+    pub parser_engines: Arc<ParserEngineService>,
     pub prompts: PromptService,
     pub quick_drafts: QuickDraftService,
     pub port_processes: PortProcessService,
@@ -112,6 +115,11 @@ impl AppState {
         let vector_databases = Arc::new(VectorDatabaseService::new(
             VectorDatabaseRepository::from_persistence(&persistence),
         )?);
+        let parser_engines = Arc::new(ParserEngineService::new(
+            ParserEngineRepository::from_persistence(&persistence),
+            app_data,
+            blocking_slots.clone(),
+        )?);
         let mcp_plugins = crate::modules::mcp_plugins::McpPluginService::new(
             McpPluginRepository::from_persistence(&persistence, blocking_slots.clone()),
             tasks.clone(),
@@ -151,6 +159,7 @@ impl AppState {
             everything,
             environment_variables,
             network,
+            parser_engines,
             prompts,
             quick_drafts,
             port_processes,

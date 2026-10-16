@@ -183,4 +183,10 @@ permissions = [
   "allow-update-web-search-preferences",
   "allow-update-firecrawl-config",
   "allow-test-firecrawl",
+  "allow-get-parser-engine-settings",
+  "allow-save-markitdown-config",
+  "allow-save-mineru-config",
+  "allow-test-markitdown",
+  "allow-test-mineru-connection",
+  "allow-run-markitdown-sample-suite",
 ]

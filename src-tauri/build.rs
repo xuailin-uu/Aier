@@ -179,6 +179,12 @@ fn main() {
         "update_web_search_preferences",
         "update_firecrawl_config",
         "test_firecrawl",
+        "get_parser_engine_settings",
+        "save_markitdown_config",
+        "save_mineru_config",
+        "test_markitdown",
+        "test_mineru_connection",
+        "run_markitdown_sample_suite",
     ];
 
     let attributes = tauri_build::Attributes::new()

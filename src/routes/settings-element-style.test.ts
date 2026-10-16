@@ -27,6 +27,10 @@ const translationSource = readFileSync(
   new URL("../features/ai-settings/TranslationSettingsPage.tsx", import.meta.url),
   "utf8",
 );
+const parserEngineSource = readFileSync(
+  new URL("../features/ai-settings/ParserEngineSettingsPage.tsx", import.meta.url),
+  "utf8",
+);
 const sonnerSource = readFileSync(
   new URL("../components/ui/Sonner.tsx", import.meta.url),
   "utf8",
@@ -81,6 +85,9 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(modelsSource).toContain("ElementButton as Button");
     expect(webSearchSource).toContain("ElementButton as Button");
     expect(webSearchSource).toContain("ElementCard as Card");
+    expect(parserEngineSource).toContain("ElementButton as Button");
+    expect(parserEngineSource).toContain("ElementCard as Card");
+    expect(parserEngineSource).toContain("ElementRadio as Radio");
     expect(elementAdapterSource).toContain("src/button/Button.js");
     expect(elementAdapterSource).toContain("src/card/Card.js");
     expect(elementAdapterSource).toContain("src/radio/Radio.js");
@@ -119,6 +126,22 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(appStyles).toContain(".ai-general-settings__card");
   });
 
+  it("解析引擎设置使用懒加载路由并覆盖 MarkItDown 与 MinerU 双模式", () => {
+    expect(settingsSource).toContain('label: "解析引擎"');
+    expect(settingsSource).toContain('path: "/settings/ai/parser-engines"');
+    expect(appSource).toContain("const ParserEngineSettingsPage = lazy");
+    expect(appSource).toContain('path="ai/parser-engines"');
+    expect(parserEngineSource).toContain("commands.getParserEngineSettings");
+    expect(parserEngineSource).toContain("commands.saveMarkitdownConfig");
+    expect(parserEngineSource).toContain("commands.testMarkitdown");
+    expect(parserEngineSource).toContain("commands.runMarkitdownSampleSuite");
+    expect(parserEngineSource).toContain("commands.saveMineruConfig");
+    expect(parserEngineSource).toContain("commands.testMineruConnection");
+    expect(parserEngineSource).toContain('type="password"');
+    expect(parserEngineSource).toContain("Windows DPAPI");
+    expect(appStyles).toContain(".parser-engine-settings__content");
+  });
+
   it("联网搜索设置覆盖加载、错误、密钥保护、测试和范围边界", () => {
     expect(webSearchSource).toContain("settingsQuery.isLoading");
     expect(webSearchSource).toContain("settingsQuery.isError");
@@ -149,6 +172,7 @@ describe("设置页 Element 组件与视觉规范", () => {
       modelsSource,
       webSearchSource,
       translationSource,
+      parserEngineSource,
     ]) {
       expect(source).toContain("showSaveSuccessToast");
     }
