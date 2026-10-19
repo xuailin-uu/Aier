@@ -148,6 +148,7 @@ fn main() {
         "save_knowledge_base_settings",
         "list_knowledge_bases",
         "create_knowledge_base",
+        "duplicate_knowledge_base",
         "update_knowledge_base",
         "rename_knowledge_base",
         "set_knowledge_base_favorite",

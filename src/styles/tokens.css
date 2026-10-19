@@ -47,7 +47,7 @@
   --test-action-background: color-mix(in oklab, var(--success) 12%, var(--card));
   --test-action-foreground: var(--success);
   --favorite-action-background: color-mix(in oklab, var(--warning) 18%, var(--card));
-  --favorite-action-foreground: color-mix(in oklab, var(--warning) 72%, var(--warning-foreground));
+  --favorite-action-foreground: #ffd700;
   --model-tag-surface: var(--card);
   --model-tag-contrast-base: #000000;
   --copy-action-background: var(--secondary);
@@ -222,7 +222,7 @@
   --test-action-background: color-mix(in oklab, var(--success) 18%, var(--card));
   --test-action-foreground: color-mix(in oklab, var(--success) 76%, var(--foreground));
   --favorite-action-background: color-mix(in oklab, var(--warning) 18%, var(--card));
-  --favorite-action-foreground: color-mix(in oklab, var(--warning) 82%, var(--foreground));
+  --favorite-action-foreground: #ffd700;
   --model-tag-surface: var(--card);
   --model-tag-contrast-base: var(--foreground);
   --copy-action-background: var(--secondary);
@@ -305,3 +305,14 @@
   --control-height: 2rem;
   --table-row-height: 2rem;
 }
+
+:root {
+  --knowledge-card-title-size: calc(var(--text-lg) + 1px);
+  --knowledge-card-title-weight: 700;
+  --knowledge-card-title-gap: 3px;
+  --knowledge-card-actions-background: color-mix(in srgb, var(--card) 55%, transparent);
+  --knowledge-card-background: #eff3f6;
+  --knowledge-cover-black: #000000;
+  --knowledge-cover-white: #ffffff;
+}
+[data-theme="dark"] { --knowledge-card-background: var(--card); }

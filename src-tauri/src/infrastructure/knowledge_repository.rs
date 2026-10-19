@@ -62,6 +62,51 @@ impl KnowledgeRepository {
         }
     }
 
+    pub async fn duplicate(&self, source: &str, target: &str) -> AppResult<KnowledgeBase> {
+        let mut tx = self
+            .pool()?
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .app_error("knowledge.write_failed", "无法创建知识库副本")?;
+        // Validate source before resolving an idempotent retry; never overwrite an existing target.
+        let name: String = sqlx::query_scalar("SELECT name FROM knowledge_bases WHERE id = ?")
+            .bind(source)
+            .fetch_optional(&mut *tx)
+            .await
+            .app_error("knowledge.read_failed", "无法读取知识库")?
+            .ok_or_else(not_found)?;
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM knowledge_bases WHERE id = ?)")
+                .bind(target)
+                .fetch_one(&mut *tx)
+                .await
+                .app_error("knowledge.read_failed", "无法读取知识库")?;
+        if !exists {
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_bases")
+                .fetch_one(&mut *tx)
+                .await
+                .app_error("knowledge.read_failed", "无法读取知识库")?;
+            if count >= MAX_KNOWLEDGE_BASES {
+                return Err(AppErrorDto::new(
+                    "knowledge.limit_reached",
+                    "最多创建 256 个知识库",
+                ));
+            }
+            let copy_name = format!("{}（副本）", name.chars().take(116).collect::<String>());
+            let now = Utc::now().to_rfc3339();
+            sqlx::query("INSERT INTO knowledge_bases (id, name, description, cover_kind, cover_value, created_at, updated_at) SELECT ?, ?, description, cover_kind, cover_value, ?, ? FROM knowledge_bases WHERE id = ?")
+                .bind(target).bind(copy_name).bind(&now).bind(&now).bind(source)
+                .execute(&mut *tx).await.app_error("knowledge.write_failed", "无法创建知识库副本")?;
+            sqlx::query("INSERT INTO knowledge_base_settings (knowledge_base_id, schema_version, settings_json, updated_at) SELECT ?, schema_version, settings_json, ? FROM knowledge_base_settings WHERE knowledge_base_id = ?")
+                .bind(target).bind(&now).bind(source).execute(&mut *tx).await
+                .app_error("knowledge.write_failed", "无法复制知识库配置")?;
+        }
+        tx.commit()
+            .await
+            .app_error("knowledge.write_failed", "无法提交知识库副本")?;
+        self.get(target).await
+    }
+
     pub async fn update(&self, input: ValidatedKnowledgeInput) -> AppResult<KnowledgeBase> {
         let has_cover = input.cover.is_some();
         let (kind, value) = input
@@ -259,6 +304,103 @@ mod tests {
             cover: cover.map(str::to_owned),
         })
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn duplicate_copies_cover_settings_and_is_independent_and_idempotent() {
+        use crate::modules::knowledge::settings::{KnowledgeChunkSettings, KnowledgeSettingsPatch};
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repository(&dir.path().join("copies.sqlite")).await;
+        let source = uuid::Uuid::new_v4().to_string();
+        let target = uuid::Uuid::new_v4().to_string();
+        let cover = "data:image/png;base64,iVBORw0KGgo=";
+        repo.create(input(&source, &"名".repeat(120), Some(cover)))
+            .await
+            .unwrap();
+        repo.set_favorite(&source, true).await.unwrap();
+        repo.save_settings(
+            &source,
+            KnowledgeSettingsPatch::Chunking(KnowledgeChunkSettings {
+                chunk_size: 1000,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let copy = repo.duplicate(&source, &target).await.unwrap();
+        assert_eq!(copy.name.chars().count(), 120);
+        assert!(copy.name.ends_with("（副本）"));
+        assert!(!copy.favorite);
+        assert_eq!(
+            repo.read_cover(&target).await.unwrap().as_deref(),
+            Some(cover)
+        );
+        assert_eq!(
+            repo.get_settings(&target)
+                .await
+                .unwrap()
+                .chunking
+                .chunk_size,
+            1000
+        );
+        repo.duplicate(&source, &target).await.unwrap();
+        assert_eq!(repo.list().await.unwrap().len(), 2);
+        repo.delete(&source).await.unwrap();
+        assert_eq!(
+            repo.get_settings(&target)
+                .await
+                .unwrap()
+                .chunking
+                .chunk_size,
+            1000
+        );
+        assert_eq!(
+            repo.duplicate(&source, &uuid::Uuid::new_v4().to_string())
+                .await
+                .unwrap_err()
+                .code,
+            "knowledge.not_found"
+        );
+        repo.pool().unwrap().close().await;
+    }
+
+    #[tokio::test]
+    async fn duplicate_rolls_back_if_settings_copy_fails_and_enforces_capacity() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repository(&dir.path().join("rollback.sqlite")).await;
+        let source = uuid::Uuid::new_v4().to_string();
+        let target = uuid::Uuid::new_v4().to_string();
+        repo.create(input(&source, "原库", None)).await.unwrap();
+        repo.save_settings(
+            &source,
+            crate::modules::knowledge::settings::KnowledgeSettingsPatch::Models(
+                crate::modules::knowledge::settings::KnowledgeSettings::default().models,
+            ),
+        )
+        .await
+        .unwrap();
+        sqlx::query("CREATE TRIGGER reject_copy BEFORE INSERT ON knowledge_base_settings BEGIN SELECT RAISE(ABORT, 'test rollback'); END")
+            .execute(repo.pool().unwrap()).await.unwrap();
+        assert!(repo.duplicate(&source, &target).await.is_err());
+        assert_eq!(repo.list().await.unwrap().len(), 1);
+        sqlx::query("DROP TRIGGER reject_copy")
+            .execute(repo.pool().unwrap())
+            .await
+            .unwrap();
+        for _ in 1..MAX_KNOWLEDGE_BASES {
+            repo.create(input(&uuid::Uuid::new_v4().to_string(), "库", None))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            repo.duplicate(&source, &target).await.unwrap_err().code,
+            "knowledge.limit_reached"
+        );
+        assert_eq!(
+            repo.list().await.unwrap().len(),
+            MAX_KNOWLEDGE_BASES as usize
+        );
+        repo.pool().unwrap().close().await;
     }
 
     #[tokio::test]

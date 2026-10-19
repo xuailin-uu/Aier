@@ -61,6 +61,14 @@ pub struct SetKnowledgeBaseFavoriteRequest {
     pub favorite: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DuplicateKnowledgeBaseRequest {
+    pub knowledge_base_id: String,
+    /// A distinct client UUID keeps retries idempotent.
+    pub copy_id: String,
+}
+
 pub struct ValidatedKnowledgeInput {
     pub id: String,
     pub name: String,

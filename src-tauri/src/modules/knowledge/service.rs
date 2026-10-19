@@ -232,6 +232,21 @@ impl KnowledgeService {
             .await
     }
 
+    pub async fn duplicate(
+        &self,
+        request: super::domain::DuplicateKnowledgeBaseRequest,
+    ) -> AppResult<KnowledgeBase> {
+        let source = validate_id(request.knowledge_base_id)?;
+        let target = validate_id(request.copy_id)?;
+        if source == target {
+            return Err(AppErrorDto::new(
+                "knowledge.invalid_copy_id",
+                "副本标识不能与原知识库相同",
+            ));
+        }
+        self.repository.duplicate(&source, &target).await
+    }
+
     pub async fn update(&self, request: SaveKnowledgeBaseRequest) -> AppResult<KnowledgeBase> {
         self.repository
             .update(self.validate_request(request).await?)

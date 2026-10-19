@@ -5,6 +5,7 @@ permissions = [
   "allow-save-knowledge-base-settings",
   "allow-list-knowledge-bases",
   "allow-create-knowledge-base",
+  "allow-duplicate-knowledge-base",
   "allow-update-knowledge-base",
   "allow-rename-knowledge-base",
   "allow-set-knowledge-base-favorite",

@@ -409,7 +409,7 @@ background
 - 图标按钮为正方形，必须提供可访问名称和 Tooltip。
 - 同一区域只保留一个 Primary。
 - Primary 保持蓝色；绿色只用于 Success 和明确的成功结果，不把通用“新建、保存、确认”改成绿色。
-- 编辑、删除、测速与已收藏语义按钮必须分别消费 `--edit-action-*`、`--delete-action-*`、`--test-action-*` 与 `--favorite-action-*` 令牌；Dark/System 深色解析使用深色主题表面与高对比语义前景，禁止沿用浅色主题的淡色背景。
+- 编辑、删除、测速与已收藏语义按钮必须分别消费 `--edit-action-*`、`--delete-action-*`、`--test-action-*` 与 `--favorite-action-*` 令牌；知识库和设置页已激活的收藏星标统一使用 `--favorite-action-foreground`（亮黄色 `#ffd700`），Light/Dark/System 及悬停、按下、焦点状态均不改变图标颜色。Dark/System 深色解析使用深色主题表面与高对比语义前景，禁止沿用浅色主题的淡色背景。
 - Disabled 使用 `--control-disabled-opacity` 降低对比度但仍可辨认；不能只移除 Hover。
 
 ### 7.3 Input / Select / Search
@@ -557,6 +557,12 @@ background
 - 侧边浏览器使用受宿主容器约束的 Tauri 原生子 WebView，不使用会被目标站点 `X-Frame-Options`/CSP 拒绝的 iframe；远程 WebView 不授予本地 IPC Capability，并随标签关闭、切换和窗口布局变化完成关闭、显隐与有界尺寸同步。
 
 ### 7.14 知识库
+
+- 全部与收藏作为知识库共享网格布局的左侧筛选入口，按内容自然占宽，不设独立固定列宽、背景或分隔线；工具栏和分页横跨整体布局，筛选与卡片区域共用页面背景；搜索工具栏与卡片区域之间不显示分割线或阴影。每项图标在上、文字在下，使用 BookOpen / Star 图标；卡片铺满封面，无封面时整体使用 `--knowledge-card-background`（Light `#eff3f6`，Dark `--card`），不显示更新日期。
+- 卡片标题使用 `--knowledge-card-title-size`（17px）和 `--knowledge-card-title-weight`（700），位于右上按钮组下方，间隔 `--knowledge-card-title-gap`（3px）。按钮组复用现有毛玻璃视觉处理，背景为 `--knowledge-card-actions-background`，使用主题卡片表面的 55% 半透明色，配合 12px 背景模糊；悬停、按下和键盘焦点保留反馈。
+- 卡片名称和简介根据封面文字区域亮度在 `--knowledge-cover-black`（`#000000`）与 `--knowledge-cover-white`（`#ffffff`）之间选择；封面图片不叠加遮罩或渐变衬底，悬停和按下也不改变图片亮度。无法采样的网络图片默认使用白字；右上角按钮组继续保留独立的毛玻璃背景。
+- 卡片右上按钮组必须高于文字层，卡片隔离内部层级；按钮提供悬停、按下、焦点和菜单展开状态反馈；已收藏星标使用统一的 `--favorite-action-foreground` 亮黄色（`#ffd700`），悬停、按下和聚焦均保持该颜色，仅背景反馈交互状态。收藏使用独立请求状态，只禁用当前卡片的收藏按钮，成功后仅合并该条收藏字段，保留列表顺序、封面缓存版本和其他编辑。
+- 卡片菜单提供置顶/取消置顶、创建副本、编辑与删除。置顶是最多 256 条、版本化的本机 UI 偏好；副本原子复制基本信息、封面与配置，不继承收藏或置顶。
 
 - 知识库沿用 AI 对话的中性色系：配置侧栏表面、悬停与选中态分别复用 `--conversation-list-background`、`--conversation-list-item-hover` 和 `--conversation-list-selected`，文字使用 `--foreground`；不使用浅蓝背景搭配蓝字的侧栏选中态。
 - 列表的全部/收藏过滤也使用中性表面；新建、保存等主要按钮继续使用全局主操作令牌，焦点反馈保留可见焦点环。

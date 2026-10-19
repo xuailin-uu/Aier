@@ -86,3 +86,12 @@ pub async fn delete_knowledge_base(
 ) -> AppResult<EmptyResponse> {
     state.knowledge.delete(request).await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn duplicate_knowledge_base(
+    state: State<'_, AppState>,
+    request: crate::modules::knowledge::domain::DuplicateKnowledgeBaseRequest,
+) -> AppResult<KnowledgeBase> {
+    state.knowledge.duplicate(request).await
+}

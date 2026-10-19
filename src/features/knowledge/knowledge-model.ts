@@ -44,3 +44,21 @@ export async function readKnowledgeCoverFile(file: File): Promise<string> {
   binary = parts.join("");
   return `data:${file.type};base64,${btoa(binary)}`;
 }
+
+// Choose the larger WCAG contrast ratio against the sampled text region.
+export function knowledgeCoverTextTone(pixels: ArrayLike<number>): "black" | "white" {
+  let luminance = 0;
+  let weight = 0;
+  const linear = (value: number) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  for (let index = 0; index + 3 < pixels.length; index += 4) {
+    const alpha = pixels[index + 3]! / 255;
+    luminance += (0.2126 * linear(pixels[index]! / 255) + 0.7152 * linear(pixels[index + 1]! / 255) + 0.0722 * linear(pixels[index + 2]! / 255)) * alpha;
+    weight += alpha;
+  }
+  return weight && luminance / weight > 0.179 ? "black" : "white";
+}
+
+export function applyKnowledgeFavorite(bases: readonly KnowledgeBase[], id: string, favorite: boolean): KnowledgeBase[] {
+  // Responses can arrive after another edit or deletion: merge only the favorite bit.
+  return bases.map((base) => base.id === id && base.favorite !== favorite ? { ...base, favorite } : base);
+}

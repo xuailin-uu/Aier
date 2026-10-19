@@ -172,6 +172,7 @@ export const commands = {
 	createKnowledgeBase: (request: SaveKnowledgeBaseRequest) => typedError<KnowledgeBase, AppErrorDto>(__TAURI_INVOKE("create_knowledge_base", { request })),
 	updateKnowledgeBase: (request: SaveKnowledgeBaseRequest) => typedError<KnowledgeBase, AppErrorDto>(__TAURI_INVOKE("update_knowledge_base", { request })),
 	renameKnowledgeBase: (request: RenameKnowledgeBaseRequest) => typedError<KnowledgeBase, AppErrorDto>(__TAURI_INVOKE("rename_knowledge_base", { request })),
+	duplicateKnowledgeBase: (request: DuplicateKnowledgeBaseRequest) => typedError<KnowledgeBase, AppErrorDto>(__TAURI_INVOKE("duplicate_knowledge_base", { request })),
 	setKnowledgeBaseFavorite: (request: SetKnowledgeBaseFavoriteRequest) => typedError<KnowledgeBase, AppErrorDto>(__TAURI_INVOKE("set_knowledge_base_favorite", { request })),
 	readKnowledgeCover: (request: KnowledgeBaseIdRequest) => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("read_knowledge_cover", { request })),
 	deleteKnowledgeBase: (request: KnowledgeBaseIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_knowledge_base", { request })),
@@ -796,6 +797,12 @@ export type DirectoryScope = {
 export type DirectorySize = {
 	sizeBytes: number,
 	skippedEntries: number,
+};
+
+export type DuplicateKnowledgeBaseRequest = {
+	knowledgeBaseId: string,
+	/**  A distinct client UUID keeps retries idempotent. */
+	copyId: string,
 };
 
 export type EmptyResponse = {

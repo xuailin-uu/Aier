@@ -11503,6 +11503,7 @@ button.settings-action.settings-action--primary.el-button {
 }
 
 .model-action__favorite-icon.is-active {
+  color: var(--favorite-action-foreground);
   fill: currentColor;
 }
 

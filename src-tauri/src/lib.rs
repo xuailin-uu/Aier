@@ -55,8 +55,8 @@ use commands::file_manager::{
     search_everything_files,
 };
 use commands::knowledge::{
-    create_knowledge_base, delete_knowledge_base, get_knowledge_base_settings,
-    list_knowledge_bases, read_knowledge_cover, rename_knowledge_base,
+    create_knowledge_base, delete_knowledge_base, duplicate_knowledge_base,
+    get_knowledge_base_settings, list_knowledge_bases, read_knowledge_cover, rename_knowledge_base,
     save_knowledge_base_settings, set_knowledge_base_favorite, update_knowledge_base,
 };
 use commands::mcp_market::{
@@ -279,6 +279,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             create_knowledge_base,
             update_knowledge_base,
             rename_knowledge_base,
+            duplicate_knowledge_base,
             set_knowledge_base_favorite,
             read_knowledge_cover,
             delete_knowledge_base,

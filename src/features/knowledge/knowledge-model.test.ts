@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { KnowledgeBase, SaveKnowledgeBaseRequest } from "../../lib/ipc/bindings";
-import { filterKnowledgeBases, knowledgeCoverSource, readKnowledgeCoverFile, validateKnowledgeDraft } from "./knowledge-model";
+import { applyKnowledgeFavorite, filterKnowledgeBases, knowledgeCoverSource, knowledgeCoverTextTone, readKnowledgeCoverFile, validateKnowledgeDraft } from "./knowledge-model";
 
 const base: KnowledgeBase = {
   id: "d0a013c5-dd7d-4967-8c17-645bf28b759a", name: "客服 Guide", description: "中文服务说明", favorite: true,
@@ -41,5 +41,32 @@ describe("知识库筛选与输入", () => {
       expect(knowledgeCoverSource(value)).toBeNull();
     }
     expect(knowledgeCoverSource(" HTTPS://example.com/a.png ")).toBe("https://example.com/a.png");
+  });
+});
+
+describe("封面文字对比度", () => {
+  it("亮图选黑字，暗图选白字，透明像素不影响采样", () => {
+    expect(knowledgeCoverTextTone([255, 255, 255, 255])).toBe("black");
+    expect(knowledgeCoverTextTone([0, 0, 0, 255])).toBe("white");
+    expect(knowledgeCoverTextTone([255, 255, 255, 0, 20, 20, 20, 255])).toBe("white");
+    expect(knowledgeCoverTextTone([])).toBe("white");
+    expect(knowledgeCoverTextTone([0, 255, 0, 255])).toBe("black");
+    expect(knowledgeCoverTextTone([0, 0, 255, 255])).toBe("white");
+  });
+});
+
+describe("收藏局部更新", () => {
+  it("保留顺序、封面版本和已保存编辑，未更新卡片保留引用", () => {
+    const edited = { ...base, name: "新名称", coverKind: "local" as const, updatedAt: "2026-10-19T12:00:00Z" };
+    const other = { ...base, id: "other" };
+    const result = applyKnowledgeFavorite([other, edited], base.id, false);
+    expect(result.map((item) => item.id)).toEqual([other.id, base.id]);
+    expect(result[0]).toBe(other);
+    expect(result[1]).toEqual({ ...edited, favorite: false });
+    expect(result[1]?.updatedAt).toBe(edited.updatedAt);
+  });
+  it("重复结果不替换卡片，已删除卡片不会被迟到响应恢复", () => {
+    expect(applyKnowledgeFavorite([base], base.id, true)[0]).toBe(base);
+    expect(applyKnowledgeFavorite([], base.id, false)).toEqual([]);
   });
 });
