@@ -1,0 +1,41 @@
+{
+  "stage": "restart autoconnect",
+  "checks": [
+    {
+      "name": "only isolated fixture connections are present",
+      "passed": true
+    },
+    {
+      "name": "restart restores protected config and auto-connects without file page",
+      "passed": true
+    },
+    {
+      "name": "restored password never enters frontend DTO",
+      "passed": true
+    },
+    {
+      "name": "light dialog actions remain visible",
+      "passed": true
+    },
+    {
+      "name": "dark dialog actions remain visible",
+      "passed": true
+    },
+    {
+      "name": "System follows dark",
+      "passed": true
+    },
+    {
+      "name": "System follows light",
+      "passed": true
+    },
+    {
+      "name": "single global bottom status bar",
+      "passed": true
+    },
+    {
+      "name": "close connection reaches disconnected",
+      "passed": true
+    }
+  ]
+}

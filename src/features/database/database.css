@@ -1,0 +1,35 @@
+.database-page { display: flex; height: 100%; min-height: 0; color: var(--foreground); background: var(--background); }
+.database-page__sidebar { width: var(--sidebar-width); flex-shrink: 0; border-right: 1px solid var(--border); padding: var(--space-3); overflow: auto; }
+.database-page__content { flex: 1; min-width: 0; overflow: auto; padding: var(--space-4); }
+.database-page__toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
+.database-page__toolbar h2 { margin: 0 var(--space-3) 0 0; font-size: var(--text-base); }
+.database-page__connections { display: grid; gap: var(--space-1); }
+.database-page__connection { display: flex; align-items: center; gap: var(--space-2); width: 100%; padding: var(--space-2); text-align: left; border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--foreground); background: transparent; }
+.database-page__connection span { min-width: 0; overflow-wrap: anywhere; }
+.database-page__connection small { display: block; color: var(--muted-foreground); }
+.database-page__connection:hover { background: var(--secondary); }
+.database-page__connection[aria-pressed="true"], .database-page__connection:active { background: var(--accent); color: var(--accent-foreground); }
+.database-page__connection:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.database-page__details { display: grid; grid-template-columns: auto 1fr; gap: var(--space-2) var(--space-4); }
+.database-page__details dt, .database-page .database-muted, .database-connection-dialog .database-muted { color: var(--muted-foreground); }
+.database-page__details dd { margin: 0; overflow-wrap: anywhere; }
+.database-page__databases { list-style: none; padding: 0; }
+.database-page__databases li { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); border-bottom: 1px solid var(--border-subtle); }
+.database-page .database-page__edit { color: var(--edit-action-foreground); background: var(--edit-action-background); border-color: transparent; }
+.database-page .database-page__delete { color: var(--delete-action-foreground); background: var(--delete-action-background); border-color: transparent; }
+.database-page .database-page__edit:hover:not(:disabled), .database-page .database-page__edit:active:not(:disabled) { background: color-mix(in oklab, var(--edit-action-background) 85%, var(--edit-action-foreground)); }
+.database-page .database-page__delete:hover:not(:disabled), .database-page .database-page__delete:active:not(:disabled) { background: color-mix(in oklab, var(--delete-action-background) 85%, var(--delete-action-foreground)); }
+.database-page button:disabled, .database-connection-dialog button:disabled { opacity: var(--control-disabled-opacity); cursor: not-allowed; }
+.database-connection-dialog { width: min(680px, calc(100vw - var(--space-8))); max-height: calc(100vh - var(--space-8)); overflow: auto; }
+.database-connection-dialog__fields { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); margin: var(--space-4) 0; padding: 0; border: 0; min-width: 0; }
+.database-connection-dialog__wide, .database-connection-dialog__toggle { grid-column: 1 / -1; }
+.database-connection-dialog__toggle { display: flex; align-items: center; gap: var(--space-2); }
+.database-connection-dialog__fields input:not([type="checkbox"]), .database-connection-dialog__fields textarea { width: 100%; min-width: 0; }
+.database-connection-dialog__databases { max-height: 160px; overflow: auto; display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); margin-bottom: var(--space-2); }
+.database-connection-dialog__databases label { display: flex; align-items: center; gap: var(--space-2); overflow-wrap: anywhere; }
+.database-connection-dialog__test { display: flex; gap: var(--space-2); margin-bottom: var(--space-3); }
+.database-connection-dialog input:focus-visible, .database-connection-dialog textarea:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+
+.database-connection-dialog__fields textarea { min-height: calc(var(--control-height) * 2); padding: var(--space-2); border: 1px solid var(--input); border-radius: var(--radius-sm); background: var(--background); color: var(--foreground); }
+.database-connection-dialog__fields textarea:hover:not(:disabled) { border-color: var(--border-strong); }
+.database-connection-dialog__fields input:disabled, .database-connection-dialog__fields textarea:disabled { opacity: var(--control-disabled-opacity); cursor: not-allowed; }

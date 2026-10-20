@@ -64,6 +64,11 @@ use commands::knowledge::{
     save_knowledge_base_settings, set_knowledge_base_favorite, set_knowledge_document_tags,
     update_knowledge_base, upload_knowledge_document,
 };
+use commands::managed_databases::{
+    cancel_database_connection_test, close_database_connection, connect_database,
+    copy_database_connection, delete_database_connection, list_connection_databases,
+    list_database_connections, save_database_connection, test_database_connection,
+};
 use commands::mcp_market::{
     authenticate_mcp_market, cancel_mcp_market, fetch_all_mcp_market,
     get_mcp_market_category_counts, open_mcp_market_repository, search_mcp_market,
@@ -140,6 +145,15 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
     Builder::<R>::new()
         .events(collect_events![EverythingStatusChanged])
         .commands(collect_commands![
+            list_database_connections,
+            save_database_connection::<CommandMetadataRuntime>,
+            copy_database_connection,
+            delete_database_connection::<CommandMetadataRuntime>,
+            connect_database::<CommandMetadataRuntime>,
+            close_database_connection::<CommandMetadataRuntime>,
+            list_connection_databases::<CommandMetadataRuntime>,
+            test_database_connection::<CommandMetadataRuntime>,
+            cancel_database_connection_test::<CommandMetadataRuntime>,
             authenticate_mcp_market::<CommandMetadataRuntime>,
             cancel_mcp_market::<CommandMetadataRuntime>,
             fetch_all_mcp_market::<CommandMetadataRuntime>,
@@ -402,6 +416,12 @@ pub fn run() -> tauri::Result<()> {
         .build(tauri::generate_context!())?;
 
     app.run(|handle, event| {
+        if matches!(&event, tauri::RunEvent::Ready) {
+            handle
+                .state::<AppState>()
+                .managed_databases
+                .start_auto_connect("main".into());
+        }
         let should_shutdown = match &event {
             tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => true,
             tauri::RunEvent::WindowEvent { label, event, .. } => {

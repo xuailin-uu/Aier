@@ -5,6 +5,7 @@ pub mod knowledge_repository;
 pub mod knowledge_vector_repository;
 #[cfg(any(feature = "desktop", test))]
 pub mod logging;
+pub mod managed_database_repository;
 pub mod mcp_market_cache;
 pub mod mcp_market_http;
 pub mod mcp_plugin_repository;

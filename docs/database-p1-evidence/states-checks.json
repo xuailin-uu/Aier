@@ -1,0 +1,61 @@
+{
+  "stage": "interaction and minimum viewport",
+  "checks": [
+    {
+      "name": "only isolated fixture connections are present",
+      "passed": true
+    },
+    {
+      "name": ".database-page__edit hover style resolves",
+      "passed": true
+    },
+    {
+      "name": ".database-page__edit active style resolves",
+      "passed": true
+    },
+    {
+      "name": ".database-page__edit focus-visible style resolves",
+      "passed": true
+    },
+    {
+      "name": ".database-page__delete hover style resolves",
+      "passed": true
+    },
+    {
+      "name": ".database-page__delete active style resolves",
+      "passed": true
+    },
+    {
+      "name": ".database-page__delete focus-visible style resolves",
+      "passed": true
+    },
+    {
+      "name": ".database-page__connection hover style resolves",
+      "passed": true
+    },
+    {
+      "name": ".database-page__connection active style resolves",
+      "passed": true
+    },
+    {
+      "name": ".database-page__connection focus-visible style resolves",
+      "passed": true
+    },
+    {
+      "name": "light notes focus and border",
+      "passed": true
+    },
+    {
+      "name": "dark notes focus and border",
+      "passed": true
+    },
+    {
+      "name": "disabled controls retain feedback",
+      "passed": true
+    },
+    {
+      "name": "minimum viewport dialog remains contained and scrollable",
+      "passed": true
+    }
+  ]
+}

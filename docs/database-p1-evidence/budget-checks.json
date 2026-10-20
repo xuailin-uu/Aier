@@ -1,0 +1,13 @@
+{
+  "stage": "native connection budget",
+  "checks": [
+    {
+      "name": "only isolated fixture connections are present",
+      "passed": true
+    },
+    {
+      "name": "eight real active connections and ninth rejected",
+      "passed": true
+    }
+  ]
+}

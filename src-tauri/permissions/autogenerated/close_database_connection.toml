@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-close-database-connection"
+description = "Enables the close_database_connection command without any pre-configured scope."
+commands.allow = ["close_database_connection"]
+
+[[permission]]
+identifier = "deny-close-database-connection"
+description = "Denies the close_database_connection command without any pre-configured scope."
+commands.deny = ["close_database_connection"]

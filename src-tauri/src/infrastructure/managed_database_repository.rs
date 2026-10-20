@@ -1,0 +1,409 @@
+use std::sync::Arc;
+
+use chrono::Utc;
+use sqlx::{Row, SqlitePool};
+use tokio::sync::Semaphore;
+use zeroize::Zeroizing;
+
+use crate::error::{AppErrorDto, AppResult};
+use crate::infrastructure::{database::Persistence, protection::DataProtector};
+use crate::modules::managed_databases::domain::*;
+
+#[derive(Clone)]
+pub struct ManagedDatabaseRepository {
+    pool: Option<SqlitePool>,
+    protector: Arc<dyn DataProtector>,
+    blocking: Arc<Semaphore>,
+}
+
+pub(crate) fn storage_error(_: impl std::fmt::Display) -> AppErrorDto {
+    // Driver errors can contain bound values. Keep them out of logs and IPC.
+    AppErrorDto::new(
+        "database.storage_failed",
+        "无法读写数据库连接配置；请检查名称是否重复或已达到连接数量上限",
+    )
+}
+
+impl ManagedDatabaseRepository {
+    pub fn new(persistence: &Persistence, blocking: Arc<Semaphore>) -> Self {
+        Self {
+            pool: persistence.pool_handle(),
+            protector: persistence.data_protector(),
+            blocking,
+        }
+    }
+
+    fn pool(&self) -> AppResult<&SqlitePool> {
+        self.pool
+            .as_ref()
+            .ok_or_else(|| AppErrorDto::new("storage.unavailable", "本地安全存储不可用"))
+    }
+
+    pub async fn list(&self) -> AppResult<Vec<DatabaseConnectionView>> {
+        let rows = sqlx::query("SELECT id, schema_version, config_json, protected_password IS NOT NULL AS has_password FROM managed_database_connections ORDER BY name COLLATE NOCASE LIMIT 65")
+            .fetch_all(self.pool()?).await.map_err(storage_error)?;
+        if rows.len() > MAX_CONNECTIONS {
+            return Err(storage_error("capacity"));
+        }
+        rows.iter()
+            .map(|row| {
+                let version: i64 = row.try_get("schema_version").map_err(storage_error)?;
+                let config: String = row.try_get("config_json").map_err(storage_error)?;
+                let config: DatabaseConnectionConfig =
+                    serde_json::from_str(&config).map_err(storage_error)?;
+                config.validate().map_err(storage_error)?;
+                if version != i64::from(config.schema_version) {
+                    return Err(storage_error("version"));
+                }
+                let id: String = row.try_get("id").map_err(storage_error)?;
+                validate_id(&id).map_err(storage_error)?;
+                Ok(DatabaseConnectionView {
+                    id,
+                    config,
+                    has_password: row.try_get("has_password").map_err(storage_error)?,
+                    state: DatabaseConnectionState::Disconnected,
+                    last_error_code: None,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn get(&self, id: &str) -> AppResult<DatabaseConnectionView> {
+        validate_id(id)?;
+        self.list()
+            .await?
+            .into_iter()
+            .find(|view| view.id == id)
+            .ok_or_else(|| AppErrorDto::new("database.not_found", "连接不存在"))
+    }
+
+    async fn protect(
+        &self,
+        plaintext: Zeroizing<Vec<u8>>,
+        decrypt: bool,
+    ) -> AppResult<Zeroizing<Vec<u8>>> {
+        let slot = self
+            .blocking
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| AppErrorDto::new("database.closing", "应用正在关闭"))?;
+        let protector = self.protector.clone();
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            if decrypt {
+                protector.unprotect(&plaintext)
+            } else {
+                protector.protect(&plaintext)
+            }
+            .map(Zeroizing::new)
+        })
+        .await
+        .map_err(storage_error)?
+    }
+
+    pub async fn password(
+        &self,
+        id: Option<&str>,
+        change: &DatabasePasswordChange,
+    ) -> AppResult<Zeroizing<String>> {
+        change.validate(id.is_some())?;
+        if let Some(id) = id {
+            self.get(id).await?;
+        }
+        match change {
+            DatabasePasswordChange::Replace(value) => Ok(Zeroizing::new(value.clone())),
+            DatabasePasswordChange::Clear => Ok(Zeroizing::new(String::new())),
+            DatabasePasswordChange::Keep => {
+                let id = id.ok_or_else(|| invalid("password", "没有可保留的密码"))?;
+                self.get(id).await?;
+                let bytes: Option<Vec<u8>> = sqlx::query_scalar(
+                    "SELECT protected_password FROM managed_database_connections WHERE id = ?",
+                )
+                .bind(id)
+                .fetch_one(self.pool()?)
+                .await
+                .map_err(storage_error)?;
+                match bytes {
+                    None => Ok(Zeroizing::new(String::new())),
+                    Some(bytes) => {
+                        let value = self.protect(Zeroizing::new(bytes), true).await?;
+                        let text = std::str::from_utf8(&value).map_err(storage_error)?;
+                        Ok(Zeroizing::new(text.to_owned()))
+                    }
+                }
+            }
+        }
+    }
+
+    pub async fn save(
+        &self,
+        request: &SaveDatabaseConnectionRequest,
+    ) -> AppResult<DatabaseConnectionView> {
+        request.config.validate()?;
+        request.password.validate(request.id.is_some())?;
+        if let Some(id) = &request.id {
+            self.get(id).await?;
+        }
+        let id = request
+            .id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let password = match &request.password {
+            DatabasePasswordChange::Replace(value) => Some(
+                self.protect(Zeroizing::new(value.as_bytes().to_vec()), false)
+                    .await?,
+            ),
+            _ => None,
+        };
+        let config = serde_json::to_string(&request.config).map_err(storage_error)?;
+        if request.id.is_some() {
+            let keep = matches!(request.password, DatabasePasswordChange::Keep);
+            sqlx::query("UPDATE managed_database_connections SET schema_version = 1, name = ?, config_json = ?, protected_password = CASE WHEN ? THEN protected_password ELSE ? END, updated_at = ? WHERE id = ?")
+                .bind(&request.config.name).bind(config).bind(keep).bind(password.as_deref().map(|v| v.as_slice())).bind(Utc::now().to_rfc3339()).bind(&id)
+                .execute(self.pool()?).await.map_err(storage_error)?;
+        } else {
+            sqlx::query("INSERT INTO managed_database_connections(id, schema_version, name, config_json, protected_password, updated_at) VALUES (?, 1, ?, ?, ?, ?)")
+                .bind(&id).bind(&request.config.name).bind(config).bind(password.as_deref().map(|v| v.as_slice())).bind(Utc::now().to_rfc3339())
+                .execute(self.pool()?).await.map_err(storage_error)?;
+        }
+        self.get(&id).await
+    }
+
+    pub async fn copy(&self, id: &str) -> AppResult<DatabaseConnectionView> {
+        let mut source = self.get(id).await?.config;
+        source.auto_connect = false;
+        let names = self.list().await?;
+        let base: String = source.name.chars().take(65).collect();
+        for index in 1..=MAX_CONNECTIONS + 1 {
+            source.name = format!("{base} 副本 {index}");
+            if names
+                .iter()
+                .all(|view| !view.config.name.eq_ignore_ascii_case(&source.name))
+            {
+                return self
+                    .save(&SaveDatabaseConnectionRequest {
+                        id: None,
+                        config: source,
+                        password: DatabasePasswordChange::Clear,
+                    })
+                    .await;
+            }
+        }
+        Err(storage_error("capacity"))
+    }
+
+    pub async fn delete(&self, id: &str) -> AppResult<()> {
+        self.get(id).await?;
+        sqlx::query("DELETE FROM managed_database_connections WHERE id = ?")
+            .bind(id)
+            .execute(self.pool()?)
+            .await
+            .map_err(storage_error)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infrastructure::protection::TestDataProtector;
+
+    #[tokio::test]
+    async fn migration_upgrades_existing_application_data_without_touching_it() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool");
+        for migration in sqlx::migrate!("./migrations")
+            .iter()
+            .filter(|migration| migration.version < 26)
+        {
+            sqlx::raw_sql(migration.sql.clone())
+                .execute(&pool)
+                .await
+                .expect("existing schema");
+        }
+        sqlx::query("INSERT INTO quick_drafts(id, name, content, created_at, updated_at) VALUES ('existing', '保留草稿', 'original content', 'created', 'updated')").execute(&pool).await.expect("seed old data");
+        sqlx::raw_sql(include_str!(
+            "../../migrations/0026_managed_database_connections.sql"
+        ))
+        .execute(&pool)
+        .await
+        .expect("upgrade");
+        let content: String =
+            sqlx::query_scalar("SELECT content FROM quick_drafts WHERE id = 'existing'")
+                .fetch_one(&pool)
+                .await
+                .expect("preserved");
+        assert_eq!(content, "original content");
+        let violations: Vec<(String, i64, String, i64)> =
+            sqlx::query_as("PRAGMA foreign_key_check")
+                .fetch_all(&pool)
+                .await
+                .expect("foreign keys");
+        assert!(violations.is_empty());
+        pool.close().await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_dpapi_credentials_survive_repository_reopen() {
+        use crate::infrastructure::protection::UserDataProtector;
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().join("dpapi.db");
+        let persistence = Persistence::for_test(&path, Arc::new(UserDataProtector)).await;
+        let repository = ManagedDatabaseRepository::new(&persistence, Arc::new(Semaphore::new(4)));
+        let view = repository
+            .save(&SaveDatabaseConnectionRequest {
+                id: None,
+                config: config(),
+                password: DatabasePasswordChange::Replace("isolated DPAPI test".into()),
+            })
+            .await
+            .expect("protect");
+        persistence.close().await;
+        let persistence = Persistence::for_test(&path, Arc::new(UserDataProtector)).await;
+        let repository = ManagedDatabaseRepository::new(&persistence, Arc::new(Semaphore::new(4)));
+        assert_eq!(
+            &**repository
+                .password(Some(&view.id), &DatabasePasswordChange::Keep)
+                .await
+                .expect("unprotect"),
+            "isolated DPAPI test"
+        );
+        persistence.close().await;
+    }
+
+    #[tokio::test]
+    async fn persists_protected_password_and_copy_clears_credentials_and_autoconnect() {
+        let directory = tempfile::tempdir().expect("temp");
+        let path = directory.path().join("test.sqlite3");
+        let persistence = Persistence::for_test(&path, Arc::new(TestDataProtector)).await;
+        let repository = ManagedDatabaseRepository::new(&persistence, Arc::new(Semaphore::new(4)));
+        let mut config = config();
+        config.auto_connect = true;
+        let original = repository
+            .save(&SaveDatabaseConnectionRequest {
+                id: None,
+                config,
+                password: DatabasePasswordChange::Replace("private password".into()),
+            })
+            .await
+            .expect("save");
+        assert!(original.has_password);
+        let serialized = serde_json::to_string(&original).expect("serialize");
+        assert!(!serialized.contains("private password"));
+        let stored: Vec<u8> = sqlx::query_scalar(
+            "SELECT protected_password FROM managed_database_connections WHERE id = ?",
+        )
+        .bind(&original.id)
+        .fetch_one(repository.pool().expect("pool"))
+        .await
+        .expect("stored");
+        assert_ne!(stored, b"private password");
+        let copy = repository.copy(&original.id).await.expect("copy");
+        assert_ne!(copy.id, original.id);
+        assert!(!copy.has_password);
+        assert!(!copy.config.auto_connect);
+        assert_eq!(
+            &**repository
+                .password(Some(&original.id), &DatabasePasswordChange::Keep)
+                .await
+                .expect("password"),
+            "private password"
+        );
+        let mut config = original.config.clone();
+        config.note = "changed".into();
+        repository
+            .save(&SaveDatabaseConnectionRequest {
+                id: Some(original.id.clone()),
+                config,
+                password: DatabasePasswordChange::Keep,
+            })
+            .await
+            .expect("keep");
+        persistence.close().await;
+        let restored = Persistence::for_test(&path, Arc::new(TestDataProtector)).await;
+        let restored = ManagedDatabaseRepository::new(&restored, Arc::new(Semaphore::new(4)));
+        assert_eq!(
+            restored
+                .get(&original.id)
+                .await
+                .expect("restore")
+                .config
+                .note,
+            "changed"
+        );
+        assert_eq!(
+            &**restored
+                .password(Some(&original.id), &DatabasePasswordChange::Keep)
+                .await
+                .expect("restored secret"),
+            "private password"
+        );
+        restored.delete(&original.id).await.expect("delete");
+        assert_eq!(
+            restored.get(&original.id).await.expect_err("missing").code,
+            "database.not_found"
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_duplicate_names_and_enforces_capacity_without_overwrite() {
+        let dir = tempfile::tempdir().expect("temp");
+        let persistence =
+            Persistence::for_test(&dir.path().join("test.db"), Arc::new(TestDataProtector)).await;
+        let repository = ManagedDatabaseRepository::new(&persistence, Arc::new(Semaphore::new(4)));
+        for index in 0..MAX_CONNECTIONS {
+            let mut config = config();
+            config.name = format!("connection {index}");
+            repository
+                .save(&SaveDatabaseConnectionRequest {
+                    id: None,
+                    config,
+                    password: DatabasePasswordChange::Clear,
+                })
+                .await
+                .expect("save");
+        }
+        assert!(
+            repository
+                .save(&SaveDatabaseConnectionRequest {
+                    id: None,
+                    config: config(),
+                    password: DatabasePasswordChange::Clear
+                })
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            repository.list().await.expect("list").len(),
+            MAX_CONNECTIONS
+        );
+        let original = repository.list().await.expect("list")[0].clone();
+        repository
+            .save(&SaveDatabaseConnectionRequest {
+                id: Some(original.id.clone()),
+                config: original.config,
+                password: DatabasePasswordChange::Clear,
+            })
+            .await
+            .expect("update at capacity");
+        repository.delete(&original.id).await.expect("delete");
+        let mut duplicate = config();
+        duplicate.name = "connection 1".into();
+        assert!(
+            repository
+                .save(&SaveDatabaseConnectionRequest {
+                    id: None,
+                    config: duplicate,
+                    password: DatabasePasswordChange::Clear
+                })
+                .await
+                .is_err()
+        );
+        persistence.close().await;
+    }
+}

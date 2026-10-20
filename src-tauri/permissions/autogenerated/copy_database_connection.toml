@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-copy-database-connection"
+description = "Enables the copy_database_connection command without any pre-configured scope."
+commands.allow = ["copy_database_connection"]
+
+[[permission]]
+identifier = "deny-copy-database-connection"
+description = "Denies the copy_database_connection command without any pre-configured scope."
+commands.deny = ["copy_database_connection"]

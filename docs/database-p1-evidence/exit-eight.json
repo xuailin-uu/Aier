@@ -1,0 +1,15 @@
+{
+  "phase": "exit-with-eight-connections",
+  "owned": [
+    23252,
+    20452,
+    9540,
+    11120,
+    33684,
+    1332,
+    16820,
+    12340
+  ],
+  "elapsedMs": 443,
+  "remaining": []
+}

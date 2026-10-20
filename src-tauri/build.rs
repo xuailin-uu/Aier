@@ -1,5 +1,14 @@
 fn main() {
     const COMMANDS: &[&str] = &[
+        "list_database_connections",
+        "save_database_connection",
+        "copy_database_connection",
+        "delete_database_connection",
+        "connect_database",
+        "close_database_connection",
+        "list_connection_databases",
+        "test_database_connection",
+        "cancel_database_connection_test",
         "authenticate_mcp_market",
         "cancel_mcp_market",
         "fetch_all_mcp_market",

@@ -1,0 +1,79 @@
+{
+  "phase": "before",
+  "root": 23252,
+  "timestamp": "2026-10-20T11:23:41.1391390Z",
+  "processes": [
+    {
+      "id": 20452,
+      "name": "conhost",
+      "threads": 17,
+      "handles": 323,
+      "workingSetBytes": 31186944,
+      "privateBytes": 14397440,
+      "cpuMs": 78.125
+    },
+    {
+      "id": 1332,
+      "name": "msedgewebview2",
+      "threads": 22,
+      "handles": 357,
+      "workingSetBytes": 41668608,
+      "privateBytes": 13385728,
+      "cpuMs": 500
+    },
+    {
+      "id": 9540,
+      "name": "msedgewebview2",
+      "threads": 58,
+      "handles": 1327,
+      "workingSetBytes": 124833792,
+      "privateBytes": 43855872,
+      "cpuMs": 1296.875
+    },
+    {
+      "id": 11120,
+      "name": "msedgewebview2",
+      "threads": 11,
+      "handles": 182,
+      "workingSetBytes": 11726848,
+      "privateBytes": 3104768,
+      "cpuMs": 31.25
+    },
+    {
+      "id": 12340,
+      "name": "msedgewebview2",
+      "threads": 29,
+      "handles": 315,
+      "workingSetBytes": 137969664,
+      "privateBytes": 100622336,
+      "cpuMs": 812.5
+    },
+    {
+      "id": 16820,
+      "name": "msedgewebview2",
+      "threads": 8,
+      "handles": 191,
+      "workingSetBytes": 20643840,
+      "privateBytes": 7720960,
+      "cpuMs": 46.875
+    },
+    {
+      "id": 33684,
+      "name": "msedgewebview2",
+      "threads": 17,
+      "handles": 501,
+      "workingSetBytes": 96690176,
+      "privateBytes": 73887744,
+      "cpuMs": 375
+    },
+    {
+      "id": 23252,
+      "name": "tools-desktop-p1-acceptance-v3",
+      "threads": 43,
+      "handles": 455,
+      "workingSetBytes": 57294848,
+      "privateBytes": 16891904,
+      "cpuMs": 156.25
+    }
+  ]
+}

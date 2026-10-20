@@ -1,0 +1,9 @@
+{
+  "stage": "native budget release",
+  "checks": [
+    {
+      "name": "all connections closed and only original metadata retained",
+      "passed": true
+    }
+  ]
+}

@@ -54,6 +54,7 @@ where
 
 pub struct AppState {
     pub persistence: Persistence,
+    pub managed_databases: crate::modules::managed_databases::ManagedDatabaseService,
     pub ai: Arc<AiService>,
     pub mcp_market: crate::modules::mcp_market::McpMarketService,
     pub mcp_plugins: crate::modules::mcp_plugins::McpPluginService,
@@ -86,6 +87,13 @@ impl AppState {
     pub fn new(persistence: Persistence, app_data: &Path) -> AppResult<Self> {
         let tasks = TaskRegistry::default();
         let blocking_slots = Arc::new(Semaphore::new(MAX_BLOCKING_OPERATIONS));
+        let managed_databases = crate::modules::managed_databases::ManagedDatabaseService::new(
+            crate::infrastructure::managed_database_repository::ManagedDatabaseRepository::new(
+                &persistence,
+                blocking_slots.clone(),
+            ),
+            tasks.clone(),
+        );
         let terminal_slots = Arc::new(Semaphore::new(MAX_TERMINAL_SESSIONS));
         let terminal = TerminalService::with_session_slots(tasks.clone(), terminal_slots.clone())?;
         let terminal_assets = TerminalAssetRepository::new(app_data);
@@ -164,6 +172,7 @@ impl AppState {
             )?,
             mcp_plugins,
             persistence,
+            managed_databases,
             ai,
             ai_chat,
             ai_transient_chat,
@@ -202,6 +211,7 @@ impl AppState {
             return;
         }
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
+        self.managed_databases.shutdown();
         self.mcp_market.shutdown();
         self.mcp_plugins.shutdown();
         self.knowledge_documents.shutdown();
@@ -230,6 +240,7 @@ impl AppState {
                 self.ai_chat.wait_for_shutdown().await;
                 self.ai_transient_chat.wait_for_shutdown().await;
                 self.knowledge_documents.wait_for_shutdown().await;
+                self.managed_databases.wait_for_shutdown().await;
                 self.persistence.close().await;
             })
         });

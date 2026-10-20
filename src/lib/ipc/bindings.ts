@@ -5,6 +5,15 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	listDatabaseConnections: () => typedError<DatabaseConnectionView[], AppErrorDto>(__TAURI_INVOKE("list_database_connections")),
+	saveDatabaseConnection: (request: SaveDatabaseConnectionRequest) => typedError<DatabaseConnectionView, AppErrorDto>(__TAURI_INVOKE("save_database_connection", { request })),
+	copyDatabaseConnection: (id: string) => typedError<DatabaseConnectionView, AppErrorDto>(__TAURI_INVOKE("copy_database_connection", { id })),
+	deleteDatabaseConnection: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("delete_database_connection", { id })),
+	connectDatabase: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("connect_database", { id })),
+	closeDatabaseConnection: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("close_database_connection", { id })),
+	listConnectionDatabases: (id: string) => typedError<string[], AppErrorDto>(__TAURI_INVOKE("list_connection_databases", { id })),
+	testDatabaseConnection: (request: TestDatabaseConnectionRequest) => typedError<DatabaseConnectionTestResult, AppErrorDto>(__TAURI_INVOKE("test_database_connection", { request })),
+	cancelDatabaseConnectionTest: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_database_connection_test", { id })),
 	authenticateMcpMarket: (ownerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("authenticate_mcp_market", { ownerId })),
 	cancelMcpMarket: (ownerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_mcp_market", { ownerId })),
 	fetchAllMcpMarket: (request: McpMarketSearchRequest) => typedError<McpMarketCollection_Serialize, AppErrorDto>(__TAURI_INVOKE("fetch_all_mcp_market", { request })),
@@ -746,6 +755,38 @@ export type CreatePromptRequest = {
 export type CreatePromptTagRequest = {
 	name: string,
 };
+
+export type DatabaseConnectionConfig = {
+	schemaVersion: number,
+	name: string,
+	engine: DatabaseEngine,
+	host: string,
+	port: number,
+	username: string,
+	note: string,
+	connectTimeoutSeconds: number,
+	autoConnect: boolean,
+	visibleDatabases: string[],
+};
+
+export type DatabaseConnectionState = "disconnected" | "connecting" | "connected" | "closing" | "failed";
+
+export type DatabaseConnectionTestResult = {
+	latencyMs: number,
+	databases: string[],
+};
+
+export type DatabaseConnectionView = {
+	id: string,
+	config: DatabaseConnectionConfig,
+	hasPassword: boolean,
+	state: DatabaseConnectionState,
+	lastErrorCode: string | null,
+};
+
+export type DatabaseEngine = "mySql";
+
+export type DatabasePasswordChange = { type: "keep" } | { type: "replace"; value: string } | { type: "clear" };
 
 export type DeleteAiProviderPreview = {
 	providerId: string,
@@ -2173,6 +2214,12 @@ export type RunSpeedTestsRequest = {
 	concurrency: number,
 };
 
+export type SaveDatabaseConnectionRequest = {
+	id: string | null,
+	config: DatabaseConnectionConfig,
+	password: DatabasePasswordChange,
+};
+
 export type SaveEnvironmentVariableRequest = {
 	scope: EnvironmentScope,
 	distribution: string | null,
@@ -2550,6 +2597,13 @@ export type TerminalWorkspaceSnapshot = {
 	activeTabId: string,
 	fileTreeWidth: number,
 	tabs: TerminalTabSnapshot[],
+};
+
+export type TestDatabaseConnectionRequest = {
+	operationId: string,
+	savedConnectionId: string | null,
+	config: DatabaseConnectionConfig,
+	password: DatabasePasswordChange,
 };
 
 export type TestMarkItDownRequest = {

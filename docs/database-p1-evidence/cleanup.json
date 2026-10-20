@@ -1,0 +1,15 @@
+{
+  "taskAppPids": [
+    17372,
+    19792,
+    23252,
+    8992
+  ],
+  "taskAppProcessesRemaining": 0,
+  "legacyEverythingPid": 928,
+  "legacyEverythingParent": 8992,
+  "legacyEverythingObservedAfterExit": true,
+  "legacyEverythingCleaned": true,
+  "preexistingAppPidPreserved": 23456,
+  "notes": "Everything launch drops its Child in existing file-manager platform code. Recorded as a cross-feature P13 issue; not fixed by database P1."
+}
