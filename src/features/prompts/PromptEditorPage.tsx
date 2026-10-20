@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowLeft, Eye, FilePenLine, Save } from "lucide-react";
+import { ChevronLeft, Eye, FilePenLine, Save } from "lucide-react";
 import { Tabs } from "radix-ui";
 
 import {
@@ -119,7 +119,7 @@ export function PromptEditorPage({
             title="返回提示词列表"
             onClick={onBack}
           >
-            <ArrowLeft size={18} strokeWidth={1.8} aria-hidden="true" />
+            <ChevronLeft size={18} strokeWidth={1.8} aria-hidden="true" />
           </button>
           <div className="prompt-editor-page__heading">
             <h1 id="prompt-editor-title">{prompt ? "编辑提示词" : "新建提示词"}</h1>

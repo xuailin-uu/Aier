@@ -10,7 +10,7 @@ import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Channel } from "@tauri-apps/api/core";
 import {
-  ArrowLeft,
+  ChevronLeft,
   ChevronDown,
   ChevronRight,
   CircleAlert,
@@ -656,7 +656,7 @@ export function FileManagerPage() {
 
       <section className="file-manager-toolbar" aria-label="文件浏览工具栏">
         <button className="icon-button" type="button" aria-label="上一级目录" disabled={!leftQuery.data?.parent} onClick={goToParent}>
-          <ArrowLeft size={16} />
+          <ChevronLeft size={16} />
         </button>
         <nav className="file-path-breadcrumbs" aria-label="当前目录路径">
           {pathBreadcrumbs(leftLocation?.displayPath ?? selectedDrive?.label ?? "").map((breadcrumb, index, breadcrumbs) => (

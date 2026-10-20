@@ -1,5 +1,5 @@
 import {
-  ArrowLeft,
+  ChevronLeft,
   ArrowRight,
   Globe2,
   MessageSquareText,
@@ -251,7 +251,7 @@ function BrowserTab({
             tooltip="后退"
             onClick={() => onChange(moveBrowserHistory(tab, -1))}
           >
-            <ArrowLeft size={16} aria-hidden="true" />
+            <ChevronLeft size={16} aria-hidden="true" />
           </WebPreviewNavigationButton>
           <WebPreviewNavigationButton
             aria-label="前进"

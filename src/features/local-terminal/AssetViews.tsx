@@ -4,7 +4,7 @@ import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { ConfigProvider, Tree } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDown, ArrowUp, ChevronRight, Copy, Eye, EyeOff, Folder, FolderOpen, FolderPlus, House, List, LocateFixed, Minimize2, Pencil, Plus, RefreshCw, Search, Server, SquareArrowOutUpRight, TerminalSquare, TextCursorInput, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, Copy, Eye, EyeOff, Folder, FolderOpen, FolderPlus, ChevronLeft, List, LocateFixed, Minimize2, Pencil, Plus, RefreshCw, Search, Server, SquareArrowOutUpRight, TerminalSquare, TextCursorInput, Trash2 } from "lucide-react";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger, CopyButton, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
 import { commands, type TerminalAsset, type TerminalAssetLatency } from "../../lib/ipc/bindings";
 import { assetAncestors, assetDescendants, assetKindLabels, canMoveAsset, compareAssets, filteredTreeAssets, maskAssetValue, matchesAsset, type AssetKind } from "./asset-model";
@@ -261,7 +261,7 @@ export function AssetTable({ assets, directoryId, selectedId, onSelect, onDirect
       <nav className="terminal-asset-breadcrumbs" aria-label="资产目录"><button type="button" onClick={() => { setSearch(""); onDirectory(null); }}><List size={16} />资产列表</button>{[...ancestors, ...(directory ? [directory] : [])].map((asset) => <span key={asset.id}><ChevronRight size={12} /><button type="button" title={asset.input.name} onClick={() => { setSearch(""); onDirectory(asset.id); }}>{asset.input.name}</button></span>)}</nav>
       <div className="terminal-asset-tools">
         <label className="terminal-asset-search"><Search size={14} /><input ref={searchRef} aria-label="搜索资产列表" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="名称、Host、User (Ctrl+F)" /></label>
-        <button className="icon-button" type="button" title="返回主目录资产列表" aria-label="返回主目录资产列表" disabled={directoryId === null && !search.trim()} onClick={() => { setSearch(""); onDirectory(null); }}><House size={16} /></button>
+        <button className="icon-button" type="button" title="返回主目录资产列表" aria-label="返回主目录资产列表" disabled={directoryId === null && !search.trim()} onClick={() => { setSearch(""); onDirectory(null); }}><ChevronLeft size={16} aria-hidden="true" /></button>
         <button className="icon-button" type="button" title={sensitiveFieldsMasked ? "显示完整名称和 Host" : "脱敏名称和 Host"} aria-label={sensitiveFieldsMasked ? "显示完整名称和 Host" : "脱敏名称和 Host"} aria-pressed={sensitiveFieldsMasked} onClick={() => setSensitiveFieldsMasked((value) => !value)}>{sensitiveFieldsMasked ? <Eye size={16} /> : <EyeOff size={16} />}</button>
         <button className="icon-button" type="button" title="刷新资产" aria-label="刷新资产" disabled={loading || actions.pending} onClick={actions.onRefresh}><RefreshCw size={16} /></button>
         <CreateAssetMenu compact onCreate={onCreate} disabled={actions.pending} />

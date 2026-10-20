@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Download, LoaderCircle } from "lucide-react";
+import { ChevronLeft, Download, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -319,9 +319,11 @@ export function McpInstallPanel({
         )}
       </div>
       <div className="dialog-actions mcp-install-panel__actions">
-        <Button
-          className="settings-action settings-action--quiet"
-          nativeType="button"
+        <button
+          className={manual && plan ? "button button--secondary" : "icon-button"}
+          type="button"
+          title={manual && plan ? "使用推荐配置" : "返回详情"}
+          aria-label={manual && plan ? "使用推荐配置" : "返回详情"}
           onClick={() => {
             if (manual && plan) {
               setManual(false);
@@ -331,8 +333,8 @@ export function McpInstallPanel({
             }
           }}
         >
-          {manual && plan ? "使用推荐配置" : "返回详情"}
-        </Button>
+          {manual && plan ? "使用推荐配置" : <><ChevronLeft size={18} aria-hidden="true" /><span className="sr-only">返回详情</span></>}
+        </button>
         {!loading && !submitting && !plan?.existingPluginId && !manual && (
           <Button
             className="settings-action settings-action--quiet"

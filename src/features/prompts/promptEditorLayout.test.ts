@@ -28,7 +28,7 @@ describe("prompt editor layout", () => {
 
   it("uses a compact accessible back icon without descriptive copy", () => {
     expect(editorSource).toContain('aria-label="返回提示词列表"');
-    expect(editorSource).toContain("<ArrowLeft");
+    expect(editorSource).toContain("<ChevronLeft");
     expect(editorSource).not.toContain("使用 Milkdown 编写并预览 Markdown 内容");
     expect(editorSource).not.toContain("button button--secondary prompt-editor-page__back");
   });
