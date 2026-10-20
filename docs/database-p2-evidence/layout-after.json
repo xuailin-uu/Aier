@@ -1,0 +1,124 @@
+{
+  "message": "结果已达到 10000 行上限，会话已关闭 · 结果已截断",
+  "layout": [
+    {
+      "class": "database-results__scroll",
+      "height": 140.64584350585938,
+      "display": "block",
+      "overflow": "auto",
+      "min": "0px",
+      "flex": "1 1 0%"
+    },
+    {
+      "class": "database-results__panel",
+      "height": 140.64584350585938,
+      "display": "flex",
+      "overflow": "visible",
+      "min": "0px",
+      "flex": "1 1 0%"
+    },
+    {
+      "class": "database-results__tabs",
+      "height": 169.6041717529297,
+      "display": "flex",
+      "overflow": "visible",
+      "min": "0px",
+      "flex": "1 1 0%"
+    },
+    {
+      "class": "database-results",
+      "height": 203,
+      "display": "flex",
+      "overflow": "visible",
+      "min": "0px",
+      "flex": "1 1 0%"
+    },
+    {
+      "class": "database-query-pane",
+      "height": 203,
+      "display": "flex",
+      "overflow": "hidden",
+      "min": "0px",
+      "flex": "1 1 auto"
+    },
+    {
+      "class": "",
+      "height": 203,
+      "display": "flex",
+      "overflow": "visible",
+      "min": "0px",
+      "flex": "60 1 0px"
+    },
+    {
+      "class": "flex h-full w-full aria-[orientation=vertical]:flex-col",
+      "height": 339.3333435058594,
+      "display": "flex",
+      "overflow": "hidden",
+      "min": "0px",
+      "flex": "1 1 0%"
+    },
+    {
+      "class": "database-query-tabs__panel",
+      "height": 387.3333435058594,
+      "display": "flex",
+      "overflow": "visible",
+      "min": "0px",
+      "flex": "1 1 0%"
+    },
+    {
+      "class": "database-query-tabs",
+      "height": 440,
+      "display": "flex",
+      "overflow": "visible",
+      "min": "0px",
+      "flex": "1 1 0%"
+    },
+    {
+      "class": "database-query-workspace",
+      "height": 440,
+      "display": "flex",
+      "overflow": "visible",
+      "min": "0px",
+      "flex": "1 1 0%"
+    },
+    {
+      "class": "database-page__content",
+      "height": 568,
+      "display": "flex",
+      "overflow": "hidden",
+      "min": "0px",
+      "flex": "1 1 0%"
+    },
+    {
+      "class": "database-page",
+      "height": 568,
+      "display": "flex",
+      "overflow": "visible",
+      "min": "0px",
+      "flex": "0 1 auto"
+    },
+    {
+      "class": "content-area workspace-cached-page workspace-cached-page--primary workspace-page-transition",
+      "height": 568,
+      "display": "block",
+      "overflow": "auto",
+      "min": "0px",
+      "flex": "0 1 auto"
+    },
+    {
+      "class": "workspace-view",
+      "height": 568,
+      "display": "grid",
+      "overflow": "hidden",
+      "min": "0px",
+      "flex": "0 1 auto"
+    }
+  ],
+  "domRows": 12,
+  "tabs": [
+    {
+      "text": "结果 1 · 10000 行",
+      "state": "active"
+    }
+  ]
+}

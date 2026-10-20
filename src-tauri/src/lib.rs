@@ -65,9 +65,11 @@ use commands::knowledge::{
     update_knowledge_base, upload_knowledge_document,
 };
 use commands::managed_databases::{
-    cancel_database_connection_test, close_database_connection, connect_database,
-    copy_database_connection, delete_database_connection, list_connection_databases,
-    list_database_connections, save_database_connection, test_database_connection,
+    ack_database_query, cancel_database_connection_test, cancel_database_query,
+    close_database_connection, close_database_session, connect_database, copy_database_connection,
+    delete_database_connection, list_connection_databases, list_database_connections,
+    load_database_objects, open_database_session, save_database_connection, start_database_query,
+    test_database_connection,
 };
 use commands::mcp_market::{
     authenticate_mcp_market, cancel_mcp_market, fetch_all_mcp_market,
@@ -145,6 +147,12 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
     Builder::<R>::new()
         .events(collect_events![EverythingStatusChanged])
         .commands(collect_commands![
+            load_database_objects::<CommandMetadataRuntime>,
+            open_database_session::<CommandMetadataRuntime>,
+            start_database_query::<CommandMetadataRuntime>,
+            ack_database_query::<CommandMetadataRuntime>,
+            cancel_database_query::<CommandMetadataRuntime>,
+            close_database_session::<CommandMetadataRuntime>,
             list_database_connections,
             save_database_connection::<CommandMetadataRuntime>,
             copy_database_connection,

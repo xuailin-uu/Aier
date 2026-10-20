@@ -1,0 +1,8 @@
+{
+  "test": "managed_database_real_stop_ends_server_execution_before_success",
+  "engine": "MySQL 8.0.39",
+  "clientCancelReturnedSuccess": true,
+  "remainingServerThreads": 1,
+  "expectedServerThreads": 0,
+  "status": "failed_before_remote_termination_barrier"
+}

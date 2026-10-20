@@ -78,6 +78,10 @@ type TextCodeEditorProps = {
   onMetricsChange?: (metrics: TextEditorMetrics) => void;
   onReadyChange?: (ready: boolean) => void;
   onSave: () => void;
+  onExecute?: () => void;
+  maxLength?: number;
+  historyDepth?: number;
+  onLimitExceeded?: () => void;
 };
 
 const DEFAULT_EDITOR_FONT_SIZE = 12;
@@ -161,7 +165,7 @@ function editorMetrics(view: EditorView): TextEditorMetrics {
 
 export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorProps>(
   function TextCodeEditor(
-    { ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onSave },
+    { ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onSave, onExecute, maxLength, historyDepth, onLimitExceeded },
     forwardedRef,
   ) {
     const hostRef = useRef<HTMLDivElement>(null);
@@ -170,6 +174,8 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
     const onMetricsChangeRef = useRef(onMetricsChange);
     const onReadyChangeRef = useRef(onReadyChange);
     const onSaveRef = useRef(onSave);
+    const onExecuteRef = useRef(onExecute);
+    const onLimitExceededRef = useRef(onLimitExceeded);
     const [hasSelection, setHasSelection] = useState(false);
     const [canUndo, setCanUndo] = useState(false);
     const [canRedo, setCanRedo] = useState(false);
@@ -177,6 +183,8 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
     onMetricsChangeRef.current = onMetricsChange;
     onReadyChangeRef.current = onReadyChange;
     onSaveRef.current = onSave;
+    onExecuteRef.current = onExecute;
+    onLimitExceededRef.current = onLimitExceeded;
 
     useImperativeHandle(forwardedRef, () => ({
       focus: () => viewRef.current?.focus(),
@@ -200,7 +208,11 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
           lineNumbers(),
           highlightActiveLineGutter(),
           highlightSpecialChars(),
-          history(),
+          history({ minDepth: historyDepth ?? 100 }),
+          EditorState.transactionFilter.of((transaction) => {
+            if (maxLength !== undefined && transaction.newDoc.length > maxLength) { onLimitExceededRef.current?.(); return []; }
+            return transaction;
+          }),
           drawSelection(),
           highlightActiveLine(),
           highlightSelectionMatches(),
@@ -234,6 +246,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
             },
           }),
           keymap.of([
+            { key: "Mod-Enter", run: () => { if (!onExecuteRef.current) return false; onExecuteRef.current(); return true; } },
             {
               key: "Mod-s",
               preventDefault: true,
@@ -277,7 +290,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
         onReadyChangeRef.current?.(false);
         if (viewRef.current === view) viewRef.current = null;
       };
-    }, [ariaLabel, fileName]);
+    }, [ariaLabel, fileName, maxLength, historyDepth]);
 
     const selectionText = () => {
       const view = viewRef.current;

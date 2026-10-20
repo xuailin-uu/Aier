@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ack-database-query"
+description = "Enables the ack_database_query command without any pre-configured scope."
+commands.allow = ["ack_database_query"]
+
+[[permission]]
+identifier = "deny-ack-database-query"
+description = "Denies the ack_database_query command without any pre-configured scope."
+commands.deny = ["ack_database_query"]

@@ -1,0 +1,1 @@
+{"stage":"native release","checks":[{"name":"isolated profile guard","passed":true},{"name":"all native connections disconnected","passed":true}]}

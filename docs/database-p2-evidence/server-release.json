@@ -1,0 +1,15 @@
+{
+  "environment": "MySQL 8.4.11 isolated loopback 23318",
+  "active": {
+    "readerConnections": 11,
+    "runningSleepQueries": 4
+  },
+  "afterCloseAll": {
+    "readerConnections": 0,
+    "runningSleepQueries": 0
+  },
+  "afterActiveWindowExit": {
+    "readerConnections": 0,
+    "runningSleepQueries": 0
+  }
+}

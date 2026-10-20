@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-load-database-objects"
+description = "Enables the load_database_objects command without any pre-configured scope."
+commands.allow = ["load_database_objects"]
+
+[[permission]]
+identifier = "deny-load-database-objects"
+description = "Denies the load_database_objects command without any pre-configured scope."
+commands.deny = ["load_database_objects"]

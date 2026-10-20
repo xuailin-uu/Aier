@@ -91,3 +91,83 @@ pub async fn cancel_database_connection_test<R: Runtime>(
         .cancel_test(window.label(), &id)
         .await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn load_database_objects<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    request: LoadDatabaseObjectsRequest,
+) -> AppResult<DatabaseObjectPage> {
+    state
+        .managed_databases
+        .load_objects(window.label(), request)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn open_database_session<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    request: OpenDatabaseSessionRequest,
+) -> AppResult<DatabaseSessionView> {
+    state
+        .managed_databases
+        .open_session(window.label(), request)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn start_database_query<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    request: StartDatabaseQueryRequest,
+    on_event: tauri::ipc::Channel<DatabaseQueryFrame>,
+) -> AppResult<String> {
+    state
+        .managed_databases
+        .start_query(window.label(), request, move |frame| {
+            on_event.send(frame).is_ok()
+        })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn ack_database_query<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    task_id: String,
+    sequence: u32,
+) -> AppResult<()> {
+    state
+        .managed_databases
+        .ack_query(window.label(), &task_id, sequence)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_database_query<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    task_id: String,
+) -> AppResult<()> {
+    state
+        .managed_databases
+        .cancel_query(window.label(), &task_id)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn close_database_session<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<()> {
+    state
+        .managed_databases
+        .close_session(window.label(), &id)
+        .await
+}

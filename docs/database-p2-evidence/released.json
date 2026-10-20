@@ -1,0 +1,67 @@
+{
+    "processes":  [
+                      {
+                          "id":  23748,
+                          "name":  "tools-desktop-p2-acceptance-final",
+                          "workingSet":  66543616,
+                          "handles":  480,
+                          "threads":  44
+                      },
+                      {
+                          "id":  26288,
+                          "name":  "conhost",
+                          "workingSet":  30892032,
+                          "handles":  311,
+                          "threads":  15
+                      },
+                      {
+                          "id":  30412,
+                          "name":  "msedgewebview2",
+                          "workingSet":  129028096,
+                          "handles":  1473,
+                          "threads":  65
+                      },
+                      {
+                          "id":  13604,
+                          "name":  "msedgewebview2",
+                          "workingSet":  11722752,
+                          "handles":  182,
+                          "threads":  11
+                      },
+                      {
+                          "id":  6396,
+                          "name":  "msedgewebview2",
+                          "workingSet":  109944832,
+                          "handles":  650,
+                          "threads":  18
+                      },
+                      {
+                          "id":  29340,
+                          "name":  "msedgewebview2",
+                          "workingSet":  41746432,
+                          "handles":  351,
+                          "threads":  19
+                      },
+                      {
+                          "id":  2320,
+                          "name":  "msedgewebview2",
+                          "workingSet":  20971520,
+                          "handles":  190,
+                          "threads":  8
+                      },
+                      {
+                          "id":  32312,
+                          "name":  "msedgewebview2",
+                          "workingSet":  293625856,
+                          "handles":  373,
+                          "threads":  32
+                      }
+                  ],
+    "processCount":  8,
+    "threads":  212,
+    "stage":  "released",
+    "handles":  4010,
+    "utc":  "2026-10-20T13:51:33.1646995Z",
+    "root":  23748,
+    "workingSet":  704475136
+}

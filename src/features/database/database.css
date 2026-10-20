@@ -33,3 +33,60 @@
 .database-connection-dialog__fields textarea { min-height: calc(var(--control-height) * 2); padding: var(--space-2); border: 1px solid var(--input); border-radius: var(--radius-sm); background: var(--background); color: var(--foreground); }
 .database-connection-dialog__fields textarea:hover:not(:disabled) { border-color: var(--border-strong); }
 .database-connection-dialog__fields input:disabled, .database-connection-dialog__fields textarea:disabled { opacity: var(--control-disabled-opacity); cursor: not-allowed; }
+
+.database-page__content { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.database-page__content > .database-page__toolbar, .database-page__connection-info { flex-shrink: 0; }
+.database-page__connection-info { margin-bottom: var(--space-3); }
+.database-page__connection-info [data-state="open"] > .database-page__details { max-height: 130px; overflow: auto; }
+.database-objects { margin-top: var(--space-4); border-top: 1px solid var(--border); padding-top: var(--space-3); }
+.database-objects__line { display: flex; align-items: center; min-width: 0; }
+.database-objects__trigger { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-1); min-width: 0; flex: 1; color: var(--foreground); background: transparent; border: 0; border-radius: var(--radius-sm); text-align: left; }
+.database-objects__trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.database-objects__trigger:hover { background: var(--secondary); }
+.database-objects__trigger:active { background: var(--accent); }
+.database-objects__trigger[data-state="open"] > svg:first-child { transform: rotate(90deg); }
+.database-objects__trigger:focus-visible, .database-query-workspace button:focus-visible, .database-value-dialog textarea:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.database-objects__branch { padding-left: var(--space-2); border-left: 1px solid var(--border-subtle); }
+.database-objects ul { list-style: none; padding: 0 0 0 var(--space-2); margin: var(--space-1) 0; }
+.database-objects li { font-size: var(--text-xs); padding: var(--space-1); overflow-wrap: anywhere; }
+.database-objects li strong { font-weight: 500; }
+.database-objects li small { display: block; color: var(--muted-foreground); }
+.database-query-workspace, .database-query-tabs, .database-query-tabs__panel, .database-results, .database-results__tabs, .database-results__panel { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.database-query-tabs__header { display: flex; align-items: center; gap: var(--space-2); border-bottom: 1px solid var(--border); padding-bottom: var(--space-2); margin-bottom: var(--space-2); }
+.database-query-tabs__list, .database-results__list { display: flex; overflow: auto; align-items: center; gap: var(--space-1); min-width: 0; }
+.database-query-tabs__list { flex: 1; }
+.database-query-tabs__item { display: flex; align-items: center; flex-shrink: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.database-query-tabs__item > [role="tab"], .database-results__list > [role="tab"] { padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-sm); color: var(--muted-foreground); background: transparent; white-space: nowrap; }
+.database-query-tabs__item > [role="tab"]:hover, .database-results__list > [role="tab"]:hover { background: var(--secondary); color: var(--foreground); }
+.database-query-tabs__item > [role="tab"][data-state="active"], .database-results__list > [role="tab"][data-state="active"] { background: var(--accent); color: var(--accent-foreground); }
+.database-query-tabs__header > .button { flex-shrink: 0; }
+.database-query-toolbar { flex-shrink: 0; }
+.database-query-toolbar [data-slot="select-trigger"] { max-width: 220px; }
+.database-query-tabs__panel > [data-slot="resizable-panel-group"] { flex: 1; min-height: 0; }
+.database-query-tabs__panel .text-code-editor { height: 100%; }
+.database-results__message { flex-shrink: 0; margin: 0; padding: var(--space-2); color: var(--muted-foreground); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.database-results__list { flex-shrink: 0; border-bottom: 1px solid var(--border); }
+.database-results__scroll { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--border); }
+.database-results table { table-layout: fixed; }
+.database-results thead { position: sticky; top: 0; z-index: 1; background: var(--background); }
+.database-results th { height: auto; min-height: 32px; padding: var(--space-1) var(--space-2); border-right: 1px solid var(--border); }
+.database-results th small { display: block; color: var(--muted-foreground); font-weight: 400; font-size: var(--text-xs); }
+.database-results td { height: 32px; max-height: 32px; padding: 0; border-right: 1px solid var(--border-subtle); }
+.database-results__cell { display: block; width: 100%; height: 32px; padding: var(--space-1) var(--space-2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; color: var(--foreground); background: transparent; border: 0; font: inherit; }
+.database-results__cell[data-null] { color: var(--muted-foreground); font-style: italic; }
+.database-results__cell:hover { background: var(--secondary); }
+.database-results__cell:active { background: var(--accent); }
+.database-value-dialog { width: min(800px, calc(100vw - var(--space-8))); }
+.database-value-dialog textarea { display: block; width: 100%; height: min(50vh, 420px); padding: var(--space-2); margin-top: var(--space-3); color: var(--foreground); background: var(--background); border: 1px solid var(--input); border-radius: var(--radius-sm); font-family: var(--font-mono); }
+.database-objects__tables { overflow: auto; min-width: 0; }
+
+/* Resizable v4 puts this class on the inner wrapper; its flex height bounds result virtualization. */
+.database-query-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; }
+
+.database-objects__details { overflow: auto; }
+.database-objects__details ul { padding: 0; margin: 0; }
+.database-objects__details li { overflow: hidden; }
+.database-objects__details li strong, .database-objects__details li small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.database-query-tabs__item > [role="tab"]:active, .database-results__list > [role="tab"]:active { background: var(--accent); color: var(--accent-foreground); }
+.database-query-toolbar [data-slot="select-trigger"] { min-width: 0; max-width: min(220px, 100%); }

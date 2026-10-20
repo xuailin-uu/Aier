@@ -1,14 +1,18 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { Copy, Database, Pencil, Plus, RefreshCw, Trash2, Unplug, Plug } from "lucide-react";
+import { Collapsible } from "radix-ui";
 import { toast } from "sonner";
 
+import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
 import { ConfirmDialog } from "../../components/ui";
 import { commands, type DatabaseConnectionState, type DatabaseConnectionView } from "../../lib/ipc/bindings";
 import { databaseData, databaseError } from "./api";
 import { ConnectionDialog } from "./ConnectionDialog";
+import { ObjectBrowser } from "./ObjectBrowser";
+import { QueryWorkspace, type QueryWorkspaceHandle } from "./QueryWorkspace";
 import "./database.css";
 
 const states: Record<DatabaseConnectionState, string> = { disconnected: "未连接", connecting: "连接中", connected: "已连接", closing: "释放中", failed: "连接失败" };
@@ -17,15 +21,21 @@ export function DatabasePage() {
   const client = useQueryClient();
   const location = useLocation();
   const active = location.pathname === "/database";
-  const query = useQuery({ queryKey: ["database-connections"], queryFn: () => databaseData(commands.listDatabaseConnections()), refetchInterval: active ? 2000 : false, enabled: active, retry: false });
+  const inSplit = useWorkspaceTabsStore((state) => state.split?.path === "/database");
+  const visible = active || inSplit;
+  const query = useQuery({ queryKey: ["database-connections"], queryFn: () => databaseData(commands.listDatabaseConnections()), refetchInterval: visible ? 2000 : false, enabled: visible, retry: false });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = query.data?.find((connection) => connection.id === selectedId) ?? null;
   const [dialog, setDialog] = useState<{ connection: DatabaseConnectionView | null } | null>(null);
   const [deleting, setDeleting] = useState<DatabaseConnectionView | null>(null);
   const [pending, setPending] = useState(false);
+  const workspace = useRef<QueryWorkspaceHandle>(null);
+  const [queryStatus, setQueryStatus] = useState({ left: "", right: "" });
+  const updateQueryStatus = useCallback((left: string, right: string) => { setQueryStatus((current) => current.left === left && current.right === right ? current : { left, right }); }, []);
+  const [rightSlot, setRightSlot] = useState<HTMLElement | null>(null);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
-  const databases = useQuery({ queryKey: ["connection-databases", selectedId], queryFn: () => databaseData(commands.listConnectionDatabases(selectedId ?? "")), enabled: active && selected?.state === "connected", staleTime: 60_000, gcTime: 60_000, retry: false });
-  useEffect(() => { setSlot(document.getElementById("bottom-status-bar-left-slot")); }, []);
+  const databases = useQuery({ queryKey: ["connection-databases", selectedId], queryFn: () => databaseData(commands.listConnectionDatabases(selectedId ?? "")), enabled: visible && selected?.state === "connected", staleTime: 60_000, gcTime: 60_000, retry: false });
+  useEffect(() => { setSlot(document.getElementById("bottom-status-bar-left-slot")); setRightSlot(document.getElementById("bottom-status-bar-right-slot")); }, []);
   async function refresh() { await client.invalidateQueries({ queryKey: ["database-connections"] }); }
   async function run(action: () => Promise<unknown>) {
     setPending(true);
@@ -39,6 +49,10 @@ export function DatabasePage() {
       {query.error && <p role="alert">{databaseError(query.error)}</p>}
       <div className="database-page__connections">{query.data?.map((connection) => <button key={connection.id} className="database-page__connection" aria-pressed={connection.id === selectedId} onClick={() => setSelectedId(connection.id)}><Database size={16} /><span>{connection.config.name}<small>{states[connection.state]}</small></span></button>)}</div>
       {query.data?.length === 0 && <p className="database-muted">新建连接以管理 MySQL 数据库。</p>}
+      {visible && selected?.state === "connected" && <>
+        {databases.isPending && <p role="status">正在读取数据库…</p>}{databases.error && <p role="alert">{databaseError(databases.error)}</p>}
+        <ObjectBrowser key={selected.id} connectionId={selected.id} databases={(databases.data ?? []).filter((name) => selected.config.visibleDatabases.length > 0 ? selected.config.visibleDatabases.includes(name) : !["information_schema", "performance_schema", "mysql", "sys"].includes(name))} onQuery={(database, table) => workspace.current?.open(database, table)} />
+      </>}
     </aside>
     <div className="database-page__content">
       {selected ? <>
@@ -48,13 +62,13 @@ export function DatabasePage() {
           <button className="button button--secondary" disabled={pending} onClick={() => { void run(async () => { const copy = await databaseData(commands.copyDatabaseConnection(selected.id)); setSelectedId(copy.id); setDialog({ connection: copy }); }); }}><Copy size={15} />复制</button>
           <button className="button database-page__delete" disabled={pending} onClick={() => setDeleting(selected)}><Trash2 size={15} />删除连接</button>
         </div>
-        <dl className="database-page__details"><dt>地址</dt><dd>{selected.config.host}:{selected.config.port}</dd><dt>用户名</dt><dd>{selected.config.username}</dd><dt>状态</dt><dd>{states[selected.state]}{selected.lastErrorCode && ` · ${selected.lastErrorCode}`}</dd><dt>备注</dt><dd>{selected.config.note || "—"}</dd></dl>
-        <h3>数据库</h3>
-        {selected.state === "connected" ? <>{databases.isPending && <p role="status">正在读取数据库…</p>}{databases.error && <p role="alert">{databaseError(databases.error)}</p>}<ul className="database-page__databases">{databases.data?.filter((name) => selected.config.visibleDatabases.length > 0 ? selected.config.visibleDatabases.includes(name) : !["information_schema", "performance_schema", "mysql", "sys"].includes(name)).map((name) => <li key={name}><Database size={15} />{name}</li>)}</ul></> : <p className="database-muted">连接后读取数据库列表。</p>}
+        <Collapsible.Root className="database-page__connection-info"><Collapsible.Trigger className="button button--secondary">连接详情</Collapsible.Trigger><Collapsible.Content><dl className="database-page__details"><dt>地址</dt><dd>{selected.config.host}:{selected.config.port}</dd><dt>用户名</dt><dd>{selected.config.username}</dd><dt>状态</dt><dd>{states[selected.state]}{selected.lastErrorCode && ` · ${selected.lastErrorCode}`}</dd><dt>备注</dt><dd>{selected.config.note || "—"}</dd></dl></Collapsible.Content></Collapsible.Root>
       </> : <p className="database-muted">从左侧选择连接，或新建连接。</p>}
+      <QueryWorkspace ref={workspace} connections={query.data ?? []} selectedConnectionId={selectedId} active={visible} onStatus={updateQueryStatus} />
     </div>
     {dialog && <ConnectionDialog connection={dialog.connection} onClose={() => setDialog(null)} onSaved={() => { void refresh(); void client.invalidateQueries({ queryKey: ["connection-databases"] }); }} />}
     <ConfirmDialog open={deleting !== null} title="删除连接" description={`将删除“${deleting?.config.name ?? ""}”的本地配置与已保存凭据，并关闭活动连接；数据库服务器上的数据会保留。`} pending={pending} onOpenChange={(open) => { if (!open) setDeleting(null); }} onConfirm={async () => { if (!deleting) return; await run(async () => { await databaseData(commands.deleteDatabaseConnection(deleting.id)); client.removeQueries({ queryKey: ["connection-databases", deleting.id] }); setDeleting(null); setSelectedId(null); }); }} />
-    {active && slot && createPortal(<span>{selected ? `${selected.config.name} · ${states[selected.state]}` : `${query.data?.length ?? 0} 个连接`}</span>, slot)}
+    {active && rightSlot && queryStatus.right && createPortal(<span>{queryStatus.right}</span>, rightSlot)}
+    {active && slot && createPortal(<span>{queryStatus.left || (selected ? `${selected.config.name} · ${states[selected.state]}` : `${query.data?.length ?? 0} 个连接`)}</span>, slot)}
   </section>;
 }

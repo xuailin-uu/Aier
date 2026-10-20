@@ -1,5 +1,11 @@
 fn main() {
     const COMMANDS: &[&str] = &[
+        "load_database_objects",
+        "open_database_session",
+        "start_database_query",
+        "ack_database_query",
+        "cancel_database_query",
+        "close_database_session",
         "list_database_connections",
         "save_database_connection",
         "copy_database_connection",

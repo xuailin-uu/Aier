@@ -1,0 +1,293 @@
+use super::domain::invalid;
+use crate::error::{AppErrorDto, AppResult};
+use sqlparser::{
+    ast::{Expr, Query, Select, Statement, Visit, Visitor},
+    dialect::MySqlDialect,
+    keywords::Keyword,
+    parser::Parser,
+    tokenizer::{Token, Tokenizer},
+};
+use std::ops::ControlFlow;
+
+struct ReadOnly;
+impl Visitor for ReadOnly {
+    type Break = ();
+    fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<()> {
+        if matches!(
+            statement,
+            Statement::Query(_)
+                | Statement::ShowTables { .. }
+                | Statement::ShowColumns { .. }
+                | Statement::ShowDatabases { .. }
+                | Statement::ShowSchemas { .. }
+                | Statement::ShowCreate { .. }
+                | Statement::ShowCollation { .. }
+                | Statement::ShowCharset(_)
+        ) {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+    fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<()> {
+        if let Expr::Function(function) = expression {
+            let name = function.name.to_string();
+            let name = name
+                .rsplit('.')
+                .next()
+                .unwrap_or("")
+                .trim_matches('`')
+                .to_ascii_uppercase();
+            if ["GET_LOCK", "RELEASE_LOCK", "RELEASE_ALL_LOCKS"].contains(&name.as_str()) {
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        if query.locks.is_empty()
+            && query.pipe_operators.is_empty()
+            && query.settings.is_none()
+            && query.format_clause.is_none()
+            && query.for_clause.is_none()
+        {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+    fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<()> {
+        if select.into.is_none() {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+}
+
+// Run only on the application's bounded blocking pool. Full AST validation
+// and token-derived boundaries precede single-statement preparation. Original
+// SQL is preserved: formatting must not change escaping or session semantics.
+// Server-side READ ONLY is the second boundary; accounts retain their own grants.
+pub(super) fn plan(sql: &str) -> AppResult<Vec<String>> {
+    if sql.trim().is_empty() || sql.len() > 1024 * 1024 || sql.contains('\0') {
+        return Err(invalid("sql", "SQL 应为 1 字节至 1 MiB，且不能包含空字符"));
+    }
+    // Bound the tokenizer's allocation too. This conservative raw separator
+    // budget also counts literal/comment punctuation; it is a resource check,
+    // never a read-only SQL classifier.
+    if sql
+        .chars()
+        .filter(|character| !character.is_alphanumeric() && *character != '_')
+        .take(8193)
+        .count()
+        > 8192
+    {
+        return Err(invalid("sql", "SQL 分隔符超过 8192 项资源预算，请缩小语句"));
+    }
+    // Conditional executable comments do not have source-preserving token
+    // spans in this parser. Reject rather than interpreting server-version SQL.
+    if sql.contains("/*!") {
+        return Err(invalid("sql", "当前不支持 MySQL 条件执行注释"));
+    }
+    let tokens = Tokenizer::new(&MySqlDialect {}, sql)
+        .tokenize_with_location()
+        .map_err(|_| invalid("sql", "SQL 词法无法解析"))?;
+    // A recursion limit alone does not bound left-associative AST chains.
+    // Bound lexical shape BEFORE recursive parsing, visiting or dropping ASTs.
+    if tokens.len() > 4096 {
+        return Err(invalid("sql", "每次 SQL 最多 4096 个词法单元"));
+    }
+    let mut depth = 0usize;
+    let mut operators = 0usize;
+    for token in &tokens {
+        match &token.token {
+            Token::LParen => {
+                depth += 1;
+                if depth > 8 {
+                    return Err(invalid("sql", "SQL 括号嵌套最多 8 层"));
+                }
+            }
+            Token::RParen => depth = depth.saturating_sub(1),
+            Token::SemiColon => operators = 0,
+            Token::Whitespace(_)
+            | Token::Comma
+            | Token::Period
+            | Token::EOF
+            | Token::Number(..)
+            | Token::SingleQuotedString(_)
+            | Token::DoubleQuotedString(_)
+            | Token::HexStringLiteral(_)
+            | Token::NationalStringLiteral(_)
+            | Token::SingleQuotedByteStringLiteral(_) => {}
+            Token::Word(word)
+                if word.quote_style.is_some() || word.keyword == Keyword::NoKeyword => {}
+            Token::Word(word)
+                if [
+                    "SELECT",
+                    "AS",
+                    "FROM",
+                    "WHERE",
+                    "BY",
+                    "ORDER",
+                    "LIMIT",
+                    "OFFSET",
+                    "GROUP",
+                    "HAVING",
+                    "DISTINCT",
+                    "ALL",
+                    "ASC",
+                    "DESC",
+                    "WITH",
+                    "RECURSIVE",
+                    "ON",
+                    "JOIN",
+                    "LEFT",
+                    "RIGHT",
+                    "INNER",
+                    "OUTER",
+                    "CROSS",
+                    "FULL",
+                    "SHOW",
+                    "TABLES",
+                    "COLUMNS",
+                    "DATABASES",
+                    "SCHEMAS",
+                    "NULL",
+                    "TRUE",
+                    "FALSE",
+                ]
+                .contains(&word.value.to_ascii_uppercase().as_str()) => {}
+            // Include every other symbolic / keyword operator, including DIV,
+            // COLLATE, arrows and future tokenizer variants. An allowlist of
+            // operator spellings misses recursive AST chains.
+            _ => operators += 1,
+        }
+        if operators > 64 {
+            return Err(invalid("sql", "SQL 结构复杂度超过 64 项预算，请拆分查询"));
+        }
+    }
+    let originals = original_statements(sql, &tokens)?;
+    let statements = Parser::new(&MySqlDialect {})
+        .with_recursion_limit(16)
+        .with_tokens_with_locations(tokens)
+        .parse_statements()
+        .map_err(|_| invalid("sql", "SQL 语法无法解析，或解析深度超过 16 层"))?;
+    if statements.is_empty() || statements.len() > 16 {
+        return Err(invalid("sql", "每次允许 1—16 条只读语句"));
+    }
+    if statements.visit(&mut ReadOnly).is_break() {
+        return Err(AppErrorDto::new(
+            "database.unsupported_operation",
+            "当前阶段只允许只读查询与对象信息查看；不允许写入、事务控制、锁定或 INTO",
+        ));
+    }
+    if originals.len() != statements.len() {
+        return Err(invalid("sql", "无法安全识别 SQL 语句边界"));
+    }
+    Ok(originals)
+}
+
+fn original_statements(
+    sql: &str,
+    tokens: &[sqlparser::tokenizer::TokenWithSpan],
+) -> AppResult<Vec<String>> {
+    let positions: Vec<_> = tokens
+        .iter()
+        .filter(|token| token.token == Token::SemiColon)
+        .map(|token| (token.span.start.line, token.span.start.column))
+        .collect();
+    if positions.len() > 16 {
+        return Err(invalid("sql", "每次允许 1—16 条只读语句"));
+    }
+    let mut separators = Vec::with_capacity(positions.len());
+    let mut location = (1u64, 1u64);
+    for (byte, character) in sql.char_indices() {
+        if positions.get(separators.len()) == Some(&location) {
+            separators.push(byte);
+        }
+        if character == '\n' {
+            location.0 += 1;
+            location.1 = 1;
+        } else {
+            location.1 += 1;
+        }
+    }
+    if separators.len() != positions.len() {
+        return Err(invalid("sql", "无法安全识别 SQL 语句边界"));
+    }
+    let mut start = 0;
+    let mut separator = 0;
+    let mut meaningful = false;
+    let mut result = Vec::new();
+    for token in tokens {
+        match token.token {
+            Token::SemiColon => {
+                let end = separators[separator];
+                separator += 1;
+                if meaningful {
+                    result.push(sql[start..end].trim().to_owned());
+                }
+                start = end + 1;
+                meaningful = false;
+            }
+            Token::Whitespace(_) | Token::EOF => {}
+            _ => meaningful = true,
+        }
+    }
+    if meaningful {
+        result.push(sql[start..].trim().to_owned());
+    }
+    if result.is_empty() || result.len() > 16 {
+        return Err(invalid("sql", "每次允许 1—16 条只读语句"));
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn managed_database_plans_complete_read_only_statements() {
+        let values = plan("/* c */ WITH x AS (SELECT 1 v) SELECT * FROM x; SELECT 'a;b', NULL, 'O''Reilly'; SHOW TABLES").expect("read only");
+        assert_eq!(values.len(), 3);
+        let original = "/* 中文; 注释 */ SELECT 'a\\n;中' AS v; -- ; 注释\n SELECT 'O''Reilly'";
+        assert_eq!(
+            plan(original).expect("original boundaries"),
+            vec![
+                "/* 中文; 注释 */ SELECT 'a\\n;中' AS v",
+                "-- ; 注释\n SELECT 'O''Reilly'"
+            ]
+        );
+        assert!(values[1].contains("'a;b'"));
+    }
+    #[test]
+    fn managed_database_rejects_writes_and_transaction_escape() {
+        for sql in [
+            "SELECT 1; COMMIT; DELETE FROM x",
+            "WITH x AS (SELECT 1) UPDATE t SET v=1",
+            "SELECT * FROM x FOR UPDATE",
+            "SELECT 1 INTO @v",
+            "SELECT 1 INTO OUTFILE '/tmp/x'",
+            "CALL f()",
+            "SET autocommit=1",
+            "SELECT GET_LOCK('x',0)",
+            "SELECT (SELECT RELEASE_ALL_LOCKS())",
+            "/*!80000 DROP TABLE x */",
+            "LOAD DATA LOCAL INFILE 'x' INTO TABLE t",
+        ] {
+            assert!(plan(sql).is_err(), "{sql}");
+        }
+    }
+    #[test]
+    fn managed_database_rejects_plan_boundaries() {
+        assert!(plan("").is_err());
+        assert!(plan(&format!("SELECT 1{}", " DIV 1".repeat(500))).is_err());
+        assert!(plan(&format!("SELECT 'a'{}", " COLLATE utf8mb4_bin".repeat(500))).is_err());
+        assert!(plan(&format!("SELECT 1{}", "+COALESCE(1,2)".repeat(500))).is_err());
+        assert!(plan(&format!("SELECT {}1", "1+".repeat(500))).is_err());
+        assert!(plan(&"SELECT 1;".repeat(17)).is_err());
+        assert!(plan(&format!("SELECT {}1{}", "(".repeat(100), ")".repeat(100))).is_err());
+        assert!(plan(&format!("SELECT '{}'", "x".repeat(1024 * 1024))).is_err());
+    }
+}

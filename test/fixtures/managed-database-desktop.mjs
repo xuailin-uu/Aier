@@ -65,15 +65,15 @@ try {
     await evaluate(`document.querySelector('.database-page__connection').click()`);
     await waitFor(()=>evaluate(`!!document.querySelector('.database-page__content h2')`),'selected connection');
     await evaluate(`__p1.click('连接')`);
-    await waitFor(()=>evaluate(`document.querySelector('.database-page__databases')?.textContent.includes('toolbox_p1')`),'connected database list');
-    await check('only selected database displayed',`document.querySelectorAll('.database-page__databases li').length===1`);
+    await waitFor(()=>evaluate(`document.querySelector('.database-objects')?.textContent.includes('toolbox_p1')`),'connected database list');
+    await check('only selected database displayed',`document.querySelectorAll('.database-objects > [data-state]').length===1`);
     stage='edit keep password'; await evaluate(`__p1.click('编辑')`);
     await check('old password not displayed',`!document.querySelector('[role=dialog] input[type=password]')`);
     await evaluate(`__p1.set('备注','updated through UI');__p1.click('保存')`);
     await waitFor(()=>evaluate(`!document.querySelector('[role=dialog]')`),'edit saved');
     await check('editing closes active connection',`(await __p1.profiles())[0].state==='disconnected'`);
     await evaluate(`__p1.click('连接')`);
-    await waitFor(()=>evaluate(`document.querySelector('.database-page__databases')?.textContent.includes('toolbox_p1')`),'reconnect after saved edit');
+    await waitFor(()=>evaluate(`document.querySelector('.database-objects')?.textContent.includes('toolbox_p1')`),'reconnect after saved edit');
     stage='copy'; await evaluate(`__p1.click('复制')`);
     await waitFor(()=>evaluate(`!!document.querySelector('[role=dialog]')`),'copy dialog');
     await check('copy clears credentials and auto-connect',`(await __p1.profiles()).some(p=>p.config.name!=='P1 GUI'&&!p.hasPassword&&!p.config.autoConnect)`);
@@ -126,7 +126,7 @@ try {
     await evaluate(`const api=await __p1.commands();for(const p of await __p1.profiles()){if(p.config.name.startsWith('P1 budget ')){const r=await api.deleteDatabaseConnection(p.id);if(r.status!=='ok')throw Error(r.error.code);}}`);
     await evaluate(`__p1.click('数据库')`); await waitFor(()=>evaluate(`!!document.querySelector('.database-page__connection')`),'restored UI');
     await evaluate(`document.querySelector('.database-page__connection').click()`);
-    await waitFor(()=>evaluate(`document.querySelector('.database-page__databases')?.textContent.includes('toolbox_p1')`),'restored selected database');
+    await waitFor(()=>evaluate(`document.querySelector('.database-objects')?.textContent.includes('toolbox_p1')`),'restored selected database');
     await check('restored password never enters frontend DTO',`!JSON.stringify(await __p1.profiles()).includes('protectedPassword')`);
     for(const theme of ['light','dark']) {
       await evaluate(`(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme('${theme}')`);

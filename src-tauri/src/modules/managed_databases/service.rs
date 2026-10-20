@@ -19,44 +19,52 @@ use crate::error::{AppErrorDto, AppResult};
 use crate::infrastructure::managed_database_repository::ManagedDatabaseRepository;
 use crate::tasks::{TaskRegistry, TaskState};
 
-struct Connection {
-    owner: String,
-    metadata_slot: Semaphore,
-    pool: MySqlPool,
-    cancellation: CancellationToken,
-    ready: CancellationToken,
-    finished: CancellationToken,
-    result: RwLock<Option<AppResult<()>>>,
+pub(super) struct Connection {
+    pub(super) owner: String,
+    pub(super) metadata_slot: Semaphore,
+    pub(super) pool: MySqlPool,
+    pub(super) cancellation: CancellationToken,
+    pub(super) ready: CancellationToken,
+    pub(super) finished: CancellationToken,
+    pub(super) result: RwLock<Option<AppResult<()>>>,
 }
 
-struct Inner {
-    repository: ManagedDatabaseRepository,
-    connections: RwLock<HashMap<String, Arc<Connection>>>,
-    errors: RwLock<HashMap<String, String>>,
-    logical_slots: Arc<Semaphore>,
-    physical_slots: Arc<Semaphore>,
-    operation_slots: Arc<Semaphore>,
-    read_slots: Semaphore,
-    mutation: Mutex<()>,
-    shutdown: CancellationToken,
-    tracker: TaskTracker,
-    tasks: TaskRegistry,
-    auto_started: AtomicBool,
+pub(super) struct Inner {
+    pub(super) repository: ManagedDatabaseRepository,
+    pub(super) connections: RwLock<HashMap<String, Arc<Connection>>>,
+    pub(super) errors: RwLock<HashMap<String, String>>,
+    pub(super) logical_slots: Arc<Semaphore>,
+    pub(super) physical_slots: Arc<Semaphore>,
+    pub(super) operation_slots: Arc<Semaphore>,
+    pub(super) read_slots: Semaphore,
+    pub(super) mutation: Mutex<()>,
+    pub(super) shutdown: CancellationToken,
+    pub(super) tracker: TaskTracker,
+    pub(super) tasks: TaskRegistry,
+    pub(super) auto_started: AtomicBool,
+    pub(super) queries: super::query::QueryRuntime,
 }
 
 #[derive(Clone)]
-pub struct ManagedDatabaseService(Arc<Inner>);
+pub struct ManagedDatabaseService(pub(super) Arc<Inner>);
 
-fn busy() -> AppErrorDto {
+pub(super) fn busy() -> AppErrorDto {
     AppErrorDto::new("database.busy", "数据库连接操作正在进行，请稍后重试").retryable()
 }
 fn closing() -> AppErrorDto {
     AppErrorDto::new("database.closing", "应用正在关闭")
 }
-fn cancelled() -> AppErrorDto {
+pub(super) fn cancelled() -> AppErrorDto {
     AppErrorDto::new("database.cancelled", "连接操作已取消")
 }
-fn driver_error(error: sqlx::Error) -> AppErrorDto {
+pub(super) fn driver_error(error: sqlx::Error) -> AppErrorDto {
+    if matches!(&error, sqlx::Error::Protocol(message) if message == "toolbox_mysql_receive_limit")
+    {
+        return AppErrorDto::new(
+            "database.result_too_large",
+            "服务器响应超过接收预算，连接已停止",
+        );
+    }
     if matches!(error, sqlx::Error::PoolTimedOut) {
         return AppErrorDto::new("database.timeout", "数据库连接超时").retryable();
     }
@@ -94,10 +102,11 @@ impl ManagedDatabaseService {
             tracker: TaskTracker::new(),
             tasks,
             auto_started: AtomicBool::new(false),
+            queries: super::query::QueryRuntime::default(),
         }))
     }
 
-    fn accepting(&self) -> AppResult<()> {
+    pub(super) fn accepting(&self) -> AppResult<()> {
         if self.0.shutdown.is_cancelled() {
             Err(closing())
         } else {
@@ -273,6 +282,7 @@ impl ManagedDatabaseService {
                 }
             }
             worker.cancellation.cancel();
+            super::query::wait_connection_sessions(&inner, &key).await;
             worker.pool.close().await;
             inner.connections.write().remove(&key);
             inner.tasks.set_state(&registration.id, if result.is_ok() { TaskState::Completed } else { TaskState::Failed });

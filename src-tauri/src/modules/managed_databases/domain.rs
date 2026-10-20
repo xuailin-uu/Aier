@@ -175,6 +175,180 @@ impl DatabasePasswordChange {
     }
 }
 
+pub const MAX_QUERY_SESSIONS: usize = 8;
+pub const MAX_SESSIONS_PER_CONNECTION: usize = 3;
+pub const MAX_QUERIES: usize = 4;
+pub const MAX_QUERY_ROWS: usize = 10_000;
+pub const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_FRAME_BYTES: usize = 256 * 1024;
+pub const MAX_CELL_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenDatabaseSessionRequest {
+    pub connection_id: String,
+    pub tab_id: String,
+    pub database: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseSessionView {
+    pub id: String,
+    pub connection_id: String,
+    pub tab_id: String,
+    pub database: Option<String>,
+}
+
+#[derive(Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartDatabaseQueryRequest {
+    pub session_id: String,
+    pub operation_id: String,
+    pub sql: String,
+    pub timeout_seconds: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseResultColumn {
+    pub name: String,
+    pub native_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum DatabaseValue {
+    Null,
+    Integer {
+        value: String,
+    },
+    Decimal {
+        value: String,
+    },
+    Float {
+        value: String,
+    },
+    Text {
+        value: String,
+        truncated: bool,
+    },
+    Temporal {
+        value: String,
+        native_type: String,
+        zone: Option<String>,
+    },
+    Binary {
+        base64: String,
+        bytes: u32,
+        truncated: bool,
+    },
+    Json {
+        value: String,
+        truncated: bool,
+    },
+    Unsupported {
+        native_type: String,
+        base64: String,
+        truncated: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum DatabaseQueryPayload {
+    Started,
+    Columns {
+        columns: Vec<DatabaseResultColumn>,
+    },
+    Rows {
+        rows: Vec<Vec<DatabaseValue>>,
+    },
+    ResultEnd {
+        rows: u32,
+    },
+    Terminal {
+        outcome: DatabaseQueryOutcome,
+        rows: u32,
+        elapsed_ms: u32,
+        truncated: bool,
+        error: Option<AppErrorDto>,
+        session_closed: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DatabaseQueryOutcome {
+    Completed,
+    Cancelled,
+    Failed,
+    Truncated,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseQueryFrame {
+    pub task_id: String,
+    pub sequence: u32,
+    pub result_set_index: u32,
+    pub payload: DatabaseQueryPayload,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DatabaseObjectKind {
+    Tables,
+    Columns,
+    Indexes,
+    ForeignKeys,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoadDatabaseObjectsRequest {
+    pub connection_id: String,
+    pub database: String,
+    pub table: Option<String>,
+    pub kind: DatabaseObjectKind,
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseObject {
+    pub name: String,
+    pub details: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseObjectPage {
+    pub objects: Vec<DatabaseObject>,
+    pub has_more: bool,
+}
+
+pub fn validate_database_name(name: &str) -> AppResult<()> {
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        Err(invalid("database", "数据库或对象名称应为 1—64 个有效字符"))
+    } else {
+        Ok(())
+    }
+}
+
+pub fn quote_mysql_identifier(name: &str) -> AppResult<String> {
+    validate_database_name(name)?;
+    Ok(format!("`{}`", name.replace('`', "``")))
+}
+
 #[cfg(test)]
 pub fn config() -> DatabaseConnectionConfig {
     DatabaseConnectionConfig {

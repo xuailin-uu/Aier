@@ -5,6 +5,12 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	loadDatabaseObjects: (request: LoadDatabaseObjectsRequest) => typedError<DatabaseObjectPage, AppErrorDto>(__TAURI_INVOKE("load_database_objects", { request })),
+	openDatabaseSession: (request: OpenDatabaseSessionRequest) => typedError<DatabaseSessionView, AppErrorDto>(__TAURI_INVOKE("open_database_session", { request })),
+	startDatabaseQuery: (request: StartDatabaseQueryRequest, onEvent: Channel<DatabaseQueryFrame>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("start_database_query", { request, onEvent })),
+	ackDatabaseQuery: (taskId: string, sequence: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("ack_database_query", { taskId, sequence })),
+	cancelDatabaseQuery: (taskId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_database_query", { taskId })),
+	closeDatabaseSession: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("close_database_session", { id })),
 	listDatabaseConnections: () => typedError<DatabaseConnectionView[], AppErrorDto>(__TAURI_INVOKE("list_database_connections")),
 	saveDatabaseConnection: (request: SaveDatabaseConnectionRequest) => typedError<DatabaseConnectionView, AppErrorDto>(__TAURI_INVOKE("save_database_connection", { request })),
 	copyDatabaseConnection: (id: string) => typedError<DatabaseConnectionView, AppErrorDto>(__TAURI_INVOKE("copy_database_connection", { id })),
@@ -786,7 +792,44 @@ export type DatabaseConnectionView = {
 
 export type DatabaseEngine = "mySql";
 
+export type DatabaseObject = {
+	name: string,
+	details: string[],
+};
+
+export type DatabaseObjectKind = "tables" | "columns" | "indexes" | "foreignKeys";
+
+export type DatabaseObjectPage = {
+	objects: DatabaseObject[],
+	hasMore: boolean,
+};
+
 export type DatabasePasswordChange = { type: "keep" } | { type: "replace"; value: string } | { type: "clear" };
+
+export type DatabaseQueryFrame = {
+	taskId: string,
+	sequence: number,
+	resultSetIndex: number,
+	payload: DatabaseQueryPayload,
+};
+
+export type DatabaseQueryOutcome = "completed" | "cancelled" | "failed" | "truncated";
+
+export type DatabaseQueryPayload = { type: "started" } | { type: "columns"; columns: DatabaseResultColumn[] } | { type: "rows"; rows: DatabaseValue[][] } | { type: "resultEnd"; rows: number } | { type: "terminal"; outcome: DatabaseQueryOutcome; rows: number; elapsedMs: number; truncated: boolean; error: AppErrorDto | null; sessionClosed: boolean };
+
+export type DatabaseResultColumn = {
+	name: string,
+	nativeType: string,
+};
+
+export type DatabaseSessionView = {
+	id: string,
+	connectionId: string,
+	tabId: string,
+	database: string | null,
+};
+
+export type DatabaseValue = { type: "null" } | { type: "integer"; value: string } | { type: "decimal"; value: string } | { type: "float"; value: string } | { type: "text"; value: string; truncated: boolean } | { type: "temporal"; value: string; nativeType: string; zone: string | null } | { type: "binary"; base64: string; bytes: number; truncated: boolean } | { type: "json"; value: string; truncated: boolean } | { type: "unsupported"; nativeType: string; base64: string; truncated: boolean };
 
 export type DeleteAiProviderPreview = {
 	providerId: string,
@@ -1333,6 +1376,14 @@ export type ListTerminalCommandBlocksRequest = {
 	limit: number,
 };
 
+export type LoadDatabaseObjectsRequest = {
+	connectionId: string,
+	database: string,
+	table: string | null,
+	kind: DatabaseObjectKind,
+	offset: number,
+};
+
 export type ManualMcpInstallConfig = { type: "npm"; package: string; version: string; entry?: string | null; args: string[]; environmentNames: string[] } | { type: "remote"; url: string; transport: McpTransportKind; headerNames: string[] };
 
 export type ManualMcpInstallRequest = {
@@ -1819,6 +1870,12 @@ export type NetworkTrafficSnapshot = {
 	uploadedBytes: number,
 	downloadedBytes: number,
 	adapters: NetworkAdapterSnapshot[],
+};
+
+export type OpenDatabaseSessionRequest = {
+	connectionId: string,
+	tabId: string,
+	database: string | null,
 };
 
 export type OpenDirectoryScopeRequest = {
@@ -2489,6 +2546,13 @@ export type StartAiTransientChatRequest = {
 	modelConfigId: string | null,
 	messages: AiTransientChatMessage[],
 	extraBodySelections?: ExtraBodySelection[],
+};
+
+export type StartDatabaseQueryRequest = {
+	sessionId: string,
+	operationId: string,
+	sql: string,
+	timeoutSeconds: number,
 };
 
 export type StartTerminalSessionRequest = {

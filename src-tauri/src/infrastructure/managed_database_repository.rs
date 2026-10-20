@@ -33,6 +33,10 @@ impl ManagedDatabaseRepository {
         }
     }
 
+    pub(crate) fn blocking_slots(&self) -> Arc<Semaphore> {
+        self.blocking.clone()
+    }
+
     fn pool(&self) -> AppResult<&SqlitePool> {
         self.pool
             .as_ref()
