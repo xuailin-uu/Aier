@@ -168,6 +168,19 @@ export const commands = {
 	readFilePreview: (request: ReadFilePreviewRequest) => typedError<FilePreview, AppErrorDto>(__TAURI_INVOKE("read_file_preview", { request })),
 	getKnowledgeBaseSettings: (request: KnowledgeBaseIdRequest) => typedError<KnowledgeSettings, AppErrorDto>(__TAURI_INVOKE("get_knowledge_base_settings", { request })),
 	saveKnowledgeBaseSettings: (request: SaveKnowledgeSettingsRequest) => typedError<KnowledgeSettings, AppErrorDto>(__TAURI_INVOKE("save_knowledge_base_settings", { request })),
+	getKnowledgeDocumentTraces: (request: KnowledgeDocumentRequest) => typedError<KnowledgeDocumentTrace[], AppErrorDto>(__TAURI_INVOKE("get_knowledge_document_traces", { request })),
+	moveKnowledgeDocument: (request: MoveKnowledgeDocumentRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("move_knowledge_document", { request })),
+	downloadKnowledgeDocument: (request: KnowledgeDocumentRequest) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("download_knowledge_document", { request })),
+	moveKnowledgeDocuments: (request: MoveKnowledgeDocumentsRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("move_knowledge_documents", { request })),
+	downloadKnowledgeDocuments: (request: KnowledgeDocumentsRequest) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("download_knowledge_documents", { request })),
+	getKnowledgeDocumentQueueProgress: () => typedError<KnowledgeDocumentQueueProgress, AppErrorDto>(__TAURI_INVOKE("get_knowledge_document_queue_progress")),
+	listKnowledgeDocuments: (request: KnowledgeBaseIdRequest) => typedError<KnowledgeDocument[], AppErrorDto>(__TAURI_INVOKE("list_knowledge_documents", { request })),
+	uploadKnowledgeDocument: (request: UploadKnowledgeDocumentRequest) => typedError<KnowledgeDocument, AppErrorDto>(__TAURI_INVOKE("upload_knowledge_document", { request })),
+	previewKnowledgeDocument: (request: KnowledgeDocumentRequest) => typedError<KnowledgeDocumentPreview, AppErrorDto>(__TAURI_INVOKE("preview_knowledge_document", { request })),
+	deleteKnowledgeDocument: (request: KnowledgeDocumentRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_knowledge_document", { request })),
+	cancelKnowledgeDocument: (request: KnowledgeDocumentRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("cancel_knowledge_document", { request })),
+	retryKnowledgeDocument: (request: KnowledgeDocumentRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("retry_knowledge_document", { request })),
+	setKnowledgeDocumentTags: (request: KnowledgeDocumentTagsRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("set_knowledge_document_tags", { request })),
 	listKnowledgeBases: () => typedError<KnowledgeBase[], AppErrorDto>(__TAURI_INVOKE("list_knowledge_bases")),
 	createKnowledgeBase: (request: SaveKnowledgeBaseRequest) => typedError<KnowledgeBase, AppErrorDto>(__TAURI_INVOKE("create_knowledge_base", { request })),
 	updateKnowledgeBase: (request: SaveKnowledgeBaseRequest) => typedError<KnowledgeBase, AppErrorDto>(__TAURI_INVOKE("update_knowledge_base", { request })),
@@ -1107,6 +1120,75 @@ export type KnowledgeChunkStrategy = "auto" | "heading" | "structure" | "length"
 
 export type KnowledgeCoverKind = "none" | "remote" | "local";
 
+export type KnowledgeDocument = {
+	id: string,
+	knowledgeBaseId: string,
+	name: string,
+	relativePath: string,
+	fileType: string,
+	tags: string[],
+	size: number,
+	status: KnowledgeDocumentStatus,
+	stage: string,
+	engine: ParserEngineKind,
+	errorCode: string | null,
+	errorMessage: string | null,
+	chunkCount: number,
+	updatedAt: string,
+};
+
+export type KnowledgeDocumentPreview = {
+	content: string,
+	truncated: boolean,
+	format: string,
+};
+
+/**
+ *  Global processing tasks submitted during this application session, across all knowledge bases.
+ *  Historical document rows and archive downloads are excluded.
+ */
+export type KnowledgeDocumentQueueProgress = {
+	total: number,
+	waiting: number,
+	processing: number,
+	completed: number,
+	failed: number,
+	cancelled: number,
+};
+
+export type KnowledgeDocumentRequest = {
+	knowledgeBaseId: string,
+	documentId: string,
+};
+
+export type KnowledgeDocumentStatus = "waiting" | "processing" | "completed" | "failed" | "cancelled";
+
+export type KnowledgeDocumentTagsRequest = {
+	knowledgeBaseId: string,
+	documentIds: string[],
+	tags: string[],
+};
+
+export type KnowledgeDocumentTrace = {
+	schemaVersion: number,
+	id: string,
+	documentId: string,
+	attempt: number,
+	status: KnowledgeDocumentStatus,
+	startedAt: string,
+	finishedAt: string | null,
+	durationMs: number,
+	spans: KnowledgeTraceSpan[],
+	errorCode: string | null,
+	errorMessage: string | null,
+	requestId: string | null,
+};
+
+export type KnowledgeDocumentsRequest = {
+	knowledgeBaseId: string,
+	documentIds: string[],
+};
+
 export type KnowledgeModelSettings = {
 	llmModelId: string | null,
 	embeddingModelId: string | null,
@@ -1139,6 +1221,28 @@ export type KnowledgeStorageSettings = {
 	dimensions: number | null,
 	connectionUpdatedAt: string | null,
 };
+
+export type KnowledgeTraceDetail = {
+	label: string,
+	value: string,
+};
+
+export type KnowledgeTraceSpan = {
+	stage: KnowledgeTraceStage,
+	status: KnowledgeTraceStatus,
+	startMs: number,
+	endMs: number,
+	durationMs: number,
+	runs: number,
+	details: KnowledgeTraceDetail[],
+	errorCode: string | null,
+	errorMessage: string | null,
+	requestId: string | null,
+};
+
+export type KnowledgeTraceStage = "queue" | "prepare" | "parsing" | "chunking" | "storage" | "embedding" | "write" | "finalize" | "cleanup";
+
+export type KnowledgeTraceStatus = "pending" | "running" | "completed" | "failed" | "cancelled" | "skipped";
 
 export type ListAiChatConversationsRequest = {
 	cursor: AiChatConversationCursor | null,
@@ -1569,6 +1673,19 @@ export type MinerUTier = "flash" | "basic" | "standard" | "advanced";
 export type MoveAiChatConversationRequest = {
 	conversationId: string,
 	groupId: string | null,
+};
+
+export type MoveKnowledgeDocumentRequest = {
+	knowledgeBaseId: string,
+	documentId: string,
+	targetKnowledgeBaseId: string,
+	folder: string,
+};
+
+export type MoveKnowledgeDocumentsRequest = {
+	knowledgeBaseId: string,
+	documentIds: string[],
+	folder: string,
 };
 
 export type MutateTerminalAssetRequest = {
@@ -2687,6 +2804,15 @@ export type UploadAiChatAttachmentRequest = {
 	fileName: string,
 	mediaType: string,
 	dataBase64: string,
+};
+
+export type UploadKnowledgeDocumentRequest = {
+	knowledgeBaseId: string,
+	documentId: string,
+	relativePath: string,
+	tags: string[],
+	engine: ParserEngineKind,
+	contentBase64: string,
 };
 
 export type VectorDatabaseConfig = {

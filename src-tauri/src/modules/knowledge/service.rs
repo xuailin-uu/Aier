@@ -360,7 +360,10 @@ impl KnowledgeService {
                 let config = self.storage.get_config(engine).await?.ok_or_else(|| {
                     settings_error("storage_unavailable", "所选向量存储配置不存在")
                 })?;
-                if config.test_status != VectorDatabaseTestStatus::Healthy {
+                if !matches!(
+                    config.test_status,
+                    VectorDatabaseTestStatus::Healthy | VectorDatabaseTestStatus::Warning
+                ) {
                     return Err(settings_error(
                         "storage_unverified",
                         "请先在设置中成功测试该向量存储连接并保存",

@@ -71,6 +71,8 @@ pub struct AppState {
     pub network: NetworkService,
     pub parser_engines: Arc<ParserEngineService>,
     pub knowledge: KnowledgeService,
+    pub knowledge_documents:
+        Arc<crate::modules::knowledge::document_service::KnowledgeDocumentService>,
     pub prompts: PromptService,
     pub quick_drafts: QuickDraftService,
     pub port_processes: PortProcessService,
@@ -142,6 +144,13 @@ impl AppState {
             VectorDatabaseRepository::from_persistence(&persistence),
             blocking_slots.clone(),
         );
+        let knowledge_documents =
+            crate::modules::knowledge::document_service::KnowledgeDocumentService::new(
+                &persistence,
+                app_data,
+                tasks.clone(),
+                blocking_slots.clone(),
+            )?;
         let prompts = PromptService::new(PromptRepository::from_persistence(&persistence));
         let quick_drafts = QuickDraftService::new(
             QuickDraftRepository::from_persistence(&persistence),
@@ -175,6 +184,7 @@ impl AppState {
             port_processes,
             tasks,
             blocking_slots,
+            knowledge_documents,
             shutdown_started: AtomicBool::new(false),
             frontend_ready: AtomicBool::new(false),
         })
@@ -194,6 +204,7 @@ impl AppState {
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
         self.mcp_market.shutdown();
         self.mcp_plugins.shutdown();
+        self.knowledge_documents.shutdown();
         self.blocking_slots.close();
         self.terminal_connections.shutdown();
         self.port_processes.shutdown();
@@ -218,6 +229,7 @@ impl AppState {
                 self.everything.wait_for_shutdown().await;
                 self.ai_chat.wait_for_shutdown().await;
                 self.ai_transient_chat.wait_for_shutdown().await;
+                self.knowledge_documents.wait_for_shutdown().await;
                 self.persistence.close().await;
             })
         });

@@ -606,7 +606,7 @@ async fn run_process(
     })
 }
 
-async fn resolve_process_executable(executable: &str) -> OsString {
+pub(crate) async fn resolve_process_executable(executable: &str) -> OsString {
     #[cfg(windows)]
     if !executable.contains(['/', '\\']) {
         let executable_name = if executable.to_ascii_lowercase().ends_with(".exe") {

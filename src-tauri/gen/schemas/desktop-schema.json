@@ -177,10 +177,10 @@
       "description": "Permission identifier",
       "oneOf": [
         {
-          "description": "Allows the main window to use typed AI, vector database, web search and translation settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands.\n#### This default permission set includes:\n\n- `allow-get-knowledge-base-settings`\n- `allow-save-knowledge-base-settings`\n- `allow-list-knowledge-bases`\n- `allow-create-knowledge-base`\n- `allow-duplicate-knowledge-base`\n- `allow-update-knowledge-base`\n- `allow-rename-knowledge-base`\n- `allow-set-knowledge-base-favorite`\n- `allow-read-knowledge-cover`\n- `allow-delete-knowledge-base`\n- `allow-authenticate-mcp-market`\n- `allow-cancel-mcp-market`\n- `allow-fetch-all-mcp-market`\n- `allow-search-mcp-market`\n- `allow-view-mcp-market-service`\n- `allow-open-mcp-market-repository`\n- `allow-get-mcp-market-category-counts`\n- `allow-prepare-mcp-plugin-install`\n- `allow-install-mcp-plugin`\n- `allow-list-mcp-plugins`\n- `allow-get-mcp-plugin`\n- `allow-update-mcp-plugin`\n- `allow-set-mcp-plugin-enabled`\n- `allow-test-mcp-plugin-connection`\n- `allow-authorize-mcp-plugin`\n- `allow-select-mcp-plugin-path`\n- `allow-preview-uninstall-mcp-plugin`\n- `allow-uninstall-mcp-plugin`\n- `allow-cancel-mcp-plugin-operation`\n- `allow-test-terminal-connection`\n- `allow-cancel-terminal-connection-test`\n- `allow-select-ssh-private-key-file`\n- `allow-discard-ssh-private-key-file`\n- `allow-mutate-ssh-private-key`\n- `allow-list-ai-providers`\n- `allow-create-ai-provider`\n- `allow-update-ai-provider`\n- `allow-reveal-ai-provider-api-key`\n- `allow-preview-delete-ai-provider`\n- `allow-delete-ai-provider`\n- `allow-fetch-ai-provider-models`\n- `allow-test-ai-model`\n- `allow-list-ai-models`\n- `allow-create-ai-model`\n- `allow-update-ai-model`\n- `allow-delete-ai-model`\n- `allow-reorder-ai-models`\n- `allow-list-ai-chat-groups`\n- `allow-create-ai-chat-group`\n- `allow-rename-ai-chat-group`\n- `allow-delete-ai-chat-group`\n- `allow-list-ai-chat-conversations`\n- `allow-search-ai-chat-conversations`\n- `allow-create-ai-chat-conversation`\n- `allow-rename-ai-chat-conversation`\n- `allow-move-ai-chat-conversation`\n- `allow-set-ai-chat-conversation-pinned`\n- `allow-set-ai-chat-conversation-model`\n- `allow-set-ai-chat-conversation-mode`\n- `allow-delete-ai-chat-conversation`\n- `allow-list-ai-chat-messages`\n- `allow-list-ai-generated-images`\n- `allow-append-ai-chat-message`\n- `allow-upload-ai-chat-attachment`\n- `allow-remove-ai-chat-attachment`\n- `allow-read-ai-chat-attachment`\n- `allow-start-ai-chat-generation`\n- `allow-subscribe-ai-chat-task`\n- `allow-cancel-ai-chat-task`\n- `allow-control-ai-agent-task`\n- `allow-open-ai-message-link`\n- `allow-start-ai-transient-chat`\n- `allow-cancel-ai-transient-chat`\n- `allow-list-terminal-profiles`\n- `allow-list-terminal-assets`\n- `allow-mutate-terminal-asset`\n- `allow-probe-terminal-asset-latencies`\n- `allow-cancel-terminal-asset-latency-probe`\n- `allow-restore-terminal-workspace`\n- `allow-save-terminal-workspace`\n- `allow-start-terminal-session`\n- `allow-get-ssh-session-metrics`\n- `allow-list-ssh-processes`\n- `allow-stop-ssh-process`\n- `allow-write-terminal-input`\n- `allow-acknowledge-terminal-output`\n- `allow-resize-terminal-session`\n- `allow-change-terminal-directory`\n- `allow-close-terminal-session`\n- `allow-list-recent-terminal-commands`\n- `allow-record-terminal-command`\n- `allow-get-translation-settings`\n- `allow-update-translation-provider`\n- `allow-update-translation-preferences`\n- `allow-test-translation-provider`\n- `allow-translate-text`\n- `allow-regenerate-ai-chat-translation`\n- `allow-get-vector-database-settings`\n- `allow-save-vector-database-config`\n- `allow-test-vector-database-connection`\n- `allow-reveal-vector-database-secret`\n- `allow-set-default-vector-database-engine`\n- `allow-delete-vector-database-config`\n- `allow-open-directory-scope`\n- `allow-open-remote-directory-scope`\n- `allow-list-directory-entries`\n- `allow-list-remote-directory-entries`\n- `allow-resolve-directory-path`\n- `allow-resolve-remote-directory-path`\n- `allow-download-remote-entry`\n- `allow-upload-remote-files`\n- `allow-upload-remote-directory`\n- `allow-scp-download-remote-entry`\n- `allow-scp-upload-remote-file`\n- `allow-compress-remote-entry`\n- `allow-extract-remote-archive`\n- `allow-create-remote-entry`\n- `allow-rename-remote-entry`\n- `allow-delete-remote-entry`\n- `allow-copy-remote-entry`\n- `allow-move-remote-entry`\n- `allow-read-remote-text-file`\n- `allow-save-remote-text-file`\n- `allow-calculate-directory-size`\n- `allow-read-text-file`\n- `allow-save-text-file`\n- `allow-create-file`\n- `allow-create-directory`\n- `allow-rename-entry`\n- `allow-copy-entries`\n- `allow-move-entries`\n- `allow-trash-entries`\n- `allow-restore-trashed-entry`\n- `allow-list-file-recoveries`\n- `allow-reveal-entry`\n- `allow-format-entry-for-terminal`\n- `allow-list-file-drives`\n- `allow-open-file-manager-scope`\n- `allow-get-everything-status`\n- `allow-retry-everything-connection`\n- `allow-open-everything-download-page`\n- `allow-search-everything-files`\n- `allow-read-file-preview`\n- `allow-list-quick-drafts`\n- `allow-create-quick-draft`\n- `allow-update-quick-draft`\n- `allow-delete-quick-draft`\n- `allow-open-quick-draft-file`\n- `allow-save-quick-draft-file`\n- `allow-list-prompt-library`\n- `allow-create-prompt`\n- `allow-update-prompt`\n- `allow-clone-prompt`\n- `allow-delete-prompt`\n- `allow-reorder-prompts`\n- `allow-create-prompt-category`\n- `allow-update-prompt-category`\n- `allow-delete-prompt-category`\n- `allow-create-prompt-tag`\n- `allow-update-prompt-tag`\n- `allow-delete-prompt-tag`\n- `allow-list-port-processes`\n- `allow-set-port-development-marker`\n- `allow-preview-process-stop`\n- `allow-stop-process`\n- `allow-open-local-service`\n- `allow-list-environment-variables`\n- `allow-save-environment-variable`\n- `allow-delete-environment-variable`\n- `allow-open-environment-directory`\n- `allow-open-environment-settings`\n- `allow-restore-environment-variable-change`\n- `allow-get-network-snapshot`\n- `allow-get-network-details`\n- `allow-list-network-speed-sites`\n- `allow-save-network-speed-site`\n- `allow-delete-network-speed-site`\n- `allow-run-network-speed-tests`\n- `allow-run-network-latency-tests`\n- `allow-list-network-latency-sites`\n- `allow-save-network-latency-site`\n- `allow-delete-network-latency-site`\n- `allow-list-saved-wifi-profiles`\n- `allow-show-saved-wifi-password`\n- `allow-get-web-search-settings`\n- `allow-update-web-search-provider`\n- `allow-test-web-search-provider`\n- `allow-update-web-search-preferences`\n- `allow-update-firecrawl-config`\n- `allow-test-firecrawl`\n- `allow-get-parser-engine-settings`\n- `allow-save-markitdown-config`\n- `allow-save-mineru-config`\n- `allow-test-markitdown`\n- `allow-test-mineru-connection`\n- `allow-run-markitdown-sample-suite`",
+          "description": "Allows the main window to use typed AI, vector database, web search and translation settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands.\n#### This default permission set includes:\n\n- `allow-get-knowledge-base-settings`\n- `allow-save-knowledge-base-settings`\n- `allow-get-knowledge-document-traces`\n- `allow-move-knowledge-document`\n- `allow-download-knowledge-document`\n- `allow-move-knowledge-documents`\n- `allow-download-knowledge-documents`\n- `allow-get-knowledge-document-queue-progress`\n- `allow-list-knowledge-documents`\n- `allow-upload-knowledge-document`\n- `allow-preview-knowledge-document`\n- `allow-delete-knowledge-document`\n- `allow-cancel-knowledge-document`\n- `allow-retry-knowledge-document`\n- `allow-set-knowledge-document-tags`\n- `allow-list-knowledge-bases`\n- `allow-create-knowledge-base`\n- `allow-duplicate-knowledge-base`\n- `allow-update-knowledge-base`\n- `allow-rename-knowledge-base`\n- `allow-set-knowledge-base-favorite`\n- `allow-read-knowledge-cover`\n- `allow-delete-knowledge-base`\n- `allow-authenticate-mcp-market`\n- `allow-cancel-mcp-market`\n- `allow-fetch-all-mcp-market`\n- `allow-search-mcp-market`\n- `allow-view-mcp-market-service`\n- `allow-open-mcp-market-repository`\n- `allow-get-mcp-market-category-counts`\n- `allow-prepare-mcp-plugin-install`\n- `allow-install-mcp-plugin`\n- `allow-list-mcp-plugins`\n- `allow-get-mcp-plugin`\n- `allow-update-mcp-plugin`\n- `allow-set-mcp-plugin-enabled`\n- `allow-test-mcp-plugin-connection`\n- `allow-authorize-mcp-plugin`\n- `allow-select-mcp-plugin-path`\n- `allow-preview-uninstall-mcp-plugin`\n- `allow-uninstall-mcp-plugin`\n- `allow-cancel-mcp-plugin-operation`\n- `allow-test-terminal-connection`\n- `allow-cancel-terminal-connection-test`\n- `allow-select-ssh-private-key-file`\n- `allow-discard-ssh-private-key-file`\n- `allow-mutate-ssh-private-key`\n- `allow-list-ai-providers`\n- `allow-create-ai-provider`\n- `allow-update-ai-provider`\n- `allow-reveal-ai-provider-api-key`\n- `allow-preview-delete-ai-provider`\n- `allow-delete-ai-provider`\n- `allow-fetch-ai-provider-models`\n- `allow-test-ai-model`\n- `allow-list-ai-models`\n- `allow-create-ai-model`\n- `allow-update-ai-model`\n- `allow-delete-ai-model`\n- `allow-reorder-ai-models`\n- `allow-list-ai-chat-groups`\n- `allow-create-ai-chat-group`\n- `allow-rename-ai-chat-group`\n- `allow-delete-ai-chat-group`\n- `allow-list-ai-chat-conversations`\n- `allow-search-ai-chat-conversations`\n- `allow-create-ai-chat-conversation`\n- `allow-rename-ai-chat-conversation`\n- `allow-move-ai-chat-conversation`\n- `allow-set-ai-chat-conversation-pinned`\n- `allow-set-ai-chat-conversation-model`\n- `allow-set-ai-chat-conversation-mode`\n- `allow-delete-ai-chat-conversation`\n- `allow-list-ai-chat-messages`\n- `allow-list-ai-generated-images`\n- `allow-append-ai-chat-message`\n- `allow-upload-ai-chat-attachment`\n- `allow-remove-ai-chat-attachment`\n- `allow-read-ai-chat-attachment`\n- `allow-start-ai-chat-generation`\n- `allow-subscribe-ai-chat-task`\n- `allow-cancel-ai-chat-task`\n- `allow-control-ai-agent-task`\n- `allow-open-ai-message-link`\n- `allow-start-ai-transient-chat`\n- `allow-cancel-ai-transient-chat`\n- `allow-list-terminal-profiles`\n- `allow-list-terminal-assets`\n- `allow-mutate-terminal-asset`\n- `allow-probe-terminal-asset-latencies`\n- `allow-cancel-terminal-asset-latency-probe`\n- `allow-restore-terminal-workspace`\n- `allow-save-terminal-workspace`\n- `allow-start-terminal-session`\n- `allow-get-ssh-session-metrics`\n- `allow-list-ssh-processes`\n- `allow-stop-ssh-process`\n- `allow-write-terminal-input`\n- `allow-acknowledge-terminal-output`\n- `allow-resize-terminal-session`\n- `allow-change-terminal-directory`\n- `allow-close-terminal-session`\n- `allow-list-recent-terminal-commands`\n- `allow-record-terminal-command`\n- `allow-get-translation-settings`\n- `allow-update-translation-provider`\n- `allow-update-translation-preferences`\n- `allow-test-translation-provider`\n- `allow-translate-text`\n- `allow-regenerate-ai-chat-translation`\n- `allow-get-vector-database-settings`\n- `allow-save-vector-database-config`\n- `allow-test-vector-database-connection`\n- `allow-reveal-vector-database-secret`\n- `allow-set-default-vector-database-engine`\n- `allow-delete-vector-database-config`\n- `allow-open-directory-scope`\n- `allow-open-remote-directory-scope`\n- `allow-list-directory-entries`\n- `allow-list-remote-directory-entries`\n- `allow-resolve-directory-path`\n- `allow-resolve-remote-directory-path`\n- `allow-download-remote-entry`\n- `allow-upload-remote-files`\n- `allow-upload-remote-directory`\n- `allow-scp-download-remote-entry`\n- `allow-scp-upload-remote-file`\n- `allow-compress-remote-entry`\n- `allow-extract-remote-archive`\n- `allow-create-remote-entry`\n- `allow-rename-remote-entry`\n- `allow-delete-remote-entry`\n- `allow-copy-remote-entry`\n- `allow-move-remote-entry`\n- `allow-read-remote-text-file`\n- `allow-save-remote-text-file`\n- `allow-calculate-directory-size`\n- `allow-read-text-file`\n- `allow-save-text-file`\n- `allow-create-file`\n- `allow-create-directory`\n- `allow-rename-entry`\n- `allow-copy-entries`\n- `allow-move-entries`\n- `allow-trash-entries`\n- `allow-restore-trashed-entry`\n- `allow-list-file-recoveries`\n- `allow-reveal-entry`\n- `allow-format-entry-for-terminal`\n- `allow-list-file-drives`\n- `allow-open-file-manager-scope`\n- `allow-get-everything-status`\n- `allow-retry-everything-connection`\n- `allow-open-everything-download-page`\n- `allow-search-everything-files`\n- `allow-read-file-preview`\n- `allow-list-quick-drafts`\n- `allow-create-quick-draft`\n- `allow-update-quick-draft`\n- `allow-delete-quick-draft`\n- `allow-open-quick-draft-file`\n- `allow-save-quick-draft-file`\n- `allow-list-prompt-library`\n- `allow-create-prompt`\n- `allow-update-prompt`\n- `allow-clone-prompt`\n- `allow-delete-prompt`\n- `allow-reorder-prompts`\n- `allow-create-prompt-category`\n- `allow-update-prompt-category`\n- `allow-delete-prompt-category`\n- `allow-create-prompt-tag`\n- `allow-update-prompt-tag`\n- `allow-delete-prompt-tag`\n- `allow-list-port-processes`\n- `allow-set-port-development-marker`\n- `allow-preview-process-stop`\n- `allow-stop-process`\n- `allow-open-local-service`\n- `allow-list-environment-variables`\n- `allow-save-environment-variable`\n- `allow-delete-environment-variable`\n- `allow-open-environment-directory`\n- `allow-open-environment-settings`\n- `allow-restore-environment-variable-change`\n- `allow-get-network-snapshot`\n- `allow-get-network-details`\n- `allow-list-network-speed-sites`\n- `allow-save-network-speed-site`\n- `allow-delete-network-speed-site`\n- `allow-run-network-speed-tests`\n- `allow-run-network-latency-tests`\n- `allow-list-network-latency-sites`\n- `allow-save-network-latency-site`\n- `allow-delete-network-latency-site`\n- `allow-list-saved-wifi-profiles`\n- `allow-show-saved-wifi-password`\n- `allow-get-web-search-settings`\n- `allow-update-web-search-provider`\n- `allow-test-web-search-provider`\n- `allow-update-web-search-preferences`\n- `allow-update-firecrawl-config`\n- `allow-test-firecrawl`\n- `allow-get-parser-engine-settings`\n- `allow-save-markitdown-config`\n- `allow-save-mineru-config`\n- `allow-test-markitdown`\n- `allow-test-mineru-connection`\n- `allow-run-markitdown-sample-suite`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Allows the main window to use typed AI, vector database, web search and translation settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands.\n#### This default permission set includes:\n\n- `allow-get-knowledge-base-settings`\n- `allow-save-knowledge-base-settings`\n- `allow-list-knowledge-bases`\n- `allow-create-knowledge-base`\n- `allow-duplicate-knowledge-base`\n- `allow-update-knowledge-base`\n- `allow-rename-knowledge-base`\n- `allow-set-knowledge-base-favorite`\n- `allow-read-knowledge-cover`\n- `allow-delete-knowledge-base`\n- `allow-authenticate-mcp-market`\n- `allow-cancel-mcp-market`\n- `allow-fetch-all-mcp-market`\n- `allow-search-mcp-market`\n- `allow-view-mcp-market-service`\n- `allow-open-mcp-market-repository`\n- `allow-get-mcp-market-category-counts`\n- `allow-prepare-mcp-plugin-install`\n- `allow-install-mcp-plugin`\n- `allow-list-mcp-plugins`\n- `allow-get-mcp-plugin`\n- `allow-update-mcp-plugin`\n- `allow-set-mcp-plugin-enabled`\n- `allow-test-mcp-plugin-connection`\n- `allow-authorize-mcp-plugin`\n- `allow-select-mcp-plugin-path`\n- `allow-preview-uninstall-mcp-plugin`\n- `allow-uninstall-mcp-plugin`\n- `allow-cancel-mcp-plugin-operation`\n- `allow-test-terminal-connection`\n- `allow-cancel-terminal-connection-test`\n- `allow-select-ssh-private-key-file`\n- `allow-discard-ssh-private-key-file`\n- `allow-mutate-ssh-private-key`\n- `allow-list-ai-providers`\n- `allow-create-ai-provider`\n- `allow-update-ai-provider`\n- `allow-reveal-ai-provider-api-key`\n- `allow-preview-delete-ai-provider`\n- `allow-delete-ai-provider`\n- `allow-fetch-ai-provider-models`\n- `allow-test-ai-model`\n- `allow-list-ai-models`\n- `allow-create-ai-model`\n- `allow-update-ai-model`\n- `allow-delete-ai-model`\n- `allow-reorder-ai-models`\n- `allow-list-ai-chat-groups`\n- `allow-create-ai-chat-group`\n- `allow-rename-ai-chat-group`\n- `allow-delete-ai-chat-group`\n- `allow-list-ai-chat-conversations`\n- `allow-search-ai-chat-conversations`\n- `allow-create-ai-chat-conversation`\n- `allow-rename-ai-chat-conversation`\n- `allow-move-ai-chat-conversation`\n- `allow-set-ai-chat-conversation-pinned`\n- `allow-set-ai-chat-conversation-model`\n- `allow-set-ai-chat-conversation-mode`\n- `allow-delete-ai-chat-conversation`\n- `allow-list-ai-chat-messages`\n- `allow-list-ai-generated-images`\n- `allow-append-ai-chat-message`\n- `allow-upload-ai-chat-attachment`\n- `allow-remove-ai-chat-attachment`\n- `allow-read-ai-chat-attachment`\n- `allow-start-ai-chat-generation`\n- `allow-subscribe-ai-chat-task`\n- `allow-cancel-ai-chat-task`\n- `allow-control-ai-agent-task`\n- `allow-open-ai-message-link`\n- `allow-start-ai-transient-chat`\n- `allow-cancel-ai-transient-chat`\n- `allow-list-terminal-profiles`\n- `allow-list-terminal-assets`\n- `allow-mutate-terminal-asset`\n- `allow-probe-terminal-asset-latencies`\n- `allow-cancel-terminal-asset-latency-probe`\n- `allow-restore-terminal-workspace`\n- `allow-save-terminal-workspace`\n- `allow-start-terminal-session`\n- `allow-get-ssh-session-metrics`\n- `allow-list-ssh-processes`\n- `allow-stop-ssh-process`\n- `allow-write-terminal-input`\n- `allow-acknowledge-terminal-output`\n- `allow-resize-terminal-session`\n- `allow-change-terminal-directory`\n- `allow-close-terminal-session`\n- `allow-list-recent-terminal-commands`\n- `allow-record-terminal-command`\n- `allow-get-translation-settings`\n- `allow-update-translation-provider`\n- `allow-update-translation-preferences`\n- `allow-test-translation-provider`\n- `allow-translate-text`\n- `allow-regenerate-ai-chat-translation`\n- `allow-get-vector-database-settings`\n- `allow-save-vector-database-config`\n- `allow-test-vector-database-connection`\n- `allow-reveal-vector-database-secret`\n- `allow-set-default-vector-database-engine`\n- `allow-delete-vector-database-config`\n- `allow-open-directory-scope`\n- `allow-open-remote-directory-scope`\n- `allow-list-directory-entries`\n- `allow-list-remote-directory-entries`\n- `allow-resolve-directory-path`\n- `allow-resolve-remote-directory-path`\n- `allow-download-remote-entry`\n- `allow-upload-remote-files`\n- `allow-upload-remote-directory`\n- `allow-scp-download-remote-entry`\n- `allow-scp-upload-remote-file`\n- `allow-compress-remote-entry`\n- `allow-extract-remote-archive`\n- `allow-create-remote-entry`\n- `allow-rename-remote-entry`\n- `allow-delete-remote-entry`\n- `allow-copy-remote-entry`\n- `allow-move-remote-entry`\n- `allow-read-remote-text-file`\n- `allow-save-remote-text-file`\n- `allow-calculate-directory-size`\n- `allow-read-text-file`\n- `allow-save-text-file`\n- `allow-create-file`\n- `allow-create-directory`\n- `allow-rename-entry`\n- `allow-copy-entries`\n- `allow-move-entries`\n- `allow-trash-entries`\n- `allow-restore-trashed-entry`\n- `allow-list-file-recoveries`\n- `allow-reveal-entry`\n- `allow-format-entry-for-terminal`\n- `allow-list-file-drives`\n- `allow-open-file-manager-scope`\n- `allow-get-everything-status`\n- `allow-retry-everything-connection`\n- `allow-open-everything-download-page`\n- `allow-search-everything-files`\n- `allow-read-file-preview`\n- `allow-list-quick-drafts`\n- `allow-create-quick-draft`\n- `allow-update-quick-draft`\n- `allow-delete-quick-draft`\n- `allow-open-quick-draft-file`\n- `allow-save-quick-draft-file`\n- `allow-list-prompt-library`\n- `allow-create-prompt`\n- `allow-update-prompt`\n- `allow-clone-prompt`\n- `allow-delete-prompt`\n- `allow-reorder-prompts`\n- `allow-create-prompt-category`\n- `allow-update-prompt-category`\n- `allow-delete-prompt-category`\n- `allow-create-prompt-tag`\n- `allow-update-prompt-tag`\n- `allow-delete-prompt-tag`\n- `allow-list-port-processes`\n- `allow-set-port-development-marker`\n- `allow-preview-process-stop`\n- `allow-stop-process`\n- `allow-open-local-service`\n- `allow-list-environment-variables`\n- `allow-save-environment-variable`\n- `allow-delete-environment-variable`\n- `allow-open-environment-directory`\n- `allow-open-environment-settings`\n- `allow-restore-environment-variable-change`\n- `allow-get-network-snapshot`\n- `allow-get-network-details`\n- `allow-list-network-speed-sites`\n- `allow-save-network-speed-site`\n- `allow-delete-network-speed-site`\n- `allow-run-network-speed-tests`\n- `allow-run-network-latency-tests`\n- `allow-list-network-latency-sites`\n- `allow-save-network-latency-site`\n- `allow-delete-network-latency-site`\n- `allow-list-saved-wifi-profiles`\n- `allow-show-saved-wifi-password`\n- `allow-get-web-search-settings`\n- `allow-update-web-search-provider`\n- `allow-test-web-search-provider`\n- `allow-update-web-search-preferences`\n- `allow-update-firecrawl-config`\n- `allow-test-firecrawl`\n- `allow-get-parser-engine-settings`\n- `allow-save-markitdown-config`\n- `allow-save-mineru-config`\n- `allow-test-markitdown`\n- `allow-test-mineru-connection`\n- `allow-run-markitdown-sample-suite`"
+          "markdownDescription": "Allows the main window to use typed AI, vector database, web search and translation settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands.\n#### This default permission set includes:\n\n- `allow-get-knowledge-base-settings`\n- `allow-save-knowledge-base-settings`\n- `allow-get-knowledge-document-traces`\n- `allow-move-knowledge-document`\n- `allow-download-knowledge-document`\n- `allow-move-knowledge-documents`\n- `allow-download-knowledge-documents`\n- `allow-get-knowledge-document-queue-progress`\n- `allow-list-knowledge-documents`\n- `allow-upload-knowledge-document`\n- `allow-preview-knowledge-document`\n- `allow-delete-knowledge-document`\n- `allow-cancel-knowledge-document`\n- `allow-retry-knowledge-document`\n- `allow-set-knowledge-document-tags`\n- `allow-list-knowledge-bases`\n- `allow-create-knowledge-base`\n- `allow-duplicate-knowledge-base`\n- `allow-update-knowledge-base`\n- `allow-rename-knowledge-base`\n- `allow-set-knowledge-base-favorite`\n- `allow-read-knowledge-cover`\n- `allow-delete-knowledge-base`\n- `allow-authenticate-mcp-market`\n- `allow-cancel-mcp-market`\n- `allow-fetch-all-mcp-market`\n- `allow-search-mcp-market`\n- `allow-view-mcp-market-service`\n- `allow-open-mcp-market-repository`\n- `allow-get-mcp-market-category-counts`\n- `allow-prepare-mcp-plugin-install`\n- `allow-install-mcp-plugin`\n- `allow-list-mcp-plugins`\n- `allow-get-mcp-plugin`\n- `allow-update-mcp-plugin`\n- `allow-set-mcp-plugin-enabled`\n- `allow-test-mcp-plugin-connection`\n- `allow-authorize-mcp-plugin`\n- `allow-select-mcp-plugin-path`\n- `allow-preview-uninstall-mcp-plugin`\n- `allow-uninstall-mcp-plugin`\n- `allow-cancel-mcp-plugin-operation`\n- `allow-test-terminal-connection`\n- `allow-cancel-terminal-connection-test`\n- `allow-select-ssh-private-key-file`\n- `allow-discard-ssh-private-key-file`\n- `allow-mutate-ssh-private-key`\n- `allow-list-ai-providers`\n- `allow-create-ai-provider`\n- `allow-update-ai-provider`\n- `allow-reveal-ai-provider-api-key`\n- `allow-preview-delete-ai-provider`\n- `allow-delete-ai-provider`\n- `allow-fetch-ai-provider-models`\n- `allow-test-ai-model`\n- `allow-list-ai-models`\n- `allow-create-ai-model`\n- `allow-update-ai-model`\n- `allow-delete-ai-model`\n- `allow-reorder-ai-models`\n- `allow-list-ai-chat-groups`\n- `allow-create-ai-chat-group`\n- `allow-rename-ai-chat-group`\n- `allow-delete-ai-chat-group`\n- `allow-list-ai-chat-conversations`\n- `allow-search-ai-chat-conversations`\n- `allow-create-ai-chat-conversation`\n- `allow-rename-ai-chat-conversation`\n- `allow-move-ai-chat-conversation`\n- `allow-set-ai-chat-conversation-pinned`\n- `allow-set-ai-chat-conversation-model`\n- `allow-set-ai-chat-conversation-mode`\n- `allow-delete-ai-chat-conversation`\n- `allow-list-ai-chat-messages`\n- `allow-list-ai-generated-images`\n- `allow-append-ai-chat-message`\n- `allow-upload-ai-chat-attachment`\n- `allow-remove-ai-chat-attachment`\n- `allow-read-ai-chat-attachment`\n- `allow-start-ai-chat-generation`\n- `allow-subscribe-ai-chat-task`\n- `allow-cancel-ai-chat-task`\n- `allow-control-ai-agent-task`\n- `allow-open-ai-message-link`\n- `allow-start-ai-transient-chat`\n- `allow-cancel-ai-transient-chat`\n- `allow-list-terminal-profiles`\n- `allow-list-terminal-assets`\n- `allow-mutate-terminal-asset`\n- `allow-probe-terminal-asset-latencies`\n- `allow-cancel-terminal-asset-latency-probe`\n- `allow-restore-terminal-workspace`\n- `allow-save-terminal-workspace`\n- `allow-start-terminal-session`\n- `allow-get-ssh-session-metrics`\n- `allow-list-ssh-processes`\n- `allow-stop-ssh-process`\n- `allow-write-terminal-input`\n- `allow-acknowledge-terminal-output`\n- `allow-resize-terminal-session`\n- `allow-change-terminal-directory`\n- `allow-close-terminal-session`\n- `allow-list-recent-terminal-commands`\n- `allow-record-terminal-command`\n- `allow-get-translation-settings`\n- `allow-update-translation-provider`\n- `allow-update-translation-preferences`\n- `allow-test-translation-provider`\n- `allow-translate-text`\n- `allow-regenerate-ai-chat-translation`\n- `allow-get-vector-database-settings`\n- `allow-save-vector-database-config`\n- `allow-test-vector-database-connection`\n- `allow-reveal-vector-database-secret`\n- `allow-set-default-vector-database-engine`\n- `allow-delete-vector-database-config`\n- `allow-open-directory-scope`\n- `allow-open-remote-directory-scope`\n- `allow-list-directory-entries`\n- `allow-list-remote-directory-entries`\n- `allow-resolve-directory-path`\n- `allow-resolve-remote-directory-path`\n- `allow-download-remote-entry`\n- `allow-upload-remote-files`\n- `allow-upload-remote-directory`\n- `allow-scp-download-remote-entry`\n- `allow-scp-upload-remote-file`\n- `allow-compress-remote-entry`\n- `allow-extract-remote-archive`\n- `allow-create-remote-entry`\n- `allow-rename-remote-entry`\n- `allow-delete-remote-entry`\n- `allow-copy-remote-entry`\n- `allow-move-remote-entry`\n- `allow-read-remote-text-file`\n- `allow-save-remote-text-file`\n- `allow-calculate-directory-size`\n- `allow-read-text-file`\n- `allow-save-text-file`\n- `allow-create-file`\n- `allow-create-directory`\n- `allow-rename-entry`\n- `allow-copy-entries`\n- `allow-move-entries`\n- `allow-trash-entries`\n- `allow-restore-trashed-entry`\n- `allow-list-file-recoveries`\n- `allow-reveal-entry`\n- `allow-format-entry-for-terminal`\n- `allow-list-file-drives`\n- `allow-open-file-manager-scope`\n- `allow-get-everything-status`\n- `allow-retry-everything-connection`\n- `allow-open-everything-download-page`\n- `allow-search-everything-files`\n- `allow-read-file-preview`\n- `allow-list-quick-drafts`\n- `allow-create-quick-draft`\n- `allow-update-quick-draft`\n- `allow-delete-quick-draft`\n- `allow-open-quick-draft-file`\n- `allow-save-quick-draft-file`\n- `allow-list-prompt-library`\n- `allow-create-prompt`\n- `allow-update-prompt`\n- `allow-clone-prompt`\n- `allow-delete-prompt`\n- `allow-reorder-prompts`\n- `allow-create-prompt-category`\n- `allow-update-prompt-category`\n- `allow-delete-prompt-category`\n- `allow-create-prompt-tag`\n- `allow-update-prompt-tag`\n- `allow-delete-prompt-tag`\n- `allow-list-port-processes`\n- `allow-set-port-development-marker`\n- `allow-preview-process-stop`\n- `allow-stop-process`\n- `allow-open-local-service`\n- `allow-list-environment-variables`\n- `allow-save-environment-variable`\n- `allow-delete-environment-variable`\n- `allow-open-environment-directory`\n- `allow-open-environment-settings`\n- `allow-restore-environment-variable-change`\n- `allow-get-network-snapshot`\n- `allow-get-network-details`\n- `allow-list-network-speed-sites`\n- `allow-save-network-speed-site`\n- `allow-delete-network-speed-site`\n- `allow-run-network-speed-tests`\n- `allow-run-network-latency-tests`\n- `allow-list-network-latency-sites`\n- `allow-save-network-latency-site`\n- `allow-delete-network-latency-site`\n- `allow-list-saved-wifi-profiles`\n- `allow-show-saved-wifi-password`\n- `allow-get-web-search-settings`\n- `allow-update-web-search-provider`\n- `allow-test-web-search-provider`\n- `allow-update-web-search-preferences`\n- `allow-update-firecrawl-config`\n- `allow-test-firecrawl`\n- `allow-get-parser-engine-settings`\n- `allow-save-markitdown-config`\n- `allow-save-mineru-config`\n- `allow-test-markitdown`\n- `allow-test-mineru-connection`\n- `allow-run-markitdown-sample-suite`"
         },
         {
           "description": "Enables the acknowledge_terminal_output command without any pre-configured scope.",
@@ -223,6 +223,12 @@
           "type": "string",
           "const": "allow-cancel-ai-transient-chat",
           "markdownDescription": "Enables the cancel_ai_transient_chat command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the cancel_knowledge_document command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-cancel-knowledge-document",
+          "markdownDescription": "Enables the cancel_knowledge_document command without any pre-configured scope."
         },
         {
           "description": "Enables the cancel_mcp_market command without any pre-configured scope.",
@@ -399,6 +405,12 @@
           "markdownDescription": "Enables the delete_knowledge_base command without any pre-configured scope."
         },
         {
+          "description": "Enables the delete_knowledge_document command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-delete-knowledge-document",
+          "markdownDescription": "Enables the delete_knowledge_document command without any pre-configured scope."
+        },
+        {
           "description": "Enables the delete_network_latency_site command without any pre-configured scope.",
           "type": "string",
           "const": "allow-delete-network-latency-site",
@@ -453,6 +465,18 @@
           "markdownDescription": "Enables the discard_ssh_private_key_file command without any pre-configured scope."
         },
         {
+          "description": "Enables the download_knowledge_document command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-download-knowledge-document",
+          "markdownDescription": "Enables the download_knowledge_document command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the download_knowledge_documents command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-download-knowledge-documents",
+          "markdownDescription": "Enables the download_knowledge_documents command without any pre-configured scope."
+        },
+        {
           "description": "Enables the download_remote_entry command without any pre-configured scope.",
           "type": "string",
           "const": "allow-download-remote-entry",
@@ -505,6 +529,18 @@
           "type": "string",
           "const": "allow-get-knowledge-base-settings",
           "markdownDescription": "Enables the get_knowledge_base_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_knowledge_document_queue_progress command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-knowledge-document-queue-progress",
+          "markdownDescription": "Enables the get_knowledge_document_queue_progress command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_knowledge_document_traces command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-knowledge-document-traces",
+          "markdownDescription": "Enables the get_knowledge_document_traces command without any pre-configured scope."
         },
         {
           "description": "Enables the get_mcp_market_category_counts command without any pre-configured scope.",
@@ -639,6 +675,12 @@
           "markdownDescription": "Enables the list_knowledge_bases command without any pre-configured scope."
         },
         {
+          "description": "Enables the list_knowledge_documents command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-knowledge-documents",
+          "markdownDescription": "Enables the list_knowledge_documents command without any pre-configured scope."
+        },
+        {
           "description": "Enables the list_mcp_plugins command without any pre-configured scope.",
           "type": "string",
           "const": "allow-list-mcp-plugins",
@@ -729,6 +771,18 @@
           "markdownDescription": "Enables the move_entries command without any pre-configured scope."
         },
         {
+          "description": "Enables the move_knowledge_document command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-move-knowledge-document",
+          "markdownDescription": "Enables the move_knowledge_document command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the move_knowledge_documents command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-move-knowledge-documents",
+          "markdownDescription": "Enables the move_knowledge_documents command without any pre-configured scope."
+        },
+        {
           "description": "Enables the move_remote_entry command without any pre-configured scope.",
           "type": "string",
           "const": "allow-move-remote-entry",
@@ -817,6 +871,12 @@
           "type": "string",
           "const": "allow-preview-delete-ai-provider",
           "markdownDescription": "Enables the preview_delete_ai_provider command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the preview_knowledge_document command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-preview-knowledge-document",
+          "markdownDescription": "Enables the preview_knowledge_document command without any pre-configured scope."
         },
         {
           "description": "Enables the preview_process_stop command without any pre-configured scope.",
@@ -967,6 +1027,12 @@
           "type": "string",
           "const": "allow-retry-everything-connection",
           "markdownDescription": "Enables the retry_everything_connection command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the retry_knowledge_document command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-retry-knowledge-document",
+          "markdownDescription": "Enables the retry_knowledge_document command without any pre-configured scope."
         },
         {
           "description": "Enables the reveal_ai_provider_api_key command without any pre-configured scope.",
@@ -1147,6 +1213,12 @@
           "type": "string",
           "const": "allow-set-knowledge-base-favorite",
           "markdownDescription": "Enables the set_knowledge_base_favorite command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_knowledge_document_tags command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-knowledge-document-tags",
+          "markdownDescription": "Enables the set_knowledge_document_tags command without any pre-configured scope."
         },
         {
           "description": "Enables the set_mcp_plugin_enabled command without any pre-configured scope.",
@@ -1365,6 +1437,12 @@
           "markdownDescription": "Enables the upload_ai_chat_attachment command without any pre-configured scope."
         },
         {
+          "description": "Enables the upload_knowledge_document command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-upload-knowledge-document",
+          "markdownDescription": "Enables the upload_knowledge_document command without any pre-configured scope."
+        },
+        {
           "description": "Enables the upload_remote_directory command without any pre-configured scope.",
           "type": "string",
           "const": "allow-upload-remote-directory",
@@ -1429,6 +1507,12 @@
           "type": "string",
           "const": "deny-cancel-ai-transient-chat",
           "markdownDescription": "Denies the cancel_ai_transient_chat command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the cancel_knowledge_document command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-cancel-knowledge-document",
+          "markdownDescription": "Denies the cancel_knowledge_document command without any pre-configured scope."
         },
         {
           "description": "Denies the cancel_mcp_market command without any pre-configured scope.",
@@ -1605,6 +1689,12 @@
           "markdownDescription": "Denies the delete_knowledge_base command without any pre-configured scope."
         },
         {
+          "description": "Denies the delete_knowledge_document command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-delete-knowledge-document",
+          "markdownDescription": "Denies the delete_knowledge_document command without any pre-configured scope."
+        },
+        {
           "description": "Denies the delete_network_latency_site command without any pre-configured scope.",
           "type": "string",
           "const": "deny-delete-network-latency-site",
@@ -1659,6 +1749,18 @@
           "markdownDescription": "Denies the discard_ssh_private_key_file command without any pre-configured scope."
         },
         {
+          "description": "Denies the download_knowledge_document command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-download-knowledge-document",
+          "markdownDescription": "Denies the download_knowledge_document command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the download_knowledge_documents command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-download-knowledge-documents",
+          "markdownDescription": "Denies the download_knowledge_documents command without any pre-configured scope."
+        },
+        {
           "description": "Denies the download_remote_entry command without any pre-configured scope.",
           "type": "string",
           "const": "deny-download-remote-entry",
@@ -1711,6 +1813,18 @@
           "type": "string",
           "const": "deny-get-knowledge-base-settings",
           "markdownDescription": "Denies the get_knowledge_base_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_knowledge_document_queue_progress command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-knowledge-document-queue-progress",
+          "markdownDescription": "Denies the get_knowledge_document_queue_progress command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_knowledge_document_traces command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-knowledge-document-traces",
+          "markdownDescription": "Denies the get_knowledge_document_traces command without any pre-configured scope."
         },
         {
           "description": "Denies the get_mcp_market_category_counts command without any pre-configured scope.",
@@ -1845,6 +1959,12 @@
           "markdownDescription": "Denies the list_knowledge_bases command without any pre-configured scope."
         },
         {
+          "description": "Denies the list_knowledge_documents command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-knowledge-documents",
+          "markdownDescription": "Denies the list_knowledge_documents command without any pre-configured scope."
+        },
+        {
           "description": "Denies the list_mcp_plugins command without any pre-configured scope.",
           "type": "string",
           "const": "deny-list-mcp-plugins",
@@ -1935,6 +2055,18 @@
           "markdownDescription": "Denies the move_entries command without any pre-configured scope."
         },
         {
+          "description": "Denies the move_knowledge_document command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-move-knowledge-document",
+          "markdownDescription": "Denies the move_knowledge_document command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the move_knowledge_documents command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-move-knowledge-documents",
+          "markdownDescription": "Denies the move_knowledge_documents command without any pre-configured scope."
+        },
+        {
           "description": "Denies the move_remote_entry command without any pre-configured scope.",
           "type": "string",
           "const": "deny-move-remote-entry",
@@ -2023,6 +2155,12 @@
           "type": "string",
           "const": "deny-preview-delete-ai-provider",
           "markdownDescription": "Denies the preview_delete_ai_provider command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the preview_knowledge_document command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-preview-knowledge-document",
+          "markdownDescription": "Denies the preview_knowledge_document command without any pre-configured scope."
         },
         {
           "description": "Denies the preview_process_stop command without any pre-configured scope.",
@@ -2173,6 +2311,12 @@
           "type": "string",
           "const": "deny-retry-everything-connection",
           "markdownDescription": "Denies the retry_everything_connection command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the retry_knowledge_document command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-retry-knowledge-document",
+          "markdownDescription": "Denies the retry_knowledge_document command without any pre-configured scope."
         },
         {
           "description": "Denies the reveal_ai_provider_api_key command without any pre-configured scope.",
@@ -2353,6 +2497,12 @@
           "type": "string",
           "const": "deny-set-knowledge-base-favorite",
           "markdownDescription": "Denies the set_knowledge_base_favorite command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_knowledge_document_tags command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-knowledge-document-tags",
+          "markdownDescription": "Denies the set_knowledge_document_tags command without any pre-configured scope."
         },
         {
           "description": "Denies the set_mcp_plugin_enabled command without any pre-configured scope.",
@@ -2569,6 +2719,12 @@
           "type": "string",
           "const": "deny-upload-ai-chat-attachment",
           "markdownDescription": "Denies the upload_ai_chat_attachment command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the upload_knowledge_document command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-upload-knowledge-document",
+          "markdownDescription": "Denies the upload_knowledge_document command without any pre-configured scope."
         },
         {
           "description": "Denies the upload_remote_directory command without any pre-configured scope.",

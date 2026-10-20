@@ -84,7 +84,7 @@ pub async fn delete_knowledge_base(
     state: State<'_, AppState>,
     request: KnowledgeBaseIdRequest,
 ) -> AppResult<EmptyResponse> {
-    state.knowledge.delete(request).await
+    state.knowledge_documents.delete_base(request).await
 }
 
 #[tauri::command]
@@ -94,4 +94,149 @@ pub async fn duplicate_knowledge_base(
     request: crate::modules::knowledge::domain::DuplicateKnowledgeBaseRequest,
 ) -> AppResult<KnowledgeBase> {
     state.knowledge.duplicate(request).await
+}
+
+use crate::modules::knowledge::documents::{
+    KnowledgeDocument, KnowledgeDocumentPreview, KnowledgeDocumentRequest,
+    KnowledgeDocumentTagsRequest, UploadKnowledgeDocumentRequest,
+};
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_knowledge_documents(
+    state: State<'_, AppState>,
+    request: KnowledgeBaseIdRequest,
+) -> AppResult<Vec<KnowledgeDocument>> {
+    state.knowledge_documents.list(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn upload_knowledge_document(
+    state: State<'_, AppState>,
+    request: UploadKnowledgeDocumentRequest,
+) -> AppResult<KnowledgeDocument> {
+    state.knowledge_documents.upload(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_knowledge_document(
+    state: State<'_, AppState>,
+    request: KnowledgeDocumentRequest,
+) -> AppResult<KnowledgeDocumentPreview> {
+    state.knowledge_documents.preview(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_knowledge_document(
+    state: State<'_, AppState>,
+    request: KnowledgeDocumentRequest,
+) -> AppResult<EmptyResponse> {
+    state.knowledge_documents.delete(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_knowledge_document(
+    state: State<'_, AppState>,
+    request: KnowledgeDocumentRequest,
+) -> AppResult<EmptyResponse> {
+    state.knowledge_documents.cancel(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn retry_knowledge_document(
+    state: State<'_, AppState>,
+    request: KnowledgeDocumentRequest,
+) -> AppResult<EmptyResponse> {
+    state.knowledge_documents.retry(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn set_knowledge_document_tags(
+    state: State<'_, AppState>,
+    request: KnowledgeDocumentTagsRequest,
+) -> AppResult<EmptyResponse> {
+    state.knowledge_documents.set_tags(request).await
+}
+
+#[cfg(test)]
+mod permission_tests {
+    #[test]
+    fn document_commands_are_granted_to_the_main_window() {
+        let permissions = include_str!("../../permissions/default.toml");
+        let capability = include_str!("../../capabilities/main-window.json");
+        assert!(capability.contains("\"default\""));
+        for command in [
+            "get-knowledge-document-traces",
+            "move-knowledge-document",
+            "download-knowledge-document",
+            "move-knowledge-documents",
+            "download-knowledge-documents",
+            "get-knowledge-document-queue-progress",
+            "list-knowledge-documents",
+            "upload-knowledge-document",
+            "preview-knowledge-document",
+            "delete-knowledge-document",
+            "cancel-knowledge-document",
+            "retry-knowledge-document",
+            "set-knowledge-document-tags",
+        ] {
+            assert!(
+                permissions.contains(&format!("\"allow-{command}\"")),
+                "main window cannot invoke {command}"
+            );
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_knowledge_document_traces(
+    state: State<'_, AppState>,
+    request: KnowledgeDocumentRequest,
+) -> AppResult<Vec<crate::modules::knowledge::documents::KnowledgeDocumentTrace>> {
+    state.knowledge_documents.traces(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn move_knowledge_document(
+    state: State<'_, AppState>,
+    request: crate::modules::knowledge::documents::MoveKnowledgeDocumentRequest,
+) -> AppResult<EmptyResponse> {
+    state.knowledge_documents.move_document(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn download_knowledge_document(
+    state: State<'_, AppState>,
+    request: KnowledgeDocumentRequest,
+) -> AppResult<bool> {
+    state.knowledge_documents.download(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn move_knowledge_documents(
+    state: State<'_, AppState>,
+    request: crate::modules::knowledge::documents::MoveKnowledgeDocumentsRequest,
+) -> AppResult<EmptyResponse> {
+    state.knowledge_documents.move_many(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn download_knowledge_documents(
+    state: State<'_, AppState>,
+    request: crate::modules::knowledge::documents::KnowledgeDocumentsRequest,
+) -> AppResult<bool> {
+    state.knowledge_documents.download_many(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_knowledge_document_queue_progress(
+    state: State<'_, AppState>,
+) -> AppResult<crate::modules::knowledge::documents::KnowledgeDocumentQueueProgress> {
+    state.knowledge_documents.queue_progress().await
 }

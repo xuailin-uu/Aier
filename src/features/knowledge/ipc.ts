@@ -9,5 +9,7 @@ export async function commandData<T>(promise: Promise<
 }
 
 export function knowledgeErrorMessage(error: unknown) {
-  return error instanceof Error ? error.message : "知识库操作失败，请稍后重试";
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "知识库操作失败，请稍后重试";
+  if (/not allowed|not found|unknown command/i.test(message)) return "文档服务尚未就绪，请重新启动应用后重试";
+  return message;
 }

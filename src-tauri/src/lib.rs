@@ -55,9 +55,14 @@ use commands::file_manager::{
     search_everything_files,
 };
 use commands::knowledge::{
-    create_knowledge_base, delete_knowledge_base, duplicate_knowledge_base,
-    get_knowledge_base_settings, list_knowledge_bases, read_knowledge_cover, rename_knowledge_base,
-    save_knowledge_base_settings, set_knowledge_base_favorite, update_knowledge_base,
+    cancel_knowledge_document, create_knowledge_base, delete_knowledge_base,
+    delete_knowledge_document, download_knowledge_document, download_knowledge_documents,
+    duplicate_knowledge_base, get_knowledge_base_settings, get_knowledge_document_queue_progress,
+    get_knowledge_document_traces, list_knowledge_bases, list_knowledge_documents,
+    move_knowledge_document, move_knowledge_documents, preview_knowledge_document,
+    read_knowledge_cover, rename_knowledge_base, retry_knowledge_document,
+    save_knowledge_base_settings, set_knowledge_base_favorite, set_knowledge_document_tags,
+    update_knowledge_base, upload_knowledge_document,
 };
 use commands::mcp_market::{
     authenticate_mcp_market, cancel_mcp_market, fetch_all_mcp_market,
@@ -275,6 +280,19 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             read_file_preview,
             get_knowledge_base_settings,
             save_knowledge_base_settings,
+            get_knowledge_document_traces,
+            move_knowledge_document,
+            download_knowledge_document,
+            move_knowledge_documents,
+            download_knowledge_documents,
+            get_knowledge_document_queue_progress,
+            list_knowledge_documents,
+            upload_knowledge_document,
+            preview_knowledge_document,
+            delete_knowledge_document,
+            cancel_knowledge_document,
+            retry_knowledge_document,
+            set_knowledge_document_tags,
             list_knowledge_bases,
             create_knowledge_base,
             update_knowledge_base,
@@ -370,6 +388,9 @@ pub fn run() -> tauri::Result<()> {
             let state = AppState::new(persistence, &app_data)?;
             state.everything.set_app_handle(app.handle().clone());
             state.quick_drafts.set_app_handle(app.handle().clone());
+            state
+                .knowledge_documents
+                .set_app_handle(app.handle().clone());
             tauri::async_runtime::block_on(state.ai_chat.recover_interrupted())?;
             state
                 .terminal_connections

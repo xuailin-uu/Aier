@@ -1,6 +1,8 @@
 pub mod ai_repository;
 pub mod database;
+pub mod knowledge_document_repository;
 pub mod knowledge_repository;
+pub mod knowledge_vector_repository;
 #[cfg(any(feature = "desktop", test))]
 pub mod logging;
 pub mod mcp_market_cache;

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-knowledge-document-tags"
+description = "Enables the set_knowledge_document_tags command without any pre-configured scope."
+commands.allow = ["set_knowledge_document_tags"]
+
+[[permission]]
+identifier = "deny-set-knowledge-document-tags"
+description = "Denies the set_knowledge_document_tags command without any pre-configured scope."
+commands.deny = ["set_knowledge_document_tags"]

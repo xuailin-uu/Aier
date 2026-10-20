@@ -1,3 +1,4 @@
+import Skeleton from "antd/es/skeleton";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, ImageOff } from "lucide-react";
@@ -7,6 +8,7 @@ import { commandData } from "./ipc";
 import { knowledgeCoverSource, knowledgeCoverTextTone } from "./knowledge-model";
 
 export function KnowledgeCover({ base, source, background = false, children }: { base?: KnowledgeBase | undefined; source?: string | null | undefined; background?: boolean; children?: ReactNode }) {
+  const [loadedSource, setLoadedSource] = useState<string | null>(null);
   const [failedSource, setFailedSource] = useState<string | null>(null);
   const cover = useQuery({
     queryKey: ["knowledge", "cover", base?.id, base?.updatedAt],
@@ -41,11 +43,13 @@ export function KnowledgeCover({ base, source, background = false, children }: {
     image.src = url;
     return () => { image.onload = null; image.onerror = null; image.src = ""; };
   }, [background, url, failed]);
+  const loading = background && !failed && ((base?.coverKind === "local" && cover.isPending && source === undefined) || Boolean(url && loadedSource !== url));
   const tone = url && !failed ? sample?.url === url ? sample.tone : "white" : "default";
   return (
     <span data-cover-tone={tone} className={`knowledge-cover${background ? " knowledge-cover--background" : ""}`} aria-label={failed ? "封面加载失败" : undefined}>
+      {background && (url || base?.coverKind === "local") && <span className={`knowledge-cover-loading${loading ? " is-loading" : ""}`} aria-hidden="true"><Skeleton.Image active={loading} /></span>}
       {url && !failed ? (
-        <img src={url} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailedSource(url)} />
+        <img data-loaded={!background || loadedSource === url} onLoad={() => setLoadedSource(url)} src={url} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailedSource(url)} />
       ) : failed ? <ImageOff size={28} aria-hidden="true" /> : <BookOpen size={28} aria-hidden="true" />}
       {failed && <small>封面不可用</small>}
       {children}

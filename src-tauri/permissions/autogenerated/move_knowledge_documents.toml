@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-move-knowledge-documents"
+description = "Enables the move_knowledge_documents command without any pre-configured scope."
+commands.allow = ["move_knowledge_documents"]
+
+[[permission]]
+identifier = "deny-move-knowledge-documents"
+description = "Denies the move_knowledge_documents command without any pre-configured scope."
+commands.deny = ["move_knowledge_documents"]

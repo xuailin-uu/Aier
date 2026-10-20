@@ -1,6 +1,8 @@
+import ConfigProvider from "antd/es/config-provider";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useDeferredValue, useMemo, useState } from "react";
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookOpen, ChevronLeft, ChevronRight, Copy, Database, FileScan, Info, Layers, MoreHorizontal, Pin, PinOff, Plus, Search, SlidersHorizontal, Star, Trash2 } from "lucide-react";
+import {  BookOpen, ChevronLeft, ChevronRight, Copy, Database, FileScan, Info, Layers, MoreHorizontal, Pin, PinOff, Plus, Search, SlidersHorizontal, Star, Trash2 } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { toast } from "sonner";
 
@@ -9,7 +11,9 @@ import "element-theme-default/lib/card.css";
 import { ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, ElementButton as Button, ElementCard as Card, ToggleGroup, ToggleGroupItem, showSaveSuccessToast } from "../../components/ui";
 import { commands, type KnowledgeBase, type SaveKnowledgeBaseRequest } from "../../lib/ipc/bindings";
 import { KnowledgeBaseForm } from "./KnowledgeBaseForm";
+import { KnowledgeCardSkeletons, knowledgeSkeletonTheme } from "./KnowledgeCardSkeletons";
 import { KnowledgeCover } from "./KnowledgeCover";
+import { KnowledgeDocumentsPage } from "./KnowledgeDocumentsPage";
 import { KnowledgeConfiguration } from "./KnowledgeConfiguration";
 import { knowledgeSections, type KnowledgeSection } from "./knowledge-settings";
 import { commandData, knowledgeErrorMessage } from "./ipc";
@@ -29,6 +33,8 @@ type Mutation =
 
 export function KnowledgeLibraryPage() {
   const client = useQueryClient();
+  const reduceMotion = useReducedMotion();
+  const fadeTransition = { duration: reduceMotion ? 0 : 0.18 };
   const query = useQuery({ queryKey: knowledgeQueryKey, queryFn: () => commandData(commands.listKnowledgeBases()) });
   const bases = query.data ?? emptyBases;
   const [search, setSearch] = useState("");
@@ -38,6 +44,7 @@ export function KnowledgeLibraryPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = bases.find((base) => base.id === selectedId);
   const [creating, setCreating] = useState(false);
+  const [managementPage, setManagementPage] = useState<"documents" | "configuration">("documents");
   const pinnedIds = useKnowledgePreferences((state) => state.pinnedIds);
   const setPinnedIds = useKnowledgePreferences((state) => state.setPinnedIds);
   const [deleteTarget, setDeleteTarget] = useState<KnowledgeBase | null>(null);
@@ -68,7 +75,7 @@ export function KnowledgeLibraryPage() {
         if (result) next.push(result);
         return next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
       });
-      if (action.kind === "create") { setCreating(false); setSection("general"); setSelectedId(result!.id); setDirty(false); }
+      if (action.kind === "create") { setCreating(false); setManagementPage("configuration"); setSection("general"); setSelectedId(result!.id); setDirty(false); }
       if (action.kind === "update") setDirty(false);
       if (action.kind === "duplicate") { setPage(0); setSearch(""); setFilter("all"); }
       if (action.kind === "delete") {
@@ -100,7 +107,7 @@ export function KnowledgeLibraryPage() {
   });
   const pending = mutation.isPending || configPending;
 
-  function open(base: KnowledgeBase) { setDirty(false); setSection("general"); setSelectedId(base.id); }
+  function open(base: KnowledgeBase, target: KnowledgeSection | "documents" = "documents") { setDirty(false); setManagementPage(target === "documents" ? "documents" : "configuration"); setSection(target === "documents" ? "general" : target); setSelectedId(base.id); }
   function navigateSection(value: KnowledgeSection) {
     if (value === section || pending) return;
     if (dirty) { setNextSection(value); setConfirmBack(true); } else { setDirty(false); setSection(value); }
@@ -111,10 +118,10 @@ export function KnowledgeLibraryPage() {
 
   return (
     <section className="knowledge-page" aria-label="知识库">
-      {selected ? (
+      {selected && managementPage === "documents" ? <KnowledgeDocumentsPage key={selected.id} base={selected} onBack={() => setSelectedId(null)} onConfigure={() => { setSection("general"); setManagementPage("configuration"); }} /> : selected ? (
         <div className="knowledge-detail">
           <aside className="knowledge-navigation" aria-label="知识库配置">
-            <Button className="settings-action knowledge-back" disabled={pending} onClick={back}><ArrowLeft size={15} aria-hidden="true" />返回知识库</Button>
+            <button type="button" className="knowledge-icon-button knowledge-back" title="返回知识库" aria-label="返回知识库" disabled={pending} onClick={back}><ChevronLeft size={18} aria-hidden="true" /></button>
             <strong className="knowledge-navigation-title" title={selected.name}>{selected.name}</strong>
             <div className="knowledge-navigation-group">
               <span>基础</span>
@@ -133,7 +140,7 @@ export function KnowledgeLibraryPage() {
           </aside>
           <div className="knowledge-detail-content">
             <header className="knowledge-detail-header"><div><h2>{sectionMeta.label}</h2><p>{sectionMeta.description}</p></div>
-              <Button className="settings-action settings-action--delete" disabled={pending} onClick={() => setDeleteTarget(selected)}><Trash2 size={15} aria-hidden="true" />删除知识库</Button>
+              {section === "general" && <Button className="settings-action settings-action--delete" disabled={pending} onClick={() => setDeleteTarget(selected)}><Trash2 size={15} aria-hidden="true" />删除知识库</Button>}
             </header>
             {section === "general" ? <KnowledgeBaseForm key={`${selected.id}:${selected.updatedAt}`} base={selected} pending={pending} onDirtyChange={setDirty} onSave={async (value) => { await mutation.mutateAsync({ kind: "update", value }); }} /> : <KnowledgeConfiguration key={`${selected.id}:${section}`} id={selected.id} section={section} onDirtyChange={setDirty} onPendingChange={setConfigPending} />}
 
@@ -152,26 +159,26 @@ export function KnowledgeLibraryPage() {
             <label className="search-field knowledge-search"><Search size={16} aria-hidden="true" /><input aria-label="搜索知识库" placeholder="搜索知识库名称或描述" maxLength={200} value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} /></label>
             <Button className="settings-action settings-action--primary" disabled={pending || query.isPending || query.isError || bases.length >= 256} onClick={() => setCreating(true)}><Plus size={15} aria-hidden="true" />新建知识库</Button>
           </header>
-          <div className="knowledge-list">
-            {query.isPending ? <p className="knowledge-empty" role="status">正在读取知识库…</p> : query.isError ? (
-              <div className="knowledge-empty" role="alert"><p>{knowledgeErrorMessage(query.error)}</p><Button className="settings-action" onClick={() => void query.refetch()}>重试</Button></div>
+          <div className="knowledge-list" aria-busy={query.isPending}><ConfigProvider theme={knowledgeSkeletonTheme}><AnimatePresence mode="wait">
+            {query.isPending ? <motion.div key="loading" initial={{ opacity: 1 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}><KnowledgeCardSkeletons /></motion.div> : query.isError ? (
+              <motion.div key="error" className="knowledge-empty" role="alert" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}><p>{knowledgeErrorMessage(query.error)}</p><Button className="settings-action" onClick={() => void query.refetch()}>重试</Button></motion.div>
             ) : visible.length === 0 ? (
-              <div className="knowledge-empty"><BookOpen size={32} aria-hidden="true" /><h2>{search || filter === "favorites" ? "没有符合条件的知识库" : "还没有知识库"}</h2><p>{search || filter === "favorites" ? "调整搜索条件，或切换到全部知识库。" : "新建知识库，设置名称、描述与封面。"}</p></div>
+              <motion.div key="empty" className="knowledge-empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}><BookOpen size={32} aria-hidden="true" /><h2>{search || filter === "favorites" ? "没有符合条件的知识库" : "还没有知识库"}</h2><p>{search || filter === "favorites" ? "调整搜索条件，或切换到全部知识库。" : "新建知识库，设置名称、描述与封面。"}</p></motion.div>
             ) : (
-              <div className="knowledge-grid">
+              <motion.div key={`cards:${safePage}`} className="knowledge-grid" initial={{ opacity: reduceMotion ? 1 : 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}>
                 {visible.map((base) => (
                   <Card className="knowledge-card" key={base.id} bodyStyle={{ padding: 0 }}>
                     <button className="knowledge-card-open" type="button" disabled={pending} aria-label={`打开知识库：${base.name}`} onClick={() => open(base)}>
                       <KnowledgeCover base={base} background><span className="knowledge-card-copy"><h3 title={base.name}>{base.name}</h3><p>{base.description || "暂无简介"}</p></span></KnowledgeCover>
                     </button>
                     <div className="knowledge-card-actions">
-                      {pinnedIds.includes(base.id) && <span className="knowledge-pin" title="已置顶"><Pin size={14} aria-label="已置顶" /></span>}
+                      {pinnedIds.includes(base.id) && <button type="button" className="knowledge-icon-button knowledge-pin" title="取消置顶" aria-label={`取消置顶：${base.name}`} disabled={pending} onClick={() => setPinnedIds(pinnedIds.filter((id) => id !== base.id))}><Pin size={14} aria-hidden="true" /></button>}
                       <button type="button" className="knowledge-icon-button" disabled={pending || favoritePendingIds.includes(base.id)} aria-busy={favoritePendingIds.includes(base.id)} aria-label={base.favorite ? `取消收藏：${base.name}` : `收藏：${base.name}`} aria-pressed={base.favorite} onClick={() => favoriteMutation.mutate({ id: base.id, favorite: !base.favorite })}><Star size={16} fill={base.favorite ? "currentColor" : "none"} aria-hidden="true" /></button>
                       <DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="knowledge-icon-button" disabled={pending} aria-label={`更多操作：${base.name}`}><MoreHorizontal size={17} aria-hidden="true" /></button></DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
                           <DropdownMenuItem disabled={pending} onSelect={() => setPinnedIds(pinnedIds.includes(base.id) ? pinnedIds.filter((id) => id !== base.id) : [...pinnedIds.filter((id) => bases.some((item) => item.id === id)), base.id])}>{pinnedIds.includes(base.id) ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />}{pinnedIds.includes(base.id) ? "取消置顶" : "置顶"}</DropdownMenuItem>
                           <DropdownMenuItem disabled={pending || bases.length >= 256} onSelect={() => void run({ kind: "duplicate", id: base.id, copyId: crypto.randomUUID() })}><Copy size={15} aria-hidden="true" />创建副本</DropdownMenuItem>
-                          <DropdownMenuItem onSelect={() => open(base)}><SlidersHorizontal size={15} aria-hidden="true" />编辑</DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => open(base, "general")}><SlidersHorizontal size={15} aria-hidden="true" />编辑</DropdownMenuItem>
                           <DropdownMenuSeparator />
                           <DropdownMenuItem variant="destructive" onSelect={() => setDeleteTarget(base)}><Trash2 size={15} aria-hidden="true" />删除</DropdownMenuItem>
                         </DropdownMenuContent>
@@ -179,9 +186,9 @@ export function KnowledgeLibraryPage() {
                     </div>
                   </Card>
                 ))}
-              </div>
+              </motion.div>
             )}
-          </div>
+          </AnimatePresence></ConfigProvider></div>
           {!query.isPending && !query.isError && <nav className="knowledge-pagination" aria-label="知识库分页"><span>{filtered.length} 个知识库 · {safePage + 1} / {pages}</span><Button className="settings-action" aria-label="上一页" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}><ChevronLeft size={15} aria-hidden="true" /></Button><Button className="settings-action" aria-label="下一页" disabled={safePage + 1 >= pages} onClick={() => setPage(safePage + 1)}><ChevronRight size={15} aria-hidden="true" /></Button></nav>}
           </div>
         </div>

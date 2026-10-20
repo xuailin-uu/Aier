@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-knowledge-document-queue-progress"
+description = "Enables the get_knowledge_document_queue_progress command without any pre-configured scope."
+commands.allow = ["get_knowledge_document_queue_progress"]
+
+[[permission]]
+identifier = "deny-get-knowledge-document-queue-progress"
+description = "Denies the get_knowledge_document_queue_progress command without any pre-configured scope."
+commands.deny = ["get_knowledge_document_queue_progress"]
