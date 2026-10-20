@@ -1,5 +1,11 @@
 fn main() {
     const COMMANDS: &[&str] = &[
+        "register_window_close_guard",
+        "release_window_close_guard",
+        "request_application_close",
+        "browse_database_table",
+        "save_database_table",
+        "preview_database_cell",
         "get_database_session_status",
         "control_database_transaction",
         "load_database_objects",

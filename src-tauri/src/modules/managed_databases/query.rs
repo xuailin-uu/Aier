@@ -25,8 +25,18 @@ use std::{
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
+#[path = "query_rows.rs"]
+mod row_execution;
+#[path = "table_execution.rs"]
+mod table_execution;
 #[path = "query_termination.rs"]
 mod termination;
+
+enum TableWork {
+    Browse(BrowseDatabaseTableRequest),
+    Save(SaveDatabaseTableRequest),
+    Preview(PreviewDatabaseCellRequest),
+}
 
 struct ServerIdentity {
     thread_id: u32,
@@ -60,11 +70,26 @@ struct QueryTask {
     finished: CancellationToken,
     pending: Mutex<VecDeque<Pending>>,
     acknowledged: Notify,
+    blocking: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
+async fn drain_blocking(task: &QueryTask) -> AppResult<()> {
+    let mut blocking = task.blocking.lock().await;
+    let result = if let Some(job) = blocking.as_mut() {
+        job.await
+            .map_err(|_| invalid("changes", "表数据校验任务失败"))
+    } else {
+        Ok(())
+    };
+    // Clear even a failed join: a completed JoinHandle must never be polled twice.
+    *blocking = None;
+    result
+}
+
 struct QueryWork {
     task: Arc<QueryTask>,
     request: StartDatabaseQueryRequest,
     transaction: Option<DatabaseTransactionAction>,
+    table: Option<Arc<TableWork>>,
     sink: Sink,
     _slot: OwnedSemaphorePermit,
 }
@@ -122,7 +147,20 @@ fn consumer() -> AppErrorDto {
     )
 }
 
-fn query_error(error: sqlx::Error) -> AppErrorDto {
+pub(super) fn query_error(error: sqlx::Error) -> AppErrorDto {
+    if matches!(
+        &error,
+        sqlx::Error::ColumnDecode { .. }
+            | sqlx::Error::ColumnNotFound(_)
+            | sqlx::Error::ColumnIndexOutOfBounds { .. }
+            | sqlx::Error::Decode(_)
+            | sqlx::Error::TypeNotFound { .. }
+    ) {
+        return AppErrorDto::new(
+            "database.unsupported_operation",
+            "服务器返回的字段或类型与预期不一致，无法保真读取",
+        );
+    }
     let number = error
         .as_database_error()
         .and_then(|error| error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
@@ -312,7 +350,7 @@ impl ManagedDatabaseService {
         if !(1..=300).contains(&request.timeout_seconds) {
             return Err(invalid("timeoutSeconds", "执行超时应为 1—300 秒"));
         }
-        self.enqueue(owner, request, None, sink)
+        self.enqueue(owner, request, None, None, sink)
     }
 
     pub fn session_status(&self, owner: &str, id: &str) -> AppResult<DatabaseTransactionStatus> {
@@ -337,6 +375,87 @@ impl ManagedDatabaseService {
                 allow_implicit_commit: false,
             },
             Some(request.action),
+            None,
+            sink,
+        )
+    }
+
+    pub fn browse_table(
+        &self,
+        owner: &str,
+        request: BrowseDatabaseTableRequest,
+        sink: impl Fn(DatabaseQueryFrame) -> bool + Send + Sync + 'static,
+    ) -> AppResult<String> {
+        super::table_edit::validate_source(&request.database, &request.table)?;
+        if request.offset > 100_000 {
+            return Err(invalid("offset", "表分页范围超过上限"));
+        }
+        self.enqueue_table(
+            owner,
+            request.session_id.clone(),
+            request.operation_id.clone(),
+            TableWork::Browse(request),
+            sink,
+        )
+    }
+    pub fn save_table(
+        &self,
+        owner: &str,
+        request: SaveDatabaseTableRequest,
+        sink: impl Fn(DatabaseQueryFrame) -> bool + Send + Sync + 'static,
+    ) -> AppResult<String> {
+        super::table_edit::validate_source(&request.database, &request.table)?;
+        if request.changes.is_empty() || request.changes.len() > MAX_TABLE_CHANGES {
+            return Err(invalid("changes", "每次保存应为 1—100 行变更"));
+        }
+        self.enqueue_table(
+            owner,
+            request.session_id.clone(),
+            request.operation_id.clone(),
+            TableWork::Save(request),
+            sink,
+        )
+    }
+    pub fn preview_cell(
+        &self,
+        owner: &str,
+        request: PreviewDatabaseCellRequest,
+        sink: impl Fn(DatabaseQueryFrame) -> bool + Send + Sync + 'static,
+    ) -> AppResult<String> {
+        super::table_edit::validate_source(&request.database, &request.table)?;
+        validate_database_name(&request.column)?;
+        if request.original_key.len() > 16 {
+            return Err(invalid("originalKey", "定位键超过预算"));
+        }
+        self.enqueue_table(
+            owner,
+            request.session_id.clone(),
+            request.operation_id.clone(),
+            TableWork::Preview(request),
+            sink,
+        )
+    }
+    fn enqueue_table(
+        &self,
+        owner: &str,
+        session_id: String,
+        operation_id: String,
+        table: TableWork,
+        sink: impl Fn(DatabaseQueryFrame) -> bool + Send + Sync + 'static,
+    ) -> AppResult<String> {
+        self.accepting()?;
+        validate_id(&operation_id)?;
+        self.enqueue(
+            owner,
+            StartDatabaseQueryRequest {
+                session_id,
+                operation_id,
+                sql: String::new(),
+                timeout_seconds: 30,
+                allow_implicit_commit: false,
+            },
+            None,
+            Some(Arc::new(table)),
             sink,
         )
     }
@@ -346,6 +465,7 @@ impl ManagedDatabaseService {
         owner: &str,
         request: StartDatabaseQueryRequest,
         transaction: Option<DatabaseTransactionAction>,
+        table: Option<Arc<TableWork>>,
         sink: impl Fn(DatabaseQueryFrame) -> bool + Send + Sync + 'static,
     ) -> AppResult<String> {
         let session = self.session(owner, &request.session_id)?;
@@ -383,6 +503,7 @@ impl ManagedDatabaseService {
             finished: CancellationToken::new(),
             pending: Mutex::new(VecDeque::with_capacity(2)),
             acknowledged: Notify::new(),
+            blocking: tokio::sync::Mutex::new(None),
         });
         *session.last_operation.lock() = Some((request.operation_id.clone(), task.id.clone()));
         *active = Some(task.clone());
@@ -397,6 +518,7 @@ impl ManagedDatabaseService {
                 task: task.clone(),
                 request,
                 transaction,
+                table,
                 sink: Arc::new(sink),
                 _slot: slot,
             })
@@ -653,13 +775,15 @@ async fn session_worker(
             reusable: true,
             statements_completed: 0,
             implicit_commit: false,
+            table_save: None,
+            commit_sent: false,
             deadline: tokio::time::Instant::now()
                 + Duration::from_secs(u64::from(work.request.timeout_seconds)),
         };
         let execute = async {
             // Parser input and recursion are bounded. Keep the join owned and
             // drain it before releasing the session, including cancellation.
-            if work.transaction.is_some() {
+            if work.transaction.is_some() || work.table.is_some() {
                 return stream.execute(&mut owned.mysql, None).await;
             }
             let slot = inner
@@ -681,8 +805,27 @@ async fn session_worker(
         // jobs. A bounded parser can delay cancellation, which returns timeout
         // rather than falsely reporting released resources.
         let mut result = execute.await;
+        // A cancelled network/select future cannot abort spawn_blocking. Its
+        // handle remains on this task until the session worker drains it.
+        if let Err(error) = drain_blocking(&work.task).await
+            && result.is_ok()
+        {
+            result = Err(error);
+        }
+        if result.is_err() && stream.commit_sent && stream.table_save.is_none() {
+            result = Err(AppErrorDto::new(
+                "database.execution_unknown",
+                "保存提交响应未确认，无法确定是否已保存；请刷新核对，勿直接重放变更",
+            ));
+        }
         work.task.execution_ended.store(true, Ordering::Release);
         let closed = !stream.reusable
+            || result.as_ref().err().is_some_and(|error| {
+                matches!(
+                    error.code.as_str(),
+                    "database.consumer_disconnected" | "database.timeout"
+                )
+            })
             || session.cancellation.is_cancelled()
             || work.task.cancellation.is_cancelled();
         if closed {
@@ -728,6 +871,7 @@ async fn session_worker(
                 transaction: *session.transaction.read(),
                 statements_completed: stream.statements_completed,
                 implicit_commit: stream.implicit_commit,
+                table_save: stream.table_save.clone(),
             },
         });
         let task = work.task.clone();
@@ -802,6 +946,7 @@ async fn session_worker(
                 },
                 statements_completed: 0,
                 implicit_commit: false,
+                table_save: None,
             },
         });
         drop(work);
@@ -839,6 +984,8 @@ struct QueryStream<'a> {
     reusable: bool,
     statements_completed: u32,
     implicit_commit: bool,
+    table_save: Option<DatabaseTableSaveResult>,
+    commit_sent: bool,
     deadline: tokio::time::Instant,
 }
 impl QueryStream<'_> {
@@ -954,87 +1101,17 @@ impl QueryStream<'_> {
                 };
                 self.statements_completed = 1;
             }
+            if let Some(table) = self.work.table.clone() {
+                self.execute_table(connection, &session, table).await?;
+            }
             let plans = plans.unwrap_or(query_plan::QueryPlan {
                 statements: Vec::new(),
                 implicit_commit: false,
             });
             self.implicit_commit = plans.implicit_commit;
             for (index, sql) in plans.statements.into_iter().enumerate() {
-                self.reusable = false;
                 self.result_set = index as u32;
-                let statement = connection
-                    .prepare(sqlx::AssertSqlSafe(sql).into_sql_str())
-                    .await
-                    .map_err(query_error)?;
-                let columns = query_values::columns(statement.columns());
-                self.send(DatabaseQueryPayload::Columns { columns }).await?;
-                let mut rows = connection.fetch_many(statement.query());
-                let mut affected = 0u64;
-                let mut batch = Vec::new();
-                let mut batch_bytes = 0usize;
-                let mut count = 0u32;
-                while let Some(item) = rows.try_next().await.map_err(query_error)? {
-                    let row = match item {
-                        Either::Left(result) => {
-                            affected = affected.saturating_add(result.rows_affected());
-                            continue;
-                        }
-                        Either::Right(row) => row,
-                    };
-                    if self.rows >= MAX_QUERY_ROWS {
-                        return Err(AppErrorDto::new(
-                            "database.result_too_large",
-                            "结果已达到 10000 行上限，会话已关闭",
-                        ));
-                    }
-                    let values = query_values::row(&row)?;
-                    let size = serde_json::to_vec(&values)
-                        .map_err(|_| limit("无法编码结果行"))?
-                        .len();
-                    // Leave room for frame labels, separators and sequence ids.
-                    if size > MAX_FRAME_BYTES - 2048 {
-                        return Err(AppErrorDto::new(
-                            "database.result_too_large",
-                            "单行结果超过 254 KiB 上限，会话已关闭",
-                        ));
-                    }
-                    if !batch.is_empty()
-                        && (batch.len() >= 200 || batch_bytes + size > MAX_FRAME_BYTES - 2048)
-                    {
-                        self.send(DatabaseQueryPayload::Rows {
-                            rows: std::mem::take(&mut batch),
-                        })
-                        .await?;
-                        batch_bytes = 0;
-                    }
-                    self.rows += 1;
-                    count += 1;
-                    batch_bytes += size + 1;
-                    batch.push(values);
-                    if batch.len() == 200 {
-                        self.send(DatabaseQueryPayload::Rows {
-                            rows: std::mem::take(&mut batch),
-                        })
-                        .await?;
-                        batch_bytes = 0;
-                    }
-                }
-                drop(rows);
-                session.transaction.write().state = if connection.in_transaction() {
-                    DatabaseTransactionState::Active
-                } else {
-                    DatabaseTransactionState::Idle
-                };
-                self.statements_completed += 1;
-                if !batch.is_empty() {
-                    self.send(DatabaseQueryPayload::Rows { rows: batch })
-                        .await?;
-                }
-                self.send(DatabaseQueryPayload::ResultEnd {
-                    rows: count,
-                    affected_rows: affected.to_string(),
-                })
-                .await?;
+                self.statement(connection, &session, sql).await?;
             }
             self.window(true).await?;
             self.reusable = true;

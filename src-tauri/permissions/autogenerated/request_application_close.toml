@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-request-application-close"
+description = "Enables the request_application_close command without any pre-configured scope."
+commands.allow = ["request_application_close"]
+
+[[permission]]
+identifier = "deny-request-application-close"
+description = "Denies the request_application_close command without any pre-configured scope."
+commands.deny = ["request_application_close"]

@@ -97,3 +97,15 @@
 .database-query-workspace .database-query-toolbar, .database-query-workspace .database-transaction-toolbar { margin-bottom: var(--space-1); }
 
 .database-query-workspace .database-transaction-note { flex-shrink: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.database-table-data__toolbar, .database-table-data__paging { flex-shrink: 0; display: flex; align-items: center; gap: var(--space-2); padding-block: var(--space-1); }
+.database-table-data .database-table-data__action { width: 90px; text-align: center; }
+.database-table-data .database-table-data__action .button { padding: var(--space-1) var(--space-2); min-height: 0; }
+.database-table-data tr[data-deleted] .database-results__cell { text-decoration: line-through; opacity: var(--control-disabled-opacity); }
+.database-table-data tr[data-changed] td:first-child, .database-table-data .database-results__cell[data-changed] { box-shadow: inset 2px 0 var(--primary); }
+.database-table-data .database-results__cell:disabled { cursor: not-allowed; }
+.database-value-dialog [data-slot="select-trigger"] { margin-top: var(--space-3); }
+.database-value-dialog button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.database-value-dialog button:disabled { opacity: var(--control-disabled-opacity); cursor: not-allowed; }
+.database-value-dialog textarea[readonly] { color: var(--muted-foreground); }
+.database-value-dialog textarea:not([readonly]):hover { border-color: var(--border-strong); }

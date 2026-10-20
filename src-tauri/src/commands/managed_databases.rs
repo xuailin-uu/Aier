@@ -196,3 +196,48 @@ pub fn control_database_transaction<R: Runtime>(
             on_event.send(frame).is_ok()
         })
 }
+
+#[tauri::command]
+#[specta::specta]
+pub fn browse_database_table<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    request: BrowseDatabaseTableRequest,
+    on_event: tauri::ipc::Channel<DatabaseQueryFrame>,
+) -> AppResult<String> {
+    state
+        .managed_databases
+        .browse_table(window.label(), request, move |frame| {
+            on_event.send(frame).is_ok()
+        })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn save_database_table<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    request: SaveDatabaseTableRequest,
+    on_event: tauri::ipc::Channel<DatabaseQueryFrame>,
+) -> AppResult<String> {
+    state
+        .managed_databases
+        .save_table(window.label(), request, move |frame| {
+            on_event.send(frame).is_ok()
+        })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn preview_database_cell<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    request: PreviewDatabaseCellRequest,
+    on_event: tauri::ipc::Channel<DatabaseQueryFrame>,
+) -> AppResult<String> {
+    state
+        .managed_databases
+        .preview_cell(window.label(), request, move |frame| {
+            on_event.send(frame).is_ok()
+        })
+}

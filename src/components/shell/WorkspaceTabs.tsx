@@ -40,6 +40,7 @@ import {
   ContextMenuTrigger,
 } from "../ui";
 import { beginLayoutDrag } from "../../lib/layout-drag";
+import { useWorkspaceProtection } from "./WorkspaceProtection";
 import {
   workspaceEmptyPath,
   workspaceNavigationItem,
@@ -81,9 +82,10 @@ export function WorkspaceTabs({ hidden = false, renderWorkspaceRoute }: Workspac
     openTab(location.pathname);
   }, [location.pathname, openTab, showEmptyWorkspace]);
 
+  const protection = useWorkspaceProtection();
   const handleTabChange = (path: string) => {
-    if (effectiveSplit?.path === path) closeSplit();
-    navigate(path, { viewTransition: true });
+    const hidden = protection.paths().filter((guarded) => guarded !== path && effectiveSplit?.path !== guarded);
+    void protection.request(hidden, () => { if (effectiveSplit?.path === path) closeSplit(); navigate(path, { viewTransition: true }); });
   };
 
   return (
@@ -105,7 +107,7 @@ export function WorkspaceTabs({ hidden = false, renderWorkspaceRoute }: Workspac
         split={effectiveSplit}
         tabPaths={visibleTabPaths}
         renderWorkspaceRoute={renderWorkspaceRoute}
-        onCloseSplit={closeSplit}
+        onCloseSplit={() => { void protection.request(effectiveSplit ? [effectiveSplit.path] : [], closeSplit); }}
         onSplitRatioChange={setSplitRatio}
       />
     </Tabs.Root>
@@ -120,6 +122,8 @@ type WorkspaceTabBarProps = {
 
 function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) {
   const navigate = useNavigate();
+  const protection = useWorkspaceProtection();
+  const request = (paths: string[], action: () => void) => { void protection.request(paths, action); };
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const suppressActivationRef = useRef(false);
   const closeTab = useWorkspaceTabsStore((state) => state.closeTab);
@@ -138,11 +142,13 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
 
   const handleActivate = (path: string) => {
     if (suppressActivationRef.current) return;
-    if (split?.path === path) closeSplit();
-    navigate(path, { viewTransition: true });
+    request(protection.paths().filter((guarded) => guarded !== path && split?.path !== guarded), () => { if (split?.path === path) closeSplit(); navigate(path, { viewTransition: true }); });
   };
 
   const handleClose = (path: string) => {
+    request([path], () => closeConfirmed(path));
+  };
+  const closeConfirmed = (path: string) => {
     const primaryPaths = visibleTabPaths.filter((candidate) => candidate !== split?.path);
     const fallbackPath = workspacePathAfterClose(primaryPaths, path);
     const isActive = activePath === path;
@@ -159,21 +165,20 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
   };
 
   const handleCloseOthers = (path: string) => {
-    closeOtherTabs(path);
-    navigate(path, { viewTransition: true });
+    request(visibleTabPaths.filter((candidate) => candidate !== path), () => { closeOtherTabs(path); navigate(path, { viewTransition: true }); });
   };
 
   const handleCloseAll = () => {
-    closeAllTabs();
-    navigate(workspaceEmptyPath, { viewTransition: true });
+    request(visibleTabPaths, () => { closeAllTabs(); navigate(workspaceEmptyPath, { viewTransition: true }); });
     window.requestAnimationFrame(() => document.getElementById("workspace-content")?.focus());
   };
 
   const handleSplit = (path: string, direction: WorkspaceSplitDirection) => {
-    splitTab(path, direction);
-    if (activePath === path) {
-      navigate(workspacePathAfterClose(visibleTabPaths, path), { viewTransition: true });
-    }
+    const primaryPath = activePath === path ? workspacePathAfterClose(visibleTabPaths, path) : activePath;
+    request(protection.paths().filter((guarded) => guarded !== path && guarded !== primaryPath), () => {
+      splitTab(path, direction);
+      if (activePath === path) navigate(primaryPath, { viewTransition: true });
+    });
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
@@ -210,7 +215,7 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
                   onActivate={() => handleActivate(path)}
                   onClose={() => handleClose(path)}
                   onCloseOthers={() => handleCloseOthers(path)}
-                  onCloseSplit={closeSplit}
+                  onCloseSplit={() => request(split ? [split.path] : [], closeSplit)}
                   onSplit={(direction) => handleSplit(path, direction)}
                 />
               );

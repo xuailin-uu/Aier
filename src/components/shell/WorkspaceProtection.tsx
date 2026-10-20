@@ -1,0 +1,86 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { toast } from "sonner";
+import { commands } from "../../lib/ipc/bindings";
+import { ConfirmDialog } from "../ui";
+
+type Protection = { description: string; discard: () => void | Promise<void> };
+type Entry = { owner: symbol; current: () => Protection | null };
+type Pending = { descriptions: string[]; discard: Array<() => void | Promise<void>>; action: () => void | Promise<void>; resolve: (allowed: boolean) => void };
+type Context = {
+  register: (path: string, current: () => Protection | null) => () => void;
+  wouldBlock: (paths: readonly string[]) => boolean;
+  request: (paths: readonly string[], action: () => void | Promise<void>) => Promise<boolean>;
+  paths: () => string[];
+  closeReady: boolean;
+};
+const context = createContext<Context | null>(null);
+const message = (error: unknown) => error && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : "未能完成离开保护，请重试。";
+function data<T>(result: {status:"ok";data:T}|{status:"error";error:unknown}): T { if (result.status === "error") throw result.error; return result.data; }
+
+export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
+  const entries = useRef(new Map<string, Entry>());
+  const prompt = useRef<Pending | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [closeReady, setCloseReady] = useState(!isTauri());
+  const register = useCallback((path: string, current: () => Protection | null) => {
+    if (entries.current.size >= 12 && !entries.current.has(path)) throw new Error("页面离开保护已达到 12 项上限。");
+    const owner = Symbol(path); entries.current.set(path,{owner,current});
+    return () => { if (entries.current.get(path)?.owner === owner) entries.current.delete(path); };
+  },[]);
+  const paths = useCallback(() => [...entries.current.keys()],[]);
+  const wouldBlock = useCallback((targets: readonly string[]) => targets.some((path) => entries.current.get(path)?.current() !== null && entries.current.get(path)?.current() !== undefined),[]);
+  const request = useCallback(async (targets: readonly string[], action: () => void | Promise<void>) => {
+    if (prompt.current) return false;
+    const protections = [...new Set(targets)].map((path) => entries.current.get(path)?.current()).filter((value): value is Protection => !!value);
+    if (protections.length === 0) { await action(); return true; }
+    return new Promise<boolean>((resolve) => {
+      const value = { descriptions: protections.map((entry) => entry.description), discard: protections.map((entry) => entry.discard), action, resolve };
+      prompt.current = value; setPending(value);
+    });
+  },[]);
+  const finish = (allowed: boolean) => { const value = prompt.current; prompt.current = null; setPending(null); value?.resolve(allowed); };
+  useEffect(() => {
+    const beforeUnload = (event: BeforeUnloadEvent) => { if ([...entries.current.values()].some((entry) => entry.current())) { event.preventDefault(); event.returnValue = ""; } };
+    window.addEventListener("beforeunload",beforeUnload);
+    return () => { window.removeEventListener("beforeunload",beforeUnload); prompt.current?.resolve(false); prompt.current = null; };
+  },[]);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false, unlisten: (() => void) | undefined, token: string | undefined, closing = false;
+    void (async () => {
+      unlisten = await getCurrentWindow().onCloseRequested(async (event) => {
+        event.preventDefault();
+        if (disposed || closing || !token) return;
+        closing = true;
+        try { await request(paths(),async () => { data(await commands.requestApplicationClose(token ?? "")); }); }
+        catch (error) { toast.error(message(error)); }
+        finally { closing = false; }
+      });
+      const id = data(await commands.registerWindowCloseGuard()); token = id;
+      if (disposed) { unlisten(); data(await commands.releaseWindowCloseGuard(id)); return; }
+      setCloseReady(true);
+    })().catch((error: unknown) => { if (!disposed) { setCloseReady(false); toast.error(message(error)); } unlisten?.(); });
+    return () => { disposed = true; unlisten?.(); if (token) void commands.releaseWindowCloseGuard(token).then(data).catch(() => undefined); };
+  },[paths,request]);
+  return <context.Provider value={{register,wouldBlock,request,paths,closeReady}}>
+    {children}
+    <ConfirmDialog open={pending !== null} title="放弃未保存修改" description={pending?.descriptions.join("\n") ?? ""} confirmLabel="放弃并继续" pending={busy} onOpenChange={(open) => { if (!open) finish(false); }} onConfirm={async () => {
+      const value = prompt.current; if (!value || busy) return; setBusy(true);
+      try { for (const discard of value.discard) await discard(); await value.action(); finish(true); }
+      catch (error) { toast.error(message(error)); }
+      finally { setBusy(false); }
+    }} />
+  </context.Provider>;
+}
+export function useWorkspaceProtection() {
+  const value = useContext(context);
+  if (!value) throw new Error("页面离开保护需要 WorkspaceProtectionProvider。");
+  return value;
+}
+export function useProtectWorkspace(path: string, current: () => Protection | null) {
+  const {register} = useWorkspaceProtection(); const latest = useRef(current); latest.current = current;
+  useEffect(() => register(path,() => latest.current()),[path,register]);
+}

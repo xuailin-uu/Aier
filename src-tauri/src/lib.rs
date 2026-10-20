@@ -1,4 +1,5 @@
 pub mod app;
+mod app_lifecycle;
 pub mod commands;
 pub mod contracts;
 pub mod error;
@@ -34,6 +35,9 @@ use commands::ai_chat::{
     set_ai_chat_conversation_model, set_ai_chat_conversation_pinned, start_ai_chat_generation,
     start_ai_transient_chat, subscribe_ai_chat_task, upload_ai_chat_attachment,
 };
+use commands::app_lifecycle::{
+    register_window_close_guard, release_window_close_guard, request_application_close,
+};
 use commands::environment_variables::{
     delete_environment_variable, list_environment_variables, open_environment_directory,
     open_environment_settings, restore_environment_variable_change, save_environment_variable,
@@ -65,12 +69,12 @@ use commands::knowledge::{
     update_knowledge_base, upload_knowledge_document,
 };
 use commands::managed_databases::{
-    ack_database_query, cancel_database_connection_test, cancel_database_query,
-    close_database_connection, close_database_session, connect_database,
+    ack_database_query, browse_database_table, cancel_database_connection_test,
+    cancel_database_query, close_database_connection, close_database_session, connect_database,
     control_database_transaction, copy_database_connection, delete_database_connection,
     get_database_session_status, list_connection_databases, list_database_connections,
-    load_database_objects, open_database_session, save_database_connection, start_database_query,
-    test_database_connection,
+    load_database_objects, open_database_session, preview_database_cell, save_database_connection,
+    save_database_table, start_database_query, test_database_connection,
 };
 use commands::mcp_market::{
     authenticate_mcp_market, cancel_mcp_market, fetch_all_mcp_market,
@@ -148,6 +152,12 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
     Builder::<R>::new()
         .events(collect_events![EverythingStatusChanged])
         .commands(collect_commands![
+            register_window_close_guard::<CommandMetadataRuntime>,
+            release_window_close_guard::<CommandMetadataRuntime>,
+            request_application_close::<CommandMetadataRuntime>,
+            browse_database_table::<CommandMetadataRuntime>,
+            save_database_table::<CommandMetadataRuntime>,
+            preview_database_cell::<CommandMetadataRuntime>,
             get_database_session_status::<CommandMetadataRuntime>,
             control_database_transaction::<CommandMetadataRuntime>,
             load_database_objects::<CommandMetadataRuntime>,
@@ -437,10 +447,14 @@ pub fn run() -> tauri::Result<()> {
             tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => true,
             tauri::RunEvent::WindowEvent { label, event, .. } => {
                 label == "main"
-                    && matches!(
-                        event,
-                        tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
-                    )
+                    && match event {
+                        tauri::WindowEvent::CloseRequested { .. } => !handle
+                            .state::<AppState>()
+                            .window_close_guard
+                            .is_registered(),
+                        tauri::WindowEvent::Destroyed => true,
+                        _ => false,
+                    }
             }
             _ => false,
         };

@@ -851,3 +851,6 @@ async fn managed_database_real_identity_guard_and_unconfirmed_stop_are_failures(
 
 #[path = "transaction_tests.rs"]
 mod transactions;
+
+#[path = "table_tests.rs"]
+mod tables;

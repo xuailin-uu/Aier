@@ -5,6 +5,12 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	registerWindowCloseGuard: () => typedError<string, AppErrorDto>(__TAURI_INVOKE("register_window_close_guard")),
+	releaseWindowCloseGuard: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("release_window_close_guard", { id })),
+	requestApplicationClose: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("request_application_close", { id })),
+	browseDatabaseTable: (request: BrowseDatabaseTableRequest, onEvent: Channel<DatabaseQueryFrame>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("browse_database_table", { request, onEvent })),
+	saveDatabaseTable: (request: SaveDatabaseTableRequest, onEvent: Channel<DatabaseQueryFrame>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("save_database_table", { request, onEvent })),
+	previewDatabaseCell: (request: PreviewDatabaseCellRequest, onEvent: Channel<DatabaseQueryFrame>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("preview_database_cell", { request, onEvent })),
 	getDatabaseSessionStatus: (id: string) => typedError<DatabaseTransactionStatus, AppErrorDto>(__TAURI_INVOKE("get_database_session_status", { id })),
 	controlDatabaseTransaction: (request: ControlDatabaseTransactionRequest, onEvent: Channel<DatabaseQueryFrame>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("control_database_transaction", { request, onEvent })),
 	loadDatabaseObjects: (request: LoadDatabaseObjectsRequest) => typedError<DatabaseObjectPage, AppErrorDto>(__TAURI_INVOKE("load_database_objects", { request })),
@@ -649,6 +655,14 @@ export type AuthorizeMcpPluginRequest = {
 	pluginId: string,
 };
 
+export type BrowseDatabaseTableRequest = {
+	sessionId: string,
+	operationId: string,
+	database: string,
+	table: string,
+	offset: number,
+};
+
 export type BuiltInToolKind = "webSearch" | "webExtractor" | "codeInterpreter";
 
 export type CalculateDirectorySizeRequest = {
@@ -770,6 +784,11 @@ export type CreatePromptTagRequest = {
 	name: string,
 };
 
+export type DatabaseColumnEdit = {
+	column: string,
+	value: DatabaseEditValue,
+};
+
 export type DatabaseConnectionConfig = {
 	schemaVersion: number,
 	name: string,
@@ -798,6 +817,8 @@ export type DatabaseConnectionView = {
 	lastErrorCode: string | null,
 };
 
+export type DatabaseEditValue = { type: "null" } | { type: "scalar"; value: string } | { type: "binary"; base64: string } | { type: "default" };
+
 export type DatabaseEngine = "mySql";
 
 export type DatabaseObject = {
@@ -823,18 +844,56 @@ export type DatabaseQueryFrame = {
 
 export type DatabaseQueryOutcome = "completed" | "cancelled" | "failed" | "truncated";
 
-export type DatabaseQueryPayload = { type: "started" } | { type: "columns"; columns: DatabaseResultColumn[] } | { type: "rows"; rows: DatabaseValue[][] } | { type: "resultEnd"; rows: number; affectedRows: string } | { type: "terminal"; outcome: DatabaseQueryOutcome; rows: number; elapsedMs: number; truncated: boolean; error: AppErrorDto | null; sessionClosed: boolean; transaction: DatabaseTransactionStatus; statementsCompleted: number; implicitCommit: boolean };
+export type DatabaseQueryPayload = { type: "started" } | { type: "tableInfo"; definition: DatabaseTableDefinition } | { type: "cellPreview"; column: string; originalHash: string; totalBytes: string; truncated: boolean; isNull: boolean } | { type: "cellPreviewChunk"; text: string } | { type: "columns"; columns: DatabaseResultColumn[] } | { type: "rows"; rows: DatabaseValue[][] } | { type: "resultEnd"; rows: number; affectedRows: string } | { type: "terminal"; outcome: DatabaseQueryOutcome; rows: number; elapsedMs: number; truncated: boolean; error: AppErrorDto | null; sessionClosed: boolean; transaction: DatabaseTransactionStatus; statementsCompleted: number; implicitCommit: boolean; tableSave: DatabaseTableSaveResult | null };
 
 export type DatabaseResultColumn = {
 	name: string,
 	nativeType: string,
 };
 
+export type DatabaseRowChange = { type: "insert"; values: DatabaseColumnEdit[] } | { type: "update"; originalKey: DatabaseColumnEdit[]; originalHash: string; values: DatabaseColumnEdit[] } | { type: "delete"; originalKey: DatabaseColumnEdit[]; originalHash: string };
+
 export type DatabaseSessionView = {
 	id: string,
 	connectionId: string,
 	tabId: string,
 	database: string | null,
+};
+
+export type DatabaseTableColumn = {
+	name: string,
+	dataType: string,
+	nativeType: string,
+	typeHash: string,
+	expressionHash: string,
+	nullable: boolean,
+	generated: boolean,
+	autoIncrement: boolean,
+	hasDefault: boolean,
+	defaultHash: string,
+	collation: string | null,
+	numericPrecision: number | null,
+	numericScale: number | null,
+	maxCharacters: string | null,
+	editable: boolean,
+};
+
+export type DatabaseTableDefinition = {
+	database: string,
+	table: string,
+	engine: string | null,
+	schemaHash: string,
+	columns: DatabaseTableColumn[],
+	keyColumns: string[],
+	editable: boolean,
+	readOnlyReason: string | null,
+};
+
+export type DatabaseTableSaveResult = {
+	inserted: number,
+	updated: number,
+	deleted: number,
+	committed: boolean,
 };
 
 export type DatabaseTransactionAction = "begin" | "commit" | "rollback" | "setAutoCommit" | "setManual";
@@ -2008,6 +2067,17 @@ export type PrepareMcpPluginInstallRequest = {
 	manual?: ManualMcpInstallRequest | null,
 };
 
+export type PreviewDatabaseCellRequest = {
+	sessionId: string,
+	operationId: string,
+	database: string,
+	table: string,
+	schemaHash: string,
+	originalKey: DatabaseColumnEdit[],
+	originalHash: string,
+	column: string,
+};
+
 export type PreviewUninstallMcpPluginRequest = {
 	pluginId: string,
 };
@@ -2294,6 +2364,15 @@ export type SaveDatabaseConnectionRequest = {
 	id: string | null,
 	config: DatabaseConnectionConfig,
 	password: DatabasePasswordChange,
+};
+
+export type SaveDatabaseTableRequest = {
+	sessionId: string,
+	operationId: string,
+	database: string,
+	table: string,
+	schemaHash: string,
+	changes: DatabaseRowChange[],
 };
 
 export type SaveEnvironmentVariableRequest = {

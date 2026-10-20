@@ -79,6 +79,7 @@ pub struct AppState {
     pub port_processes: PortProcessService,
     pub tasks: TaskRegistry,
     pub blocking_slots: Arc<Semaphore>,
+    pub window_close_guard: crate::app_lifecycle::WindowCloseGuard,
     shutdown_started: AtomicBool,
     frontend_ready: AtomicBool,
 }
@@ -194,6 +195,7 @@ impl AppState {
             tasks,
             blocking_slots,
             knowledge_documents,
+            window_close_guard: crate::app_lifecycle::WindowCloseGuard::default(),
             shutdown_started: AtomicBool::new(false),
             frontend_ready: AtomicBool::new(false),
         })

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-register-window-close-guard"
+description = "Enables the register_window_close_guard command without any pre-configured scope."
+commands.allow = ["register_window_close_guard"]
+
+[[permission]]
+identifier = "deny-register-window-close-guard"
+description = "Denies the register_window_close_guard command without any pre-configured scope."
+commands.deny = ["register_window_close_guard"]

@@ -1,9 +1,17 @@
 [default]
 description = "Allows the main window to use typed AI, vector database, web search and translation settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
 permissions = [
+  "core:event:allow-listen",
+  "core:event:allow-unlisten",
+  "allow-register-window-close-guard",
+  "allow-release-window-close-guard",
+  "allow-request-application-close",
   "allow-load-database-objects",
   "allow-open-database-session",
   "allow-start-database-query",
+  "allow-browse-database-table",
+  "allow-save-database-table",
+  "allow-preview-database-cell",
   "allow-get-database-session-status",
   "allow-control-database-transaction",
   "allow-ack-database-query",

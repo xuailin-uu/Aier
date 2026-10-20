@@ -17,3 +17,5 @@ pub mod terminal_assets;
 pub mod translation;
 pub mod vector_databases;
 pub mod web_search;
+
+pub mod app_lifecycle;

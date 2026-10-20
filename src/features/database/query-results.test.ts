@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { DatabaseQueryFrame, DatabaseQueryPayload } from "../../lib/ipc/bindings";
 import { databaseValueText, QueryResults } from "./query-results";
 const frame = (sequence: number, payload: DatabaseQueryPayload, resultSetIndex = 0): DatabaseQueryFrame => ({ taskId: "task", sequence, resultSetIndex, payload });
-const terminal: DatabaseQueryPayload = { type: "terminal", outcome: "completed", rows: 1, elapsedMs: 12, truncated: false, error: null, sessionClosed: false, transaction: { mode: "autoCommit", state: "idle" }, statementsCompleted: 1, implicitCommit: false };
+const terminal: DatabaseQueryPayload = { type: "terminal", outcome: "completed", rows: 1, elapsedMs: 12, truncated: false, error: null, sessionClosed: false, transaction: { mode: "autoCommit", state: "idle" }, statementsCompleted: 1, implicitCommit: false, tableSave: null };
 
 describe("database result semantics and page cache", () => {
   it("retains big integers, exact decimals, null and binary without number conversion", () => {
@@ -38,10 +38,12 @@ describe("database result semantics and page cache", () => {
     expect(cache.accept("tab", 2, frame(2, { type: "started" }), "tab")).toBe("stale");
   });
   it("refuses a frame before retaining data beyond the cache budget", () => {
-    const cache = new QueryResults(1); cache.begin("tab", 1);
-    expect(cache.accept("tab", 1, frame(1, { type: "rows", rows: [[{ type: "text", value: "large", truncated: false }]] }), "tab")).toBe("limit");
-    expect(cache.entries.get("tab")?.bytes).toBe(0);
-    expect(cache.entries.get("tab")?.sets).toHaveLength(0);
+    const cache = new QueryResults(1024); cache.begin("tab", 1);
+    cache.accept("tab", 1, frame(1, { type: "columns", columns: [{name:"value",nativeType:"TEXT"}] }), "tab");
+    const before = cache.entries.get("tab")?.bytes;
+    expect(cache.accept("tab", 1, frame(2, { type: "rows", rows: [[{ type: "text", value: "x".repeat(2048), truncated: false }]] }), "tab")).toBe("limit");
+    expect(cache.entries.get("tab")?.bytes).toBe(before);
+    expect(cache.entries.get("tab")?.sets[0]?.rows).toHaveLength(0);
   });
   it("releases inactive completed results before retaining a new result", () => {
     const cache = new QueryResults(8192);
@@ -80,6 +82,36 @@ describe("database result semantics and page cache", () => {
     expect(cache.entries.get("tab")?.message).toContain("已完成 1 条");
     expect(cache.entries.get("tab")?.message).toContain("已提交操作不会撤销");
     expect(cache.entries.get("tab")?.message).toContain("DDL 可能已隐式提交");
+  });
+
+  it("always accepts a bounded terminal even when row retention is full", () => {
+    const cache = new QueryResults(4096); cache.begin("tab", 1);
+    cache.accept("tab", 1, frame(1, {type:"columns",columns:[{name:"v",nativeType:"TEXT"}]}), "tab");
+    expect(cache.accept("tab", 1, frame(2, {type:"rows",rows:[[{type:"text",value:"x".repeat(1200),truncated:false}]]}), "tab")).toBe("accepted");
+    const final = frame(3, {...terminal, tableSave:{inserted:1,updated:0,deleted:0,committed:true}});
+    expect((cache.entries.get("tab")?.bytes ?? 0) + JSON.stringify(final).length * 2 + 256).toBeGreaterThan(4096);
+    expect(cache.accept("tab", 1, final, "tab")).toBe("accepted");
+    expect(cache.entries.get("tab")?.summary?.tableSave?.committed).toBe(true);
+    expect(cache.entries.get("tab")?.busy).toBe(false);
+  });
+  it("keeps a protected dirty tab and refuses new row data instead of evicting it", () => {
+    const cache = new QueryResults(8192, (id) => id === "dirty");
+    cache.begin("dirty", 1); cache.accept("dirty", 1, frame(1, {type:"columns",columns:[{name:"v",nativeType:"TEXT"}]}), "dirty");
+    cache.accept("dirty", 1, frame(2, {type:"rows",rows:[[{type:"text",value:"x".repeat(2000),truncated:false}]]}), "dirty"); cache.accept("dirty", 1, frame(3, terminal), "dirty");
+    cache.begin("new", 1); cache.accept("new", 1, frame(1, {type:"columns",columns:[{name:"v",nativeType:"TEXT"}]}), "new");
+    expect(cache.accept("new", 1, frame(2, {type:"rows",rows:[[{type:"text",value:"x".repeat(2000),truncated:false}]]}), "new")).toBe("limit");
+    expect(cache.entries.get("dirty")?.sets[0]?.rows).toHaveLength(1);
+    cache.begin("dirty", 2, true); expect(cache.entries.get("dirty")?.sets[0]?.rows).toHaveLength(1);
+  });
+  it("joins full value chunks only on success and releases preview retention on close", () => {
+    const cache = new QueryResults(); cache.begin("tab", 1);
+    cache.accept("tab", 1, frame(1, {type:"cellPreview",column:"text",originalHash:"a".repeat(64),totalBytes:"6",truncated:false,isNull:false}), "tab");
+    cache.accept("tab", 1, frame(2, {type:"cellPreviewChunk",text:"中文"}), "tab");
+    expect(cache.entries.get("tab")?.preview?.value).toBeNull();
+    cache.accept("tab", 1, frame(3, terminal), "tab");
+    expect(cache.entries.get("tab")?.preview?.value).toBe("中文");
+    cache.clearPreview("tab"); expect(cache.entries.get("tab")?.preview).toBeNull();
+    expect(cache.entries.get("tab")?.bytes).toBe(0);
   });
 
 });

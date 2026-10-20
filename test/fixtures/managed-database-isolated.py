@@ -34,9 +34,36 @@ INSERT IGNORE INTO numbers WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+
 """ + "".join(f"CREATE TABLE IF NOT EXISTS toolbox_p2.fixture_{index:03}(id INT PRIMARY KEY);\n" for index in range(205))
 
 
+def table_edit_sql():
+    return """
+CREATE DATABASE IF NOT EXISTS toolbox_p4 CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+GRANT SELECT ON toolbox_p4.* TO 'toolbox_reader'@'%';
+GRANT SELECT,INSERT,UPDATE,DELETE,CREATE,ALTER,DROP,INDEX,REFERENCES,CREATE VIEW,SHOW VIEW ON toolbox_p4.* TO 'toolbox_writer'@'%';
+CREATE TABLE IF NOT EXISTS toolbox_p4.edit_values(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, name VARCHAR(80) NOT NULL, amount DECIMAL(65,30) DEFAULT 0, nullable_value TEXT NULL, long_value MEDIUMTEXT NULL, binary_value VARBINARY(32), created DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6), payload JSON, status ENUM('new','done') NOT NULL DEFAULT 'new', tags SET('a','b') NOT NULL DEFAULT 'a', name_size INT GENERATED ALWAYS AS (CHAR_LENGTH(name)) STORED) ENGINE=InnoDB;
+INSERT IGNORE INTO toolbox_p4.edit_values(id,name,amount,nullable_value,long_value,binary_value,created,payload) VALUES(1,'first',12345678901234567890123456789012345.123456789012345678901234567890,NULL,REPEAT(CONVERT(0xE4B8AD USING utf8mb4),6000),X'0001FF','2024-02-29 01:02:03.000000',JSON_OBJECT('big',18446744073709551615)),(2,'second',1.25,'',REPEAT('x',1048608),X'FF00','2024-02-29 01:02:03.123456',JSON_OBJECT('value',1)),(9000,'upper fixture',0,NULL,'small',X'00','2024-02-29 01:02:03.000000',NULL);
+CREATE TABLE IF NOT EXISTS toolbox_p4.unsigned_key(id BIGINT UNSIGNED PRIMARY KEY,value TEXT) ENGINE=InnoDB;
+INSERT IGNORE INTO toolbox_p4.unsigned_key VALUES(18446744073709551615,'max unsigned');
+CREATE TABLE IF NOT EXISTS toolbox_p4.unique_composite(tenant INT NOT NULL, code VARCHAR(20) NOT NULL, value TEXT NULL, UNIQUE KEY tenant_code(tenant,code)) ENGINE=InnoDB;
+INSERT IGNORE INTO toolbox_p4.unique_composite VALUES(1,'a','initial');
+CREATE TABLE IF NOT EXISTS toolbox_p4.nullable_unique(code VARCHAR(20) NULL UNIQUE,value TEXT) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS toolbox_p4.prefix_unique(name VARCHAR(80) NOT NULL,value TEXT,UNIQUE KEY prefix_key(name(4))) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS toolbox_p4.keyless(a INT,b TEXT) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS toolbox_p4.nontransactional(id INT PRIMARY KEY,value VARCHAR(80)) ENGINE=MyISAM;
+CREATE TABLE IF NOT EXISTS toolbox_p4.edit_parent(id INT PRIMARY KEY) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS toolbox_p4.edit_child(id INT PRIMARY KEY,parent_id INT NOT NULL,CONSTRAINT edit_parent_fk FOREIGN KEY(parent_id) REFERENCES toolbox_p4.edit_parent(id)) ENGINE=InnoDB;
+INSERT IGNORE INTO toolbox_p4.edit_parent VALUES(1);
+INSERT IGNORE INTO toolbox_p4.edit_child VALUES(1,1);
+CREATE TABLE IF NOT EXISTS toolbox_p4.ui_values(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, name VARCHAR(80) NOT NULL UNIQUE, nullable_value TEXT NULL, amount DECIMAL(65,30) DEFAULT 0, long_value MEDIUMTEXT, name_size INT GENERATED ALWAYS AS (CHAR_LENGTH(name)) STORED) ENGINE=InnoDB;
+INSERT IGNORE INTO toolbox_p4.ui_values(id,name,amount,long_value) SELECT id,name,amount,long_value FROM toolbox_p4.edit_values WHERE id IN (1,2);
+INSERT IGNORE INTO toolbox_p4.ui_values(id,name) SELECT 999+n,CONCAT('page row ',n) FROM toolbox_p2.numbers WHERE n<=205;
+CREATE TABLE IF NOT EXISTS toolbox_p4.temporal_key(id DATETIME(6) PRIMARY KEY,value TEXT) ENGINE=InnoDB;
+INSERT IGNORE INTO toolbox_p4.temporal_key VALUES('2024-02-29 01:02:03.000000','initial');
+"""
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--phase", choices=["2", "3"], default="2")
+    parser.add_argument("--phase", choices=["2", "3", "4"], default="2")
     parser.add_argument("--mysql-version", choices=["8.4", "8.0"], default="8.4")
     parser.add_argument("--keep", action="store_true", help="Keep the task-owned container for native window acceptance")
     parser.add_argument("--cleanup", action="store_true", help="Remove only the selected, label-verified fixture and anonymous volumes")
@@ -46,6 +73,9 @@ def main():
     if options.phase == "3":
         name = "tools-desktop-db-p3" + ("-80" if options.mysql_version == "8.0" else "")
         port = 23320 if options.mysql_version == "8.4" else 23321
+    if options.phase == "4":
+        name = "tools-desktop-db-p4" + ("-80" if options.mysql_version == "8.0" else "")
+        port = 23322 if options.mysql_version == "8.4" else 23323
     task_label = "database-p" + options.phase
     probe = subprocess.run(["docker", "inspect", name], capture_output=True, text=True, timeout=15)
     exists = probe.returncode == 0
@@ -70,7 +100,7 @@ def main():
         else:
             raise RuntimeError("Isolated MySQL did not become ready")
         password = secrets.token_hex(24)
-        run(["docker", "exec", "-i", name, "mysql", "-uroot", "--default-character-set=utf8mb4"], input=provision_sql(password) + ("CREATE DATABASE IF NOT EXISTS toolbox_p3; CREATE USER IF NOT EXISTS 'toolbox_writer'@'%' IDENTIFIED BY ''; GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW ON toolbox_p3.* TO 'toolbox_writer'@'%'; CREATE TABLE IF NOT EXISTS toolbox_p3.transaction_values(id INT PRIMARY KEY, value INT NOT NULL) ENGINE=InnoDB;" if options.phase == "3" else ""), text=True, stdout=subprocess.DEVNULL, timeout=120)
+        run(["docker", "exec", "-i", name, "mysql", "-uroot", "--default-character-set=utf8mb4"], input=provision_sql(password) + ("CREATE DATABASE IF NOT EXISTS toolbox_p3; CREATE USER IF NOT EXISTS 'toolbox_writer'@'%' IDENTIFIED BY ''; GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW ON toolbox_p3.* TO 'toolbox_writer'@'%'; CREATE TABLE IF NOT EXISTS toolbox_p3.transaction_values(id INT PRIMARY KEY, value INT NOT NULL) ENGINE=InnoDB;" if options.phase in {"3", "4"} else "") + (table_edit_sql() if options.phase == "4" else ""), text=True, stdout=subprocess.DEVNULL, timeout=120)
         environment = os.environ.copy()
         environment["MYSQL_TEST_PORT"] = str(port)
         environment["MYSQL_TEST_PASSWORD"] = password

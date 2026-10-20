@@ -1,3 +1,4 @@
+pub use super::table_domain::*;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -310,6 +311,19 @@ pub enum DatabaseValue {
 )]
 pub enum DatabaseQueryPayload {
     Started,
+    TableInfo {
+        definition: DatabaseTableDefinition,
+    },
+    CellPreview {
+        column: String,
+        original_hash: String,
+        total_bytes: String,
+        truncated: bool,
+        is_null: bool,
+    },
+    CellPreviewChunk {
+        text: String,
+    },
     Columns {
         columns: Vec<DatabaseResultColumn>,
     },
@@ -330,6 +344,7 @@ pub enum DatabaseQueryPayload {
         transaction: DatabaseTransactionStatus,
         statements_completed: u32,
         implicit_commit: bool,
+        table_save: Option<DatabaseTableSaveResult>,
     },
 }
 
