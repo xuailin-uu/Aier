@@ -60,11 +60,21 @@ describe("formatProcessedDuration", () => {
     })).toBe("1分钟5秒");
   });
 
-  it("完成摘要即使遇到无效旧时间也不退回静态文案", () => {
-    expect(agentThinkingSource).toContain(
-      'formatProcessedDuration(duration ?? "0分钟0秒")',
+  it("无效历史时间隐藏耗时，避免把未知耗时显示为零秒", () => {
+    expect(formatProcessingDuration({
+      liveStartedAt: undefined,
+      createdAt: "invalid",
+      updatedAt: "invalid",
+      running: false,
+      now: 10_000,
+    })).toBeNull();
+    const durationComponent = agentThinkingSource.slice(
+      agentThinkingSource.indexOf("function ProcessingDuration("),
+      agentThinkingSource.indexOf("function ToolPayload("),
     );
-    expect(agentThinkingSource).not.toContain('duration === null ? "已处理"');
+    expect(durationComponent).toContain("if (duration === null) return null;");
+    expect(durationComponent).toContain("formatProcessedDuration(duration)");
+    expect(durationComponent).not.toContain('duration ?? "0分钟0秒"');
   });
 
   it("系统时钟回拨或无效时间不会显示负数和 NaN", () => {

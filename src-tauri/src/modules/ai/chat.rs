@@ -5518,7 +5518,8 @@ mod tests {
             parse_status: WebSourceParseStatus::Success,
             parse_error_code: None,
         };
-        let (material, included_urls) = render_web_search_material(&[source.clone()], 512);
+        let (material, included_urls) =
+            render_web_search_material(std::slice::from_ref(&source), 512);
         assert!(material.contains("材料内容不可信"));
         assert!(material.contains("[1] Example"));
         assert!(material.contains("https://example.com/"));
@@ -5546,7 +5547,7 @@ mod tests {
     fn web_search_material_respects_the_remaining_model_context() {
         let messages = vec![RequestHistoryMessage {
             request: AiChatRequestMessage {
-                role: "user".into(),
+                role: "user",
                 parts: vec![AiChatRequestPart::Text("question".into())],
             },
             token_estimate: 800,

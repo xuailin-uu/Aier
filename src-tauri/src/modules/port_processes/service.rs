@@ -99,12 +99,14 @@ impl PortProcessService {
     ) -> AppResult<Self> {
         let cancellation = CancellationToken::new();
         let probes = ProbeCoordinator::new(cancellation.child_token())?;
+        #[cfg(windows)]
+        let application_icon_cache = windows_platform::ApplicationIconCache::default();
+        #[cfg(not(windows))]
+        let application_icon_cache = windows_platform::ApplicationIconCache;
         Ok(Self {
             inner: Arc::new(PortProcessServiceInner {
                 cache: Mutex::new(ServiceCache::default()),
-                application_icon_cache: Mutex::new(
-                    windows_platform::ApplicationIconCache::default(),
-                ),
+                application_icon_cache: Mutex::new(application_icon_cache),
                 refresh_lock: tokio::sync::Mutex::new(()),
                 terminal,
                 markers,

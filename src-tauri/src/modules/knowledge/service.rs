@@ -24,6 +24,175 @@ pub struct KnowledgeService {
     blocking_slots: Arc<Semaphore>,
 }
 
+impl KnowledgeService {
+    pub fn new(
+        repository: KnowledgeRepository,
+        models: AiRepository,
+        storage: VectorDatabaseRepository,
+        blocking_slots: Arc<Semaphore>,
+    ) -> Self {
+        Self {
+            repository,
+            models,
+            storage,
+            blocking_slots,
+        }
+    }
+
+    pub async fn list(&self) -> AppResult<Vec<KnowledgeBase>> {
+        self.repository.list().await
+    }
+
+    pub async fn create(&self, request: SaveKnowledgeBaseRequest) -> AppResult<KnowledgeBase> {
+        self.repository
+            .create(self.validate_request(request).await?)
+            .await
+    }
+
+    pub async fn duplicate(
+        &self,
+        request: super::domain::DuplicateKnowledgeBaseRequest,
+    ) -> AppResult<KnowledgeBase> {
+        let source = validate_id(request.knowledge_base_id)?;
+        let target = validate_id(request.copy_id)?;
+        if source == target {
+            return Err(AppErrorDto::new(
+                "knowledge.invalid_copy_id",
+                "副本标识不能与原知识库相同",
+            ));
+        }
+        self.repository.duplicate(&source, &target).await
+    }
+
+    pub async fn update(&self, request: SaveKnowledgeBaseRequest) -> AppResult<KnowledgeBase> {
+        self.repository
+            .update(self.validate_request(request).await?)
+            .await
+    }
+
+    async fn validate_request(
+        &self,
+        request: SaveKnowledgeBaseRequest,
+    ) -> AppResult<super::domain::ValidatedKnowledgeInput> {
+        // Covers have no file-size ceiling: keep their CPU work off Tokio workers,
+        // within the application's existing four-operation budget.
+        let permit = self
+            .blocking_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                AppErrorDto::new("knowledge.busy", "后台文件操作繁忙，请稍后重试").retryable()
+            })?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            validate_input(request)
+        })
+        .await
+        .app_error("knowledge.validation_failed", "无法读取知识库封面")?
+    }
+
+    pub async fn rename(&self, request: RenameKnowledgeBaseRequest) -> AppResult<KnowledgeBase> {
+        self.repository
+            .rename(
+                &validate_id(request.knowledge_base_id)?,
+                &validate_name(request.name)?,
+            )
+            .await
+    }
+
+    pub async fn set_favorite(
+        &self,
+        request: SetKnowledgeBaseFavoriteRequest,
+    ) -> AppResult<KnowledgeBase> {
+        self.repository
+            .set_favorite(&validate_id(request.knowledge_base_id)?, request.favorite)
+            .await
+    }
+
+    pub async fn read_cover(&self, request: KnowledgeBaseIdRequest) -> AppResult<Option<String>> {
+        self.repository
+            .read_cover(&validate_id(request.knowledge_base_id)?)
+            .await
+    }
+
+    pub async fn delete(&self, request: KnowledgeBaseIdRequest) -> AppResult<EmptyResponse> {
+        self.repository
+            .delete(&validate_id(request.knowledge_base_id)?)
+            .await?;
+        Ok(EmptyResponse { ok: true })
+    }
+
+    pub async fn get_settings(
+        &self,
+        request: KnowledgeBaseIdRequest,
+    ) -> AppResult<KnowledgeSettings> {
+        self.repository
+            .get_settings(&validate_id(request.knowledge_base_id)?)
+            .await
+    }
+
+    pub async fn save_settings(
+        &self,
+        request: SaveKnowledgeSettingsRequest,
+    ) -> AppResult<KnowledgeSettings> {
+        let id = validate_id(request.knowledge_base_id)?;
+        let mut patch = request.patch;
+        if let KnowledgeSettingsPatch::Models(value) = &patch {
+            for (id, category) in [
+                (&value.llm_model_id, AiModelPurpose::Chat),
+                (&value.embedding_model_id, AiModelPurpose::Embedding),
+                (&value.rerank_model_id, AiModelPurpose::Rerank),
+            ] {
+                if let Some(id) = id {
+                    let model = self.models.get_model(id).await?;
+                    if model.purpose != category {
+                        return Err(settings_error(
+                            "model_category_mismatch",
+                            "所选模型不支持此用途",
+                        ));
+                    }
+                    if category == AiModelPurpose::Embedding {
+                        let dimensions = value.embedding_dimensions.ok_or_else(|| {
+                            settings_error("dimensions_required", "请选择 Embedding 向量维度")
+                        })?;
+                        if !model.config.embedding_dimensions.contains(&dimensions) {
+                            return Err(settings_error(
+                                "unsupported_dimensions",
+                                "所选维度不在该 Embedding 模型的支持范围内，请先完善模型池配置",
+                            ));
+                        }
+                    }
+                }
+            }
+            if value.embedding_model_id.is_none() && value.embedding_dimensions.is_some() {
+                return Err(settings_error(
+                    "embedding_required",
+                    "设置向量维度前请选择 Embedding 模型",
+                ));
+            }
+        }
+        if let KnowledgeSettingsPatch::Storage(value) = &mut patch {
+            value.connection_updated_at = None;
+            if let Some(engine) = value.engine {
+                let config = self.storage.get_config(engine).await?.ok_or_else(|| {
+                    settings_error("storage_unavailable", "所选向量存储配置不存在")
+                })?;
+                if !matches!(
+                    config.test_status,
+                    VectorDatabaseTestStatus::Healthy | VectorDatabaseTestStatus::Warning
+                ) {
+                    return Err(settings_error(
+                        "storage_unverified",
+                        "请先在设置中成功测试该向量存储连接并保存",
+                    ));
+                }
+                value.connection_updated_at = Some(config.updated_at);
+            }
+        }
+        self.repository.save_settings(&id, patch).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,174 +373,5 @@ mod tests {
             "knowledge.dimension_mismatch"
         );
         persistence.close().await;
-    }
-}
-
-impl KnowledgeService {
-    pub fn new(
-        repository: KnowledgeRepository,
-        models: AiRepository,
-        storage: VectorDatabaseRepository,
-        blocking_slots: Arc<Semaphore>,
-    ) -> Self {
-        Self {
-            repository,
-            models,
-            storage,
-            blocking_slots,
-        }
-    }
-
-    pub async fn list(&self) -> AppResult<Vec<KnowledgeBase>> {
-        self.repository.list().await
-    }
-
-    pub async fn create(&self, request: SaveKnowledgeBaseRequest) -> AppResult<KnowledgeBase> {
-        self.repository
-            .create(self.validate_request(request).await?)
-            .await
-    }
-
-    pub async fn duplicate(
-        &self,
-        request: super::domain::DuplicateKnowledgeBaseRequest,
-    ) -> AppResult<KnowledgeBase> {
-        let source = validate_id(request.knowledge_base_id)?;
-        let target = validate_id(request.copy_id)?;
-        if source == target {
-            return Err(AppErrorDto::new(
-                "knowledge.invalid_copy_id",
-                "副本标识不能与原知识库相同",
-            ));
-        }
-        self.repository.duplicate(&source, &target).await
-    }
-
-    pub async fn update(&self, request: SaveKnowledgeBaseRequest) -> AppResult<KnowledgeBase> {
-        self.repository
-            .update(self.validate_request(request).await?)
-            .await
-    }
-
-    async fn validate_request(
-        &self,
-        request: SaveKnowledgeBaseRequest,
-    ) -> AppResult<super::domain::ValidatedKnowledgeInput> {
-        // Covers have no file-size ceiling: keep their CPU work off Tokio workers,
-        // within the application's existing four-operation budget.
-        let permit = self
-            .blocking_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| {
-                AppErrorDto::new("knowledge.busy", "后台文件操作繁忙，请稍后重试").retryable()
-            })?;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            validate_input(request)
-        })
-        .await
-        .app_error("knowledge.validation_failed", "无法读取知识库封面")?
-    }
-
-    pub async fn rename(&self, request: RenameKnowledgeBaseRequest) -> AppResult<KnowledgeBase> {
-        self.repository
-            .rename(
-                &validate_id(request.knowledge_base_id)?,
-                &validate_name(request.name)?,
-            )
-            .await
-    }
-
-    pub async fn set_favorite(
-        &self,
-        request: SetKnowledgeBaseFavoriteRequest,
-    ) -> AppResult<KnowledgeBase> {
-        self.repository
-            .set_favorite(&validate_id(request.knowledge_base_id)?, request.favorite)
-            .await
-    }
-
-    pub async fn read_cover(&self, request: KnowledgeBaseIdRequest) -> AppResult<Option<String>> {
-        self.repository
-            .read_cover(&validate_id(request.knowledge_base_id)?)
-            .await
-    }
-
-    pub async fn delete(&self, request: KnowledgeBaseIdRequest) -> AppResult<EmptyResponse> {
-        self.repository
-            .delete(&validate_id(request.knowledge_base_id)?)
-            .await?;
-        Ok(EmptyResponse { ok: true })
-    }
-
-    pub async fn get_settings(
-        &self,
-        request: KnowledgeBaseIdRequest,
-    ) -> AppResult<KnowledgeSettings> {
-        self.repository
-            .get_settings(&validate_id(request.knowledge_base_id)?)
-            .await
-    }
-
-    pub async fn save_settings(
-        &self,
-        request: SaveKnowledgeSettingsRequest,
-    ) -> AppResult<KnowledgeSettings> {
-        let id = validate_id(request.knowledge_base_id)?;
-        let mut patch = request.patch;
-        if let KnowledgeSettingsPatch::Models(value) = &patch {
-            for (id, category) in [
-                (&value.llm_model_id, AiModelPurpose::Chat),
-                (&value.embedding_model_id, AiModelPurpose::Embedding),
-                (&value.rerank_model_id, AiModelPurpose::Rerank),
-            ] {
-                if let Some(id) = id {
-                    let model = self.models.get_model(id).await?;
-                    if model.purpose != category {
-                        return Err(settings_error(
-                            "model_category_mismatch",
-                            "所选模型不支持此用途",
-                        ));
-                    }
-                    if category == AiModelPurpose::Embedding {
-                        let dimensions = value.embedding_dimensions.ok_or_else(|| {
-                            settings_error("dimensions_required", "请选择 Embedding 向量维度")
-                        })?;
-                        if !model.config.embedding_dimensions.contains(&dimensions) {
-                            return Err(settings_error(
-                                "unsupported_dimensions",
-                                "所选维度不在该 Embedding 模型的支持范围内，请先完善模型池配置",
-                            ));
-                        }
-                    }
-                }
-            }
-            if value.embedding_model_id.is_none() && value.embedding_dimensions.is_some() {
-                return Err(settings_error(
-                    "embedding_required",
-                    "设置向量维度前请选择 Embedding 模型",
-                ));
-            }
-        }
-        if let KnowledgeSettingsPatch::Storage(value) = &mut patch {
-            value.connection_updated_at = None;
-            if let Some(engine) = value.engine {
-                let config = self.storage.get_config(engine).await?.ok_or_else(|| {
-                    settings_error("storage_unavailable", "所选向量存储配置不存在")
-                })?;
-                if !matches!(
-                    config.test_status,
-                    VectorDatabaseTestStatus::Healthy | VectorDatabaseTestStatus::Warning
-                ) {
-                    return Err(settings_error(
-                        "storage_unverified",
-                        "请先在设置中成功测试该向量存储连接并保存",
-                    ));
-                }
-                value.connection_updated_at = Some(config.updated_at);
-            }
-        }
-        self.repository.save_settings(&id, patch).await
     }
 }

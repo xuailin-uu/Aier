@@ -487,6 +487,59 @@ where
     result
 }
 
+fn runtime_error(code: &str) -> AppErrorDto {
+    let (code, message) = match code {
+        "ai.authentication_failed" => ("ai.authentication_failed", "模型鉴权失败，请检查 API Key"),
+        "ai.rate_limited" => ("ai.rate_limited", "模型请求频率受限"),
+        "ai.provider_unavailable" => ("ai.provider_unavailable", "模型服务暂不可用"),
+        "ai.network_failed" => ("ai.network_failed", "无法连接模型服务"),
+        "ai.request_rejected" => (
+            "ai.request_rejected",
+            "模型拒绝了 Agent 请求，请检查协议与参数",
+        ),
+        "ai.response_too_large" => ("ai.response_too_large", "Agent 回复超过大小上限"),
+        "ai.agent_timeout" => ("ai.agent_timeout", "Agent 响应超时"),
+        "ai.context_length_exceeded" => (
+            "ai.context_length_exceeded",
+            "Agent 工具与当前消息超过上下文窗口",
+        ),
+        "ai.agent_tool_limit" | "ai.agent_step_limit" => {
+            ("ai.agent_step_limit", "Agent 已达到执行步数上限")
+        }
+        "ai.agent_incomplete_response" => (
+            "ai.agent_incomplete_response",
+            "模型响应被截断，请调整输出参数后重试",
+        ),
+        "ai.agent_tool_not_allowed" => ("ai.agent_tool_not_allowed", "Agent 请求了未注册的工具"),
+        "ai.agent_protocol_error" => ("ai.agent_protocol_error", "Agent 内部通信格式无效"),
+        "ai.agent_tool_arguments_invalid" => (
+            "ai.agent_tool_arguments_invalid",
+            "Agent 工具参数无效或超过上限",
+        ),
+        "ai.agent_tool_result_invalid" => {
+            ("ai.agent_tool_result_invalid", "Agent 工具结果格式无效")
+        }
+        "ai.agent_tool_result_too_large" => (
+            "ai.agent_tool_result_too_large",
+            "Agent 工具结果超过 10 MiB 上限",
+        ),
+        "ai.agent_empty_response" => ("ai.agent_empty_response", "Agent 未返回文本"),
+        _ => (
+            "ai.agent_generation_failed",
+            "Agent 生成失败，请检查模型协议、工具调用能力和参数",
+        ),
+    };
+    let error = AppErrorDto::new(code, message);
+    if matches!(
+        code,
+        "ai.agent_timeout" | "ai.rate_limited" | "ai.provider_unavailable" | "ai.network_failed"
+    ) {
+        error.retryable()
+    } else {
+        error
+    }
+}
+
 #[cfg(test)]
 mod runtime_path_tests {
     use super::{AgentEvent, wsl_project};
@@ -553,58 +606,5 @@ mod runtime_path_tests {
         assert_eq!(call.text_offset_utf16, None);
         assert_eq!(call.started_at_ms, None);
         assert_eq!(call.duration_ms, None);
-    }
-}
-
-fn runtime_error(code: &str) -> AppErrorDto {
-    let (code, message) = match code {
-        "ai.authentication_failed" => ("ai.authentication_failed", "模型鉴权失败，请检查 API Key"),
-        "ai.rate_limited" => ("ai.rate_limited", "模型请求频率受限"),
-        "ai.provider_unavailable" => ("ai.provider_unavailable", "模型服务暂不可用"),
-        "ai.network_failed" => ("ai.network_failed", "无法连接模型服务"),
-        "ai.request_rejected" => (
-            "ai.request_rejected",
-            "模型拒绝了 Agent 请求，请检查协议与参数",
-        ),
-        "ai.response_too_large" => ("ai.response_too_large", "Agent 回复超过大小上限"),
-        "ai.agent_timeout" => ("ai.agent_timeout", "Agent 响应超时"),
-        "ai.context_length_exceeded" => (
-            "ai.context_length_exceeded",
-            "Agent 工具与当前消息超过上下文窗口",
-        ),
-        "ai.agent_tool_limit" | "ai.agent_step_limit" => {
-            ("ai.agent_step_limit", "Agent 已达到执行步数上限")
-        }
-        "ai.agent_incomplete_response" => (
-            "ai.agent_incomplete_response",
-            "模型响应被截断，请调整输出参数后重试",
-        ),
-        "ai.agent_tool_not_allowed" => ("ai.agent_tool_not_allowed", "Agent 请求了未注册的工具"),
-        "ai.agent_protocol_error" => ("ai.agent_protocol_error", "Agent 内部通信格式无效"),
-        "ai.agent_tool_arguments_invalid" => (
-            "ai.agent_tool_arguments_invalid",
-            "Agent 工具参数无效或超过上限",
-        ),
-        "ai.agent_tool_result_invalid" => {
-            ("ai.agent_tool_result_invalid", "Agent 工具结果格式无效")
-        }
-        "ai.agent_tool_result_too_large" => (
-            "ai.agent_tool_result_too_large",
-            "Agent 工具结果超过 10 MiB 上限",
-        ),
-        "ai.agent_empty_response" => ("ai.agent_empty_response", "Agent 未返回文本"),
-        _ => (
-            "ai.agent_generation_failed",
-            "Agent 生成失败，请检查模型协议、工具调用能力和参数",
-        ),
-    };
-    let error = AppErrorDto::new(code, message);
-    if matches!(
-        code,
-        "ai.agent_timeout" | "ai.rate_limited" | "ai.provider_unavailable" | "ai.network_failed"
-    ) {
-        error.retryable()
-    } else {
-        error
     }
 }

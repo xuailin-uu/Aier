@@ -129,7 +129,7 @@ describe("资产列表选择与菜单交互", () => {
     );
     expect(toolbar).toContain('<CreateAssetMenu compact onCreate={onCreate}');
     expect(toolbar).toContain('title="返回主目录资产列表"');
-    expect(toolbar).toContain("<House size={16} />");
+    expect(toolbar).toContain('<ChevronLeft size={16} aria-hidden="true" />');
     expect(toolbar).toContain('title={sensitiveFieldsMasked ? "显示完整名称和 Host" : "脱敏名称和 Host"}');
     expect(toolbar).toContain("aria-pressed={sensitiveFieldsMasked}");
     expect(toolbar).toContain("sensitiveFieldsMasked ? <Eye size={16} /> : <EyeOff size={16} />");
