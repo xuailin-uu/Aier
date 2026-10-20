@@ -1,7 +1,7 @@
 import type { DatabaseQueryFrame, DatabaseQueryPayload, DatabaseResultColumn, DatabaseValue } from "../../lib/ipc/bindings";
 
 export type QuerySummary = Extract<DatabaseQueryPayload, { type: "terminal" }>;
-export type QueryResultSet = { columns: DatabaseResultColumn[]; rows: DatabaseValue[][]; complete: boolean };
+export type QueryResultSet = { columns: DatabaseResultColumn[]; rows: DatabaseValue[][]; complete: boolean; affectedRows: string };
 export type QueryResult = { generation: number; taskId: string | null; sequence: number; sets: QueryResultSet[]; summary: QuerySummary | null; bytes: number; busy: boolean; message: string };
 const CACHE_LIMIT = 32 * 1024 * 1024;
 
@@ -12,7 +12,7 @@ export class QueryResults {
   constructor(private readonly limit = CACHE_LIMIT) {}
   begin(id: string, generation: number) {
     this.entries.delete(id);
-    this.entries.set(id, { generation, taskId: null, sequence: 0, sets: [], summary: null, bytes: 0, busy: true, message: "正在建立只读查询…" });
+    this.entries.set(id, { generation, taskId: null, sequence: 0, sets: [], summary: null, bytes: 0, busy: true, message: "正在建立查询会话…" });
   }
   remove(id: string) { this.entries.delete(id); }
   clear() { this.entries.clear(); }
@@ -32,8 +32,8 @@ export class QueryResults {
     if (total + charge > this.limit) return "limit";
     entry.taskId = frame.taskId; entry.sequence = frame.sequence; entry.bytes += charge;
     switch (payload.type) {
-      case "started": entry.message = "正在执行只读查询…"; break;
-      case "columns": entry.sets[frame.resultSetIndex] = { columns: payload.columns, rows: [], complete: false }; break;
+      case "started": entry.message = "正在执行…"; break;
+      case "columns": entry.sets[frame.resultSetIndex] = { columns: payload.columns, rows: [], complete: false, affectedRows: "0" }; break;
       case "rows": {
         const result = entry.sets[frame.resultSetIndex];
         if (!result || result.rows.length + payload.rows.length > 10_000 || payload.rows.some((row) => row.length !== result.columns.length)) return "sequence";
@@ -41,12 +41,12 @@ export class QueryResults {
       }
       case "resultEnd": {
         const result = entry.sets[frame.resultSetIndex];
-        if (result) result.complete = true;
+        if (result) { result.complete = true; result.affectedRows = payload.affectedRows; }
         break;
       }
       case "terminal":
         entry.summary = payload; entry.busy = false;
-        entry.message = payload.error?.message ?? `已完成 · ${payload.rows} 行 · ${payload.elapsedMs} ms`;
+        entry.message = payload.error ? `${payload.error.message} · 已完成 ${payload.statementsCompleted} 条；已提交操作不会撤销${payload.implicitCommit ? " · DDL 可能已隐式提交" : ""}` : `已完成 · ${payload.rows} 行 · ${payload.elapsedMs} ms · ${payload.statementsCompleted} 条${payload.implicitCommit ? " · DDL 可能已隐式提交" : ""}`;
         break;
     }
     return "accepted";

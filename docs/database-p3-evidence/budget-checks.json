@@ -1,0 +1,1 @@
+{"stage":"native active-query shutdown load","checks":[{"name":"isolated profile guard","passed":true},{"name":"eight native sessions and ninth rejected","passed":true},{"name":"four active queries and fifth rejected","passed":true}]}

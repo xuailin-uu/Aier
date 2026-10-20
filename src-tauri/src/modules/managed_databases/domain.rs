@@ -207,6 +207,50 @@ pub struct StartDatabaseQueryRequest {
     pub operation_id: String,
     pub sql: String,
     pub timeout_seconds: u32,
+    #[serde(default)]
+    pub allow_implicit_commit: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DatabaseTransactionMode {
+    AutoCommit,
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DatabaseTransactionState {
+    Connecting,
+    Idle,
+    Active,
+    Closed,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseTransactionStatus {
+    pub mode: DatabaseTransactionMode,
+    pub state: DatabaseTransactionState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DatabaseTransactionAction {
+    Begin,
+    Commit,
+    Rollback,
+    SetAutoCommit,
+    SetManual,
+}
+
+#[derive(Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ControlDatabaseTransactionRequest {
+    pub session_id: String,
+    pub operation_id: String,
+    pub action: DatabaseTransactionAction,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -274,6 +318,7 @@ pub enum DatabaseQueryPayload {
     },
     ResultEnd {
         rows: u32,
+        affected_rows: String,
     },
     Terminal {
         outcome: DatabaseQueryOutcome,
@@ -282,6 +327,9 @@ pub enum DatabaseQueryPayload {
         truncated: bool,
         error: Option<AppErrorDto>,
         session_closed: bool,
+        transaction: DatabaseTransactionStatus,
+        statements_completed: u32,
+        implicit_commit: bool,
     },
 }
 

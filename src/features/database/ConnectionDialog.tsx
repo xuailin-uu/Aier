@@ -71,7 +71,7 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
               <Dialog.Title>{connection ? "编辑连接" : "新建连接"}</Dialog.Title>
               <Dialog.Close className="icon-button" aria-label="关闭连接配置" disabled={pending !== null}><X size={16} /></Dialog.Close>
             </div>
-            <Dialog.Description id="database-connection-description">MySQL 直接 TCP 连接，不使用 SSH 或 TLS。密码不会在编辑时回显；保存更改会关闭已有活动连接。</Dialog.Description>
+            <Dialog.Description id="database-connection-description">MySQL 直接 TCP 连接，不使用 SSH 或 TLS。密码不会在编辑时回显；保存更改会关闭已有活动连接及未提交会话；已提交操作、DDL 和非事务表操作不能回滚。</Dialog.Description>
             <fieldset className="database-connection-dialog__fields" disabled={pending !== null}>
               <label className="field-label">连接名称<input autoFocus required maxLength={80} value={config.name} onChange={(event) => change("name", event.target.value)} /></label>
               <label className="field-label">数据库类型<Select value={config.engine} disabled={pending !== null}><SelectTrigger aria-label="数据库类型"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="mySql">MySQL</SelectItem></SelectContent></Select></label>

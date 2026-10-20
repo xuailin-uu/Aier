@@ -1,0 +1,22 @@
+{
+  "environment": "isolated MySQL 8.4.11 loopback 23320",
+  "active": {
+    "writerConnections": 11,
+    "sleepQueries": 4,
+    "uncommittedRowsVisibleToObserver": 0
+  },
+  "afterCloseAll": {
+    "writerConnections": 0,
+    "uncommittedRowsVisibleToObserver": 0
+  },
+  "beforeExit": {
+    "writerConnections": 11,
+    "sleepQueries": 4
+  },
+  "afterExit": {
+    "writerConnections": 0,
+    "sleepQueries": 0,
+    "uncommittedRowsVisibleToObserver": 0
+  },
+  "visibilityRollbackRows": 0
+}

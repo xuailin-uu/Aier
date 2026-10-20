@@ -66,8 +66,9 @@ use commands::knowledge::{
 };
 use commands::managed_databases::{
     ack_database_query, cancel_database_connection_test, cancel_database_query,
-    close_database_connection, close_database_session, connect_database, copy_database_connection,
-    delete_database_connection, list_connection_databases, list_database_connections,
+    close_database_connection, close_database_session, connect_database,
+    control_database_transaction, copy_database_connection, delete_database_connection,
+    get_database_session_status, list_connection_databases, list_database_connections,
     load_database_objects, open_database_session, save_database_connection, start_database_query,
     test_database_connection,
 };
@@ -147,6 +148,8 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
     Builder::<R>::new()
         .events(collect_events![EverythingStatusChanged])
         .commands(collect_commands![
+            get_database_session_status::<CommandMetadataRuntime>,
+            control_database_transaction::<CommandMetadataRuntime>,
             load_database_objects::<CommandMetadataRuntime>,
             open_database_session::<CommandMetadataRuntime>,
             start_database_query::<CommandMetadataRuntime>,

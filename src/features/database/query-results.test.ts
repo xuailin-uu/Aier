@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { DatabaseQueryFrame, DatabaseQueryPayload } from "../../lib/ipc/bindings";
 import { databaseValueText, QueryResults } from "./query-results";
 const frame = (sequence: number, payload: DatabaseQueryPayload, resultSetIndex = 0): DatabaseQueryFrame => ({ taskId: "task", sequence, resultSetIndex, payload });
-const terminal: DatabaseQueryPayload = { type: "terminal", outcome: "completed", rows: 1, elapsedMs: 12, truncated: false, error: null, sessionClosed: false };
+const terminal: DatabaseQueryPayload = { type: "terminal", outcome: "completed", rows: 1, elapsedMs: 12, truncated: false, error: null, sessionClosed: false, transaction: { mode: "autoCommit", state: "idle" }, statementsCompleted: 1, implicitCommit: false };
 
 describe("database result semantics and page cache", () => {
   it("retains big integers, exact decimals, null and binary without number conversion", () => {
@@ -16,7 +16,7 @@ describe("database result semantics and page cache", () => {
   it("retains empty result metadata and separate ordered result sets", () => {
     const cache = new QueryResults(); cache.begin("tab", 1);
     expect(cache.accept("tab", 1, frame(1, { type: "columns", columns: [{ name: "empty", nativeType: "BIGINT" }] }), "tab")).toBe("accepted");
-    cache.accept("tab", 1, frame(2, { type: "resultEnd", rows: 0 }), "tab");
+    cache.accept("tab", 1, frame(2, { type: "resultEnd", rows: 0, affectedRows: "0" }), "tab");
     cache.accept("tab", 1, frame(3, { type: "columns", columns: [{ name: "v", nativeType: "DECIMAL" }] }, 1), "tab");
     cache.accept("tab", 1, frame(4, { type: "rows", rows: [[{ type: "decimal", value: "1.00000001" }]] }, 1), "tab");
     cache.accept("tab", 1, frame(5, terminal, 1), "tab");
@@ -71,4 +71,15 @@ describe("database result semantics and page cache", () => {
     cache.remove("one"); expect(cache.entries.has("one")).toBe(false);
     cache.clear(); expect(cache.entries.size).toBe(0);
   });
+  it("preserves affected row counts above JS safe integer and reports partial commit risk", () => {
+    const cache = new QueryResults(); cache.begin("tab", 1);
+    cache.accept("tab", 1, frame(1, {type:"columns",columns:[]}), "tab");
+    cache.accept("tab", 1, frame(2, {type:"resultEnd",rows:0,affectedRows:"18446744073709551615"}), "tab");
+    expect(cache.entries.get("tab")?.sets[0]?.affectedRows).toBe("18446744073709551615");
+    cache.accept("tab", 1, frame(3, {...terminal, type:"terminal", outcome:"failed", error:{code:"database.conflict",message:"约束失败",requestId:"request",retryable:false,field:null}, statementsCompleted:1, implicitCommit:true}), "tab");
+    expect(cache.entries.get("tab")?.message).toContain("已完成 1 条");
+    expect(cache.entries.get("tab")?.message).toContain("已提交操作不会撤销");
+    expect(cache.entries.get("tab")?.message).toContain("DDL 可能已隐式提交");
+  });
+
 });

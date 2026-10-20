@@ -171,3 +171,28 @@ pub async fn close_database_session<R: Runtime>(
         .close_session(window.label(), &id)
         .await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_database_session_status<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<DatabaseTransactionStatus> {
+    state.managed_databases.session_status(window.label(), &id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn control_database_transaction<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    request: ControlDatabaseTransactionRequest,
+    on_event: tauri::ipc::Channel<DatabaseQueryFrame>,
+) -> AppResult<String> {
+    state
+        .managed_databases
+        .control_transaction(window.label(), request, move |frame| {
+            on_event.send(frame).is_ok()
+        })
+}

@@ -1,7 +1,7 @@
 use super::domain::invalid;
 use crate::error::{AppErrorDto, AppResult};
 use sqlparser::{
-    ast::{Expr, Query, Select, Statement, Visit, Visitor},
+    ast::{Expr, ObjectType, Query, Select, Statement, Visit, Visitor},
     dialect::MySqlDialect,
     keywords::Keyword,
     parser::Parser,
@@ -9,10 +9,46 @@ use sqlparser::{
 };
 use std::ops::ControlFlow;
 
-struct ReadOnly;
-impl Visitor for ReadOnly {
+struct StatementPolicy {
+    writes: bool,
+    implicit_commit: bool,
+}
+impl Visitor for StatementPolicy {
     type Break = ();
     fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<()> {
+        let ddl = matches!(
+            statement,
+            Statement::CreateTable(_)
+                | Statement::AlterTable(_)
+                | Statement::CreateIndex(_)
+                | Statement::CreateView { .. }
+                | Statement::CreateDatabase { .. }
+                | Statement::Truncate(_)
+        );
+        let ddl = ddl
+            || matches!(
+                statement,
+                Statement::Drop {
+                    object_type: ObjectType::Table
+                        | ObjectType::View
+                        | ObjectType::Index
+                        | ObjectType::Schema
+                        | ObjectType::Database,
+                    ..
+                }
+            );
+        if self.writes && ddl {
+            self.implicit_commit = true;
+            return ControlFlow::Continue(());
+        }
+        if self.writes
+            && matches!(
+                statement,
+                Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
+            )
+        {
+            return ControlFlow::Continue(());
+        }
         if matches!(
             statement,
             Statement::Query(_)
@@ -45,7 +81,7 @@ impl Visitor for ReadOnly {
         ControlFlow::Continue(())
     }
     fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
-        if query.locks.is_empty()
+        if (self.writes || query.locks.is_empty())
             && query.pipe_operators.is_empty()
             && query.settings.is_none()
             && query.format_clause.is_none()
@@ -68,8 +104,20 @@ impl Visitor for ReadOnly {
 // Run only on the application's bounded blocking pool. Full AST validation
 // and token-derived boundaries precede single-statement preparation. Original
 // SQL is preserved: formatting must not change escaping or session semantics.
-// Server-side READ ONLY is the second boundary; accounts retain their own grants.
+// P3 executes only this supported AST subset under the account's own grants.
+// Transaction/session control stays in typed commands; DDL needs explicit consent.
+#[cfg(test)]
 pub(super) fn plan(sql: &str) -> AppResult<Vec<String>> {
+    validate_sql(sql, false, false).map(|plan| plan.statements)
+}
+pub(super) struct QueryPlan {
+    pub statements: Vec<String>,
+    pub implicit_commit: bool,
+}
+pub(super) fn plan_query(sql: &str, allow_implicit_commit: bool) -> AppResult<QueryPlan> {
+    validate_sql(sql, true, allow_implicit_commit)
+}
+fn validate_sql(sql: &str, writes: bool, allow_implicit_commit: bool) -> AppResult<QueryPlan> {
     if sql.trim().is_empty() || sql.len() > 1024 * 1024 || sql.contains('\0') {
         return Err(invalid("sql", "SQL 应为 1 字节至 1 MiB，且不能包含空字符"));
     }
@@ -176,16 +224,29 @@ pub(super) fn plan(sql: &str) -> AppResult<Vec<String>> {
     if statements.is_empty() || statements.len() > 16 {
         return Err(invalid("sql", "每次允许 1—16 条只读语句"));
     }
-    if statements.visit(&mut ReadOnly).is_break() {
+    let mut policy = StatementPolicy {
+        writes,
+        implicit_commit: false,
+    };
+    if statements.visit(&mut policy).is_break() {
         return Err(AppErrorDto::new(
             "database.unsupported_operation",
-            "当前阶段只允许只读查询与对象信息查看；不允许写入、事务控制、锁定或 INTO",
+            "不支持该 SQL；事务请使用会话工具栏，不允许会话设置、命名锁、文件 INTO 或管理命令",
         ));
     }
     if originals.len() != statements.len() {
         return Err(invalid("sql", "无法安全识别 SQL 语句边界"));
     }
-    Ok(originals)
+    if policy.implicit_commit && !allow_implicit_commit {
+        return Err(AppErrorDto::new(
+            "database.implicit_commit_confirmation",
+            "DDL 可能隐式提交已有事务且无法通过回滚撤销；请确认当前 SQL 后重新执行",
+        ));
+    }
+    Ok(QueryPlan {
+        statements: originals,
+        implicit_commit: policy.implicit_commit,
+    })
 }
 
 fn original_statements(

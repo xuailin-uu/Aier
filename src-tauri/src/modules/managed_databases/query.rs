@@ -9,6 +9,7 @@ use crate::{
 };
 use futures::TryStreamExt;
 use parking_lot::{Mutex, RwLock};
+use sqlx::Either;
 use sqlx::{
     ConnectOptions, Connection as _, Executor, Row, SqlSafeStr, Statement,
     mysql::{MySqlConnectOptions, MySqlConnection, MySqlSslMode},
@@ -63,6 +64,7 @@ struct QueryTask {
 struct QueryWork {
     task: Arc<QueryTask>,
     request: StartDatabaseQueryRequest,
+    transaction: Option<DatabaseTransactionAction>,
     sink: Sink,
     _slot: OwnedSemaphorePermit,
 }
@@ -75,6 +77,7 @@ struct Session {
     result: RwLock<Option<AppResult<()>>>,
     active: Mutex<Option<Arc<QueryTask>>>,
     last_operation: Mutex<Option<(String, String)>>,
+    transaction: RwLock<DatabaseTransactionStatus>,
     sender: mpsc::Sender<QueryWork>,
 }
 
@@ -128,12 +131,31 @@ fn query_error(error: sqlx::Error) -> AppErrorDto {
         Some(1064 | 1149) => invalid("sql", "SQL 语法无效，请检查服务器语法与标识符"),
         Some(1054) => invalid("sql", "查询引用的字段不存在"),
         Some(1049 | 1146) => AppErrorDto::new("database.not_found", "查询目标数据库或表不存在"),
+        Some(1062 | 1451 | 1452 | 3819) => AppErrorDto::new(
+            "database.conflict",
+            "写入违反唯一键、外键或检查约束；请检查数据，失败会话已关闭",
+        ),
+        Some(1213) => AppErrorDto::new(
+            "database.deadlock",
+            "服务器检测到死锁并回滚事务，会话已关闭；未自动重试写入",
+        ),
         Some(1205) => timeout("服务器锁等待超时"),
         Some(1792) => AppErrorDto::new(
             "database.unsupported_operation",
             "服务器拒绝在只读事务中执行该操作",
         ),
-        Some(1044 | 1045 | 1142 | 1227 | 1698) | None => driver_error(error),
+        Some(1044 | 1045 | 1142 | 1227 | 1698) => driver_error(error),
+        None => {
+            let error = driver_error(error);
+            if error.code == "database.connection_failed" {
+                AppErrorDto::new(
+                    "database.execution_unknown",
+                    "连接中断，无法确认当前语句是否已提交；请核对服务器数据，勿直接重放写入",
+                )
+            } else {
+                error
+            }
+        }
         Some(_) => AppErrorDto::new(
             "database.query_failed",
             "服务器无法执行该查询，请检查 SQL 与账号权限",
@@ -233,6 +255,10 @@ impl ManagedDatabaseService {
                     result: RwLock::new(None),
                     active: Mutex::new(None),
                     last_operation: Mutex::new(None),
+                    transaction: RwLock::new(DatabaseTransactionStatus {
+                        mode: DatabaseTransactionMode::AutoCommit,
+                        state: DatabaseTransactionState::Connecting,
+                    }),
                     sender,
                 });
                 sessions.insert(session.view.id.clone(), session.clone());
@@ -286,6 +312,42 @@ impl ManagedDatabaseService {
         if !(1..=300).contains(&request.timeout_seconds) {
             return Err(invalid("timeoutSeconds", "执行超时应为 1—300 秒"));
         }
+        self.enqueue(owner, request, None, sink)
+    }
+
+    pub fn session_status(&self, owner: &str, id: &str) -> AppResult<DatabaseTransactionStatus> {
+        Ok(*self.session(owner, id)?.transaction.read())
+    }
+
+    pub fn control_transaction(
+        &self,
+        owner: &str,
+        request: ControlDatabaseTransactionRequest,
+        sink: impl Fn(DatabaseQueryFrame) -> bool + Send + Sync + 'static,
+    ) -> AppResult<String> {
+        self.accepting()?;
+        validate_id(&request.operation_id)?;
+        self.enqueue(
+            owner,
+            StartDatabaseQueryRequest {
+                session_id: request.session_id,
+                operation_id: request.operation_id,
+                sql: String::new(),
+                timeout_seconds: 5,
+                allow_implicit_commit: false,
+            },
+            Some(request.action),
+            sink,
+        )
+    }
+
+    fn enqueue(
+        &self,
+        owner: &str,
+        request: StartDatabaseQueryRequest,
+        transaction: Option<DatabaseTransactionAction>,
+        sink: impl Fn(DatabaseQueryFrame) -> bool + Send + Sync + 'static,
+    ) -> AppResult<String> {
         let session = self.session(owner, &request.session_id)?;
         let mut active = session.active.lock();
         if let Some(task) = &*active {
@@ -334,6 +396,7 @@ impl ManagedDatabaseService {
             .try_send(QueryWork {
                 task: task.clone(),
                 request,
+                transaction,
                 sink: Arc::new(sink),
                 _slot: slot,
             })
@@ -445,6 +508,35 @@ pub(super) async fn wait_connection_sessions(inner: &Inner, id: &str) {
     }
 }
 
+async fn stop_owned(
+    inner: &Inner,
+    session: &Session,
+    identity: &ServerIdentity,
+    task_id: &str,
+) -> AppResult<()> {
+    let result = termination::terminate_remote(inner, session, identity).await;
+    if let Err(error) = &result {
+        let mut failed = inner.queries.failed_stops.lock();
+        if failed.len() == 8 {
+            failed.pop_front();
+        }
+        failed.push_back(FailedStop {
+            id: task_id.into(),
+            session_id: session.view.id.clone(),
+            owner: session.owner.clone(),
+            error: error.clone(),
+        });
+        inner
+            .errors
+            .write()
+            .insert(session.view.connection_id.clone(), error.code.clone());
+        if let Some(parent) = inner.connections.read().get(&session.view.connection_id) {
+            parent.cancellation.cancel();
+        }
+    }
+    result
+}
+
 async fn establish(
     inner: &Inner,
     session: &Session,
@@ -494,6 +586,14 @@ async fn establish(
             .ok_or_else(|| AppErrorDto::new("database.connection_failed", "服务器会话标识无效"))?;
         let server_uuid = uuid::Uuid::parse_str(&server_uuid)
             .map_err(|_| AppErrorDto::new("database.connection_failed", "服务器身份无效"))?;
+        mysql
+            .execute("SET SESSION autocommit=1")
+            .await
+            .map_err(query_error)?;
+        *session.transaction.write() = DatabaseTransactionStatus {
+            mode: DatabaseTransactionMode::AutoCommit,
+            state: DatabaseTransactionState::Idle,
+        };
         Ok(OwnedConnection {
             mysql,
             identity: ServerIdentity {
@@ -550,57 +650,54 @@ async fn session_worker(
             bytes: 0,
             rows: 0,
             delivered_rows: 0,
+            reusable: true,
+            statements_completed: 0,
+            implicit_commit: false,
             deadline: tokio::time::Instant::now()
                 + Duration::from_secs(u64::from(work.request.timeout_seconds)),
         };
         let execute = async {
             // Parser input and recursion are bounded. Keep the join owned and
             // drain it before releasing the session, including cancellation.
+            if work.transaction.is_some() {
+                return stream.execute(&mut owned.mysql, None).await;
+            }
             let slot = inner
                 .repository
                 .blocking_slots()
                 .try_acquire_owned()
                 .map_err(|_| busy())?;
             let sql = work.request.sql.clone();
+            let allow_implicit_commit = work.request.allow_implicit_commit;
             let plans = tokio::task::spawn_blocking(move || {
                 let _slot = slot;
-                query_plan::plan(&sql)
+                query_plan::plan_query(&sql, allow_implicit_commit)
             })
             .await
             .map_err(|_| AppErrorDto::new("database.invalid_input", "SQL 解析失败"))??;
-            stream.execute(&mut owned.mysql, plans).await
+            stream.execute(&mut owned.mysql, Some(plans)).await
         };
         // Parsing is joined before network cancellation; no detached blocking
         // jobs. A bounded parser can delay cancellation, which returns timeout
         // rather than falsely reporting released resources.
         let mut result = execute.await;
         work.task.execution_ended.store(true, Ordering::Release);
-        let closed = result.is_err()
+        let closed = !stream.reusable
             || session.cancellation.is_cancelled()
             || work.task.cancellation.is_cancelled();
         if closed {
-            if let Err(error) =
-                termination::terminate_remote(&inner, &session, &owned.identity).await
-            {
-                let mut failed = inner.queries.failed_stops.lock();
-                if failed.len() == 8 {
-                    failed.pop_front();
-                }
-                failed.push_back(FailedStop {
-                    id: work.task.id.clone(),
-                    session_id: session.view.id.clone(),
-                    owner: session.owner.clone(),
-                    error: error.clone(),
-                });
-                inner
-                    .errors
-                    .write()
-                    .insert(session.view.connection_id.clone(), error.code.clone());
-                if let Some(parent) = inner.connections.read().get(&session.view.connection_id) {
-                    parent.cancellation.cancel();
-                }
+            if let Err(error) = stop_owned(&inner, &session, &owned.identity, &work.task.id).await {
                 result = Err(error);
             }
+            session.transaction.write().state = if result
+                .as_ref()
+                .err()
+                .is_some_and(|error| error.code == "database.cancel_unconfirmed")
+            {
+                DatabaseTransactionState::Unknown
+            } else {
+                DatabaseTransactionState::Closed
+            };
             drop(owned);
             session.cancellation.cancel();
         } else {
@@ -628,6 +725,9 @@ async fn session_worker(
                 truncated: outcome == DatabaseQueryOutcome::Truncated,
                 error: result.err(),
                 session_closed: closed,
+                transaction: *session.transaction.read(),
+                statements_completed: stream.statements_completed,
+                implicit_commit: stream.implicit_commit,
             },
         });
         let task = work.task.clone();
@@ -660,7 +760,15 @@ async fn session_worker(
         }
     }
     session.cancellation.cancel();
-    drop(connection);
+    if let Some(owned) = connection.take() {
+        let stopped = stop_owned(&inner, &session, &owned.identity, &session.view.id).await;
+        session.transaction.write().state = if stopped.is_ok() {
+            DatabaseTransactionState::Closed
+        } else {
+            DatabaseTransactionState::Unknown
+        };
+        drop(owned);
+    }
     // A task can be queued concurrently with cancellation. Terminate it too.
     let startup_error = session
         .result
@@ -688,6 +796,12 @@ async fn session_worker(
                 truncated: false,
                 error: Some(startup_error.clone()),
                 session_closed: true,
+                transaction: DatabaseTransactionStatus {
+                    mode: session.transaction.read().mode,
+                    state: DatabaseTransactionState::Closed,
+                },
+                statements_completed: 0,
+                implicit_commit: false,
             },
         });
         drop(work);
@@ -722,6 +836,9 @@ struct QueryStream<'a> {
     bytes: usize,
     rows: usize,
     delivered_rows: usize,
+    reusable: bool,
+    statements_completed: u32,
+    implicit_commit: bool,
     deadline: tokio::time::Instant,
 }
 impl QueryStream<'_> {
@@ -793,7 +910,7 @@ impl QueryStream<'_> {
     async fn execute(
         &mut self,
         connection: &mut MySqlConnection,
-        plans: Vec<String>,
+        plans: Option<query_plan::QueryPlan>,
     ) -> AppResult<()> {
         let parent = self
             .inner
@@ -808,11 +925,42 @@ impl QueryStream<'_> {
         let consumer_task = self.work.task.clone();
         let network = async {
             self.send(DatabaseQueryPayload::Started).await?;
-            connection
-                .execute("START TRANSACTION READ ONLY")
-                .await
-                .map_err(query_error)?;
-            for (index, sql) in plans.into_iter().enumerate() {
+            let session = self
+                .inner
+                .queries
+                .sessions
+                .read()
+                .get(&self.work.request.session_id)
+                .cloned()
+                .ok_or_else(stale)?;
+            if let Some(action) = self.work.transaction {
+                let sql = super::transaction::command(action, *session.transaction.read())?;
+                self.reusable = false;
+                connection.execute(sql).await.map_err(query_error)?;
+                let mut status = session.transaction.write();
+                match action {
+                    DatabaseTransactionAction::SetAutoCommit => {
+                        status.mode = DatabaseTransactionMode::AutoCommit
+                    }
+                    DatabaseTransactionAction::SetManual => {
+                        status.mode = DatabaseTransactionMode::Manual
+                    }
+                    _ => {}
+                }
+                status.state = if connection.in_transaction() {
+                    DatabaseTransactionState::Active
+                } else {
+                    DatabaseTransactionState::Idle
+                };
+                self.statements_completed = 1;
+            }
+            let plans = plans.unwrap_or(query_plan::QueryPlan {
+                statements: Vec::new(),
+                implicit_commit: false,
+            });
+            self.implicit_commit = plans.implicit_commit;
+            for (index, sql) in plans.statements.into_iter().enumerate() {
+                self.reusable = false;
                 self.result_set = index as u32;
                 let statement = connection
                     .prepare(sqlx::AssertSqlSafe(sql).into_sql_str())
@@ -820,11 +968,19 @@ impl QueryStream<'_> {
                     .map_err(query_error)?;
                 let columns = query_values::columns(statement.columns());
                 self.send(DatabaseQueryPayload::Columns { columns }).await?;
-                let mut rows = statement.query().fetch(&mut *connection);
+                let mut rows = connection.fetch_many(statement.query());
+                let mut affected = 0u64;
                 let mut batch = Vec::new();
                 let mut batch_bytes = 0usize;
                 let mut count = 0u32;
-                while let Some(row) = rows.try_next().await.map_err(query_error)? {
+                while let Some(item) = rows.try_next().await.map_err(query_error)? {
+                    let row = match item {
+                        Either::Left(result) => {
+                            affected = affected.saturating_add(result.rows_affected());
+                            continue;
+                        }
+                        Either::Right(row) => row,
+                    };
                     if self.rows >= MAX_QUERY_ROWS {
                         return Err(AppErrorDto::new(
                             "database.result_too_large",
@@ -863,15 +1019,25 @@ impl QueryStream<'_> {
                         batch_bytes = 0;
                     }
                 }
+                drop(rows);
+                session.transaction.write().state = if connection.in_transaction() {
+                    DatabaseTransactionState::Active
+                } else {
+                    DatabaseTransactionState::Idle
+                };
+                self.statements_completed += 1;
                 if !batch.is_empty() {
                     self.send(DatabaseQueryPayload::Rows { rows: batch })
                         .await?;
                 }
-                self.send(DatabaseQueryPayload::ResultEnd { rows: count })
-                    .await?;
+                self.send(DatabaseQueryPayload::ResultEnd {
+                    rows: count,
+                    affected_rows: affected.to_string(),
+                })
+                .await?;
             }
-            connection.execute("ROLLBACK").await.map_err(query_error)?;
             self.window(true).await?;
+            self.reusable = true;
             Ok(())
         };
         tokio::select! { biased;

@@ -1,5 +1,7 @@
 fn main() {
     const COMMANDS: &[&str] = &[
+        "get_database_session_status",
+        "control_database_transaction",
         "load_database_objects",
         "open_database_session",
         "start_database_query",

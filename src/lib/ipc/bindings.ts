@@ -5,6 +5,8 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	getDatabaseSessionStatus: (id: string) => typedError<DatabaseTransactionStatus, AppErrorDto>(__TAURI_INVOKE("get_database_session_status", { id })),
+	controlDatabaseTransaction: (request: ControlDatabaseTransactionRequest, onEvent: Channel<DatabaseQueryFrame>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("control_database_transaction", { request, onEvent })),
 	loadDatabaseObjects: (request: LoadDatabaseObjectsRequest) => typedError<DatabaseObjectPage, AppErrorDto>(__TAURI_INVOKE("load_database_objects", { request })),
 	openDatabaseSession: (request: OpenDatabaseSessionRequest) => typedError<DatabaseSessionView, AppErrorDto>(__TAURI_INVOKE("open_database_session", { request })),
 	startDatabaseQuery: (request: StartDatabaseQueryRequest, onEvent: Channel<DatabaseQueryFrame>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("start_database_query", { request, onEvent })),
@@ -701,6 +703,12 @@ export type ControlAgentRequest = {
 	action: AgentAction,
 };
 
+export type ControlDatabaseTransactionRequest = {
+	sessionId: string,
+	operationId: string,
+	action: DatabaseTransactionAction,
+};
+
 export type CreateAiChatConversationRequest = {
 	agentMode?: boolean,
 	title: string | null,
@@ -815,7 +823,7 @@ export type DatabaseQueryFrame = {
 
 export type DatabaseQueryOutcome = "completed" | "cancelled" | "failed" | "truncated";
 
-export type DatabaseQueryPayload = { type: "started" } | { type: "columns"; columns: DatabaseResultColumn[] } | { type: "rows"; rows: DatabaseValue[][] } | { type: "resultEnd"; rows: number } | { type: "terminal"; outcome: DatabaseQueryOutcome; rows: number; elapsedMs: number; truncated: boolean; error: AppErrorDto | null; sessionClosed: boolean };
+export type DatabaseQueryPayload = { type: "started" } | { type: "columns"; columns: DatabaseResultColumn[] } | { type: "rows"; rows: DatabaseValue[][] } | { type: "resultEnd"; rows: number; affectedRows: string } | { type: "terminal"; outcome: DatabaseQueryOutcome; rows: number; elapsedMs: number; truncated: boolean; error: AppErrorDto | null; sessionClosed: boolean; transaction: DatabaseTransactionStatus; statementsCompleted: number; implicitCommit: boolean };
 
 export type DatabaseResultColumn = {
 	name: string,
@@ -827,6 +835,17 @@ export type DatabaseSessionView = {
 	connectionId: string,
 	tabId: string,
 	database: string | null,
+};
+
+export type DatabaseTransactionAction = "begin" | "commit" | "rollback" | "setAutoCommit" | "setManual";
+
+export type DatabaseTransactionMode = "autoCommit" | "manual";
+
+export type DatabaseTransactionState = "connecting" | "idle" | "active" | "closed" | "unknown";
+
+export type DatabaseTransactionStatus = {
+	mode: DatabaseTransactionMode,
+	state: DatabaseTransactionState,
 };
 
 export type DatabaseValue = { type: "null" } | { type: "integer"; value: string } | { type: "decimal"; value: string } | { type: "float"; value: string } | { type: "text"; value: string; truncated: boolean } | { type: "temporal"; value: string; nativeType: string; zone: string | null } | { type: "binary"; base64: string; bytes: number; truncated: boolean } | { type: "json"; value: string; truncated: boolean } | { type: "unsupported"; nativeType: string; base64: string; truncated: boolean };
@@ -2553,6 +2572,7 @@ export type StartDatabaseQueryRequest = {
 	operationId: string,
 	sql: string,
 	timeoutSeconds: number,
+	allowImplicitCommit?: boolean,
 };
 
 export type StartTerminalSessionRequest = {

@@ -90,3 +90,10 @@
 
 .database-query-tabs__item > [role="tab"]:active, .database-results__list > [role="tab"]:active { background: var(--accent); color: var(--accent-foreground); }
 .database-query-toolbar [data-slot="select-trigger"] { min-width: 0; max-width: min(220px, 100%); }
+
+.database-page .database-transaction-toolbar { flex-wrap: wrap; padding-block: var(--space-1); }
+.database-page .database-transaction-note { margin: 0; padding: var(--space-1) 0; font-size: var(--text-xs); }
+
+.database-query-workspace .database-query-toolbar, .database-query-workspace .database-transaction-toolbar { margin-bottom: var(--space-1); }
+
+.database-query-workspace .database-transaction-note { flex-shrink: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

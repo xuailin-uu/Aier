@@ -27,6 +27,7 @@ export function DatabasePage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = query.data?.find((connection) => connection.id === selectedId) ?? null;
   const [dialog, setDialog] = useState<{ connection: DatabaseConnectionView | null } | null>(null);
+  const [closingConnection, setClosingConnection] = useState<DatabaseConnectionView | null>(null);
   const [deleting, setDeleting] = useState<DatabaseConnectionView | null>(null);
   const [pending, setPending] = useState(false);
   const workspace = useRef<QueryWorkspaceHandle>(null);
@@ -57,7 +58,7 @@ export function DatabasePage() {
     <div className="database-page__content">
       {selected ? <>
         <div className="database-page__toolbar"><h2>{selected.config.name}</h2>
-          {selected.state === "connected" || selected.state === "connecting" || selected.state === "closing" ? <button className="button button--secondary" disabled={pending} onClick={() => { void run(async () => { await databaseData(commands.closeDatabaseConnection(selected.id)); client.removeQueries({ queryKey: ["connection-databases", selected.id] }); }); }}><Unplug size={15} />关闭连接</button> : <button className="button button--primary" disabled={pending} onClick={() => { void run(() => databaseData(commands.connectDatabase(selected.id))); }}><Plug size={15} />连接</button>}
+          {selected.state === "connected" || selected.state === "connecting" || selected.state === "closing" ? <button className="button button--secondary" disabled={pending} onClick={() => setClosingConnection(selected)}><Unplug size={15} />关闭连接</button> : <button className="button button--primary" disabled={pending} onClick={() => { void run(() => databaseData(commands.connectDatabase(selected.id))); }}><Plug size={15} />连接</button>}
           <button className="button database-page__edit" disabled={pending} onClick={() => setDialog({ connection: selected })}><Pencil size={15} />编辑</button>
           <button className="button button--secondary" disabled={pending} onClick={() => { void run(async () => { const copy = await databaseData(commands.copyDatabaseConnection(selected.id)); setSelectedId(copy.id); setDialog({ connection: copy }); }); }}><Copy size={15} />复制</button>
           <button className="button database-page__delete" disabled={pending} onClick={() => setDeleting(selected)}><Trash2 size={15} />删除连接</button>
@@ -67,7 +68,8 @@ export function DatabasePage() {
       <QueryWorkspace ref={workspace} connections={query.data ?? []} selectedConnectionId={selectedId} active={visible} onStatus={updateQueryStatus} />
     </div>
     {dialog && <ConnectionDialog connection={dialog.connection} onClose={() => setDialog(null)} onSaved={() => { void refresh(); void client.invalidateQueries({ queryKey: ["connection-databases"] }); }} />}
-    <ConfirmDialog open={deleting !== null} title="删除连接" description={`将删除“${deleting?.config.name ?? ""}”的本地配置与已保存凭据，并关闭活动连接；数据库服务器上的数据会保留。`} pending={pending} onOpenChange={(open) => { if (!open) setDeleting(null); }} onConfirm={async () => { if (!deleting) return; await run(async () => { await databaseData(commands.deleteDatabaseConnection(deleting.id)); client.removeQueries({ queryKey: ["connection-databases", deleting.id] }); setDeleting(null); setSelectedId(null); }); }} />
+    <ConfirmDialog open={closingConnection !== null} title="关闭连接" description={`将关闭“${closingConnection?.config.name ?? ""}”及其所有查询会话，并停止正在执行的任务。未提交的事务数据随连接结束回滚；已提交操作、DDL 和非事务表操作无法撤销。`} confirmLabel="关闭连接" confirmVariant="primary" pending={pending} onOpenChange={(open) => { if (!open) setClosingConnection(null); }} onConfirm={async () => { if (!closingConnection) return; const id = closingConnection.id; await run(async () => { await databaseData(commands.closeDatabaseConnection(id)); client.removeQueries({queryKey:["connection-databases",id]}); setClosingConnection(null); }); }} />
+    <ConfirmDialog open={deleting !== null} title="删除连接" description={`将删除“${deleting?.config.name ?? ""}”的本地配置与已保存凭据，并关闭活动连接；未提交的事务数据会回滚，已提交操作、DDL 和非事务表操作无法撤销。数据库服务器上的数据会保留。`} pending={pending} onOpenChange={(open) => { if (!open) setDeleting(null); }} onConfirm={async () => { if (!deleting) return; await run(async () => { await databaseData(commands.deleteDatabaseConnection(deleting.id)); client.removeQueries({ queryKey: ["connection-databases", deleting.id] }); setDeleting(null); setSelectedId(null); }); }} />
     {active && rightSlot && queryStatus.right && createPortal(<span>{queryStatus.right}</span>, rightSlot)}
     {active && slot && createPortal(<span>{queryStatus.left || (selected ? `${selected.config.name} · ${states[selected.state]}` : `${query.data?.length ?? 0} 个连接`)}</span>, slot)}
   </section>;

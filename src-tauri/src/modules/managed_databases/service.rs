@@ -353,6 +353,19 @@ impl ManagedDatabaseService {
                     AppErrorDto::new("database.timeout", "连接仍在释放，尚未关闭完成").retryable()
                 })?;
         }
+        if self
+            .0
+            .errors
+            .read()
+            .get(key)
+            .is_some_and(|code| code == "database.cancel_unconfirmed")
+        {
+            return Err(AppErrorDto::new(
+                "database.cancel_unconfirmed",
+                "客户端连接已关闭，无法确认服务器执行或事务是否已结束；请检查服务器后重新连接",
+            )
+            .retryable());
+        }
         Ok(())
     }
 

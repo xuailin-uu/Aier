@@ -52,7 +52,8 @@ pub(crate) struct MySqlConnectionInner {
 }
 
 impl MySqlConnection {
-    pub(crate) fn in_transaction(&self) -> bool {
+    /// Latest server protocol transaction flag after a completed command.
+    pub fn in_transaction(&self) -> bool {
         self.inner
             .status_flags
             .intersects(Status::SERVER_STATUS_IN_TRANS)

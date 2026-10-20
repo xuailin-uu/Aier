@@ -11,6 +11,16 @@ async fn setup() -> (
     ManagedDatabaseService,
     String,
 ) {
+    setup_as("toolbox_reader").await
+}
+async fn setup_as(
+    username: &str,
+) -> (
+    tempfile::TempDir,
+    Persistence,
+    ManagedDatabaseService,
+    String,
+) {
     let port: u16 = std::env::var("MYSQL_TEST_PORT")
         .expect("isolated port")
         .parse()
@@ -24,7 +34,7 @@ async fn setup() -> (
     );
     let mut config = super::super::domain::config();
     config.port = port;
-    config.username = "toolbox_reader".into();
+    config.username = username.into();
     config.connect_timeout_seconds = 5;
     let view = service
         .save(
@@ -83,6 +93,7 @@ fn request(id: &str, sql: &str, timeout_seconds: u32) -> StartDatabaseQueryReque
         operation_id: uuid::Uuid::new_v4().to_string(),
         sql: sql.into(),
         timeout_seconds,
+        allow_implicit_commit: false,
     }
 }
 async fn query(
@@ -314,7 +325,6 @@ async fn managed_database_real_metadata_and_readonly_rejection() {
     assert!(!next.has_more);
     for sql in [
         "SELECT 1; COMMIT; DELETE FROM numbers",
-        "SELECT * FROM value_types FOR UPDATE",
         "SELECT 1 INTO @escaped",
         "CREATE TABLE write_attempt(id INT)",
     ] {
@@ -324,10 +334,14 @@ async fn managed_database_real_metadata_and_readonly_rejection() {
         assert!(matches!(
             &frames.last().expect("terminal").payload,
             DatabaseQueryPayload::Terminal {
-                session_closed: true,
+                session_closed: false,
                 ..
             }
         ));
+        service
+            .close_session("main", &tab.id)
+            .await
+            .expect("release rejected query session");
     }
     cleanup(persistence, &service).await;
 }
@@ -834,3 +848,6 @@ async fn managed_database_real_identity_guard_and_unconfirmed_stop_are_failures(
     control.close_hard().await.expect("close cleanup socket");
     cleanup(persistence, &service).await;
 }
+
+#[path = "transaction_tests.rs"]
+mod transactions;

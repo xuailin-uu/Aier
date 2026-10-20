@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-control-database-transaction"
+description = "Enables the control_database_transaction command without any pre-configured scope."
+commands.allow = ["control_database_transaction"]
+
+[[permission]]
+identifier = "deny-control-database-transaction"
+description = "Denies the control_database_transaction command without any pre-configured scope."
+commands.deny = ["control_database_transaction"]

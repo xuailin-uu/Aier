@@ -36,17 +36,22 @@ INSERT IGNORE INTO numbers WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--phase", choices=["2", "3"], default="2")
     parser.add_argument("--mysql-version", choices=["8.4", "8.0"], default="8.4")
     parser.add_argument("--keep", action="store_true", help="Keep the task-owned container for native window acceptance")
     parser.add_argument("--cleanup", action="store_true", help="Remove only the selected, label-verified fixture and anonymous volumes")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     options = parser.parse_args()
     image, name, port = (("mysql:8.4", "tools-desktop-db-p2", 23318) if options.mysql_version == "8.4" else ("mysql:8.0.39", "tools-desktop-db-p2-80", 23319))
+    if options.phase == "3":
+        name = "tools-desktop-db-p3" + ("-80" if options.mysql_version == "8.0" else "")
+        port = 23320 if options.mysql_version == "8.4" else 23321
+    task_label = "database-p" + options.phase
     probe = subprocess.run(["docker", "inspect", name], capture_output=True, text=True, timeout=15)
     exists = probe.returncode == 0
     if exists:
         config = json.loads(probe.stdout)[0]
-        if config["Config"]["Labels"].get("toolbox.task") != "database-p2" or config["Config"]["Image"] != image:
+        if config["Config"]["Labels"].get("toolbox.task") != task_label or config["Config"]["Image"] != image:
             raise RuntimeError("Fixture ownership/image mismatch; refusing to alter the container")
     if options.cleanup:
         if exists:
@@ -55,7 +60,7 @@ def main():
         return
     created = not exists
     if created:
-        run(["docker", "run", "-d", "--name", name, "--label", "toolbox.task=database-p2", "--cpus=1", "--memory=512m", "--pids-limit=256", "-p", f"127.0.0.1:{port}:3306", "-e", "MYSQL_ALLOW_EMPTY_PASSWORD=yes", image, "--innodb-buffer-pool-size=33554432", "--performance-schema=OFF", "--table-open-cache=128", "--table-definition-cache=400", "--max-connections=32"], stdout=subprocess.DEVNULL, timeout=30)
+        run(["docker", "run", "-d", "--name", name, "--label", "toolbox.task=" + task_label, "--cpus=1", "--memory=512m", "--pids-limit=256", "-p", f"127.0.0.1:{port}:3306", "-e", "MYSQL_ALLOW_EMPTY_PASSWORD=yes", image, "--innodb-buffer-pool-size=33554432", "--performance-schema=OFF", "--table-open-cache=128", "--table-definition-cache=400", "--max-connections=32"], stdout=subprocess.DEVNULL, timeout=30)
     try:
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
@@ -65,7 +70,7 @@ def main():
         else:
             raise RuntimeError("Isolated MySQL did not become ready")
         password = secrets.token_hex(24)
-        run(["docker", "exec", "-i", name, "mysql", "-uroot", "--default-character-set=utf8mb4"], input=provision_sql(password), text=True, stdout=subprocess.DEVNULL, timeout=120)
+        run(["docker", "exec", "-i", name, "mysql", "-uroot", "--default-character-set=utf8mb4"], input=provision_sql(password) + ("CREATE DATABASE IF NOT EXISTS toolbox_p3; CREATE USER IF NOT EXISTS 'toolbox_writer'@'%' IDENTIFIED BY ''; GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW ON toolbox_p3.* TO 'toolbox_writer'@'%'; CREATE TABLE IF NOT EXISTS toolbox_p3.transaction_values(id INT PRIMARY KEY, value INT NOT NULL) ENGINE=InnoDB;" if options.phase == "3" else ""), text=True, stdout=subprocess.DEVNULL, timeout=120)
         environment = os.environ.copy()
         environment["MYSQL_TEST_PORT"] = str(port)
         environment["MYSQL_TEST_PASSWORD"] = password

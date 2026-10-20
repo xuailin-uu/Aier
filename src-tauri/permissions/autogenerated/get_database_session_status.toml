@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-database-session-status"
+description = "Enables the get_database_session_status command without any pre-configured scope."
+commands.allow = ["get_database_session_status"]
+
+[[permission]]
+identifier = "deny-get-database-session-status"
+description = "Denies the get_database_session_status command without any pre-configured scope."
+commands.deny = ["get_database_session_status"]

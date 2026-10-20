@@ -58,6 +58,20 @@ pub(super) async fn terminate_remote(
             .await
             .map_err(|_| unconfirmed())?;
         if owner != Some(u64::from(identity.thread_id)) {
+            // A server-closed session has already released its private lock.
+            // Confirm absence without sending KILL to a potentially reused id.
+            if owner.is_none() {
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID=?",
+                )
+                .bind(identity.thread_id)
+                .fetch_one(&mut control)
+                .await
+                .map_err(|_| unconfirmed())?;
+                if count == 0 {
+                    return Ok(());
+                }
+            }
             return Err(unconfirmed());
         }
         // Interpolation is only a u32 read from the owned server session; this

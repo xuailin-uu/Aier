@@ -4,6 +4,8 @@ permissions = [
   "allow-load-database-objects",
   "allow-open-database-session",
   "allow-start-database-query",
+  "allow-get-database-session-status",
+  "allow-control-database-transaction",
   "allow-ack-database-query",
   "allow-cancel-database-query",
   "allow-close-database-session",

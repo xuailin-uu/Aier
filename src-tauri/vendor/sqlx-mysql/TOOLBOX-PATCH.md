@@ -12,3 +12,5 @@ Changes relative to the published source (plus removal of two upstream trailing 
 - `value.rs`: expose `format()` and borrowed `wire_bytes()` so the application preserves exact wire values, including zero dates distinct from SQL NULL; no eager cell copy.
 
 Application tests exercise hostile peers that send oversized headers without bodies, real overwide/large-cell results, and type fidelity. Limit errors invalidate and drop the owned connection. Updating SQLx requires rebasing this documented patch and rerunning those tests. These limits apply to external MySQL connections only; SQLx SQLite/PostgreSQL code is unchanged.
+
+P3 adds one public accessor in connection/mod.rs: `in_transaction()` exposes the existing server protocol flag after completed commands. It does not infer state from submitted SQL. Queries and typed transaction actions share the same owned connection.
