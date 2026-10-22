@@ -16,6 +16,11 @@ export class QueryResults {
     this.entries.delete(id);
     this.entries.set(id, { generation, taskId: null, sequence: 0, sets: old?.sets ?? [], table: old?.table ?? null, preview: null, retainedBytes: old?.retainedBytes ?? 0, summary: null, bytes: old?.retainedBytes ?? 0, busy: true, message: "正在建立查询会话…" });
   }
+  interrupt(id: string, generation: number, message: string) {
+    const entry = this.entries.get(id);
+    if (!entry || entry.generation !== generation) return;
+    entry.busy = false; entry.message = message;
+  }
   clearPreview(id: string) { const entry = this.entries.get(id); if (entry?.preview && !entry.busy) { entry.bytes -= entry.preview.charge; entry.preview = null; } }
   remove(id: string) { this.entries.delete(id); }
   clear() { this.entries.clear(); }
@@ -39,6 +44,11 @@ export class QueryResults {
       if (!result || result.rows.length + payload.rows.length > 10_000 || payload.rows.some((row) => row.length !== result.columns.length)) return "sequence";
     }
     if (payload.type === "cellPreviewChunk" && !entry.preview) return "sequence";
+    if (payload.type === "tableInfo") {
+      entry.bytes -= entry.retainedBytes;
+      entry.retainedBytes = 0;
+      entry.sets = []; entry.table = null;
+    }
     const bodyLimit = Math.max(0, this.limit - Math.min(64 * 1024, Math.floor(this.limit / 16)));
     const charge = JSON.stringify(frame).length * 2 + (payload.type === "rows" ? payload.rows.reduce((size, row) => size + 64 + row.length * 128, 0) : 256);
     let total = [...this.entries.values()].reduce((size, value) => size + value.bytes, 0);
@@ -79,4 +89,8 @@ export function databaseValueText(value: DatabaseValue): string {
     case "binary": return `Base64: ${value.base64}${value.truncated ? "… [已截断]" : ""} (${value.bytes} 字节)`;
     case "unsupported": return `${value.nativeType}: Base64 ${value.base64}${value.truncated ? "… [已截断]" : ""}`;
   }
+}
+
+export function isNullDatabaseValue(value: DatabaseValue | undefined): boolean {
+  return value?.type === "null" || value?.type === "json" && !value.truncated && value.value.trim() === "null";
 }

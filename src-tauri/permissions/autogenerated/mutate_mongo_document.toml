@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mutate-mongo-document"
+description = "Enables the mutate_mongo_document command without any pre-configured scope."
+commands.allow = ["mutate_mongo_document"]
+
+[[permission]]
+identifier = "deny-mutate-mongo-document"
+description = "Denies the mutate_mongo_document command without any pre-configured scope."
+commands.deny = ["mutate_mongo_document"]

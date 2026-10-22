@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-aggregate-mongo-documents"
+description = "Enables the aggregate_mongo_documents command without any pre-configured scope."
+commands.allow = ["aggregate_mongo_documents"]
+
+[[permission]]
+identifier = "deny-aggregate-mongo-documents"
+description = "Denies the aggregate_mongo_documents command without any pre-configured scope."
+commands.deny = ["aggregate_mongo_documents"]

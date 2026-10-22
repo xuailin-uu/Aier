@@ -5,42 +5,59 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use futures::TryStreamExt;
+use futures::{FutureExt, TryStreamExt};
 use parking_lot::RwLock;
 use sqlx::{
     ConnectOptions, MySqlPool,
     mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlSslMode},
 };
+use std::panic::AssertUnwindSafe;
 use tokio::sync::{Mutex, Semaphore};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use super::domain::*;
+use super::sqlite::SqliteRuntime;
 use crate::error::{AppErrorDto, AppResult};
-use crate::infrastructure::managed_database_repository::ManagedDatabaseRepository;
+use crate::infrastructure::{
+    managed_database_repository::ManagedDatabaseRepository,
+    terminal_asset_repository::TerminalAssetRepository,
+};
 use crate::tasks::{TaskRegistry, TaskState};
 
 pub(super) struct Connection {
     pub(super) owner: String,
-    pub(super) metadata_slot: Semaphore,
+    pub(super) metadata_slot: Arc<Semaphore>,
     pub(super) pool: MySqlPool,
     pub(super) cancellation: CancellationToken,
     pub(super) ready: CancellationToken,
     pub(super) finished: CancellationToken,
     pub(super) result: RwLock<Option<AppResult<()>>>,
+    pub(super) ssh_latency_ms: RwLock<Option<u32>>,
+    pub(super) database_latency_ms: RwLock<Option<u32>>,
 }
 
 pub(super) struct Inner {
     pub(super) repository: ManagedDatabaseRepository,
+    pub(super) terminal_assets: Option<TerminalAssetRepository>,
+    pub(super) ephemeral_ssh_credentials: RwLock<HashMap<String, DatabaseSshCredentials>>,
+    pub(super) ssh_probes: RwLock<HashMap<String, super::ssh_config::SshProbe>>,
     pub(super) connections: RwLock<HashMap<String, Arc<Connection>>>,
+    pub(super) postgres: super::postgres::PostgresRuntime,
+    pub(super) sqlite: SqliteRuntime,
+    pub(super) redis: super::redis::RedisRuntime,
+    pub(super) mongo: super::mongo::MongoRuntime,
     pub(super) errors: RwLock<HashMap<String, String>>,
     pub(super) logical_slots: Arc<Semaphore>,
     pub(super) physical_slots: Arc<Semaphore>,
     pub(super) operation_slots: Arc<Semaphore>,
+    pub(super) tunnel_slots: Arc<Semaphore>,
+    pub(super) blocking_slots: Arc<Semaphore>,
     pub(super) read_slots: Semaphore,
     pub(super) mutation: Mutex<()>,
     pub(super) shutdown: CancellationToken,
     pub(super) tracker: TaskTracker,
     pub(super) tasks: TaskRegistry,
+    pub(super) files: super::file_transfer::FileRuntime,
     pub(super) auto_started: AtomicBool,
     pub(super) queries: super::query::QueryRuntime,
 }
@@ -58,6 +75,12 @@ pub(super) fn cancelled() -> AppErrorDto {
     AppErrorDto::new("database.cancelled", "连接操作已取消")
 }
 pub(super) fn driver_error(error: sqlx::Error) -> AppErrorDto {
+    if matches!(error, sqlx::Error::Tls(_)) {
+        return AppErrorDto::new(
+            "database.tls_failed",
+            "TLS 握手或证书校验失败，请检查 TLS 模式、CA 与服务器证书",
+        );
+    }
     if matches!(&error, sqlx::Error::Protocol(message) if message == "toolbox_mysql_receive_limit")
     {
         return AppErrorDto::new(
@@ -89,18 +112,54 @@ pub(super) fn driver_error(error: sqlx::Error) -> AppErrorDto {
 
 impl ManagedDatabaseService {
     pub fn new(repository: ManagedDatabaseRepository, tasks: TaskRegistry) -> Self {
+        Self::with_blocking_slots(repository, tasks, Arc::new(Semaphore::new(4)))
+    }
+
+    pub fn with_blocking_slots(
+        repository: ManagedDatabaseRepository,
+        tasks: TaskRegistry,
+        blocking_slots: Arc<Semaphore>,
+    ) -> Self {
+        Self::with_resources(repository, tasks, blocking_slots, None)
+    }
+
+    pub fn with_terminal_assets(
+        repository: ManagedDatabaseRepository,
+        tasks: TaskRegistry,
+        blocking_slots: Arc<Semaphore>,
+        terminal_assets: TerminalAssetRepository,
+    ) -> Self {
+        Self::with_resources(repository, tasks, blocking_slots, Some(terminal_assets))
+    }
+
+    fn with_resources(
+        repository: ManagedDatabaseRepository,
+        tasks: TaskRegistry,
+        blocking_slots: Arc<Semaphore>,
+        terminal_assets: Option<TerminalAssetRepository>,
+    ) -> Self {
         Self(Arc::new(Inner {
             repository,
+            terminal_assets,
+            ephemeral_ssh_credentials: RwLock::new(HashMap::new()),
+            ssh_probes: RwLock::new(HashMap::new()),
             connections: RwLock::new(HashMap::new()),
+            postgres: super::postgres::PostgresRuntime::default(),
+            sqlite: SqliteRuntime::default(),
+            redis: super::redis::RedisRuntime::default(),
+            mongo: super::mongo::MongoRuntime::default(),
             errors: RwLock::new(HashMap::new()),
             logical_slots: Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS)),
             physical_slots: Arc::new(Semaphore::new(MAX_PHYSICAL_CONNECTIONS)),
             operation_slots: Arc::new(Semaphore::new(MAX_CONNECTION_OPERATIONS)),
+            tunnel_slots: Arc::new(Semaphore::new(4)),
+            blocking_slots: blocking_slots.clone(),
             read_slots: Semaphore::new(4),
             mutation: Mutex::new(()),
             shutdown: CancellationToken::new(),
             tracker: TaskTracker::new(),
             tasks,
+            files: super::file_transfer::FileRuntime::new(blocking_slots.clone()),
             auto_started: AtomicBool::new(false),
             queries: super::query::QueryRuntime::default(),
         }))
@@ -119,6 +178,10 @@ impl ManagedDatabaseService {
         let _read = self.0.read_slots.try_acquire().map_err(|_| busy())?;
         let mut views = self.0.repository.list().await?;
         let connections = self.0.connections.read();
+        let postgres_connections = self.0.postgres.connections.read();
+        let sqlite_connections = self.0.sqlite.connections.read();
+        let redis_connections = self.0.redis.connections.read();
+        let mongo_connections = self.0.mongo.connections.read();
         let errors = self.0.errors.read();
         for view in &mut views {
             if let Some(connection) = connections.get(&view.id) {
@@ -129,6 +192,32 @@ impl ManagedDatabaseService {
                 } else {
                     DatabaseConnectionState::Connecting
                 };
+            } else if let Some(connection) = postgres_connections.get(&view.id) {
+                view.state = if connection.cancellation.is_cancelled() {
+                    DatabaseConnectionState::Closing
+                } else if connection.ready.is_cancelled() {
+                    DatabaseConnectionState::Connected
+                } else {
+                    DatabaseConnectionState::Connecting
+                };
+            } else if let Some(connection) = sqlite_connections.get(&view.id) {
+                view.state = if connection.cancellation.is_cancelled() {
+                    DatabaseConnectionState::Closing
+                } else {
+                    DatabaseConnectionState::Connected
+                };
+            } else if let Some(connection) = redis_connections.get(&view.id) {
+                view.state = if connection.cancellation.is_cancelled() {
+                    DatabaseConnectionState::Closing
+                } else {
+                    DatabaseConnectionState::Connected
+                };
+            } else if let Some(connection) = mongo_connections.get(&view.id) {
+                view.state = if connection.cancellation.is_cancelled() {
+                    DatabaseConnectionState::Closing
+                } else {
+                    DatabaseConnectionState::Connected
+                };
             } else if let Some(code) = errors.get(&view.id) {
                 view.state = DatabaseConnectionState::Failed;
                 view.last_error_code = Some(code.clone());
@@ -137,20 +226,84 @@ impl ManagedDatabaseService {
         Ok(views)
     }
 
+    pub async fn reveal_password(&self, owner: &str, id: &str) -> AppResult<String> {
+        self.accepting()?;
+        if owner != "main" {
+            return Err(crate::error::AppErrorDto::new(
+                "database.owner_mismatch",
+                "当前窗口不能查看数据库密码",
+            ));
+        }
+        validate_id(id)?;
+        let secret = self
+            .0
+            .repository
+            .password(Some(id), &DatabasePasswordChange::Keep)
+            .await?;
+        Ok(secret.to_string())
+    }
+
     pub async fn save(
         &self,
         owner: &str,
-        request: SaveDatabaseConnectionRequest,
+        mut request: SaveDatabaseConnectionRequest,
     ) -> AppResult<DatabaseConnectionView> {
+        if request.config.ssh.is_some()
+            && request.ssh_credentials.is_none()
+            && let Some(id) = request.id.as_deref()
+        {
+            request.ssh_credentials = self.0.ephemeral_ssh_credentials.read().get(id).cloned();
+            if request.ssh_credentials.is_none() {
+                request.ssh_credentials = self.0.repository.ssh_credentials(id).await?;
+            }
+        }
+        if let (Some(ssh), Some(secret)) = (&request.config.ssh, &request.ssh_credentials) {
+            secret.validate(ssh.authentication)?;
+        }
         self.accepting()?;
         request.config.validate()?;
         request.password.validate(request.id.is_some())?;
+        if request.config.engine == DatabaseEngine::Sqlite
+            && !matches!(request.password, DatabasePasswordChange::Clear)
+        {
+            return Err(invalid("password", "SQLite 文件连接不使用数据库密码"));
+        }
         let _gate = self.0.mutation.try_lock().map_err(|_| busy())?;
         if let Some(id) = &request.id {
             self.close_key(owner, id).await?;
         }
         self.accepting()?;
-        let view = self.0.repository.save(&request).await?;
+        let sqlite_path = if request.config.engine == DatabaseEngine::Sqlite {
+            Some(
+                self.resolve_sqlite_path(owner, &request.config, request.id.as_deref())
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let view = self
+            .0
+            .repository
+            .save_with_sqlite_path(&request, sqlite_path.as_deref())
+            .await?;
+        {
+            let mut secrets = self.0.ephemeral_ssh_credentials.write();
+            if request
+                .config
+                .ssh
+                .as_ref()
+                .is_some_and(|ssh| !ssh.save_password)
+            {
+                if let Some(secret) = &request.ssh_credentials {
+                    secrets.insert(view.id.clone(), secret.clone());
+                }
+            } else {
+                secrets.remove(&view.id);
+            }
+        }
+        if let Some(token) = request.config.sqlite_file_token.as_deref() {
+            self.0.sqlite.consume_authorization(token);
+        }
         self.0.errors.write().remove(&view.id);
         Ok(view)
     }
@@ -166,6 +319,7 @@ impl ManagedDatabaseService {
         let _gate = self.0.mutation.try_lock().map_err(|_| busy())?;
         self.close_key(owner, id).await?;
         self.0.repository.delete(id).await?;
+        self.0.ephemeral_ssh_credentials.write().remove(id);
         self.0.errors.write().remove(id);
         Ok(())
     }
@@ -181,10 +335,15 @@ impl ManagedDatabaseService {
         self.accepting()?;
         config.validate()?;
         password.validate(saved_id.is_some())?;
-        let mut connections = self.0.connections.write();
-        self.accepting()?;
-        if connections.contains_key(&key) {
-            return Err(busy());
+        if config.tls_mode != DatabaseTlsMode::Disabled {
+            crate::install_rustls_crypto_provider();
+        }
+        {
+            let connections = self.0.connections.read();
+            self.accepting()?;
+            if connections.contains_key(&key) {
+                return Err(busy());
+            }
         }
         let operation = self
             .0
@@ -204,17 +363,54 @@ impl ManagedDatabaseService {
             .clone()
             .try_acquire_owned()
             .map_err(|_| AppErrorDto::new("database.limit_exceeded", "数据库物理连接已达到上限"))?;
+        let tunnel_slot = if config.ssh_asset_id.is_some() || config.ssh.is_some() {
+            Some(
+                self.0
+                    .tunnel_slots
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        AppErrorDto::new("database.limit_exceeded", "SSH 隧道已达到全局 4 条上限")
+                    })?,
+            )
+        } else {
+            None
+        };
         self.accepting()?;
         let timeout = Duration::from_secs(u64::from(config.connect_timeout_seconds));
-        // P1 is direct TCP. TLS and verified certificate configuration are delivered in P8.
-        // Never construct a connection URL, enable LOCAL INFILE, or log the driver options.
-        let options = MySqlConnectOptions::new()
-            .host(&config.host)
-            .port(config.port)
+        let tunnel_listener = if config.ssh_asset_id.is_some() || config.ssh.is_some() {
+            Some(
+                crate::infrastructure::ssh::SshTcpTunnelListener::bind(&config.host, config.port)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let (mysql_host, mysql_port) = tunnel_listener
+            .as_ref()
+            .map(|listener| {
+                let address = listener.local_address();
+                (address.ip().to_string(), address.port())
+            })
+            .unwrap_or_else(|| (config.host.clone(), config.port));
+        // Never construct a connection URL, enable LOCAL INFILE, or log driver options.
+        // MySQL's VerifyIdentity uses the configured host; SSH-forwarded connections
+        // deliberately allow CA-chain verification only because SQLx connects locally.
+        let mut options = MySqlConnectOptions::new()
+            .host(&mysql_host)
+            .port(mysql_port)
             .username(&config.username)
-            .ssl_mode(MySqlSslMode::Disabled)
+            .ssl_mode(match config.tls_mode {
+                DatabaseTlsMode::Disabled => MySqlSslMode::Disabled,
+                DatabaseTlsMode::Required => MySqlSslMode::Required,
+                DatabaseTlsMode::VerifyCa => MySqlSslMode::VerifyCa,
+                DatabaseTlsMode::VerifyIdentity => MySqlSslMode::VerifyIdentity,
+            })
             .statement_cache_capacity(0)
             .disable_statement_logging();
+        if let Some(certificate) = &config.tls_ca_certificate {
+            options = options.ssl_ca_from_pem(certificate.as_bytes().to_vec());
+        }
         let pool = MySqlPoolOptions::new()
             .max_connections(1)
             .min_connections(0)
@@ -222,20 +418,30 @@ impl ManagedDatabaseService {
             .max_lifetime(Some(Duration::from_secs(1800)))
             .acquire_timeout(timeout)
             .connect_lazy_with(options);
+        let mut connections = self.0.connections.write();
+        if connections.contains_key(&key) {
+            return Err(busy());
+        }
         let connection = Arc::new(Connection {
             owner: owner.into(),
-            metadata_slot: Semaphore::new(1),
+            metadata_slot: Arc::new(Semaphore::new(1)),
             pool,
             cancellation: self.0.shutdown.child_token(),
             ready: CancellationToken::new(),
             finished: CancellationToken::new(),
             result: RwLock::new(None),
+            ssh_latency_ms: RwLock::new(None),
+            database_latency_ms: RwLock::new(None),
         });
         connections.insert(key.clone(), connection.clone());
         drop(connections);
         let inner = self.0.clone();
         let password = password.clone();
         let saved_id = saved_id.map(str::to_owned);
+        let ssh_config = config.clone();
+        let ssh_saved_id = saved_id.clone();
+        let mut tunnel_listener = tunnel_listener;
+        let mut tunnel_slot = tunnel_slot;
         let worker = connection.clone();
         self.0.tracker.spawn(async move {
             let registration = inner.tasks.register(format!("database:{key}"), "database_connection");
@@ -247,8 +453,35 @@ impl ManagedDatabaseService {
                 credential_repository.password(saved_id.as_deref(), &password).await
             });
             let mut credentials_received = false;
+            let mut tunnel = None;
             let establish = async {
-                let secret = (&mut credentials).await;
+                if let Some(listener) = tunnel_listener.take() {
+                    let ssh_started = Instant::now();
+                    let prepared = super::ssh_config::prepare(&inner, &ssh_config, ssh_saved_id.as_deref()).await?;
+                    let mut opening = Box::pin(listener.start(
+                        prepared,
+                        worker.cancellation.clone(),
+                        timeout,
+                    ));
+                    let opened = tokio::select! {
+                        biased;
+                        result = &mut opening => result,
+                        _ = registration.cancellation.cancelled() => {
+                            worker.cancellation.cancel();
+                            opening.await
+                        }
+                    }?;
+                    tunnel = Some(opened);
+                    *worker.ssh_latency_ms.write() = Some(
+                        ssh_started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32,
+                    );
+                }
+                let secret = tokio::select! {
+                    biased;
+                    _ = worker.cancellation.cancelled() => return Err(cancelled()),
+                    _ = registration.cancellation.cancelled() => return Err(cancelled()),
+                    result = &mut credentials => result,
+                };
                 credentials_received = true;
                 let secret = secret.map_err(|_| AppErrorDto::new("database.storage_failed", "无法读取连接凭据"))??;
                 let options = worker.pool.connect_options().as_ref().clone();
@@ -256,17 +489,31 @@ impl ManagedDatabaseService {
                 // must omit the auth response rather than hash an empty string.
                 let options = if secret.is_empty() { options } else { options.password(&secret) };
                 worker.pool.set_connect_options(options);
-                worker.pool.acquire().await.map(drop).map_err(driver_error)
-            };
-            let result = tokio::select! {
-                biased;
-                _ = worker.cancellation.cancelled() => Err(cancelled()),
-                _ = registration.cancellation.cancelled() => Err(cancelled()),
-                result = tokio::time::timeout(timeout, establish) => match result {
-                    Ok(result) => result,
-                    Err(_) => Err(AppErrorDto::new("database.timeout", "数据库连接超时").retryable()),
+                let database_started = Instant::now();
+                tokio::select! {
+                    biased;
+                    _ = worker.cancellation.cancelled() => Err(cancelled()),
+                    _ = registration.cancellation.cancelled() => Err(cancelled()),
+                    result = worker.pool.acquire() => {
+                        let result = result.map(drop).map_err(driver_error);
+                        if result.is_ok() {
+                            *worker.database_latency_ms.write() = Some(
+                                database_started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32,
+                            );
+                        }
+                        result
+                    },
                 }
             };
+            let result = AssertUnwindSafe(establish)
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| {
+                    Err(AppErrorDto::new(
+                        "database.connection_failed",
+                        "数据库连接任务异常结束",
+                    ))
+                });
             if !credentials_received { let _ = credentials.await; }
             drop(operation);
             if let Err(error) = &result {
@@ -284,9 +531,15 @@ impl ManagedDatabaseService {
             worker.cancellation.cancel();
             super::query::wait_connection_sessions(&inner, &key).await;
             worker.pool.close().await;
+            if let Some(tunnel) = tunnel
+                && let Err(error) = tunnel.close().await
+            {
+                inner.errors.write().insert(key.clone(), error.code);
+            }
             inner.connections.write().remove(&key);
             inner.tasks.set_state(&registration.id, if result.is_ok() { TaskState::Completed } else { TaskState::Failed });
             inner.tasks.remove(&registration.id);
+            drop(tunnel_slot.take());
             drop(physical); drop(logical);
             worker.finished.cancel();
         });
@@ -296,6 +549,14 @@ impl ManagedDatabaseService {
     pub async fn connect(&self, owner: &str, id: &str) -> AppResult<()> {
         self.accepting()?;
         validate_id(id)?;
+        let config = self.0.repository.get(id).await?.config;
+        match config.engine {
+            DatabaseEngine::Sqlite => return self.connect_sqlite(owner, id).await,
+            DatabaseEngine::PostgreSql => return self.connect_postgres(owner, id).await,
+            DatabaseEngine::Redis => return self.connect_redis(owner, id).await,
+            DatabaseEngine::MongoDb => return self.connect_mongo(owner, id).await,
+            DatabaseEngine::MySql => {}
+        }
         let connection = {
             let _gate = self.0.mutation.try_lock().map_err(|_| busy())?;
             let existing = self.0.connections.read().get(id).cloned();
@@ -308,7 +569,6 @@ impl ManagedDatabaseService {
                 }
                 existing
             } else {
-                let config = self.0.repository.get(id).await?.config;
                 self.start(
                     owner,
                     id.into(),
@@ -338,6 +598,18 @@ impl ManagedDatabaseService {
     }
 
     async fn close_key(&self, owner: &str, key: &str) -> AppResult<()> {
+        if self.0.sqlite.connections.read().contains_key(key) {
+            self.close_sqlite(owner, key).await?;
+        }
+        if self.0.redis.connections.read().contains_key(key) {
+            self.close_redis(owner, key).await?;
+        }
+        if self.0.mongo.connections.read().contains_key(key) {
+            self.close_mongo(owner, key).await?;
+        }
+        if self.0.postgres.connections.read().contains_key(key) {
+            self.close_postgres(owner, key).await?;
+        }
         let connection = self.0.connections.read().get(key).cloned();
         if let Some(connection) = connection {
             if connection.owner != owner {
@@ -372,6 +644,30 @@ impl ManagedDatabaseService {
     pub async fn databases(&self, owner: &str, id: &str) -> AppResult<Vec<String>> {
         self.accepting()?;
         validate_id(id)?;
+        if self.0.sqlite.connections.read().contains_key(id) {
+            return self.sqlite_databases(owner, id);
+        }
+        if self.0.postgres.connections.read().contains_key(id) {
+            return self.postgres_databases(owner, id).await;
+        }
+        if self.0.redis.connections.read().contains_key(id) {
+            return self.redis_databases(owner, id);
+        }
+        if self.0.mongo.connections.read().contains_key(id) {
+            return self.mongo_databases(owner, id).await;
+        }
+        let config = self.0.repository.get(id).await?.config;
+        match config.engine {
+            DatabaseEngine::Sqlite => return self.sqlite_databases(owner, id),
+            DatabaseEngine::PostgreSql => return self.postgres_databases(owner, id).await,
+            DatabaseEngine::Redis => {
+                return Err(AppErrorDto::new("database.not_found", "请先连接 Redis"));
+            }
+            DatabaseEngine::MongoDb => {
+                return Err(AppErrorDto::new("database.not_found", "请先连接 MongoDB"));
+            }
+            DatabaseEngine::MySql => {}
+        }
         let connection = self
             .0
             .connections
@@ -429,8 +725,21 @@ impl ManagedDatabaseService {
     pub async fn test(
         &self,
         owner: &str,
-        request: TestDatabaseConnectionRequest,
+        mut request: TestDatabaseConnectionRequest,
     ) -> AppResult<DatabaseConnectionTestResult> {
+        request.config.pending_ssh_credentials = request.ssh_credentials.clone();
+        if request.config.engine == DatabaseEngine::Redis {
+            return self.test_redis(owner, request).await;
+        }
+        if request.config.engine == DatabaseEngine::MongoDb {
+            return self.test_mongo(owner, request).await;
+        }
+        if request.config.engine == DatabaseEngine::Sqlite {
+            return self.test_sqlite(owner, request).await;
+        }
+        if request.config.engine == DatabaseEngine::PostgreSql {
+            return self.test_postgres(owner, request).await;
+        }
         validate_id(&request.operation_id)?;
         let key = format!("test:{}:{}", owner, request.operation_id);
         let start = Instant::now();
@@ -449,15 +758,46 @@ impl ManagedDatabaseService {
             Ok(()) => self.read_databases(&connection).await,
             Err(error) => Err(error),
         };
+        let databases = match result {
+            Ok(databases) => databases,
+            Err(error) => {
+                connection.cancellation.cancel();
+                connection.finished.cancelled().await;
+                return Err(error);
+            }
+        };
+        let ssh_latency_ms = *connection.ssh_latency_ms.read();
+        let database_latency_ms = connection.database_latency_ms.read().unwrap_or_default();
         self.close_key(owner, &key).await?;
         Ok(DatabaseConnectionTestResult {
             latency_ms: start.elapsed().as_millis().min(u128::from(u32::MAX)) as u32,
-            databases: result?,
+            ssh_latency_ms,
+            database_latency_ms,
+            databases,
         })
     }
 
     pub async fn cancel_test(&self, owner: &str, id: &str) -> AppResult<()> {
         validate_id(id)?;
+        let probe = self
+            .0
+            .ssh_probes
+            .read()
+            .get(&format!("{owner}:{id}"))
+            .cloned();
+        if let Some(probe) = probe {
+            probe.cancellation.cancel();
+            tokio::time::timeout(Duration::from_secs(2), probe.finished.cancelled())
+                .await
+                .map_err(|_| AppErrorDto::new("database.timeout", "SSH 检查仍在释放"))?;
+            return Ok(());
+        }
+        if self.cancel_mongo_test(owner, id).await? {
+            return Ok(());
+        }
+        if self.cancel_redis_test(owner, id).await? {
+            return Ok(());
+        }
         self.close_key(owner, &format!("test:{owner}:{id}")).await
     }
 
@@ -483,10 +823,51 @@ impl ManagedDatabaseService {
 
     pub fn shutdown(&self) {
         self.0.shutdown.cancel();
+        self.0.ephemeral_ssh_credentials.write().clear();
+        for connection in self.0.sqlite.connections.read().values() {
+            connection.cancellation.cancel();
+        }
+        for connection in self.0.redis.connections.read().values() {
+            connection.closed.store(true, Ordering::Release);
+            connection.cancellation.cancel();
+        }
+        for connection in self.0.mongo.connections.read().values() {
+            connection.cancellation.cancel();
+        }
         self.0.tracker.close();
     }
 
     pub async fn wait_for_shutdown(&self) {
+        let sqlite_ids: Vec<String> = self.0.sqlite.connections.read().keys().cloned().collect();
+        for id in sqlite_ids {
+            let connection = { self.0.sqlite.connections.read().get(&id).cloned() };
+            if let Some(connection) = connection {
+                let _ = self.close_sqlite(&connection.owner, &id).await;
+            }
+        }
+        let redis_connections: Vec<(String, String)> = self
+            .0
+            .redis
+            .connections
+            .read()
+            .iter()
+            .map(|(id, connection)| (id.clone(), connection.owner.clone()))
+            .collect();
+        for (id, owner) in redis_connections {
+            let _ = self.close_redis(&owner, &id).await;
+        }
+        let mongo_connections: Vec<(String, String)> = self
+            .0
+            .mongo
+            .connections
+            .read()
+            .iter()
+            .map(|(id, connection)| (id.clone(), connection.owner.clone()))
+            .collect();
+        let closes = mongo_connections.into_iter().map(|(id, owner)| async move {
+            let _ = self.close_mongo(&owner, &id).await;
+        });
+        futures::future::join_all(closes).await;
         self.0.tracker.wait().await;
     }
 }
@@ -505,6 +886,42 @@ mod tests {
             TaskRegistry::default(),
         );
         (dir, persistence, service)
+    }
+
+    #[tokio::test]
+    async fn database_password_reveal_is_explicit_and_rejects_other_windows() {
+        let (_dir, persistence, service) = service().await;
+        let connection = service
+            .save(
+                "main",
+                SaveDatabaseConnectionRequest {
+                    ssh_credentials: None,
+                    id: None,
+                    config: super::super::domain::config(),
+                    password: DatabasePasswordChange::Replace("fixture-secret".into()),
+                },
+            )
+            .await
+            .expect("save isolated credential");
+        assert_eq!(
+            service
+                .reveal_password("main", &connection.id)
+                .await
+                .expect("reveal"),
+            "fixture-secret"
+        );
+        assert_eq!(
+            service
+                .reveal_password("other", &connection.id)
+                .await
+                .expect_err("reject other window")
+                .code,
+            "database.owner_mismatch"
+        );
+        assert!(service.reveal_password("main", "invalid-id").await.is_err());
+        service.shutdown();
+        service.wait_for_shutdown().await;
+        persistence.close().await;
     }
 
     struct DelayedProtector {
@@ -566,6 +983,7 @@ mod tests {
             .save(
                 "main",
                 SaveDatabaseConnectionRequest {
+                    ssh_credentials: None,
                     id: None,
                     config,
                     password: DatabasePasswordChange::Replace("isolated test credential".into()),
@@ -626,6 +1044,7 @@ mod tests {
             .save(
                 "main",
                 SaveDatabaseConnectionRequest {
+                    ssh_credentials: None,
                     id: None,
                     config,
                     password: DatabasePasswordChange::Clear,
@@ -687,6 +1106,7 @@ mod tests {
                 .test(
                     "main",
                     TestDatabaseConnectionRequest {
+                        ssh_credentials: None,
                         operation_id: id,
                         saved_connection_id: None,
                         config,
@@ -787,6 +1207,7 @@ mod tests {
             .save(
                 "main",
                 SaveDatabaseConnectionRequest {
+                    ssh_credentials: None,
                     id: None,
                     config: config.clone(),
                     password: DatabasePasswordChange::Clear,
@@ -822,6 +1243,7 @@ mod tests {
             .test(
                 "main",
                 TestDatabaseConnectionRequest {
+                    ssh_credentials: None,
                     operation_id: uuid::Uuid::new_v4().to_string(),
                     saved_connection_id: Some(view.id.clone()),
                     config: config.clone(),
@@ -844,6 +1266,7 @@ mod tests {
             .test(
                 "main",
                 TestDatabaseConnectionRequest {
+                    ssh_credentials: None,
                     operation_id: uuid::Uuid::new_v4().to_string(),
                     saved_connection_id: None,
                     config: protected_config,
@@ -856,6 +1279,7 @@ mod tests {
             .test(
                 "main",
                 TestDatabaseConnectionRequest {
+                    ssh_credentials: None,
                     operation_id: uuid::Uuid::new_v4().to_string(),
                     saved_connection_id: None,
                     config,
@@ -878,6 +1302,7 @@ mod tests {
                 .save(
                     "main",
                     SaveDatabaseConnectionRequest {
+                        ssh_credentials: None,
                         id: None,
                         config: extra,
                         password: DatabasePasswordChange::Clear,
@@ -896,6 +1321,7 @@ mod tests {
             .save(
                 "main",
                 SaveDatabaseConnectionRequest {
+                    ssh_credentials: None,
                     id: None,
                     config: extra,
                     password: DatabasePasswordChange::Clear,
@@ -919,6 +1345,169 @@ mod tests {
             service.0.physical_slots.available_permits(),
             MAX_PHYSICAL_CONNECTIONS
         );
+        persistence.close().await;
+    }
+
+    struct DatabaseForwardingSshServer {
+        target: std::net::SocketAddr,
+    }
+
+    impl russh::server::Handler for DatabaseForwardingSshServer {
+        type Error = russh::Error;
+
+        async fn auth_none(&mut self, user: &str) -> Result<russh::server::Auth, Self::Error> {
+            Ok(if user == "tester" {
+                russh::server::Auth::Accept
+            } else {
+                russh::server::Auth::reject()
+            })
+        }
+
+        async fn channel_open_direct_tcpip(
+            &mut self,
+            channel: russh::Channel<russh::server::Msg>,
+            _host_to_connect: &str,
+            _port_to_connect: u32,
+            _originator_address: &str,
+            _originator_port: u32,
+            reply: russh::server::ChannelOpenHandle,
+            _session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            let Ok(mut target) = tokio::net::TcpStream::connect(self.target).await else {
+                return Ok(());
+            };
+            reply.accept().await;
+            tokio::spawn(async move {
+                let mut channel = channel.into_stream();
+                let _ = tokio::io::copy_bidirectional(&mut target, &mut channel).await;
+            });
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated MYSQL_TEST_PORT from the P8 MySQL fixture"]
+    async fn isolated_mysql_service_uses_saved_ssh_asset_and_releases_tunnel() {
+        use crate::modules::terminal_assets::{
+            MutateTerminalAssetRequest, SshAuthentication, TerminalAssetInput,
+            TerminalAssetMutation, TerminalAssetTarget,
+        };
+        use base64::Engine;
+        use russh::keys::ssh_key::private::Ed25519Keypair;
+
+        let mysql_port: u16 = std::env::var("MYSQL_TEST_PORT")
+            .expect("isolated P8 fixture")
+            .parse()
+            .expect("fixture port");
+        let dir = tempfile::tempdir().expect("temp");
+        let persistence = Persistence::for_test(
+            &dir.path().join("ssh-service.db"),
+            Arc::new(TestDataProtector),
+        )
+        .await;
+        let asset_repository =
+            crate::infrastructure::terminal_asset_repository::TerminalAssetRepository::with_test_protection(
+                &dir.path().join("ssh-assets"),
+            );
+        let host_key: russh::keys::PrivateKey = Ed25519Keypair::from_seed(&[77; 32]).into();
+        let fingerprint = host_key
+            .public_key()
+            .fingerprint(russh::keys::HashAlg::Sha256)
+            .to_string();
+        let ssh_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("SSH listener");
+        let ssh_address = ssh_listener.local_addr().expect("SSH address");
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = ssh_listener.accept().await.expect("SSH socket");
+            let config = russh::server::Config {
+                keys: vec![host_key],
+                auth_rejection_time: Duration::ZERO,
+                auth_rejection_time_initial: Some(Duration::ZERO),
+                inactivity_timeout: Some(Duration::from_secs(10)),
+                ..Default::default()
+            };
+            if let Ok(session) = russh::server::run_stream(
+                Arc::new(config),
+                stream,
+                DatabaseForwardingSshServer {
+                    target: std::net::SocketAddr::from(([127, 0, 0, 1], mysql_port)),
+                },
+            )
+            .await
+            {
+                let _ = session.await;
+            }
+        });
+        let library = asset_repository
+            .mutate(MutateTerminalAssetRequest {
+                expected_revision: 0,
+                mutation: TerminalAssetMutation::Create {
+                    input: TerminalAssetInput {
+                        parent_id: None,
+                        name: "P8 isolated SSH".into(),
+                        notes: String::new(),
+                        expires_at: None,
+                        target: TerminalAssetTarget::Ssh {
+                            host: "127.0.0.1".into(),
+                            port: ssh_address.port(),
+                            username: "tester".into(),
+                            authentication: SshAuthentication::None,
+                            host_key_fingerprint: Some(fingerprint),
+                        },
+                    },
+                },
+                password: None,
+            })
+            .expect("save trusted SSH asset");
+        let asset_id = library.assets[0].id.clone();
+        let blocking = Arc::new(Semaphore::new(4));
+        let managed = ManagedDatabaseService::with_terminal_assets(
+            ManagedDatabaseRepository::new(&persistence, blocking.clone()),
+            TaskRegistry::default(),
+            blocking,
+            asset_repository,
+        );
+        let mut database_config = config();
+        database_config.name = "MySQL via SSH".into();
+        database_config.host = "127.0.0.1".into();
+        database_config.port = mysql_port;
+        database_config.username = "toolbox_p8_reader".into();
+        database_config.connect_timeout_seconds = 5;
+        database_config.ssh_asset_id = Some(asset_id);
+        database_config.tls_mode = DatabaseTlsMode::VerifyCa;
+        database_config.tls_ca_certificate = Some(
+            String::from_utf8(
+                base64::engine::general_purpose::STANDARD
+                    .decode(std::env::var("MYSQL_TEST_CA_PEM_B64").expect("isolated MySQL CA"))
+                    .expect("base64 CA certificate"),
+            )
+            .expect("PEM certificate"),
+        );
+        database_config.validate().expect("valid P8 SSH/TLS config");
+        let result = managed
+            .test(
+                "main",
+                TestDatabaseConnectionRequest {
+                    ssh_credentials: None,
+                    operation_id: uuid::Uuid::new_v4().to_string(),
+                    saved_connection_id: None,
+                    config: database_config,
+                    password: DatabasePasswordChange::Clear,
+                },
+            )
+            .await;
+        tokio::time::timeout(Duration::from_secs(3), server_task)
+            .await
+            .expect("SSH server released")
+            .expect("SSH server join");
+        let result = result.expect("SSH and MySQL TLS test");
+        assert!(result.databases.contains(&"toolbox_p8".to_owned()));
+        assert!(result.ssh_latency_ms.is_some());
+        assert!(managed.0.connections.read().is_empty());
+        assert_eq!(managed.0.tunnel_slots.available_permits(), 4);
+        managed.shutdown();
+        managed.wait_for_shutdown().await;
         persistence.close().await;
     }
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-mongo-collections"
+description = "Enables the list_mongo_collections command without any pre-configured scope."
+commands.allow = ["list_mongo_collections"]
+
+[[permission]]
+identifier = "deny-list-mongo-collections"
+description = "Denies the list_mongo_collections command without any pre-configured scope."
+commands.deny = ["list_mongo_collections"]

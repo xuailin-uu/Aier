@@ -69,7 +69,16 @@ pub struct TerminalDirectory {
     pub shell_kind: ShellKind,
 }
 
+pub(crate) struct TerminalProgram {
+    pub resolved: profiles::ResolvedShell,
+    pub lease: Box<dyn Send + Sync>,
+    pub parent_cancellation: tokio_util::sync::CancellationToken,
+}
+
 struct TerminalSession {
+    database_connection_id: Option<String>,
+    _program_lease: Option<Box<dyn Send + Sync>>,
+    parent_cancellation: Option<tokio_util::sync::CancellationToken>,
     id: String,
     pane_id: String,
     task_id: String,
@@ -178,6 +187,48 @@ impl TerminalService {
         request: StartTerminalSessionRequest,
         channel: Channel<TerminalStreamEvent>,
     ) -> AppResult<StartTerminalSessionResponse> {
+        self.start_with_program(request, channel, None).await
+    }
+
+    pub(crate) async fn start_program(
+        &self,
+        request: StartTerminalSessionRequest,
+        channel: Channel<TerminalStreamEvent>,
+        program: TerminalProgram,
+    ) -> AppResult<StartTerminalSessionResponse> {
+        self.start_with_program(request, channel, Some(program))
+            .await
+    }
+
+    pub(crate) async fn close_database_sessions(
+        &self,
+        owner: &str,
+        connection_id: &str,
+    ) -> AppResult<()> {
+        if owner != "main" {
+            return Ok(());
+        }
+        let ids: Vec<_> = self
+            .inner
+            .registry
+            .lock()
+            .sessions
+            .values()
+            .filter(|session| session.database_connection_id.as_deref() == Some(connection_id))
+            .map(|session| session.id.clone())
+            .collect();
+        for session_id in ids {
+            self.close(TerminalSessionRequest { session_id }).await?;
+        }
+        Ok(())
+    }
+
+    async fn start_with_program(
+        &self,
+        request: StartTerminalSessionRequest,
+        channel: Channel<TerminalStreamEvent>,
+        program: Option<TerminalProgram>,
+    ) -> AppResult<StartTerminalSessionResponse> {
         validate_start_request(&request)?;
         let reservation = self.wait_for_start_reservation(&request.pane_id).await?;
         let session_slot = Arc::clone(&self.inner.session_slots)
@@ -192,7 +243,7 @@ impl TerminalService {
         let service = self.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            service.start_blocking(request, channel, reservation, session_slot)
+            service.start_blocking(request, channel, reservation, session_slot, program)
         })
         .await
         .map_err(|error| {
@@ -296,9 +347,28 @@ impl TerminalService {
         channel: Channel<TerminalStreamEvent>,
         reservation: StartReservation,
         session_slot: OwnedSemaphorePermit,
+        program: Option<TerminalProgram>,
     ) -> AppResult<StartTerminalSessionResponse> {
-        let resolved =
-            profiles::resolve_shell(request.shell_kind, request.starting_directory.as_deref())?;
+        let (resolved, program_lease, parent_cancellation) = match program {
+            Some(program) => {
+                if program.parent_cancellation.is_cancelled() {
+                    return Err(AppErrorDto::new(
+                        "database.stale_connection",
+                        "数据库连接已关闭",
+                    ));
+                }
+                (
+                    program.resolved,
+                    Some(program.lease),
+                    Some(program.parent_cancellation),
+                )
+            }
+            None => (
+                profiles::resolve_shell(request.shell_kind, request.starting_directory.as_deref())?,
+                None,
+                None,
+            ),
+        };
         let pty = native_pty_system();
         let pair = pty
             .openpty(PtySize {
@@ -337,6 +407,9 @@ impl TerminalService {
             .tasks
             .register(request.pane_id.clone(), "terminal");
         let session = Arc::new(TerminalSession {
+            database_connection_id: request.database_connection_id,
+            _program_lease: program_lease,
+            parent_cancellation,
             id: session_id.clone(),
             pane_id: request.pane_id,
             task_id: task.id.clone(),
@@ -465,7 +538,11 @@ impl TerminalService {
         let session = self.session(&request.session_id)?;
         ensure_session_open(&session)?;
         let executes = contains_execution_boundary(&request.data);
-        let command = capture_input(&session.input_buffer, &request.data, executes);
+        let command = if session.database_connection_id.is_none() {
+            capture_input(&session.input_buffer, &request.data, executes)
+        } else {
+            None
+        };
         if executes && command.is_some() && session.idle.swap(false, Ordering::AcqRel) {
             let _ = session.enqueue(TerminalStreamPayload::ShellState {
                 phase: ShellPhase::Running,
@@ -756,13 +833,19 @@ impl StartReservation {
         let mut registry = self.inner.registry.lock();
         registry.starting_panes.remove(&self.pane_id);
         self.active = false;
-        if !registry.accepting || self.inner.shutting_down.load(Ordering::Acquire) {
+        let parent_closed = session
+            .parent_cancellation
+            .as_ref()
+            .is_some_and(|token| token.is_cancelled());
+        if !registry.accepting || self.inner.shutting_down.load(Ordering::Acquire) || parent_closed
+        {
             self.inner.registry_changed.notify_all();
             self.inner.registry_notify.notify_waiters();
-            return Err(AppErrorDto::new(
-                "terminal.shutting_down",
-                "应用正在退出，终端启动已取消",
-            ));
+            return Err(if parent_closed {
+                AppErrorDto::new("database.stale_connection", "数据库连接已关闭")
+            } else {
+                AppErrorDto::new("terminal.shutting_down", "应用正在退出，终端启动已取消")
+            });
         }
         registry
             .pane_sessions
@@ -1250,6 +1333,59 @@ mod tests {
     use super::{MAX_SESSIONS, TerminalService, capture_input, contains_execution_boundary};
     use crate::contracts::AcknowledgeTerminalOutputRequest;
     use crate::tasks::TaskRegistry;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelled_database_cli_start_releases_its_lease_and_pane_without_spawning() {
+        let service = TerminalService::new(TaskRegistry::default()).expect("terminal service");
+        let lease = std::sync::Arc::new(());
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        cancellation.cancel();
+        let result = service
+            .start_program(
+                crate::contracts::StartTerminalSessionRequest {
+                    database_connection_id: Some("fixture".into()),
+                    database_cli_database: None,
+                    pane_id: "cancelled-database-pane".into(),
+                    shell_kind: crate::contracts::ShellKind::Cmd,
+                    starting_directory: None,
+                    terminal_asset_id: None,
+                    columns: 80,
+                    rows: 24,
+                },
+                tauri::ipc::Channel::new(|_| Ok(())),
+                super::TerminalProgram {
+                    resolved: super::profiles::ResolvedShell {
+                        command: portable_pty::CommandBuilder::new("must-not-be-spawned.exe"),
+                        capabilities: crate::contracts::ShellCapabilities {
+                            command_blocks: false,
+                            cwd_tracking: false,
+                            exit_code: false,
+                            bracketed_paste: false,
+                        },
+                        initial_cwd: None,
+                        nonce: "fixture".into(),
+                    },
+                    lease: Box::new(std::sync::Arc::clone(&lease)),
+                    parent_cancellation: cancellation,
+                },
+            )
+            .await;
+        assert_eq!(
+            result.expect_err("cancelled parent").code,
+            "database.stale_connection"
+        );
+        assert_eq!(std::sync::Arc::strong_count(&lease), 1);
+        assert_eq!(
+            service.inner.session_slots.available_permits(),
+            MAX_SESSIONS
+        );
+        drop(
+            service
+                .reserve_start("cancelled-database-pane")
+                .expect("pane released"),
+        );
+        service.shutdown();
+    }
 
     #[test]
     fn captures_cmd_text_before_execution() {

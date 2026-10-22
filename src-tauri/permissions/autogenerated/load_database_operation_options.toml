@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-load-database-operation-options"
+description = "Enables the load_database_operation_options command without any pre-configured scope."
+commands.allow = ["load_database_operation_options"]
+
+[[permission]]
+identifier = "deny-load-database-operation-options"
+description = "Denies the load_database_operation_options command without any pre-configured scope."
+commands.deny = ["load_database_operation_options"]

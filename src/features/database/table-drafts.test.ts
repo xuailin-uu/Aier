@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DatabaseTableDefinition, DatabaseValue } from "../../lib/ipc/bindings";
 import { editableValue, TableDrafts, tableRowIdentity } from "./table-drafts";
-const definition: DatabaseTableDefinition = { database:"fixture",table:"values",engine:"InnoDB",schemaHash:"a".repeat(64),keyColumns:["id"],editable:true,readOnlyReason:null,columns:[
+const definition: DatabaseTableDefinition = { totalRows: null, database:"fixture",schema:null,table:"values",engine:"InnoDB",schemaHash:"a".repeat(64),keyColumns:["id"],editable:true,readOnlyReason:null,columns:[
   {name:"id",dataType:"bigint",nativeType:"bigint unsigned",typeHash:"a".repeat(64),expressionHash:"a".repeat(64),nullable:false,generated:false,autoIncrement:false,hasDefault:false,defaultHash:"a".repeat(64),collation:null,numericPrecision:20,numericScale:0,maxCharacters:null,editable:true},
   {name:"value",dataType:"text",nativeType:"text",typeHash:"a".repeat(64),expressionHash:"a".repeat(64),nullable:true,generated:false,autoIncrement:false,hasDefault:true,defaultHash:"a".repeat(64),collation:"utf8mb4_0900_ai_ci",numericPrecision:null,numericScale:null,maxCharacters:"65535",editable:true},
 ] };
@@ -31,6 +31,12 @@ describe("table drafts preserve identity and unsaved changes", () => {
     expect(()=>drafts.set("tab",{...definition,schemaHash:"c".repeat(64)},key,"value",{type:"scalar",value:"bad"},null)).toThrow("定义已变化");
     expect(()=>drafts.set("tab",definition,key,"value",{type:"scalar",value:"中".repeat(100000)},null)).toThrow("256 KiB");
     expect(drafts.changes("tab")[0]).toMatchObject({values:[{column:"value",value:{type:"scalar",value:"kept"}}]});
+  });
+  it("allows edits in more than eight table tabs while retaining the shared row budget", () => {
+    const drafts = new TableDrafts();
+    for (let index = 0; index < 12; index++) drafts.insert(`tab-${index}`, definition);
+    expect(drafts.count()).toBe(12);
+    expect(drafts.isDirty("tab-11")).toBe(true);
   });
   it("caps global pending rows and preserves every accepted row when the next edit is rejected", () => {
     const drafts = new TableDrafts();for(let i=0;i<100;i++)drafts.insert("tab",definition);expect(()=>drafts.insert("tab",definition)).toThrow("100 行");expect(drafts.count()).toBe(100);drafts.clear("tab");expect(drafts.count()).toBe(0);

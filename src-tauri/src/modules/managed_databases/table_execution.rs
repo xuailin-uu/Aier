@@ -40,9 +40,18 @@ impl QueryStream<'_> {
         // Metadata reads have been completely drained. Pure validation failures
         // from here do not discard a previously active user transaction.
         self.reusable = true;
-        let definition = self.cpu(move || raw.finish()).await?;
+        let mut definition = self.cpu(move || raw.finish()).await?;
         match operation.as_ref() {
             TableWork::Browse(request) => {
+                let count_sql = format!(
+                    "SELECT CAST(COUNT(*) AS SIGNED) FROM {}",
+                    table_metadata::qualified(&definition)
+                );
+                let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql))
+                    .fetch_one(&mut *connection)
+                    .await
+                    .map_err(query_error)?;
+                definition.total_rows = Some(total.to_string());
                 let mut fields: Vec<_> = definition
                     .columns
                     .iter()
@@ -68,9 +77,10 @@ impl QueryStream<'_> {
                     )
                 };
                 let sql = format!(
-                    "SELECT {} FROM {}{order} LIMIT 200 OFFSET {}",
+                    "SELECT {} FROM {}{order} LIMIT {} OFFSET {}",
                     fields.join(","),
                     table_metadata::qualified(&definition),
+                    request.page_size.unwrap_or(200),
                     request.offset
                 );
                 self.send(DatabaseQueryPayload::TableInfo { definition })

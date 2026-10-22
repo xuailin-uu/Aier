@@ -10,7 +10,7 @@ File and folder artwork displayed by the terminal file tree and file manager com
 - Source code license: MIT.
 - Icon artwork license: CC BY-SA 4.0; branded artwork remains subject to its respective
   copyright and trademark terms.
-- Local use: Icons are selected by filename or extension and scaled without changing their
+- Local use: Database connections also use the original MySQL, PostgreSQL, SQLite and MongoDB SVG artwork. Icons are selected by filename or extension and scaled without changing their
   source artwork.
 
 See the upstream [license section](https://github.com/vscode-icons/vscode-icons#license) and
@@ -42,3 +42,30 @@ The pinned `@xterm/xterm 6.1.0-beta.303` package includes the upstream xterm.js 
 [`87790812dbd86beacfa2446e060a56dbcf14c98a`](https://github.com/xtermjs/xterm.js/commit/87790812dbd86beacfa2446e060a56dbcf14c98a).
 That patch restores wheel-to-arrow forwarding for small pixel deltas in an alternate buffer;
 the application does not implement its own terminal wheel-to-input conversion.
+
+## Devicon Redis icon
+
+The database connection tree uses the original Redis SVG from
+[Devicon](https://github.com/devicons/devicon/blob/master/icons/redis/redis-original.svg).
+Brand names and logos remain the property of their respective owners.
+
+The MIT License (MIT)
+
+Copyright (c) 2015 konpa
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

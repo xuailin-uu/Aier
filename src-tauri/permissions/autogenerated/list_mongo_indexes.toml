@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-mongo-indexes"
+description = "Enables the list_mongo_indexes command without any pre-configured scope."
+commands.allow = ["list_mongo_indexes"]
+
+[[permission]]
+identifier = "deny-list-mongo-indexes"
+description = "Denies the list_mongo_indexes command without any pre-configured scope."
+commands.deny = ["list_mongo_indexes"]

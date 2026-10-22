@@ -60,9 +60,9 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
     const path = anchor?.getAttribute("href"); if (!anchor || !path) return;
     const splitPath = useWorkspaceTabsStore.getState().split?.path;
     const hidden = protection.paths().filter((guarded) => guarded !== path && (path.startsWith("/settings") || splitPath !== guarded));
-    if (!protection.wouldBlock(hidden)) return;
+    if (!protection.wouldBlock(hidden, "navigate")) return;
     event.preventDefault(); event.stopPropagation();
-    void protection.request(hidden,() => { approvedAnchor.current = true; try { anchor.click(); } finally { approvedAnchor.current = false; } });
+    void protection.request(hidden,() => { approvedAnchor.current = true; try { anchor.click(); } finally { approvedAnchor.current = false; } }, "navigate");
   }
   const [marketPreauthentication] = useState(createMcpMarketPreauthentication);
   useEffect(() => () => { void marketPreauthentication.cancel(); }, [marketPreauthentication]);

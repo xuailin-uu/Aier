@@ -22,6 +22,8 @@ fn main() {
         "close_database_connection",
         "list_connection_databases",
         "test_database_connection",
+        "reveal_database_password",
+        "probe_database_ssh",
         "cancel_database_connection_test",
         "authenticate_mcp_market",
         "cancel_mcp_market",

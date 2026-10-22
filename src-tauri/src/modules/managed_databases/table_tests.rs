@@ -177,6 +177,7 @@ fn save_request(
         session_id: tab.id.clone(),
         operation_id: uuid::Uuid::new_v4().to_string(),
         database: definition.database.clone(),
+        schema: None,
         table: definition.table.clone(),
         schema_hash: definition.schema_hash.clone(),
         changes,
@@ -194,8 +195,10 @@ async fn browse(
             session_id: tab.id.clone(),
             operation_id: uuid::Uuid::new_v4().to_string(),
             database: "toolbox_p4".into(),
+            schema: None,
             table: table.into(),
             offset: 0,
+            page_size: None,
         }),
         true,
     )
@@ -380,6 +383,7 @@ fn managed_database_table_change_budget_and_unknown_fields_are_rejected() {
         session_id: uuid::Uuid::new_v4().to_string(),
         operation_id: uuid::Uuid::new_v4().to_string(),
         database: "toolbox_p4".into(),
+        schema: None,
         table: "edit_values".into(),
         schema_hash: "a".repeat(64),
         changes: vec![DatabaseRowChange::Insert {
@@ -830,6 +834,7 @@ async fn managed_database_table_preview_is_chunked_utf8_bounded_and_distinguishe
                 session_id: tab.id.clone(),
                 operation_id: uuid::Uuid::new_v4().to_string(),
                 database: definition.database.clone(),
+                schema: None,
                 table: definition.table.clone(),
                 schema_hash: definition.schema_hash.clone(),
                 original_key,
@@ -1006,9 +1011,11 @@ async fn managed_database_table_cancelled_cpu_wait_keeps_join_owned_until_draine
         ManagedDatabaseRepository::new(&persistence, Arc::new(Semaphore::new(4))),
         TaskRegistry::default(),
     );
+    let session_id = uuid::Uuid::new_v4().to_string();
     let task = Arc::new(QueryTask {
         id: uuid::Uuid::new_v4().to_string(),
         owner: "main".into(),
+        session_id: session_id.clone(),
         operation_id: uuid::Uuid::new_v4().to_string(),
         session_cancellation: CancellationToken::new(),
         execution_ended: AtomicBool::new(false),
@@ -1020,7 +1027,7 @@ async fn managed_database_table_cancelled_cpu_wait_keeps_join_owned_until_draine
     });
     let work = Arc::new(QueryWork {
         task: task.clone(),
-        request: request(&uuid::Uuid::new_v4().to_string(), "SELECT 1", 30),
+        request: request(&session_id, "SELECT 1", 30),
         transaction: None,
         table: None,
         sink: Arc::new(|_| true),

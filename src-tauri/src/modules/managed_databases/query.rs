@@ -15,7 +15,7 @@ use sqlx::{
     mysql::{MySqlConnectOptions, MySqlConnection, MySqlSslMode},
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -25,8 +25,12 @@ use std::{
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
+#[path = "postgres_query.rs"]
+mod postgres_execution;
 #[path = "query_rows.rs"]
 mod row_execution;
+#[path = "sqlite_query.rs"]
+mod sqlite_execution;
 #[path = "table_execution.rs"]
 mod table_execution;
 #[path = "query_termination.rs"]
@@ -60,9 +64,10 @@ struct Pending {
     sent: Instant,
     _slot: OwnedSemaphorePermit,
 }
-struct QueryTask {
+pub(super) struct QueryTask {
     id: String,
     owner: String,
+    session_id: String,
     operation_id: String,
     session_cancellation: CancellationToken,
     execution_ended: AtomicBool,
@@ -85,7 +90,7 @@ async fn drain_blocking(task: &QueryTask) -> AppResult<()> {
     result
 }
 
-struct QueryWork {
+pub(super) struct QueryWork {
     task: Arc<QueryTask>,
     request: StartDatabaseQueryRequest,
     transaction: Option<DatabaseTransactionAction>,
@@ -108,7 +113,9 @@ struct Session {
 
 pub(super) struct QueryRuntime {
     sessions: RwLock<HashMap<String, Arc<Session>>>,
+    sqlite_sessions: RwLock<HashMap<String, Arc<sqlite_execution::SqliteSession>>>,
     tasks: RwLock<HashMap<String, Arc<QueryTask>>>,
+    schema_changes: Mutex<HashSet<(String, String)>>,
     slots: Arc<Semaphore>,
     frames: Arc<Semaphore>,
     failed_stops: Mutex<VecDeque<FailedStop>>,
@@ -117,11 +124,29 @@ impl Default for QueryRuntime {
     fn default() -> Self {
         Self {
             sessions: RwLock::new(HashMap::new()),
+            sqlite_sessions: RwLock::new(HashMap::new()),
             tasks: RwLock::new(HashMap::new()),
+            schema_changes: Mutex::new(HashSet::new()),
             slots: Arc::new(Semaphore::new(MAX_QUERIES)),
             frames: Arc::new(Semaphore::new(8)),
             failed_stops: Mutex::new(VecDeque::with_capacity(8)),
         }
+    }
+}
+
+pub(super) struct DatabaseSchemaChangeGuard {
+    service: ManagedDatabaseService,
+    key: (String, String),
+}
+
+impl Drop for DatabaseSchemaChangeGuard {
+    fn drop(&mut self) {
+        self.service
+            .0
+            .queries
+            .schema_changes
+            .lock()
+            .remove(&self.key);
     }
 }
 
@@ -223,6 +248,51 @@ impl ManagedDatabaseService {
         Ok(connection)
     }
 
+    pub(super) fn active_database_sessions(&self, connection_id: &str, database: &str) -> u32 {
+        let mysql = self
+            .0
+            .queries
+            .sessions
+            .read()
+            .values()
+            .filter(|session| {
+                session.view.connection_id == connection_id
+                    && session.view.database.as_deref() == Some(database)
+            })
+            .count();
+        let sqlite = self
+            .0
+            .queries
+            .sqlite_sessions
+            .read()
+            .values()
+            .filter(|session| {
+                session.view.connection_id == connection_id
+                    && session.view.database.as_deref() == Some(database)
+            })
+            .count();
+        mysql.saturating_add(sqlite).min(u32::MAX as usize) as u32
+    }
+
+    pub(super) fn reserve_database_schema_change(
+        &self,
+        connection_id: &str,
+        database: &str,
+    ) -> AppResult<DatabaseSchemaChangeGuard> {
+        validate_id(connection_id)?;
+        validate_database_name(database)?;
+        let key = (connection_id.to_owned(), database.to_owned());
+        let mut changes = self.0.queries.schema_changes.lock();
+        if !changes.insert(key.clone()) {
+            return Err(busy());
+        }
+        drop(changes);
+        Ok(DatabaseSchemaChangeGuard {
+            service: self.clone(),
+            key,
+        })
+    }
+
     pub async fn open_session(
         &self,
         owner: &str,
@@ -233,11 +303,39 @@ impl ManagedDatabaseService {
         if let Some(database) = &request.database {
             validate_database_name(database)?;
         }
+        if self
+            .0
+            .sqlite
+            .connections
+            .read()
+            .contains_key(&request.connection_id)
+        {
+            return sqlite_execution::open_session(self, owner, request).await;
+        }
+        if self
+            .0
+            .postgres
+            .connections
+            .read()
+            .contains_key(&request.connection_id)
+        {
+            return postgres_execution::open_session(self, owner, request).await;
+        }
         let parent = self.connected(owner, &request.connection_id)?;
         let read = self.0.read_slots.try_acquire().map_err(|_| busy())?;
         let config = self.0.repository.get(&request.connection_id).await?.config;
         drop(read);
         let session = {
+            let schema_changes = self.0.queries.schema_changes.lock();
+            if request.database.as_ref().is_some_and(|database| {
+                schema_changes.contains(&(request.connection_id.clone(), database.clone()))
+            }) {
+                return Err(AppErrorDto::new(
+                    "database.busy",
+                    "该数据库正在执行结构操作，请稍后重试",
+                )
+                .retryable());
+            }
             let mut sessions = self.0.queries.sessions.write();
             self.accepting()?;
             if parent.cancellation.is_cancelled() {
@@ -257,14 +355,6 @@ impl ManagedDatabaseService {
             } else {
                 if sessions.len() >= MAX_QUERY_SESSIONS {
                     return Err(limit("查询 Tab 已达到全应用 8 个上限"));
-                }
-                if sessions
-                    .values()
-                    .filter(|s| s.view.connection_id == request.connection_id)
-                    .count()
-                    >= MAX_SESSIONS_PER_CONNECTION
-                {
-                    return Err(limit("同一连接最多 3 个查询会话"));
                 }
                 let physical = self
                     .0
@@ -350,10 +440,34 @@ impl ManagedDatabaseService {
         if !(1..=300).contains(&request.timeout_seconds) {
             return Err(invalid("timeoutSeconds", "执行超时应为 1—300 秒"));
         }
+        if self
+            .0
+            .postgres
+            .sessions
+            .read()
+            .contains_key(&request.session_id)
+        {
+            return postgres_execution::start_query(self, owner, request, sink);
+        }
+        if self
+            .0
+            .queries
+            .sqlite_sessions
+            .read()
+            .contains_key(&request.session_id)
+        {
+            return sqlite_execution::start_query(self, owner, request, sink);
+        }
         self.enqueue(owner, request, None, None, sink)
     }
 
     pub fn session_status(&self, owner: &str, id: &str) -> AppResult<DatabaseTransactionStatus> {
+        if self.0.postgres.sessions.read().contains_key(id) {
+            return postgres_execution::session_status(self, owner, id);
+        }
+        if self.0.queries.sqlite_sessions.read().contains_key(id) {
+            return sqlite_execution::session_status(self, owner, id);
+        }
         Ok(*self.session(owner, id)?.transaction.read())
     }
 
@@ -365,6 +479,24 @@ impl ManagedDatabaseService {
     ) -> AppResult<String> {
         self.accepting()?;
         validate_id(&request.operation_id)?;
+        if self
+            .0
+            .postgres
+            .sessions
+            .read()
+            .contains_key(&request.session_id)
+        {
+            return postgres_execution::control_transaction(self, owner, request, sink);
+        }
+        if self
+            .0
+            .queries
+            .sqlite_sessions
+            .read()
+            .contains_key(&request.session_id)
+        {
+            return sqlite_execution::control_transaction(self, owner, request, sink);
+        }
         self.enqueue(
             owner,
             StartDatabaseQueryRequest {
@@ -386,9 +518,33 @@ impl ManagedDatabaseService {
         request: BrowseDatabaseTableRequest,
         sink: impl Fn(DatabaseQueryFrame) -> bool + Send + Sync + 'static,
     ) -> AppResult<String> {
+        if self
+            .0
+            .postgres
+            .sessions
+            .read()
+            .contains_key(&request.session_id)
+        {
+            return postgres_execution::browse_table(self, owner, request, sink);
+        }
+        if self
+            .0
+            .queries
+            .sqlite_sessions
+            .read()
+            .contains_key(&request.session_id)
+        {
+            return sqlite_execution::browse_table(self, owner, request, sink);
+        }
+        if request.schema.is_some() {
+            return Err(invalid("schema", "MySQL 表请求不能指定 Schema"));
+        }
         super::table_edit::validate_source(&request.database, &request.table)?;
-        if request.offset > 100_000 {
-            return Err(invalid("offset", "表分页范围超过上限"));
+        if request
+            .page_size
+            .is_some_and(|size| !(1..=200).contains(&size))
+        {
+            return Err(invalid("pageSize", "每页行数必须在 1 到 200 之间"));
         }
         self.enqueue_table(
             owner,
@@ -404,6 +560,27 @@ impl ManagedDatabaseService {
         request: SaveDatabaseTableRequest,
         sink: impl Fn(DatabaseQueryFrame) -> bool + Send + Sync + 'static,
     ) -> AppResult<String> {
+        if self
+            .0
+            .postgres
+            .sessions
+            .read()
+            .contains_key(&request.session_id)
+        {
+            return postgres_execution::save_table(self, owner, request, sink);
+        }
+        if self
+            .0
+            .queries
+            .sqlite_sessions
+            .read()
+            .contains_key(&request.session_id)
+        {
+            return sqlite_execution::save_table(self, owner, request, sink);
+        }
+        if request.schema.is_some() {
+            return Err(invalid("schema", "MySQL 表请求不能指定 Schema"));
+        }
         super::table_edit::validate_source(&request.database, &request.table)?;
         if request.changes.is_empty() || request.changes.len() > MAX_TABLE_CHANGES {
             return Err(invalid("changes", "每次保存应为 1—100 行变更"));
@@ -422,6 +599,27 @@ impl ManagedDatabaseService {
         request: PreviewDatabaseCellRequest,
         sink: impl Fn(DatabaseQueryFrame) -> bool + Send + Sync + 'static,
     ) -> AppResult<String> {
+        if self
+            .0
+            .postgres
+            .sessions
+            .read()
+            .contains_key(&request.session_id)
+        {
+            return postgres_execution::preview_cell(self, owner, request, sink);
+        }
+        if self
+            .0
+            .queries
+            .sqlite_sessions
+            .read()
+            .contains_key(&request.session_id)
+        {
+            return sqlite_execution::preview_cell(self, owner, request, sink);
+        }
+        if request.schema.is_some() {
+            return Err(invalid("schema", "MySQL 单元格请求不能指定 Schema"));
+        }
         super::table_edit::validate_source(&request.database, &request.table)?;
         validate_database_name(&request.column)?;
         if request.original_key.len() > 16 {
@@ -496,6 +694,7 @@ impl ManagedDatabaseService {
         let task = Arc::new(QueryTask {
             id: registration.id.clone(),
             owner: owner.into(),
+            session_id: request.session_id.clone(),
             operation_id: request.operation_id.clone(),
             session_cancellation: session.cancellation.clone(),
             execution_ended: AtomicBool::new(false),
@@ -561,6 +760,27 @@ impl ManagedDatabaseService {
 
     pub async fn cancel_query(&self, owner: &str, task_id: &str) -> AppResult<()> {
         validate_id(task_id)?;
+        let candidate = self.0.queries.tasks.read().get(task_id).cloned();
+        if let Some(task) = &candidate
+            && self
+                .0
+                .postgres
+                .sessions
+                .read()
+                .contains_key(&task.session_id)
+        {
+            return postgres_execution::cancel_query(self, owner, task_id).await;
+        }
+        if let Some(task) = &candidate
+            && self
+                .0
+                .queries
+                .sqlite_sessions
+                .read()
+                .contains_key(&task.session_id)
+        {
+            return sqlite_execution::cancel_query(self, owner, task_id).await;
+        }
         let task = self.0.queries.tasks.read().get(task_id).cloned();
         if let Some(task) = task {
             if task.owner != owner {
@@ -586,6 +806,12 @@ impl ManagedDatabaseService {
 
     pub async fn close_session(&self, owner: &str, id: &str) -> AppResult<()> {
         validate_id(id)?;
+        if self.0.postgres.sessions.read().contains_key(id) {
+            return postgres_execution::close_session(self, owner, id).await;
+        }
+        if self.0.queries.sqlite_sessions.read().contains_key(id) {
+            return sqlite_execution::close_session(self, owner, id).await;
+        }
         let session = self.0.queries.sessions.read().get(id).cloned();
         if let Some(session) = session {
             if session.owner != owner {
@@ -628,6 +854,8 @@ pub(super) async fn wait_connection_sessions(inner: &Inner, id: &str) {
     for session in sessions {
         session.finished.cancelled().await;
     }
+    postgres_execution::wait_connection_sessions(inner, id).await;
+    sqlite_execution::wait_connection_sessions(inner, id).await;
 }
 
 async fn stop_owned(

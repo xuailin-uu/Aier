@@ -1,10 +1,41 @@
 import { describe, expect, it } from "vitest";
-import type { DatabaseQueryFrame, DatabaseQueryPayload } from "../../lib/ipc/bindings";
-import { databaseValueText, QueryResults } from "./query-results";
+import type { DatabaseQueryFrame, DatabaseQueryPayload, DatabaseTableDefinition } from "../../lib/ipc/bindings";
+import { databaseValueText, isNullDatabaseValue, QueryResults } from "./query-results";
 const frame = (sequence: number, payload: DatabaseQueryPayload, resultSetIndex = 0): DatabaseQueryFrame => ({ taskId: "task", sequence, resultSetIndex, payload });
 const terminal: DatabaseQueryPayload = { type: "terminal", outcome: "completed", rows: 1, elapsedMs: 12, truncated: false, error: null, sessionClosed: false, transaction: { mode: "autoCommit", state: "idle" }, statementsCompleted: 1, implicitCommit: false, tableSave: null };
 
 describe("database result semantics and page cache", () => {
+  it("styles SQL NULL and JSON null alike without confusing text or JSON strings with null", () => {
+    expect(isNullDatabaseValue({ type: "null" })).toBe(true);
+    expect(isNullDatabaseValue({ type: "json", value: " null ", truncated: false })).toBe(true);
+    expect(isNullDatabaseValue({ type: "json", value: '"null"', truncated: false })).toBe(false);
+    expect(isNullDatabaseValue({ type: "json", value: "null", truncated: true })).toBe(false);
+    expect(isNullDatabaseValue({ type: "text", value: "null", truncated: false })).toBe(false);
+  });
+  it("clears a failed run's busy state without letting stale cleanup disable a newer run", () => {
+    const cache = new QueryResults(); cache.begin("tab", 1);
+    cache.interrupt("tab", 1, "session closed"); expect(cache.entries.get("tab")?.busy).toBe(false);
+    cache.begin("tab", 2); cache.interrupt("tab", 1, "late failure");
+    expect(cache.entries.get("tab")?.busy).toBe(true);
+    cache.interrupt("tab", 2, "cancelled"); expect(cache.entries.get("tab")?.busy).toBe(false);
+  });
+  it("replaces preserved table rows without accumulating their cache charge across refreshes", () => {
+    const cache = new QueryResults(8192);
+    const definition: DatabaseTableDefinition = { database: "fixture", schema: null, table: "items", engine: "SQLite", schemaHash: "hash", columns: [], keyColumns: [], editable: false, readOnlyReason: null, totalRows: "1" };
+    let charge = 0;
+    for (let generation = 1; generation <= 40; generation += 1) {
+      cache.begin("table", generation, true);
+      if (generation > 1) expect(cache.entries.get("table")?.sets[0]?.rows).toHaveLength(1);
+      expect(cache.accept("table", generation, frame(1, { type: "tableInfo", definition }), "table")).toBe("accepted");
+      expect(cache.accept("table", generation, frame(2, { type: "columns", columns: [{ name: "value", nativeType: "TEXT" }] }), "table")).toBe("accepted");
+      expect(cache.accept("table", generation, frame(3, { type: "rows", rows: [[{ type: "text", value: "kept", truncated: false }]] }), "table")).toBe("accepted");
+      cache.accept("table", generation, frame(4, { type: "resultEnd", rows: 1, affectedRows: "0" }), "table");
+      cache.accept("table", generation, frame(5, terminal), "table");
+      const next = cache.entries.get("table")?.bytes ?? 0;
+      if (generation === 1) charge = next;
+      expect(next).toBe(charge);
+    }
+  });
   it("retains big integers, exact decimals, null and binary without number conversion", () => {
     expect(databaseValueText({ type: "integer", value: "18446744073709551615" })).toBe("18446744073709551615");
     expect(databaseValueText({ type: "decimal", value: "123456789012345678901.000000000000001" })).toBe("123456789012345678901.000000000000001");

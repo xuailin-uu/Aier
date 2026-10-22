@@ -17,14 +17,18 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     future::Future,
-    net::Shutdown,
+    net::{Shutdown, SocketAddr},
     path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
     time::{Duration, Instant},
 };
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
+    net::{TcpListener, TcpStream},
+    task::{JoinHandle, JoinSet},
+};
 use tokio_util::sync::CancellationToken;
 
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -443,6 +447,271 @@ pub async fn test_ssh(
             AppErrorDto::new("ssh.cleanup_failed", "连接关闭未完成，请重启应用后再测试")
         })?;
     result
+}
+
+pub struct SshTcpTunnelListener {
+    listener: Option<TcpListener>,
+    local_address: SocketAddr,
+    remote_host: String,
+    remote_port: u16,
+}
+
+pub struct SshTcpTunnel {
+    cancellation: CancellationToken,
+    task: Option<JoinHandle<AppResult<()>>>,
+}
+
+impl SshTcpTunnelListener {
+    pub async fn bind(remote_host: &str, remote_port: u16) -> AppResult<Self> {
+        if remote_host.is_empty()
+            || remote_host.len() > 253
+            || remote_port == 0
+            || remote_host.chars().any(char::is_control)
+        {
+            return Err(AppErrorDto::new(
+                "database.invalid_input",
+                "SSH 转发目标无效",
+            ));
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .map_err(|_| AppErrorDto::new("database.tunnel_failed", "无法创建本地 SSH 转发端口"))?;
+        let local_address = listener
+            .local_addr()
+            .map_err(|_| AppErrorDto::new("database.tunnel_failed", "无法读取本地 SSH 转发端口"))?;
+        Ok(Self {
+            listener: Some(listener),
+            local_address,
+            remote_host: remote_host.to_owned(),
+            remote_port,
+        })
+    }
+
+    pub fn local_address(&self) -> SocketAddr {
+        self.local_address
+    }
+
+    pub async fn start(
+        mut self,
+        connection: PreparedSshAsset,
+        cancellation: CancellationToken,
+        timeout: Duration,
+    ) -> AppResult<SshTcpTunnel> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let stream = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(cancelled()),
+            result = tokio::time::timeout_at(deadline, TcpStream::connect((connection.host.trim_matches(['[', ']']), connection.port))) => result
+                .map_err(|_| timed_out())?
+                .map_err(|_| AppErrorDto::new("ssh.connect_failed", "无法连接 SSH 主机，请检查地址、端口和防火墙"))?,
+        };
+        let stream = stream
+            .into_std()
+            .map_err(|_| AppErrorDto::new("ssh.socket_failed", "无法准备 SSH 连接"))?;
+        let guard = SocketGuard(
+            stream
+                .try_clone()
+                .map_err(|_| AppErrorDto::new("ssh.socket_failed", "无法管理 SSH 连接"))?,
+        );
+        let released = Arc::new(tokio::sync::Notify::new());
+        let stream = TrackedStream {
+            stream: TcpStream::from_std(stream)
+                .map_err(|_| AppErrorDto::new("ssh.socket_failed", "无法准备 SSH 连接"))?,
+            _release: StreamRelease(released.clone()),
+        };
+        let observed = Arc::new(Mutex::new(None));
+        let fingerprint = observed.clone();
+        let expected_fingerprint = connection.host_key_fingerprint.clone();
+        let username = connection.username;
+        let authentication = connection.authentication;
+        let exchange = async {
+            let mut session = client::connect_stream(
+                Arc::new(client::Config {
+                    inactivity_timeout: None,
+                    keepalive_interval: Some(Duration::from_secs(30)),
+                    keepalive_max: 3,
+                    window_size: 1024 * 1024,
+                    maximum_packet_size: 32768,
+                    channel_buffer_size: 8,
+                    nodelay: true,
+                    ..Default::default()
+                }),
+                stream,
+                HostVerifier {
+                    expected: Some(expected_fingerprint.clone()),
+                    observed,
+                },
+            )
+            .await
+            .map_err(|_| {
+                if fingerprint
+                    .lock()
+                    .as_ref()
+                    .is_some_and(|actual| actual != &expected_fingerprint)
+                {
+                    AppErrorDto::new(
+                        "ssh.host_key_changed",
+                        "服务器主机指纹与已确认值不一致，连接已阻止",
+                    )
+                } else {
+                    AppErrorDto::new(
+                        "ssh.handshake_failed",
+                        "SSH 握手失败，请确认服务和算法兼容性",
+                    )
+                }
+            })?;
+            let authenticated = match authentication {
+                PreparedAuthentication::None => session.authenticate_none(&username).await,
+                PreparedAuthentication::Password(password) => {
+                    session
+                        .authenticate_password(&username, password.as_str())
+                        .await
+                }
+                PreparedAuthentication::PrivateKey(key) => {
+                    let hash = session
+                        .best_supported_rsa_hash()
+                        .await
+                        .map_err(|_| {
+                            AppErrorDto::new("ssh.authentication_failed", "无法协商私钥签名算法")
+                        })?
+                        .flatten();
+                    session
+                        .authenticate_publickey(&username, PrivateKeyWithHashAlg::new(key, hash))
+                        .await
+                }
+            }
+            .map_err(|_| {
+                AppErrorDto::new(
+                    "ssh.authentication_failed",
+                    "SSH 认证失败，请检查用户名与凭据",
+                )
+            })?;
+            if !authenticated.success() {
+                return Err(AppErrorDto::new(
+                    "ssh.authentication_rejected",
+                    "服务器拒绝 SSH 认证，请检查用户名、密码或私钥",
+                ));
+            }
+            Ok(session)
+        };
+        let session = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => Err(cancelled()),
+            result = tokio::time::timeout_at(deadline, exchange) => result
+                .unwrap_or_else(|_| Err(timed_out())),
+        };
+        let session = match session {
+            Ok(session) => Arc::new(session),
+            Err(error) => {
+                drop(guard);
+                tokio::time::timeout(CLEANUP_TIMEOUT, released.notified())
+                    .await
+                    .map_err(|_| {
+                        AppErrorDto::new("ssh.cleanup_failed", "SSH 隧道连接未能及时释放")
+                    })?;
+                return Err(error);
+            }
+        };
+        let listener = self
+            .listener
+            .take()
+            .ok_or_else(|| AppErrorDto::new("database.tunnel_failed", "SSH 转发监听器状态无效"))?;
+        let remote_host = self.remote_host;
+        let remote_port = self.remote_port;
+        let worker_cancellation = cancellation.clone();
+        let task = tokio::spawn(async move {
+            let result = forward_database_tcp(
+                listener,
+                session.clone(),
+                remote_host,
+                remote_port,
+                worker_cancellation,
+            )
+            .await;
+            let _ = session
+                .disconnect(russh::Disconnect::ByApplication, "Tunnel closed", "en")
+                .await;
+            drop(session);
+            drop(guard);
+            tokio::time::timeout(CLEANUP_TIMEOUT, released.notified())
+                .await
+                .map_err(|_| AppErrorDto::new("ssh.cleanup_failed", "SSH 隧道连接未能及时释放"))?;
+            result
+        });
+        Ok(SshTcpTunnel {
+            cancellation,
+            task: Some(task),
+        })
+    }
+}
+
+impl SshTcpTunnel {
+    pub async fn wait(&mut self) -> AppResult<()> {
+        let Some(task) = self.task.as_mut() else {
+            return Ok(());
+        };
+        let result = task
+            .await
+            .map_err(|_| AppErrorDto::new("database.tunnel_failed", "SSH 转发任务意外退出"))?;
+        self.task = None;
+        result
+    }
+
+    pub async fn close(mut self) -> AppResult<()> {
+        self.cancellation.cancel();
+        self.wait().await
+    }
+}
+
+impl Drop for SshTcpTunnel {
+    fn drop(&mut self) {
+        self.cancellation.cancel();
+    }
+}
+
+async fn forward_database_tcp(
+    listener: TcpListener,
+    session: Arc<client::Handle<HostVerifier>>,
+    remote_host: String,
+    remote_port: u16,
+    cancellation: CancellationToken,
+) -> AppResult<()> {
+    let mut streams = JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => break,
+            Some(_) = streams.join_next(), if !streams.is_empty() => {},
+            accepted = listener.accept() => {
+                let (mut local, origin) = accepted.map_err(|_| AppErrorDto::new("database.tunnel_failed", "本地 SSH 转发端口异常"))?;
+                if streams.len() >= 4 {
+                    drop(local);
+                    continue;
+                }
+                let session = session.clone();
+                let remote_host = remote_host.clone();
+                streams.spawn(async move {
+                    let channel = session
+                        .channel_open_direct_tcpip(
+                            remote_host,
+                            u32::from(remote_port),
+                            origin.ip().to_string(),
+                            u32::from(origin.port()),
+                        )
+                        .await
+                        .map_err(|_| AppErrorDto::new("database.tunnel_failed", "SSH 服务器拒绝数据库转发"))?;
+                    let mut channel = channel.into_stream();
+                    tokio::io::copy_bidirectional(&mut local, &mut channel)
+                        .await
+                        .map(|_| ())
+                        .map_err(|_| AppErrorDto::new("database.tunnel_failed", "SSH 数据转发中断"))
+                });
+            }
+        }
+    }
+    streams.abort_all();
+    while streams.join_next().await.is_some() {}
+    Ok(())
 }
 
 pub enum SshShellEvent {
@@ -3991,6 +4260,41 @@ ps() {
             Ok(())
         }
     }
+    struct TcpForwardServer {
+        target: SocketAddr,
+    }
+    impl server::Handler for TcpForwardServer {
+        type Error = russh::Error;
+
+        async fn auth_none(&mut self, user: &str) -> Result<server::Auth, Self::Error> {
+            Ok(if user == "tester" {
+                server::Auth::Accept
+            } else {
+                server::Auth::reject()
+            })
+        }
+
+        async fn channel_open_direct_tcpip(
+            &mut self,
+            channel: russh::Channel<server::Msg>,
+            _host_to_connect: &str,
+            _port_to_connect: u32,
+            _originator_address: &str,
+            _originator_port: u32,
+            reply: server::ChannelOpenHandle,
+            _session: &mut server::Session,
+        ) -> Result<(), Self::Error> {
+            let Ok(mut target) = TcpStream::connect(self.target).await else {
+                return Ok(());
+            };
+            reply.accept().await;
+            tokio::spawn(async move {
+                let mut channel = channel.into_stream();
+                let _ = tokio::io::copy_bidirectional(&mut target, &mut channel).await;
+            });
+            Ok(())
+        }
+    }
     async fn run_case(
         auth: PreparedAuthentication,
         trusted: Option<bool>,
@@ -4060,6 +4364,166 @@ ps() {
                 .unwrap(),
             ConnectionTestResult::Connected { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn database_tcp_tunnel_forwards_data_and_releases_listener_and_ssh_session() {
+        let echo_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_address = echo_listener.local_addr().unwrap();
+        let echo_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = echo_listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buffer = [0; 4096];
+                    loop {
+                        let Ok(size) = stream.read(&mut buffer).await else {
+                            break;
+                        };
+                        if size == 0 || stream.write_all(&buffer[..size]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let host_key = key(45);
+        let fingerprint = host_key
+            .public_key()
+            .fingerprint(HashAlg::Sha256)
+            .to_string();
+        let ssh_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ssh_address = ssh_listener.local_addr().unwrap();
+        let ssh_task = tokio::spawn(async move {
+            let (stream, _) = ssh_listener.accept().await.unwrap();
+            let config = server::Config {
+                keys: vec![host_key],
+                auth_rejection_time: Duration::ZERO,
+                auth_rejection_time_initial: Some(Duration::ZERO),
+                inactivity_timeout: Some(Duration::from_secs(5)),
+                ..Default::default()
+            };
+            if let Ok(session) = server::run_stream(
+                Arc::new(config),
+                stream,
+                TcpForwardServer {
+                    target: echo_address,
+                },
+            )
+            .await
+            {
+                let _ = session.await;
+            }
+        });
+        let listener = SshTcpTunnelListener::bind("127.0.0.1", echo_address.port())
+            .await
+            .unwrap();
+        let local_address = listener.local_address();
+        let tunnel = listener
+            .start(
+                PreparedSshAsset {
+                    host: "127.0.0.1".into(),
+                    port: ssh_address.port(),
+                    username: "tester".into(),
+                    host_key_fingerprint: fingerprint,
+                    authentication: PreparedAuthentication::None,
+                },
+                CancellationToken::new(),
+                Duration::from_secs(3),
+            )
+            .await
+            .unwrap();
+        let mut client = TcpStream::connect(local_address).await.unwrap();
+        client.write_all(b"database-packet").await.unwrap();
+        let mut response = [0; 15];
+        tokio::time::timeout(Duration::from_secs(2), client.read_exact(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&response, b"database-packet");
+        drop(client);
+        tunnel.close().await.unwrap();
+        assert!(TcpStream::connect(local_address).await.is_err());
+        tokio::time::timeout(Duration::from_secs(2), ssh_task)
+            .await
+            .unwrap()
+            .unwrap();
+        echo_task.abort();
+        let _ = echo_task.await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated MYSQL_TEST_PORT from the P8 MySQL fixture"]
+    async fn database_tcp_tunnel_runs_a_real_mysql_query_and_releases_all_sessions() {
+        use sqlx::{ConnectOptions, Connection};
+
+        let mysql_port = std::env::var("MYSQL_TEST_PORT")
+            .expect("isolated P8 fixture")
+            .parse::<u16>()
+            .expect("fixture port");
+        let target = SocketAddr::from(([127, 0, 0, 1], mysql_port));
+        let host_key = key(46);
+        let fingerprint = host_key
+            .public_key()
+            .fingerprint(HashAlg::Sha256)
+            .to_string();
+        let ssh_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ssh_address = ssh_listener.local_addr().unwrap();
+        let ssh_task = tokio::spawn(async move {
+            let (stream, _) = ssh_listener.accept().await.unwrap();
+            let config = server::Config {
+                keys: vec![host_key],
+                auth_rejection_time: Duration::ZERO,
+                auth_rejection_time_initial: Some(Duration::ZERO),
+                inactivity_timeout: Some(Duration::from_secs(10)),
+                ..Default::default()
+            };
+            if let Ok(session) =
+                server::run_stream(Arc::new(config), stream, TcpForwardServer { target }).await
+            {
+                let _ = session.await;
+            }
+        });
+        let listener = SshTcpTunnelListener::bind("127.0.0.1", mysql_port)
+            .await
+            .unwrap();
+        let local_address = listener.local_address();
+        let tunnel = listener
+            .start(
+                PreparedSshAsset {
+                    host: "127.0.0.1".into(),
+                    port: ssh_address.port(),
+                    username: "tester".into(),
+                    host_key_fingerprint: fingerprint,
+                    authentication: PreparedAuthentication::None,
+                },
+                CancellationToken::new(),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        let options = sqlx::mysql::MySqlConnectOptions::new()
+            .host("127.0.0.1")
+            .port(local_address.port())
+            .username("toolbox_p8_reader")
+            .ssl_mode(sqlx::mysql::MySqlSslMode::Disabled)
+            .disable_statement_logging();
+        let mut connection = sqlx::mysql::MySqlConnection::connect_with(&options)
+            .await
+            .unwrap();
+        let result = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = 'toolbox_p8'",
+        )
+        .fetch_one(&mut connection)
+        .await;
+        let _ = sqlx::Connection::close(connection).await;
+        tunnel.close().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), ssh_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.unwrap(), 1);
     }
     #[tokio::test]
     async fn ssh_real_private_key_signature_is_verified() {

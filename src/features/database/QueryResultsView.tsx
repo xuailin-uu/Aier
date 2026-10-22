@@ -1,20 +1,29 @@
 import { useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Dialog, Tabs } from "radix-ui";
+import { Tabs } from "radix-ui";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
-import { databaseValueText, type QueryResult, type QueryResultSet } from "./query-results";
+import { databaseValueText, isNullDatabaseValue, type QueryResult, type QueryResultSet } from "./query-results";
 
 export function QueryResultsView({ result }: { result: QueryResult | undefined }) {
   const [selected, setSelected] = useState("0");
-  const [preview, setPreview] = useState<string | null>(null);
-  const active = result?.sets[Number(selected)];
+  const value = selected === "messages" || result?.sets[Number(selected)] ? selected : result?.sets.length ? "0" : "messages";
+  const active = result?.sets[Number(value)];
   return <div className="database-results">
-    <p className="database-results__message" role={result?.summary?.error ? "alert" : "status"}>{result?.message ?? "运行后在此查看结果。"}{result?.summary?.truncated ? " · 结果已截断" : ""}</p>
-    <Tabs.Root value={selected} onValueChange={setSelected} className="database-results__tabs"><Tabs.List aria-label="结果集" className="database-results__list">{result?.sets.map((set, index) => <Tabs.Trigger key={index} value={String(index)}>结果 {index + 1} · {set.rows.length} 行{set.affectedRows !== "0" ? ` · 影响 ${set.affectedRows}` : ""}</Tabs.Trigger>)}</Tabs.List>{active && <Tabs.Content value={selected} className="database-results__panel"><ResultTable result={active} onPreview={setPreview} /></Tabs.Content>}</Tabs.Root>
-    <Dialog.Root open={preview !== null} onOpenChange={(open) => { if (!open) setPreview(null); }}><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content database-value-dialog"><Dialog.Title className="dialog-title">只读值预览</Dialog.Title><Dialog.Description className="dialog-description">保留原始数值或类型表示；带截断标记的内容不代表完整值。</Dialog.Description><textarea aria-label="查询值" readOnly value={preview ?? ""} /><div className="dialog-actions"><Dialog.Close asChild><button className="button button--secondary">关闭</button></Dialog.Close></div></Dialog.Content></Dialog.Portal></Dialog.Root>
+    <Tabs.Root value={value} onValueChange={setSelected} className="database-results__tabs">
+      <div className="database-results__header">
+        <Tabs.List aria-label="查询结果与消息" className="database-results__list">
+          {result?.sets.map((set, index) => <Tabs.Trigger key={index} value={String(index)}>结果 {index + 1} · {set.rows.length} 行</Tabs.Trigger>)}
+          <Tabs.Trigger value="messages">消息{result?.summary?.error ? " · 失败" : ""}</Tabs.Trigger>
+        </Tabs.List>
+        <span className="database-results__summary" role="status" title={result?.message}>{result?.busy ? "执行中…" : result?.summary ? `${result.summary.rows} 行 · ${result.summary.elapsedMs} ms · ${result.summary.statementsCompleted} 条` : ""}</span>
+      </div>
+      {active && <Tabs.Content value={value} className="database-results__panel"><ResultTable result={active} /></Tabs.Content>}
+      <Tabs.Content value="messages" className="database-results__panel database-results__messages"><pre>{result?.message ?? ""}{result?.summary?.truncated ? "\n结果已截断" : ""}</pre></Tabs.Content>
+    </Tabs.Root>
   </div>;
 }
-function ResultTable({ result, onPreview }: { result: QueryResultSet; onPreview: (value: string) => void }) {
+
+function ResultTable({ result }: { result: QueryResultSet }) {
   const scroll = useRef<HTMLDivElement>(null);
   const virtual = useVirtualizer({ count: result.rows.length, getScrollElement: () => scroll.current, estimateSize: () => 32, overscan: 6 });
   const items = virtual.getVirtualItems();
@@ -22,7 +31,7 @@ function ResultTable({ result, onPreview }: { result: QueryResultSet; onPreview:
   const bottom = items.length ? virtual.getTotalSize() - (items.at(-1)?.end ?? 0) : 0;
   return <div ref={scroll} className="database-results__scroll"><Table style={{ width: Math.max(result.columns.length * 200, 400) }}><TableHeader><TableRow>{result.columns.map((column, index) => <TableHead key={index}>{column.name}<small>{column.nativeType}</small></TableHead>)}</TableRow></TableHeader><TableBody>
     {top > 0 && <TableRow aria-hidden="true"><TableCell colSpan={result.columns.length} style={{ height: top, padding: 0 }} /></TableRow>}
-    {items.map(({ index }) => <TableRow key={index}>{(result.rows[index] ?? []).map((value, column) => { const text = databaseValueText(value); return <TableCell key={column}><button className="database-results__cell" data-null={value.type === "null" || undefined} aria-label={`第 ${index + 1} 行 ${(result.columns[column]?.name ?? String(column + 1))}，查看完整预览`} onClick={() => onPreview(text)}>{text.slice(0, 300)}{text.length > 300 ? "…" : ""}</button></TableCell>; })}</TableRow>)}
+    {items.map(({ index }) => <TableRow key={index}>{(result.rows[index] ?? []).map((value, column) => { const text = databaseValueText(value); return <TableCell key={column}><span className="database-results__cell" data-null={isNullDatabaseValue(value) || undefined} title={text}>{text.slice(0, 300)}{text.length > 300 ? "…" : ""}</span></TableCell>; })}</TableRow>)}
     {bottom > 0 && <TableRow aria-hidden="true"><TableCell colSpan={result.columns.length} style={{ height: bottom, padding: 0 }} /></TableRow>}
     {result.rows.length === 0 && <TableRow><TableCell colSpan={Math.max(result.columns.length, 1)}>没有结果行。</TableCell></TableRow>}
   </TableBody></Table></div>;

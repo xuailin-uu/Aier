@@ -40,6 +40,8 @@ import {
 import { shellLabel } from "./workspace-model";
 
 type TerminalPaneProps = {
+  databaseConnectionId?: string;
+  database?: string | null;
   pane: TerminalPaneSnapshot;
   active: boolean;
   visible: boolean;
@@ -94,6 +96,8 @@ function ensureTerminalFontLoaded(): Promise<void> {
 }
 
 export const TerminalPane = memo(function TerminalPane({
+  databaseConnectionId,
+  database,
   pane,
   active,
   visible,
@@ -214,12 +218,12 @@ export const TerminalPane = memo(function TerminalPane({
 
   const recordCommand = useCallback(
     (command: string | null) => {
-      if (!command) return;
+      if (!command || databaseConnectionId) return;
       void commandData(commands.recordTerminalCommand({ shellKind: pane.shellKind, command }))
         .then(() => queryClient.invalidateQueries({ queryKey: ["recent-terminal-commands"] }))
         .catch(() => undefined);
     },
-    [pane.shellKind, queryClient],
+    [pane.shellKind, queryClient, databaseConnectionId],
   );
 
   const handleStreamEvent = useCallback(
@@ -330,6 +334,7 @@ export const TerminalPane = memo(function TerminalPane({
         const result = await commandData(
           commands.startTerminalSession(
             {
+              ...(databaseConnectionId ? { databaseConnectionId, databaseCliDatabase: database ?? null } : {}),
               paneId: pane.id,
               shellKind: pane.shellKind,
               startingDirectory: pane.lastKnownCwd,
@@ -399,7 +404,7 @@ export const TerminalPane = memo(function TerminalPane({
     };
     // Pane identity and shell are immutable; cwd updates must not recreate the PTY.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fontReady, pane.id, pane.shellKind, pane.terminalAssetId]);
+  }, [fontReady, pane.id, pane.shellKind, pane.terminalAssetId, databaseConnectionId, database]);
 
   useEffect(() => {
     runtimeRef.current?.setVisible(visible);
@@ -486,13 +491,13 @@ export const TerminalPane = memo(function TerminalPane({
   return (
     <section
       className={paneClasses}
-      aria-label={`${pane.terminalAssetId ? "SSH" : shellLabel(pane.shellKind)} 终端窗格`}
+      aria-label={`${databaseConnectionId ? "数据库命令行" : pane.terminalAssetId ? "SSH" : shellLabel(pane.shellKind)} 终端窗格`}
       onMouseDown={onActivate}
       onDragOver={(event) => { if (!pane.terminalAssetId) event.preventDefault(); }}
       onDrop={onDrop}
     >
       <div className="terminal-pane__surface">
-        {active && (
+        {active && !databaseConnectionId && (
           <div className="terminal-pane__history-float">
             <HoverCard.Root
               open={historyOpen}

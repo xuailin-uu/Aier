@@ -7,6 +7,11 @@ pub mod infrastructure;
 pub mod modules;
 pub mod tasks;
 
+/// Pick the provider already used by russh before TLS clients are created.
+pub fn install_rustls_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 #[cfg(feature = "binding-export")]
 use std::path::Path;
 
@@ -69,12 +74,19 @@ use commands::knowledge::{
     update_knowledge_base, upload_knowledge_document,
 };
 use commands::managed_databases::{
-    ack_database_query, browse_database_table, cancel_database_connection_test,
-    cancel_database_query, close_database_connection, close_database_session, connect_database,
+    ack_database_query, aggregate_mongo_documents, browse_database_table,
+    cancel_database_connection_test, cancel_database_file_task, cancel_database_query,
+    close_database_connection, close_database_session, connect_database,
     control_database_transaction, copy_database_connection, delete_database_connection,
+    execute_database_operation, execute_database_table_operation, execute_redis_command,
     get_database_session_status, list_connection_databases, list_database_connections,
-    load_database_objects, open_database_session, preview_database_cell, save_database_connection,
-    save_database_table, start_database_query, test_database_connection,
+    list_mongo_collections, list_mongo_documents, list_mongo_indexes, list_redis_keys,
+    load_database_objects, load_database_operation_options, load_database_table_schema,
+    mutate_mongo_collection, mutate_mongo_document, mutate_mongo_index, open_database_session,
+    pick_sqlite_file, preview_database_cell, preview_database_operation,
+    preview_database_table_operation, probe_database_ssh, reveal_database_password,
+    save_database_connection, save_database_table, start_database_export, start_database_query,
+    start_database_script, test_database_connection,
 };
 use commands::mcp_market::{
     authenticate_mcp_market, cancel_mcp_market, fetch_all_mcp_market,
@@ -161,10 +173,19 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             get_database_session_status::<CommandMetadataRuntime>,
             control_database_transaction::<CommandMetadataRuntime>,
             load_database_objects::<CommandMetadataRuntime>,
+            load_database_operation_options::<CommandMetadataRuntime>,
+            preview_database_operation::<CommandMetadataRuntime>,
+            execute_database_operation::<CommandMetadataRuntime>,
+            load_database_table_schema::<CommandMetadataRuntime>,
+            preview_database_table_operation::<CommandMetadataRuntime>,
+            execute_database_table_operation::<CommandMetadataRuntime>,
             open_database_session::<CommandMetadataRuntime>,
             start_database_query::<CommandMetadataRuntime>,
+            start_database_script::<CommandMetadataRuntime>,
+            start_database_export::<CommandMetadataRuntime>,
             ack_database_query::<CommandMetadataRuntime>,
             cancel_database_query::<CommandMetadataRuntime>,
+            cancel_database_file_task::<CommandMetadataRuntime>,
             close_database_session::<CommandMetadataRuntime>,
             list_database_connections,
             save_database_connection::<CommandMetadataRuntime>,
@@ -174,7 +195,19 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             close_database_connection::<CommandMetadataRuntime>,
             list_connection_databases::<CommandMetadataRuntime>,
             test_database_connection::<CommandMetadataRuntime>,
+            reveal_database_password::<CommandMetadataRuntime>,
+            probe_database_ssh::<CommandMetadataRuntime>,
+            pick_sqlite_file::<CommandMetadataRuntime>,
             cancel_database_connection_test::<CommandMetadataRuntime>,
+            list_redis_keys::<CommandMetadataRuntime>,
+            execute_redis_command::<CommandMetadataRuntime>,
+            list_mongo_collections::<CommandMetadataRuntime>,
+            mutate_mongo_collection::<CommandMetadataRuntime>,
+            list_mongo_documents::<CommandMetadataRuntime>,
+            aggregate_mongo_documents::<CommandMetadataRuntime>,
+            mutate_mongo_document::<CommandMetadataRuntime>,
+            list_mongo_indexes::<CommandMetadataRuntime>,
+            mutate_mongo_index::<CommandMetadataRuntime>,
             authenticate_mcp_market::<CommandMetadataRuntime>,
             cancel_mcp_market::<CommandMetadataRuntime>,
             fetch_all_mcp_market::<CommandMetadataRuntime>,
@@ -253,7 +286,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             mutate_ssh_private_key,
             restore_terminal_workspace,
             save_terminal_workspace,
-            start_terminal_session,
+            start_terminal_session::<CommandMetadataRuntime>,
             get_ssh_session_metrics,
             list_ssh_processes,
             stop_ssh_process,
@@ -405,6 +438,7 @@ pub fn export_bindings(path: &Path) -> Result<(), String> {
 
 #[cfg(feature = "desktop")]
 pub fn run() -> tauri::Result<()> {
+    install_rustls_crypto_provider();
     let bindings = specta_builder::<tauri::Wry>();
     let event_bindings = bindings.clone();
     let app = tauri::Builder::default()
@@ -423,6 +457,7 @@ pub fn run() -> tauri::Result<()> {
             let state = AppState::new(persistence, &app_data)?;
             state.everything.set_app_handle(app.handle().clone());
             state.quick_drafts.set_app_handle(app.handle().clone());
+            state.managed_databases.set_app_handle(app.handle().clone());
             state
                 .knowledge_documents
                 .set_app_handle(app.handle().clone());

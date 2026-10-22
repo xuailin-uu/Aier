@@ -247,7 +247,9 @@ impl RawTable {
             None
         };
         Ok(DatabaseTableDefinition {
+            total_rows: None,
             database,
+            schema: None,
             table,
             engine,
             schema_hash,

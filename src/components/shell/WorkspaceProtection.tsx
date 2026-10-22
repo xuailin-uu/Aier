@@ -5,13 +5,14 @@ import { toast } from "sonner";
 import { commands } from "../../lib/ipc/bindings";
 import { ConfirmDialog } from "../ui";
 
-type Protection = { description: string; discard: () => void | Promise<void> };
+type ProtectionReason = "navigate" | "close";
+type Protection = { description: string; discard: () => void | Promise<void>; preserveOnNavigate?: boolean };
 type Entry = { owner: symbol; current: () => Protection | null };
 type Pending = { descriptions: string[]; discard: Array<() => void | Promise<void>>; action: () => void | Promise<void>; resolve: (allowed: boolean) => void };
 type Context = {
   register: (path: string, current: () => Protection | null) => () => void;
-  wouldBlock: (paths: readonly string[]) => boolean;
-  request: (paths: readonly string[], action: () => void | Promise<void>) => Promise<boolean>;
+  wouldBlock: (paths: readonly string[], reason?: ProtectionReason) => boolean;
+  request: (paths: readonly string[], action: () => void | Promise<void>, reason?: ProtectionReason) => Promise<boolean>;
   paths: () => string[];
   closeReady: boolean;
 };
@@ -31,10 +32,10 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
     return () => { if (entries.current.get(path)?.owner === owner) entries.current.delete(path); };
   },[]);
   const paths = useCallback(() => [...entries.current.keys()],[]);
-  const wouldBlock = useCallback((targets: readonly string[]) => targets.some((path) => entries.current.get(path)?.current() !== null && entries.current.get(path)?.current() !== undefined),[]);
-  const request = useCallback(async (targets: readonly string[], action: () => void | Promise<void>) => {
+  const wouldBlock = useCallback((targets: readonly string[], reason: ProtectionReason = "close") => targets.some((path) => { const protection = entries.current.get(path)?.current(); return !!protection && (reason !== "navigate" || !protection.preserveOnNavigate); }),[]);
+  const request = useCallback(async (targets: readonly string[], action: () => void | Promise<void>, reason: ProtectionReason = "close") => {
     if (prompt.current) return false;
-    const protections = [...new Set(targets)].map((path) => entries.current.get(path)?.current()).filter((value): value is Protection => !!value);
+    const protections = [...new Set(targets)].map((path) => entries.current.get(path)?.current()).filter((value): value is Protection => !!value && (reason !== "navigate" || !value.preserveOnNavigate));
     if (protections.length === 0) { await action(); return true; }
     return new Promise<boolean>((resolve) => {
       const value = { descriptions: protections.map((entry) => entry.description), discard: protections.map((entry) => entry.discard), action, resolve };

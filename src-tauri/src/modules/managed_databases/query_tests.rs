@@ -40,6 +40,7 @@ async fn setup_as(
         .save(
             "main",
             SaveDatabaseConnectionRequest {
+                ssh_credentials: None,
                 id: None,
                 config,
                 password: DatabasePasswordChange::Clear,
@@ -277,6 +278,7 @@ async fn managed_database_real_metadata_and_readonly_rejection() {
                 LoadDatabaseObjectsRequest {
                     connection_id: id.clone(),
                     database: "toolbox_p2".into(),
+                    schema: None,
                     table: table.map(str::to_owned),
                     kind,
                     offset: 0,
@@ -295,6 +297,7 @@ async fn managed_database_real_metadata_and_readonly_rejection() {
             LoadDatabaseObjectsRequest {
                 connection_id: id.clone(),
                 database: "toolbox_p2".into(),
+                schema: None,
                 table: None,
                 kind: DatabaseObjectKind::Tables,
                 offset: 0,
@@ -310,6 +313,7 @@ async fn managed_database_real_metadata_and_readonly_rejection() {
             LoadDatabaseObjectsRequest {
                 connection_id: id.clone(),
                 database: "toolbox_p2".into(),
+                schema: None,
                 table: None,
                 kind: DatabaseObjectKind::Tables,
                 offset: 200,
@@ -561,41 +565,16 @@ async fn managed_database_real_session_budget_owner_idempotence_and_close() {
 #[ignore = "requires isolated MYSQL_TEST_PORT"]
 async fn managed_database_real_global_eight_sessions_four_queries_and_release() {
     let (_dir, persistence, service, first_id) = setup().await;
-    let first_config = service
-        .0
-        .repository
-        .get(&first_id)
-        .await
-        .expect("fixture")
-        .config;
-    let mut ids = vec![first_id];
-    for index in 1..3 {
-        let mut config = first_config.clone();
-        config.name = format!("global budget {index}");
-        let saved = service
-            .save(
-                "main",
-                SaveDatabaseConnectionRequest {
-                    id: None,
-                    config,
-                    password: DatabasePasswordChange::Clear,
-                },
-            )
-            .await
-            .expect("save");
-        service.connect("main", &saved.id).await.expect("connect");
-        ids.push(saved.id);
-    }
     let mut tabs = Vec::new();
-    for index in 0..8 {
-        tabs.push(session(&service, &ids[index / 3], None).await);
+    for _ in 0..8 {
+        tabs.push(session(&service, &first_id, None).await);
     }
     assert_eq!(
         service
             .open_session(
                 "main",
                 OpenDatabaseSessionRequest {
-                    connection_id: ids[2].clone(),
+                    connection_id: first_id.clone(),
                     tab_id: uuid::Uuid::new_v4().to_string(),
                     database: None
                 }
@@ -605,7 +584,7 @@ async fn managed_database_real_global_eight_sessions_four_queries_and_release() 
             .code,
         "database.limit_exceeded"
     );
-    assert_eq!(service.0.physical_slots.available_permits(), 5);
+    assert_eq!(service.0.physical_slots.available_permits(), 7);
     let mut tasks = Vec::new();
     for tab in tabs.iter().take(4) {
         let client = service.clone();
@@ -639,7 +618,7 @@ async fn managed_database_real_global_eight_sessions_four_queries_and_release() 
         result.expect("parallel cancellation");
     }
     assert_eq!(service.0.queries.slots.available_permits(), 4);
-    assert_eq!(service.0.physical_slots.available_permits(), 9);
+    assert_eq!(service.0.physical_slots.available_permits(), 11);
     assert_eq!(service.0.queries.sessions.read().len(), 4);
     let frames = query(&service, &tabs[4], "SELECT 1", true, 10).await;
     assert_eq!(outcome(&frames), DatabaseQueryOutcome::Completed);

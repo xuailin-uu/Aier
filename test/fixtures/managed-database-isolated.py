@@ -1,5 +1,6 @@
 """Task-owned, loopback-only disposable MySQL fixture. No production URLs accepted."""
 import argparse
+import base64
 import json
 import os
 import secrets
@@ -63,7 +64,7 @@ INSERT IGNORE INTO toolbox_p4.temporal_key VALUES('2024-02-29 01:02:03.000000','
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--phase", choices=["2", "3", "4"], default="2")
+    parser.add_argument("--phase", choices=["2", "3", "4", "5", "6", "7", "8"], default="2")
     parser.add_argument("--mysql-version", choices=["8.4", "8.0"], default="8.4")
     parser.add_argument("--keep", action="store_true", help="Keep the task-owned container for native window acceptance")
     parser.add_argument("--cleanup", action="store_true", help="Remove only the selected, label-verified fixture and anonymous volumes")
@@ -76,6 +77,18 @@ def main():
     if options.phase == "4":
         name = "tools-desktop-db-p4" + ("-80" if options.mysql_version == "8.0" else "")
         port = 23322 if options.mysql_version == "8.4" else 23323
+    if options.phase == "5":
+        name = "tools-desktop-db-p5" + ("-80" if options.mysql_version == "8.0" else "")
+        port = 23324 if options.mysql_version == "8.4" else 23325
+    if options.phase == "6":
+        name = "tools-desktop-db-p6" + ("-80" if options.mysql_version == "8.0" else "")
+        port = 23326 if options.mysql_version == "8.4" else 23327
+    if options.phase == "7":
+        name = "tools-desktop-db-p7" + ("-80" if options.mysql_version == "8.0" else "")
+        port = 23328 if options.mysql_version == "8.4" else 23329
+    if options.phase == "8":
+        name = "tools-desktop-db-p8" + ("-80" if options.mysql_version == "8.0" else "")
+        port = 23330 if options.mysql_version == "8.4" else 23331
     task_label = "database-p" + options.phase
     probe = subprocess.run(["docker", "inspect", name], capture_output=True, text=True, timeout=15)
     exists = probe.returncode == 0
@@ -100,10 +113,21 @@ def main():
         else:
             raise RuntimeError("Isolated MySQL did not become ready")
         password = secrets.token_hex(24)
-        run(["docker", "exec", "-i", name, "mysql", "-uroot", "--default-character-set=utf8mb4"], input=provision_sql(password) + ("CREATE DATABASE IF NOT EXISTS toolbox_p3; CREATE USER IF NOT EXISTS 'toolbox_writer'@'%' IDENTIFIED BY ''; GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW ON toolbox_p3.* TO 'toolbox_writer'@'%'; CREATE TABLE IF NOT EXISTS toolbox_p3.transaction_values(id INT PRIMARY KEY, value INT NOT NULL) ENGINE=InnoDB;" if options.phase in {"3", "4"} else "") + (table_edit_sql() if options.phase == "4" else ""), text=True, stdout=subprocess.DEVNULL, timeout=120)
+        run(["docker", "exec", "-i", name, "mysql", "-uroot", "--default-character-set=utf8mb4"], input=provision_sql(password) + ("CREATE DATABASE IF NOT EXISTS toolbox_p3; CREATE USER IF NOT EXISTS 'toolbox_writer'@'%' IDENTIFIED BY ''; GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW ON toolbox_p3.* TO 'toolbox_writer'@'%'; CREATE TABLE IF NOT EXISTS toolbox_p3.transaction_values(id INT PRIMARY KEY, value INT NOT NULL) ENGINE=InnoDB;" if options.phase in {"3", "4", "5"} else "") + (table_edit_sql() if options.phase == "4" else "") + ("GRANT ALL PRIVILEGES ON *.* TO 'toolbox_writer'@'%';" if options.phase == "5" else "") + ("CREATE DATABASE IF NOT EXISTS toolbox_p6 CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci; CREATE USER IF NOT EXISTS 'toolbox_schema_writer'@'%' IDENTIFIED BY ''; GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES ON toolbox_p6.* TO 'toolbox_schema_writer'@'%'; GRANT SELECT ON toolbox_p6.* TO 'toolbox_reader'@'%'; CREATE TABLE IF NOT EXISTS toolbox_p6.parent_values(tenant INT NOT NULL, code VARCHAR(80) NOT NULL, PRIMARY KEY(tenant,code)) ENGINE=InnoDB; INSERT IGNORE INTO toolbox_p6.parent_values VALUES(1,'parent');" if options.phase == "6" else ""), text=True, stdout=subprocess.DEVNULL, timeout=120)
+        if options.phase == "7":
+            run(["docker", "exec", "-i", name, "mysql", "-uroot", "--default-character-set=utf8mb4"], input="CREATE DATABASE IF NOT EXISTS toolbox_p7 CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci; CREATE USER IF NOT EXISTS 'toolbox_file_writer'@'%' IDENTIFIED BY ''; GRANT ALL PRIVILEGES ON toolbox_p7.* TO 'toolbox_file_writer'@'%';", text=True, stdout=subprocess.DEVNULL, timeout=30)
+        if options.phase == "8":
+            run(["docker", "exec", "-i", name, "mysql", "-uroot", "--default-character-set=utf8mb4"], input="CREATE DATABASE IF NOT EXISTS toolbox_p8 CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci; CREATE USER IF NOT EXISTS 'toolbox_p8_reader'@'%' IDENTIFIED BY ''; GRANT SELECT ON toolbox_p8.* TO 'toolbox_p8_reader'@'%';", text=True, stdout=subprocess.DEVNULL, timeout=30)
         environment = os.environ.copy()
         environment["MYSQL_TEST_PORT"] = str(port)
         environment["MYSQL_TEST_PASSWORD"] = password
+        if options.phase == "8":
+            ca_certificate = run(
+                ["docker", "exec", name, "cat", "/var/lib/mysql/ca.pem"],
+                capture_output=True,
+                timeout=10,
+            ).stdout.rstrip(b"\x00")
+            environment["MYSQL_TEST_CA_PEM_B64"] = base64.b64encode(ca_certificate).decode("ascii")
         environment["WSLENV"] = environment.get("WSLENV", "") + ":MYSQL_TEST_PORT:MYSQL_TEST_PASSWORD"
         version = run(["docker", "exec", name, "mysql", "-uroot", "-N", "-e", "SELECT VERSION()"], capture_output=True, text=True, timeout=10).stdout.strip()
         print(f"Isolated MySQL {version} ready on 127.0.0.1:{port}; credentials are process-local.", flush=True)

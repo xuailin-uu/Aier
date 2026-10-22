@@ -88,16 +88,19 @@ impl AppState {
     pub fn new(persistence: Persistence, app_data: &Path) -> AppResult<Self> {
         let tasks = TaskRegistry::default();
         let blocking_slots = Arc::new(Semaphore::new(MAX_BLOCKING_OPERATIONS));
-        let managed_databases = crate::modules::managed_databases::ManagedDatabaseService::new(
-            crate::infrastructure::managed_database_repository::ManagedDatabaseRepository::new(
-                &persistence,
+        let terminal_assets = TerminalAssetRepository::new(app_data);
+        let managed_databases =
+            crate::modules::managed_databases::ManagedDatabaseService::with_terminal_assets(
+                crate::infrastructure::managed_database_repository::ManagedDatabaseRepository::new(
+                    &persistence,
+                    blocking_slots.clone(),
+                ),
+                tasks.clone(),
                 blocking_slots.clone(),
-            ),
-            tasks.clone(),
-        );
+                terminal_assets.clone(),
+            );
         let terminal_slots = Arc::new(Semaphore::new(MAX_TERMINAL_SESSIONS));
         let terminal = TerminalService::with_session_slots(tasks.clone(), terminal_slots.clone())?;
-        let terminal_assets = TerminalAssetRepository::new(app_data);
         let terminal_connections =
             crate::modules::terminal_connections::TerminalConnectionService::with_session_slots(
                 terminal_assets.clone(),

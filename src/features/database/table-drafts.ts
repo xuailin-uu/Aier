@@ -2,7 +2,8 @@ import type { DatabaseColumnEdit, DatabaseEditValue, DatabaseRowChange, Database
 
 type Original = Pick<Extract<DatabaseRowChange, { type: "update" }>, "originalKey" | "originalHash">;
 export type TableRowIdentity = Original & { id: string };
-export type TableRowDraft = { id: string; original: Original | null; values: ReadonlyMap<string, DatabaseEditValue>; deleted: boolean };
+export type TableRowPlacement = { anchorId: string; side: "above" | "below" };
+export type TableRowDraft = { placement?: TableRowPlacement; id: string; original: Original | null; values: ReadonlyMap<string, DatabaseEditValue>; deleted: boolean };
 type Draft = { schemaHash: string; rows: Map<string, TableRowDraft>; uncertain: boolean };
 const encoder = new TextEncoder();
 const VALUE_LIMIT = 256 * 1024;
@@ -58,9 +59,9 @@ export class TableDrafts {
       return row.original === null ? { type: "insert", values } : row.deleted ? { type: "delete", ...row.original } : { type: "update", ...row.original, values };
     });
   }
-  insert(id: string, definition: DatabaseTableDefinition) {
+  insert(id: string, definition: DatabaseTableDefinition, placement?: TableRowPlacement) {
     const rowId = `new:${crypto.randomUUID()}`;
-    this.mutate(id, definition, (draft) => { draft.rows.set(rowId, { id: rowId, original: null, values: new Map(), deleted: false }); });
+    this.mutate(id, definition, (draft) => { draft.rows.set(rowId, { id: rowId, original: null, values: new Map(), deleted: false, ...(placement ? { placement } : {}) }); });
     return rowId;
   }
   set(id: string, definition: DatabaseTableDefinition, identity: TableRowIdentity | string, columnName: string, value: DatabaseEditValue, initial: DatabaseEditValue | null) {
@@ -76,7 +77,7 @@ export class TableDrafts {
       const values = new Map(prior?.values);
       if (typeof identity !== "string" && same(value, initial)) values.delete(columnName); else values.set(columnName, value);
       if (values.size === 0 && typeof identity !== "string" && !prior?.deleted) draft.rows.delete(rowId);
-      else draft.rows.set(rowId, { id: rowId, original: typeof identity === "string" ? null : { originalKey: identity.originalKey, originalHash: identity.originalHash }, values, deleted: prior?.deleted ?? false });
+      else draft.rows.set(rowId, { ...prior, id: rowId, original: typeof identity === "string" ? null : { originalKey: identity.originalKey, originalHash: identity.originalHash }, values, deleted: prior?.deleted ?? false });
     });
   }
   reset(id: string, definition: DatabaseTableDefinition, rowId: string, column: string) {
@@ -104,7 +105,7 @@ export class TableDrafts {
     const next = { schemaHash: definition.schemaHash, rows: new Map(previous?.rows), uncertain: false };
     change(next); this.entries.set(id, next);
     try {
-      if (this.entries.size > 8 || this.count() > 100) throw new Error("本页面最多保留 8 个表、合计 100 行未保存修改。");
+      if (this.count() > 100) throw new Error("本页面最多保留合计 100 行未保存修改。");
       const retained = [...this.entries].map(([key, entry]) => [key, { ...entry, rows: [...entry.rows.values()].map((row) => ({ ...row, values: [...row.values] })) }]);
       const json = JSON.stringify(retained);
       const objects = [...this.entries.values()].reduce((size, entry) => size + [...entry.rows.values()].reduce((count, row) => count + 512 + row.values.size * 128, 0), 0);

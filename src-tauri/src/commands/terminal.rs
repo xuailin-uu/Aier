@@ -1,5 +1,5 @@
-use tauri::State;
 use tauri::ipc::Channel;
+use tauri::{Runtime, State, WebviewWindow};
 
 use crate::app::AppState;
 use crate::contracts::{
@@ -39,12 +39,37 @@ pub async fn save_terminal_workspace(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn start_terminal_session(
+pub async fn start_terminal_session<R: Runtime>(
+    window: WebviewWindow<R>,
     state: State<'_, AppState>,
     request: StartTerminalSessionRequest,
     on_event: Channel<TerminalStreamEvent>,
 ) -> AppResult<StartTerminalSessionResponse> {
-    if request.terminal_asset_id.is_some() {
+    if let Some(id) = request.database_connection_id.clone() {
+        if window.label() != "main"
+            || request.terminal_asset_id.is_some()
+            || request.starting_directory.is_some()
+        {
+            return Err(crate::error::AppErrorDto::new(
+                "database.permission_denied",
+                "数据库命令行请求不合法",
+            ));
+        }
+        let program = state
+            .managed_databases
+            .prepare_cli(
+                window.label(),
+                &id,
+                request.database_cli_database.as_deref(),
+            )
+            .await?;
+        let mut request = request;
+        request.shell_kind = crate::contracts::ShellKind::Cmd;
+        state
+            .terminal
+            .start_program(request, on_event, program)
+            .await
+    } else if request.terminal_asset_id.is_some() {
         state
             .terminal_connections
             .start_terminal(request, on_event)

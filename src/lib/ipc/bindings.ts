@@ -14,10 +14,19 @@ export const commands = {
 	getDatabaseSessionStatus: (id: string) => typedError<DatabaseTransactionStatus, AppErrorDto>(__TAURI_INVOKE("get_database_session_status", { id })),
 	controlDatabaseTransaction: (request: ControlDatabaseTransactionRequest, onEvent: Channel<DatabaseQueryFrame>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("control_database_transaction", { request, onEvent })),
 	loadDatabaseObjects: (request: LoadDatabaseObjectsRequest) => typedError<DatabaseObjectPage, AppErrorDto>(__TAURI_INVOKE("load_database_objects", { request })),
+	loadDatabaseOperationOptions: (request: LoadDatabaseOperationOptionsRequest) => typedError<DatabaseOperationOptions, AppErrorDto>(__TAURI_INVOKE("load_database_operation_options", { request })),
+	previewDatabaseOperation: (request: DatabaseOperationRequest) => typedError<DatabaseOperationPreview, AppErrorDto>(__TAURI_INVOKE("preview_database_operation", { request })),
+	executeDatabaseOperation: (request: ExecuteDatabaseOperationRequest) => typedError<DatabaseOperationResult, AppErrorDto>(__TAURI_INVOKE("execute_database_operation", { request })),
+	loadDatabaseTableSchema: (request: LoadDatabaseTableSchemaRequest) => typedError<DatabaseTableSchema, AppErrorDto>(__TAURI_INVOKE("load_database_table_schema", { request })),
+	previewDatabaseTableOperation: (request: DatabaseTableOperationRequest) => typedError<DatabaseTableOperationPreview, AppErrorDto>(__TAURI_INVOKE("preview_database_table_operation", { request })),
+	executeDatabaseTableOperation: (request: ExecuteDatabaseTableOperationRequest) => typedError<DatabaseTableOperationResult, AppErrorDto>(__TAURI_INVOKE("execute_database_table_operation", { request })),
 	openDatabaseSession: (request: OpenDatabaseSessionRequest) => typedError<DatabaseSessionView, AppErrorDto>(__TAURI_INVOKE("open_database_session", { request })),
 	startDatabaseQuery: (request: StartDatabaseQueryRequest, onEvent: Channel<DatabaseQueryFrame>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("start_database_query", { request, onEvent })),
+	startDatabaseScript: (request: StartDatabaseScriptRequest, onEvent: Channel<DatabaseFileTaskFrame>) => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("start_database_script", { request, onEvent })),
+	startDatabaseExport: (request: StartDatabaseExportRequest, onEvent: Channel<DatabaseFileTaskFrame>) => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("start_database_export", { request, onEvent })),
 	ackDatabaseQuery: (taskId: string, sequence: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("ack_database_query", { taskId, sequence })),
 	cancelDatabaseQuery: (taskId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_database_query", { taskId })),
+	cancelDatabaseFileTask: (taskId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_database_file_task", { taskId })),
 	closeDatabaseSession: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("close_database_session", { id })),
 	listDatabaseConnections: () => typedError<DatabaseConnectionView[], AppErrorDto>(__TAURI_INVOKE("list_database_connections")),
 	saveDatabaseConnection: (request: SaveDatabaseConnectionRequest) => typedError<DatabaseConnectionView, AppErrorDto>(__TAURI_INVOKE("save_database_connection", { request })),
@@ -27,7 +36,23 @@ export const commands = {
 	closeDatabaseConnection: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("close_database_connection", { id })),
 	listConnectionDatabases: (id: string) => typedError<string[], AppErrorDto>(__TAURI_INVOKE("list_connection_databases", { id })),
 	testDatabaseConnection: (request: TestDatabaseConnectionRequest) => typedError<DatabaseConnectionTestResult, AppErrorDto>(__TAURI_INVOKE("test_database_connection", { request })),
+	revealDatabasePassword: (id: string) => typedError<string, AppErrorDto>(__TAURI_INVOKE("reveal_database_password", { id })),
+	probeDatabaseSsh: (request: TestDatabaseConnectionRequest) => typedError<ConnectionTestResult, AppErrorDto>(__TAURI_INVOKE("probe_database_ssh", { request })),
+	pickSqliteFile: (request: PickSqliteFileRequest) => typedError<{
+	token: string,
+	filePath: string,
+	fileName: string,
+} | null, AppErrorDto>(__TAURI_INVOKE("pick_sqlite_file", { request })),
 	cancelDatabaseConnectionTest: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_database_connection_test", { id })),
+	listRedisKeys: (request: RedisKeyPageRequest) => typedError<RedisKeyPage, AppErrorDto>(__TAURI_INVOKE("list_redis_keys", { request })),
+	executeRedisCommand: (request: RedisCommandRequest) => typedError<RedisCommandResult, AppErrorDto>(__TAURI_INVOKE("execute_redis_command", { request })),
+	listMongoCollections: (request: MongoCollectionRequest) => typedError<MongoCollectionView[], AppErrorDto>(__TAURI_INVOKE("list_mongo_collections", { request })),
+	mutateMongoCollection: (request: MongoCollectionMutationRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("mutate_mongo_collection", { request })),
+	listMongoDocuments: (request: MongoDocumentPageRequest) => typedError<MongoDocumentPage, AppErrorDto>(__TAURI_INVOKE("list_mongo_documents", { request })),
+	aggregateMongoDocuments: (request: MongoAggregateRequest) => typedError<MongoDocumentPage, AppErrorDto>(__TAURI_INVOKE("aggregate_mongo_documents", { request })),
+	mutateMongoDocument: (request: MongoDocumentMutationRequest) => typedError<MongoDocumentMutationResult, AppErrorDto>(__TAURI_INVOKE("mutate_mongo_document", { request })),
+	listMongoIndexes: (request: MongoIndexListRequest) => typedError<MongoIndexView[], AppErrorDto>(__TAURI_INVOKE("list_mongo_indexes", { request })),
+	mutateMongoIndex: (request: MongoIndexMutationRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("mutate_mongo_index", { request })),
 	authenticateMcpMarket: (ownerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("authenticate_mcp_market", { ownerId })),
 	cancelMcpMarket: (ownerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_mcp_market", { ownerId })),
 	fetchAllMcpMarket: (request: McpMarketSearchRequest) => typedError<McpMarketCollection_Serialize, AppErrorDto>(__TAURI_INVOKE("fetch_all_mcp_market", { request })),
@@ -659,8 +684,10 @@ export type BrowseDatabaseTableRequest = {
 	sessionId: string,
 	operationId: string,
 	database: string,
+	schema?: string | null,
 	table: string,
 	offset: number,
+	pageSize?: number | null,
 };
 
 export type BuiltInToolKind = "webSearch" | "webExtractor" | "codeInterpreter";
@@ -793,6 +820,12 @@ export type DatabaseConnectionConfig = {
 	schemaVersion: number,
 	name: string,
 	engine: DatabaseEngine,
+	postgresDatabase?: string | null,
+	redisDatabase?: number | null,
+	redis?: RedisConnectionOptions | null,
+	mongoDatabase?: string | null,
+	mongoAuthDatabase?: string | null,
+	mongo?: MongoConnectionOptions | null,
 	host: string,
 	port: number,
 	username: string,
@@ -800,17 +833,28 @@ export type DatabaseConnectionConfig = {
 	connectTimeoutSeconds: number,
 	autoConnect: boolean,
 	visibleDatabases: string[],
+	databaseFilterEnabled?: boolean | null,
+	ssh?: DatabaseSshConfig | null,
+	sshAssetId?: string | null,
+	tlsMode?: DatabaseTlsMode,
+	tlsCaCertificate?: string | null,
+	sqliteFileToken?: string | null,
+	sqliteFileName?: string | null,
+	sqliteReadOnly?: boolean,
 };
 
 export type DatabaseConnectionState = "disconnected" | "connecting" | "connected" | "closing" | "failed";
 
 export type DatabaseConnectionTestResult = {
 	latencyMs: number,
+	sshLatencyMs: number | null,
+	databaseLatencyMs: number,
 	databases: string[],
 };
 
 export type DatabaseConnectionView = {
 	id: string,
+	sqliteFilePath: string | null,
 	config: DatabaseConnectionConfig,
 	hasPassword: boolean,
 	state: DatabaseConnectionState,
@@ -819,18 +863,81 @@ export type DatabaseConnectionView = {
 
 export type DatabaseEditValue = { type: "null" } | { type: "scalar"; value: string } | { type: "binary"; base64: string } | { type: "default" };
 
-export type DatabaseEngine = "mySql";
+export type DatabaseEngine = "mySql" | "postgresql" | "sqlite" | "redis" | "mongoDb";
+
+export type DatabaseFileTaskFrame = {
+	taskId: string,
+	sequence: number,
+	phase: DatabaseFileTaskPhase,
+	bytesProcessed: number,
+	totalBytes: number | null,
+	statementsCompleted: number,
+	statementsTotal: number | null,
+	rowsExported: number,
+	failedLine: number | null,
+	partial: boolean,
+	terminal: boolean,
+	outcome: DatabaseFileTaskOutcome | null,
+	error: AppErrorDto | null,
+};
+
+export type DatabaseFileTaskOutcome = "completed" | "failed" | "cancelled";
+
+export type DatabaseFileTaskPhase = "validating" | "executing" | "exporting" | "completed";
+
+export type DatabaseForeignKeyAction = "RESTRICT" | "CASCADE" | "SET_NULL" | "NO_ACTION";
 
 export type DatabaseObject = {
 	name: string,
 	details: string[],
 };
 
-export type DatabaseObjectKind = "tables" | "columns" | "indexes" | "foreignKeys";
+export type DatabaseObjectKind = "schemas" | "tables" | "columns" | "indexes" | "foreignKeys";
 
 export type DatabaseObjectPage = {
+	total: number | null,
 	objects: DatabaseObject[],
 	hasMore: boolean,
+};
+
+export type DatabaseOperation = { type: "create"; database: string; characterSet: string; collation: string } | { type: "alter"; database: string; characterSet: string; collation: string } | { type: "drop"; database: string };
+
+export type DatabaseOperationImpact = {
+	tables: number,
+	views: number,
+	routines: number,
+	events: number,
+	triggers: number,
+	dataBytes: string,
+	indexBytes: string,
+	activeQueryTabs: number,
+};
+
+export type DatabaseOperationOptions = {
+	characterSets: string[],
+	collations: string[],
+	currentCharacterSet: string | null,
+	currentCollation: string | null,
+	impact: DatabaseOperationImpact | null,
+};
+
+export type DatabaseOperationPreview = {
+	confirmationToken: string,
+	sql: string,
+	target: string,
+	impact: DatabaseOperationImpact,
+	currentCharacterSet: string | null,
+	currentCollation: string | null,
+};
+
+export type DatabaseOperationRequest = {
+	connectionId: string,
+	operation: DatabaseOperation,
+};
+
+export type DatabaseOperationResult = {
+	database: string,
+	action: string,
 };
 
 export type DatabasePasswordChange = { type: "keep" } | { type: "replace"; value: string } | { type: "clear" };
@@ -860,6 +967,19 @@ export type DatabaseSessionView = {
 	database: string | null,
 };
 
+export type DatabaseSshAuthentication = "password" | "privateKey";
+
+export type DatabaseSshConfig = {
+	host: string,
+	port: number,
+	username: string,
+	authentication: DatabaseSshAuthentication,
+	savePassword: boolean,
+	hostKeyFingerprint: string | null,
+};
+
+export type DatabaseSshCredentials = { type: "password"; password: string } | { type: "privateKey"; privateKey: string; passphrase: string | null };
+
 export type DatabaseTableColumn = {
 	name: string,
 	dataType: string,
@@ -878,8 +998,30 @@ export type DatabaseTableColumn = {
 	editable: boolean,
 };
 
+export type DatabaseTableColumnDesign = {
+	/**  Set when editing an existing column. The backend validates it against the current schema. */
+	sourceName: string | null,
+	name: string,
+	dataType: string,
+	enumValues: string[],
+	length: number | null,
+	scale: number | null,
+	unsigned: boolean,
+	nullable: boolean,
+	autoIncrement: boolean,
+	primaryKeyOrder: number | null,
+	default: DatabaseTableDefault,
+	comment: string,
+	generatedExpression: string | null,
+	generatedStored: boolean,
+};
+
+export type DatabaseTableDefault = { type: "preserve" } | { type: "none" } | { type: "null" } | { type: "literal"; value: string } | { type: "currentTimestamp"; precision: number | null };
+
 export type DatabaseTableDefinition = {
+	totalRows: string | null,
 	database: string,
+	schema: string | null,
 	table: string,
 	engine: string | null,
 	schemaHash: string,
@@ -889,12 +1031,84 @@ export type DatabaseTableDefinition = {
 	readOnlyReason: string | null,
 };
 
+export type DatabaseTableDesign = {
+	engine: string,
+	characterSet: string,
+	collation: string,
+	comment: string,
+	columns: DatabaseTableColumnDesign[],
+	indexes: DatabaseTableIndexDesign[],
+	foreignKeys: DatabaseTableForeignKeyDesign[],
+};
+
+export type DatabaseTableForeignKeyDesign = {
+	name: string,
+	columns: string[],
+	referencedDatabase: string,
+	referencedSchema?: string | null,
+	referencedTable: string,
+	referencedColumns: string[],
+	onDelete: DatabaseForeignKeyAction,
+	onUpdate: DatabaseForeignKeyAction,
+};
+
+export type DatabaseTableIndexColumn = {
+	column: string,
+	prefixLength: number | null,
+};
+
+export type DatabaseTableIndexDesign = {
+	name: string,
+	kind: DatabaseTableIndexKind,
+	method: string,
+	columns: DatabaseTableIndexColumn[],
+	comment: string,
+};
+
+export type DatabaseTableIndexKind = "normal" | "unique" | "fullText" | "spatial";
+
+export type DatabaseTableOperation = { type: "create"; database: string; table: string; design: DatabaseTableDesign } | { type: "alter"; database: string; table: string; expectedSchemaHash: string; design: DatabaseTableDesign } | { type: "drop"; database: string; table: string; expectedSchemaHash: string } | { type: "rename"; database: string; table: string; newTable: string; expectedSchemaHash: string } | { type: "copy"; database: string; sourceTable: string; targetTable: string; expectedSchemaHash: string; copyData: boolean };
+
+export type DatabaseTableOperationPreview = {
+	confirmationToken: string,
+	database: string,
+	table: string,
+	sql: string[],
+	impact: string,
+	copyData: boolean,
+};
+
+export type DatabaseTableOperationRequest = {
+	connectionId: string,
+	schema?: string | null,
+	operation: DatabaseTableOperation,
+};
+
+export type DatabaseTableOperationResult = {
+	database: string,
+	table: string,
+	action: string,
+	complete: boolean,
+	copiedRows: string | null,
+	warning: string | null,
+};
+
 export type DatabaseTableSaveResult = {
 	inserted: number,
 	updated: number,
 	deleted: number,
 	committed: boolean,
 };
+
+export type DatabaseTableSchema = {
+	database: string,
+	schema: string | null,
+	table: string,
+	schemaHash: string,
+	design: DatabaseTableDesign,
+};
+
+export type DatabaseTlsMode = "disabled" | "required" | "verifyCa" | "verifyIdentity";
 
 export type DatabaseTransactionAction = "begin" | "commit" | "rollback" | "setAutoCommit" | "setManual";
 
@@ -1052,6 +1266,19 @@ export type EverythingStatusChanged = {
 };
 
 export type EverythingTransport = "none" | "sdk2" | "sdk3";
+
+export type ExecuteDatabaseOperationRequest = {
+	connectionId: string,
+	operation: DatabaseOperation,
+	confirmationToken: string,
+};
+
+export type ExecuteDatabaseTableOperationRequest = {
+	connectionId: string,
+	schema?: string | null,
+	operation: DatabaseTableOperation,
+	confirmationToken: string,
+};
 
 export type ExtraBodyArraySelectionMode = "fixed" | "single" | "multiple";
 
@@ -1457,9 +1684,23 @@ export type ListTerminalCommandBlocksRequest = {
 export type LoadDatabaseObjectsRequest = {
 	connectionId: string,
 	database: string,
+	schema?: string | null,
 	table: string | null,
 	kind: DatabaseObjectKind,
 	offset: number,
+};
+
+export type LoadDatabaseOperationOptionsRequest = {
+	connectionId: string,
+	database: string | null,
+	characterSet: string | null,
+};
+
+export type LoadDatabaseTableSchemaRequest = {
+	connectionId: string,
+	database: string,
+	schema?: string | null,
+	table: string,
 };
 
 export type ManualMcpInstallConfig = { type: "npm"; package: string; version: string; entry?: string | null; args: string[]; environmentNames: string[] } | { type: "remote"; url: string; transport: McpTransportKind; headerNames: string[] };
@@ -1840,6 +2081,92 @@ export type MinerUSettings = {
 
 export type MinerUTier = "flash" | "basic" | "standard" | "advanced";
 
+export type MongoAggregateRequest = {
+	connectionId: string,
+	database: string,
+	collection: string,
+	pipelineJson: string,
+	skip: number,
+	pageSize: number,
+};
+
+export type MongoAuthentication = "none" | "password";
+
+export type MongoCollectionAction = "create" | "drop";
+
+export type MongoCollectionMutationRequest = {
+	connectionId: string,
+	database: string,
+	collection: string,
+	action: MongoCollectionAction,
+};
+
+export type MongoCollectionRequest = {
+	connectionId: string,
+	database: string,
+};
+
+export type MongoCollectionView = {
+	name: string,
+};
+
+export type MongoConnectionOptions = {
+	deployment: MongoDeployment,
+	authentication: MongoAuthentication,
+};
+
+export type MongoDeployment = "standalone" | "shardCluster" | "replicaSet";
+
+export type MongoDocumentMutation = { kind: "insert"; documentJson: string } | { kind: "insertMany"; documentsJson: string } | { kind: "replace"; idJson: string; documentJson: string } | { kind: "delete"; idJson: string };
+
+export type MongoDocumentMutationRequest = {
+	connectionId: string,
+	database: string,
+	collection: string,
+	mutation: MongoDocumentMutation,
+};
+
+export type MongoDocumentMutationResult = {
+	affectedCount: number,
+	documentIdJson: string | null,
+};
+
+export type MongoDocumentPage = {
+	documentsJson: string[],
+	skip: number,
+	hasMore: boolean,
+};
+
+export type MongoDocumentPageRequest = {
+	connectionId: string,
+	database: string,
+	collection: string,
+	filterJson: string,
+	sortJson: string,
+	skip: number,
+	pageSize: number,
+};
+
+export type MongoIndexAction = { kind: "create"; keysJson: string; name: string | null; unique: boolean } | { kind: "drop"; name: string };
+
+export type MongoIndexListRequest = {
+	connectionId: string,
+	database: string,
+	collection: string,
+};
+
+export type MongoIndexMutationRequest = {
+	connectionId: string,
+	database: string,
+	collection: string,
+	action: MongoIndexAction,
+};
+
+export type MongoIndexView = {
+	name: string,
+	definitionJson: string,
+};
+
 export type MoveAiChatConversationRequest = {
 	conversationId: string,
 	groupId: string | null,
@@ -2005,6 +2332,10 @@ export type ParserEngineTestStatus = "untested" | "healthy" | "failed";
 
 export type ParserSecretChange = { type: "unchanged" } | { type: "replace"; value: string } | { type: "clear" };
 
+export type PickSqliteFileRequest = {
+	createNew: boolean,
+};
+
 export type PortConflict = {
 	groupId: string,
 	reason: string,
@@ -2071,6 +2402,7 @@ export type PreviewDatabaseCellRequest = {
 	sessionId: string,
 	operationId: string,
 	database: string,
+	schema?: string | null,
 	table: string,
 	schemaHash: string,
 	originalKey: DatabaseColumnEdit[],
@@ -2212,6 +2544,68 @@ export type RecentTerminalCommand = {
 export type RecordTerminalCommandRequest = {
 	shellKind: ShellKind,
 	command: string,
+};
+
+export type RedisAuthentication = "none" | "password" | "usernamePassword";
+
+export type RedisCommand = { kind: "get"; keyBase64: string } | { kind: "set"; keyBase64: string; valueBase64: string } | { kind: "hScan"; keyBase64: string; cursor: string; count: number } | { kind: "hSet"; keyBase64: string; fieldBase64: string; valueBase64: string } | { kind: "hDel"; keyBase64: string; fieldBase64: string } | { kind: "lRange"; keyBase64: string; start: number; end: number } | { kind: "lSet"; keyBase64: string; index: number; valueBase64: string } | { kind: "lPush"; keyBase64: string; valueBase64: string } | { kind: "rPush"; keyBase64: string; valueBase64: string } | { kind: "lRem"; keyBase64: string; count: number; valueBase64: string } | { kind: "sScan"; keyBase64: string; cursor: string; count: number } | { kind: "sAdd"; keyBase64: string; memberBase64: string } | { kind: "sRem"; keyBase64: string; memberBase64: string } | { kind: "zScan"; keyBase64: string; cursor: string; count: number } | { kind: "zAdd"; keyBase64: string; memberBase64: string; score: number | null } | { kind: "zRem"; keyBase64: string; memberBase64: string } | { kind: "xRange"; keyBase64: string; start: string; end: string; count: number } | { kind: "xAdd"; keyBase64: string; id: string; fields: RedisStreamField[] } | { kind: "xDel"; keyBase64: string; id: string } | { kind: "pttl"; keyBase64: string } | { kind: "expire"; keyBase64: string; milliseconds: number } | { kind: "persist"; keyBase64: string };
+
+export type RedisCommandRequest = {
+	connectionId: string,
+	database: number,
+	command: RedisCommand,
+};
+
+export type RedisCommandResult = {
+	message: string,
+	valueBase64: string | null,
+	entries: RedisValueEntry[],
+	nextCursor: string | null,
+	integer: number | null,
+	ttlMillis: number | null,
+};
+
+export type RedisConnectionOptions = {
+	deployment: RedisDeployment,
+	authentication: RedisAuthentication,
+	sentinelMaster: string | null,
+	sentinelUseAuthentication?: boolean,
+};
+
+export type RedisDeployment = "standalone" | "sentinel" | "cluster";
+
+export type RedisKeyPage = {
+	keys: RedisKeyView[],
+	nextCursor: string | null,
+};
+
+export type RedisKeyPageRequest = {
+	connectionId: string,
+	database: number,
+	pattern: string,
+	cursor: string | null,
+	pageSize: number,
+};
+
+export type RedisKeyType = "string" | "hash" | "list" | "set" | "zset" | "stream" | "other";
+
+export type RedisKeyView = {
+	keyBase64: string,
+	displayName: string,
+	keyType: RedisKeyType,
+	ttlMillis: number,
+};
+
+export type RedisStreamField = {
+	fieldBase64: string,
+	valueBase64: string,
+};
+
+export type RedisValueEntry = {
+	fieldBase64: string | null,
+	valueBase64: string | null,
+	score: number | null,
+	streamId: string | null,
 };
 
 export type RegenerateAiChatTranslationRequest = {
@@ -2364,12 +2758,14 @@ export type SaveDatabaseConnectionRequest = {
 	id: string | null,
 	config: DatabaseConnectionConfig,
 	password: DatabasePasswordChange,
+	sshCredentials?: DatabaseSshCredentials | null,
 };
 
 export type SaveDatabaseTableRequest = {
 	sessionId: string,
 	operationId: string,
 	database: string,
+	schema?: string | null,
 	table: string,
 	schemaHash: string,
 	changes: DatabaseRowChange[],
@@ -2591,6 +2987,12 @@ export type SpeedTestSite = {
 	builtIn: boolean,
 };
 
+export type SqliteFileSelection = {
+	token: string,
+	filePath: string,
+	fileName: string,
+};
+
 export type SshAuthentication = { method: "none" } | { method: "password"; credentialId: string | null } | { method: "privateKey"; keyId: string };
 
 export type SshPrivateKey = {
@@ -2646,6 +3048,15 @@ export type StartAiTransientChatRequest = {
 	extraBodySelections?: ExtraBodySelection[],
 };
 
+export type StartDatabaseExportRequest = {
+	connectionId: string,
+	database: string,
+	schema?: string | null,
+	table: string | null,
+	includeStructure: boolean,
+	includeData: boolean,
+};
+
 export type StartDatabaseQueryRequest = {
 	sessionId: string,
 	operationId: string,
@@ -2654,7 +3065,14 @@ export type StartDatabaseQueryRequest = {
 	allowImplicitCommit?: boolean,
 };
 
+export type StartDatabaseScriptRequest = {
+	connectionId: string,
+	database: string,
+};
+
 export type StartTerminalSessionRequest = {
+	databaseConnectionId?: string | null,
+	databaseCliDatabase?: string | null,
 	paneId: string,
 	shellKind: ShellKind,
 	startingDirectory: string | null,
@@ -2767,6 +3185,7 @@ export type TestDatabaseConnectionRequest = {
 	savedConnectionId: string | null,
 	config: DatabaseConnectionConfig,
 	password: DatabasePasswordChange,
+	sshCredentials?: DatabaseSshCredentials | null,
 };
 
 export type TestMarkItDownRequest = {

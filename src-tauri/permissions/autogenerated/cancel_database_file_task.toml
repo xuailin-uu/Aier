@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cancel-database-file-task"
+description = "Enables the cancel_database_file_task command without any pre-configured scope."
+commands.allow = ["cancel_database_file_task"]
+
+[[permission]]
+identifier = "deny-cancel-database-file-task"
+description = "Denies the cancel_database_file_task command without any pre-configured scope."
+commands.deny = ["cancel_database_file_task"]

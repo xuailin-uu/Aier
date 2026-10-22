@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -44,7 +45,7 @@ impl ManagedDatabaseRepository {
     }
 
     pub async fn list(&self) -> AppResult<Vec<DatabaseConnectionView>> {
-        let rows = sqlx::query("SELECT id, schema_version, config_json, protected_password IS NOT NULL AS has_password FROM managed_database_connections ORDER BY name COLLATE NOCASE LIMIT 65")
+        let rows = sqlx::query("SELECT id, schema_version, config_json, sqlite_file_path, protected_password IS NOT NULL AS has_password FROM managed_database_connections ORDER BY name COLLATE NOCASE LIMIT 65")
             .fetch_all(self.pool()?).await.map_err(storage_error)?;
         if rows.len() > MAX_CONNECTIONS {
             return Err(storage_error("capacity"));
@@ -53,8 +54,7 @@ impl ManagedDatabaseRepository {
             .map(|row| {
                 let version: i64 = row.try_get("schema_version").map_err(storage_error)?;
                 let config: String = row.try_get("config_json").map_err(storage_error)?;
-                let config: DatabaseConnectionConfig =
-                    serde_json::from_str(&config).map_err(storage_error)?;
+                let config: DatabaseConnectionConfig = decode_config(&config)?;
                 config.validate().map_err(storage_error)?;
                 if version != i64::from(config.schema_version) {
                     return Err(storage_error("version"));
@@ -62,6 +62,11 @@ impl ManagedDatabaseRepository {
                 let id: String = row.try_get("id").map_err(storage_error)?;
                 validate_id(&id).map_err(storage_error)?;
                 Ok(DatabaseConnectionView {
+                    sqlite_file_path: if config.engine == DatabaseEngine::Sqlite {
+                        row.try_get("sqlite_file_path").map_err(storage_error)?
+                    } else {
+                        None
+                    },
                     id,
                     config,
                     has_password: row.try_get("has_password").map_err(storage_error)?,
@@ -144,8 +149,22 @@ impl ManagedDatabaseRepository {
         &self,
         request: &SaveDatabaseConnectionRequest,
     ) -> AppResult<DatabaseConnectionView> {
+        self.save_with_sqlite_path(request, None).await
+    }
+
+    pub async fn save_with_sqlite_path(
+        &self,
+        request: &SaveDatabaseConnectionRequest,
+        sqlite_file_path: Option<&Path>,
+    ) -> AppResult<DatabaseConnectionView> {
         request.config.validate()?;
         request.password.validate(request.id.is_some())?;
+        if request.config.engine == DatabaseEngine::Sqlite && sqlite_file_path.is_none() {
+            return Err(invalid(
+                "sqliteFileToken",
+                "SQLite 文件授权已失效，请重新选择文件",
+            ));
+        }
         if let Some(id) = &request.id {
             self.get(id).await?;
         }
@@ -160,23 +179,109 @@ impl ManagedDatabaseRepository {
             ),
             _ => None,
         };
-        let config = serde_json::to_string(&request.config).map_err(storage_error)?;
+        let mut config = serde_json::to_value(&request.config).map_err(storage_error)?;
+        if request
+            .config
+            .ssh
+            .as_ref()
+            .is_some_and(|ssh| ssh.save_password)
+        {
+            let secret = match &request.ssh_credentials {
+                Some(value) => Some(value.clone()),
+                None => match request.id.as_deref() {
+                    Some(id) => self.ssh_credentials(id).await?,
+                    None => None,
+                },
+            };
+            if let Some(secret) = secret {
+                if let Some(ssh) = &request.config.ssh {
+                    secret.validate(ssh.authentication)?;
+                }
+                let plain = Zeroizing::new(serde_json::to_vec(&secret).map_err(storage_error)?);
+                let protected = self.protect(plain, false).await?;
+                config
+                    .as_object_mut()
+                    .ok_or_else(|| storage_error("config"))?
+                    .insert(
+                        "protectedSshCredentials".into(),
+                        serde_json::to_value(protected.as_slice()).map_err(storage_error)?,
+                    );
+            }
+        }
+        let config = serde_json::to_string(&config).map_err(storage_error)?;
+
+        let sqlite_file_path = sqlite_file_path
+            .map(|path| {
+                path.to_str()
+                    .ok_or_else(|| invalid("sqliteFileToken", "SQLite 文件路径无法编码"))
+            })
+            .transpose()?;
         if request.id.is_some() {
             let keep = matches!(request.password, DatabasePasswordChange::Keep);
-            sqlx::query("UPDATE managed_database_connections SET schema_version = 1, name = ?, config_json = ?, protected_password = CASE WHEN ? THEN protected_password ELSE ? END, updated_at = ? WHERE id = ?")
-                .bind(&request.config.name).bind(config).bind(keep).bind(password.as_deref().map(|v| v.as_slice())).bind(Utc::now().to_rfc3339()).bind(&id)
+            sqlx::query("UPDATE managed_database_connections SET schema_version = 1, name = ?, config_json = ?, protected_password = CASE WHEN ? THEN protected_password ELSE ? END, sqlite_file_path = ?, updated_at = ? WHERE id = ?")
+                .bind(&request.config.name).bind(config).bind(keep).bind(password.as_deref().map(|v| v.as_slice())).bind(sqlite_file_path).bind(Utc::now().to_rfc3339()).bind(&id)
                 .execute(self.pool()?).await.map_err(storage_error)?;
         } else {
-            sqlx::query("INSERT INTO managed_database_connections(id, schema_version, name, config_json, protected_password, updated_at) VALUES (?, 1, ?, ?, ?, ?)")
-                .bind(&id).bind(&request.config.name).bind(config).bind(password.as_deref().map(|v| v.as_slice())).bind(Utc::now().to_rfc3339())
+            sqlx::query("INSERT INTO managed_database_connections(id, schema_version, name, config_json, protected_password, sqlite_file_path, updated_at) VALUES (?, 1, ?, ?, ?, ?, ?)")
+                .bind(&id).bind(&request.config.name).bind(config).bind(password.as_deref().map(|v| v.as_slice())).bind(sqlite_file_path).bind(Utc::now().to_rfc3339())
                 .execute(self.pool()?).await.map_err(storage_error)?;
         }
         self.get(&id).await
     }
 
+    pub async fn ssh_credentials(&self, id: &str) -> AppResult<Option<DatabaseSshCredentials>> {
+        self.get(id).await?;
+        let raw: String =
+            sqlx::query_scalar("SELECT config_json FROM managed_database_connections WHERE id = ?")
+                .bind(id)
+                .fetch_one(self.pool()?)
+                .await
+                .map_err(storage_error)?;
+        let mut value: serde_json::Value = serde_json::from_str(&raw).map_err(storage_error)?;
+        let Some(protected) = value
+            .as_object_mut()
+            .and_then(|map| map.remove("protectedSshCredentials"))
+        else {
+            return Ok(None);
+        };
+        let bytes: Vec<u8> = serde_json::from_value(protected).map_err(storage_error)?;
+        if bytes.len() > 128 * 1024 {
+            return Err(storage_error("SSH credential size"));
+        }
+        let plain = self.protect(Zeroizing::new(bytes), true).await?;
+        serde_json::from_slice(&plain)
+            .map(Some)
+            .map_err(storage_error)
+    }
+
+    pub async fn sqlite_file_path(&self, id: &str) -> AppResult<PathBuf> {
+        validate_id(id)?;
+        let view = self.get(id).await?;
+        if view.config.engine != DatabaseEngine::Sqlite {
+            return Err(invalid("engine", "连接不是 SQLite 文件连接"));
+        }
+        let path: Option<String> = sqlx::query_scalar(
+            "SELECT sqlite_file_path FROM managed_database_connections WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_one(self.pool()?)
+        .await
+        .map_err(storage_error)?;
+        path.map(PathBuf::from)
+            .ok_or_else(|| invalid("sqliteFileToken", "SQLite 文件授权已失效，请重新选择文件"))
+    }
+
     pub async fn copy(&self, id: &str) -> AppResult<DatabaseConnectionView> {
         let mut source = self.get(id).await?.config;
         source.auto_connect = false;
+        if let Some(ssh) = &mut source.ssh {
+            ssh.save_password = false;
+        }
+        let sqlite_file_path = if source.engine == DatabaseEngine::Sqlite {
+            Some(self.sqlite_file_path(id).await?)
+        } else {
+            None
+        };
         let names = self.list().await?;
         let base: String = source.name.chars().take(65).collect();
         for index in 1..=MAX_CONNECTIONS + 1 {
@@ -186,11 +291,15 @@ impl ManagedDatabaseRepository {
                 .all(|view| !view.config.name.eq_ignore_ascii_case(&source.name))
             {
                 return self
-                    .save(&SaveDatabaseConnectionRequest {
-                        id: None,
-                        config: source,
-                        password: DatabasePasswordChange::Clear,
-                    })
+                    .save_with_sqlite_path(
+                        &SaveDatabaseConnectionRequest {
+                            ssh_credentials: None,
+                            id: None,
+                            config: source,
+                            password: DatabasePasswordChange::Clear,
+                        },
+                        sqlite_file_path.as_deref(),
+                    )
                     .await;
             }
         }
@@ -261,6 +370,7 @@ mod tests {
         let repository = ManagedDatabaseRepository::new(&persistence, Arc::new(Semaphore::new(4)));
         let view = repository
             .save(&SaveDatabaseConnectionRequest {
+                ssh_credentials: None,
                 id: None,
                 config: config(),
                 password: DatabasePasswordChange::Replace("isolated DPAPI test".into()),
@@ -290,6 +400,7 @@ mod tests {
         config.auto_connect = true;
         let original = repository
             .save(&SaveDatabaseConnectionRequest {
+                ssh_credentials: None,
                 id: None,
                 config,
                 password: DatabasePasswordChange::Replace("private password".into()),
@@ -322,6 +433,7 @@ mod tests {
         config.note = "changed".into();
         repository
             .save(&SaveDatabaseConnectionRequest {
+                ssh_credentials: None,
                 id: Some(original.id.clone()),
                 config,
                 password: DatabasePasswordChange::Keep,
@@ -365,6 +477,7 @@ mod tests {
             config.name = format!("connection {index}");
             repository
                 .save(&SaveDatabaseConnectionRequest {
+                    ssh_credentials: None,
                     id: None,
                     config,
                     password: DatabasePasswordChange::Clear,
@@ -375,6 +488,7 @@ mod tests {
         assert!(
             repository
                 .save(&SaveDatabaseConnectionRequest {
+                    ssh_credentials: None,
                     id: None,
                     config: config(),
                     password: DatabasePasswordChange::Clear
@@ -389,6 +503,7 @@ mod tests {
         let original = repository.list().await.expect("list")[0].clone();
         repository
             .save(&SaveDatabaseConnectionRequest {
+                ssh_credentials: None,
                 id: Some(original.id.clone()),
                 config: original.config,
                 password: DatabasePasswordChange::Clear,
@@ -401,6 +516,7 @@ mod tests {
         assert!(
             repository
                 .save(&SaveDatabaseConnectionRequest {
+                    ssh_credentials: None,
                     id: None,
                     config: duplicate,
                     password: DatabasePasswordChange::Clear
@@ -410,4 +526,12 @@ mod tests {
         );
         persistence.close().await;
     }
+}
+
+fn decode_config(raw: &str) -> AppResult<DatabaseConnectionConfig> {
+    let mut value: serde_json::Value = serde_json::from_str(raw).map_err(storage_error)?;
+    if let Some(map) = value.as_object_mut() {
+        map.remove("protectedSshCredentials");
+    }
+    serde_json::from_value(value).map_err(storage_error)
 }

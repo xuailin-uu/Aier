@@ -94,6 +94,10 @@ pub struct SaveTerminalWorkspaceRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StartTerminalSessionRequest {
+    #[serde(default)]
+    pub database_connection_id: Option<String>,
+    #[serde(default)]
+    pub database_cli_database: Option<String>,
     pub pane_id: String,
     pub shell_kind: ShellKind,
     pub starting_directory: Option<String>,
