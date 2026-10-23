@@ -97,6 +97,19 @@ try {
   await page.getByRole("button", { name: "验证.md", exact: true }).click();
   assert.match(await markdown.innerText(), /Markdown 待转换内容/);
   console.log("PASS Markdown immediate close flush and A/B switch preserve both buffers");
+  await page.getByRole("button", { name: "验证.md", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "创建副本", exact: true }).click();
+  await page.waitForFunction(() => window.libraryMock.documents.size === 3);
+  const copyContent = await page.evaluate(() => [...window.libraryMock.documents.values()].find(value => value.meta.copiedFrom)?.content);
+  assert.match(copyContent, /Markdown 待转换内容/);
+  await page.getByRole("button", { name: "验证.md", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "置顶", exact: true }).click();
+  await page.getByRole("button", { name: "置顶文档", exact: true }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.cloud-documents__row').length === 1);
+  assert.match(await page.locator('.cloud-documents__row').innerText(), /验证.md/);
+  await page.getByRole("button", { name: "查看全部文档", exact: true }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.cloud-documents__row').length === 3);
+  console.log("PASS copy keeps content and pin filter returns only pinned documents");
   await page.goto("http://127.0.0.1:1423/library-probe?migrationError=1");
   await page.getByText("模拟旧草稿迁移失败", { exact: true }).waitFor();
   await page.getByRole("button", { name: "打开旧草稿", exact: true }).click();
@@ -106,5 +119,5 @@ try {
   console.log("PASS failed legacy migration keeps recovery entry accessible");
   assert.deepEqual(errors, []);
   console.log("PASS workspace close waits for flush; no page errors");
-  console.log(JSON.stringify({ passed: 6, failed: 0, environment: "isolated typed IPC fixture; Rust filesystem tests separate" }));
+  console.log(JSON.stringify({ passed: 7, failed: 0, environment: "isolated typed IPC fixture; Rust filesystem tests separate" }));
 } finally { await browser?.close(); await server.close(); await rm(cacheDir, { recursive: true, force: true }); }

@@ -70,3 +70,12 @@ pub async fn migrate_cloud_drafts(
         )
         .await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn copy_cloud_document(
+    state: State<'_, AppState>,
+    request: CopyCloudDocumentRequest,
+) -> AppResult<CloudDocument> {
+    state.cloud_documents.copy_document(request).await
+}

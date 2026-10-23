@@ -116,6 +116,42 @@ fn stale_write_is_rejected_without_overwriting_new_revision() {
 }
 
 #[test]
+fn copying_is_independent_idempotent_and_refuses_id_collision() {
+    let (_directory, store) = library();
+    let initial = create(&store, "name.custom", CloudDocumentKind::Text, None);
+    let saved = save(&store, &initial, "original").expect("save");
+    let request = CopyCloudDocumentRequest {
+        id: saved.meta.id.clone(),
+        expected_revision: saved.meta.revision.clone(),
+        copy_id: uuid::Uuid::new_v4().to_string(),
+        parent_id: None,
+    };
+    let copy = store.copy_document(request.clone()).expect("copy");
+    assert_ne!(copy.meta.id, saved.meta.id);
+    assert!(copy.meta.name.ends_with(".custom"));
+    assert_eq!(copy.content, "original");
+    let edited = save(&store, &copy, "independent").expect("edit copy");
+    assert_eq!(
+        store.copy_document(request.clone()).expect("retry").meta,
+        edited.meta
+    );
+    assert_eq!(
+        store.read(&saved.meta.id).expect("original").content,
+        "original"
+    );
+    assert_eq!(store.catalog().expect("catalog").len(), 2);
+    let other = create(&store, "other", CloudDocumentKind::Text, None);
+    assert!(
+        store
+            .copy_document(CopyCloudDocumentRequest {
+                copy_id: other.meta.id,
+                ..request
+            })
+            .is_err()
+    );
+}
+
+#[test]
 fn interruption_after_payload_keeps_previous_head_and_allows_retry() {
     let (_directory, mut store) = library();
     let initial = create(&store, "file.txt", CloudDocumentKind::Text, None);
@@ -336,6 +372,7 @@ async fn index_rebuild_pages_metadata_and_hides_deleted_subtrees() {
     repository.rebuild(&entries).await.expect("rebuild");
     let page = repository
         .list(CloudListRequest {
+            pinned_only: false,
             parent_id: None,
             search: String::new(),
             deleted: false,
@@ -348,6 +385,7 @@ async fn index_rebuild_pages_metadata_and_hides_deleted_subtrees() {
     assert_eq!(page.entries[0].kind, CloudDocumentKind::Folder);
     let page = repository
         .list(CloudListRequest {
+            pinned_only: false,
             parent_id: None,
             search: "entry-".into(),
             deleted: false,
@@ -368,6 +406,7 @@ async fn index_rebuild_pages_metadata_and_hides_deleted_subtrees() {
         .expect("rebuild after trash");
     let children = repository
         .list(CloudListRequest {
+            pinned_only: false,
             parent_id: Some(folder.meta.id),
             search: String::new(),
             deleted: false,
@@ -376,5 +415,52 @@ async fn index_rebuild_pages_metadata_and_hides_deleted_subtrees() {
         .await
         .expect("children");
     assert!(children.entries.is_empty());
+    repository.close().await;
+}
+
+#[tokio::test]
+async fn index_searches_paths_literally_and_lists_pins_across_folders() {
+    use crate::infrastructure::cloud_document_repository::CloudDocumentRepository;
+    let (_directory, store) = library();
+    let parent = create(&store, "中文%目录", CloudDocumentKind::Folder, None);
+    let child = create(
+        &store,
+        "inside",
+        CloudDocumentKind::Text,
+        Some(parent.meta.id.clone()),
+    );
+    change(&store, &child, CloudDocumentChange::Pin(true)).expect("pin");
+    let repository = CloudDocumentRepository::new().await.expect("index");
+    repository
+        .rebuild(&store.catalog().expect("catalog"))
+        .await
+        .expect("rebuild");
+    let page = repository
+        .list(CloudListRequest {
+            parent_id: None,
+            search: "中文%目录 / inside".into(),
+            deleted: false,
+            offset: 0,
+            pinned_only: false,
+        })
+        .await
+        .expect("path search");
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(
+        page.paths.get(&child.meta.id).map(String::as_str),
+        Some("中文%目录 / inside")
+    );
+    let pins = repository
+        .list(CloudListRequest {
+            parent_id: None,
+            search: String::new(),
+            deleted: false,
+            offset: 0,
+            pinned_only: true,
+        })
+        .await
+        .expect("pins");
+    assert_eq!(pins.entries.len(), 1);
+    assert_eq!(pins.entries[0].id, child.meta.id);
     repository.close().await;
 }

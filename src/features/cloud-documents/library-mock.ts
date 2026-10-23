@@ -1,5 +1,5 @@
 // Isolated browser verification fixture; never imported by a production module.
-import type { ChangeCloudDocumentRequest, CloudDocument, CloudListRequest, CreateCloudDocumentRequest, SaveCloudDocumentRequest } from "../../lib/ipc/bindings";
+import type { ChangeCloudDocumentRequest, CloudDocument, CloudListRequest, CopyCloudDocumentRequest, CreateCloudDocumentRequest, SaveCloudDocumentRequest } from "../../lib/ipc/bindings";
 
 export function createLibraryMock() {
   const documents = new Map<string, CloudDocument>();
@@ -19,16 +19,22 @@ export function createLibraryMock() {
       if (command === "list_quick_drafts") return [];
       if (command === "list_cloud_documents") {
         const request = args.request as CloudListRequest;
-        const entries = [...documents.values()].map((document) => document.meta).filter((meta) => meta.deleted === request.deleted && meta.parentId === request.parentId && meta.name.includes(request.search));
-        return { entries: entries.slice(request.offset, request.offset + 100), nextOffset: entries.length > request.offset + 100 ? request.offset + 100 : null };
+        const entries = [...documents.values()].map((document) => document.meta).filter((meta) => meta.deleted === request.deleted && (!request.pinnedOnly || meta.pinned) && (request.pinnedOnly || meta.parentId === request.parentId) && meta.name.includes(request.search));
+        return { paths: Object.fromEntries(entries.map(meta => [meta.id, meta.name])), entries: entries.slice(request.offset, request.offset + 100), nextOffset: entries.length > request.offset + 100 ? request.offset + 100 : null };
       }
       if (command === "create_cloud_document") {
         if (documents.size >= 200) throw failure("fixture entity limit");
         const request = args.request as CreateCloudDocumentRequest;
-        const document: CloudDocument = { content: "", waitingForSync: false, meta: { ...request, schemaVersion: 1, id: crypto.randomUUID(), revision: crypto.randomUUID(), baseRevision: null, contentHash: "fixture", contentBytes: 0, encoding: "utf8", createdAt: "now", updatedAt: "now", deleted: false, pinned: false } };
+        const document: CloudDocument = { content: "", waitingForSync: false, meta: { ...request, schemaVersion: 1, id: crypto.randomUUID(), revision: crypto.randomUUID(), baseRevision: null, contentHash: "fixture", contentBytes: 0, encoding: "utf8", copiedFrom: null, createdAt: "now", updatedAt: "now", deleted: false, pinned: false } };
         documents.set(document.meta.id, document); return structuredClone(document);
       }
       if (command === "read_cloud_document") return structuredClone(get(String(args.id)));
+      if (command === "copy_cloud_document") {
+        const request = args.request as CopyCloudDocumentRequest;
+        const source = get(request.id);
+        const copy = { ...structuredClone(source), meta: { ...source.meta, id: request.copyId, revision: crypto.randomUUID(), name: `${source.meta.name} - 副本`, parentId: request.parentId, copiedFrom: { id: request.id, revision: request.expectedRevision } } };
+        documents.set(copy.meta.id, copy); return structuredClone(copy);
+      }
       if (command === "save_cloud_document") {
         const request = args.request as SaveCloudDocumentRequest;
         if (failSave) { failSave = false; throw failure("模拟磁盘写入失败"); }

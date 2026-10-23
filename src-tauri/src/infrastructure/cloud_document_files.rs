@@ -216,6 +216,7 @@ impl CloudDocumentFiles {
             content_hash: hash(b""),
             content_bytes: 0,
             encoding: QuickDraftEncoding::Utf8,
+            copied_from: None,
             pinned: false,
             deleted: false,
             created_at: now.clone(),
@@ -269,6 +270,7 @@ impl CloudDocumentFiles {
             content_hash: hash(draft.content.as_bytes()),
             content_bytes: draft.content.len() as u32,
             encoding: draft.encoding,
+            copied_from: None,
             pinned: false,
             deleted: false,
             created_at: draft.created_at.clone(),
@@ -302,6 +304,80 @@ impl CloudDocumentFiles {
         }
         advance_revision(&mut document.meta);
         self.publish(document.meta, &request.content)
+    }
+
+    pub fn copy_document(&self, request: CopyCloudDocumentRequest) -> AppResult<CloudDocument> {
+        self.check()?;
+        validate_id(&request.id)?;
+        validate_id(&request.copy_id)?;
+        validate_id(&request.expected_revision)?;
+        if let Some(parent) = &request.parent_id {
+            validate_id(parent)?;
+        }
+        if request.id == request.copy_id {
+            return Err(cloud_error("invalid_id", "副本必须使用独立标识"));
+        }
+        let source_key = CloudCopySource {
+            id: request.id.clone(),
+            revision: request.expected_revision.clone(),
+        };
+        let catalog = self.catalog()?;
+        if let Some(existing) = catalog.iter().find(|meta| meta.id == request.copy_id) {
+            if existing.copied_from.as_ref() == Some(&source_key) {
+                return self.read(&existing.id);
+            }
+            return Err(cloud_error("id_conflict", "副本标识已经使用"));
+        }
+        if catalog.len() >= MAX_ENTITIES {
+            return Err(cloud_error("library_limit", "文档库数量已达上限"));
+        }
+        let source = self.read(&request.id)?;
+        check_expected(&source, &request.expected_revision)?;
+        if source.meta.kind == CloudDocumentKind::Folder || source.meta.deleted {
+            return Err(cloud_error("invalid_source", "请选择未删除的文档创建副本"));
+        }
+        self.validate_parent(Some(&request.id), source.meta.parent_id.as_deref())?;
+        self.validate_parent(None, request.parent_id.as_deref())?;
+        let mut name = String::new();
+        let (stem, extension) = source
+            .meta
+            .name
+            .rsplit_once('.')
+            .filter(|(stem, _)| !stem.is_empty())
+            .map_or((source.meta.name.as_str(), String::new()), |(stem, ext)| {
+                (stem, format!(".{ext}"))
+            });
+        for suffix in 1..=MAX_ENTITIES {
+            let ending = format!(" - 副本 {suffix}{extension}");
+            let available = 160usize.saturating_sub(ending.chars().count());
+            let candidate = format!(
+                "{}{}",
+                stem.chars().take(available).collect::<String>(),
+                ending
+            );
+            if validate_name(&candidate).is_ok()
+                && check_name_collision(&catalog, None, request.parent_id.as_deref(), &candidate)
+                    .is_ok()
+            {
+                name = candidate;
+                break;
+            }
+        }
+        if name.is_empty() {
+            return Err(cloud_error("name_conflict", "无法生成可用的副本名称"));
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut meta = source.meta;
+        meta.id = request.copy_id;
+        meta.parent_id = request.parent_id;
+        meta.name = name;
+        meta.revision = uuid::Uuid::new_v4().to_string();
+        meta.base_revision = None;
+        meta.copied_from = Some(source_key);
+        meta.pinned = false;
+        meta.created_at = now.clone();
+        meta.updated_at = now;
+        self.publish(meta, &source.content)
     }
 
     pub fn change(&self, request: ChangeCloudDocumentRequest) -> AppResult<CloudDocument> {

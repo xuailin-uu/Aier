@@ -40,6 +40,8 @@ pub struct CloudDocumentMeta {
     pub content_bytes: u32,
     #[serde(default = "default_encoding")]
     pub encoding: QuickDraftEncoding,
+    #[serde(default)]
+    pub copied_from: Option<CloudCopySource>,
     pub pinned: bool,
     pub deleted: bool,
     pub created_at: String,
@@ -63,13 +65,32 @@ pub struct CloudListRequest {
     pub search: String,
     pub deleted: bool,
     pub offset: u32,
+    #[serde(default)]
+    pub pinned_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CloudDocumentPage {
     pub entries: Vec<CloudDocumentMeta>,
+    pub paths: std::collections::BTreeMap<String, String>,
     pub next_offset: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudCopySource {
+    pub id: String,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopyCloudDocumentRequest {
+    pub id: String,
+    pub expected_revision: String,
+    pub copy_id: String,
+    pub parent_id: Option<String>,
 }
 
 fn default_encoding() -> QuickDraftEncoding {
@@ -196,6 +217,10 @@ impl CloudDocumentMeta {
             validate_id(id)?;
         }
         validate_name(&self.name)?;
+        if let Some(source) = &self.copied_from {
+            validate_id(&source.id)?;
+            validate_id(&source.revision)?;
+        }
         if self.content_bytes as usize > MAX_TEXT_BYTES
             || self.content_hash.len() != 64
             || !self.content_hash.bytes().all(|c| c.is_ascii_hexdigit())

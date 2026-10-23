@@ -1,13 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, RefreshCw, Save, Search, Trash2, Undo2 } from "lucide-react";
+import { ArrowLeft, Copy, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, Pin, PinOff, RefreshCw, Save, Search, Trash2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { TextCodeEditor, type TextEditorMetrics } from "../../components/editors";
 import { useProtectWorkspace } from "../../components/shell/WorkspaceProtection";
 import { ConfirmDialog, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, ResizableHandle, ResizablePanel, ResizablePanelGroup, showSaveSuccessToast, severeToastClassName } from "../../components/ui";
-import { commands, type CloudDocument, type CloudDocumentKind, type CloudDocumentMeta } from "../../lib/ipc/bindings";
+import { commands, type CloudDocument, type CloudDocumentKind, type CloudDocumentMeta, type CopyCloudDocumentRequest } from "../../lib/ipc/bindings";
 import { cloudData, cloudErrorMessage, CloudDocumentError } from "./ipc";
 import { DocumentSaveSession } from "./save-session";
 import type { WangMarkdownEditorHandle } from "../quick-drafts/markdown";
@@ -28,6 +28,8 @@ export function CloudDocumentPage() {
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [trash, setTrash] = useState(false);
+  const [pinnedOnly, setPinnedOnly] = useState(false);
+  const pendingCopy = useRef<CopyCloudDocumentRequest | null>(null);
   const [offset, setOffset] = useState(0);
   const [session, setSession] = useState<DocumentSaveSession | null>(null);
   const [generation, setGeneration] = useState(0);
@@ -54,8 +56,8 @@ export function CloudDocumentPage() {
     return () => clearTimeout(timeout);
   }, [search]);
   const list = useQuery({
-    queryKey: ["cloud-documents", folder?.id ?? null, debouncedSearch, trash, offset],
-    queryFn: () => cloudData(commands.listCloudDocuments({ parentId: folder?.id ?? null, search: debouncedSearch, deleted: trash, offset })),
+    queryKey: ["cloud-documents", folder?.id ?? null, debouncedSearch, trash, offset, pinnedOnly],
+    queryFn: () => cloudData(commands.listCloudDocuments({ pinnedOnly, parentId: folder?.id ?? null, search: debouncedSearch, deleted: trash, offset })),
     retry: (attempt, error) => error instanceof CloudDocumentError && error.detail.code === "cloud_document.busy" && attempt < 3,
     retryDelay: 250,
     gcTime: 0,
@@ -95,7 +97,7 @@ export function CloudDocumentPage() {
     timer.current = setTimeout(() => { timer.current = null; void flush().catch(notifyError); }, 350);
   };
   const open = (meta: CloudDocumentMeta) => void run(async () => {
-    if (meta.kind === "folder") { setFolder(meta); setOffset(0); setSearch(""); return; }
+    if (meta.kind === "folder") { setFolder(meta); setOffset(0); setSearch(""); setPinnedOnly(false); return; }
     activate(await cloudData(commands.readCloudDocument(meta.id)));
   });
   const beginCreate = (kind: CloudDocumentKind) => { setName(kind === "folder" ? "新建文件夹" : kind === "markdown" ? "新建文档.md" : "新建文档.txt"); setNameAction({ type: "create", kind }); };
@@ -115,8 +117,23 @@ export function CloudDocumentPage() {
   const mutate = (target: CloudDocumentMeta, type: "trash" | "restore") => run(async () => {
     const current = sessionRef.current?.document.meta.id === target.id ? sessionRef.current.document.meta : target;
     await cloudData(commands.changeCloudDocument({ id: current.id, expectedRevision: current.revision, change: { type } }));
-    if (sessionRef.current?.document.meta.id === current.id) { sessionRef.current = null; setSession(null); }
+    if (sessionRef.current?.document.meta.id === current.id || (current.kind === "folder" && type === "trash")) { sessionRef.current = null; setSession(null); }
+    if (current.kind === "folder" && type === "trash") { setFolder(null); setOffset(0); }
     setDeleteTarget(null); await refresh();
+  });
+  const copyDocument = (target: CloudDocumentMeta) => run(async () => {
+    const current = sessionRef.current?.document.meta.id === target.id ? sessionRef.current.document.meta : target;
+    if (pendingCopy.current?.id !== current.id || pendingCopy.current.expectedRevision !== current.revision) {
+      pendingCopy.current = { id: current.id, expectedRevision: current.revision, parentId: current.parentId, copyId: crypto.randomUUID() };
+    }
+    await cloudData(commands.copyCloudDocument(pendingCopy.current));
+    pendingCopy.current = null; await refresh();
+  });
+  const togglePinned = (target: CloudDocumentMeta) => run(async () => {
+    const current = sessionRef.current?.document.meta.id === target.id ? sessionRef.current.document.meta : target;
+    const document = await cloudData(commands.changeCloudDocument({ id: current.id, expectedRevision: current.revision, change: { type: "pin", value: !current.pinned } }));
+    if (sessionRef.current?.document.meta.id === current.id) activate(document);
+    await refresh();
   });
   const newMenu = <DropdownMenu>
     <DropdownMenuTrigger asChild><button className="icon-button cloud-documents__primary" title="新建" aria-label="新建" disabled={busy || trash}><FilePlus2 size={16} /></button></DropdownMenuTrigger>
@@ -134,19 +151,22 @@ export function CloudDocumentPage() {
         <aside className="cloud-documents__sidebar">
           <header><strong>{trash ? "回收站" : "我的文档库"}</strong><div>{newMenu}<button className="icon-button" aria-label="选择文档库" title="选择文档库" disabled={busy} onClick={() => void run(async () => {
             const selected = await cloudData(commands.chooseCloudLibrary());
-            if (selected) { sessionRef.current = null; setSession(null); setFolder(null); setOffset(0); setSearch(""); await refresh(); }
-          })}><FolderOpen size={16} /></button><button className="icon-button" aria-label={trash ? "返回文档库" : "回收站"} title={trash ? "返回文档库" : "回收站"} disabled={busy} onClick={() => void run(async () => { setTrash(!trash); setFolder(null); setOffset(0); })}><Trash2 size={16} /></button></div></header>
-          <label className="search-field"><Search size={14} /><input aria-label="搜索文档" value={search} placeholder="搜索文档名称" onChange={(event) => setSearch(event.target.value)} /></label>
+            if (selected) { sessionRef.current = null; setSession(null); setFolder(null); setOffset(0); setSearch(""); setPinnedOnly(false); await refresh(); }
+          })}><FolderOpen size={16} /></button><button className="icon-button" aria-label={trash ? "返回文档库" : "回收站"} title={trash ? "返回文档库" : "回收站"} disabled={busy} onClick={() => void run(async () => { setTrash(!trash); setPinnedOnly(false); setFolder(null); setOffset(0); })}><Trash2 size={16} /></button></div></header>
+          <label className="search-field"><Search size={14} /><input aria-label="搜索文档" value={search} placeholder="搜索文档名称或路径" onChange={(event) => setSearch(event.target.value)} /></label>
+          {!trash && <button className="button button--secondary" aria-pressed={pinnedOnly} disabled={busy} onClick={() => { setPinnedOnly(!pinnedOnly); setOffset(0); }}><Pin size={14} />{pinnedOnly ? "查看全部文档" : "置顶文档"}</button>}
           {folder && <button className="button button--secondary" disabled={busy} onClick={() => void run(async () => { setFolder(folder.parentId ? (await cloudData(commands.readCloudDocument(folder.parentId))).meta : null); setOffset(0); })}><ArrowLeft size={14} />{folder.name}</button>}
           <nav className="cloud-documents__list" aria-label="文档列表">
             {list.isPending && <p>正在读取文档库…</p>}
             {list.isError && <p role="alert">{cloudErrorMessage(list.error)}<button className="icon-button" aria-label="重试" onClick={() => void list.refetch()}><RefreshCw size={14} /></button></p>}
             {list.data?.entries.length === 0 && <p>{search ? "没有匹配的文档" : trash ? "回收站为空" : "此目录为空"}</p>}
             {list.data?.entries.map((meta) => <ContextMenu key={meta.id}>
-              <ContextMenuTrigger asChild><button className="cloud-documents__row" aria-current={session?.document.meta.id === meta.id ? "page" : undefined} disabled={busy} onClick={() => open(meta)} title={meta.name}>{meta.kind === "folder" ? <Folder size={15} /> : <FileText size={15} />}<span>{meta.name}</span></button></ContextMenuTrigger>
+              <ContextMenuTrigger asChild><button className="cloud-documents__row" aria-current={session?.document.meta.id === meta.id ? "page" : undefined} disabled={busy} onClick={() => open(meta)} title={list.data.paths[meta.id] ?? meta.name}>{meta.kind === "folder" ? <Folder size={15} /> : <FileText size={15} />}<span>{meta.name}</span>{meta.pinned && <Pin size={12} aria-label="已置顶" />}</button></ContextMenuTrigger>
               <ContextMenuContent>
                 {trash ? <ContextMenuItem onSelect={() => void mutate(meta, "restore")}><Undo2 size={14} />恢复</ContextMenuItem> : <>
                   <ContextMenuItem disabled={busy} onSelect={() => { setName(meta.name); setNameAction({ type: "rename", target: meta }); }}>重命名</ContextMenuItem>
+                  {meta.kind !== "folder" && <ContextMenuItem disabled={busy} onSelect={() => void copyDocument(meta)}><Copy size={14} />创建副本</ContextMenuItem>}
+                  <ContextMenuItem disabled={busy} onSelect={() => void togglePinned(meta)}>{meta.pinned ? <PinOff size={14} /> : <Pin size={14} />}{meta.pinned ? "取消置顶" : "置顶"}</ContextMenuItem>
                   <ContextMenuItem variant="destructive" disabled={busy} onSelect={() => setDeleteTarget(meta)}><Trash2 size={14} />移入回收站</ContextMenuItem>
                 </>}
               </ContextMenuContent>

@@ -211,6 +211,14 @@ impl CloudDocumentService {
         self.run(None, move |files| files.change(request)).await
     }
 
+    pub async fn copy_document(
+        &self,
+        request: CopyCloudDocumentRequest,
+    ) -> AppResult<CloudDocument> {
+        self.run(None, move |files| files.copy_document(request))
+            .await
+    }
+
     pub async fn migrate(
         &self,
         repository: crate::infrastructure::quick_draft_repository::QuickDraftRepository,
@@ -381,6 +389,7 @@ mod tests {
         assert_eq!(second.existing, 1);
         let page = service
             .list(CloudListRequest {
+                pinned_only: false,
                 parent_id: None,
                 search: String::new(),
                 deleted: false,
@@ -450,6 +459,7 @@ mod tests {
         );
         let page = restarted
             .list(CloudListRequest {
+                pinned_only: false,
                 parent_id: None,
                 search: String::new(),
                 deleted: false,

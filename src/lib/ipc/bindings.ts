@@ -261,6 +261,7 @@ export const commands = {
 	saveCloudDocument: (request: SaveCloudDocumentRequest) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("save_cloud_document", { request })),
 	changeCloudDocument: (request: ChangeCloudDocumentRequest) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("change_cloud_document", { request })),
 	migrateCloudDrafts: (offset: number) => typedError<CloudMigrationReport, AppErrorDto>(__TAURI_INVOKE("migrate_cloud_drafts", { offset })),
+	copyCloudDocument: (request: CopyCloudDocumentRequest) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("copy_cloud_document", { request })),
 	createQuickDraft: () => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("create_quick_draft")),
 	updateQuickDraft: (request: UpdateQuickDraftRequest) => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("update_quick_draft", { request })),
 	deleteQuickDraft: (request: QuickDraftIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_quick_draft", { request })),
@@ -726,6 +727,11 @@ export type ChangeTerminalDirectoryRequest = {
 	sessionId: string,
 };
 
+export type CloudCopySource = {
+	id: string,
+	revision: string,
+};
+
 export type CloudDocument = {
 	meta: CloudDocumentMeta,
 	content: string,
@@ -751,6 +757,7 @@ export type CloudDocumentMeta = {
 	contentHash: string,
 	contentBytes: number,
 	encoding?: QuickDraftEncoding,
+	copiedFrom?: CloudCopySource | null,
 	pinned: boolean,
 	deleted: boolean,
 	createdAt: string,
@@ -759,6 +766,7 @@ export type CloudDocumentMeta = {
 
 export type CloudDocumentPage = {
 	entries: CloudDocumentMeta[],
+	paths: { [key in string]: string },
 	nextOffset: number | null,
 };
 
@@ -772,6 +780,7 @@ export type CloudListRequest = {
 	search: string,
 	deleted: boolean,
 	offset: number,
+	pinnedOnly?: boolean,
 };
 
 export type CloudMigrationFailure = {
@@ -826,6 +835,13 @@ export type ControlDatabaseTransactionRequest = {
 	sessionId: string,
 	operationId: string,
 	action: DatabaseTransactionAction,
+};
+
+export type CopyCloudDocumentRequest = {
+	id: string,
+	expectedRevision: string,
+	copyId: string,
+	parentId: string | null,
 };
 
 export type CreateAiChatConversationRequest = {

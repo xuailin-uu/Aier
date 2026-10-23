@@ -36,7 +36,7 @@ impl CloudDocumentRepository {
             .execute(&pool)
             .await
             .map_err(database_error)?;
-        sqlx::query("CREATE TABLE entries(id TEXT PRIMARY KEY, parent_id TEXT, name TEXT NOT NULL, deleted INTEGER NOT NULL, hidden INTEGER NOT NULL, pinned INTEGER NOT NULL, folder INTEGER NOT NULL, updated_at TEXT NOT NULL, metadata TEXT NOT NULL)").execute(&pool).await.map_err(database_error)?;
+        sqlx::query("CREATE TABLE entries(id TEXT PRIMARY KEY, parent_id TEXT, name TEXT NOT NULL, deleted INTEGER NOT NULL, hidden INTEGER NOT NULL, pinned INTEGER NOT NULL, folder INTEGER NOT NULL, updated_at TEXT NOT NULL, metadata TEXT NOT NULL, path TEXT NOT NULL, search_path TEXT NOT NULL)").execute(&pool).await.map_err(database_error)?;
         sqlx::query("CREATE INDEX by_parent ON entries(parent_id, deleted, hidden)")
             .execute(&pool)
             .await
@@ -61,6 +61,7 @@ impl CloudDocumentRepository {
             meta.validate()?;
             let mut parent = meta.parent_id.as_deref();
             let mut hidden = false;
+            let mut path_parts = vec![meta.name.clone()];
             for depth in 0..=MAX_DEPTH {
                 let Some(id) = parent else {
                     break;
@@ -76,10 +77,13 @@ impl CloudDocumentRepository {
                     return Err(cloud_error("invalid_parent", "文档父项不是目录"));
                 }
                 hidden |= ancestor.deleted;
+                path_parts.push(ancestor.name.clone());
                 parent = ancestor.parent_id.as_deref();
             }
+            path_parts.reverse();
+            let path = path_parts.join(" / ");
             let json = serde_json::to_string(meta).map_err(database_error)?;
-            sqlx::query("INSERT INTO entries VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            sqlx::query("INSERT INTO entries VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
                 .bind(&meta.id)
                 .bind(&meta.parent_id)
                 .bind(meta.name.to_lowercase())
@@ -89,6 +93,8 @@ impl CloudDocumentRepository {
                 .bind(meta.kind == CloudDocumentKind::Folder)
                 .bind(&meta.updated_at)
                 .bind(json)
+                .bind(&path)
+                .bind(path.to_lowercase())
                 .execute(&mut *transaction)
                 .await
                 .map_err(database_error)?;
@@ -106,21 +112,23 @@ impl CloudDocumentRepository {
         }
         let search = request.search.trim().to_lowercase();
         // instr treats '%' and '_' literally. Search doesn't accept SQL patterns.
-        let rows = sqlx::query("SELECT metadata FROM entries WHERE deleted = ? AND hidden = 0 AND ((? = '' AND parent_id IS ?) OR (? != '' AND instr(name, ?) > 0)) ORDER BY pinned DESC, folder DESC, name, id LIMIT ? OFFSET ?")
-            .bind(request.deleted).bind(&search).bind(&request.parent_id).bind(&search).bind(&search)
+        let rows = sqlx::query("SELECT metadata, path FROM entries WHERE deleted = ? AND hidden = 0 AND (? = 0 OR pinned = 1) AND ((? = '' AND (? = 1 OR parent_id IS ?)) OR (? != '' AND instr(search_path, ?) > 0)) ORDER BY pinned DESC, folder DESC, name, id LIMIT ? OFFSET ?")
+            .bind(request.deleted).bind(request.pinned_only).bind(&search).bind(request.pinned_only).bind(&request.parent_id).bind(&search).bind(&search)
             .bind((PAGE_SIZE + 1) as i64).bind(request.offset as i64)
             .fetch_all(&self.pool).await.map_err(database_error)?;
         let has_more = rows.len() > PAGE_SIZE;
-        let entries = rows
-            .into_iter()
-            .take(PAGE_SIZE)
-            .map(|row| {
-                let value: String = row.try_get("metadata").map_err(database_error)?;
-                serde_json::from_str(&value).map_err(database_error)
-            })
-            .collect::<AppResult<Vec<CloudDocumentMeta>>>()?;
+        let mut entries = Vec::with_capacity(PAGE_SIZE);
+        let mut paths = std::collections::BTreeMap::new();
+        for row in rows.into_iter().take(PAGE_SIZE) {
+            let value: String = row.try_get("metadata").map_err(database_error)?;
+            let meta: CloudDocumentMeta = serde_json::from_str(&value).map_err(database_error)?;
+            let path: String = row.try_get("path").map_err(database_error)?;
+            paths.insert(meta.id.clone(), path);
+            entries.push(meta);
+        }
         Ok(CloudDocumentPage {
             entries,
+            paths,
             next_offset: has_more.then_some(request.offset + PAGE_SIZE as u32),
         })
     }
