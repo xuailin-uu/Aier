@@ -372,6 +372,9 @@ async fn index_rebuild_pages_metadata_and_hides_deleted_subtrees() {
     repository.rebuild(&entries).await.expect("rebuild");
     let page = repository
         .list(CloudListRequest {
+            expanded_ids: None,
+            reveal_id: None,
+            folders_only: false,
             pinned_only: false,
             parent_id: None,
             search: String::new(),
@@ -385,6 +388,9 @@ async fn index_rebuild_pages_metadata_and_hides_deleted_subtrees() {
     assert_eq!(page.entries[0].kind, CloudDocumentKind::Folder);
     let page = repository
         .list(CloudListRequest {
+            expanded_ids: None,
+            reveal_id: None,
+            folders_only: false,
             pinned_only: false,
             parent_id: None,
             search: "entry-".into(),
@@ -406,6 +412,9 @@ async fn index_rebuild_pages_metadata_and_hides_deleted_subtrees() {
         .expect("rebuild after trash");
     let children = repository
         .list(CloudListRequest {
+            expanded_ids: None,
+            reveal_id: None,
+            folders_only: false,
             pinned_only: false,
             parent_id: Some(folder.meta.id),
             search: String::new(),
@@ -437,6 +446,9 @@ async fn index_searches_paths_literally_and_lists_pins_across_folders() {
         .expect("rebuild");
     let page = repository
         .list(CloudListRequest {
+            expanded_ids: None,
+            reveal_id: None,
+            folders_only: false,
             parent_id: None,
             search: "中文%目录 / inside".into(),
             deleted: false,
@@ -452,6 +464,9 @@ async fn index_searches_paths_literally_and_lists_pins_across_folders() {
     );
     let pins = repository
         .list(CloudListRequest {
+            expanded_ids: None,
+            reveal_id: None,
+            folders_only: false,
             parent_id: None,
             search: String::new(),
             deleted: false,
@@ -462,5 +477,80 @@ async fn index_searches_paths_literally_and_lists_pins_across_folders() {
         .expect("pins");
     assert_eq!(pins.entries.len(), 1);
     assert_eq!(pins.entries[0].id, child.meta.id);
+    repository.close().await;
+}
+
+#[tokio::test]
+async fn tree_pages_preorder_reveals_paths_and_bounds_expansion() {
+    use crate::infrastructure::cloud_document_repository::CloudDocumentRepository;
+    let (_directory, store) = library();
+    let folder = create(&store, "目录", CloudDocumentKind::Folder, None);
+    let child = create(
+        &store,
+        "子目录",
+        CloudDocumentKind::Folder,
+        Some(folder.meta.id.clone()),
+    );
+    let leaf = create(
+        &store,
+        "leaf",
+        CloudDocumentKind::Text,
+        Some(child.meta.id.clone()),
+    );
+    let mut entries = store.catalog().expect("catalog");
+    for number in 0..997 {
+        let mut meta = folder.meta.clone();
+        meta.id = uuid::Uuid::new_v4().to_string();
+        meta.name = format!("entry-{number:04}");
+        entries.push(meta);
+    }
+    let repository = CloudDocumentRepository::new().await.expect("index");
+    repository.rebuild(&entries).await.expect("rebuild");
+    let mut request = CloudListRequest {
+        parent_id: None,
+        search: String::new(),
+        deleted: false,
+        offset: 0,
+        pinned_only: false,
+        expanded_ids: Some(vec![]),
+        reveal_id: Some(leaf.meta.id.clone()),
+        folders_only: false,
+    };
+    let collapsed = repository.list(request.clone()).await.expect("collapsed");
+    assert_eq!(collapsed.offset, 0);
+    assert!(!collapsed.entries.iter().any(|meta| meta.id == leaf.meta.id));
+    request.expanded_ids = Some(vec![folder.meta.id.clone(), child.meta.id.clone()]);
+    let revealed = repository
+        .list(request.clone())
+        .await
+        .expect("reveal across pages");
+    assert_eq!(revealed.offset, 900);
+    assert_eq!(revealed.entries.last().expect("leaf").id, leaf.meta.id);
+    assert_eq!(
+        revealed.ancestors[&leaf.meta.id],
+        vec![folder.meta.id.clone(), child.meta.id.clone()]
+    );
+    assert_eq!(revealed.entries[97].id, folder.meta.id);
+    assert_eq!(revealed.entries[98].id, child.meta.id);
+    request.expanded_ids = None;
+    request.reveal_id = None;
+    request.folders_only = true;
+    let folders = repository.list(request.clone()).await.expect("folder menu");
+    assert_eq!(folders.entries.len(), 50);
+    assert_eq!(folders.next_offset, Some(50));
+    request.expanded_ids = Some(vec![folder.meta.id.clone(); 2001]);
+    assert_eq!(
+        repository
+            .list(request.clone())
+            .await
+            .expect_err("bound expansions")
+            .code,
+        "cloud_document.invalid_query"
+    );
+    request.expanded_ids = Some(vec!["../invalid".into()]);
+    assert_eq!(
+        repository.list(request).await.expect_err("invalid ID").code,
+        "cloud_document.invalid_id"
+    );
     repository.close().await;
 }

@@ -389,6 +389,9 @@ mod tests {
         assert_eq!(second.existing, 1);
         let page = service
             .list(CloudListRequest {
+                expanded_ids: None,
+                reveal_id: None,
+                folders_only: false,
                 pinned_only: false,
                 parent_id: None,
                 search: String::new(),
@@ -459,6 +462,9 @@ mod tests {
         );
         let page = restarted
             .list(CloudListRequest {
+                expanded_ids: None,
+                reveal_id: None,
+                folders_only: false,
                 pinned_only: false,
                 parent_id: None,
                 search: String::new(),

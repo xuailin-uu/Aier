@@ -36,7 +36,7 @@ impl CloudDocumentRepository {
             .execute(&pool)
             .await
             .map_err(database_error)?;
-        sqlx::query("CREATE TABLE entries(id TEXT PRIMARY KEY, parent_id TEXT, name TEXT NOT NULL, deleted INTEGER NOT NULL, hidden INTEGER NOT NULL, pinned INTEGER NOT NULL, folder INTEGER NOT NULL, updated_at TEXT NOT NULL, metadata TEXT NOT NULL, path TEXT NOT NULL, search_path TEXT NOT NULL)").execute(&pool).await.map_err(database_error)?;
+        sqlx::query("CREATE TABLE entries(id TEXT PRIMARY KEY, parent_id TEXT, name TEXT NOT NULL, deleted INTEGER NOT NULL, hidden INTEGER NOT NULL, pinned INTEGER NOT NULL, folder INTEGER NOT NULL, updated_at TEXT NOT NULL, metadata TEXT NOT NULL, path TEXT NOT NULL, search_path TEXT NOT NULL, ancestors TEXT NOT NULL, sort_path TEXT NOT NULL)").execute(&pool).await.map_err(database_error)?;
         sqlx::query("CREATE INDEX by_parent ON entries(parent_id, deleted, hidden)")
             .execute(&pool)
             .await
@@ -52,6 +52,21 @@ impl CloudDocumentRepository {
             .iter()
             .map(|meta| (meta.id.as_str(), meta))
             .collect();
+        let mut siblings = entries.iter().collect::<Vec<_>>();
+        siblings.sort_by_key(|meta| {
+            (
+                meta.parent_id.as_deref(),
+                !meta.pinned,
+                meta.kind != CloudDocumentKind::Folder,
+                meta.name.to_lowercase(),
+                &meta.id,
+            )
+        });
+        let ranks: std::collections::HashMap<_, _> = siblings
+            .iter()
+            .enumerate()
+            .map(|(rank, meta)| (meta.id.as_str(), format!("{rank:05}")))
+            .collect();
         let mut transaction = self.pool.begin().await.map_err(database_error)?;
         sqlx::query("DELETE FROM entries")
             .execute(&mut *transaction)
@@ -62,6 +77,7 @@ impl CloudDocumentRepository {
             let mut parent = meta.parent_id.as_deref();
             let mut hidden = false;
             let mut path_parts = vec![meta.name.clone()];
+            let mut ancestors = Vec::new();
             for depth in 0..=MAX_DEPTH {
                 let Some(id) = parent else {
                     break;
@@ -78,12 +94,20 @@ impl CloudDocumentRepository {
                 }
                 hidden |= ancestor.deleted;
                 path_parts.push(ancestor.name.clone());
+                ancestors.push(ancestor.id.clone());
                 parent = ancestor.parent_id.as_deref();
             }
             path_parts.reverse();
+            ancestors.reverse();
+            let sort_path = ancestors
+                .iter()
+                .chain(std::iter::once(&meta.id))
+                .filter_map(|id| ranks.get(id.as_str()).cloned())
+                .collect::<Vec<_>>()
+                .join("/");
             let path = path_parts.join(" / ");
             let json = serde_json::to_string(meta).map_err(database_error)?;
-            sqlx::query("INSERT INTO entries VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            sqlx::query("INSERT INTO entries VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
                 .bind(&meta.id)
                 .bind(&meta.parent_id)
                 .bind(meta.name.to_lowercase())
@@ -95,6 +119,8 @@ impl CloudDocumentRepository {
                 .bind(json)
                 .bind(&path)
                 .bind(path.to_lowercase())
+                .bind(serde_json::to_string(&ancestors).map_err(database_error)?)
+                .bind(sort_path)
                 .execute(&mut *transaction)
                 .await
                 .map_err(database_error)?;
@@ -111,25 +137,75 @@ impl CloudDocumentRepository {
             return Err(cloud_error("invalid_query", "分页或搜索条件超过限制"));
         }
         let search = request.search.trim().to_lowercase();
-        // instr treats '%' and '_' literally. Search doesn't accept SQL patterns.
-        let rows = sqlx::query("SELECT metadata, path FROM entries WHERE deleted = ? AND hidden = 0 AND (? = 0 OR pinned = 1) AND ((? = '' AND (? = 1 OR parent_id IS ?)) OR (? != '' AND instr(search_path, ?) > 0)) ORDER BY pinned DESC, folder DESC, name, id LIMIT ? OFFSET ?")
-            .bind(request.deleted).bind(request.pinned_only).bind(&search).bind(request.pinned_only).bind(&request.parent_id).bind(&search).bind(&search)
-            .bind((PAGE_SIZE + 1) as i64).bind(request.offset as i64)
-            .fetch_all(&self.pool).await.map_err(database_error)?;
-        let has_more = rows.len() > PAGE_SIZE;
-        let mut entries = Vec::with_capacity(PAGE_SIZE);
+        if let Some(expanded) = &request.expanded_ids {
+            if expanded.len() > 2_000 {
+                return Err(cloud_error("invalid_query", "展开目录超过 2,000 项"));
+            }
+            for id in expanded {
+                validate_id(id)?;
+            }
+        }
+        if let Some(id) = &request.reveal_id {
+            validate_id(id)?;
+        }
+        let tree = request.expanded_ids.is_some()
+            && search.is_empty()
+            && !request.pinned_only
+            && !request.deleted;
+        let expanded = serde_json::to_string(&request.expanded_ids.as_deref().unwrap_or_default())
+            .map_err(database_error)?;
+        // Bound parameters, literal search, and SQL pagination keep WebView metadata bounded.
+        let page_size = if request.folders_only { 50 } else { PAGE_SIZE };
+        let query = "WITH visible AS (SELECT metadata, path, ancestors, id, ROW_NUMBER() OVER (ORDER BY CASE WHEN ? THEN sort_path END, pinned DESC, folder DESC, name, id) - 1 AS position FROM entries WHERE deleted = ? AND hidden = 0 AND (? = 0 OR pinned = 1) AND (? = 0 OR folder = 1) AND ((? = 1 AND NOT EXISTS (SELECT 1 FROM json_each(ancestors) a WHERE a.value NOT IN (SELECT value FROM json_each(?)))) OR (? = 0 AND ((? = '' AND (? = 1 OR parent_id IS ?)) OR (? != '' AND instr(search_path, ?) > 0))))) SELECT metadata, path, ancestors, position FROM visible WHERE position >= COALESCE((SELECT CAST(position / ? AS INTEGER) * ? FROM visible WHERE id = ?), ?) ORDER BY position LIMIT ?";
+        let rows = sqlx::query(query)
+            .bind(tree)
+            .bind(request.deleted)
+            .bind(request.pinned_only)
+            .bind(request.folders_only)
+            .bind(tree)
+            .bind(expanded)
+            .bind(tree)
+            .bind(&search)
+            .bind(request.pinned_only)
+            .bind(&request.parent_id)
+            .bind(&search)
+            .bind(&search)
+            .bind(page_size as i64)
+            .bind(page_size as i64)
+            .bind(&request.reveal_id)
+            .bind(request.offset as i64)
+            .bind((page_size + 1) as i64)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(database_error)?;
+        let offset = rows
+            .first()
+            .map(|row| row.try_get::<i64, _>("position"))
+            .transpose()
+            .map_err(database_error)?
+            .unwrap_or(request.offset as i64) as u32;
+        let has_more = rows.len() > page_size;
+        let mut entries = Vec::with_capacity(page_size);
         let mut paths = std::collections::BTreeMap::new();
-        for row in rows.into_iter().take(PAGE_SIZE) {
+        let mut ancestors = std::collections::BTreeMap::new();
+        for row in rows.into_iter().take(page_size) {
             let value: String = row.try_get("metadata").map_err(database_error)?;
             let meta: CloudDocumentMeta = serde_json::from_str(&value).map_err(database_error)?;
             let path: String = row.try_get("path").map_err(database_error)?;
             paths.insert(meta.id.clone(), path);
+            let lineage: String = row.try_get("ancestors").map_err(database_error)?;
+            ancestors.insert(
+                meta.id.clone(),
+                serde_json::from_str(&lineage).map_err(database_error)?,
+            );
             entries.push(meta);
         }
         Ok(CloudDocumentPage {
             entries,
             paths,
-            next_offset: has_more.then_some(request.offset + PAGE_SIZE as u32),
+            ancestors,
+            offset,
+            next_offset: has_more.then_some(offset + page_size as u32),
         })
     }
 

@@ -61,6 +61,13 @@ pub struct CloudDocument {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CloudListRequest {
+    /// Some enables preorder tree pagination; None lists one folder/search.
+    #[serde(default)]
+    pub expanded_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub reveal_id: Option<String>,
+    #[serde(default)]
+    pub folders_only: bool,
     pub parent_id: Option<String>,
     pub search: String,
     pub deleted: bool,
@@ -72,6 +79,8 @@ pub struct CloudListRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CloudDocumentPage {
+    pub ancestors: std::collections::BTreeMap<String, Vec<String>>,
+    pub offset: u32,
     pub entries: Vec<CloudDocumentMeta>,
     pub paths: std::collections::BTreeMap<String, String>,
     pub next_offset: Option<u32>,

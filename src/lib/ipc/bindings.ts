@@ -765,6 +765,8 @@ export type CloudDocumentMeta = {
 };
 
 export type CloudDocumentPage = {
+	ancestors: { [key in string]: string[] },
+	offset: number,
 	entries: CloudDocumentMeta[],
 	paths: { [key in string]: string },
 	nextOffset: number | null,
@@ -776,6 +778,10 @@ export type CloudLibrary = {
 };
 
 export type CloudListRequest = {
+	/**  Some enables preorder tree pagination; None lists one folder/search. */
+	expandedIds?: string[] | null,
+	revealId?: string | null,
+	foldersOnly?: boolean,
 	parentId: string | null,
 	search: string,
 	deleted: boolean,

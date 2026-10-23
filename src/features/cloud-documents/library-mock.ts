@@ -19,8 +19,17 @@ export function createLibraryMock() {
       if (command === "list_quick_drafts") return [];
       if (command === "list_cloud_documents") {
         const request = args.request as CloudListRequest;
-        const entries = [...documents.values()].map((document) => document.meta).filter((meta) => meta.deleted === request.deleted && (!request.pinnedOnly || meta.pinned) && (request.pinnedOnly || meta.parentId === request.parentId) && meta.name.includes(request.search));
-        return { paths: Object.fromEntries(entries.map(meta => [meta.id, meta.name])), entries: entries.slice(request.offset, request.offset + 100), nextOffset: entries.length > request.offset + 100 ? request.offset + 100 : null };
+        const lineage = (id: string): string[] => { const parent = get(id).meta.parentId; return parent ? [...lineage(parent), parent] : []; };
+        const path = (id: string) => [...lineage(id), id].map(key => get(key).meta.name).join(" / ");
+        const tree = request.expandedIds !== null && !request.search && !request.pinnedOnly && !request.deleted;
+        const ordered = [...documents.values()].map(document => document.meta).sort((a, b) => Number(b.pinned) - Number(a.pinned) || Number(b.kind === "folder") - Number(a.kind === "folder") || a.name.localeCompare(b.name));
+        const flatten = (parent: string | null): typeof ordered => ordered.filter(meta => meta.parentId === parent && !meta.deleted).flatMap(meta => [meta, ...(request.expandedIds?.includes(meta.id) ? flatten(meta.id) : [])]);
+        const entries = (tree ? flatten(null) : ordered).filter(meta => meta.deleted === request.deleted && !lineage(meta.id).some(id => get(id).meta.deleted) && (!request.pinnedOnly || meta.pinned) && (!request.foldersOnly || meta.kind === "folder") && (tree || request.pinnedOnly || request.search || meta.parentId === request.parentId) && path(meta.id).includes(request.search));
+        const size = request.foldersOnly ? 50 : 100;
+        const index = entries.findIndex(meta => meta.id === request.revealId);
+        const offset = index >= 0 ? Math.floor(index / size) * size : request.offset;
+        const slice = entries.slice(offset, offset + size);
+        return { offset, ancestors: Object.fromEntries(slice.map(meta => [meta.id, lineage(meta.id)])), paths: Object.fromEntries(slice.map(meta => [meta.id, path(meta.id)])), entries: slice, nextOffset: entries.length > offset + size ? offset + size : null };
       }
       if (command === "create_cloud_document") {
         if (documents.size >= 200) throw failure("fixture entity limit");
