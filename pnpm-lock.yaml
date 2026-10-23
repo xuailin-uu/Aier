@@ -7,7 +7,7 @@ settings:
 packageExtensionsChecksum: sha256-cEFdIOtZwcJ7CUGQWjO9ODV8Iq+mYul5XLtSvL8pHEM=
 
 patchedDependencies:
-  '@drawnix/drawnix@0.4.0-0': b0e1ab4e4d410e11998f1527881bee25d1e795defb5de219ce1e2de61801bebc
+  '@drawnix/drawnix@0.4.0-0': 507b50ba830538bc6e87c9fedd3ee2a57fb61c214339e2bb0f16be8760e269f0
   '@xterm/xterm@6.1.0-beta.303': 8cf95677720a5b9d1d7102669ffb17e946537ffc7889f0f84b72d292b1345ef1
 
 importers:
@@ -49,7 +49,7 @@ importers:
         version: 3.2.2(react@19.2.8)
       '@drawnix/drawnix':
         specifier: 0.4.0-0
-        version: 0.4.0-0(patch_hash=b0e1ab4e4d410e11998f1527881bee25d1e795defb5de219ce1e2de61801bebc)(immer@10.0.3)(is-hotkey@0.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+        version: 0.4.0-0(patch_hash=507b50ba830538bc6e87c9fedd3ee2a57fb61c214339e2bb0f16be8760e269f0)(immer@10.0.3)(is-hotkey@0.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@fontsource-variable/jetbrains-mono':
         specifier: 5.3.0
         version: 5.3.0
@@ -5925,7 +5925,7 @@ snapshots:
       react: 19.2.8
       tslib: 2.8.1
 
-  '@drawnix/drawnix@0.4.0-0(patch_hash=b0e1ab4e4d410e11998f1527881bee25d1e795defb5de219ce1e2de61801bebc)(immer@10.0.3)(is-hotkey@0.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
+  '@drawnix/drawnix@0.4.0-0(patch_hash=507b50ba830538bc6e87c9fedd3ee2a57fb61c214339e2bb0f16be8760e269f0)(immer@10.0.3)(is-hotkey@0.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
     dependencies:
       '@floating-ui/react': 0.26.24(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@plait-board/markdown-to-drawnix': 0.0.7

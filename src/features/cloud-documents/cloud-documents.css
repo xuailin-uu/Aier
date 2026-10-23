@@ -53,3 +53,6 @@
 .cloud-documents__delete { background: var(--delete-action-background); color: var(--delete-action-foreground); }
 .cloud-documents__delete:hover { background: color-mix(in srgb, var(--delete-action-background) 85%, var(--delete-action-foreground)); color: var(--delete-action-foreground); }
 .cloud-documents__delete:active { background: color-mix(in srgb, var(--delete-action-background) 75%, var(--delete-action-foreground)); }
+
+.cloud-documents__workspace > .cloud-documents__native-editor { flex: 1; min-height: 0; height: auto; }
+.cloud-documents__native-editor { display: flex; min-height: 0; min-width: 0; flex: 1; }

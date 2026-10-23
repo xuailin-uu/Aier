@@ -182,7 +182,7 @@ impl CloudDocumentFiles {
         if meta.revision != revision {
             return Err(cloud_error("invalid_manifest", "修订标识无效"));
         }
-        let bytes = read_bounded(&dir.join(payload_name(meta.kind)), MAX_TEXT_BYTES)?;
+        let bytes = read_bounded(&dir.join(payload_name(meta.kind)), content_limit(meta.kind))?;
         if bytes.len() != meta.content_bytes as usize || hash(&bytes) != meta.content_hash {
             return Err(cloud_error(
                 "corrupt_revision",
@@ -227,7 +227,8 @@ impl CloudDocumentFiles {
             created_at: now.clone(),
             updated_at: now,
         };
-        self.publish(meta, "")
+        let content = initial_content(meta.kind, &meta.id, &meta.name)?;
+        self.publish(meta, &content)
     }
 
     /// The deterministic target is the migration journal: a published head
@@ -624,6 +625,7 @@ fn check_name_collision(
 fn payload_name(kind: CloudDocumentKind) -> &'static str {
     match kind {
         CloudDocumentKind::Markdown => "content.md",
+        CloudDocumentKind::Board => "board.drawnix",
         _ => "content.txt",
     }
 }

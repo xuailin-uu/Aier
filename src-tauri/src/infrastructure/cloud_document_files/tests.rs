@@ -762,3 +762,65 @@ fn batch_whole_folder_ignores_hidden_trash_descendants_and_rejects_oversized_rul
         "cloud_document.batch_limit"
     );
 }
+
+#[test]
+fn actual_drawnix_snapshot_roundtrips_after_restart_and_copies_independently() {
+    let (_directory, store) = library();
+    let doc = create(&store, "画板.drawnix", CloudDocumentKind::Board, None);
+    let fixture = include_str!("../../../../test/fixtures/cloud-documents/board.drawnix");
+    let saved = save(&store, &doc, fixture).expect("real engine snapshot");
+    let reopened =
+        CloudDocumentFiles::open(store.root(), CancellationToken::new()).expect("restart");
+    assert_eq!(
+        reopened
+            .read(&doc.meta.id)
+            .expect("read after restart")
+            .content,
+        fixture
+    );
+    assert!(
+        store
+            .root()
+            .join("documents")
+            .join(&doc.meta.id)
+            .join("revisions")
+            .join(&saved.meta.revision)
+            .join("board.drawnix")
+            .is_file()
+    );
+    let renamed = change(
+        &store,
+        &saved,
+        CloudDocumentChange::Rename("画板.custom".into()),
+    )
+    .expect("rename");
+    assert_eq!(renamed.meta.kind, CloudDocumentKind::Board);
+    let copy = store
+        .copy_document(CopyCloudDocumentRequest {
+            id: doc.meta.id.clone(),
+            expected_revision: renamed.meta.revision.clone(),
+            copy_id: uuid::Uuid::new_v4().to_string(),
+            parent_id: None,
+        })
+        .expect("copy");
+    assert_eq!(copy.content, fixture);
+    save(
+        &store,
+        &copy,
+        &initial_content(CloudDocumentKind::Board, &copy.meta.id, &copy.meta.name)
+            .expect("empty board"),
+    )
+    .expect("clear copy");
+    assert_eq!(
+        store.read(&doc.meta.id).expect("source kept").content,
+        fixture
+    );
+    assert!(save(&store, &renamed, "{broken").is_err());
+    assert_eq!(
+        store
+            .read(&doc.meta.id)
+            .expect("invalid save retained source")
+            .content,
+        fixture
+    );
+}

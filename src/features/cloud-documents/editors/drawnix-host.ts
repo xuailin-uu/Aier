@@ -3,12 +3,12 @@ import type { PlaitBoard } from "@plait/core";
 /** File actions are supplied by the cloud document owner, never by browser-fs-access. */
 export type DrawnixHostActions = {
   save: () => Promise<void>;
-  open: () => Promise<void>;
-  exportImage: (format: "png" | "jpg") => Promise<void>;
+  open?: () => Promise<void>;
+  exportImage?: (format: "png" | "jpg") => Promise<void>;
   prepareImage: (file: File) => Promise<File | null>;
   onError: (error: unknown) => void;
 };
-export type DrawnixHost = DrawnixHostActions & { readOnly: boolean; disposed: boolean };
+export type DrawnixHost = DrawnixHostActions & { readOnly: boolean; disposed: boolean; readonly canOpen: boolean; readonly canExport: boolean };
 const hostKey = Symbol.for("developer-toolbox.drawnix-host");
 const disposeKey = Symbol.for("developer-toolbox.drawnix-dispose");
 

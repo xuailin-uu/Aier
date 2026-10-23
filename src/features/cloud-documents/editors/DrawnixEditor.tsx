@@ -22,6 +22,7 @@ type Props = {
   initialSnapshot: BoardSnapshot;
   dark: boolean;
   readOnly?: boolean;
+  onZoomChange?: (zoom: number) => void;
   fileActions?: DrawnixHostActions;
   onDirty: () => void;
   onReady?: (ready: boolean) => void;
@@ -34,17 +35,19 @@ export function emptyBoard(): BoardSnapshot {
 
 // Mount with a new key for a different document/revision; never replay a snapshot
 // into an existing Plait history. The owner must flush before changing that key.
-export function DrawnixEditor({ initialSnapshot, dark, onDirty, onReady, ref, readOnly = false, fileActions }: Props) {
+export function DrawnixEditor({ initialSnapshot, dark, onDirty, onReady, ref, readOnly = false, fileActions, onZoomChange }: Props) {
   const boardRef = useRef<PlaitBoard | null>(null);
   const initial = useRef(structuredClone(initialSnapshot));
   const callbacks = useRef({ onDirty, onReady, fileActions, readOnly });
   callbacks.current = { onDirty, onReady, fileActions, readOnly };
   const host = useRef<DrawnixHost>({
     disposed: false,
+    get canOpen() { return !!callbacks.current.fileActions?.open; },
+    get canExport() { return !!callbacks.current.fileActions?.exportImage; },
     get readOnly() { return callbacks.current.readOnly; },
     save: async () => { await callbacks.current.fileActions?.save(); },
-    open: async () => { await callbacks.current.fileActions?.open(); },
-    exportImage: async format => { await callbacks.current.fileActions?.exportImage(format); },
+    open: async () => { await callbacks.current.fileActions?.open?.(); },
+    exportImage: async format => { await callbacks.current.fileActions?.exportImage?.(format); },
     prepareImage: async file => (await callbacks.current.fileActions?.prepareImage(file)) ?? null,
     onError: error => callbacks.current.fileActions?.onError(error),
   });
@@ -82,7 +85,7 @@ export function DrawnixEditor({ initialSnapshot, dark, onDirty, onReady, ref, re
     <div onKeyDownCapture={event => {
       if (!fileActions || (!event.ctrlKey && !event.metaKey)) return;
       const key = event.key.toLowerCase();
-      const action = key === "s" ? () => fileActions.save() : key === "o" ? () => fileActions.open() : key === "e" && event.shiftKey ? () => fileActions.exportImage("png") : null;
+      const action = key === "s" ? () => fileActions.save() : key === "o" && fileActions.open ? () => fileActions.open?.() : key === "e" && event.shiftKey && fileActions.exportImage ? () => fileActions.exportImage?.("png") : null;
       if (!action) return;
       event.preventDefault(); event.stopPropagation();
       if (!readOnly && !host.current.disposed) void Promise.resolve().then(action).catch(fileActions.onError);
@@ -93,6 +96,7 @@ export function DrawnixEditor({ initialSnapshot, dark, onDirty, onReady, ref, re
         theme={{ themeColorMode: dark ? ThemeColorMode.dark : ThemeColorMode.default }}
         afterInit={(board) => { boardRef.current = board; configure(board); callbacks.current.onReady?.(true); }}
         onValueChange={() => callbacks.current.onDirty()}
+        onViewportChange={viewport => onZoomChange?.(viewport.zoom)}
       />
     </div>
   );

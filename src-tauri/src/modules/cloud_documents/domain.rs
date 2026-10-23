@@ -6,6 +6,7 @@ use crate::modules::quick_drafts::domain::QuickDraftEncoding;
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_SNAPSHOT_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_ENTITIES: usize = 10_000;
 pub const MAX_LIBRARY_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_DEPTH: usize = 32;
@@ -17,6 +18,7 @@ pub enum CloudDocumentKind {
     Folder,
     Text,
     Markdown,
+    Board,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -248,9 +250,32 @@ pub fn validate_name(name: &str) -> AppResult<()> {
     Ok(())
 }
 
+pub fn content_limit(kind: CloudDocumentKind) -> usize {
+    match kind {
+        CloudDocumentKind::Board => MAX_SNAPSHOT_BYTES,
+        _ => MAX_TEXT_BYTES,
+    }
+}
+
+pub fn initial_content(kind: CloudDocumentKind, _id: &str, _name: &str) -> AppResult<String> {
+    match kind {
+        CloudDocumentKind::Board => Ok(
+            r#"{"type":"drawnix","version":1,"source":"web","elements":[],"viewport":{"zoom":1}}"#
+                .to_owned(),
+        ),
+        _ => Ok(String::new()),
+    }
+}
+
 pub fn validate_content(kind: CloudDocumentKind, content: &str) -> AppResult<()> {
-    if content.len() > MAX_TEXT_BYTES {
-        return Err(cloud_error("content_too_large", "文本不能超过 2 MiB"));
+    if content.len() > content_limit(kind) {
+        return Err(cloud_error(
+            "content_too_large",
+            "内容超过文档大小限制（文本 2 MiB、画板 10 MiB）",
+        ));
+    }
+    if kind == CloudDocumentKind::Board {
+        return super::snapshots::validate_board(content);
     }
     if content.contains('\0') || (kind == CloudDocumentKind::Folder && !content.is_empty()) {
         return Err(cloud_error("invalid_content", "内容不是有效的文本文档"));
@@ -282,7 +307,7 @@ impl CloudDocumentMeta {
             validate_id(&source.id)?;
             validate_id(&source.revision)?;
         }
-        if self.content_bytes as usize > MAX_TEXT_BYTES
+        if self.content_bytes as usize > content_limit(self.kind)
             || self.content_hash.len() != 64
             || !self.content_hash.bytes().all(|c| c.is_ascii_hexdigit())
         {

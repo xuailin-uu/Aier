@@ -37,7 +37,8 @@ export function createLibraryMock() {
       if (command === "create_cloud_document") {
         if (documents.size >= 200) throw failure("fixture entity limit");
         const request = args.request as CreateCloudDocumentRequest;
-        const document: CloudDocument = { content: "", waitingForSync: false, meta: { ...request, schemaVersion: 1, id: crypto.randomUUID(), revision: crypto.randomUUID(), baseRevision: null, contentHash: "fixture", contentBytes: 0, encoding: "utf8", copiedFrom: null, lastOperation: null, createdAt: "now", updatedAt: "now", deleted: false, pinned: false } };
+        const content = request.kind === "board" ? JSON.stringify({ type: "drawnix", version: 1, source: "web", elements: [], viewport: { zoom: 1 } }) : "";
+        const document: CloudDocument = { content, waitingForSync: false, meta: { ...request, schemaVersion: 1, id: crypto.randomUUID(), revision: crypto.randomUUID(), baseRevision: null, contentHash: "fixture", contentBytes: 0, encoding: "utf8", copiedFrom: null, lastOperation: null, createdAt: "now", updatedAt: "now", deleted: false, pinned: false } };
         documents.set(document.meta.id, document); return structuredClone(document);
       }
       if (command === "batch_cloud_documents") {

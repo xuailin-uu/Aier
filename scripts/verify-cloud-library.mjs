@@ -1,7 +1,7 @@
 // pnpm --package=playwright@1.62.1 dlx -c 'node scripts/verify-cloud-library.mjs [chromium executable]'
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -187,6 +187,35 @@ try {
   await page.mouse.up();
   await page.waitForFunction(() => ['批量A', '批量B'].every(name => [...window.libraryMock.documents.values()].find(value => value.meta.name === name).meta.parentId === null));
   console.log("PASS pointer drag moves all selected top-level items to root");
+  await page.getByRole("button", { name: "新建", exact: true }).first().click();
+  await page.getByRole("menuitem", { name: "画板", exact: true }).click();
+  await page.getByRole("textbox", { name: "名称", exact: true }).fill("正式画板.drawnix");
+  await page.getByRole("alertdialog").getByRole("button", { name: "保存", exact: true }).click();
+  await page.locator('.cloud-editor--board .board-host-svg').waitFor();
+  assert.equal(await page.locator('.cm-editor').count(), 0);
+  await page.locator('button[title^="画笔"],button[aria-label^="画笔"]').click();
+  await page.mouse.move(620, 380); await page.mouse.down(); await page.mouse.move(700, 420, {steps:8}); await page.mouse.up();
+  await page.waitForFunction(() => JSON.parse([...window.libraryMock.documents.values()].find(value => value.meta.name === '正式画板.drawnix').content).elements.length >= 1);
+  await page.locator('button[title^="箭头"],button[aria-label^="箭头"]').click();
+  await page.mouse.move(650, 480); await page.mouse.down(); await page.mouse.move(820, 500, {steps:8}); await page.mouse.up();
+  await page.getByRole('treeitem', {name:'子文档',exact:true}).click();
+  await page.waitForFunction(() => JSON.parse([...window.libraryMock.documents.values()].find(value => value.meta.name === '正式画板.drawnix').content).elements.length >= 2);
+  await page.getByRole('treeitem', {name:'正式画板.drawnix',exact:true}).click();
+  await page.locator('.cloud-editor--board .board-host-svg').waitFor();
+  assert.ok(await page.locator('.cloud-editor--board svg path').count() > 1);
+  await page.evaluate(() => window.libraryMock.failNextSave());
+  await page.locator('button[title^="画笔"],button[aria-label^="画笔"]').click();
+  await page.mouse.move(700, 320); await page.mouse.down(); await page.mouse.move(760, 345, {steps:5}); await page.mouse.up();
+  await page.getByText('保存失败，修改仍保留',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'保存',exact:true}).click();
+  await page.getByText('已保存到本地',{exact:true}).first().waitFor();
+  const savedBoard = await page.evaluate(() => JSON.parse([...window.libraryMock.documents.values()].find(value => value.meta.name === '正式画板.drawnix').content));
+  assert.ok(savedBoard.elements.length >= 3);
+  if (process.env.CLOUD_EDITOR_FIXTURE_DIR) {
+    await mkdir(process.env.CLOUD_EDITOR_FIXTURE_DIR,{recursive:true});
+    await writeFile(join(process.env.CLOUD_EDITOR_FIXTURE_DIR,'board.drawnix'),JSON.stringify(savedBoard,null,2));
+  }
+  console.log("PASS real new-board menu, drawing, autosave, immediate switch/reopen and failed save retry");
   await page.evaluate(() => { for (let n = 0; n < 150; n++) window.libraryMock.invoke('create_cloud_document', { request: { name: '虚拟节点' + String(n).padStart(3, '0'), parentId: null, kind: 'text' } }); });
   await page.getByRole("button", { name: "置顶文档", exact: true }).click();
   await page.getByRole("button", { name: "查看全部文档", exact: true }).click();
@@ -207,5 +236,5 @@ try {
   console.log("PASS failed legacy migration keeps recovery entry accessible");
   assert.deepEqual(errors, []);
   console.log("PASS workspace close waits for flush; no page errors");
-  console.log(JSON.stringify({ passed: 12, failed: 0, environment: "isolated typed IPC fixture; Rust filesystem tests separate" }));
+  console.log(JSON.stringify({ passed: 13, failed: 0, environment: "isolated typed IPC fixture; Rust filesystem tests separate" }));
 } finally { await browser?.close(); await server.close(); await rm(cacheDir, { recursive: true, force: true }); }
