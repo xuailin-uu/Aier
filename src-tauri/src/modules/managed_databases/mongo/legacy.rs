@@ -248,6 +248,7 @@ impl LegacyClient {
             .into_iter()
             .map(|document| {
                 Ok(MongoCollectionView {
+                    is_view: document.get_str("type").unwrap_or("collection") == "view",
                     name: document
                         .get_str("name")
                         .map_err(|_| invalid_response())?
@@ -257,14 +258,30 @@ impl LegacyClient {
             .collect()
     }
 
+    pub(super) async fn object_collections(&self, database: &str) -> AppResult<Vec<Document>> {
+        self.metadata(database, doc! { "listCollections": 1, "cursor": { "batchSize": (MONGO_COLLECTION_LIMIT + 1) as i32 } }, MONGO_COLLECTION_LIMIT).await
+    }
+
+    pub(super) async fn object_functions(
+        &self,
+        database: &str,
+        offset: u32,
+    ) -> AppResult<Vec<Document>> {
+        self.query(
+            &format!("{database}.system.js"),
+            doc! { "$query": {}, "$orderby": { "_id": 1 }, "$maxTimeMS": 10000 },
+            offset as i32,
+            -201,
+            false,
+        )
+        .await
+    }
+
     pub(super) async fn collection_action(
         &self,
         request: &MongoCollectionMutationRequest,
     ) -> AppResult<()> {
-        let command = match request.action {
-            MongoCollectionAction::Create => doc! { "create": &request.collection },
-            MongoCollectionAction::Drop => doc! { "drop": &request.collection },
-        };
+        let command = mongo_object_command(request)?;
         self.command(&request.database, command, true)
             .await
             .map(|_| ())

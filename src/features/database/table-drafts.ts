@@ -97,6 +97,17 @@ export class TableDrafts {
       else draft.rows.set(rowId, { id: rowId, original: { originalKey: identity.originalKey, originalHash: identity.originalHash }, values: prior?.values ?? new Map(), deleted: !prior?.deleted });
     });
   }
+  deleteRows(id: string, definition: DatabaseTableDefinition, identities: readonly (TableRowIdentity | string)[]) {
+    this.mutate(id, definition, (draft) => {
+      for (const identity of identities) {
+        const rowId = typeof identity === "string" ? identity : identity.id;
+        const prior = draft.rows.get(rowId);
+        if (typeof identity === "string") { draft.rows.delete(rowId); continue; }
+        if (prior?.original && prior.original.originalHash !== identity.originalHash) throw new Error("目标行已变化，请取消旧修改后重试。");
+        draft.rows.set(rowId, { id: rowId, original: { originalKey: identity.originalKey, originalHash: identity.originalHash }, values: prior?.values ?? new Map(), deleted: true });
+      }
+    });
+  }
   private mutate(id: string, definition: DatabaseTableDefinition, change: (draft: Draft) => void) {
     if (!definition.editable) throw new Error(definition.readOnlyReason ?? "此表只读。");
     const previous = this.entries.get(id);

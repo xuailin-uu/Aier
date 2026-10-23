@@ -833,3 +833,139 @@ mod transactions;
 
 #[path = "table_tests.rs"]
 mod tables;
+
+#[tokio::test]
+#[ignore = "requires task-owned MySQL fixture on 23481"]
+async fn managed_database_object_views_and_functions_round_trip() {
+    assert_eq!(std::env::var("MYSQL_TEST_PORT").expect("fixture"), "23481");
+    let (_directory, persistence, service, id) = setup_as("toolbox_writer").await;
+    let tab = session(&service, &id, Some("toolbox_p3")).await;
+    for sql in [
+        "CREATE VIEW toolbox_p3.object_view AS SELECT 1 AS value;",
+        "CREATE FUNCTION toolbox_p3.object_function(a INT) RETURNS INT DETERMINISTIC RETURN a + 1;",
+    ] {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut request = request(&tab.id, sql, 10);
+        request.allow_implicit_commit = true;
+        let task = service
+            .start_query("main", request, move |frame| sender.send(frame).is_ok())
+            .expect("start object DDL");
+        let mut frames = Vec::new();
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(12), receiver.recv())
+                .await
+                .expect("frame timeout")
+                .expect("frame");
+            let terminal = matches!(frame.payload, DatabaseQueryPayload::Terminal { .. });
+            if !terminal {
+                service
+                    .ack_query("main", &task, frame.sequence)
+                    .expect("ack");
+            }
+            frames.push(frame);
+            if terminal {
+                break;
+            }
+        }
+        service
+            .cancel_query("main", &task)
+            .await
+            .expect("release query");
+        assert_eq!(
+            outcome(&frames),
+            DatabaseQueryOutcome::Completed,
+            "{frames:?}"
+        );
+    }
+    for (kind, expected, table) in [
+        (DatabaseObjectKind::Views, "object_view", None),
+        (DatabaseObjectKind::Functions, "object_function", None),
+        (
+            DatabaseObjectKind::Functions,
+            "object_function",
+            Some("object_function".to_owned()),
+        ),
+    ] {
+        let page = service
+            .load_objects(
+                "main",
+                LoadDatabaseObjectsRequest {
+                    connection_id: id.clone(),
+                    database: "toolbox_p3".into(),
+                    schema: None,
+                    table: table.clone(),
+                    kind,
+                    offset: 0,
+                },
+            )
+            .await
+            .expect("metadata");
+        let object = page
+            .objects
+            .iter()
+            .find(|object| object.name == expected)
+            .expect("created object");
+        if table.is_some() {
+            assert!(object.details[0].contains("RETURNS int"));
+        }
+    }
+    let tables = service
+        .load_objects(
+            "main",
+            LoadDatabaseObjectsRequest {
+                connection_id: id.clone(),
+                database: "toolbox_p3".into(),
+                schema: None,
+                table: None,
+                kind: DatabaseObjectKind::Tables,
+                offset: 0,
+            },
+        )
+        .await
+        .expect("tables");
+    assert!(
+        !tables
+            .objects
+            .iter()
+            .any(|object| object.name == "object_view")
+    );
+    let result = query(
+        &service,
+        &tab,
+        "SELECT toolbox_p3.object_function(value) FROM toolbox_p3.object_view",
+        true,
+        10,
+    )
+    .await;
+    assert_eq!(outcome(&result), DatabaseQueryOutcome::Completed);
+    assert!(result.iter().any(|frame| matches!(&frame.payload, DatabaseQueryPayload::Rows { rows } if matches!(&rows[0][0], DatabaseValue::Integer { value } if value == "2"))));
+    // Run DROP through the same confirmed query path used by the object menu.
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut request = request(
+        &tab.id,
+        "DROP FUNCTION toolbox_p3.object_function; DROP VIEW toolbox_p3.object_view;",
+        10,
+    );
+    request.allow_implicit_commit = true;
+    let task = service
+        .start_query("main", request, move |frame| sender.send(frame).is_ok())
+        .expect("drop objects");
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(12), receiver.recv())
+            .await
+            .expect("frame timeout")
+            .expect("frame");
+        if let DatabaseQueryPayload::Terminal { outcome, error, .. } = frame.payload {
+            assert_eq!(outcome, DatabaseQueryOutcome::Completed, "{error:?}");
+            break;
+        }
+        service
+            .ack_query("main", &task, frame.sequence)
+            .expect("ack");
+    }
+    service
+        .cancel_query("main", &task)
+        .await
+        .expect("release drop");
+    cleanup(persistence, &service).await;
+}

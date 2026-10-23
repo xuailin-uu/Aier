@@ -58,7 +58,7 @@ async fn sqlite_file_connection_authorizes_path_reads_metadata_and_honors_read_o
         .await
         .expect("create fixture database");
     sqlx::raw_sql(
-        "CREATE TABLE parent(id INTEGER PRIMARY KEY); CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT NOT NULL DEFAULT 'new', parent_id INTEGER REFERENCES parent(id)); CREATE UNIQUE INDEX items_label_unique ON items(label);",
+        "CREATE TABLE parent(id INTEGER PRIMARY KEY); CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT NOT NULL DEFAULT 'new', parent_id INTEGER REFERENCES parent(id)); CREATE UNIQUE INDEX items_label_unique ON items(label); CREATE VIEW item_view AS SELECT * FROM items;",
     )
     .execute(&pool)
     .await
@@ -156,6 +156,85 @@ async fn sqlite_file_connection_authorizes_path_reads_metadata_and_honors_read_o
         .expect("load tables");
     assert_eq!(tables.total, Some(2));
     assert!(tables.objects.iter().any(|object| object.name == "items"));
+
+    for (kind, expected) in [
+        (DatabaseObjectKind::Views, "item_view"),
+        (DatabaseObjectKind::Indexes, "items_label_unique"),
+    ] {
+        let request = LoadDatabaseObjectsRequest {
+            connection_id: view.id.clone(),
+            database: selection.file_name.clone(),
+            schema: None,
+            table: None,
+            kind,
+            offset: 0,
+        };
+        let page = service
+            .load_objects("main", request.clone())
+            .await
+            .expect("database objects");
+        assert_eq!(page.objects.len(), 1);
+        assert_eq!(page.objects[0].name, expected);
+        assert!(
+            service
+                .load_objects("another-window", request.clone())
+                .await
+                .is_err()
+        );
+        let mut beyond = request.clone();
+        beyond.offset = 1;
+        assert!(
+            service
+                .load_objects("main", beyond)
+                .await
+                .expect("next page")
+                .objects
+                .is_empty()
+        );
+        let mut invalid = request;
+        invalid.offset = 100_001;
+        assert!(service.load_objects("main", invalid).await.is_err());
+    }
+    let session = service
+        .open_session(
+            "main",
+            OpenDatabaseSessionRequest {
+                connection_id: view.id.clone(),
+                tab_id: uuid::Uuid::new_v4().to_string(),
+                database: Some(selection.file_name.clone()),
+            },
+        )
+        .await
+        .expect("view session");
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let task_id = service
+        .browse_table(
+            "main",
+            BrowseDatabaseTableRequest {
+                session_id: session.id.clone(),
+                operation_id: uuid::Uuid::new_v4().to_string(),
+                database: selection.file_name.clone(),
+                schema: None,
+                table: "item_view".into(),
+                offset: 0,
+                page_size: Some(20),
+            },
+            move |frame| sender.send(frame).is_ok(),
+        )
+        .expect("browse view");
+    let frames = collect_task_frames(&service, &task_id, &mut receiver).await;
+    assert!(frames.iter().any(|frame| matches!(&frame.payload, DatabaseQueryPayload::TableInfo { definition } if !definition.editable && definition.read_only_reason.as_deref() == Some("视图仅支持浏览"))));
+    assert!(matches!(
+        &frames.last().expect("terminal").payload,
+        DatabaseQueryPayload::Terminal {
+            outcome: super::super::domain::DatabaseQueryOutcome::Completed,
+            ..
+        }
+    ));
+    service
+        .close_session("main", &session.id)
+        .await
+        .expect("release view session");
 
     for kind in [
         DatabaseObjectKind::Columns,

@@ -185,6 +185,7 @@ impl ManagedDatabaseService {
         let errors = self.0.errors.read();
         for view in &mut views {
             if let Some(connection) = connections.get(&view.id) {
+                view.latency_ms = *connection.database_latency_ms.read();
                 view.state = if connection.cancellation.is_cancelled() {
                     DatabaseConnectionState::Closing
                 } else if connection.ready.is_cancelled() {
@@ -193,6 +194,7 @@ impl ManagedDatabaseService {
                     DatabaseConnectionState::Connecting
                 };
             } else if let Some(connection) = postgres_connections.get(&view.id) {
+                view.latency_ms = *connection.database_latency_ms.read();
                 view.state = if connection.cancellation.is_cancelled() {
                     DatabaseConnectionState::Closing
                 } else if connection.ready.is_cancelled() {
@@ -207,12 +209,14 @@ impl ManagedDatabaseService {
                     DatabaseConnectionState::Connected
                 };
             } else if let Some(connection) = redis_connections.get(&view.id) {
+                view.latency_ms = Some(connection.database_latency_ms);
                 view.state = if connection.cancellation.is_cancelled() {
                     DatabaseConnectionState::Closing
                 } else {
                     DatabaseConnectionState::Connected
                 };
             } else if let Some(connection) = mongo_connections.get(&view.id) {
+                view.latency_ms = Some(connection.latency_ms());
                 view.state = if connection.cancellation.is_cancelled() {
                     DatabaseConnectionState::Closing
                 } else {

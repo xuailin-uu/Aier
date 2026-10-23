@@ -14,6 +14,8 @@ pub use redis::{RedisCommandRequest, RedisCommandResult, RedisKeyPage, RedisKeyP
 pub use service::ManagedDatabaseService;
 
 #[cfg(test)]
+mod object_tests;
+#[cfg(test)]
 mod transport_tests;
 
 mod query_plan;

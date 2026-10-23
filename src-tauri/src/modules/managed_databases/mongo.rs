@@ -64,6 +64,7 @@ pub struct MongoCollectionRequest {
 #[serde(rename_all = "camelCase")]
 pub struct MongoCollectionView {
     pub name: String,
+    pub is_view: bool,
 }
 
 #[derive(Clone, Deserialize, Type)]
@@ -84,6 +85,14 @@ pub struct MongoCollectionMutationRequest {
 pub enum MongoCollectionAction {
     Create,
     Drop,
+    CreateView {
+        view_on: String,
+        pipeline_json: String,
+    },
+    CreateFunction {
+        body: String,
+    },
+    DropFunction,
 }
 
 #[derive(Clone, Deserialize, Type)]
@@ -241,6 +250,9 @@ pub(super) struct MongoConnection {
 }
 
 impl MongoConnection {
+    pub(super) fn latency_ms(&self) -> u32 {
+        self.database_latency_ms
+    }
     pub(super) fn is_legacy(&self) -> bool {
         self.legacy.is_some()
     }
@@ -907,12 +919,12 @@ impl ManagedDatabaseService {
                         "MongoDB 集合名称超过响应大小上限",
                     ));
                 }
-                names.push(specification.name);
+                names.push(MongoCollectionView {
+                    name: specification.name,
+                    is_view: specification.options.view_on.is_some(),
+                });
             }
-            Ok(names
-                .into_iter()
-                .map(|name| MongoCollectionView { name })
-                .collect())
+            Ok(names)
         })
         .await
     }
@@ -926,25 +938,114 @@ impl ManagedDatabaseService {
         let connection = self.connected_mongo(owner, &request.connection_id)?;
         validate_mongo_database(&request.database)?;
         validate_mongo_collection(&request.collection)?;
+        let command = mongo_object_command(&request)?;
         self.mongo_operation(&connection, true, async {
             if let Some(legacy) = &connection.legacy {
                 return legacy.collection_action(&request).await;
             }
-            let database = connection.modern()?.database(&request.database);
-            match request.action {
-                MongoCollectionAction::Create => database
-                    .create_collection(&request.collection)
-                    .await
-                    .map(|_| ())
-                    .map_err(mongo_write_error),
-                MongoCollectionAction::Drop => database
-                    .collection::<Document>(&request.collection)
-                    .drop()
-                    .await
-                    .map_err(mongo_write_error),
+            let reply = connection
+                .modern()?
+                .database(&request.database)
+                .run_command(command)
+                .await
+                .map_err(mongo_write_error)?;
+            if reply
+                .get_array("writeErrors")
+                .is_ok_and(|errors| !errors.is_empty())
+            {
+                return Err(AppErrorDto::new(
+                    "database.conflict",
+                    "MongoDB 对象写入被拒绝，请检查名称是否已存在及账号权限",
+                ));
             }
+            if reply.contains_key("writeConcernError") {
+                return Err(AppErrorDto::new(
+                    "database.execution_unknown",
+                    "MongoDB 写入确认失败，请刷新核对后再操作",
+                ));
+            }
+            Ok(())
         })
         .await
+    }
+
+    pub(super) async fn load_mongo_objects(
+        &self,
+        owner: &str,
+        request: domain::LoadDatabaseObjectsRequest,
+    ) -> AppResult<domain::DatabaseObjectPage> {
+        use domain::{DatabaseObject, DatabaseObjectKind, DatabaseObjectPage};
+        let connection = self.connected_mongo(owner, &request.connection_id)?;
+        validate_mongo_database(&request.database)?;
+        if request.schema.is_some()
+            || request.table.is_some()
+            || !matches!(
+                request.kind,
+                DatabaseObjectKind::Collections
+                    | DatabaseObjectKind::Views
+                    | DatabaseObjectKind::Functions
+            )
+        {
+            return Err(domain::invalid(
+                "kind",
+                "MongoDB 仅支持集合、视图与函数分组",
+            ));
+        }
+        self.mongo_operation(&connection, false, async {
+            let database = connection.client.as_ref().map(|client| client.database(&request.database));
+            let mut objects = Vec::new();
+            if request.kind == DatabaseObjectKind::Functions {
+                let documents = if let Some(legacy) = &connection.legacy {
+                    legacy.object_functions(&request.database, request.offset).await?
+                } else {
+                    let database = database.as_ref().ok_or_else(invalid_response)?;
+                    let mut cursor = database.collection::<Document>("system.js").find(doc! {}).sort(doc! {"_id": 1}).skip(u64::from(request.offset)).limit(201).batch_size(32).await.map_err(mongo_read_error)?;
+                    let mut documents = Vec::new();
+                    let mut bytes = 0usize;
+                    while let Some(document) = cursor.try_next().await.map_err(mongo_read_error)? {
+                        bytes += mongodb::bson::serialize_to_vec(&document).map_err(|_| invalid_response())?.len();
+                        if bytes > MONGO_RESPONSE_BYTES { return Err(AppErrorDto::new("database.result_too_large", "MongoDB 函数定义超过 2 MiB 上限")); }
+                        documents.push(document);
+                    }
+                    documents
+                };
+                for document in documents {
+                    let name = document.get_str("_id").map_err(|_| invalid_response())?.to_owned();
+                    let body = match document.get("value") {
+                        Some(Bson::JavaScriptCode(body)) | Some(Bson::String(body)) => body.clone(),
+                        _ => return Err(invalid_response()),
+                    };
+                    objects.push(DatabaseObject { name, details: vec![body] });
+                }
+            } else {
+                let documents = if let Some(legacy) = &connection.legacy {
+                    legacy.object_collections(&request.database).await?
+                } else {
+                    let database = database.as_ref().ok_or_else(invalid_response)?;
+                    let mut cursor = database.list_collections().batch_size(64).await.map_err(mongo_read_error)?;
+                    let mut documents = Vec::new();
+                    while let Some(spec) = cursor.try_next().await.map_err(mongo_read_error)? {
+                        if documents.len() >= MONGO_COLLECTION_LIMIT { return Err(AppErrorDto::new("database.result_too_large", "MongoDB 对象超过 512 项上限")); }
+                        documents.push(doc! { "name": spec.name, "type": if spec.options.view_on.is_some() { "view" } else { "collection" } });
+                    }
+                    documents
+                };
+                for document in documents {
+                    let name = document.get_str("name").map_err(|_| invalid_response())?;
+                    let is_view = document.get_str("type").unwrap_or("collection") == "view";
+                    if !name.starts_with("system.") && is_view == (request.kind == DatabaseObjectKind::Views) {
+                        objects.push(DatabaseObject { name: name.into(), details: vec![] });
+                    }
+                }
+                objects.sort_by(|a,b| a.name.cmp(&b.name));
+                objects = objects.into_iter().skip(request.offset as usize).take(201).collect();
+            }
+            let bytes: usize = objects.iter().map(|o| o.name.len() + o.details.iter().map(String::len).sum::<usize>()).sum();
+            if bytes > MONGO_RESPONSE_BYTES { return Err(AppErrorDto::new("database.result_too_large", "MongoDB 对象超过 2 MiB 上限")); }
+            let has_more = objects.len() > 200;
+            objects.truncate(200);
+            Ok(DatabaseObjectPage { objects, has_more, total: None })
+        }).await
     }
 
     pub async fn mongo_find(
@@ -1824,6 +1925,70 @@ mod tests {
     use std::str::FromStr;
 
     #[test]
+    fn object_commands_restrict_view_writes_and_bound_function_definitions() {
+        let request = |action| MongoCollectionMutationRequest {
+            connection_id: uuid::Uuid::new_v4().to_string(),
+            database: "fixture".into(),
+            collection: "sample".into(),
+            action,
+        };
+        let view = mongo_object_command(&request(MongoCollectionAction::CreateView {
+            view_on: "source".into(),
+            pipeline_json: "[]".into(),
+        }))
+        .expect("empty view pipeline");
+        assert_eq!(view.get_str("viewOn").expect("source"), "source");
+        for pipeline in [r#"[{"$out":"victim"}]"#, r#"[{"$merge":"victim"}]"#, "{}"] {
+            assert!(
+                mongo_object_command(&request(MongoCollectionAction::CreateView {
+                    view_on: "source".into(),
+                    pipeline_json: pipeline.into()
+                }))
+                .is_err()
+            );
+        }
+        assert!(
+            mongo_object_command(&request(MongoCollectionAction::CreateView {
+                view_on: "source".into(),
+                pipeline_json: format!("{}[]", " ".repeat(MONGO_QUERY_BYTES))
+            }))
+            .is_err()
+        );
+        for body in [
+            String::new(),
+            "x".repeat(MONGO_QUERY_BYTES + 1),
+            "function(){\0}".into(),
+        ] {
+            assert!(
+                mongo_object_command(&request(MongoCollectionAction::CreateFunction { body }))
+                    .is_err()
+            );
+        }
+        let command = mongo_object_command(&request(MongoCollectionAction::CreateFunction {
+            body: "function(){return 1;}".into(),
+        }))
+        .expect("store function");
+        assert_eq!(command.get_str("insert").expect("insert"), "system.js");
+        assert!(!command.contains_key("eval"));
+        let stored = command.get_array("documents").expect("documents")[0]
+            .as_document()
+            .expect("function");
+        assert!(matches!(stored.get("value"), Some(Bson::JavaScriptCode(_))));
+        let drop = mongo_object_command(&request(MongoCollectionAction::DropFunction))
+            .expect("delete function");
+        assert_eq!(drop.get_str("delete").expect("delete"), "system.js");
+        assert_eq!(
+            drop.get_array("deletes").expect("deletes")[0]
+                .as_document()
+                .expect("delete")
+                .get_i32("limit")
+                .expect("limit"),
+            1
+        );
+        assert!(serde_json::from_value::<MongoCollectionMutationRequest>(serde_json::json!({"connectionId":"id","database":"db","collection":"name","action":{"createFunction":{"body":"function(){}","execute":true}}})).is_err());
+    }
+
+    #[test]
     fn mongo_deployments_validate_server_type_and_resolve_only_advertised_primary() {
         let seed = ServerAddress::parse("seed:27017").expect("seed");
         assert!(
@@ -2504,4 +2669,42 @@ mod tests {
         service.shutdown();
         service.wait_for_shutdown().await;
     }
+}
+
+fn mongo_object_command(request: &MongoCollectionMutationRequest) -> AppResult<Document> {
+    Ok(match &request.action {
+        MongoCollectionAction::Create => doc! { "create": &request.collection },
+        MongoCollectionAction::Drop => doc! { "drop": &request.collection },
+        MongoCollectionAction::CreateView {
+            view_on,
+            pipeline_json,
+        } => {
+            validate_mongo_collection(view_on)?;
+            if pipeline_json.len() > MONGO_QUERY_BYTES {
+                return Err(domain::invalid("pipelineJson", "视图管道不能超过 64 KiB"));
+            }
+            let empty = serde_json::from_str::<serde_json::Value>(pipeline_json)
+                .ok()
+                .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty));
+            let pipeline = if empty {
+                Vec::new()
+            } else {
+                parse_pipeline(pipeline_json)?
+            };
+            doc! { "create": &request.collection, "viewOn": view_on, "pipeline": pipeline }
+        }
+        MongoCollectionAction::CreateFunction { body } => {
+            if body.trim().is_empty() || body.len() > MONGO_QUERY_BYTES || body.contains('\0') {
+                return Err(domain::invalid("body", "函数正文应为 1—65536 字节有效代码"));
+            }
+            doc! { "insert": "system.js", "documents": [{ "_id": &request.collection, "value": Bson::JavaScriptCode(body.clone()) }], "ordered": true }
+        }
+        MongoCollectionAction::DropFunction => {
+            doc! { "delete": "system.js", "deletes": [{ "q": { "_id": &request.collection }, "limit": 1 }], "ordered": true }
+        }
+    })
+}
+
+fn invalid_response() -> AppErrorDto {
+    AppErrorDto::new("database.invalid_response", "MongoDB 对象元数据无法解析")
 }

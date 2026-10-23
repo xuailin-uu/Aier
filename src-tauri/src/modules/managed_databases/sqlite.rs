@@ -622,11 +622,12 @@ impl super::service::ManagedDatabaseService {
             return Err(invalid("offset", "对象分页范围超过上限"));
         }
         let page = match request.kind {
-            DatabaseObjectKind::Tables => {
+            DatabaseObjectKind::Tables | DatabaseObjectKind::Views => {
                 if request.table.is_some() {
                     return Err(invalid("table", "读取 SQLite 表列表时不能指定表"));
                 }
-                let rows = sqlx::query("SELECT COUNT(*) OVER() AS object_count,name,sql FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name COLLATE BINARY LIMIT 201 OFFSET ?")
+                let rows = sqlx::query("SELECT COUNT(*) OVER() AS object_count,name,sql FROM sqlite_schema WHERE type=? AND name NOT LIKE 'sqlite_%' ORDER BY name COLLATE BINARY LIMIT 201 OFFSET ?")
+                    .bind(if request.kind == DatabaseObjectKind::Views { "view" } else { "table" })
                     .bind(i64::from(request.offset))
                     .fetch_all(&connection.pool)
                     .await
@@ -700,6 +701,29 @@ impl super::service::ManagedDatabaseService {
                                 row.try_get::<i64, _>("hidden")
                                     .map_err(driver_error)?
                                     .to_string(),
+                            ],
+                        })
+                    })
+                    .collect::<AppResult<Vec<_>>>()?;
+                DatabaseObjectPage {
+                    objects,
+                    has_more,
+                    total: None,
+                }
+            }
+            DatabaseObjectKind::Indexes if request.table.is_none() => {
+                let rows = sqlx::query("SELECT name,tbl_name,COALESCE(sql,'') AS sql FROM sqlite_schema WHERE type='index' AND name NOT LIKE 'sqlite_%' ORDER BY name COLLATE BINARY LIMIT 201 OFFSET ?")
+                    .bind(i64::from(request.offset)).fetch_all(&connection.pool).await.map_err(driver_error)?;
+                let has_more = rows.len() > 200;
+                let objects = rows
+                    .into_iter()
+                    .take(200)
+                    .map(|row| {
+                        Ok(DatabaseObject {
+                            name: row.try_get("name").map_err(driver_error)?,
+                            details: vec![
+                                row.try_get("sql").map_err(driver_error)?,
+                                row.try_get("tbl_name").map_err(driver_error)?,
                             ],
                         })
                     })
@@ -796,7 +820,9 @@ impl super::service::ManagedDatabaseService {
                     total: None,
                 }
             }
-            DatabaseObjectKind::Schemas => {
+            DatabaseObjectKind::Schemas
+            | DatabaseObjectKind::Functions
+            | DatabaseObjectKind::Collections => {
                 return Err(AppErrorDto::new(
                     "database.unsupported_operation",
                     "SQLite 文件不包含 Schema 层级",

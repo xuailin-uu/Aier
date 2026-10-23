@@ -7,7 +7,42 @@ impl QueryStream<'_> {
         session: &Session,
         sql: String,
     ) -> AppResult<()> {
+        self.planned_statement(connection, session, sql, false)
+            .await
+    }
+    pub(super) async fn planned_statement(
+        &mut self,
+        connection: &mut MySqlConnection,
+        session: &Session,
+        sql: String,
+        text_protocol: bool,
+    ) -> AppResult<()> {
         self.reusable = false;
+        if text_protocol {
+            // The planner only marks a complete, bounded stored-function DDL.
+            // MySQL cannot prepare CREATE/DROP FUNCTION; send that one validated
+            // statement using text protocol under the same owned query task.
+            self.send(DatabaseQueryPayload::Columns {
+                columns: Vec::new(),
+            })
+            .await?;
+            let result = connection
+                .execute(sqlx::AssertSqlSafe(sql).into_sql_str())
+                .await
+                .map_err(query_error)?;
+            session.transaction.write().state = if connection.in_transaction() {
+                DatabaseTransactionState::Active
+            } else {
+                DatabaseTransactionState::Idle
+            };
+            self.statements_completed += 1;
+            return self
+                .send(DatabaseQueryPayload::ResultEnd {
+                    rows: 0,
+                    affected_rows: result.rows_affected().to_string(),
+                })
+                .await;
+        }
         let statement = connection
             .prepare(sqlx::AssertSqlSafe(sql).into_sql_str())
             .await

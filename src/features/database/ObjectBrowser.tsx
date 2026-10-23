@@ -1,8 +1,9 @@
+import { databaseEngines } from "./database-engines";
 import { filterConnectionDatabases } from "./database-filter";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { skipToken, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ConfigProvider, Tree } from "antd";
-import { Cable, Check, ChevronRight, Columns3, Copy, Database, Download, FileUp, Folder, Link2, ListOrdered, Palette, Pencil, Play, Plug, Plus, RefreshCw, Search, Star, Table2, TerminalSquare, Trash2, Unplug } from "lucide-react";
+import { Cable, Braces, Eye, PanelsTopLeft, ListTree, Check, ChevronRight, Columns3, Copy, Database, Download, FileUp, Folder, Link2, Palette, Pencil, Play, Plug, Plus, RefreshCw, Search, Star, Table2, TerminalSquare, Trash2, Unplug } from "lucide-react";
 import { toast } from "sonner";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuTrigger } from "../../components/ui";
 import { commands, type DatabaseConnectionView, type DatabaseObjectKind, type DatabaseObjectPage } from "../../lib/ipc/bindings";
@@ -10,25 +11,29 @@ import { databasePreferenceKey, tableColors, useDatabasePreferences } from "../.
 import { databaseData, databaseError } from "./api";
 import type { TableDesignCategory } from "./TableDesignDialog";
 
+export type ObjectTarget = { connectionId: string; database: string; schema: string | null; kind: "views" | "functions" | "indexes" | "collections"; name: string | null; details: string[] };
 type Entry = { connectionId: string; page: DatabaseObjectPage; loaded: number };
 type TableAction = "create" | "design" | "drop" | "rename" | "copy";
 type Target = { connectionId: string; database: string | null; schema: string | null; table: string | null };
 type Node = {
   key: string;
   title: string;
-  kind: "root" | "connection" | "database" | "schema" | "tables" | "table" | "metadata" | "detail" | "more" | "message";
+  kind: "root" | "connection" | "database" | "schema" | "tables" | "table" | "object" | "metadata" | "detail" | "more" | "message";
   target: Target;
   objectKind: DatabaseObjectKind | null;
   children: Node[];
   isLeaf: boolean;
   selectable: boolean;
   description: string;
+  details: string[];
 };
 type Props = {
+  revision: number;
   connections: DatabaseConnectionView[];
   selectedConnectionId: string | null;
   active: boolean;
   pending: boolean;
+  onObject: (action: "create" | "open" | "drop", target: ObjectTarget) => void;
   onSelectConnection: (connectionId: string, database: string | null) => void;
   onCreateConnection: () => void;
   onConnect: (connectionId: string) => Promise<void>;
@@ -53,7 +58,7 @@ const cacheId = (target: Target, kind: DatabaseObjectKind) => JSON.stringify([ta
 const connectionKey = (id: string) => JSON.stringify([id, "connection", null, null, null, null, ""]);
 const belongsTo = (key: string, id: string) => key.startsWith("[" + JSON.stringify(id) + ",");
 function node(kind: Node["kind"], title: string, target: Target, objectKind: DatabaseObjectKind | null = null, children: Node[] = [], suffix = ""): Node {
-  return { key: JSON.stringify([target.connectionId, kind, target.database, target.schema, target.table, objectKind, suffix]), kind, title, target, objectKind, children, isLeaf: kind === "detail" || kind === "more" || kind === "message", selectable: kind !== "more" && kind !== "message", description: "" };
+  return { key: JSON.stringify([target.connectionId, kind, target.database, target.schema, target.table, objectKind, suffix]), kind, title, target, objectKind, children, isLeaf: kind === "object" || kind === "detail" || kind === "more" || kind === "message", selectable: kind !== "more" && kind !== "message", description: "", details: [] };
 }
 function filterNodes(nodes: Node[], needle: string, expanded: Set<string>): Node[] {
   return nodes.flatMap((entry) => {
@@ -115,6 +120,13 @@ export function ObjectBrowser(props: Props) {
       return next.length === current.length ? current : next;
     });
   }, [connections, client, cacheKey]);
+
+  useEffect(() => {
+    generation.current += 1;
+    pagesRef.current = {};
+    client.setQueryData(cacheKey, {});
+    setLoaded([]);
+  }, [props.revision, cacheKey, client]);
 
   async function loadObjects(target: Target, kind: DatabaseObjectKind, more = false) {
     const id = cacheId(target, kind), old = pagesRef.current[id];
@@ -185,17 +197,31 @@ export function ObjectBrowser(props: Props) {
     });
     return node("tables", "表", target, "tables", appendPage(children, target, "tables"));
   }
+  function objectGroup(target: Target, kind: ObjectTarget["kind"], title: string): Node {
+    const children = (pages[cacheId(target, kind)]?.page.objects ?? []).map((object) => ({
+      ...node("object", object.name, { ...target, table: object.name }, kind), details: object.details,
+    }));
+    return node("tables", title, target, kind, appendPage(children, target, kind));
+  }
+  function databaseGroups(target: Target, engine: DatabaseConnectionView["config"]["engine"]): Node[] {
+    if (engine === "mongoDb") return [objectGroup(target, "collections", "集合"), objectGroup(target, "views", "视图"), objectGroup(target, "functions", "函数")];
+    return [tableGroup(target), objectGroup(target, "views", "视图"), engine === "sqlite" ? objectGroup(target, "indexes", "索引") : objectGroup(target, "functions", "函数")];
+  }
+  function objectTarget(entry: Node): ObjectTarget | null {
+    if (!entry.target.database || !entry.objectKind || !["views", "functions", "indexes", "collections"].includes(entry.objectKind)) return null;
+    return { connectionId: entry.target.connectionId, database: entry.target.database, schema: entry.target.schema, kind: entry.objectKind as ObjectTarget["kind"], name: entry.kind === "object" ? entry.target.table : null, details: entry.details };
+  }
   const data = connections.map((connection, index) => {
     const target: Target = { connectionId: connection.id, database: null, schema: null, table: null };
     const query = databaseQueries[index];
     const names = connection.state === "connected" ? filterConnectionDatabases(connection.config, query?.data ?? []) : [];
     const children = names.map((name) => {
       const databaseTarget = { ...target, database: name };
-      if (connection.config.engine === "redis" || connection.config.engine === "mongoDb") return { ...node("database", name, databaseTarget), isLeaf: true };
-      if (connection.config.engine !== "postgresql") return node("database", name, databaseTarget, null, [tableGroup(databaseTarget)]);
+      if (connection.config.engine === "redis") return { ...node("database", name, databaseTarget), isLeaf: true };
+      if (connection.config.engine !== "postgresql") return node("database", name, databaseTarget, null, databaseGroups(databaseTarget, connection.config.engine));
       const schemas = (pages[cacheId(databaseTarget, "schemas")]?.page.objects ?? []).map((schema) => {
         const schemaTarget = { ...databaseTarget, schema: schema.name };
-        return node("schema", schema.name, schemaTarget, null, [tableGroup(schemaTarget)]);
+        return node("schema", schema.name, schemaTarget, null, databaseGroups(schemaTarget, connection.config.engine));
       });
       return node("database", name, databaseTarget, "schemas", appendPage(schemas, databaseTarget, "schemas"));
     });
@@ -213,7 +239,8 @@ export function ObjectBrowser(props: Props) {
   }
   function open(entry: Node) {
     select(entry);
-    if (entry.kind === "table") onQuery(entry.target.connectionId, entry.target.database ?? undefined, entry.target.table ?? undefined, entry.target.schema ?? undefined);
+    if (entry.kind === "object") { const target = objectTarget(entry); if (target) props.onObject("open", target); }
+    else if (entry.kind === "table") onQuery(entry.target.connectionId, entry.target.database ?? undefined, entry.target.table ?? undefined, entry.target.schema ?? undefined);
     else if ((entry.kind === "metadata" || entry.kind === "detail") && entry.target.database && entry.target.table && (entry.objectKind === "columns" || entry.objectKind === "indexes" || entry.objectKind === "foreignKeys")) {
       props.onDesignTable(entry.target.connectionId, entry.target.database, entry.target.table, entry.target.schema ?? undefined, entry.objectKind);
     } else if (entry.kind === "connection") {
@@ -232,11 +259,12 @@ export function ObjectBrowser(props: Props) {
   function title(entry: Node) {
     const { connectionId, database, schema, table } = entry.target;
     const connection = connections.find((value) => value.id === connectionId);
-    const Icon = entry.kind === "root" ? Cable : entry.kind === "connection" ? Plug : entry.kind === "database" ? Database : entry.kind === "schema" ? Folder : entry.kind === "tables" || entry.kind === "table" ? Table2 : entry.objectKind === "indexes" ? ListOrdered : entry.objectKind === "foreignKeys" ? Link2 : Columns3;
+    const Icon = entry.kind === "root" ? Cable : entry.kind === "connection" ? Plug : entry.kind === "database" ? Database : entry.kind === "schema" ? Folder : entry.objectKind === "functions" ? Braces : entry.objectKind === "views" ? PanelsTopLeft : entry.objectKind === "indexes" ? ListTree : entry.kind === "tables" || entry.kind === "table" || entry.objectKind === "collections" ? Table2 : entry.objectKind === "foreignKeys" ? Link2 : Columns3;
     const preferenceKey = database ? databasePreferenceKey(connectionId, database, schema, table) : null;
     const favorite = entry.kind === "database" && preferenceKey !== null && preferences.favorites.includes(preferenceKey);
+    const objectCount = entry.kind === "tables" && entry.objectKind ? pages[cacheId(entry.target, entry.objectKind)]?.page.total : null;
     const tableColor = entry.kind === "table" && preferenceKey ? preferences.tableColors[preferenceKey] : undefined;
-    const content = <span className="database-tree__title" data-table-color={tableColor} data-kind={entry.kind} data-connected={connection?.state === "connected"} title={entry.kind === "table" ? entry.title + " · 双击查看表内容" : entry.title + (entry.description ? " · " + entry.description : "")}>{entry.kind === "connection" && connection ? <img className="database-tree__engine-icon" src={`/database-icons/${{ mySql: "mysql", postgresql: "postgresql", sqlite: "sqlite", mongoDb: "mongodb", redis: "redis" }[connection.config.engine]}.svg`} width={16} height={16} alt={states[connection.state]} /> : <Icon size={16} aria-hidden="true" />}<span>{entry.title}</span>{favorite && <Star size={14} role="img" aria-label="已收藏" className="database-tree__favorite" />}{entry.kind === "tables" && pages[cacheId(entry.target, "tables")]?.page.total != null && <small className="database-tree__count" aria-label="表数量">{pages[cacheId(entry.target, "tables")]?.page.total}</small>}{entry.kind === "connection" && connection && connection.state !== "connected" && connection.state !== "disconnected" && <small role="status">{states[connection.state]}</small>}</span>;
+    const content = <span className="database-tree__title" data-table-color={tableColor} data-kind={entry.kind} data-object-kind={entry.objectKind ?? undefined} data-connected={connection?.state === "connected"} title={entry.kind === "table" ? entry.title + " · 双击查看表内容" : entry.title + (entry.description ? " · " + entry.description : "")}>{entry.kind === "connection" && connection ? <img className="database-tree__engine-icon" src={databaseEngines[connection.config.engine].icon} width={16} height={16} alt="" aria-hidden="true" /> : <Icon size={16} aria-hidden="true" />}<span>{entry.title}</span>{favorite && <Star size={14} role="img" aria-label="已收藏" className="database-tree__favorite" />}{objectCount != null && <small className="database-tree__count" aria-label="对象数量">{objectCount}</small>}{entry.kind === "connection" && connection && connection.state !== "connected" && connection.state !== "disconnected" && <small role="status">{states[connection.state]}</small>}</span>;
     if (entry.kind === "message") return <span className="database-tree__message" title={entry.description}>{entry.title}</span>;
     if (entry.kind === "more") return <button type="button" className="database-tree__more" disabled={pending || loadingKeys.includes(entry.key + ":more")} onClick={(event) => { event.stopPropagation(); void loadNode(entry, true).catch(() => undefined); }}>{loadingKeys.includes(entry.key + ":more") ? "正在读取…" : entry.title}</button>;
     let menu: ReactNode = null;
@@ -247,7 +275,7 @@ export function ObjectBrowser(props: Props) {
       {connected ? <ContextMenuItem disabled={pending} onSelect={() => props.onCloseConnection(connection)}><Unplug size={14} />关闭连接</ContextMenuItem> : <ContextMenuItem disabled={pending || connection.state === "connecting" || connection.state === "closing"} onSelect={() => open(entry)}><Plug size={14} />连接</ContextMenuItem>}
       <ContextMenuItem disabled={!connected || pending || connection.config.engine === "redis" || connection.config.engine === "mongoDb"} onSelect={() => onQuery(connectionId)}><Play size={14} />新建查询</ContextMenuItem>
       <ContextMenuItem disabled={!connected || pending || connection.config.engine === "redis" || connection.config.engine === "mongoDb"} onSelect={() => props.onRunSqlFile(connectionId, null)}><FileUp size={14} />运行 SQL 文件</ContextMenuItem>
-      <ContextMenuItem disabled={pending} onSelect={() => props.onCommandLine(connectionId)}><TerminalSquare size={14} />命令行界面</ContextMenuItem>
+      <ContextMenuItem disabled={pending} onSelect={() => props.onCommandLine(connectionId, null)}><TerminalSquare size={14} />命令行界面</ContextMenuItem>
       {canCreateDatabase && <ContextMenuItem disabled={!connected || pending} onSelect={() => onManageDatabase(connectionId, "create")}><Plus size={14} />新建数据库</ContextMenuItem>}
       <ContextMenuSeparator />
       <ContextMenuItem disabled={pending} onSelect={() => props.onEditConnection(connection)}><Pencil size={14} />编辑连接</ContextMenuItem>
@@ -255,7 +283,19 @@ export function ObjectBrowser(props: Props) {
       <ContextMenuItem disabled={pending} onSelect={() => { void refreshConnection(connectionId).catch((error: unknown) => toast.error(databaseError(error))); }}><RefreshCw size={14} />刷新连接</ContextMenuItem>
       <ContextMenuSeparator /><ContextMenuItem disabled={pending} variant="destructive" onSelect={() => props.onDeleteConnection(connection)}><Trash2 size={14} />删除连接</ContextMenuItem>
     </>;
-    else if (entry.kind === "database" && connection?.config.engine === "mongoDb") menu = <ContextMenuItem onSelect={() => onManageDatabase(connectionId, "create")}><Plus size={14} />新建数据库</ContextMenuItem>;
+    else if (entry.kind === "object" || entry.kind === "tables" && entry.objectKind !== "tables") {
+      const target = objectTarget(entry);
+      const label = entry.objectKind === "views" ? "视图" : entry.objectKind === "functions" ? "函数" : entry.objectKind === "collections" ? "集合" : "索引";
+      if (target) menu = <>
+        {entry.kind === "object" && <ContextMenuItem disabled={!connected || pending} onSelect={() => props.onObject("open", target)}><Eye size={14} />{target.kind === "indexes" ? "设计表索引" : target.kind === "functions" ? "预览定义" : "查看内容"}</ContextMenuItem>}
+        <ContextMenuItem disabled={!connected || pending} onSelect={() => props.onObject("create", { ...target, name: null, details: [] })}><Plus size={14} />新建{label}</ContextMenuItem>
+        {entry.kind === "object" && <ContextMenuItem disabled={!connected || pending} variant="destructive" onSelect={() => props.onObject("drop", target)}><Trash2 size={14} />删除{label}</ContextMenuItem>}
+      </>;
+    }
+    else if (entry.kind === "database" && connection?.config.engine === "mongoDb" && database) menu = <>
+      {(["collections", "views", "functions"] as const).map((kind) => <ContextMenuItem key={kind} disabled={!connected || pending} onSelect={() => props.onObject("create", { connectionId, database, schema, kind, name: null, details: [] })}><Plus size={14} />新建{{ collections: "集合", views: "视图", functions: "函数" }[kind]}</ContextMenuItem>)}
+      <ContextMenuItem onSelect={() => onManageDatabase(connectionId, "create")}><Plus size={14} />新建数据库</ContextMenuItem>
+    </>;
     else if (entry.kind === "table" && database && table) menu = <>
       <ContextMenuItem onSelect={() => open(entry)}><Table2 size={14} />查看表内容</ContextMenuItem>
       <ContextMenuItem onSelect={() => props.onDesignTable(connectionId, database, table, schema ?? undefined)}><Pencil size={14} />设计表</ContextMenuItem>
@@ -268,10 +308,15 @@ export function ObjectBrowser(props: Props) {
       {entry.kind === "database" && <ContextMenuItem onSelect={() => props.onRunSqlFile(connectionId, database)}><FileUp size={14} />运行 SQL 文件</ContextMenuItem>}
       <ContextMenuItem onSelect={() => onQuery(connectionId, database, undefined, schema ?? undefined)}><Play size={14} />新建查询</ContextMenuItem>
       {(connection.config.engine !== "postgresql" || schema) && <ContextMenuItem onSelect={() => onManageTable(connectionId, "create", database, undefined, false, schema ?? undefined)}><Plus size={14} />新建表</ContextMenuItem>}
+      {(connection.config.engine !== "postgresql" || schema) && <>
+        <ContextMenuItem onSelect={() => props.onObject("create", { connectionId, database, schema, kind: "views", name: null, details: [] })}><Plus size={14} />新建视图</ContextMenuItem>
+        <ContextMenuItem onSelect={() => props.onObject("create", { connectionId, database, schema, kind: connection.config.engine === "sqlite" ? "indexes" : "functions", name: null, details: [] })}><Plus size={14} />新建{connection.config.engine === "sqlite" ? "索引" : "函数"}</ContextMenuItem>
+      </>}
       {entry.kind === "database" && canCreateDatabase && <ContextMenuItem onSelect={() => onManageDatabase(connectionId, "create")}><Plus size={14} />新建数据库</ContextMenuItem>}
       <ContextMenuItem onSelect={() => onExport(connectionId, database, undefined, schema ?? undefined)}><Download size={14} />{schema ? "导出 Schema" : "导出数据库"}</ContextMenuItem>
       {entry.kind === "database" && connection.config.engine === "mySql" && <><ContextMenuSeparator /><ContextMenuItem onSelect={() => onManageDatabase(connectionId, "alter", database)}><Pencil size={14} />编辑数据库属性</ContextMenuItem><ContextMenuItem variant="destructive" onSelect={() => onManageDatabase(connectionId, "drop", database)}><Trash2 size={14} />删除数据库</ContextMenuItem></>}
     </>;
+    if (entry.kind === "database" && database) menu = <>{menu}{menu && <ContextMenuSeparator />}<ContextMenuItem disabled={pending} onSelect={() => props.onCommandLine(connectionId, database)}><TerminalSquare size={14} />命令行界面</ContextMenuItem></>;
     const copies = entry.kind === "database" && database ? <ContextMenuItem onSelect={() => { void copyName(database); }}><Copy size={14} />复制数据库名</ContextMenuItem>
       : entry.kind === "table" && table ? <><ContextMenuItem onSelect={() => { void copyName(table); }}><Copy size={14} />复制表名</ContextMenuItem><ContextMenuItem onSelect={() => { void copyName([database, schema, table].filter(Boolean).join(".")); }}><Copy size={14} />复制完整表名</ContextMenuItem></>
       : entry.kind === "schema" && schema ? <ContextMenuItem onSelect={() => { void copyName(schema); }}><Copy size={14} />复制 Schema 名</ContextMenuItem> : null;
@@ -284,7 +329,7 @@ export function ObjectBrowser(props: Props) {
   return <div className="database-objects">
     <div className="database-tree__toolbar">
       <label className="search-field database-tree__search"><Search size={14} aria-hidden="true" /><input type="search" aria-label="搜索连接、数据库和已加载对象" placeholder="搜索连接或对象" title="搜索连接、数据库及已加载对象" value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setSearch(""); }} /></label>
-      <button type="button" className="icon-button database-tree__create" aria-label="新建连接" title="新建连接" disabled={pending} onClick={props.onCreateConnection}><Plus size={16} /></button>
+      <button type="button" className="icon-button" aria-label="新建连接" title="新建连接" disabled={pending} onClick={props.onCreateConnection}><Plus size={16} /></button>
       <button type="button" className="icon-button" aria-label="命令行界面" title="命令行界面" disabled={pending || !selectedConnectionId} onClick={() => { if (selectedConnectionId) props.onCommandLine(selectedConnectionId); }}><TerminalSquare size={16} /></button>
     </div>
     <div className="database-tree__heading">{title(root)}<button type="button" className="icon-button" aria-label="刷新连接树" title="刷新连接树" disabled={pending} onClick={() => { void refreshConnection().catch((error: unknown) => toast.error(databaseError(error))); }}><RefreshCw size={15} /></button></div>

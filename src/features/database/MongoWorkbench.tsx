@@ -1,15 +1,18 @@
 import { useDatabaseNotice } from "./use-database-notice";
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { LoaderCircle, ChevronLeft, ChevronRight, Database, FilePlus2, ListPlus, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { LoaderCircle, Filter, Download, Pencil, ChevronLeft, ChevronRight, Eye, FilePlus2, ListPlus, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog } from "radix-ui";
 
 import { TextCodeEditor } from "../../components/editors";
-import { ConfirmDialog, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, showSaveSuccessToast } from "../../components/ui";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, ConfirmDialog, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, showSaveSuccessToast } from "../../components/ui";
 import { commands, type MongoDocumentMutation, type MongoDocumentPage, type MongoIndexView } from "../../lib/ipc/bindings";
 import { databaseData, databaseError } from "./api";
 
 type Props = {
+  initialCollection: string | null;
+  readOnly: boolean;
+  onObjectsChanged: () => void;
   connectionId: string;
   databases: string[];
   initialDatabase: string | null;
@@ -19,7 +22,7 @@ type Props = {
   onStatus: (left: string, right: string) => void;
 };
 
-type EditorState = { kind: "insert" | "insertMany" | "edit"; idJson?: string; key: number };
+type EditorState = { kind: "insert" | "insertMany" | "edit" | "preview"; idJson?: string; key: number };
 type DeleteTarget = { kind: "collection"; name: string } | { kind: "document"; idJson: string } | { kind: "index"; name: string };
 type MongoTab = "documents" | "indexes";
 
@@ -38,12 +41,15 @@ function documentId(documentJson: string): string | null {
   }
 }
 
-export function MongoWorkbench({ connectionId, databases, initialDatabase, createDatabaseOpen, onCreateDatabaseOpenChange, onDatabaseCreated, onStatus }: Props) {
+export function MongoWorkbench({ initialCollection, readOnly, onObjectsChanged, connectionId, databases, initialDatabase, createDatabaseOpen, onCreateDatabaseOpenChange, onDatabaseCreated, onStatus }: Props) {
   const [database, setDatabase] = useState(initialDatabase ?? databases[0] ?? "");
   const [createdDatabases, setCreatedDatabases] = useState<string[]>([]);
   const [collections, setCollections] = useState<string[]>([]);
-  const [collection, setCollection] = useState("");
-  const [collectionName, setCollectionName] = useState("");
+  const [collection, setCollection] = useState(initialCollection ?? "");
+  const [viewNames, setViewNames] = useState<string[]>([]);
+  const [showFilter, setShowFilter] = useState(false);
+  const [selectedRow, setSelectedRow] = useState<number | null>(null);
+  const readonly = readOnly && collection === initialCollection || viewNames.includes(collection);
   const [newDatabaseName, setNewDatabaseName] = useState("");
   const [newDatabaseCollection, setNewDatabaseCollection] = useState("documents");
   const [filterJson, setFilterJson] = useState(EMPTY_FILTER);
@@ -83,7 +89,8 @@ export function MongoWorkbench({ connectionId, databases, initialDatabase, creat
       if (revision !== collectionRevision.current) return;
       const names = result.map((item) => item.name).filter((name) => !name.startsWith("system."));
       setCollections(names);
-      setCollection((current) => names.includes(current) ? current : names[0] ?? "");
+      setViewNames(result.filter((item) => item.isView).map((item) => item.name));
+      setCollection((current) => names.includes(current) ? current : names.includes(initialCollection ?? "") ? initialCollection ?? "" : names[0] ?? "");
     } catch (cause) {
       if (revision === collectionRevision.current) setError(databaseError(cause));
     } finally {
@@ -114,7 +121,7 @@ export function MongoWorkbench({ connectionId, databases, initialDatabase, creat
   }
 
   async function refreshIndexes() {
-    if (!database || !collection) return;
+    if (!database || !collection || readonly) return;
     try {
       const result = await databaseData(commands.listMongoIndexes({ connectionId, database, collection }));
       setIndexes(result);
@@ -127,7 +134,7 @@ export function MongoWorkbench({ connectionId, databases, initialDatabase, creat
   useEffect(() => {
     requestRevision.current += 1;
     setCollections([]);
-    setCollection("");
+    setCollection(initialCollection ?? "");
     setPage(null);
     setIndexes([]);
     setEditor(null);
@@ -151,13 +158,24 @@ export function MongoWorkbench({ connectionId, databases, initialDatabase, creat
     }
   }, [connectionId, database, collection]);
 
+  useEffect(() => { if (initialCollection) setCollection(initialCollection); }, [initialCollection]);
+  useEffect(() => () => { requestRevision.current += 1; collectionRevision.current += 1; }, []);
+  useEffect(() => { setSelectedRow(null); }, [page]);
+  const documents = useMemo(() => (page?.documentsJson ?? []).map((json) => {
+    const value: unknown = JSON.parse(json);
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  }), [page]);
+  const fields = useMemo(() => [...new Set(documents.flatMap(Object.keys))].slice(0, 256), [documents]);
+  const selectedDocument = selectedRow === null ? null : page?.documentsJson[selectedRow] ?? null;
+  const selectedDocumentId = selectedDocument ? documentId(selectedDocument) : null;
   function startEditor(kind: EditorState["kind"], initialValue: string, idJson?: string) {
+    if (readonly && kind !== "preview") return;
     setDraft(initialValue);
     setEditor({ kind, ...(idJson ? { idJson } : {}), key: Date.now() });
   }
 
   async function saveDocument() {
-    if (!editor || pending) return;
+    if (!editor || editor.kind === "preview" || pending || readonly) return;
     let mutation: MongoDocumentMutation;
     try {
       const value: unknown = JSON.parse(draft);
@@ -183,26 +201,6 @@ export function MongoWorkbench({ connectionId, databases, initialDatabase, creat
       showSaveSuccessToast(editor.kind === "edit" ? "文档已更新" : editor.kind === "insertMany" ? "文档已批量插入" : "文档已插入");
       setEditor(null);
       await loadPage(page?.skip ?? 0);
-    } catch (cause) {
-      const message = databaseError(cause);
-      setError(message);
-    } finally {
-      setPending(false);
-    }
-  }
-
-  async function createCollection(event: FormEvent) {
-    event.preventDefault();
-    const name = collectionName.trim();
-    if (!name || pending) return;
-    setPending(true);
-    setError("");
-    try {
-      await databaseData(commands.mutateMongoCollection({ connectionId, database, collection: name, action: "create" }));
-      showSaveSuccessToast("集合已创建");
-      setCollectionName("");
-      await refreshCollections();
-      setCollection(name);
     } catch (cause) {
       const message = databaseError(cause);
       setError(message);
@@ -266,6 +264,7 @@ export function MongoWorkbench({ connectionId, databases, initialDatabase, creat
         toast.success("集合已删除");
         setDeleteTarget(null);
         await refreshCollections();
+        onObjectsChanged();
       } else if (target.kind === "document") {
         await databaseData(commands.mutateMongoDocument({ connectionId, database, collection, mutation: { kind: "delete", idJson: target.idJson } }));
         toast.success("文档已删除");
@@ -320,15 +319,9 @@ export function MongoWorkbench({ connectionId, databases, initialDatabase, creat
       </label>
       <button className="button button--secondary" disabled={!database || loadingCollections || pending} onClick={() => { void refreshCollections(); }}><RefreshCw size={15} />刷新</button>
       <span className="mongo-workbench__spacer" />
-      <button className="button button--primary" disabled={!database || pending} onClick={() => startEditor("insert", "{\n}\n")}><Plus size={15} />新建文档</button>
-      <button className="button button--secondary" disabled={!database || !collection || pending} onClick={() => startEditor("insertMany", "[\n  {}\n]\n")}><ListPlus size={15} />批量插入</button>
-      {collection && <button className="button mongo-workbench__delete" disabled={pending} onClick={() => setDeleteTarget({ kind: "collection", name: collection })}><Trash2 size={15} />删除集合</button>}
+
     </div>
 
-    <form className="mongo-workbench__create-collection" onSubmit={(event) => { void createCollection(event); }}>
-      <label className="field-label">新集合<input maxLength={128} value={collectionName} onChange={(event) => setCollectionName(event.target.value)} placeholder="集合名称" disabled={!database || pending} /></label>
-      <button className="button button--secondary" type="submit" disabled={!database || !collectionName.trim() || pending}><Database size={15} />创建集合</button>
-    </form>
     <Dialog.Root open={createDatabaseOpen} onOpenChange={(open) => { if (!pending) onCreateDatabaseOpenChange(open); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
@@ -352,33 +345,34 @@ export function MongoWorkbench({ connectionId, databases, initialDatabase, creat
     {database && collection && <>
       <div className="mongo-workbench__tabs" role="tablist" aria-label="MongoDB 视图">
         <button type="button" role="tab" aria-selected={tab === "documents"} onClick={() => setTab("documents")}>文档</button>
-        <button type="button" role="tab" aria-selected={tab === "indexes"} onClick={() => { setTab("indexes"); void refreshIndexes(); }}>索引</button>
+        {!readonly && <button type="button" role="tab" aria-selected={tab === "indexes"} onClick={() => { setTab("indexes"); void refreshIndexes(); }}>索引</button>}
       </div>
 
-      {tab === "documents" ? <div className="mongo-workbench__documents">
-        <div className="mongo-workbench__query-mode"><button type="button" aria-pressed={mode === "find"} onClick={() => setMode("find")}>Find</button><button type="button" aria-pressed={mode === "aggregate"} onClick={() => setMode("aggregate")}>Aggregate</button><span className="mongo-workbench__spacer" />
-          <button className="button button--secondary" disabled={pending || loadingPage} onClick={() => { void loadPage(0); }}><RefreshCw size={15} />执行</button>
-          <button className="button button--secondary" disabled={!page} onClick={downloadPage}>导出当前页</button>
-          <label className="button button--secondary mongo-workbench__import"><FilePlus2 size={15} />导入 JSON<input type="file" accept="application/json,.json" disabled={pending} onChange={(event) => { void importDocuments(event.target.files?.[0]); event.currentTarget.value = ""; }} /></label>
+      {tab === "documents" || readonly ? <div className="mongo-workbench__documents">
+        <div className="database-table-data__toolbar">
+          <button className="toolbar-button" title="筛选" aria-label="筛选" aria-pressed={showFilter} onClick={() => setShowFilter((value) => !value)}><Filter size={15} /></button>
+          <button className="toolbar-button" title="预览文档 JSON" aria-label="预览文档 JSON" disabled={!selectedDocument} onClick={() => { if (selectedDocument) startEditor("preview", selectedDocument); }}><Eye size={15} /></button>
+          {!readonly && <><button className="toolbar-button" title="新建文档" aria-label="新建文档" disabled={pending} onClick={() => startEditor("insert", "{\n}\n")}><Plus size={15} /></button><button className="toolbar-button" title="批量插入" aria-label="批量插入" disabled={pending} onClick={() => startEditor("insertMany", "[\n  {}\n]\n")}><ListPlus size={15} /></button><label className="toolbar-button mongo-workbench__import" title="导入 JSON" aria-label="导入 JSON" role="button" tabIndex={pending ? -1 : 0} aria-disabled={pending} onKeyDown={(event) => { if (!pending && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); event.currentTarget.querySelector("input")?.click(); } }}><FilePlus2 size={15} /><input type="file" accept="application/json,.json" disabled={pending} onChange={(event) => { void importDocuments(event.target.files?.[0]); event.currentTarget.value = ""; }} /></label><button className="toolbar-button database-page__edit" title="编辑选中文档" aria-label="编辑选中文档" disabled={!selectedDocumentId || pending} onClick={() => { if (selectedDocument && selectedDocumentId) startEditor("edit", selectedDocument, selectedDocumentId); }}><Pencil size={15} /></button><button className="toolbar-button database-page__delete" title="删除选中文档" aria-label="删除选中文档" disabled={!selectedDocumentId || pending} onClick={() => { if (selectedDocumentId) setDeleteTarget({ kind: "document", idJson: selectedDocumentId }); }}><Trash2 size={15} /></button></>}
+          <button className="toolbar-button" title="导出当前页" aria-label="导出当前页" disabled={!page} onClick={downloadPage}><Download size={15} /></button>
+          <button className="toolbar-button" title="刷新" aria-label="刷新" disabled={pending || loadingPage} onClick={() => { void loadPage(page?.skip ?? 0); }}><RefreshCw size={15} /></button>
         </div>
-        {mode === "find" ? <div className="mongo-workbench__query-fields">
+        {showFilter && <div className="mongo-workbench__query-mode"><button type="button" aria-pressed={mode === "find"} onClick={() => setMode("find")}>Find</button><button type="button" aria-pressed={mode === "aggregate"} onClick={() => setMode("aggregate")}>Aggregate</button><span className="mongo-workbench__spacer" />
+          <button className="button button--secondary" disabled={pending || loadingPage} onClick={() => { void loadPage(0); }}><RefreshCw size={15} />执行</button>
+        </div>}
+        {showFilter && (mode === "find" ? <div className="mongo-workbench__query-fields">
           <div><strong>Filter · Extended JSON</strong><TextCodeEditor key={`${connectionId}:${database}:${collection}:filter`} ariaLabel="MongoDB Filter JSON" fileName="filter.json" initialValue={filterJson} onChange={setFilterJson} onSave={() => { void loadPage(0, "find"); }} /></div>
           <div><strong>Sort · Extended JSON</strong><TextCodeEditor key={`${connectionId}:${database}:${collection}:sort`} ariaLabel="MongoDB Sort JSON" fileName="sort.json" initialValue={sortJson} onChange={setSortJson} onSave={() => { void loadPage(0, "find"); }} /></div>
-        </div> : <div className="mongo-workbench__pipeline"><strong>Aggregation pipeline · JSON</strong><TextCodeEditor key={`${connectionId}:${database}:${collection}:pipeline`} ariaLabel="MongoDB aggregation pipeline JSON" fileName="pipeline.json" initialValue={pipelineJson} onChange={setPipelineJson} onSave={() => { void loadPage(0, "aggregate"); }} /></div>}
-        <div className="mongo-workbench__pagebar"><span>{loadingPage ? "正在读取…" : page ? `${page.documentsJson.length} 条 · 第 ${pageNumber} 页${page.hasMore ? " · 有下一页" : ""}` : "尚无结果"}</span><span className="mongo-workbench__spacer" /><button className="button button--secondary" disabled={!page || page.skip === 0 || loadingPage} onClick={() => { void loadPage(Math.max(0, (page?.skip ?? 0) - PAGE_SIZE)); }}><ChevronLeft size={15} />上一页</button><button className="button button--secondary" disabled={!page?.hasMore || loadingPage} onClick={() => { void loadPage((page?.skip ?? 0) + PAGE_SIZE); }}>下一页<ChevronRight size={15} /></button></div>
+        </div> : <div className="mongo-workbench__pipeline"><strong>Aggregation pipeline · JSON</strong><TextCodeEditor key={`${connectionId}:${database}:${collection}:pipeline`} ariaLabel="MongoDB aggregation pipeline JSON" fileName="pipeline.json" initialValue={pipelineJson} onChange={setPipelineJson} onSave={() => { void loadPage(0, "aggregate"); }} /></div>)}
+
         <div className="mongo-workbench__results" aria-live="polite">
-          {page?.documentsJson.map((documentJson, index) => {
-            const idJson = documentId(documentJson);
-            return <article className="mongo-workbench__document" key={`${page.skip}:${index}:${idJson ?? "no-id"}`}>
-              <pre>{documentJson}</pre>
-              <div className="mongo-workbench__document-actions"><span>{idJson ? `_id ${idJson}` : "结果未包含 _id"}</span><button className="button database-page__edit" disabled={!idJson || pending} onClick={() => startEditor("edit", documentJson, idJson ?? undefined)}><Save size={14} />编辑</button><button className="button mongo-workbench__delete" disabled={!idJson || pending} onClick={() => { if (idJson) setDeleteTarget({ kind: "document", idJson }); }}><Trash2 size={14} />删除</button></div>
-            </article>;
-          })}
+          <Table className="mongo-workbench__table"><TableHeader><TableRow><TableHead>#</TableHead>{fields.map((field) => <TableHead key={field}>{field}</TableHead>)}</TableRow></TableHeader><TableBody>{documents.map((document, index) => <TableRow key={`${page?.skip}:${index}`} data-state={selectedRow === index ? "selected" : undefined} tabIndex={0} onClick={() => setSelectedRow(index)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelectedRow(index); } }} onDoubleClick={() => { const json = page?.documentsJson[index], id = json ? documentId(json) : null; if (json) startEditor(readonly || !id ? "preview" : "edit", json, id ?? undefined); }}><TableCell>{(page?.skip ?? 0) + index + 1}</TableCell>{fields.map((field) => { const value = document[field], text = value === undefined ? "" : typeof value === "string" ? value.slice(0, 4096) : JSON.stringify(value)?.slice(0, 4096); return <TableCell key={field} title={text}>{text}</TableCell>; })}</TableRow>)}</TableBody></Table>
+          {new Set(documents.flatMap(Object.keys)).size > fields.length && <p className="mongo-workbench__message">字段超过 256 列，选择文档后可预览完整 JSON。</p>}
           {!loadingPage && page?.documentsJson.length === 0 && <p className="mongo-workbench__message">没有匹配的文档。</p>}
         </div>
-        {editor && <section className="mongo-workbench__editor" aria-label={editor.kind === "edit" ? "编辑 MongoDB 文档" : "插入 MongoDB 文档"}>
-          <div className="mongo-workbench__editor-heading"><strong>{editor.kind === "edit" ? "编辑文档" : editor.kind === "insertMany" ? "批量插入文档" : "插入文档"}</strong><span className="mongo-workbench__spacer" /><button type="button" className="button button--secondary" disabled={pending} onClick={() => setEditor(null)}>取消</button><button type="button" className="button button--primary" disabled={pending} onClick={() => { void saveDocument(); }}><Save size={15} />{pending ? "保存中…" : "保存"}</button></div>
-          <TextCodeEditor key={`mongo-editor:${editor.key}`} ariaLabel="MongoDB 文档 JSON" fileName="document.json" initialValue={draft} onChange={setDraft} onSave={() => { void saveDocument(); }} />
+        <div className="mongo-workbench__pagebar"><span>{loadingPage ? "正在读取…" : page ? `${page.documentsJson.length} 条 · 第 ${pageNumber} 页${page.hasMore ? " · 有下一页" : ""}` : "尚无结果"}</span><span className="mongo-workbench__spacer" /><button className="button button--secondary" disabled={!page || page.skip === 0 || loadingPage} onClick={() => { void loadPage(Math.max(0, (page?.skip ?? 0) - PAGE_SIZE)); }}><ChevronLeft size={15} />上一页</button><button className="button button--secondary" disabled={!page?.hasMore || loadingPage} onClick={() => { void loadPage((page?.skip ?? 0) + PAGE_SIZE); }}>下一页<ChevronRight size={15} /></button></div>
+        {editor && <section className="mongo-workbench__editor" aria-label={editor.kind === "preview" ? "预览 MongoDB 文档" : editor.kind === "edit" ? "编辑 MongoDB 文档" : "插入 MongoDB 文档"}>
+          <div className="mongo-workbench__editor-heading"><strong>{editor.kind === "preview" ? "预览文档 JSON" : editor.kind === "edit" ? "编辑文档" : editor.kind === "insertMany" ? "批量插入文档" : "插入文档"}</strong><span className="mongo-workbench__spacer" /><button type="button" className="button button--secondary" disabled={pending} onClick={() => setEditor(null)}>{editor.kind === "preview" ? "关闭" : "取消"}</button>{editor.kind !== "preview" && <button type="button" className="button button--primary" disabled={pending} onClick={() => { void saveDocument(); }}><Save size={15} />{pending ? "保存中…" : "保存"}</button>}</div>
+          <TextCodeEditor readOnly={editor.kind === "preview" || pending} maxLength={1024 * 1024} key={`mongo-editor:${editor.key}`} ariaLabel="MongoDB 文档 JSON" fileName="document.json" initialValue={draft} onChange={setDraft} onSave={() => { void saveDocument(); }} />
         </section>}
       </div> : <div className="mongo-workbench__indexes">
         <form className="mongo-workbench__index-form" onSubmit={(event) => { void createIndex(event); }}>

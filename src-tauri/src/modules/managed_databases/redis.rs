@@ -244,6 +244,7 @@ struct RedisTestState {
 }
 
 pub(super) struct RedisConnection {
+    pub(super) database_latency_ms: u32,
     pub(super) owner: String,
     pub(super) cancellation: CancellationToken,
     pub(super) closed: AtomicBool,
@@ -791,6 +792,7 @@ impl ManagedDatabaseService {
             .as_ref()
             .map(|options| options.deployment)
             .unwrap_or_default();
+        let database_started = Instant::now();
         let connect_result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err(cancelled()),
@@ -844,6 +846,10 @@ impl ManagedDatabaseService {
         };
         drop(operation);
         Ok(Arc::new(RedisConnection {
+            database_latency_ms: database_started
+                .elapsed()
+                .as_millis()
+                .min(u128::from(u32::MAX)) as u32,
             owner: owner.into(),
             cancellation,
             closed: AtomicBool::new(false),

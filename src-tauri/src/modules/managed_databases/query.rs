@@ -192,6 +192,18 @@ pub(super) fn query_error(error: sqlx::Error) -> AppErrorDto {
         .map(|error| error.number());
     match number {
         Some(1064 | 1149) => invalid("sql", "SQL 语法无效，请检查服务器语法与标识符"),
+        Some(1304) => AppErrorDto::new(
+            "database.conflict",
+            "同名函数已存在，请修改名称或先删除原函数",
+        ),
+        Some(1305) => AppErrorDto::new("database.not_found", "目标函数不存在或不可见"),
+        Some(1418 | 1419) => AppErrorDto::new(
+            "database.function_creation_restricted",
+            "服务器的二进制日志策略限制创建函数，请检查函数声明与账号权限，或联系管理员确认服务器策略",
+        ),
+        Some(1370) => {
+            AppErrorDto::new("database.permission_denied", "当前账号没有操作该函数的权限")
+        }
         Some(1054) => invalid("sql", "查询引用的字段不存在"),
         Some(1049 | 1146) => AppErrorDto::new("database.not_found", "查询目标数据库或表不存在"),
         Some(1062 | 1451 | 1452 | 3819) => AppErrorDto::new(
@@ -1333,13 +1345,20 @@ impl QueryStream<'_> {
                 self.execute_table(connection, &session, table).await?;
             }
             let plans = plans.unwrap_or(query_plan::QueryPlan {
+                text_protocol: Vec::new(),
                 statements: Vec::new(),
                 implicit_commit: false,
             });
             self.implicit_commit = plans.implicit_commit;
             for (index, sql) in plans.statements.into_iter().enumerate() {
                 self.result_set = index as u32;
-                self.statement(connection, &session, sql).await?;
+                self.planned_statement(
+                    connection,
+                    &session,
+                    sql,
+                    plans.text_protocol.get(index).copied().unwrap_or(false),
+                )
+                .await?;
             }
             self.window(true).await?;
             self.reusable = true;

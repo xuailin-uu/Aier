@@ -1,4 +1,4 @@
-import { forwardRef, lazy, Suspense, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, lazy, Suspense, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Channel } from "@tauri-apps/api/core";
 import { Tabs } from "radix-ui";
@@ -18,18 +18,18 @@ import { QueryResultsView } from "./QueryResultsView";
 import { TableDesignDialog, type TableDesignCategory, type TableDesignState } from "./TableDesignDialog";
 
 const SqlEditor = lazy(() => import("../../components/editors/TextCodeEditor").then((module) => ({ default: module.TextCodeEditor })));
-type Tab = { id: string; title: string; connectionId: string; database: string | null; schema: string | null; sql: string; table: string | null; offset: number; pageSize: number };
+type Tab = { id: string; title: string; connectionId: string; database: string | null; schema: string | null; sql: string; table: string | null; offset: number; pageSize: number; view?: boolean; objectStatement?: boolean };
 type DesignTab = { id: string; title: string; connectionId: string; database: string; schema: string | null; table: string; category: TableDesignCategory; engine: DatabaseConnectionView["config"]["engine"] };
 type Handle = { sessionId: string | null; taskId: string | null; generation: number; stopping: boolean; cancelRequested: boolean; opened: Promise<DatabaseSessionView> | null; submitted: Promise<string> | null; streamRejected: boolean; finish: () => void };
-export type QueryWorkspaceHandle = { open: (database?: string, table?: string, schema?: string, connectionIdOverride?: string) => void; openDesign: (connectionId: string, database: string, table: string, schema?: string, category?: TableDesignCategory) => void };
+export type QueryWorkspaceHandle = { open: (database?: string, table?: string, schema?: string, connectionIdOverride?: string, view?: boolean) => void; executeStatement: (connectionId: string, database: string, sql: string) => Promise<void>; openDesign: (connectionId: string, database: string, table: string, schema?: string, category?: TableDesignCategory) => void };
 type TableOperation = { type: "browse" } | { type: "save" } | { type: "preview"; identity: TableRowIdentity; column: string };
-type Props = { connections: DatabaseConnectionView[]; selectedConnectionId: string | null; active: boolean; onStatus: (left: string, right: string) => void; onTableChanged: (connectionId: string) => void };
+type Props = { emptyContent: ReactNode; connections: DatabaseConnectionView[]; selectedConnectionId: string | null; active: boolean; onStatus: (left: string, right: string) => void; onTableChanged: (connectionId: string) => void };
 
 function releaseSession(id: string) {
   return databaseData(commands.closeDatabaseSession(id));
 }
 
-export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function QueryWorkspace({ connections, selectedConnectionId, active, onStatus, onTableChanged }, ref) {
+export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function QueryWorkspace({ emptyContent, connections, selectedConnectionId, active, onStatus, onTableChanged }, ref) {
   const client = useQueryClient();
   const statusKey = (id: string) => ["database-session-status", id] as const;
   const [confirmation, setConfirmation] = useState<{ title: string; description: string; label: string; destructive?: boolean; action: () => Promise<void> } | null>(null);
@@ -97,13 +97,13 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
     } };
   });
   function commitTabs(next: Tab[]) { tabsRef.current = next; setTabs(next); }
-  function open(database?: string, table?: string, schema?: string, connectionIdOverride?: string) {
+  function open(database?: string, table?: string, schema?: string, connectionIdOverride?: string, view = false) {
     const connectionId = connectionIdOverride ?? selectedConnectionId ?? connections[0]?.id;
     if (!connectionId) { toast.warning("请先新建连接。"); return; }
     const engine = connections.find((value) => value.id === connectionId)?.config.engine;
     const quote = (value: string) => engine === "postgresql" ? `"${value.replaceAll('"', '""')}"` : `\`${value.replaceAll("`", "``")}\``;
     const target = table && database ? engine === "postgresql" && schema ? `${quote(schema)}.${quote(table)}` : `${quote(database)}.${quote(table)}` : null;
-    const item: Tab = { id: crypto.randomUUID(), title: table ?? `查询 ${nextTitle.current++}`, connectionId, database: database ?? null, schema: schema ?? null, table: table ?? null, offset: 0, pageSize: 200, sql: target ? `SELECT * FROM ${target} LIMIT 200;` : "SELECT 1;" };
+    const item: Tab = { id: crypto.randomUUID(), title: table ?? `查询 ${nextTitle.current++}`, connectionId, database: database ?? null, schema: schema ?? null, table: table ?? null, view, offset: 0, pageSize: 200, sql: target ? `SELECT * FROM ${target} LIMIT 200;` : "SELECT 1;" };
     commitTabs([...tabsRef.current, item]); setSelected(item.id); setMetrics(null);
   }
   function openDesign(connectionId: string, database: string, table: string, schema?: string, category: TableDesignCategory = "columns") {
@@ -118,7 +118,13 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
     const next = [...designTabsRef.current, item]; designTabsRef.current = next; setDesignTabs(next);
     setSelected(item.id); setMetrics(null);
   }
-  useImperativeHandle(ref, () => ({ open, openDesign }));
+  async function executeStatement(connectionId: string, database: string, sql: string) {
+    const item: Tab = { id: crypto.randomUUID(), title: "对象定义", connectionId, database, schema: null, table: null, offset: 0, pageSize: 200, sql, objectStatement: true };
+    commitTabs([...tabsRef.current, item]); setSelected(item.id); setMetrics(null);
+    await run(item.id, undefined, true);
+    if (results.current.entries.get(item.id)?.summary?.outcome !== "completed") throw new Error("对象操作未完成，请检查查询结果后再操作。");
+  }
+  useImperativeHandle(ref, () => ({ open, openDesign, executeStatement }));
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -232,6 +238,7 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
               showSaveSuccessToast(frame.payload.tableSave.committed ? "表数据已保存" : "变更已写入事务，尚未提交");
             } else if (frame.payload.error?.code === "database.execution_unknown") drafts.current.markUncertain(id);
           }
+          if (item.objectStatement && frame.payload.outcome === "completed") { onTableChanged(item.connectionId); }
           if (action === "rollback" && frame.payload.outcome === "completed") drafts.current.clear(id);
           if (action && frame.payload.outcome === "completed") toast.success(action === "commit" ? "事务已提交" : action === "rollback" ? "事务已回滚（仅限可回滚事务）" : "事务状态已更新");
         }
@@ -354,10 +361,10 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
   return <div className="database-query-workspace">
     <Tabs.Root value={selected ?? ""} onValueChange={(id) => { setSelected(id); setMetrics(null); }} className="database-query-tabs">
       <div className="database-query-tabs__header terminal-tabs"><Tabs.List aria-label="数据库标签" className="database-query-tabs__list terminal-tabs__list">{[...tabs, ...designTabs].map((item) => <div className={`database-query-tabs__item terminal-tab${selected === item.id ? " is-active" : ""}`} key={item.id}><Tabs.Trigger value={item.id} className="terminal-tab__select" title={item.title}>{results.current.entries.get(item.id)?.busy || designStates.current.get(item.id)?.busy ? <LoaderCircle className="is-spinning" size={15} aria-label="正在加载" /> : "category" in item || item.table ? <Table2 size={15} /> : <FileCode2 size={15} />}<span>{item.title}{drafts.current.isDirty(item.id) || designStates.current.get(item.id)?.dirty ? " *" : ""}{results.current.entries.get(item.id)?.busy || designStates.current.get(item.id)?.busy ? " · 执行中" : ""}</span></Tabs.Trigger><button type="button" className="terminal-tab__close" aria-label={`关闭 ${item.title}`} onClick={() => { requestClose(item.id); }}><X size={13} /></button></div>)}</Tabs.List></div>
-      {!tab && !designTab && <div className="database-query-empty"><button type="button" className="button button--primary" aria-label="新建查询" onClick={() => open()}>新建查询</button><p className="database-muted">新建查询，或从左侧对象树打开表。</p></div>}
+      {!tabs.length && !designTabs.length && emptyContent}
       {tab && <Tabs.Content value={tab.id} className="database-query-tabs__panel">
         {!tab.table && <div className="database-page__toolbar database-query-toolbar">
-          <Select value={tab.connectionId} disabled={pending || transactionActive || !!tab.table} onValueChange={(connectionId) => { void changeTarget({ connectionId, database: null, schema: null }).catch((error: unknown) => toast.error(databaseError(error))); }}><SelectTrigger aria-label="查询连接"><SelectValue /></SelectTrigger><SelectContent className="database-select-menu">{connections.map((value) => <SelectItem key={value.id} value={value.id}>{value.config.name} · {value.state === "connected" ? "已连接" : "未连接"}</SelectItem>)}</SelectContent></Select>
+          <Select value={tab.connectionId} disabled={pending || transactionActive || !!tab.table} onValueChange={(connectionId) => { void changeTarget({ connectionId, database: null, schema: null }).catch((error: unknown) => toast.error(databaseError(error))); }}><SelectTrigger aria-label="查询连接"><SelectValue /></SelectTrigger><SelectContent className="database-select-menu">{connections.map((value) => <SelectItem key={value.id} value={value.id}>{value.config.name}{value.state === "connected" ? "" : " · 未连接"}</SelectItem>)}</SelectContent></Select>
           <Select value={tab.database === null ? "none" : `db:${tab.database}`} disabled={pending || transactionActive || !!tab.table || connection?.state !== "connected"} onValueChange={(value) => { void changeTarget({ database: value === "none" ? null : value.slice(3), schema: null }).catch((error: unknown) => toast.error(databaseError(error))); }}><SelectTrigger aria-label="查询数据库"><SelectValue /></SelectTrigger><SelectContent className="database-select-menu"><SelectItem value="none">不选择数据库</SelectItem>{[...new Set([...(databases.data ?? []), ...(tab.database ? [tab.database] : [])])].map((value) => <SelectItem key={value} value={`db:${value}`}>{value}</SelectItem>)}</SelectContent></Select>
           {!tab.table && <button className="button button--primary" disabled={pending || connection?.state !== "connected"} onClick={() => { void run(tab.id); }}><Play size={14} />运行</button>}<button className="button button--secondary" disabled={!pending || currentHandle?.stopping} onClick={() => { void stop(tab.id); }}><Square size={14} />{currentHandle?.stopping ? "释放中…" : "停止"}</button>
 
@@ -366,7 +373,7 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
           <button type="button" className="button button--primary" aria-label="新建查询" onClick={() => open()}>新建查询</button>
 
         </div>}
-        {tab.table ? <TableDataView key={tab.id} id={tab.id} result={data} drafts={drafts.current} offset={tab.offset} pageSize={tab.pageSize ?? 200} canNewQuery onNewQuery={() => open(tab.database ?? undefined, undefined, tab.schema ?? undefined, tab.connectionId)} active={active} onAutoRefresh={async () => { const status = client.getQueryData<DatabaseTransactionStatus>(statusKey(tab.id)); if (status?.state === "active" || status?.mode === "manual") return true; if (!cellEditing.current && !drafts.current.isDirty(tab.id) && !results.current.entries.get(tab.id)?.busy && !handles.current.get(tab.id)?.stopping) await run(tab.id, undefined, false, undefined, { type: "browse" }); return results.current.entries.get(tab.id)?.summary?.outcome === "completed"; }} onCommit={transactionActive ? () => { void controlTransaction(tab.id, "commit"); } : undefined} onRollback={transactionActive ? () => { void controlTransaction(tab.id, "rollback"); } : undefined} disabled={!!pending || connection?.state !== "connected" || !protection.closeReady} onChange={repaint} onRefresh={(offset, pageSize) => refreshTable(tab.id, offset, pageSize)} onSave={() => saveTable(tab.id)} onCancel={() => setConfirmation({ title: "放弃未保存修改", description: "放弃当前表的全部未保存修改？已写入事务的变更仍需通过事务回滚撤销。", label: "放弃修改", destructive: true, action: async () => { drafts.current.clear(tab.id); repaint(); } })} onEditing={(editing) => { cellEditing.current = editing; }} onPreview={async (identity, column) => {
+        {tab.table ? <TableDataView key={tab.id} id={tab.id} result={data} drafts={drafts.current} offset={tab.offset} pageSize={tab.pageSize ?? 200} canNewQuery={!tab.view} onNewQuery={() => open(tab.database ?? undefined, undefined, tab.schema ?? undefined, tab.connectionId)} active={active} onAutoRefresh={async () => { const status = client.getQueryData<DatabaseTransactionStatus>(statusKey(tab.id)); if (status?.state === "active" || status?.mode === "manual") return true; if (!cellEditing.current && !drafts.current.isDirty(tab.id) && !results.current.entries.get(tab.id)?.busy && !handles.current.get(tab.id)?.stopping) await run(tab.id, undefined, false, undefined, { type: "browse" }); return results.current.entries.get(tab.id)?.summary?.outcome === "completed"; }} onCommit={transactionActive ? () => { void controlTransaction(tab.id, "commit"); } : undefined} onRollback={transactionActive ? () => { void controlTransaction(tab.id, "rollback"); } : undefined} disabled={!!pending || connection?.state !== "connected" || !protection.closeReady} onChange={repaint} onRefresh={(offset, pageSize) => refreshTable(tab.id, offset, pageSize)} onSave={() => saveTable(tab.id)} onCancel={() => setConfirmation({ title: "放弃未保存修改", description: "放弃当前表的全部未保存修改？已写入事务的变更仍需通过事务回滚撤销。", label: "放弃修改", destructive: true, action: async () => { drafts.current.clear(tab.id); repaint(); } })} onEditing={(editing) => { cellEditing.current = editing; }} onPreview={async (identity, column) => {
           await run(tab.id, undefined, false, undefined, { type: "preview", identity, column });
           return results.current.entries.get(tab.id)?.preview ?? null;
         }} onClearPreview={() => { results.current.clearPreview(tab.id); }} /> : <ResizablePanelGroup orientation="vertical"><ResizablePanel className="database-query-pane" style={{ overflow: "hidden" }} defaultSize="40%" minSize="100px"><Suspense fallback={<span className="database-loading-overlay" role="status" aria-label="正在加载 SQL 编辑器"><LoaderCircle className="is-spinning" size={18} /></span>}><SqlEditor maxLength={1024 * 1024} historyDepth={8} onLimitExceeded={() => toast.warning("内容过长，请缩小 SQL。")} key={tab.id} ariaLabel="SQL 编辑器" fileName="query.sql" initialValue={tab.sql} onChange={(sql) => patchTab(tab.id, { sql })} onSave={() => undefined} onExecute={() => { void run(tab.id); }} onMetricsChange={setMetrics} /></Suspense></ResizablePanel><ResizableHandle /><ResizablePanel className="database-query-pane" style={{ overflow: "hidden" }} defaultSize="60%" minSize="125px"><QueryResultsView key={`${tab.id}:${data?.generation ?? 0}`} result={data} /></ResizablePanel></ResizablePanelGroup>}

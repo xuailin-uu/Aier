@@ -278,6 +278,9 @@ pub enum DatabaseConnectionState {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseConnectionView {
+    pub created_at: Option<String>,
+    pub updated_at: String,
+    pub latency_ms: Option<u32>,
     pub id: String,
     pub sqlite_file_path: Option<String>,
     pub config: DatabaseConnectionConfig,
@@ -749,6 +752,9 @@ pub struct DatabaseQueryFrame {
 pub enum DatabaseObjectKind {
     Schemas,
     Tables,
+    Views,
+    Functions,
+    Collections,
     Columns,
     Indexes,
     ForeignKeys,

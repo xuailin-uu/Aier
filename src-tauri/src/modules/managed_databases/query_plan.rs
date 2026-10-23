@@ -22,6 +22,7 @@ impl Visitor for StatementPolicy {
                 | Statement::AlterTable(_)
                 | Statement::CreateIndex(_)
                 | Statement::CreateView { .. }
+                | Statement::DropFunction(_)
                 | Statement::CreateDatabase { .. }
                 | Statement::Truncate(_)
         );
@@ -111,6 +112,7 @@ pub(super) fn plan(sql: &str) -> AppResult<Vec<String>> {
     validate_sql(sql, false, false).map(|plan| plan.statements)
 }
 pub(super) struct QueryPlan {
+    pub text_protocol: Vec<bool>,
     pub statements: Vec<String>,
     pub implicit_commit: bool,
 }
@@ -275,6 +277,7 @@ impl Visitor for PostgresPolicy {
             | Statement::AlterTable(_)
             | Statement::CreateIndex(_)
             | Statement::CreateView { .. }
+            | Statement::DropFunction(_)
             | Statement::Truncate(_) => {
                 if !matches!(
                     statement,
@@ -285,6 +288,29 @@ impl Visitor for PostgresPolicy {
                 ) {
                     self.requires_confirmation = true;
                 }
+                ControlFlow::Continue(())
+            }
+            Statement::CreateFunction(function) => {
+                // Database functions stay in trusted SQL languages; native UDF
+                // libraries and server configuration are outside this feature.
+                let language = function
+                    .language
+                    .as_ref()
+                    .map(|language| language.value.to_ascii_lowercase());
+                if !matches!(language.as_deref(), Some("sql" | "plpgsql"))
+                    || function.using.is_some()
+                    || !function.set_params.is_empty()
+                    || matches!(
+                        &function.function_body,
+                        Some(sqlparser::ast::CreateFunctionBody::AsBeforeOptions {
+                            link_symbol: Some(_),
+                            ..
+                        })
+                    )
+                {
+                    return ControlFlow::Break(());
+                }
+                self.requires_confirmation = true;
                 ControlFlow::Continue(())
             }
             Statement::Drop {
@@ -410,10 +436,111 @@ pub(super) fn postgres_plan_query(sql: &str, allow_implicit_commit: bool) -> App
         ));
     }
     Ok(QueryPlan {
+        text_protocol: vec![false; originals.len()],
         statements: originals,
         implicit_commit: policy.requires_confirmation,
     })
 }
+fn mysql_function_sql(
+    sql: &str,
+    tokens: &[sqlparser::tokenizer::TokenWithSpan],
+    allow_implicit_commit: bool,
+) -> AppResult<Option<QueryPlan>> {
+    let meaningful: Vec<_> = tokens
+        .iter()
+        .filter(|token| !matches!(token.token, Token::Whitespace(_)))
+        .collect();
+    let keyword = |index: usize, expected: Keyword| matches!(meaningful.get(index).map(|token| &token.token), Some(Token::Word(word)) if word.keyword == expected);
+    if !keyword(0, Keyword::CREATE) || !keyword(1, Keyword::FUNCTION) {
+        return Ok(None);
+    }
+    let error = || {
+        invalid(
+            "sql",
+            "MySQL 函数需要具名参数、返回类型及 RETURN 表达式（可包在 BEGIN / END 中）",
+        )
+    };
+    let dialect = MySqlDialect {};
+    let mut parser = Parser::new(&dialect)
+        .with_recursion_limit(16)
+        .with_tokens_with_locations(tokens.to_vec());
+    parser
+        .expect_keywords(&[Keyword::CREATE, Keyword::FUNCTION])
+        .map_err(|_| error())?;
+    parser.parse_object_name(false).map_err(|_| error())?;
+    parser.expect_token(&Token::LParen).map_err(|_| error())?;
+    if !parser.consume_token(&Token::RParen) {
+        let mut count = 0;
+        loop {
+            count += 1;
+            if count > 64 {
+                return Err(error());
+            }
+            parser.parse_identifier().map_err(|_| error())?;
+            parser.parse_data_type().map_err(|_| error())?;
+            if parser.consume_token(&Token::RParen) {
+                break;
+            }
+            parser.expect_token(&Token::Comma).map_err(|_| error())?;
+        }
+    }
+    parser
+        .expect_keyword_is(Keyword::RETURNS)
+        .map_err(|_| error())?;
+    parser.parse_data_type().map_err(|_| error())?;
+    for _ in 0..8 {
+        if parser.parse_keyword(Keyword::DETERMINISTIC)
+            || parser.parse_keywords(&[Keyword::NOT, Keyword::DETERMINISTIC])
+            || parser.parse_keywords(&[Keyword::NO, Keyword::SQL])
+            || parser.parse_keywords(&[Keyword::READS, Keyword::SQL, Keyword::DATA])
+            || parser.parse_keywords(&[Keyword::CONTAINS, Keyword::SQL])
+            || parser.parse_keywords(&[Keyword::SQL, Keyword::SECURITY, Keyword::INVOKER])
+            || parser.parse_keywords(&[Keyword::SQL, Keyword::SECURITY, Keyword::DEFINER])
+        {
+            continue;
+        }
+        break;
+    }
+    let block = parser.parse_keyword(Keyword::BEGIN);
+    parser
+        .expect_keyword_is(Keyword::RETURN)
+        .map_err(|_| error())?;
+    let expression = parser.parse_expr().map_err(|_| error())?;
+    let mut policy = StatementPolicy {
+        writes: true,
+        implicit_commit: true,
+    };
+    if expression.visit(&mut policy).is_break() {
+        return Err(AppErrorDto::new(
+            "database.unsupported_operation",
+            "函数表达式包含不支持的操作",
+        ));
+    }
+    if block {
+        parser
+            .expect_token(&Token::SemiColon)
+            .map_err(|_| error())?;
+        parser
+            .expect_keyword_is(Keyword::END)
+            .map_err(|_| error())?;
+    }
+    let _ = parser.consume_token(&Token::SemiColon);
+    if parser.peek_token().token != Token::EOF {
+        return Err(error());
+    }
+    if !allow_implicit_commit {
+        return Err(AppErrorDto::new(
+            "database.implicit_commit_confirmation",
+            "创建函数可能隐式提交事务，请先确认",
+        ));
+    }
+    Ok(Some(QueryPlan {
+        text_protocol: vec![true],
+        statements: vec![sql.trim().trim_end_matches(';').to_owned()],
+        implicit_commit: true,
+    }))
+}
+
 fn validate_sql(sql: &str, writes: bool, allow_implicit_commit: bool) -> AppResult<QueryPlan> {
     if sql.trim().is_empty() || sql.len() > 1024 * 1024 || sql.contains('\0') {
         return Err(invalid("sql", "SQL 应为 1 字节至 1 MiB，且不能包含空字符"));
@@ -512,6 +639,9 @@ fn validate_sql(sql: &str, writes: bool, allow_implicit_commit: bool) -> AppResu
             return Err(invalid("sql", "SQL 结构复杂度超过 64 项预算，请拆分查询"));
         }
     }
+    if writes && let Some(plan) = mysql_function_sql(sql, &tokens, allow_implicit_commit)? {
+        return Ok(plan);
+    }
     let originals = original_statements(sql, &tokens)?;
     let statements = Parser::new(&MySqlDialect {})
         .with_recursion_limit(16)
@@ -541,6 +671,10 @@ fn validate_sql(sql: &str, writes: bool, allow_implicit_commit: bool) -> AppResu
         ));
     }
     Ok(QueryPlan {
+        text_protocol: statements
+            .iter()
+            .map(|statement| matches!(statement, Statement::DropFunction(_)))
+            .collect(),
         statements: originals,
         implicit_commit: policy.implicit_commit,
     })
@@ -605,6 +739,49 @@ fn original_statements(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn database_object_functions_use_bounded_ddl_plans() {
+        for sql in [
+            "CREATE FUNCTION `db`.`f`() RETURNS INT DETERMINISTIC RETURN 1;",
+            "CREATE FUNCTION f(a INT) RETURNS INT BEGIN RETURN a + 1; END;",
+            "DROP FUNCTION `db`.`f`;",
+        ] {
+            let plan = plan_query(sql, true).expect("MySQL function DDL");
+            assert_eq!(plan.statements.len(), 1);
+            assert!(plan.implicit_commit);
+            assert_eq!(plan.text_protocol, [true]);
+            assert!(plan_query(sql, false).is_err());
+        }
+        for sql in [
+            "CREATE FUNCTION f() RETURNS INT RETURN 1; DROP TABLE users;",
+            "CREATE FUNCTION f RETURNS STRING SONAME 'evil.so';",
+            "CREATE FUNCTION f() RETURNS INT RETURN GET_LOCK('x',1);",
+        ] {
+            assert!(plan_query(sql, true).is_err());
+        }
+        for sql in [
+            "CREATE FUNCTION public.f() RETURNS integer LANGUAGE sql AS $$ SELECT 1; $$;",
+            "CREATE FUNCTION public.f(a integer) RETURNS integer LANGUAGE plpgsql AS $$ BEGIN RETURN a + 1; END; $$;",
+            "DROP FUNCTION public.f(integer);",
+        ] {
+            assert_eq!(
+                postgres_plan_query(sql, true)
+                    .expect("PostgreSQL function DDL")
+                    .statements
+                    .len(),
+                1
+            );
+            assert!(postgres_plan_query(sql, false).is_err());
+        }
+        assert!(
+            postgres_plan_query(
+                "CREATE FUNCTION f() RETURNS integer LANGUAGE c AS 'evil.so', 'entry';",
+                true
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn managed_database_plans_complete_read_only_statements() {
         let values = plan("/* c */ WITH x AS (SELECT 1 v) SELECT * FROM x; SELECT 'a;b', NULL, 'O''Reilly'; SHOW TABLES").expect("read only");

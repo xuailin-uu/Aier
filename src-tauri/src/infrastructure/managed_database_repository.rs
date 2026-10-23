@@ -45,7 +45,7 @@ impl ManagedDatabaseRepository {
     }
 
     pub async fn list(&self) -> AppResult<Vec<DatabaseConnectionView>> {
-        let rows = sqlx::query("SELECT id, schema_version, config_json, sqlite_file_path, protected_password IS NOT NULL AS has_password FROM managed_database_connections ORDER BY name COLLATE NOCASE LIMIT 65")
+        let rows = sqlx::query("SELECT id, schema_version, config_json, sqlite_file_path, created_at, updated_at, protected_password IS NOT NULL AS has_password FROM managed_database_connections ORDER BY name COLLATE NOCASE LIMIT 65")
             .fetch_all(self.pool()?).await.map_err(storage_error)?;
         if rows.len() > MAX_CONNECTIONS {
             return Err(storage_error("capacity"));
@@ -62,6 +62,9 @@ impl ManagedDatabaseRepository {
                 let id: String = row.try_get("id").map_err(storage_error)?;
                 validate_id(&id).map_err(storage_error)?;
                 Ok(DatabaseConnectionView {
+                    created_at: row.try_get("created_at").map_err(storage_error)?,
+                    updated_at: row.try_get("updated_at").map_err(storage_error)?,
+                    latency_ms: None,
                     sqlite_file_path: if config.engine == DatabaseEngine::Sqlite {
                         row.try_get("sqlite_file_path").map_err(storage_error)?
                     } else {
@@ -222,8 +225,9 @@ impl ManagedDatabaseRepository {
                 .bind(&request.config.name).bind(config).bind(keep).bind(password.as_deref().map(|v| v.as_slice())).bind(sqlite_file_path).bind(Utc::now().to_rfc3339()).bind(&id)
                 .execute(self.pool()?).await.map_err(storage_error)?;
         } else {
-            sqlx::query("INSERT INTO managed_database_connections(id, schema_version, name, config_json, protected_password, sqlite_file_path, updated_at) VALUES (?, 1, ?, ?, ?, ?, ?)")
-                .bind(&id).bind(&request.config.name).bind(config).bind(password.as_deref().map(|v| v.as_slice())).bind(sqlite_file_path).bind(Utc::now().to_rfc3339())
+            let created_at = Utc::now().to_rfc3339();
+            sqlx::query("INSERT INTO managed_database_connections(id, schema_version, name, config_json, protected_password, sqlite_file_path, created_at, updated_at) VALUES (?, 1, ?, ?, ?, ?, ?, ?)")
+                .bind(&id).bind(&request.config.name).bind(config).bind(password.as_deref().map(|v| v.as_slice())).bind(sqlite_file_path).bind(&created_at).bind(&created_at)
                 .execute(self.pool()?).await.map_err(storage_error)?;
         }
         self.get(&id).await
@@ -357,6 +361,85 @@ mod tests {
                 .await
                 .expect("foreign keys");
         assert!(violations.is_empty());
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn connection_dates_preserve_unknown_history_and_creation_on_edits() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool");
+        for migration in sqlx::migrate!("./migrations")
+            .iter()
+            .filter(|migration| migration.version < 28)
+        {
+            sqlx::raw_sql(migration.sql.clone())
+                .execute(&pool)
+                .await
+                .expect("old schema");
+        }
+        let old_id = uuid::Uuid::new_v4().to_string();
+        let old_config = config();
+        sqlx::query("INSERT INTO managed_database_connections(id,schema_version,name,config_json,updated_at) VALUES (?,1,?,?,?)")
+            .bind(&old_id).bind(&old_config.name).bind(serde_json::to_string(&old_config).expect("config")).bind("2020-01-01T00:00:00Z").execute(&pool).await.expect("historical row");
+        sqlx::raw_sql(include_str!(
+            "../../migrations/0028_managed_database_connection_created_at.sql"
+        ))
+        .execute(&pool)
+        .await
+        .expect("creation date migration");
+        let repository = ManagedDatabaseRepository {
+            pool: Some(pool.clone()),
+            protector: Arc::new(TestDataProtector),
+            blocking: Arc::new(Semaphore::new(4)),
+        };
+        let old = repository
+            .get(&old_id)
+            .await
+            .expect("historical connection");
+        assert!(old.created_at.is_none());
+        assert_eq!(old.updated_at, "2020-01-01T00:00:00Z");
+        let mut new_config = config();
+        new_config.name = "新建连接日期测试".into();
+        let created = repository
+            .save(&SaveDatabaseConnectionRequest {
+                id: None,
+                config: new_config.clone(),
+                password: DatabasePasswordChange::Clear,
+                ssh_credentials: None,
+            })
+            .await
+            .expect("create");
+        assert!(created.created_at.is_some());
+        assert_eq!(
+            created.created_at.as_deref(),
+            Some(created.updated_at.as_str())
+        );
+        new_config.note = "edited".into();
+        let updated = repository
+            .save(&SaveDatabaseConnectionRequest {
+                id: Some(created.id),
+                config: new_config,
+                password: DatabasePasswordChange::Keep,
+                ssh_credentials: None,
+            })
+            .await
+            .expect("edit");
+        assert_eq!(updated.created_at, created.created_at);
+        assert_eq!(updated.config.note, "edited");
+        let history = repository
+            .save(&SaveDatabaseConnectionRequest {
+                id: Some(old_id),
+                config: old_config,
+                password: DatabasePasswordChange::Keep,
+                ssh_credentials: None,
+            })
+            .await
+            .expect("edit historical");
+        assert!(history.created_at.is_none());
+        assert_ne!(history.updated_at, "2020-01-01T00:00:00Z");
         pool.close().await;
     }
 

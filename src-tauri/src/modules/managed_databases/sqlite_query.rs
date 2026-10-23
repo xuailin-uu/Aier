@@ -1166,7 +1166,7 @@ async fn load_table_definition(
     validate_database_name(database)?;
     validate_database_name(table)?;
     let table_sql = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT sql FROM sqlite_schema WHERE type='table' AND name=? COLLATE BINARY LIMIT 1",
+        "SELECT sql FROM sqlite_schema WHERE type IN ('table','view') AND name=? COLLATE BINARY LIMIT 1",
     )
     .bind(table)
     .fetch_optional(&mut *connection)
@@ -1259,8 +1259,17 @@ async fn load_table_definition(
     if stable_key {
         keys = key_parts.into_iter().map(|(_, name, _, _)| name).collect();
     }
-    let editable = stable_key && all_editable;
-    let read_only_reason = if editable {
+    let is_view: bool = sqlx::query_scalar(
+        "SELECT type='view' FROM sqlite_schema WHERE name=? COLLATE BINARY LIMIT 1",
+    )
+    .bind(table)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(driver_error)?;
+    let editable = !is_view && stable_key && all_editable;
+    let read_only_reason = if is_view {
+        Some("视图仅支持浏览".into())
+    } else if editable {
         None
     } else if !stable_key {
         Some("表没有非空且稳定的主键，无法安全定位编辑行".into())

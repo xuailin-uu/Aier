@@ -520,3 +520,60 @@
 .database-page .database-table-data__refresh[aria-busy="true"] { opacity: 1; cursor: wait; }
 .database-page .database-table-data__refresh[aria-disabled="true"]:not([aria-busy="true"]) { opacity: var(--control-disabled-opacity); cursor: not-allowed; }
 .database-page .database-table-data__refresh[aria-disabled="true"]:is(:hover, :active) { background: transparent; }
+
+.database-definition-dialog { width: min(880px, calc(100vw - var(--space-8))); }
+.database-definition-dialog__editor { height: min(420px, 50vh); min-height: 160px; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+
+.mongo-workbench__table { width: max-content; min-width: 100%; table-layout: auto; }
+.mongo-workbench__table :is(th, td) { min-width: 100px; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mongo-workbench__table tr[data-state="selected"] { background: var(--database-row-selected); }
+.mongo-workbench__table tbody tr:focus-visible { outline: 1px solid var(--ring); outline-offset: -1px; }
+.mongo-workbench__table td { font-family: var(--font-mono); }
+.mongo-workbench__pagebar { justify-content: flex-end; }
+.mongo-workbench :is(.mongo-workbench__pagebar, .mongo-workbench__query-mode) .button { height: 28px; min-height: 28px; padding-block: 0; }
+
+.database-definition-dialog { max-height: calc(100vh - var(--space-8)); overflow: auto; }
+.database-definition-dialog .text-code-editor { height: 100%; }
+.mongo-workbench .database-table-data__toolbar { align-items: center; }
+.mongo-workbench .database-table-data__toolbar > .mongo-workbench__import { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+
+.mongo-workbench .database-table-data__toolbar > .database-page__edit { color: var(--edit-action-foreground); background: var(--edit-action-background); }
+.mongo-workbench .database-table-data__toolbar > .database-page__edit:is(:hover, :active):not(:disabled) { background: color-mix(in oklab, var(--edit-action-background) 85%, var(--edit-action-foreground)); }
+.mongo-workbench .database-table-data__toolbar > .database-page__delete { color: var(--delete-action-foreground); background: var(--delete-action-background); }
+.mongo-workbench .database-table-data__toolbar > .database-page__delete:is(:hover, :active):not(:disabled) { background: color-mix(in oklab, var(--delete-action-background) 85%, var(--delete-action-foreground)); }
+.mongo-workbench .database-table-data__toolbar > .toolbar-button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.mongo-workbench .database-table-data__toolbar > .toolbar-button[aria-disabled="true"] { opacity: var(--control-disabled-opacity); cursor: not-allowed; }
+
+/* Database object types retain their own visual identity in every tree state. */
+.database-page .database-tree__title[data-object-kind="views"] > svg { color: var(--decorative-purple); }
+.database-page .database-tree__title[data-object-kind="functions"] > svg { color: var(--decorative-amber); }
+.database-page .database-tree__title[data-object-kind="indexes"] > svg { color: var(--decorative-cyan); }
+.database-page .database-tree__title > .database-tree__favorite { box-sizing: content-box; padding: 2px; border-radius: var(--radius-xs); color: var(--warning-foreground); fill: none; background: var(--favorite-action-foreground); }
+.database-page .database-table-data .database-table-data__check { width: 40px; min-width: 40px; padding: 0; text-align: center; }
+.database-table-data__check input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var(--primary); cursor: pointer; vertical-align: middle; }
+.database-table-data__check input[type="checkbox"]:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.database-table-data__check input[type="checkbox"]:disabled { cursor: not-allowed; opacity: var(--control-disabled-opacity); }
+.database-page .database-table-data__toolbar > .database-page__delete { color: var(--delete-action-foreground); background: var(--delete-action-background); }
+.database-page .database-table-data__toolbar > .database-page__delete:is(:hover, :active):not(:disabled) { background: color-mix(in oklab, var(--delete-action-background) 85%, var(--delete-action-foreground)); }
+.database-table-data__empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-2); min-height: 180px; color: var(--muted-foreground); text-align: center; font-size: var(--text-sm); }
+.database-table-data__empty strong { color: var(--foreground); font-weight: var(--weight-medium); }
+.database-table-data .database-results__scroll[data-empty="true"] { position: relative; }
+.database-table-data .database-results__scroll[data-empty="true"] .database-table-data__empty { position: absolute; inset: 42px 0 0; min-height: 0; pointer-events: none; }
+.database-connections-overview { display: flex; flex: 1; flex-direction: column; gap: var(--space-2); min-height: 0; min-width: 0; padding: var(--space-2); }
+.database-connections-overview__heading { display: flex; align-items: center; justify-content: space-between; min-height: 28px; }
+.database-connections-overview .database-results__scroll { position: relative; border-radius: var(--radius-sm); }
+.database-connections-overview table { min-width: 880px; table-layout: fixed; font-size: var(--text-sm); }
+.database-connections-overview th { position: sticky; top: 0; z-index: 1; background: var(--table-header); }
+.database-connections-overview :is(th, td) { height: 36px; padding: var(--space-1) var(--space-2); overflow: hidden; text-overflow: ellipsis; border-right: 1px solid var(--border-subtle); }
+.database-connections-overview :is(th, td):nth-child(1) { width: 22%; }
+.database-connections-overview :is(th, td):nth-child(2) { width: 12%; }
+.database-connections-overview :is(th, td):nth-child(3) { width: 9%; }
+.database-connections-overview :is(th, td):is(:nth-child(4), :nth-child(5)) { width: 19%; }
+.database-connections-overview tbody tr[data-state="selected"] { background: var(--database-row-selected); }
+.database-connections-overview__name { display: flex; align-items: center; gap: var(--space-2); max-width: 100%; padding: 0; border: 0; color: var(--foreground); background: transparent; font: inherit; cursor: pointer; }
+.database-connections-overview__name img { flex-shrink: 0; }
+.database-connections-overview__name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.database-connections-overview__name:hover { color: var(--primary); }
+.database-connections-overview__name:active { color: var(--primary-hover); }
+.database-connections-overview__name:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.database-connections-overview .database-table-data__empty { position: absolute; inset: 40px 0 0; }

@@ -1,3 +1,4 @@
+import { ConnectionOverview } from "./ConnectionOverview";
 import { DatabaseCommandLine } from "./DatabaseCommandLine";
 import { useDatabaseNotice } from "./use-database-notice";
 import { LoaderCircle } from "lucide-react";
@@ -14,7 +15,9 @@ import { ConfirmDialog, ResizableHandle, ResizablePanel, ResizablePanelGroup } f
 import { commands, type DatabaseConnectionState, type DatabaseConnectionView } from "../../lib/ipc/bindings";
 import { databaseData, databaseError } from "./api";
 import { ConnectionDialog } from "./ConnectionDialog";
-import { ObjectBrowser } from "./ObjectBrowser";
+import { ObjectDefinitionDialog } from "./ObjectDefinitionDialog";
+import { objectLabels, objectSql } from "./object-sql";
+import { ObjectBrowser, type ObjectTarget } from "./ObjectBrowser";
 import { DatabaseOperationDialog } from "./DatabaseOperationDialog";
 import { TableDesignDialog } from "./TableDesignDialog";
 import { DatabaseFileTaskDialog, type DatabaseFileOperation } from "./DatabaseFileTaskDialog";
@@ -47,6 +50,9 @@ export function DatabasePage() {
   const [createMongoDatabase, setCreateMongoDatabase] = useState<string | null>(null);
   const [commandLine, setCommandLine] = useState<{ connectionId: string; database: string | null } | null>(null);
   const [fileOperation, setFileOperation] = useState<DatabaseFileOperation | null>(null);
+  const [objectDialog, setObjectDialog] = useState<{ target: ObjectTarget; preview: boolean } | null>(null);
+  const [dropObject, setDropObject] = useState<ObjectTarget | null>(null);
+  const [mongoObject, setMongoObject] = useState<ObjectTarget | null>(null);
   const [objectRevision, setObjectRevision] = useState(0);
   const workspace = useRef<QueryWorkspaceHandle>(null);
   const [queryStatus, setQueryStatus] = useState({ left: "", right: "" });
@@ -62,12 +68,41 @@ export function DatabasePage() {
     try { await action(); } catch (error) { toast.error(databaseError(error)); }
     finally { setPending(false); await refresh(); }
   }
+  function objectChanged(connectionId: string) {
+    setObjectRevision((revision) => revision + 1);
+    void client.invalidateQueries({ queryKey: ["connection-databases", connectionId] });
+  }
+  function manageObject(action: "create" | "open" | "drop", target: ObjectTarget) {
+    const engine = query.data?.find((value) => value.id === target.connectionId)?.config.engine;
+    if (!engine) return;
+    setSelectedId(target.connectionId);
+    setSelectedDatabase({ connectionId: target.connectionId, database: target.database });
+    if (action === "drop") setDropObject(target);
+    else if (action === "open" && (target.kind === "views" || target.kind === "collections")) {
+      if (engine === "mongoDb") setMongoObject(target);
+      else workspace.current?.open(target.database, target.name ?? undefined, target.schema ?? undefined, target.connectionId, true);
+    } else if (action === "open" && target.kind === "indexes") {
+      const table = target.details[1];
+      if (!table) { toast.warning("无法识别索引所属的表，请刷新对象树后重试。"); return; }
+      workspace.current?.openDesign(target.connectionId, target.database, table, target.schema ?? undefined, "indexes");
+    } else setObjectDialog({ target, preview: action === "open" });
+  }
+  async function executeObject(target: ObjectTarget, sql: string) {
+    if (!workspace.current) throw new Error("数据库工作区尚未就绪");
+    await workspace.current.executeStatement(target.connectionId, target.database, sql);
+  }
+  const nativeWorkspace = selected?.state === "connected" && (selected.config.engine === "redis" && selectedDatabase?.connectionId === selected.id || selected.config.engine === "mongoDb" && (mongoObject?.connectionId === selected.id && mongoObject.database === selectedDatabase?.database || createMongoDatabase === selected.id));
+  const connectionsOverview = <ConnectionOverview connections={query.data ?? []} selectedId={selectedId} pending={pending}
+    onSelect={(connection) => { setSelectedId(connection.id); setSelectedDatabase(null); }} onCreate={() => setDialog({ connection: null })}
+    onConnect={(connection) => { setSelectedId(connection.id); void run(() => databaseData(commands.connectDatabase(connection.id))); }}
+    onEdit={(connection) => { void protection.request(["/database"], () => setDialog({ connection })); }} onDelete={setDeleting}
+    onCommandLine={(connection) => setCommandLine({ connectionId: connection.id, database: null })} />;
   return <section className="database-page" aria-label="数据库连接管理">
     <ResizablePanelGroup orientation="horizontal" className="database-page__layout">
     <ResizablePanel id="database-navigation" defaultSize="25%" minSize="180px" maxSize="45%" className="database-page__sidebar-panel">
     <aside className="database-page__sidebar" aria-label="连接与对象">
       {query.isPending && <span className="database-loading-overlay" role="status" aria-label="正在读取连接"><LoaderCircle className="is-spinning" size={18} /></span>}
-      <ObjectBrowser key={objectRevision} connections={query.data ?? []} selectedConnectionId={selectedId} active={visible} pending={pending}
+      <ObjectBrowser onObject={manageObject} revision={objectRevision} connections={query.data ?? []} selectedConnectionId={selectedId} active={visible} pending={pending}
         onSelectConnection={(connectionId, database) => { setSelectedId(connectionId); setSelectedDatabase(database ? { connectionId, database } : null); }}
         onCreateConnection={() => setDialog({ connection: null })}
         onConnect={async (connectionId) => { await databaseData(commands.connectDatabase(connectionId)); await refresh(); }}
@@ -80,7 +115,7 @@ export function DatabasePage() {
         onDesignTable={(connectionId, database, table, schema, category) => { setSelectedId(connectionId); workspace.current?.openDesign(connectionId, database, table, schema, category); }}
         onManageDatabase={(connectionId, action, database) => { if (action === "create" && query.data?.find((value) => value.id === connectionId)?.config.engine === "mongoDb") { setSelectedId(connectionId); setCreateMongoDatabase(connectionId); } else setDatabaseOperation({ connectionId, action, database }); }}
         onManageTable={(connectionId, action, database, table, copyData, schema) => { const connection = query.data?.find((value) => value.id === connectionId); if (action === "design" && table) { setSelectedId(connectionId); workspace.current?.openDesign(connectionId, database, table, schema); } else if (connection) setTableOperation({ connectionId, engine: connection.config.engine, action, database, table: table ?? null, copyData: copyData ?? false, schema: schema ?? null }); }}
-        onCommandLine={(connectionId, database) => { setSelectedId(connectionId); setCommandLine({ connectionId, database: database ?? (selectedDatabase?.connectionId === connectionId ? selectedDatabase.database : null) }); }}
+        onCommandLine={(connectionId, database) => { setSelectedId(connectionId); setCommandLine({ connectionId, database: database === undefined ? (selectedDatabase?.connectionId === connectionId ? selectedDatabase.database : null) : database }); }}
         onRunSqlFile={(connectionId, database) => setFileOperation({ kind: "import", connectionId, database })}
         onExport={(connectionId, database, table, schema) => setFileOperation({ kind: "export", connectionId, database, table: table ?? null, schema: schema ?? null })}
       />
@@ -89,13 +124,28 @@ export function DatabasePage() {
     <ResizableHandle className="database-page__separator" aria-label="调整数据库导航宽度" />
     <ResizablePanel id="database-workspace" minSize="320px" className="database-page__workspace-panel">
     <div className="database-page__content">
-      <div className="database-page__sql-workspace" hidden={selected?.config.engine === "redis" || selected?.config.engine === "mongoDb"}><QueryWorkspace ref={workspace} connections={query.data ?? []} selectedConnectionId={selectedId} active={visible && selected?.config.engine !== "redis" && selected?.config.engine !== "mongoDb"} onStatus={updateQueryStatus} onTableChanged={(connectionId) => { setObjectRevision((revision) => revision + 1); void client.invalidateQueries({ queryKey: ["connection-databases", connectionId] }); }} /></div>
-      {selected?.state === "connected" && selected.config.engine === "redis" && <RedisWorkbench key={selected.id + ":" + (selectedDatabase?.connectionId === selected.id ? selectedDatabase.database : "")} connectionId={selected.id} databases={visibleDatabases} initialDatabase={selectedDatabase?.connectionId === selected.id ? Number(selectedDatabase.database) : selected.config.redisDatabase ?? null} onStatus={updateQueryStatus} />}
-      {selected?.state === "connected" && selected.config.engine === "mongoDb" && <MongoWorkbench key={selected.id + ":" + (selectedDatabase?.connectionId === selected.id ? selectedDatabase.database : "")} connectionId={selected.id} databases={visibleDatabases} initialDatabase={selectedDatabase?.connectionId === selected.id ? selectedDatabase.database : selected.config.mongoDatabase ?? null} createDatabaseOpen={createMongoDatabase === selected.id} onCreateDatabaseOpenChange={(open) => setCreateMongoDatabase(open ? selected.id : null)} onDatabaseCreated={() => { void client.invalidateQueries({ queryKey: ["connection-databases", selected.id] }); }} onStatus={updateQueryStatus} />}
+      <div className="database-page__sql-workspace" hidden={nativeWorkspace}><QueryWorkspace emptyContent={connectionsOverview} ref={workspace} connections={query.data ?? []} selectedConnectionId={selectedId} active={visible && !nativeWorkspace} onStatus={updateQueryStatus} onTableChanged={(connectionId) => { setObjectRevision((revision) => revision + 1); void client.invalidateQueries({ queryKey: ["connection-databases", connectionId] }); }} /></div>
+      {nativeWorkspace && selected?.state === "connected" && selected.config.engine === "redis" && <RedisWorkbench key={selected.id + ":" + (selectedDatabase?.connectionId === selected.id ? selectedDatabase.database : "")} connectionId={selected.id} databases={visibleDatabases} initialDatabase={selectedDatabase?.connectionId === selected.id ? Number(selectedDatabase.database) : selected.config.redisDatabase ?? null} onStatus={updateQueryStatus} />}
+      {nativeWorkspace && selected?.state === "connected" && selected.config.engine === "mongoDb" && <MongoWorkbench key={selected.id + ":" + (selectedDatabase?.connectionId === selected.id ? selectedDatabase.database : "") + ":" + objectRevision} initialCollection={mongoObject?.connectionId === selected.id && mongoObject.database === selectedDatabase?.database ? mongoObject.name : null} readOnly={mongoObject?.connectionId === selected.id && mongoObject.database === selectedDatabase?.database && mongoObject.kind === "views"} onObjectsChanged={() => objectChanged(selected.id)} connectionId={selected.id} databases={visibleDatabases} initialDatabase={selectedDatabase?.connectionId === selected.id ? selectedDatabase.database : selected.config.mongoDatabase ?? null} createDatabaseOpen={createMongoDatabase === selected.id} onCreateDatabaseOpenChange={(open) => setCreateMongoDatabase(open ? selected.id : null)} onDatabaseCreated={() => { void client.invalidateQueries({ queryKey: ["connection-databases", selected.id] }); }} onStatus={updateQueryStatus} />}
     </div>
     </ResizablePanel>
     </ResizablePanelGroup>
-    {commandLine && query.data?.find((value) => value.id === commandLine.connectionId) && <DatabaseCommandLine key={commandLine.connectionId} connection={query.data.find((value) => value.id === commandLine.connectionId)!} database={commandLine.database} onClose={() => { setCommandLine(null); void refresh(); }} />}
+    {objectDialog && <ObjectDefinitionDialog target={objectDialog.target} engine={query.data?.find((value) => value.id === objectDialog.target.connectionId)?.config.engine ?? "mySql"} preview={objectDialog.preview} execute={(sql) => executeObject(objectDialog.target, sql)} onClose={() => setObjectDialog(null)} onComplete={() => { if (query.data?.find((value) => value.id === objectDialog.target.connectionId)?.config.engine === "mongoDb") objectChanged(objectDialog.target.connectionId); setObjectDialog(null); }} />}
+    <ConfirmDialog open={dropObject !== null} title={`删除${dropObject ? objectLabels[dropObject.kind] : "对象"}`} description={`将删除“${dropObject?.database}.${dropObject?.name}”。此操作不能撤销。`} confirmLabel="删除" pending={pending} onOpenChange={(open) => { if (!open && !pending) setDropObject(null); }} onConfirm={async () => {
+      if (!dropObject || pending) return;
+      const target = dropObject, engine = query.data?.find((value) => value.id === target.connectionId)?.config.engine;
+      if (!engine) return;
+      setPending(true);
+      try {
+        if (engine === "mongoDb") await databaseData(commands.mutateMongoCollection({ connectionId: target.connectionId, database: target.database, collection: target.name ?? "", action: target.kind === "functions" ? "dropFunction" : "drop" }));
+        else await executeObject(target, objectSql(engine, target, true));
+        if (mongoObject?.name === target.name && mongoObject.database === target.database && mongoObject.connectionId === target.connectionId) setMongoObject(null);
+        if (engine === "mongoDb") objectChanged(target.connectionId);
+        toast.success(`${objectLabels[target.kind]}已删除`); setDropObject(null);
+      } catch (error) { toast.error(databaseError(error)); }
+      finally { setPending(false); }
+    }} />
+    {commandLine && query.data?.find((value) => value.id === commandLine.connectionId) && <DatabaseCommandLine key={JSON.stringify([commandLine.connectionId, commandLine.database])} connection={query.data.find((value) => value.id === commandLine.connectionId)!} database={commandLine.database} onClose={() => { setCommandLine(null); void refresh(); }} />}
     {dialog && <ConnectionDialog connection={dialog.connection} onClose={() => setDialog(null)} onSaved={() => { void refresh(); void client.invalidateQueries({ queryKey: ["connection-databases"] }); }} />}
     {databaseOperation && <DatabaseOperationDialog connectionId={databaseOperation.connectionId} action={databaseOperation.action} database={databaseOperation.database} onClose={() => setDatabaseOperation(null)} onComplete={(action, database) => { setDatabaseOperation(null); setObjectRevision((revision) => revision + 1); void client.invalidateQueries({ queryKey: ["connection-databases", databaseOperation.connectionId] }); if (action === "drop") toast.success(`已删除数据库“${database}”`); }} />}
     {tableOperation && <TableDesignDialog connectionId={tableOperation.connectionId} engine={tableOperation.engine} schema={tableOperation.schema} action={tableOperation.action} database={tableOperation.database} table={tableOperation.table} copyData={tableOperation.copyData} onClose={() => setTableOperation(null)} onComplete={() => { setTableOperation(null); setObjectRevision((revision) => revision + 1); void client.invalidateQueries({ queryKey: ["connection-databases", tableOperation.connectionId] }); }} />}

@@ -853,6 +853,9 @@ export type DatabaseConnectionTestResult = {
 };
 
 export type DatabaseConnectionView = {
+	createdAt: string | null,
+	updatedAt: string,
+	latencyMs: number | null,
 	id: string,
 	sqliteFilePath: string | null,
 	config: DatabaseConnectionConfig,
@@ -892,7 +895,7 @@ export type DatabaseObject = {
 	details: string[],
 };
 
-export type DatabaseObjectKind = "schemas" | "tables" | "columns" | "indexes" | "foreignKeys";
+export type DatabaseObjectKind = "schemas" | "tables" | "views" | "functions" | "collections" | "columns" | "indexes" | "foreignKeys";
 
 export type DatabaseObjectPage = {
 	total: number | null,
@@ -2092,7 +2095,12 @@ export type MongoAggregateRequest = {
 
 export type MongoAuthentication = "none" | "password";
 
-export type MongoCollectionAction = "create" | "drop";
+export type MongoCollectionAction = "create" | "drop" | ({ createView: {
+	viewOn: string,
+	pipelineJson: string,
+} }) & { createFunction?: never } | ({ createFunction: {
+	body: string,
+} }) & { createView?: never } | "dropFunction";
 
 export type MongoCollectionMutationRequest = {
 	connectionId: string,
@@ -2108,6 +2116,7 @@ export type MongoCollectionRequest = {
 
 export type MongoCollectionView = {
 	name: string,
+	isView: boolean,
 };
 
 export type MongoConnectionOptions = {

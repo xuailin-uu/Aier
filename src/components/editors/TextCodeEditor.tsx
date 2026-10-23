@@ -71,6 +71,7 @@ export type TextCodeEditorHandle = {
 };
 
 type TextCodeEditorProps = {
+  readOnly?: boolean;
   ariaLabel: string;
   fileName: string;
   initialValue: string;
@@ -165,7 +166,7 @@ function editorMetrics(view: EditorView): TextEditorMetrics {
 
 export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorProps>(
   function TextCodeEditor(
-    { ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onSave, onExecute, maxLength, historyDepth, onLimitExceeded },
+    { readOnly = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onSave, onExecute, maxLength, historyDepth, onLimitExceeded },
     forwardedRef,
   ) {
     const hostRef = useRef<HTMLDivElement>(null);
@@ -205,11 +206,14 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
       const state = EditorState.create({
         doc: initialValue,
         extensions: [
+          EditorState.readOnly.of(readOnly),
+          EditorView.editable.of(!readOnly),
           lineNumbers(),
           highlightActiveLineGutter(),
           highlightSpecialChars(),
           history({ minDepth: historyDepth ?? 100 }),
           EditorState.transactionFilter.of((transaction) => {
+            if (readOnly && transaction.docChanged) return [];
             if (maxLength !== undefined && transaction.newDoc.length > maxLength) { onLimitExceededRef.current?.(); return []; }
             return transaction;
           }),
@@ -290,7 +294,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
         onReadyChangeRef.current?.(false);
         if (viewRef.current === view) viewRef.current = null;
       };
-    }, [ariaLabel, fileName, maxLength, historyDepth]);
+    }, [ariaLabel, fileName, maxLength, historyDepth, readOnly]);
 
     const selectionText = () => {
       const view = viewRef.current;

@@ -25,6 +25,26 @@ describe("table drafts preserve identity and unsaved changes", () => {
     const drafts = new TableDrafts(),key=identity();drafts.set("tab",definition,key,"value",{type:"scalar",value:"new"},null);drafts.toggleDelete("tab",definition,key);expect(drafts.changes("tab")[0]?.type).toBe("delete");drafts.toggleDelete("tab",definition,key);expect(drafts.changes("tab")[0]).toMatchObject({type:"update",values:[{column:"value",value:{type:"scalar",value:"new"}}]});
     const added=drafts.insert("tab",definition);drafts.set("tab",definition,added,"value",{type:"scalar",value:"inserted"},null);expect(drafts.inserted("tab")).toHaveLength(1);drafts.toggleDelete("tab",definition,added);expect(drafts.inserted("tab")).toHaveLength(0);
   });
+  it("deletes selected rows atomically, removes new rows locally, and preserves other drafts", () => {
+    const drafts = new TableDrafts(), first = identity(), second = { ...identity(), id: "row:2", originalKey: [{ column: "id", value: { type: "scalar" as const, value: "2" } }] };
+    drafts.set("tab", definition, second, "value", { type: "scalar", value: "kept" }, null);
+    const added = drafts.insert("tab", definition);
+    drafts.deleteRows("tab", definition, [first, added]);
+    expect(drafts.inserted("tab")).toHaveLength(0);
+    expect(drafts.changes("tab")).toEqual(expect.arrayContaining([expect.objectContaining({ type: "delete", originalHash: first.originalHash }), expect.objectContaining({ type: "update", values: [{ column: "value", value: { type: "scalar", value: "kept" } }] })]));
+    drafts.deleteRows("tab", definition, [first]);
+    expect(drafts.changes("tab").filter((change) => change.type === "delete")).toHaveLength(1);
+  });
+  it("rolls back a batch when a stale hash or the global row budget rejects it", () => {
+    const drafts = new TableDrafts(), first = identity();
+    drafts.set("tab", definition, first, "value", { type: "scalar", value: "kept" }, null);
+    const other = { ...first, id: "other" };
+    expect(() => drafts.deleteRows("tab", definition, [other, { ...first, originalHash: "c".repeat(64) }])).toThrow("目标行已变化");
+    expect(drafts.count("tab")).toBe(1);
+    expect(drafts.changes("tab")[0]?.type).toBe("update");
+    expect(() => drafts.deleteRows("tab", definition, Array.from({ length: 101 }, (_, index) => ({ ...first, id: `batch:${index}` })))).toThrow("100 行");
+    expect(drafts.count("tab")).toBe(1);
+  });
   it("refuses readonly targets, stale definitions and oversized values without losing earlier changes", () => {
     const drafts = new TableDrafts(),key=identity();drafts.set("tab",definition,key,"value",{type:"scalar",value:"kept"},null);
     expect(()=>drafts.set("tab",{...definition,editable:false},key,"value",{type:"scalar",value:"bad"},null)).toThrow("只读");

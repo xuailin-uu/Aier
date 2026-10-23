@@ -24,12 +24,28 @@ impl ManagedDatabaseService {
         if let Some(table) = &request.table {
             validate_database_name(table)?;
         }
+        if self
+            .0
+            .mongo
+            .connections
+            .read()
+            .contains_key(&request.connection_id)
+        {
+            return self.load_mongo_objects(owner, request).await;
+        }
         if matches!(
             request.kind,
             DatabaseObjectKind::Columns
                 | DatabaseObjectKind::Indexes
                 | DatabaseObjectKind::ForeignKeys
         ) && request.table.is_none()
+            && !(request.kind == DatabaseObjectKind::Indexes
+                && self
+                    .0
+                    .sqlite
+                    .connections
+                    .read()
+                    .contains_key(&request.connection_id))
         {
             return Err(invalid("table", "请选择表"));
         }
@@ -41,7 +57,13 @@ impl ManagedDatabaseService {
                 .contains_key(&request.connection_id)
         };
         if is_postgres {
-            if request.kind == DatabaseObjectKind::Tables && request.schema.is_none() {
+            if matches!(
+                request.kind,
+                DatabaseObjectKind::Tables
+                    | DatabaseObjectKind::Views
+                    | DatabaseObjectKind::Functions
+            ) && request.schema.is_none()
+            {
                 return Err(invalid("schema", "请选择 PostgreSQL Schema"));
             }
             if matches!(
@@ -77,15 +99,66 @@ impl ManagedDatabaseService {
         }
         let connection = self.connected(owner, &request.connection_id)?;
         let _slot = connection.metadata_slot.try_acquire().map_err(|_| busy())?;
+        if request.kind == DatabaseObjectKind::Functions && request.table.is_some() {
+            let name = request
+                .table
+                .as_deref()
+                .ok_or_else(|| invalid("table", "请选择函数"))?;
+            let sql = format!(
+                "SHOW CREATE FUNCTION {}.{}",
+                quote_mysql_identifier(&request.database)?,
+                quote_mysql_identifier(name)?
+            );
+            let read = async {
+                let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .fetch_one(&connection.pool)
+                    .await
+                    .map_err(driver_error)?;
+                let definition: Option<String> =
+                    row.try_get("Create Function").map_err(driver_error)?;
+                let definition = definition.ok_or_else(|| {
+                    AppErrorDto::new("database.permission_denied", "没有读取函数定义的权限")
+                })?;
+                if definition.len() > 1024 * 1024 {
+                    return Err(AppErrorDto::new(
+                        "database.result_too_large",
+                        "函数定义超过 1 MiB 上限",
+                    ));
+                }
+                Ok(DatabaseObjectPage {
+                    total: Some(1),
+                    has_more: false,
+                    objects: vec![DatabaseObject {
+                        name: name.into(),
+                        details: vec![definition],
+                    }],
+                })
+            };
+            let result = tokio::select! {
+                biased;
+                _ = connection.cancellation.cancelled() => Err(cancelled()),
+                result = tokio::time::timeout(Duration::from_secs(10), read) => result.unwrap_or_else(|_| Err(AppErrorDto::new("database.timeout", "读取函数定义超时"))),
+            };
+            if result.is_err() {
+                connection.cancellation.cancel();
+            }
+            return result;
+        }
         let sql = match request.kind {
-            DatabaseObjectKind::Schemas => {
+            DatabaseObjectKind::Schemas | DatabaseObjectKind::Collections => {
                 return Err(AppErrorDto::new(
                     "database.unsupported_operation",
                     "当前连接引擎不支持 Schema 列表",
                 ));
             }
             DatabaseObjectKind::Tables => {
-                "SELECT CAST(COUNT(*) OVER() AS SIGNED) object_count, TABLE_NAME name, CAST(JSON_ARRAY(TABLE_TYPE, ENGINE, LEFT(TABLE_COMMENT,4096)) AS CHAR) details FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA=BINARY ? AND (?='' OR BINARY TABLE_NAME=BINARY ?) ORDER BY BINARY TABLE_NAME LIMIT 201 OFFSET ?"
+                "SELECT CAST(COUNT(*) OVER() AS SIGNED) object_count, TABLE_NAME name, CAST(JSON_ARRAY(TABLE_TYPE, ENGINE, LEFT(TABLE_COMMENT,4096)) AS CHAR) details FROM information_schema.TABLES WHERE TABLE_TYPE='BASE TABLE' AND BINARY TABLE_SCHEMA=BINARY ? AND (?='' OR BINARY TABLE_NAME=BINARY ?) ORDER BY BINARY TABLE_NAME LIMIT 201 OFFSET ?"
+            }
+            DatabaseObjectKind::Views => {
+                "SELECT TABLE_NAME name, CAST(JSON_ARRAY('VIEW') AS CHAR) details FROM information_schema.VIEWS WHERE BINARY TABLE_SCHEMA=BINARY ? AND (?='' OR BINARY TABLE_NAME=BINARY ?) ORDER BY BINARY TABLE_NAME LIMIT 201 OFFSET ?"
+            }
+            DatabaseObjectKind::Functions => {
+                "SELECT ROUTINE_NAME name, CAST(JSON_ARRAY(DATA_TYPE) AS CHAR) details FROM information_schema.ROUTINES WHERE ROUTINE_TYPE='FUNCTION' AND BINARY ROUTINE_SCHEMA=BINARY ? AND (?='' OR BINARY ROUTINE_NAME=BINARY ?) ORDER BY BINARY ROUTINE_NAME LIMIT 201 OFFSET ?"
             }
             DatabaseObjectKind::Columns => {
                 "SELECT COLUMN_NAME name, CAST(JSON_ARRAY(LEFT(COLUMN_TYPE,4096),IF(IS_NULLABLE='YES','可空','非空'),COALESCE(LEFT(COLUMN_DEFAULT,4096),'NULL'),COLUMN_KEY,EXTRA) AS CHAR) details FROM information_schema.COLUMNS WHERE BINARY TABLE_SCHEMA=BINARY ? AND (?='' OR BINARY TABLE_NAME=BINARY ?) ORDER BY ORDINAL_POSITION LIMIT 201 OFFSET ?"
@@ -255,8 +328,15 @@ where
             "SELECT schema_name AS name, json_build_array(schema_owner)::text AS details FROM information_schema.schemata WHERE catalog_name=$1 AND $2::text IS NULL AND $3::text IS NULL AND schema_name <> 'information_schema' AND schema_name NOT LIKE 'pg_%' ORDER BY schema_name LIMIT 201 OFFSET $4"
         }
         DatabaseObjectKind::Tables => {
-            "SELECT COUNT(*) OVER() AS object_count, table_name AS name, json_build_array(table_type)::text AS details FROM information_schema.tables WHERE table_catalog=$1 AND table_schema=$2 AND ($3::text IS NULL OR table_name=$3) ORDER BY table_name LIMIT 201 OFFSET $4"
+            "SELECT COUNT(*) OVER() AS object_count, table_name AS name, json_build_array(table_type)::text AS details FROM information_schema.tables WHERE table_type='BASE TABLE' AND table_catalog=$1 AND table_schema=$2 AND ($3::text IS NULL OR table_name=$3) ORDER BY table_name LIMIT 201 OFFSET $4"
         }
+        DatabaseObjectKind::Views => {
+            "SELECT table_name AS name, json_build_array('VIEW')::text AS details FROM information_schema.views WHERE table_catalog=$1 AND table_schema=$2 AND ($3::text IS NULL OR table_name=$3) ORDER BY table_name LIMIT 201 OFFSET $4"
+        }
+        DatabaseObjectKind::Functions => {
+            "SELECT p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')' AS name, json_build_array(pg_catalog.pg_get_functiondef(p.oid), quote_ident(n.nspname) || '.' || quote_ident(p.proname) || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')')::text AS details FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE current_database()=$1 AND n.nspname=$2 AND p.prokind='f' AND ($3::text IS NULL OR p.proname || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'=$3) ORDER BY p.proname,p.oid LIMIT 201 OFFSET $4"
+        }
+        DatabaseObjectKind::Collections => return Err(invalid("kind", "PostgreSQL 不支持集合")),
         DatabaseObjectKind::Columns => {
             "SELECT column_name AS name, json_build_array(data_type, udt_name, is_nullable, COALESCE(column_default,''))::text AS details FROM information_schema.columns WHERE table_catalog=$1 AND table_schema=$2 AND table_name=$3 ORDER BY ordinal_position LIMIT 201 OFFSET $4"
         }
