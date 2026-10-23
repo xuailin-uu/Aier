@@ -35,3 +35,21 @@
 .cloud-documents__tree-row > .cloud-documents__row { flex: 1; min-width: 0; height: 32px; }
 .cloud-documents__tree-row > .cloud-documents__row > span { flex: 1; text-align: left; }
 .cloud-documents__tree:focus-visible .cloud-documents__row[data-focused=true] { outline: 1px solid var(--ring); outline-offset: -1px; }
+
+.cloud-documents__checkbox { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: 0 0 16px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--background); color: var(--foreground); }
+.cloud-documents__checkbox[data-state=checked], .cloud-documents__checkbox[data-state=indeterminate] { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); }
+.cloud-documents__checkbox:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.cloud-documents__checkbox:hover { border-color: var(--ring); }
+.cloud-documents__checkbox:active { filter: brightness(.9); }
+.cloud-documents__checkbox:disabled { opacity: .5; cursor: default; }
+.cloud-documents__tree-row[data-over=true], .cloud-documents__drop-root[data-over=true] { background: var(--accent); outline: 1px solid var(--ring); }
+.cloud-documents__tree-row[data-dragging=true] { opacity: .5; }
+.cloud-documents__drag { touch-action: none; cursor: grab; }
+.cloud-documents__batch { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--popover); color: var(--popover-foreground); box-shadow: var(--shadow-popover); }
+.cloud-documents__batch > span { flex: 1; font-size: var(--text-xs); }
+.cloud-documents__batch-report { display: flex; flex-direction: column; gap: var(--space-2); max-height: 20rem; overflow: auto; }
+.cloud-documents__drag-preview { padding: var(--space-2); border-radius: var(--radius-sm); background: var(--popover); color: var(--popover-foreground); box-shadow: var(--shadow-popover); }
+
+.cloud-documents__delete { background: var(--delete-action-background); color: var(--delete-action-foreground); }
+.cloud-documents__delete:hover { background: color-mix(in srgb, var(--delete-action-background) 85%, var(--delete-action-foreground)); color: var(--delete-action-foreground); }
+.cloud-documents__delete:active { background: color-mix(in srgb, var(--delete-action-background) 75%, var(--delete-action-foreground)); }

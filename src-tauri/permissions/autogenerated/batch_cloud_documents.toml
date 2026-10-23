@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-batch-cloud-documents"
+description = "Enables the batch_cloud_documents command without any pre-configured scope."
+commands.allow = ["batch_cloud_documents"]
+
+[[permission]]
+identifier = "deny-batch-cloud-documents"
+description = "Denies the batch_cloud_documents command without any pre-configured scope."
+commands.deny = ["batch_cloud_documents"]

@@ -23,6 +23,8 @@ pub struct CloudDocumentFiles {
     deadline: Instant,
     #[cfg(test)]
     interrupt_before_publish: bool,
+    #[cfg(test)]
+    fail_copy_root: bool,
 }
 
 impl CloudDocumentFiles {
@@ -52,7 +54,7 @@ impl CloudDocumentFiles {
             atomic_json(&library_path, &value)?;
             value
         };
-        for directory in ["documents", "folders", "assets", "tombstones"] {
+        for directory in ["documents", "folders", "assets", "tombstones", "operations"] {
             let path = root.join(directory);
             ensure_safe_path(&path)?;
             fs::create_dir_all(path).map_err(io_error)?;
@@ -64,6 +66,8 @@ impl CloudDocumentFiles {
             deadline: Instant::now() + Duration::from_secs(10),
             #[cfg(test)]
             interrupt_before_publish: false,
+            #[cfg(test)]
+            fail_copy_root: false,
         })
     }
 
@@ -217,6 +221,7 @@ impl CloudDocumentFiles {
             content_bytes: 0,
             encoding: QuickDraftEncoding::Utf8,
             copied_from: None,
+            last_operation: None,
             pinned: false,
             deleted: false,
             created_at: now.clone(),
@@ -271,6 +276,7 @@ impl CloudDocumentFiles {
             content_bytes: draft.content.len() as u32,
             encoding: draft.encoding,
             copied_from: None,
+            last_operation: None,
             pinned: false,
             deleted: false,
             created_at: draft.created_at.clone(),
@@ -331,9 +337,22 @@ impl CloudDocumentFiles {
         if catalog.len() >= MAX_ENTITIES {
             return Err(cloud_error("library_limit", "文档库数量已达上限"));
         }
+        let recovery = self
+            .root
+            .join("documents")
+            .join(&request.copy_id)
+            .join("copy-plan.json");
+        ensure_safe_path(&recovery)?;
+        if recovery.try_exists().map_err(io_error)? {
+            let source = self.read_revision(&request.id, &request.expected_revision)?;
+            return self.copy_folder(request, source, catalog);
+        }
         let source = self.read(&request.id)?;
         check_expected(&source, &request.expected_revision)?;
-        if source.meta.kind == CloudDocumentKind::Folder || source.meta.deleted {
+        if source.meta.kind == CloudDocumentKind::Folder {
+            return self.copy_folder(request, source, catalog);
+        }
+        if source.meta.deleted {
             return Err(cloud_error("invalid_source", "请选择未删除的文档创建副本"));
         }
         self.validate_parent(Some(&request.id), source.meta.parent_id.as_deref())?;
@@ -375,14 +394,26 @@ impl CloudDocumentFiles {
         meta.base_revision = None;
         meta.copied_from = Some(source_key);
         meta.pinned = false;
+        meta.last_operation = None;
         meta.created_at = now.clone();
         meta.updated_at = now;
         self.publish(meta, &source.content)
     }
 
     pub fn change(&self, request: ChangeCloudDocumentRequest) -> AppResult<CloudDocument> {
+        self.change_with_operation(request, None)
+    }
+
+    fn change_with_operation(
+        &self,
+        request: ChangeCloudDocumentRequest,
+        operation: Option<&str>,
+    ) -> AppResult<CloudDocument> {
         validate_id(&request.expected_revision)?;
         let mut document = self.read(&request.id)?;
+        if operation.is_some() && document.meta.last_operation.as_deref() == operation {
+            return Ok(document);
+        }
         check_expected(&document, &request.expected_revision)?;
         if document.meta.deleted && !matches!(&request.change, CloudDocumentChange::Restore) {
             return Err(cloud_error("deleted", "请先恢复文档"));
@@ -442,6 +473,7 @@ impl CloudDocumentFiles {
             )?;
         }
         advance_revision(&mut document.meta);
+        document.meta.last_operation = operation.map(str::to_owned);
         self.publish(document.meta, &document.content)
     }
 
@@ -550,6 +582,7 @@ impl CloudDocumentFiles {
 }
 
 fn advance_revision(meta: &mut CloudDocumentMeta) {
+    meta.last_operation = None;
     meta.base_revision = Some(meta.revision.clone());
     meta.revision = uuid::Uuid::new_v4().to_string();
     meta.updated_at = chrono::Utc::now().to_rfc3339();
@@ -697,3 +730,5 @@ fn sync_directory(_: &Path) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests;
+
+mod batch;

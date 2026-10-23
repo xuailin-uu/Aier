@@ -219,6 +219,10 @@ impl CloudDocumentService {
             .await
     }
 
+    pub async fn batch(&self, request: CloudBatchRequest) -> AppResult<CloudBatchReport> {
+        self.run(None, move |files| files.batch(request)).await
+    }
+
     pub async fn migrate(
         &self,
         repository: crate::infrastructure::quick_draft_repository::QuickDraftRepository,

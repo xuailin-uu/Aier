@@ -79,3 +79,12 @@ pub async fn copy_cloud_document(
 ) -> AppResult<CloudDocument> {
     state.cloud_documents.copy_document(request).await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn batch_cloud_documents(
+    state: State<'_, AppState>,
+    request: CloudBatchRequest,
+) -> AppResult<CloudBatchReport> {
+    state.cloud_documents.batch(request).await
+}

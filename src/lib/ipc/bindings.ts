@@ -262,6 +262,7 @@ export const commands = {
 	changeCloudDocument: (request: ChangeCloudDocumentRequest) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("change_cloud_document", { request })),
 	migrateCloudDrafts: (offset: number) => typedError<CloudMigrationReport, AppErrorDto>(__TAURI_INVOKE("migrate_cloud_drafts", { offset })),
 	copyCloudDocument: (request: CopyCloudDocumentRequest) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("copy_cloud_document", { request })),
+	batchCloudDocuments: (request: CloudBatchRequest) => typedError<CloudBatchReport, AppErrorDto>(__TAURI_INVOKE("batch_cloud_documents", { request })),
 	createQuickDraft: () => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("create_quick_draft")),
 	updateQuickDraft: (request: UpdateQuickDraftRequest) => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("update_quick_draft", { request })),
 	deleteQuickDraft: (request: QuickDraftIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_quick_draft", { request })),
@@ -727,6 +728,27 @@ export type ChangeTerminalDirectoryRequest = {
 	sessionId: string,
 };
 
+export type CloudBatchAction = { type: "copy" } | { type: "move"; value: string | null } | { type: "trash" };
+
+export type CloudBatchItem = {
+	id: string,
+	name: string,
+	revision: string,
+	ancestors: string[],
+	resultId: string | null,
+	error: AppErrorDto | null,
+};
+
+export type CloudBatchReport = {
+	items: CloudBatchItem[],
+};
+
+export type CloudBatchRequest = {
+	operationId: string,
+	rules: CloudSelectionRule[],
+	action: CloudBatchAction,
+};
+
 export type CloudCopySource = {
 	id: string,
 	revision: string,
@@ -758,6 +780,7 @@ export type CloudDocumentMeta = {
 	contentBytes: number,
 	encoding?: QuickDraftEncoding,
 	copiedFrom?: CloudCopySource | null,
+	lastOperation?: string | null,
 	pinned: boolean,
 	deleted: boolean,
 	createdAt: string,
@@ -800,6 +823,13 @@ export type CloudMigrationReport = {
 	existing: number,
 	failures: CloudMigrationFailure[],
 	nextOffset: number | null,
+};
+
+/**  Nearest ancestor rule wins. Rules include revisions to reject stale selections. */
+export type CloudSelectionRule = {
+	id: string,
+	expectedRevision: string,
+	selected: boolean,
 };
 
 export type CommandBlock = {

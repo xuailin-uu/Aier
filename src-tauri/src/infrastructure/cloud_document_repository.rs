@@ -155,7 +155,7 @@ impl CloudDocumentRepository {
         let expanded = serde_json::to_string(&request.expanded_ids.as_deref().unwrap_or_default())
             .map_err(database_error)?;
         // Bound parameters, literal search, and SQL pagination keep WebView metadata bounded.
-        let page_size = if request.folders_only { 50 } else { PAGE_SIZE };
+        let page_size = if request.folders_only { 40 } else { PAGE_SIZE };
         let query = "WITH visible AS (SELECT metadata, path, ancestors, id, ROW_NUMBER() OVER (ORDER BY CASE WHEN ? THEN sort_path END, pinned DESC, folder DESC, name, id) - 1 AS position FROM entries WHERE deleted = ? AND hidden = 0 AND (? = 0 OR pinned = 1) AND (? = 0 OR folder = 1) AND ((? = 1 AND NOT EXISTS (SELECT 1 FROM json_each(ancestors) a WHERE a.value NOT IN (SELECT value FROM json_each(?)))) OR (? = 0 AND ((? = '' AND (? = 1 OR parent_id IS ?)) OR (? != '' AND instr(search_path, ?) > 0))))) SELECT metadata, path, ancestors, position FROM visible WHERE position >= COALESCE((SELECT CAST(position / ? AS INTEGER) * ? FROM visible WHERE id = ?), ?) ORDER BY position LIMIT ?";
         let rows = sqlx::query(query)
             .bind(tree)

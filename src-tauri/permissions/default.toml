@@ -1,5 +1,5 @@
 [default]
-description = "Allows the main window to use typed AI, vector database, web search and translation settings, prompt library, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
+description = "Allows the main window to use typed AI, vector database, web search and translation settings, prompt library, cloud documents, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
 permissions = [
   "core:event:allow-listen",
   "core:event:allow-unlisten",
@@ -207,6 +207,16 @@ permissions = [
   "allow-open-everything-download-page",
   "allow-search-everything-files",
   "allow-read-file-preview",
+  "allow-get-cloud-library",
+  "allow-choose-cloud-library",
+  "allow-list-cloud-documents",
+  "allow-read-cloud-document",
+  "allow-create-cloud-document",
+  "allow-save-cloud-document",
+  "allow-change-cloud-document",
+  "allow-migrate-cloud-drafts",
+  "allow-copy-cloud-document",
+  "allow-batch-cloud-documents",
   "allow-list-quick-drafts",
   "allow-create-quick-draft",
   "allow-update-quick-draft",

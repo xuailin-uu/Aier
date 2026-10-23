@@ -42,6 +42,8 @@ pub struct CloudDocumentMeta {
     pub encoding: QuickDraftEncoding,
     #[serde(default)]
     pub copied_from: Option<CloudCopySource>,
+    #[serde(default)]
+    pub last_operation: Option<String>,
     pub pinned: bool,
     pub deleted: bool,
     pub created_at: String,
@@ -100,6 +102,53 @@ pub struct CopyCloudDocumentRequest {
     pub expected_revision: String,
     pub copy_id: String,
     pub parent_id: Option<String>,
+}
+
+/// Nearest ancestor rule wins. Rules include revisions to reject stale selections.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudSelectionRule {
+    pub id: String,
+    pub expected_revision: String,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(
+    tag = "type",
+    content = "value",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
+pub enum CloudBatchAction {
+    Copy,
+    Move(Option<String>),
+    Trash,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudBatchRequest {
+    pub operation_id: String,
+    pub rules: Vec<CloudSelectionRule>,
+    pub action: CloudBatchAction,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudBatchItem {
+    pub id: String,
+    pub name: String,
+    pub revision: String,
+    pub ancestors: Vec<String>,
+    pub result_id: Option<String>,
+    pub error: Option<AppErrorDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudBatchReport {
+    pub items: Vec<CloudBatchItem>,
 }
 
 fn default_encoding() -> QuickDraftEncoding {
@@ -223,6 +272,9 @@ impl CloudDocumentMeta {
             validate_id(id)?;
         }
         if let Some(id) = &self.base_revision {
+            validate_id(id)?;
+        }
+        if let Some(id) = &self.last_operation {
             validate_id(id)?;
         }
         validate_name(&self.name)?;

@@ -536,8 +536,8 @@ async fn tree_pages_preorder_reveals_paths_and_bounds_expansion() {
     request.reveal_id = None;
     request.folders_only = true;
     let folders = repository.list(request.clone()).await.expect("folder menu");
-    assert_eq!(folders.entries.len(), 50);
-    assert_eq!(folders.next_offset, Some(50));
+    assert_eq!(folders.entries.len(), 40);
+    assert_eq!(folders.next_offset, Some(40));
     request.expanded_ids = Some(vec![folder.meta.id.clone(); 2001]);
     assert_eq!(
         repository
@@ -553,4 +553,212 @@ async fn tree_pages_preorder_reveals_paths_and_bounds_expansion() {
         "cloud_document.invalid_id"
     );
     repository.close().await;
+}
+
+fn batch_rule(document: &CloudDocument, selected: bool) -> CloudSelectionRule {
+    CloudSelectionRule {
+        id: document.meta.id.clone(),
+        expected_revision: document.meta.revision.clone(),
+        selected,
+    }
+}
+
+#[test]
+fn batch_selection_deduplicates_subtrees_and_respects_excluded_children() {
+    let (_directory, store) = library();
+    let root = create(&store, "root", CloudDocumentKind::Folder, None);
+    let a = create(
+        &store,
+        "a",
+        CloudDocumentKind::Text,
+        Some(root.meta.id.clone()),
+    );
+    let b = create(
+        &store,
+        "b",
+        CloudDocumentKind::Text,
+        Some(root.meta.id.clone()),
+    );
+    let report = store
+        .batch(CloudBatchRequest {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            rules: vec![batch_rule(&root, true), batch_rule(&a, false)],
+            action: CloudBatchAction::Trash,
+        })
+        .expect("partial folder selection");
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].id, b.meta.id);
+    assert!(report.items[0].error.is_none());
+    assert!(!store.read(&root.meta.id).expect("root").meta.deleted);
+    assert!(!store.read(&a.meta.id).expect("excluded").meta.deleted);
+    let request = CloudBatchRequest {
+        operation_id: uuid::Uuid::new_v4().to_string(),
+        rules: vec![batch_rule(&root, true), batch_rule(&a, true)],
+        action: CloudBatchAction::Trash,
+    };
+    let report = store.batch(request.clone()).expect("deduplicated");
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].id, root.meta.id);
+    let revision = store.meta(&root.meta.id).expect("head").revision;
+    let retried = store.batch(request).expect("lost response retry");
+    assert!(retried.items[0].error.is_none());
+    assert_eq!(store.meta(&root.meta.id).expect("head").revision, revision);
+}
+
+#[test]
+fn batch_reports_partial_move_failures_and_retries_without_repeating_success() {
+    let (_directory, store) = library();
+    let destination = create(&store, "destination", CloudDocumentKind::Folder, None);
+    create(
+        &store,
+        "collision",
+        CloudDocumentKind::Text,
+        Some(destination.meta.id.clone()),
+    );
+    let a = create(&store, "collision", CloudDocumentKind::Text, None);
+    let b = create(&store, "unique", CloudDocumentKind::Text, None);
+    let request = CloudBatchRequest {
+        operation_id: uuid::Uuid::new_v4().to_string(),
+        rules: vec![batch_rule(&a, true), batch_rule(&b, true)],
+        action: CloudBatchAction::Move(Some(destination.meta.id.clone())),
+    };
+    let report = store.batch(request.clone()).expect("partial report");
+    assert_eq!(
+        report
+            .items
+            .iter()
+            .filter(|item| item.error.is_some())
+            .count(),
+        1
+    );
+    assert_eq!(
+        store
+            .meta(&a.meta.id)
+            .expect("collision retained")
+            .parent_id,
+        None
+    );
+    let revision = store.meta(&b.meta.id).expect("moved").revision;
+    store.batch(request.clone()).expect("retry");
+    assert_eq!(
+        store.meta(&b.meta.id).expect("not moved twice").revision,
+        revision
+    );
+    let changed = CloudBatchRequest {
+        action: CloudBatchAction::Trash,
+        ..request
+    };
+    assert_eq!(
+        store.batch(changed).expect_err("reused key").code,
+        "cloud_document.operation_conflict"
+    );
+}
+
+#[test]
+fn folder_copy_publishes_root_last_and_resumes_frozen_child_revisions() {
+    let (_directory, mut store) = library();
+    let root = create(&store, "root", CloudDocumentKind::Folder, None);
+    let child = create(
+        &store,
+        "a.md",
+        CloudDocumentKind::Markdown,
+        Some(root.meta.id.clone()),
+    );
+    let child = save(&store, &child, "snapshot before interruption").expect("body");
+    let nested = create(
+        &store,
+        "nested",
+        CloudDocumentKind::Folder,
+        Some(root.meta.id.clone()),
+    );
+    create(
+        &store,
+        "leaf",
+        CloudDocumentKind::Text,
+        Some(nested.meta.id.clone()),
+    );
+    let request = CopyCloudDocumentRequest {
+        id: root.meta.id.clone(),
+        expected_revision: root.meta.revision.clone(),
+        copy_id: uuid::Uuid::new_v4().to_string(),
+        parent_id: None,
+    };
+    store.fail_copy_root = true;
+    assert_eq!(
+        store
+            .copy_document(request.clone())
+            .expect_err("root interruption")
+            .code,
+        "cloud_document.copy_interrupted"
+    );
+    assert!(store.meta(&request.copy_id).is_err());
+    assert!(
+        store
+            .catalog()
+            .expect("partial children")
+            .iter()
+            .any(|meta| meta.copied_from.is_some())
+    );
+    save(&store, &child, "source changed after interruption").expect("source edit");
+    store.fail_copy_root = false;
+    let copy = store.copy_document(request.clone()).expect("resume");
+    let entries = store.catalog().expect("complete tree");
+    let child_copy = entries
+        .iter()
+        .find(|meta| {
+            meta.parent_id.as_deref() == Some(&copy.meta.id)
+                && meta.kind == CloudDocumentKind::Markdown
+        })
+        .expect("child copy");
+    assert_eq!(
+        store.read(&child_copy.id).expect("frozen revision").content,
+        "snapshot before interruption"
+    );
+    assert_eq!(entries.len(), 8);
+    assert_eq!(
+        store
+            .copy_document(request)
+            .expect("idempotent retry")
+            .meta
+            .id,
+        copy.meta.id
+    );
+    assert_eq!(store.catalog().expect("no duplicates").len(), 8);
+}
+
+#[test]
+fn batch_whole_folder_ignores_hidden_trash_descendants_and_rejects_oversized_rules() {
+    let (_directory, store) = library();
+    let root = create(&store, "root", CloudDocumentKind::Folder, None);
+    let deleted = create(
+        &store,
+        "deleted",
+        CloudDocumentKind::Folder,
+        Some(root.meta.id.clone()),
+    );
+    create(
+        &store,
+        "hidden",
+        CloudDocumentKind::Text,
+        Some(deleted.meta.id.clone()),
+    );
+    change(&store, &deleted, CloudDocumentChange::Trash).expect("trash subtree");
+    let request = CloudBatchRequest {
+        operation_id: uuid::Uuid::new_v4().to_string(),
+        rules: vec![batch_rule(&root, true)],
+        action: CloudBatchAction::Copy,
+    };
+    let report = store.batch(request.clone()).expect("whole root copy");
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].id, root.meta.id);
+    assert!(report.items[0].error.is_none());
+    let oversized = CloudBatchRequest {
+        operation_id: uuid::Uuid::new_v4().to_string(),
+        rules: vec![batch_rule(&root, true); 201],
+        ..request
+    };
+    assert_eq!(
+        store.batch(oversized).expect_err("budget").code,
+        "cloud_document.batch_limit"
+    );
 }

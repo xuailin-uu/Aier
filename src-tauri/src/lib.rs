@@ -44,9 +44,9 @@ use commands::app_lifecycle::{
     register_window_close_guard, release_window_close_guard, request_application_close,
 };
 use commands::cloud_documents::{
-    change_cloud_document, choose_cloud_library, copy_cloud_document, create_cloud_document,
-    get_cloud_library, list_cloud_documents, migrate_cloud_drafts, read_cloud_document,
-    save_cloud_document,
+    batch_cloud_documents, change_cloud_document, choose_cloud_library, copy_cloud_document,
+    create_cloud_document, get_cloud_library, list_cloud_documents, migrate_cloud_drafts,
+    read_cloud_document, save_cloud_document,
 };
 use commands::environment_variables::{
     delete_environment_variable, list_environment_variables, open_environment_directory,
@@ -396,6 +396,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             change_cloud_document,
             migrate_cloud_drafts,
             copy_cloud_document,
+            batch_cloud_documents,
             create_quick_draft,
             update_quick_draft,
             delete_quick_draft,

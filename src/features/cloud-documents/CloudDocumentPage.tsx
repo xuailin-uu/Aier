@@ -1,18 +1,20 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Copy, FilePlus2, FileText, FolderOpen, FolderPlus, Pin, PinOff, RefreshCw, Save, Search, Trash2, Undo2 } from "lucide-react";
+import { Copy, FilePlus2, FileText, FolderOpen, FolderPlus, ListChecks, MoveRight, Pin, PinOff, RefreshCw, Save, Search, Trash2, Undo2, X } from "lucide-react";
+import { DndContext, DragOverlay, PointerSensor, pointerWithin, useSensor, useSensors } from "@dnd-kit/core";
 import { toast } from "sonner";
 
 import { TextCodeEditor, type TextEditorMetrics } from "../../components/editors";
 import { useProtectWorkspace } from "../../components/shell/WorkspaceProtection";
 import { ConfirmDialog, ContextMenuItem, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, ResizableHandle, ResizablePanel, ResizablePanelGroup, showSaveSuccessToast, severeToastClassName } from "../../components/ui";
-import { commands, type CloudDocument, type CloudDocumentKind, type CloudDocumentMeta, type CopyCloudDocumentRequest } from "../../lib/ipc/bindings";
+import { commands, type CloudDocument, type CloudDocumentKind, type CloudDocumentMeta, type CopyCloudDocumentRequest, type CloudBatchAction, type CloudBatchRequest, type CloudBatchReport } from "../../lib/ipc/bindings";
 import { cloudData, cloudErrorMessage, CloudDocumentError } from "./ipc";
 import { DocumentSaveSession } from "./save-session";
 import type { WangMarkdownEditorHandle } from "../quick-drafts/markdown";
-import { CloudDocumentTree } from "./CloudDocumentTree";
+import { CloudDocumentTree, CloudTreeRoot } from "./CloudDocumentTree";
 import { CloudMoveMenu } from "./CloudMoveMenu";
+import { selectionState, toggleSelection, type TreeSelection } from "./tree-selection";
 import "./cloud-documents.css";
 
 type NameAction = { type: "create"; kind: CloudDocumentKind; parentId: string | null } | { type: "rename"; target: CloudDocumentMeta };
@@ -26,6 +28,13 @@ const MarkdownEditor = lazy(() => import("../quick-drafts/markdown").then(({ Wan
 
 /** Single active editor; the shared save session owns the durable revision. */
 export function CloudDocumentPage() {
+  const [batch, setBatch] = useState(false);
+  const [selection, setSelection] = useState<TreeSelection>(new Map());
+  const [batchReport, setBatchReport] = useState<CloudBatchReport | null>(null);
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const pendingBatch = useRef<CloudBatchRequest | null>(null);
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const [dragName, setDragName] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [revealId, setRevealId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -163,6 +172,31 @@ export function CloudDocumentPage() {
     if (sessionRef.current?.document.meta.id === current.id) activate(document);
     await refresh();
   });
+  const select = (meta: CloudDocumentMeta) => {
+    try { setSelection(toggleSelection(meta, list.data?.ancestors[meta.id] ?? [], selection)); }
+    catch (error) { notifyError(error); }
+  };
+  const beginBatch = (meta?: CloudDocumentMeta) => {
+    setBatch(true);
+    if (meta) { setExpanded(current => new Set([...(current.size < 2_000 ? current : list.data?.ancestors[meta.id] ?? []), meta.id])); setRevealId(meta.id); }
+  };
+  const executeBatch = (action: CloudBatchAction, rules: TreeSelection = selection) => run(async () => {
+    const input = [...rules.values()].map(rule => ({ id: rule.id, selected: rule.selected, expectedRevision: sessionRef.current?.document.meta.id === rule.id ? sessionRef.current.document.meta.revision : rule.expectedRevision }));
+    const previous = pendingBatch.current;
+    if (!previous || JSON.stringify(previous.action) !== JSON.stringify(action) || JSON.stringify(previous.rules) !== JSON.stringify(input)) {
+      pendingBatch.current = { operationId: crypto.randomUUID(), rules: input, action };
+    }
+    const report = await cloudData(commands.batchCloudDocuments(pendingBatch.current!));
+    pendingBatch.current = null; setConfirmBatchDelete(false);
+    const failed = report.items.filter(item => item.error);
+    setSelection(new Map(failed.map(item => [item.id, { id: item.id, name: item.name, expectedRevision: item.revision, selected: true, ancestors: item.ancestors }])));
+    if (failed.length) { setBatch(true); setBatchReport(report); }
+    else toast.success(`已完成 ${report.items.length} 项操作`);
+    if (action.type === "trash") { sessionRef.current = null; setSession(null); }
+    else if (action.type === "move" && sessionRef.current) activate(await cloudData(commands.readCloudDocument(sessionRef.current.document.meta.id)));
+    await refresh();
+  });
+  const batchButton = (meta?: CloudDocumentMeta) => <button className="icon-button" title="批量管理" aria-label={meta ? `批量管理 ${meta.name}` : "批量管理"} disabled={busy || trash} onClick={() => beginBatch(meta)}><ListChecks size={15} /></button>;
   const newMenu = (parentId: string | null = null) => <DropdownMenu>
     <DropdownMenuTrigger asChild><button className="icon-button cloud-documents__primary" title="新建" aria-label={parentId ? "在此文件夹新建" : "新建"} disabled={busy || trash}><FilePlus2 size={16} /></button></DropdownMenuTrigger>
     <DropdownMenuContent align="end">
@@ -176,23 +210,34 @@ export function CloudDocumentPage() {
     {statusTargets && session && metrics && session.document.meta.kind === "text" && createPortal(<span>行 {metrics.row}，列 {metrics.column} · {metrics.length} 字符 · {session.document.meta.encoding}</span>, statusTargets.right)}
     <ResizablePanelGroup orientation="horizontal">
       <ResizablePanel defaultSize="19rem" minSize="14rem" maxSize="32rem">
+        <DndContext sensors={sensors} collisionDetection={pointerWithin} accessibility={{ screenReaderInstructions: { draggable: "使用指针拖入目录；键盘请在文档树中按 Shift+F10 打开菜单，再选择移动到。" } }}
+          onDragStart={event => setDragName((event.active.data.current?.meta as CloudDocumentMeta | undefined)?.name ?? null)} onDragCancel={() => setDragName(null)}
+          onDragEnd={event => {
+            setDragName(null);
+            const meta = event.active.data.current?.meta as CloudDocumentMeta | undefined;
+            const destination = event.over?.data.current;
+            if (!meta || !destination || busy || trash) return;
+            const ancestors = list.data?.ancestors[meta.id] ?? [];
+            const rules = selectionState(meta.id, ancestors, selection) !== false ? selection : new Map([[meta.id, { id: meta.id, name: meta.name, expectedRevision: meta.revision, selected: true, ancestors }]]);
+            void executeBatch({ type: "move", value: typeof destination.parentId === "string" ? destination.parentId : null }, rules);
+          }}>
         <aside className="cloud-documents__sidebar">
-          <header><strong>{trash ? "回收站" : "我的文档库"}</strong><div>{newMenu()}<button className="icon-button" aria-label="选择文档库" title="选择文档库" disabled={busy} onClick={() => void run(async () => {
+          <header><CloudTreeRoot>{trash ? "回收站" : "我的文档库"}</CloudTreeRoot><div>{newMenu()}{batchButton()}<button className="icon-button" aria-label="选择文档库" title="选择文档库" disabled={busy} onClick={() => void run(async () => {
             const selected = await cloudData(commands.chooseCloudLibrary());
-            if (selected) { sessionRef.current = null; setSession(null); setExpanded(new Set()); setRevealId(null); setOffset(0); setSearch(""); setPinnedOnly(false); await refresh(); }
-          })}><FolderOpen size={16} /></button><button className="icon-button" aria-label={trash ? "返回文档库" : "回收站"} title={trash ? "返回文档库" : "回收站"} disabled={busy} onClick={() => void run(async () => { setTrash(!trash); setPinnedOnly(false); setExpanded(new Set()); setRevealId(null); setOffset(0); })}><Trash2 size={16} /></button></div></header>
+            if (selected) { setSelection(new Map()); setBatch(false); pendingBatch.current = null; sessionRef.current = null; setSession(null); setExpanded(new Set()); setRevealId(null); setOffset(0); setSearch(""); setPinnedOnly(false); await refresh(); }
+          })}><FolderOpen size={16} /></button><button className="icon-button" aria-label={trash ? "返回文档库" : "回收站"} title={trash ? "返回文档库" : "回收站"} disabled={busy} onClick={() => void run(async () => { setTrash(!trash); setBatch(false); setSelection(new Map()); pendingBatch.current = null; setPinnedOnly(false); setExpanded(new Set()); setRevealId(null); setOffset(0); })}><Trash2 size={16} /></button></div></header>
           <label className="search-field"><Search size={14} /><input aria-label="搜索文档" value={search} placeholder="搜索文档名称或路径" onChange={(event) => { setSearch(event.target.value); setRevealId(null); }} /></label>
           {!trash && <button className="button button--secondary" aria-pressed={pinnedOnly} disabled={busy} onClick={() => { setPinnedOnly(!pinnedOnly); setRevealId(null); setOffset(0); }}><Pin size={14} />{pinnedOnly ? "查看全部文档" : "置顶文档"}</button>}
           <nav className="cloud-documents__list" aria-label="文档列表">
             {list.isPending && <p>正在读取文档库…</p>}
             {list.isError && <p role="alert">{cloudErrorMessage(list.error)}<button className="icon-button" aria-label="重试" onClick={() => void list.refetch()}><RefreshCw size={14} /></button></p>}
             {list.data?.entries.length === 0 && <p>{search ? "没有匹配的文档" : trash ? "回收站为空" : "此目录为空"}</p>}
-            {list.data && <CloudDocumentTree page={list.data} expanded={expanded} flat={trash || pinnedOnly || !!debouncedSearch} activeId={session?.document.meta.id} busy={busy || list.isFetching}
-              revealId={revealId} onToggle={toggle} onOpen={open} onReveal={setRevealId} folderActions={meta => !trash && newMenu(meta.id)} actions={meta => <>
+            {list.data && <CloudDocumentTree batch={batch} selection={selection} onSelect={select} page={list.data} expanded={expanded} flat={trash || pinnedOnly || !!debouncedSearch} activeId={session?.document.meta.id} busy={busy || list.isFetching}
+              revealId={revealId} onToggle={toggle} onOpen={open} onReveal={setRevealId} folderActions={meta => !trash && <>{newMenu(meta.id)}{batchButton(meta)}</>} actions={meta => <>
                 {trash ? <ContextMenuItem disabled={busy} onSelect={() => void mutate(meta, "restore")}><Undo2 size={14} />恢复</ContextMenuItem> : <>
                   {(!!debouncedSearch || pinnedOnly) && <ContextMenuItem onSelect={() => locate(meta)}>在文档树中定位</ContextMenuItem>}
                   <ContextMenuItem disabled={busy} onSelect={() => { setName(meta.name); setNameAction({ type: "rename", target: meta }); }}>重命名</ContextMenuItem>
-                  {meta.kind !== "folder" && <ContextMenuItem disabled={busy} onSelect={() => void copyDocument(meta)}><Copy size={14} />创建副本</ContextMenuItem>}
+                  <ContextMenuItem disabled={busy} onSelect={() => void copyDocument(meta)}><Copy size={14} />创建副本</ContextMenuItem>
                   <CloudMoveMenu parentId={null} excluded={new Set([meta.id])} disabled={busy} onMove={parentId => void moveDocument(meta, parentId)} />
                   <ContextMenuItem disabled={busy} onSelect={() => void togglePinned(meta)}>{meta.pinned ? <PinOff size={14} /> : <Pin size={14} />}{meta.pinned ? "取消置顶" : "置顶"}</ContextMenuItem>
                   <ContextMenuItem variant="destructive" disabled={busy} onSelect={() => setDeleteTarget(meta)}><Trash2 size={14} />移入回收站</ContextMenuItem>
@@ -200,7 +245,16 @@ export function CloudDocumentPage() {
               </>} />}
           </nav>
           {((list.data?.offset ?? offset) > 0 || list.data?.nextOffset != null) && <div className="cloud-documents__pagination"><button className="button button--secondary" disabled={(list.data?.offset ?? offset) === 0 || busy} onClick={() => { setRevealId(null); setOffset(Math.max(0, (list.data?.offset ?? offset) - 100)); }}>上一页</button><button className="button button--secondary" disabled={list.data?.nextOffset == null || busy} onClick={() => { setRevealId(null); setOffset(list.data?.nextOffset ?? offset); }}>下一页</button></div>}
+          {batch && <div className="cloud-documents__batch" role="toolbar" aria-label="批量操作">
+            <span>{selection.size ? "已选择项目" : "请选择项目"}</span>
+            <button className="icon-button" title="批量副本" aria-label="批量副本" disabled={busy || !selection.size} onClick={() => void executeBatch({ type: "copy" })}><Copy size={15} /></button>
+            <DropdownMenu><DropdownMenuTrigger asChild><button className="icon-button" title="批量移动" aria-label="批量移动" disabled={busy || !selection.size}><MoveRight size={15} /></button></DropdownMenuTrigger><DropdownMenuContent><CloudMoveMenu menu="dropdown" parentId={null} excluded={new Set([...selection.values()].filter(rule => rule.selected && selectionState(rule.id, rule.ancestors, selection) === true).map(rule => rule.id))} disabled={busy} onMove={parentId => void executeBatch({ type: "move", value: parentId })} /></DropdownMenuContent></DropdownMenu>
+            <button className="icon-button cloud-documents__delete" title="批量删除" aria-label="批量删除" disabled={busy || !selection.size} onClick={() => setConfirmBatchDelete(true)}><Trash2 size={15} /></button>
+            <button className="icon-button" title="退出批量管理" aria-label="退出批量管理" disabled={busy} onClick={() => { setBatch(false); setSelection(new Map()); pendingBatch.current = null; }}><X size={15} /></button>
+          </div>}
         </aside>
+        <DragOverlay>{dragName && <span className="cloud-documents__drag-preview">{dragName}</span>}</DragOverlay>
+        </DndContext>
       </ResizablePanel>
       <ResizableHandle withHandle />
       <ResizablePanel minSize="18rem"><div className="cloud-documents__workspace">
@@ -210,6 +264,8 @@ export function CloudDocumentPage() {
       </div></ResizablePanel>
     </ResizablePanelGroup>
     <ConfirmDialog open={nameAction !== null} title={nameAction?.type === "rename" ? "重命名" : "新建"} description={<label>名称<input autoFocus value={name} maxLength={160} aria-label="名称" onChange={(event) => setName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void submitName(); } }} /></label>} confirmLabel="保存" confirmVariant="primary" pending={busy} onOpenChange={(open) => { if (!open) setNameAction(null); }} onConfirm={submitName} />
+    <ConfirmDialog open={confirmBatchDelete} title="批量移入回收站" description="将选中项目及其已选子项移入回收站？未选子项会保留。" pending={busy} onOpenChange={setConfirmBatchDelete} onConfirm={() => executeBatch({ type: "trash" })} />
+    <ConfirmDialog open={batchReport !== null} title="批量操作结果" description={<span className="cloud-documents__batch-report">{batchReport?.items.map(item => <span key={item.id}>{item.name}：{item.error ? item.error.message : "已完成"}</span>)}</span>} confirmLabel="确认" confirmVariant="primary" onOpenChange={open => { if (!open) setBatchReport(null); }} onConfirm={() => setBatchReport(null)} />
     <ConfirmDialog open={deleteTarget !== null} title="移入回收站" description={`将“${deleteTarget?.name ?? ""}”移入回收站？可恢复此项目及其子项。`} pending={busy} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }} onConfirm={() => deleteTarget ? mutate(deleteTarget, "trash") : undefined} />
   </section>;
 }

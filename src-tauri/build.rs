@@ -173,6 +173,7 @@ fn main() {
         "change_cloud_document",
         "migrate_cloud_drafts",
         "copy_cloud_document",
+        "batch_cloud_documents",
         "create_quick_draft",
         "update_quick_draft",
         "delete_quick_draft",
