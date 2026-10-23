@@ -23,8 +23,22 @@ import { TextCodeEditor } from '/src/components/editors/index.ts';
 import '/src/styles/tokens.css';
 import '/src/styles/app.css';
 let root, handle, value, ready=false, generation=0, dirty=0;
+let hostCalls={save:0,open:0,png:0,jpg:0,image:0,error:0};
+window.failHost=false;
+const imageListeners=new Map();
+const addListener=document.addEventListener.bind(document), removeListener=document.removeEventListener.bind(document);
+document.addEventListener=(type,callback,options)=>{
+  if(typeof callback==='function' && callback.toString().includes('this.overlay') && callback.toString().includes('this.options.enableKeyboard')) {
+    const types=imageListeners.get(callback)??new Set(); types.add(type); imageListeners.set(callback,types);
+  }
+  return addListener(type,callback,options);
+};
+document.removeEventListener=(type,callback,options)=>{
+  const types=imageListeners.get(callback); if(types){types.delete(type);if(!types.size)imageListeners.delete(callback);}
+  return removeListener(type,callback,options);
+};
 window.probe = {
-  async mount(kind, initial, dark=false) {
+  async mount(kind, initial, dark=false, hosted=false, readOnly=false) {
     await this.unmount();
     document.documentElement.dataset.theme=dark?'dark':'light';
     ready=false; handle=null; value=initial; dirty=0;
@@ -35,7 +49,12 @@ window.probe = {
     let component, props;
     if(kind==='board') {
       component=(await loadBoardEditor()).DrawnixEditor;
-      props={ref,initialSnapshot:initial,dark,onDirty,onReady};
+      hostCalls={save:0,open:0,png:0,jpg:0,image:0,error:0};
+      props={ref,initialSnapshot:initial,dark,onDirty,onReady,readOnly,...(hosted?{fileActions:{
+        async save(){if(window.failHost)throw new Error('fixture host save failed');hostCalls.save++;},
+        async open(){hostCalls.open++;},async exportImage(format){hostCalls[format]++;},
+        async prepareImage(file){hostCalls.image++;if(window.holdImage)return new Promise(resolve=>{window.releaseImage=()=>resolve(file);});return file;},onError(){hostCalls.error++;}
+      }}:{})};
     } else if(kind==='sheet') {
       component=(await loadSheetEditor()).UniverEditor;
       props={ref,initialSnapshot:initial,dark,onDirty,onReady};
@@ -55,7 +74,7 @@ window.probe = {
     await new Promise(resolve=>setTimeout(resolve,0));
     ready=false;handle=null;
   },
-  state(){return {ready,dirty,containers:document.querySelectorAll('.cloud-editor__univer-container').length};},
+  state(){return {ready,dirty,hostCalls,imageListeners:imageListeners.size,imageStyles:[...document.head.querySelectorAll("style")].filter(style=>style.textContent.includes(".image-viewer-control-btn")).length,containers:document.querySelectorAll('.cloud-editor__univer-container').length};},
   snapshot(){return handle?.snapshot?.() ?? handle?.flush?.() ?? value;},
 };
 `;
@@ -87,8 +106,8 @@ try {
   page.on("pageerror", (error) => { errors.push(error.message); console.error("PAGE ERROR", error.message); });
   await page.goto("http://127.0.0.1:1423/cloud-probe");
   await page.waitForFunction(() => !!window.probe);
-  async function mount(kind, initial, dark = false) {
-    await page.evaluate(([k, v, d]) => window.probe.mount(k, v, d), [kind, initial, dark]);
+  async function mount(kind, initial, dark = false, hosted = false, readOnly = false) {
+    await page.evaluate(([k, v, d, h, r]) => window.probe.mount(k, v, d, h, r), [kind, initial, dark, hosted, readOnly]);
     await page.waitForFunction(() => window.probe.state().ready, { timeout: 30_000 });
     if (kind === "sheet") {
       await page.waitForFunction(() => [...document.querySelectorAll('.cloud-editor--sheet canvas')].some(canvas => canvas.clientHeight > 100));
@@ -160,9 +179,50 @@ try {
   assert.equal((await page.evaluate(() => window.probe.snapshot())).sheets.sheet1.cellData[0][0].v, 42);
   check("Univer cell edit and restore preserves formula, style, merge and multiple sheets");
 
+  await mount("board", board, false, true);
+  await page.getByRole('button', { name: '应用菜单', exact: true }).click();
+  await page.locator('[data-testid=save-button]').click();
+  await page.waitForFunction(() => window.probe.state().hostCalls.save === 1);
+  await page.getByRole('button', { name: '应用菜单', exact: true }).click();
+  await page.locator('[data-testid=open-button]').click();
+  await page.waitForFunction(() => window.probe.state().hostCalls.open === 1);
+  assert.deepEqual((await page.evaluate(() => window.probe.snapshot())).elements, board.elements);
+  await page.getByRole('button', { name: '应用菜单', exact: true }).click();
+  await page.locator('[data-testid=image-export-button]').hover();
+  await page.getByLabel('PNG', { exact: true }).click();
+  await page.waitForFunction(() => window.probe.state().hostCalls.png === 1);
+  check("Drawnix file menu uses host save/open/export without replacing the current board");
+  await page.locator('.cloud-editor--board').dispatchEvent('keydown', { key:'s', ctrlKey:true, bubbles:true });
+  await page.waitForFunction(() => window.probe.state().hostCalls.save === 2);
+  await page.evaluate(() => { window.failHost=true; });
+  await page.locator('.cloud-editor--board').dispatchEvent('keydown', { key:'s', ctrlKey:true, bubbles:true });
+  await page.waitForFunction(() => window.probe.state().hostCalls.error === 1);
+  await page.evaluate(() => { window.failHost=false; });
+  check("Drawnix host shortcuts route errors without unhandled rejections");
+  await mount("board", board, true, true, true);
+  await page.locator('.cloud-editor--board').dispatchEvent('keydown', { key:'s', ctrlKey:true, bubbles:true });
+  assert.equal(await page.evaluate(() => window.probe.state().hostCalls.save), 0);
+  assert.deepEqual((await page.evaluate(() => window.probe.snapshot())).elements, board.elements);
+  check("read-only board blocks host writes and preserves its snapshot");
+  await mount("board", board, false, true);
+  await page.evaluate(() => {
+    window.holdImage=true;
+    const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV1cAAAAASUVORK5CYII='), char=>char.charCodeAt(0));
+    const transfer=new DataTransfer(); transfer.items.add(new File([bytes],'pixel.png',{type:'image/png'}));
+    document.querySelector('.board-host-svg').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer,clientX:400,clientY:300}));
+  });
+  await page.waitForFunction(() => window.probe.state().hostCalls.image === 1);
+  const beforeDisposeDirty = await page.evaluate(() => window.probe.state().dirty);
+  await page.evaluate(async () => { await window.probe.unmount(); window.releaseImage(); window.holdImage=false; });
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => window.probe.state().dirty), beforeDisposeDirty);
+  assert.equal(await page.locator('#root > *').count(), 0);
+  check("pending image preparation cannot insert into a disposed board");
   for (let index = 0; index < 20; index++) {
     await mount(index % 2 ? "board" : "sheet", index % 2 ? board : workbook, index % 3 === 0);
     assert.equal(await page.locator(".cloud-editor").count(), 1);
+    assert.equal(await page.evaluate(() => window.probe.state().imageListeners), 0);
+    assert.equal(await page.evaluate(() => window.probe.state().imageStyles), 0);
     if (index % 2 === 0) assert.equal((await page.evaluate(() => window.probe.state())).containers, 1);
   }
   check("20 StrictMode mount/switch cycles own exactly one editor container");
