@@ -43,6 +43,10 @@ use commands::ai_chat::{
 use commands::app_lifecycle::{
     register_window_close_guard, release_window_close_guard, request_application_close,
 };
+use commands::cloud_documents::{
+    change_cloud_document, choose_cloud_library, create_cloud_document, get_cloud_library,
+    list_cloud_documents, read_cloud_document, save_cloud_document,
+};
 use commands::environment_variables::{
     delete_environment_variable, list_environment_variables, open_environment_directory,
     open_environment_settings, restore_environment_variable_change, save_environment_variable,
@@ -382,6 +386,13 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             update_prompt_tag,
             delete_prompt_tag,
             list_quick_drafts,
+            get_cloud_library,
+            choose_cloud_library,
+            list_cloud_documents,
+            read_cloud_document,
+            create_cloud_document,
+            save_cloud_document,
+            change_cloud_document,
             create_quick_draft,
             update_quick_draft,
             delete_quick_draft,
@@ -457,6 +468,7 @@ pub fn run() -> tauri::Result<()> {
             let state = AppState::new(persistence, &app_data)?;
             state.everything.set_app_handle(app.handle().clone());
             state.quick_drafts.set_app_handle(app.handle().clone());
+            state.cloud_documents.set_app_handle(app.handle().clone());
             state.managed_databases.set_app_handle(app.handle().clone());
             state
                 .knowledge_documents

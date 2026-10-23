@@ -76,6 +76,7 @@ pub struct AppState {
         Arc<crate::modules::knowledge::document_service::KnowledgeDocumentService>,
     pub prompts: PromptService,
     pub quick_drafts: QuickDraftService,
+    pub cloud_documents: crate::modules::cloud_documents::service::CloudDocumentService,
     pub port_processes: PortProcessService,
     pub tasks: TaskRegistry,
     pub blocking_slots: Arc<Semaphore>,
@@ -169,6 +170,11 @@ impl AppState {
             blocking_slots.clone(),
         );
         Ok(Self {
+            cloud_documents: crate::modules::cloud_documents::service::CloudDocumentService::new(
+                app_data,
+                blocking_slots.clone(),
+                tasks.clone(),
+            ),
             mcp_market: crate::modules::mcp_market::McpMarketService::new(
                 tasks.clone(),
                 blocking_slots.clone(),
@@ -220,6 +226,7 @@ impl AppState {
         self.mcp_market.shutdown();
         self.mcp_plugins.shutdown();
         self.knowledge_documents.shutdown();
+        self.cloud_documents.shutdown();
         self.blocking_slots.close();
         self.terminal_connections.shutdown();
         self.port_processes.shutdown();
@@ -245,6 +252,7 @@ impl AppState {
                 self.ai_chat.wait_for_shutdown().await;
                 self.ai_transient_chat.wait_for_shutdown().await;
                 self.knowledge_documents.wait_for_shutdown().await;
+                self.cloud_documents.wait_for_shutdown().await;
                 self.managed_databases.wait_for_shutdown().await;
                 self.persistence.close().await;
             })

@@ -250,6 +250,16 @@ export const commands = {
 	updatePromptTag: (request: UpdatePromptTagRequest) => typedError<PromptTag, AppErrorDto>(__TAURI_INVOKE("update_prompt_tag", { request })),
 	deletePromptTag: (request: PromptTagIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_prompt_tag", { request })),
 	listQuickDrafts: () => typedError<QuickDraft[], AppErrorDto>(__TAURI_INVOKE("list_quick_drafts")),
+	getCloudLibrary: () => typedError<CloudLibrary, AppErrorDto>(__TAURI_INVOKE("get_cloud_library")),
+	chooseCloudLibrary: () => typedError<{
+	schemaVersion: number,
+	id: string,
+} | null, AppErrorDto>(__TAURI_INVOKE("choose_cloud_library")),
+	listCloudDocuments: (request: CloudListRequest) => typedError<CloudDocumentPage, AppErrorDto>(__TAURI_INVOKE("list_cloud_documents", { request })),
+	readCloudDocument: (id: string) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("read_cloud_document", { id })),
+	createCloudDocument: (request: CreateCloudDocumentRequest) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("create_cloud_document", { request })),
+	saveCloudDocument: (request: SaveCloudDocumentRequest) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("save_cloud_document", { request })),
+	changeCloudDocument: (request: ChangeCloudDocumentRequest) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("change_cloud_document", { request })),
 	createQuickDraft: () => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("create_quick_draft")),
 	updateQuickDraft: (request: UpdateQuickDraftRequest) => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("update_quick_draft", { request })),
 	deleteQuickDraft: (request: QuickDraftIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_quick_draft", { request })),
@@ -704,9 +714,62 @@ export type CancelAiTransientChatRequest = {
 	sessionId: string,
 };
 
+export type ChangeCloudDocumentRequest = {
+	id: string,
+	expectedRevision: string,
+	change: CloudDocumentChange,
+};
+
 export type ChangeTerminalDirectoryRequest = {
 	entryRef: string,
 	sessionId: string,
+};
+
+export type CloudDocument = {
+	meta: CloudDocumentMeta,
+	content: string,
+	/**
+	 *  A complete previous revision is readable while sync is still arriving.
+	 *  Such a document is read-only until the head is complete or resolved.
+	 */
+	waitingForSync: boolean,
+};
+
+export type CloudDocumentChange = { type: "rename"; value: string } | { type: "move"; value: string | null } | { type: "pin"; value: boolean } | { type: "trash" } | { type: "restore" };
+
+export type CloudDocumentKind = "folder" | "text" | "markdown";
+
+export type CloudDocumentMeta = {
+	schemaVersion: number,
+	id: string,
+	parentId: string | null,
+	name: string,
+	kind: CloudDocumentKind,
+	revision: string,
+	baseRevision: string | null,
+	contentHash: string,
+	contentBytes: number,
+	pinned: boolean,
+	deleted: boolean,
+	createdAt: string,
+	updatedAt: string,
+};
+
+export type CloudDocumentPage = {
+	entries: CloudDocumentMeta[],
+	nextOffset: number | null,
+};
+
+export type CloudLibrary = {
+	schemaVersion: number,
+	id: string,
+};
+
+export type CloudListRequest = {
+	parentId: string | null,
+	search: string,
+	deleted: boolean,
+	offset: number,
 };
 
 export type CommandBlock = {
@@ -789,6 +852,12 @@ export type CreateAiProviderRequest = {
 	baseUrl: string,
 	apiFormat: AiApiFormat,
 	apiKey: string,
+};
+
+export type CreateCloudDocumentRequest = {
+	parentId: string | null,
+	name: string,
+	kind: CloudDocumentKind,
 };
 
 export type CreateEntryRequest = {
@@ -2761,6 +2830,12 @@ export type RunNetworkLatencyTestsRequest = {
 export type RunSpeedTestsRequest = {
 	siteIds: string[],
 	concurrency: number,
+};
+
+export type SaveCloudDocumentRequest = {
+	id: string,
+	expectedRevision: string,
+	content: string,
 };
 
 export type SaveDatabaseConnectionRequest = {

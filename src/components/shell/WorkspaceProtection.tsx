@@ -6,7 +6,7 @@ import { commands } from "../../lib/ipc/bindings";
 import { ConfirmDialog } from "../ui";
 
 type ProtectionReason = "navigate" | "close";
-type Protection = { description: string; discard: () => void | Promise<void>; preserveOnNavigate?: boolean };
+type Protection = { description: string; discard: () => void | Promise<void>; save?: () => Promise<void>; preserveOnNavigate?: boolean };
 type Entry = { owner: symbol; current: () => Protection | null };
 type Pending = { descriptions: string[]; discard: Array<() => void | Promise<void>>; action: () => void | Promise<void>; resolve: (allowed: boolean) => void };
 type Context = {
@@ -23,6 +23,7 @@ function data<T>(result: {status:"ok";data:T}|{status:"error";error:unknown}): T
 export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
   const entries = useRef(new Map<string, Entry>());
   const prompt = useRef<Pending | null>(null);
+  const requesting = useRef(false);
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
   const [closeReady, setCloseReady] = useState(!isTauri());
@@ -34,13 +35,24 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
   const paths = useCallback(() => [...entries.current.keys()],[]);
   const wouldBlock = useCallback((targets: readonly string[], reason: ProtectionReason = "close") => targets.some((path) => { const protection = entries.current.get(path)?.current(); return !!protection && (reason !== "navigate" || !protection.preserveOnNavigate); }),[]);
   const request = useCallback(async (targets: readonly string[], action: () => void | Promise<void>, reason: ProtectionReason = "close") => {
-    if (prompt.current) return false;
-    const protections = [...new Set(targets)].map((path) => entries.current.get(path)?.current()).filter((value): value is Protection => !!value && (reason !== "navigate" || !value.preserveOnNavigate));
-    if (protections.length === 0) { await action(); return true; }
-    return new Promise<boolean>((resolve) => {
-      const value = { descriptions: protections.map((entry) => entry.description), discard: protections.map((entry) => entry.discard), action, resolve };
-      prompt.current = value; setPending(value);
-    });
+    if (prompt.current || requesting.current) return false;
+    requesting.current = true;
+    try {
+      const currentProtections = () => [...new Set(targets)].map((path) => entries.current.get(path)?.current()).filter((value): value is Protection => !!value && (reason !== "navigate" || !value.preserveOnNavigate));
+      // File-backed editors flush before navigation/close. Re-read the guards after
+      // awaiting: edits made during saving must still keep the workspace open.
+      for (const protection of currentProtections()) {
+        if (!protection.save) continue;
+        try { await protection.save(); }
+        catch (error) { toast.error(message(error)); return false; }
+      }
+      const protections = currentProtections();
+      if (protections.length === 0) { await action(); return true; }
+      return await new Promise<boolean>((resolve) => {
+        const value = { descriptions: protections.map((entry) => entry.description), discard: protections.map((entry) => entry.discard), action, resolve };
+        prompt.current = value; setPending(value);
+      });
+    } finally { requesting.current = false; }
   },[]);
   const finish = (allowed: boolean) => { const value = prompt.current; prompt.current = null; setPending(null); value?.resolve(allowed); };
   useEffect(() => {

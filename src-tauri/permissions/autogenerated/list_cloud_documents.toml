@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-cloud-documents"
+description = "Enables the list_cloud_documents command without any pre-configured scope."
+commands.allow = ["list_cloud_documents"]
+
+[[permission]]
+identifier = "deny-list-cloud-documents"
+description = "Denies the list_cloud_documents command without any pre-configured scope."
+commands.deny = ["list_cloud_documents"]

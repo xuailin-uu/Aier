@@ -1,0 +1,220 @@
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use crate::error::{AppErrorDto, AppResult};
+
+pub const SCHEMA_VERSION: u32 = 1;
+pub const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_ENTITIES: usize = 10_000;
+pub const MAX_LIBRARY_BYTES: u64 = 1024 * 1024 * 1024;
+pub const MAX_DEPTH: usize = 32;
+pub const PAGE_SIZE: usize = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudDocumentKind {
+    Folder,
+    Text,
+    Markdown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudLibrary {
+    pub schema_version: u32,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudDocumentMeta {
+    pub schema_version: u32,
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub kind: CloudDocumentKind,
+    pub revision: String,
+    pub base_revision: Option<String>,
+    pub content_hash: String,
+    pub content_bytes: u32,
+    pub pinned: bool,
+    pub deleted: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudDocument {
+    pub meta: CloudDocumentMeta,
+    pub content: String,
+    /// A complete previous revision is readable while sync is still arriving.
+    /// Such a document is read-only until the head is complete or resolved.
+    pub waiting_for_sync: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudListRequest {
+    pub parent_id: Option<String>,
+    pub search: String,
+    pub deleted: bool,
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudDocumentPage {
+    pub entries: Vec<CloudDocumentMeta>,
+    pub next_offset: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateCloudDocumentRequest {
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub kind: CloudDocumentKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveCloudDocumentRequest {
+    pub id: String,
+    pub expected_revision: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChangeCloudDocumentRequest {
+    pub id: String,
+    pub expected_revision: String,
+    pub change: CloudDocumentChange,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(
+    tag = "type",
+    content = "value",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
+pub enum CloudDocumentChange {
+    Rename(String),
+    Move(Option<String>),
+    Pin(bool),
+    Trash,
+    Restore,
+}
+
+pub fn cloud_error(code: &str, message: &str) -> AppErrorDto {
+    AppErrorDto::new(format!("cloud_document.{code}"), message)
+}
+
+pub fn validate_id(id: &str) -> AppResult<()> {
+    if !uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id) {
+        return Err(cloud_error("invalid_id", "文档标识无效"));
+    }
+    Ok(())
+}
+
+pub fn validate_name(name: &str) -> AppResult<()> {
+    let reserved = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    if name.is_empty()
+        || name.trim() != name
+        || name.chars().count() > 160
+        || name.ends_with('.')
+        || name
+            .chars()
+            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+        || matches!(reserved.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (reserved.len() == 4
+            && (reserved.starts_with("COM") || reserved.starts_with("LPT"))
+            && reserved.as_bytes()[3].is_ascii_digit())
+    {
+        return Err(cloud_error(
+            "invalid_name",
+            "名称为空、过长或包含 Windows 不支持的字符",
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_content(kind: CloudDocumentKind, content: &str) -> AppResult<()> {
+    if content.len() > MAX_TEXT_BYTES {
+        return Err(cloud_error("content_too_large", "文本不能超过 2 MiB"));
+    }
+    if content.contains('\0') || (kind == CloudDocumentKind::Folder && !content.is_empty()) {
+        return Err(cloud_error("invalid_content", "内容不是有效的文本文档"));
+    }
+    Ok(())
+}
+
+impl CloudDocumentMeta {
+    pub fn validate(&self) -> AppResult<()> {
+        if self.schema_version != SCHEMA_VERSION {
+            return Err(cloud_error(
+                "unsupported_version",
+                "文档格式版本不受支持，未修改原文件",
+            ));
+        }
+        validate_id(&self.id)?;
+        validate_id(&self.revision)?;
+        if let Some(id) = &self.parent_id {
+            validate_id(id)?;
+        }
+        if let Some(id) = &self.base_revision {
+            validate_id(id)?;
+        }
+        validate_name(&self.name)?;
+        if self.content_bytes as usize > MAX_TEXT_BYTES
+            || self.content_hash.len() != 64
+            || !self.content_hash.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(cloud_error("invalid_manifest", "文档修订清单无效"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn names_allow_arbitrary_or_no_extension_but_not_windows_paths() {
+        for name in ["README", "file.unknown", "中文文档", ".env", "script.rs"] {
+            assert!(validate_name(name).is_ok());
+        }
+        for name in [
+            "",
+            "..",
+            "a/b",
+            "C:\\a",
+            "foo:stream",
+            "CON.txt",
+            "NUL",
+            "file.",
+            "file ",
+        ] {
+            assert!(validate_name(name).is_err(), "{name}");
+        }
+    }
+    #[test]
+    fn canonical_ids_and_byte_limits_are_enforced() {
+        assert!(validate_id("../../outside").is_err());
+        assert!(validate_id(&uuid::Uuid::new_v4().to_string()).is_ok());
+        assert!(
+            validate_content(
+                CloudDocumentKind::Text,
+                &"中".repeat(MAX_TEXT_BYTES / 3 + 1)
+            )
+            .is_err()
+        );
+        assert!(validate_content(CloudDocumentKind::Text, "binary\0").is_err());
+    }
+}

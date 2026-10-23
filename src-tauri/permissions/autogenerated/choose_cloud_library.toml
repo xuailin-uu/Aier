@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-choose-cloud-library"
+description = "Enables the choose_cloud_library command without any pre-configured scope."
+commands.allow = ["choose_cloud_library"]
+
+[[permission]]
+identifier = "deny-choose-cloud-library"
+description = "Denies the choose_cloud_library command without any pre-configured scope."
+commands.deny = ["choose_cloud_library"]

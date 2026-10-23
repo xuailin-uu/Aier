@@ -1,0 +1,154 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowLeft, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, RefreshCw, Save, Search, Trash2, Undo2 } from "lucide-react";
+import { toast } from "sonner";
+
+import { TextCodeEditor, type TextEditorMetrics } from "../../components/editors";
+import { useProtectWorkspace } from "../../components/shell/WorkspaceProtection";
+import { ConfirmDialog, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, ResizableHandle, ResizablePanel, ResizablePanelGroup, showSaveSuccessToast, severeToastClassName } from "../../components/ui";
+import { commands, type CloudDocument, type CloudDocumentKind, type CloudDocumentMeta } from "../../lib/ipc/bindings";
+import { cloudData, cloudErrorMessage, CloudDocumentError } from "./ipc";
+import { DocumentSaveSession } from "./save-session";
+import "./cloud-documents.css";
+
+type NameAction = { type: "create"; kind: CloudDocumentKind } | { type: "rename"; target: CloudDocumentMeta };
+const labels = { saved: "已保存到本地", dirty: "有未保存修改", saving: "正在保存到本地…", error: "保存失败，修改仍保留" };
+
+/** Local library slice. Markdown/board/sheet dispatch is added in subsequent stages. */
+export function CloudDocumentPage() {
+  const [folder, setFolder] = useState<CloudDocumentMeta | null>(null);
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [trash, setTrash] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const [session, setSession] = useState<DocumentSaveSession | null>(null);
+  const [generation, setGeneration] = useState(0);
+  const sessionRef = useRef<DocumentSaveSession | null>(null);
+  const [, renderStatus] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [nameAction, setNameAction] = useState<NameAction | null>(null);
+  const [name, setName] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<CloudDocumentMeta | null>(null);
+  const [metrics, setMetrics] = useState<TextEditorMetrics | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mounted = useRef(false);
+  const [statusTargets, setStatusTargets] = useState<{ left: HTMLElement; right: HTMLElement } | null>(null);
+  useEffect(() => {
+    mounted.current = true;
+    const left = document.getElementById("bottom-status-bar-left-slot"), right = document.getElementById("bottom-status-bar-right-slot");
+    if (left && right) setStatusTargets({ left, right });
+    return () => { mounted.current = false; if (timer.current) clearTimeout(timer.current); };
+  }, []);
+  useEffect(() => {
+    const timeout = setTimeout(() => { setDebouncedSearch(search); setOffset(0); }, 200);
+    return () => clearTimeout(timeout);
+  }, [search]);
+  const list = useQuery({
+    queryKey: ["cloud-documents", folder?.id ?? null, debouncedSearch, trash, offset],
+    queryFn: () => cloudData(commands.listCloudDocuments({ parentId: folder?.id ?? null, search: debouncedSearch, deleted: trash, offset })),
+    retry: (attempt, error) => error instanceof CloudDocumentError && error.detail.code === "cloud_document.busy" && attempt < 3,
+    retryDelay: 250,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const notifyError = (error: unknown) => toast.error(cloudErrorMessage(error), { className: severeToastClassName });
+  const flush = useCallback(async () => {
+    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+    await sessionRef.current?.flush();
+  }, []);
+  useProtectWorkspace("/files/drafts", () => sessionRef.current?.dirty ? {
+    description: `${sessionRef.current.document.meta.name} 有未保存修改`,
+    save: flush,
+    discard: () => { sessionRef.current = null; setSession(null); },
+  } : null);
+  const run = async (action: () => Promise<void>) => {
+    if (busyRef.current) return;
+    busyRef.current = true; setBusy(true);
+    try { await flush(); await action(); }
+    catch (error) { notifyError(error); }
+    finally { busyRef.current = false; if (mounted.current) setBusy(false); }
+  };
+  const activate = (document: CloudDocument) => {
+    const next = new DocumentSaveSession(document, (request) => cloudData(commands.saveCloudDocument(request)), () => {
+      if (mounted.current && sessionRef.current === next) renderStatus((value) => value + 1);
+    });
+    sessionRef.current = next; setSession(next); setGeneration((value) => value + 1); setMetrics(null);
+  };
+  const update = (content: string) => {
+    sessionRef.current?.update(content);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => { timer.current = null; void flush().catch(notifyError); }, 350);
+  };
+  const open = (meta: CloudDocumentMeta) => void run(async () => {
+    if (meta.kind === "folder") { setFolder(meta); setOffset(0); setSearch(""); return; }
+    activate(await cloudData(commands.readCloudDocument(meta.id)));
+  });
+  const beginCreate = (kind: CloudDocumentKind) => { setName(kind === "folder" ? "新建文件夹" : "新建文档.txt"); setNameAction({ type: "create", kind }); };
+  const refresh = async () => { await list.refetch({ throwOnError: true }); };
+  const submitName = () => run(async () => {
+    if (!nameAction) return;
+    if (nameAction.type === "create") {
+      const document = await cloudData(commands.createCloudDocument({ parentId: folder?.id ?? null, name, kind: nameAction.kind }));
+      if (document.meta.kind !== "folder") activate(document);
+    } else {
+      const target = sessionRef.current?.document.meta.id === nameAction.target.id ? sessionRef.current.document.meta : nameAction.target;
+      const document = await cloudData(commands.changeCloudDocument({ id: target.id, expectedRevision: target.revision, change: { type: "rename", value: name } }));
+      if (sessionRef.current?.document.meta.id === target.id) activate(document);
+    }
+    setNameAction(null); showSaveSuccessToast("已保存"); await refresh();
+  });
+  const mutate = (target: CloudDocumentMeta, type: "trash" | "restore") => run(async () => {
+    const current = sessionRef.current?.document.meta.id === target.id ? sessionRef.current.document.meta : target;
+    await cloudData(commands.changeCloudDocument({ id: current.id, expectedRevision: current.revision, change: { type } }));
+    if (sessionRef.current?.document.meta.id === current.id) { sessionRef.current = null; setSession(null); }
+    setDeleteTarget(null); await refresh();
+  });
+  const newMenu = <DropdownMenu>
+    <DropdownMenuTrigger asChild><button className="icon-button cloud-documents__primary" title="新建" aria-label="新建" disabled={busy || trash}><FilePlus2 size={16} /></button></DropdownMenuTrigger>
+    <DropdownMenuContent align="end">
+      <DropdownMenuItem onSelect={() => beginCreate("folder")}><FolderPlus size={15} />新建文件夹</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => beginCreate("text")}><FileText size={15} />普通文本（任意扩展名）</DropdownMenuItem>
+    </DropdownMenuContent>
+  </DropdownMenu>;
+  return <section className="cloud-documents" aria-label="云文档">
+    {statusTargets && session && createPortal(<span role="status">{session.document.waitingForSync ? "等待同步文件到齐，当前版本只读" : labels[session.state]}</span>, statusTargets.left)}
+    {statusTargets && session && metrics && createPortal(<span>行 {metrics.row}，列 {metrics.column} · {metrics.length} 字符 · UTF-8</span>, statusTargets.right)}
+    <ResizablePanelGroup orientation="horizontal">
+      <ResizablePanel defaultSize="19rem" minSize="14rem" maxSize="32rem">
+        <aside className="cloud-documents__sidebar">
+          <header><strong>{trash ? "回收站" : "我的文档库"}</strong><div>{newMenu}<button className="icon-button" aria-label="选择文档库" title="选择文档库" disabled={busy} onClick={() => void run(async () => {
+            const selected = await cloudData(commands.chooseCloudLibrary());
+            if (selected) { sessionRef.current = null; setSession(null); setFolder(null); setOffset(0); setSearch(""); await refresh(); }
+          })}><FolderOpen size={16} /></button><button className="icon-button" aria-label={trash ? "返回文档库" : "回收站"} title={trash ? "返回文档库" : "回收站"} disabled={busy} onClick={() => void run(async () => { setTrash(!trash); setFolder(null); setOffset(0); })}><Trash2 size={16} /></button></div></header>
+          <label className="search-field"><Search size={14} /><input aria-label="搜索文档" value={search} placeholder="搜索文档名称" onChange={(event) => setSearch(event.target.value)} /></label>
+          {folder && <button className="button button--secondary" disabled={busy} onClick={() => void run(async () => { setFolder(folder.parentId ? (await cloudData(commands.readCloudDocument(folder.parentId))).meta : null); setOffset(0); })}><ArrowLeft size={14} />{folder.name}</button>}
+          <nav className="cloud-documents__list" aria-label="文档列表">
+            {list.isPending && <p>正在读取文档库…</p>}
+            {list.isError && <p role="alert">{cloudErrorMessage(list.error)}<button className="icon-button" aria-label="重试" onClick={() => void list.refetch()}><RefreshCw size={14} /></button></p>}
+            {list.data?.entries.length === 0 && <p>{search ? "没有匹配的文档" : trash ? "回收站为空" : "此目录为空"}</p>}
+            {list.data?.entries.map((meta) => <ContextMenu key={meta.id}>
+              <ContextMenuTrigger asChild><button className="cloud-documents__row" aria-current={session?.document.meta.id === meta.id ? "page" : undefined} disabled={busy} onClick={() => open(meta)} title={meta.name}>{meta.kind === "folder" ? <Folder size={15} /> : <FileText size={15} />}<span>{meta.name}</span></button></ContextMenuTrigger>
+              <ContextMenuContent>
+                {trash ? <ContextMenuItem onSelect={() => void mutate(meta, "restore")}><Undo2 size={14} />恢复</ContextMenuItem> : <>
+                  <ContextMenuItem disabled={busy} onSelect={() => { setName(meta.name); setNameAction({ type: "rename", target: meta }); }}>重命名</ContextMenuItem>
+                  <ContextMenuItem variant="destructive" disabled={busy} onSelect={() => setDeleteTarget(meta)}><Trash2 size={14} />移入回收站</ContextMenuItem>
+                </>}
+              </ContextMenuContent>
+            </ContextMenu>)}
+          </nav>
+          {(offset > 0 || list.data?.nextOffset != null) && <div className="cloud-documents__pagination"><button className="button button--secondary" disabled={offset === 0 || busy} onClick={() => setOffset(Math.max(0, offset - 100))}>上一页</button><button className="button button--secondary" disabled={list.data?.nextOffset == null || busy} onClick={() => setOffset(list.data?.nextOffset ?? offset)}>下一页</button></div>}
+        </aside>
+      </ResizablePanel>
+      <ResizableHandle withHandle />
+      <ResizablePanel minSize="18rem"><div className="cloud-documents__workspace">
+        {session ? <><header><strong>{session.document.meta.name}</strong><button className="icon-button cloud-documents__primary" title="保存（Ctrl+S）" aria-label="保存" disabled={busy || session.document.waitingForSync} onClick={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })}><Save size={16} /></button></header>
+          <TextCodeEditor key={generation} ariaLabel={`${session.document.meta.name} 文本编辑器`} fileName={session.document.meta.name} initialValue={session.document.content} onChange={update} onMetricsChange={setMetrics} onSave={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })} readOnly={session.document.waitingForSync || session.document.meta.deleted || busy} maxLength={2 * 1024 * 1024} />
+        </> : <div className="cloud-documents__empty"><FileText size={32} /><p>选择文档，或新建一个文档</p>{newMenu}</div>}
+      </div></ResizablePanel>
+    </ResizablePanelGroup>
+    <ConfirmDialog open={nameAction !== null} title={nameAction?.type === "rename" ? "重命名" : "新建"} description={<label>名称<input autoFocus value={name} maxLength={160} aria-label="名称" onChange={(event) => setName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void submitName(); } }} /></label>} confirmLabel="保存" confirmVariant="primary" pending={busy} onOpenChange={(open) => { if (!open) setNameAction(null); }} onConfirm={submitName} />
+    <ConfirmDialog open={deleteTarget !== null} title="移入回收站" description={`将“${deleteTarget?.name ?? ""}”移入回收站？可恢复此项目及其子项。`} pending={busy} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }} onConfirm={() => deleteTarget ? mutate(deleteTarget, "trash") : undefined} />
+  </section>;
+}

@@ -1,4 +1,6 @@
 pub mod ai_repository;
+pub mod cloud_document_files;
+pub mod cloud_document_repository;
 pub mod database;
 pub mod knowledge_document_repository;
 pub mod knowledge_repository;

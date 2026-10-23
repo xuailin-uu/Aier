@@ -1,0 +1,50 @@
+// Isolated browser verification fixture; never imported by a production module.
+import type { ChangeCloudDocumentRequest, CloudDocument, CloudListRequest, CreateCloudDocumentRequest, SaveCloudDocumentRequest } from "../../lib/ipc/bindings";
+
+export function createLibraryMock() {
+  const documents = new Map<string, CloudDocument>();
+  let failSave = false;
+  const failure = (message: string) => ({ code: "cloud_document.fixture_error", message, requestId: "fixture", retryable: false, field: null });
+  const get = (id: string) => { const value = documents.get(id); if (!value) throw failure("文档不存在"); return value; };
+  return {
+    documents,
+    failNextSave: () => { failSave = true; },
+    invoke(command: string, args: Record<string, unknown> = {}): unknown {
+      if (command === "list_cloud_documents") {
+        const request = args.request as CloudListRequest;
+        const entries = [...documents.values()].map((document) => document.meta).filter((meta) => meta.deleted === request.deleted && meta.parentId === request.parentId && meta.name.includes(request.search));
+        return { entries: entries.slice(request.offset, request.offset + 100), nextOffset: entries.length > request.offset + 100 ? request.offset + 100 : null };
+      }
+      if (command === "create_cloud_document") {
+        if (documents.size >= 200) throw failure("fixture entity limit");
+        const request = args.request as CreateCloudDocumentRequest;
+        const document: CloudDocument = { content: "", waitingForSync: false, meta: { ...request, schemaVersion: 1, id: crypto.randomUUID(), revision: crypto.randomUUID(), baseRevision: null, contentHash: "fixture", contentBytes: 0, createdAt: "now", updatedAt: "now", deleted: false, pinned: false } };
+        documents.set(document.meta.id, document); return structuredClone(document);
+      }
+      if (command === "read_cloud_document") return structuredClone(get(String(args.id)));
+      if (command === "save_cloud_document") {
+        const request = args.request as SaveCloudDocumentRequest;
+        if (failSave) { failSave = false; throw failure("模拟磁盘写入失败"); }
+        const current = get(request.id);
+        if (current.meta.revision !== request.expectedRevision) throw failure("修订冲突");
+        const document = { ...current, content: request.content, meta: { ...current.meta, baseRevision: current.meta.revision, revision: crypto.randomUUID() } };
+        documents.set(document.meta.id, document); return structuredClone(document);
+      }
+      if (command === "change_cloud_document") {
+        const request = args.request as ChangeCloudDocumentRequest;
+        const current = structuredClone(get(request.id));
+        if (current.meta.revision !== request.expectedRevision) throw failure("修订冲突");
+        switch (request.change.type) {
+          case "trash": current.meta.deleted = true; break;
+          case "restore": current.meta.deleted = false; break;
+          case "rename": current.meta.name = request.change.value; break;
+          case "move": current.meta.parentId = request.change.value; break;
+          case "pin": current.meta.pinned = request.change.value; break;
+        }
+        current.meta.baseRevision = current.meta.revision; current.meta.revision = crypto.randomUUID();
+        documents.set(current.meta.id, current); return structuredClone(current);
+      }
+      throw failure(`Unexpected fixture command: ${command}`);
+    },
+  };
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-cloud-document"
+description = "Enables the create_cloud_document command without any pre-configured scope."
+commands.allow = ["create_cloud_document"]
+
+[[permission]]
+identifier = "deny-create-cloud-document"
+description = "Denies the create_cloud_document command without any pre-configured scope."
+commands.deny = ["create_cloud_document"]

@@ -1,0 +1,334 @@
+use super::*;
+
+fn library() -> (tempfile::TempDir, CloudDocumentFiles) {
+    let directory = tempfile::tempdir().expect("fixture");
+    let store =
+        CloudDocumentFiles::open(&directory.path().join("library"), CancellationToken::new())
+            .expect("open");
+    (directory, store)
+}
+fn create(
+    store: &CloudDocumentFiles,
+    name: &str,
+    kind: CloudDocumentKind,
+    parent_id: Option<String>,
+) -> CloudDocument {
+    store
+        .create(CreateCloudDocumentRequest {
+            parent_id,
+            name: name.into(),
+            kind,
+        })
+        .expect("create")
+}
+fn save(
+    store: &CloudDocumentFiles,
+    document: &CloudDocument,
+    content: &str,
+) -> AppResult<CloudDocument> {
+    store.save(SaveCloudDocumentRequest {
+        id: document.meta.id.clone(),
+        expected_revision: document.meta.revision.clone(),
+        content: content.into(),
+    })
+}
+fn change(
+    store: &CloudDocumentFiles,
+    document: &CloudDocument,
+    change: CloudDocumentChange,
+) -> AppResult<CloudDocument> {
+    store.change(ChangeCloudDocumentRequest {
+        id: document.meta.id.clone(),
+        expected_revision: document.meta.revision.clone(),
+        change,
+    })
+}
+
+#[test]
+fn text_roundtrip_and_restart_preserve_unicode_and_line_endings() {
+    let (_directory, store) = library();
+    let initial = create(&store, "任意.custom", CloudDocumentKind::Text, None);
+    let saved = save(&store, &initial, "你好\r\n世界\n").expect("save");
+    let reopened =
+        CloudDocumentFiles::open(store.root(), CancellationToken::new()).expect("restart");
+    let read = reopened.read(&initial.meta.id).expect("read");
+    assert_eq!(read.content, saved.content);
+    assert_eq!(read.meta, saved.meta);
+    assert_eq!(read.meta.name, "任意.custom");
+}
+
+#[test]
+fn stale_write_is_rejected_without_overwriting_new_revision() {
+    let (_directory, store) = library();
+    let initial = create(&store, "README", CloudDocumentKind::Text, None);
+    let saved = save(&store, &initial, "winner").expect("save");
+    assert_eq!(
+        save(&store, &initial, "stale").expect_err("conflict").code,
+        "cloud_document.revision_conflict"
+    );
+    assert_eq!(store.read(&initial.meta.id).expect("read").meta, saved.meta);
+}
+
+#[test]
+fn interruption_after_payload_keeps_previous_head_and_allows_retry() {
+    let (_directory, mut store) = library();
+    let initial = create(&store, "file.txt", CloudDocumentKind::Text, None);
+    let saved = save(&store, &initial, "previous").expect("save");
+    store.interrupt_before_publish = true;
+    assert!(save(&store, &saved, "interrupted").is_err());
+    assert_eq!(
+        store.read(&saved.meta.id).expect("read").content,
+        "previous"
+    );
+    store.interrupt_before_publish = false;
+    assert_eq!(
+        save(&store, &saved, "retry").expect("retry").content,
+        "retry"
+    );
+}
+
+#[test]
+fn incomplete_or_corrupt_remote_payload_falls_back_read_only() {
+    let (_directory, store) = library();
+    let initial = create(&store, "file.txt", CloudDocumentKind::Text, None);
+    let saved = save(&store, &initial, "previous").expect("save");
+    let mut head = saved.meta.clone();
+    advance_revision(&mut head);
+    let pointer = store
+        .root
+        .join("documents")
+        .join(&head.id)
+        .join("meta.json");
+    atomic_json(&pointer, &head).expect("simulate metadata before payload");
+    let recovered = store.read(&head.id).expect("previous complete revision");
+    assert!(recovered.waiting_for_sync);
+    assert_eq!(recovered.content, "previous");
+    assert_eq!(
+        save(&store, &recovered, "unsafe")
+            .expect_err("read only")
+            .code,
+        "cloud_document.incomplete_revision"
+    );
+}
+
+#[test]
+fn payload_tampering_is_detected_without_loading_corrupt_text() {
+    let (_directory, store) = library();
+    let initial = create(&store, "file.txt", CloudDocumentKind::Text, None);
+    let saved = save(&store, &initial, "safe").expect("save");
+    let payload = store
+        .root
+        .join("documents")
+        .join(&saved.meta.id)
+        .join("revisions")
+        .join(&saved.meta.revision)
+        .join("content.txt");
+    fs::write(payload, "evil").expect("tamper fixture");
+    let read = store.read(&saved.meta.id).expect("fallback");
+    assert!(read.waiting_for_sync);
+    assert_eq!(read.content, "");
+}
+
+#[test]
+fn delete_restore_rename_and_pin_preserve_content_and_kind() {
+    let (_directory, store) = library();
+    let initial = create(&store, "note.txt", CloudDocumentKind::Text, None);
+    let saved = save(&store, &initial, "content").expect("save");
+    let renamed = change(
+        &store,
+        &saved,
+        CloudDocumentChange::Rename("note.md".into()),
+    )
+    .expect("rename");
+    assert_eq!(renamed.meta.kind, CloudDocumentKind::Text);
+    let pinned = change(&store, &renamed, CloudDocumentChange::Pin(true)).expect("pin");
+    let trashed = change(&store, &pinned, CloudDocumentChange::Trash).expect("trash");
+    assert!(save(&store, &trashed, "bad").is_err());
+    let restored = change(&store, &trashed, CloudDocumentChange::Restore).expect("restore");
+    assert_eq!(restored.content, "content");
+    assert!(restored.meta.pinned);
+    assert!(!restored.meta.deleted);
+}
+
+#[test]
+fn parent_cycles_name_collisions_and_deleted_ancestors_are_rejected() {
+    let (_directory, store) = library();
+    let parent = create(&store, "folder", CloudDocumentKind::Folder, None);
+    let child = create(
+        &store,
+        "child",
+        CloudDocumentKind::Folder,
+        Some(parent.meta.id.clone()),
+    );
+    assert!(
+        change(
+            &store,
+            &parent,
+            CloudDocumentChange::Move(Some(child.meta.id.clone()))
+        )
+        .is_err()
+    );
+    assert!(
+        store
+            .create(CreateCloudDocumentRequest {
+                name: "FOLDER".into(),
+                kind: CloudDocumentKind::Text,
+                parent_id: None
+            })
+            .is_err()
+    );
+    let file = create(
+        &store,
+        "file",
+        CloudDocumentKind::Text,
+        Some(child.meta.id.clone()),
+    );
+    change(&store, &parent, CloudDocumentChange::Trash).expect("trash parent");
+    assert!(save(&store, &file, "not writable").is_err());
+}
+
+#[test]
+fn unknown_fields_and_versions_are_not_silently_downgraded() {
+    let (_directory, store) = library();
+    let file = create(&store, "file", CloudDocumentKind::Text, None);
+    let path = store
+        .root
+        .join("documents")
+        .join(&file.meta.id)
+        .join("meta.json");
+    let mut value = serde_json::to_value(&file.meta).expect("value");
+    value["schemaVersion"] = 2.into();
+    fs::write(&path, serde_json::to_vec(&value).expect("json")).expect("fixture");
+    assert_eq!(
+        store.read(&file.meta.id).expect_err("new version").code,
+        "cloud_document.unsupported_version"
+    );
+    value["schemaVersion"] = 1.into();
+    value["unknown"] = true.into();
+    fs::write(&path, serde_json::to_vec(&value).expect("json")).expect("fixture");
+    assert!(store.read(&file.meta.id).is_err());
+}
+
+#[test]
+fn populated_non_library_and_unsafe_ids_are_rejected() {
+    let (directory, store) = library();
+    fs::write(directory.path().join("user.txt"), "untouched").expect("fixture");
+    assert!(CloudDocumentFiles::open(directory.path(), CancellationToken::new()).is_err());
+    assert!(store.read("../../user.txt").is_err());
+    assert!(ensure_safe_path(Path::new("//server/share")).is_err());
+    assert!(ensure_safe_path(Path::new("/tmp/../etc")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_root_and_replaced_payload_are_rejected() {
+    use std::os::unix::fs::symlink;
+    let (directory, store) = library();
+    let link = directory.path().join("alias");
+    symlink(store.root(), &link).expect("symlink fixture");
+    assert!(CloudDocumentFiles::open(&link, CancellationToken::new()).is_err());
+    let file = create(&store, "file", CloudDocumentKind::Text, None);
+    let revision = store
+        .root
+        .join("documents")
+        .join(&file.meta.id)
+        .join("revisions")
+        .join(&file.meta.revision);
+    fs::rename(revision.join("content.txt"), revision.join("old.txt")).expect("fixture");
+    symlink("old.txt", revision.join("content.txt")).expect("symlink fixture");
+    assert_eq!(
+        store.read(&file.meta.id).expect_err("reject link").code,
+        "cloud_document.unsafe_path"
+    );
+}
+
+#[test]
+fn cancellation_and_quota_prevent_publishing() {
+    let (_directory, store) = library();
+    let file = create(&store, "file", CloudDocumentKind::Text, None);
+    let sparse = File::create(store.root.join("assets").join("large")).expect("fixture");
+    sparse
+        .set_len(MAX_LIBRARY_BYTES)
+        .expect("sparse quota fixture");
+    assert_eq!(
+        save(&store, &file, "too much").expect_err("quota").code,
+        "cloud_document.library_limit"
+    );
+    assert_eq!(store.read(&file.meta.id).expect("old head").content, "");
+    store.cancellation.cancel();
+    assert_eq!(
+        store.read(&file.meta.id).expect_err("cancelled").code,
+        "cloud_document.cancelled"
+    );
+}
+
+#[tokio::test]
+async fn index_rebuild_pages_metadata_and_hides_deleted_subtrees() {
+    use crate::infrastructure::cloud_document_repository::CloudDocumentRepository;
+    let (_directory, store) = library();
+    let folder = create(&store, "folder", CloudDocumentKind::Folder, None);
+    create(
+        &store,
+        "child",
+        CloudDocumentKind::Text,
+        Some(folder.meta.id.clone()),
+    );
+    let mut entries = store.catalog().expect("catalog");
+    let template = entries
+        .iter()
+        .find(|meta| meta.kind == CloudDocumentKind::Text)
+        .expect("text")
+        .clone();
+    for number in 0..102 {
+        let mut meta = template.clone();
+        meta.id = uuid::Uuid::new_v4().to_string();
+        meta.name = format!("entry-{number:03}");
+        meta.parent_id = None;
+        entries.push(meta);
+    }
+    let repository = CloudDocumentRepository::new().await.expect("index");
+    repository.rebuild(&entries).await.expect("rebuild");
+    let page = repository
+        .list(CloudListRequest {
+            parent_id: None,
+            search: String::new(),
+            deleted: false,
+            offset: 0,
+        })
+        .await
+        .expect("list");
+    assert_eq!(page.entries.len(), 100);
+    assert_eq!(page.next_offset, Some(100));
+    assert_eq!(page.entries[0].kind, CloudDocumentKind::Folder);
+    let page = repository
+        .list(CloudListRequest {
+            parent_id: None,
+            search: "entry-".into(),
+            deleted: false,
+            offset: 100,
+        })
+        .await
+        .expect("search");
+    assert_eq!(page.entries.len(), 2);
+    assert!(page.next_offset.is_none());
+    entries
+        .iter_mut()
+        .find(|meta| meta.id == folder.meta.id)
+        .expect("folder")
+        .deleted = true;
+    repository
+        .rebuild(&entries)
+        .await
+        .expect("rebuild after trash");
+    let children = repository
+        .list(CloudListRequest {
+            parent_id: Some(folder.meta.id),
+            search: String::new(),
+            deleted: false,
+            offset: 0,
+        })
+        .await
+        .expect("children");
+    assert!(children.entries.is_empty());
+    repository.close().await;
+}
