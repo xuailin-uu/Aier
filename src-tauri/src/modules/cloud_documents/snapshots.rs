@@ -165,6 +165,161 @@ fn validate_image(url: &str, pixels: &mut usize) -> AppResult<()> {
     Ok(())
 }
 
+/// Preserve native SDK fields; validate the logical sheet/cell budget before mounting.
+pub(crate) fn validate_workbook(content: &str) -> AppResult<()> {
+    let value: Value = serde_json::from_str(content).map_err(|_| invalid("表格快照格式无效"))?;
+    let root = value
+        .as_object()
+        .ok_or_else(|| invalid("工作簿必须是对象"))?;
+    if !root
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty() && id.len() <= 160)
+    {
+        return Err(invalid("工作簿标识无效"));
+    }
+    let order = root
+        .get("sheetOrder")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid("工作表顺序无效"))?;
+    let sheets = root
+        .get("sheets")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid("工作表集合无效"))?;
+    if order.is_empty() || order.len() > 10 || sheets.len() != order.len() {
+        return Err(invalid("每个工作簿必须包含 1 至 10 张工作表"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut cells = 0usize;
+    for sheet_id in order {
+        let id = sheet_id.as_str().ok_or_else(|| invalid("工作表标识无效"))?;
+        if id.is_empty() || id.len() > 160 || !seen.insert(id) {
+            return Err(invalid("工作表标识重复或无效"));
+        }
+        let sheet = sheets
+            .get(id)
+            .and_then(Value::as_object)
+            .ok_or_else(|| invalid("工作表数据缺失"))?;
+        if sheet.get("id").and_then(Value::as_str) != Some(id) {
+            return Err(invalid("工作表身份不匹配"));
+        }
+        let rows = sheet
+            .get("rowCount")
+            .and_then(Value::as_u64)
+            .filter(|n| (1..=10_000).contains(n))
+            .ok_or_else(|| invalid("每张表最多 10,000 行"))?;
+        let columns = sheet
+            .get("columnCount")
+            .and_then(Value::as_u64)
+            .filter(|n| (1..=100).contains(n))
+            .ok_or_else(|| invalid("每张表最多 100 列"))?;
+        if let Some(data) = sheet.get("cellData") {
+            let data = data.as_object().ok_or_else(|| invalid("单元格数据无效"))?;
+            for (row, row_data) in data {
+                validate_index(row, rows)?;
+                if row_data.is_null() {
+                    continue;
+                }
+                for (column, cell) in row_data
+                    .as_object()
+                    .ok_or_else(|| invalid("单元格行数据无效"))?
+                {
+                    validate_index(column, columns)?;
+                    if cell.is_null() {
+                        continue;
+                    }
+                    if !cell.is_object() {
+                        return Err(invalid("单元格数据必须是对象"));
+                    }
+                    cells += 1;
+                    if cells > 100_000 {
+                        return Err(invalid("工作簿最多 100,000 个已用单元格"));
+                    }
+                }
+            }
+        }
+        for (key, limit) in [("rowData", rows), ("columnData", columns)] {
+            if let Some(data) = sheet.get(key).filter(|value| !value.is_null()) {
+                for index in data
+                    .as_object()
+                    .ok_or_else(|| invalid("行列属性无效"))?
+                    .keys()
+                {
+                    validate_index(index, limit)?;
+                }
+            }
+        }
+        if let Some(merges) = sheet.get("mergeData") {
+            let merges = merges
+                .as_array()
+                .filter(|values| values.len() <= 100_000)
+                .ok_or_else(|| invalid("合并范围超过限制"))?;
+            for range in merges {
+                let number = |key| {
+                    range
+                        .get(key)
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| invalid("合并范围无效"))
+                };
+                let (sr, er, sc, ec) = (
+                    number("startRow")?,
+                    number("endRow")?,
+                    number("startColumn")?,
+                    number("endColumn")?,
+                );
+                if sr > er || sc > ec || er >= rows || ec >= columns {
+                    return Err(invalid("合并范围超出工作表"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+fn validate_index(index: &str, limit: u64) -> AppResult<()> {
+    if !index
+        .parse::<u64>()
+        .is_ok_and(|n| n < limit && n.to_string() == index)
+    {
+        return Err(invalid("行列索引超出工作表范围"));
+    }
+    Ok(())
+}
+pub(crate) fn rekey_workbook(content: &str, id: &str) -> AppResult<String> {
+    validate_workbook(content)?;
+    let mut value: Value = serde_json::from_str(content).map_err(|_| invalid("工作簿快照无效"))?;
+    let old = value
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("工作簿标识缺失"))?
+        .to_owned();
+    value["id"] = id.into();
+    let mut pending = vec![&mut value];
+    while let Some(node) = pending.pop() {
+        match node {
+            Value::Object(object) => {
+                for (key, child) in object.iter_mut() {
+                    if ["unitId", "workbookId"].contains(&key.as_str())
+                        && child.as_str() == Some(&old)
+                    {
+                        *child = id.into();
+                    }
+                    if key == "f"
+                        && let Some(formula) = child.as_str()
+                    {
+                        *child = formula
+                            .replace(&format!("[{old}]"), &format!("[{id}]"))
+                            .into();
+                    }
+                    pending.push(child);
+                }
+            }
+            Value::Array(values) => pending.extend(values),
+            _ => {}
+        }
+    }
+    serde_json::to_string(&value).map_err(|_| invalid("工作簿副本序列化失败"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +372,87 @@ mod tests {
             serde_json::json!([{"id":"root","type":"mind","points":[[0,0]],"data":{"text":{"children":[{"text":"Root"}]},"image":{"url":image,"width":1,"height":1}},"children":[{"id":"child","type":"mind","data":{"text":"Child"}}]}]),
         );
         assert!(validate_content(CloudDocumentKind::Board, &snapshot).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod workbook_tests {
+    use super::*;
+    fn fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../test/fixtures/cloud-documents/workbook.json"
+        ))
+        .expect("native workbook")
+    }
+    #[test]
+    fn native_workbook_preserves_formulas_styles_merges_and_sheet_order() {
+        let value = fixture();
+        assert!(validate_content(CloudDocumentKind::Sheet, &value.to_string()).is_ok());
+        assert_eq!(
+            value["sheets"]["sheet1"]["cellData"]["0"]["2"]["f"],
+            "=SUM(A1:B1)"
+        );
+        assert_eq!(value["styles"]["bold"]["bl"], 1);
+        assert_eq!(value["sheetOrder"].as_array().expect("order").len(), 2);
+        assert_eq!(
+            value["sheets"]["sheet1"]["mergeData"]
+                .as_array()
+                .expect("merges")
+                .len(),
+            1
+        );
+    }
+    #[test]
+    fn workbook_rejects_out_of_bounds_rows_columns_ranges_and_duplicate_sheets() {
+        for (key, invalid_value) in [("rowCount", 10_001), ("columnCount", 101)] {
+            let mut value = fixture();
+            value["sheets"]["sheet1"][key] = invalid_value.into();
+            assert!(validate_content(CloudDocumentKind::Sheet, &value.to_string()).is_err());
+        }
+        let mut value = fixture();
+        value["sheetOrder"] = serde_json::json!(["sheet1", "sheet1"]);
+        assert!(validate_workbook(&value.to_string()).is_err());
+        let mut value = fixture();
+        value["sheets"]["sheet1"]["cellData"]["100"] = serde_json::json!({"0":{"v":"outside"}});
+        assert!(validate_workbook(&value.to_string()).is_err());
+        let mut value = fixture();
+        value["sheets"]["sheet1"]["mergeData"][0]["endColumn"] = 100.into();
+        assert!(validate_workbook(&value.to_string()).is_err());
+    }
+    #[test]
+    fn workbook_used_cell_budget_and_copy_identity_are_enforced() {
+        let mut value = fixture();
+        value["sheets"]["sheet1"]["rowCount"] = 10000.into();
+        value["sheets"]["sheet1"]["columnCount"] = 100.into();
+        let mut rows = serde_json::Map::new();
+        for row in 0..1000 {
+            rows.insert(
+                row.to_string(),
+                Value::Object(
+                    (0..100)
+                        .map(|column| (column.to_string(), serde_json::json!({"v":1})))
+                        .collect(),
+                ),
+            );
+        }
+        value["sheets"]["sheet1"]["cellData"] = rows.into();
+        // The second sheet already has one used cell.
+        assert!(validate_workbook(&value.to_string()).is_err());
+        value["sheets"]["sheet2"]["cellData"] = serde_json::json!({});
+        assert!(validate_workbook(&value.to_string()).is_ok());
+        let mut value = fixture();
+        let old = value["id"].as_str().expect("id").to_owned();
+        value["sheets"]["sheet1"]["cellData"]["0"]["0"]["v"] = old.clone().into();
+        value["sheets"]["sheet1"]["cellData"]["0"]["2"]["f"] = format!("=[{old}]sheet2!A1").into();
+        let copied: Value = serde_json::from_str(
+            &rekey_workbook(&value.to_string(), "independent-copy").expect("rekey"),
+        )
+        .expect("JSON");
+        assert_eq!(copied["id"], "independent-copy");
+        assert_eq!(copied["sheets"]["sheet1"]["cellData"]["0"]["0"]["v"], old);
+        assert_eq!(
+            copied["sheets"]["sheet1"]["cellData"]["0"]["2"]["f"],
+            "=[independent-copy]sheet2!A1"
+        );
     }
 }

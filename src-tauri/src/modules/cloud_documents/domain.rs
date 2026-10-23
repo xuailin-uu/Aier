@@ -19,6 +19,7 @@ pub enum CloudDocumentKind {
     Text,
     Markdown,
     Board,
+    Sheet,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -252,18 +253,43 @@ pub fn validate_name(name: &str) -> AppResult<()> {
 
 pub fn content_limit(kind: CloudDocumentKind) -> usize {
     match kind {
-        CloudDocumentKind::Board => MAX_SNAPSHOT_BYTES,
+        CloudDocumentKind::Board | CloudDocumentKind::Sheet => MAX_SNAPSHOT_BYTES,
         _ => MAX_TEXT_BYTES,
     }
 }
 
-pub fn initial_content(kind: CloudDocumentKind, _id: &str, _name: &str) -> AppResult<String> {
+pub fn initial_content(kind: CloudDocumentKind, id: &str, name: &str) -> AppResult<String> {
     match kind {
         CloudDocumentKind::Board => Ok(
             r#"{"type":"drawnix","version":1,"source":"web","elements":[],"viewport":{"zoom":1}}"#
                 .to_owned(),
         ),
+        CloudDocumentKind::Sheet => Ok(serde_json::json!({"id":id,"name":name,"sheetOrder":["sheet1"],"sheets":{"sheet1":{"id":"sheet1","name":"工作表1","rowCount":1000,"columnCount":26,"cellData":{}}},"styles":{}}).to_string()),
         _ => Ok(String::new()),
+    }
+}
+
+pub fn validate_document_content(
+    kind: CloudDocumentKind,
+    id: &str,
+    content: &str,
+) -> AppResult<()> {
+    validate_content(kind, content)?;
+    if kind == CloudDocumentKind::Sheet {
+        let value: serde_json::Value = serde_json::from_str(content)
+            .map_err(|_| cloud_error("invalid_snapshot", "表格快照无效"))?;
+        if value.get("id").and_then(serde_json::Value::as_str) != Some(id) {
+            return Err(cloud_error("invalid_snapshot", "工作簿身份与文档不匹配"));
+        }
+    }
+    Ok(())
+}
+
+pub fn copy_content(kind: CloudDocumentKind, id: &str, content: &str) -> AppResult<String> {
+    if kind == CloudDocumentKind::Sheet {
+        super::snapshots::rekey_workbook(content, id)
+    } else {
+        Ok(content.to_owned())
     }
 }
 
@@ -271,11 +297,14 @@ pub fn validate_content(kind: CloudDocumentKind, content: &str) -> AppResult<()>
     if content.len() > content_limit(kind) {
         return Err(cloud_error(
             "content_too_large",
-            "内容超过文档大小限制（文本 2 MiB、画板 10 MiB）",
+            "内容超过文档大小限制（文本 2 MiB、画板/表格 10 MiB）",
         ));
     }
     if kind == CloudDocumentKind::Board {
         return super::snapshots::validate_board(content);
+    }
+    if kind == CloudDocumentKind::Sheet {
+        return super::snapshots::validate_workbook(content);
     }
     if content.contains('\0') || (kind == CloudDocumentKind::Folder && !content.is_empty()) {
         return Err(cloud_error("invalid_content", "内容不是有效的文本文档"));

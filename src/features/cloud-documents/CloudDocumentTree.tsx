@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
-import { Check, ChevronDown, ChevronRight, FileText, Folder, GripVertical, Minus, Pin } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, FileText, Folder, PencilRuler, Sheet, GripVertical, Minus, Pin } from "lucide-react";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { Checkbox } from "radix-ui";
 import { selectionState, type TreeSelection } from "./tree-selection";
@@ -95,7 +95,7 @@ function CloudTreeRow({ meta, depth, ancestors, path, style, focused, onFocus, o
       <SidebarMenuButton ref={drag.setNodeRef} className="cloud-documents__row" aria-label={meta.name}
         aria-current={active ? "page" : undefined}
         data-focused={focused} tabIndex={-1} disabled={busy} title={path} onFocus={onFocus} onClick={onClick}>
-        {meta.kind === "folder" ? <>{expanded && !flat ? <ChevronDown size={12} /> : <ChevronRight size={12} />}<Folder size={15} /></> : <FileText size={15} />}
+        {meta.kind === "folder" ? <>{expanded && !flat ? <ChevronDown size={12} /> : <ChevronRight size={12} />}<Folder size={15} /></> : meta.kind === "board" ? <PencilRuler size={15} /> : meta.kind === "sheet" ? <Sheet size={15} /> : <FileText size={15} />}
         <span>{meta.name}</span>{meta.pinned && <Pin size={12} aria-label="已置顶" />}
       </SidebarMenuButton>
     </ContextMenuTrigger><ContextMenuContent>{actions}</ContextMenuContent></ContextMenu>

@@ -464,7 +464,8 @@ impl CloudDocumentFiles {
             let mut meta = entry.clone();
             // An interrupted revision directory is immutable; retry writes a fresh revision.
             meta.revision = uuid::Uuid::new_v4().to_string();
-            self.publish(meta, &document.content)?;
+            let content = copy_content(meta.kind, &meta.id, &document.content)?;
+            self.publish(meta, &content)?;
         }
         self.read(&request.copy_id)
     }

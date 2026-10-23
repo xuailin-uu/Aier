@@ -1,6 +1,6 @@
 /** Shared boundary for lazy native editors; IPC DTOs remain generated from Rust. */
 export type SnapshotEditorHandle = {
-  flush: () => Promise<string>;
+  flush: (commitEditing?: boolean) => Promise<string>;
   hasPendingChanges: () => boolean;
 };
 export type SnapshotEditorProps = {
@@ -8,6 +8,7 @@ export type SnapshotEditorProps = {
   readOnly: boolean;
   disabled: boolean;
   onDirty: () => void;
+  onPending?: () => void;
   onSave: () => Promise<void>;
   onError: (error: unknown) => void;
   onStatus: (status: string) => void;

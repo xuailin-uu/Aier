@@ -191,7 +191,7 @@ impl CloudDocumentFiles {
         }
         let content = String::from_utf8(bytes)
             .map_err(|_| cloud_error("corrupt_revision", "修订内容编码无效"))?;
-        validate_content(meta.kind, &content)?;
+        validate_document_content(meta.kind, &meta.id, &content)?;
         Ok(CloudDocument {
             meta,
             content,
@@ -398,7 +398,8 @@ impl CloudDocumentFiles {
         meta.last_operation = None;
         meta.created_at = now.clone();
         meta.updated_at = now;
-        self.publish(meta, &source.content)
+        let content = copy_content(meta.kind, &meta.id, &source.content)?;
+        self.publish(meta, &content)
     }
 
     pub fn change(&self, request: ChangeCloudDocumentRequest) -> AppResult<CloudDocument> {
@@ -501,7 +502,7 @@ impl CloudDocumentFiles {
 
     fn publish(&self, mut meta: CloudDocumentMeta, content: &str) -> AppResult<CloudDocument> {
         self.check()?;
-        validate_content(meta.kind, content)?;
+        validate_document_content(meta.kind, &meta.id, content)?;
         meta.content_hash = hash(content.as_bytes());
         meta.content_bytes = content.len() as u32;
         meta.validate()?;
@@ -626,6 +627,7 @@ fn payload_name(kind: CloudDocumentKind) -> &'static str {
     match kind {
         CloudDocumentKind::Markdown => "content.md",
         CloudDocumentKind::Board => "board.drawnix",
+        CloudDocumentKind::Sheet => "workbook.json",
         _ => "content.txt",
     }
 }

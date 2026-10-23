@@ -57,3 +57,7 @@ packageExtensions:
   'slate-history@0.115.0':
     dependencies:
       slate: 0.116.0
+
+# Keep Vite and the editor CSS boundary plugin on the same PostCSS types/runtime.
+overrides:
+  postcss: 8.5.26

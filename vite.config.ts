@@ -2,11 +2,14 @@ import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
+import { scopeCloudEditorStyles } from "./scripts/scope-cloud-editors.ts";
+
 const tauriDevHost = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   clearScreen: false,
+  css: { postcss: { plugins: [scopeCloudEditorStyles()] } },
   build: {
     rolldownOptions: {
       // react-syntax-highlighter 16.1.1 声明了 highlight.js 10 中不存在的可选语言。

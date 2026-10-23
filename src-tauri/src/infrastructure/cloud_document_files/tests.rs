@@ -824,3 +824,76 @@ fn actual_drawnix_snapshot_roundtrips_after_restart_and_copies_independently() {
         fixture
     );
 }
+
+#[test]
+fn actual_univer_snapshot_restarts_and_copies_with_an_independent_workbook_id() {
+    let (_directory, store) = library();
+    let doc = create(&store, "表格.univer.json", CloudDocumentKind::Sheet, None);
+    let mut value: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../test/fixtures/cloud-documents/workbook.json"
+    ))
+    .expect("native workbook");
+    value["id"] = doc.meta.id.clone().into();
+    let body = value.to_string();
+    let saved = save(&store, &doc, &body).expect("save native workbook");
+    let reopened =
+        CloudDocumentFiles::open(store.root(), CancellationToken::new()).expect("restart");
+    assert_eq!(
+        reopened.read(&doc.meta.id).expect("read workbook").content,
+        body
+    );
+    assert!(
+        store
+            .root()
+            .join("documents")
+            .join(&doc.meta.id)
+            .join("revisions")
+            .join(&saved.meta.revision)
+            .join("workbook.json")
+            .is_file()
+    );
+    let copy = store
+        .copy_document(CopyCloudDocumentRequest {
+            id: doc.meta.id.clone(),
+            expected_revision: saved.meta.revision.clone(),
+            copy_id: uuid::Uuid::new_v4().to_string(),
+            parent_id: None,
+        })
+        .expect("workbook copy");
+    let mut copied: serde_json::Value =
+        serde_json::from_str(&copy.content).expect("copied workbook");
+    assert_eq!(copied["id"], copy.meta.id);
+    assert_ne!(copied["id"], doc.meta.id);
+    copied["id"] = doc.meta.id.clone().into();
+    assert_eq!(copied, value);
+    assert!(save(&store, &copy, &body).is_err());
+    assert_eq!(
+        store.read(&doc.meta.id).expect("source unchanged").content,
+        body
+    );
+    let folder = create(&store, "folder", CloudDocumentKind::Folder, None);
+    change(
+        &store,
+        &saved,
+        CloudDocumentChange::Move(Some(folder.meta.id.clone())),
+    )
+    .expect("move workbook into folder");
+    let folder_copy = store
+        .copy_document(CopyCloudDocumentRequest {
+            id: folder.meta.id,
+            expected_revision: folder.meta.revision,
+            copy_id: uuid::Uuid::new_v4().to_string(),
+            parent_id: None,
+        })
+        .expect("recursive copy");
+    let child = store
+        .catalog()
+        .expect("catalog")
+        .into_iter()
+        .find(|meta| meta.parent_id.as_deref() == Some(&folder_copy.meta.id))
+        .expect("child copy");
+    let child_data: serde_json::Value =
+        serde_json::from_str(&store.read(&child.id).expect("recursive workbook").content)
+            .expect("JSON");
+    assert_eq!(child_data["id"], child.id);
+}

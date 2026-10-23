@@ -766,7 +766,7 @@ export type CloudDocument = {
 
 export type CloudDocumentChange = { type: "rename"; value: string } | { type: "move"; value: string | null } | { type: "pin"; value: boolean } | { type: "trash" } | { type: "restore" };
 
-export type CloudDocumentKind = "folder" | "text" | "markdown" | "board";
+export type CloudDocumentKind = "folder" | "text" | "markdown" | "board" | "sheet";
 
 export type CloudDocumentMeta = {
 	schemaVersion: number,

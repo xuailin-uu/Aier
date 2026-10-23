@@ -216,6 +216,42 @@ try {
     await writeFile(join(process.env.CLOUD_EDITOR_FIXTURE_DIR,'board.drawnix'),JSON.stringify(savedBoard,null,2));
   }
   console.log("PASS real new-board menu, drawing, autosave, immediate switch/reopen and failed save retry");
+  await page.getByRole("button", { name: "新建", exact: true }).first().click();
+  await page.getByRole("menuitem", { name: "表格", exact: true }).click();
+  await page.getByRole("textbox", { name: "名称", exact: true }).fill("正式表格.univer.json");
+  await page.getByRole("alertdialog").getByRole("button", { name: "保存", exact: true }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.cloud-editor--sheet canvas')].some(canvas => canvas.clientHeight > 100));
+  let sheetBox = await page.locator('.cloud-editor--sheet').boundingBox(); assert.ok(sheetBox);
+  await page.mouse.click(sheetBox.x + 90, sheetBox.y + 136); await page.keyboard.press('Control+Home');
+  await page.keyboard.type('42'); await page.keyboard.press('Enter');
+  await page.mouse.click(sheetBox.x + 90, sheetBox.y + 136); await page.keyboard.press('Control+Home'); await page.keyboard.type('99');
+  await page.waitForFunction(() => JSON.parse([...window.libraryMock.documents.values()].find(value => value.meta.name === '正式表格.univer.json').content).sheets.sheet1.cellData?.[0]?.[0]?.v === 42);
+  await page.evaluate(() => { window.didExit=false; document.querySelector('#exit-probe').click(); });
+  await page.waitForFunction(() => window.didExit === true);
+  assert.equal(await page.evaluate(() => JSON.parse([...window.libraryMock.documents.values()].find(value => value.meta.name === '正式表格.univer.json').content).sheets.sheet1.cellData[0][0].v),99);
+  await page.getByRole('treeitem',{name:'正式画板.drawnix',exact:true}).click();
+  await page.locator('.cloud-editor--board').waitFor();
+  await page.getByRole('treeitem',{name:'正式表格.univer.json',exact:true}).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.cloud-editor--sheet canvas')].some(canvas => canvas.clientHeight > 100));
+  assert.equal(await page.locator('.cloud-editor--sheet').count(),1);
+  await page.getByRole('treeitem',{name:'正式表格.univer.json',exact:true}).click({button:'right'});
+  await page.getByRole('menuitem',{name:'创建副本',exact:true}).click();
+  await page.waitForFunction(() => [...window.libraryMock.documents.values()].some(value => value.meta.kind==='sheet' && value.meta.copiedFrom));
+  const copiedSheet = await page.evaluate(() => {
+    const copy=[...window.libraryMock.documents.values()].find(value=>value.meta.kind==='sheet'&&value.meta.copiedFrom);
+    return {name:copy.meta.name,id:copy.meta.id,body:JSON.parse(copy.content)};
+  });
+  assert.equal(copiedSheet.body.id,copiedSheet.id);
+  assert.equal(copiedSheet.body.sheets.sheet1.cellData[0][0].v,99);
+  await page.getByRole('textbox',{name:'搜索文档',exact:true}).fill(copiedSheet.name);
+  await page.getByRole('treeitem',{name:copiedSheet.name,exact:true}).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.cloud-editor--sheet canvas')].some(canvas => canvas.clientHeight > 100));
+  sheetBox=await page.locator('.cloud-editor--sheet').boundingBox(); assert.ok(sheetBox);
+  await page.mouse.click(sheetBox.x+90,sheetBox.y+136); await page.keyboard.press('Control+Home'); await page.keyboard.type('123'); await page.keyboard.press('Enter');
+  await page.waitForFunction(id=>JSON.parse(window.libraryMock.documents.get(id).content).sheets.sheet1.cellData[0][0].v===123,copiedSheet.id);
+  assert.equal(await page.evaluate(() => JSON.parse([...window.libraryMock.documents.values()].find(value => value.meta.name==='正式表格.univer.json').content).sheets.sheet1.cellData[0][0].v),99);
+  await page.getByRole('textbox',{name:'搜索文档',exact:true}).fill('');
+  console.log("PASS real new-sheet menu, editing, uncommitted-cell close flush, reopen and independent copy");
   await page.evaluate(() => { for (let n = 0; n < 150; n++) window.libraryMock.invoke('create_cloud_document', { request: { name: '虚拟节点' + String(n).padStart(3, '0'), parentId: null, kind: 'text' } }); });
   await page.getByRole("button", { name: "置顶文档", exact: true }).click();
   await page.getByRole("button", { name: "查看全部文档", exact: true }).click();
@@ -236,5 +272,16 @@ try {
   console.log("PASS failed legacy migration keeps recovery entry accessible");
   assert.deepEqual(errors, []);
   console.log("PASS workspace close waits for flush; no page errors");
-  console.log(JSON.stringify({ passed: 13, failed: 0, environment: "isolated typed IPC fixture; Rust filesystem tests separate" }));
+  console.log(JSON.stringify({ passed: 14, failed: 0, environment: "isolated typed IPC fixture; Rust filesystem tests separate" }));
+} catch(error) {
+  const diagnosticPage=browser?.contexts()[0]?.pages()[0];
+  if(diagnosticPage){
+    await diagnosticPage.screenshot({path:'/tmp/cloud-library-failure.png'});
+    console.error('FIXTURE_DIAGNOSTIC',JSON.stringify(await diagnosticPage.evaluate(()=>({
+      sheets:[...window.libraryMock.documents.values()].filter(doc=>doc.meta.kind==='sheet').map(doc=>({name:doc.meta.name,body:JSON.parse(doc.content)})),
+      active:document.activeElement?.outerHTML.slice(0,500),status:document.querySelector('#bottom-status-bar-left-slot')?.textContent,
+      editors:[...document.querySelectorAll('[contenteditable=true]')].map(node=>({text:node.textContent,className:node.className})),
+    }))));
+  }
+  throw error;
 } finally { await browser?.close(); await server.close(); await rm(cacheDir, { recursive: true, force: true }); }

@@ -2,7 +2,7 @@
 // This risk-specific probe uses a separate port and never accesses application data.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -74,6 +74,7 @@ window.probe = {
     await new Promise(resolve=>setTimeout(resolve,0));
     ready=false;handle=null;
   },
+  styles(){return ['style-probe','button-style-probe'].map(id=>{const style=getComputedStyle(document.getElementById(id));return ['paddingTop','borderTopWidth','borderRadius','backgroundColor','color','boxSizing','fontFamily','fontSize','display','position'].map(key=>[key,style[key]]);});},
   state(){return {ready,dirty,hostCalls,imageListeners:imageListeners.size,imageStyles:[...document.head.querySelectorAll("style")].filter(style=>style.textContent.includes(".image-viewer-control-btn")).length,containers:document.querySelectorAll('.cloud-editor__univer-container').length};},
   snapshot(){return handle?.snapshot?.() ?? handle?.flush?.() ?? value;},
 };
@@ -90,7 +91,7 @@ const server = await createServer({
       vite.middlewares.use("/cloud-probe", async (_request, response) => {
         response.setHeader("Content-Type", "text/html");
         response.end(await vite.transformIndexHtml("/cloud-probe",
-          '<html><head><meta charset="utf-8"></head><body><div id="root" style="position:fixed;inset:0"></div><script type="module" src="/@id/__x00__cloud-probe"></script></body></html>'));
+          '<html><head><meta charset="utf-8"></head><body><div id="style-probe" class="Dialog slider-container" style="position:fixed;left:-9999px">outside</div><button id="button-style-probe" style="position:fixed;left:-9999px">outside</button><div id="root" style="position:fixed;inset:0"></div><script type="module" src="/@id/__x00__cloud-probe"></script></body></html>'));
       });
     },
   }],
@@ -106,6 +107,7 @@ try {
   page.on("pageerror", (error) => { errors.push(error.message); console.error("PAGE ERROR", error.message); });
   await page.goto("http://127.0.0.1:1423/cloud-probe");
   await page.waitForFunction(() => !!window.probe);
+  const styleBaseline = await page.evaluate(() => window.probe.styles());
   async function mount(kind, initial, dark = false, hosted = false, readOnly = false) {
     await page.evaluate(([k, v, d, h, r]) => window.probe.mount(k, v, d, h, r), [kind, initial, dark, hosted, readOnly]);
     await page.waitForFunction(() => window.probe.state().ready, { timeout: 30_000 });
@@ -169,6 +171,7 @@ try {
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => window.probe.snapshot().sheets.sheet1.cellData[0][0].v === 42);
   const saved = await page.evaluate(() => window.probe.snapshot());
+  if (process.env.CLOUD_EDITOR_FIXTURE_DIR) { await mkdir(process.env.CLOUD_EDITOR_FIXTURE_DIR,{recursive:true}); await writeFile(join(process.env.CLOUD_EDITOR_FIXTURE_DIR,'workbook.json'),JSON.stringify(saved,null,2)); }
   assert.equal(saved.sheets.sheet1.cellData[0][2].f, "=SUM(A1:B1)");
   assert.equal(saved.sheetOrder.length, 2);
   assert.equal(saved.sheets.sheet1.cellData[0][0].v, 42);
@@ -228,6 +231,8 @@ try {
   check("20 StrictMode mount/switch cycles own exactly one editor container");
   await page.evaluate(() => window.probe.unmount());
   assert.equal(await page.locator("#root > *").count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.probe.styles()), styleBaseline);
+  check("lazy editor styles leave unrelated controls unchanged");
   assert.deepEqual(errors, []);
   check("unmount removes all editor DOM without uncaught exceptions");
   console.log(JSON.stringify({ passed, failed: 0, environment: "WSL Chromium; Windows WebView2 pending" }));

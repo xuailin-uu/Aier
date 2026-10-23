@@ -39,6 +39,7 @@ export function createLibraryMock() {
         const request = args.request as CreateCloudDocumentRequest;
         const content = request.kind === "board" ? JSON.stringify({ type: "drawnix", version: 1, source: "web", elements: [], viewport: { zoom: 1 } }) : "";
         const document: CloudDocument = { content, waitingForSync: false, meta: { ...request, schemaVersion: 1, id: crypto.randomUUID(), revision: crypto.randomUUID(), baseRevision: null, contentHash: "fixture", contentBytes: 0, encoding: "utf8", copiedFrom: null, lastOperation: null, createdAt: "now", updatedAt: "now", deleted: false, pinned: false } };
+        if (request.kind === "sheet") document.content = JSON.stringify({ id: document.meta.id, name: request.name, styles: {}, sheetOrder: ["sheet1"], sheets: { sheet1: { id: "sheet1", name: "工作表1", rowCount: 1000, columnCount: 26, cellData: {} } } });
         documents.set(document.meta.id, document); return structuredClone(document);
       }
       if (command === "batch_cloud_documents") {
@@ -67,6 +68,7 @@ export function createLibraryMock() {
         const request = args.request as CopyCloudDocumentRequest;
         const source = get(request.id);
         const copy = { ...structuredClone(source), meta: { ...source.meta, id: request.copyId, revision: crypto.randomUUID(), name: `${source.meta.name} - 副本`, parentId: request.parentId, copiedFrom: { id: request.id, revision: request.expectedRevision } } };
+        if (source.meta.kind === "sheet") { const workbook = JSON.parse(copy.content) as { id: string }; workbook.id = copy.meta.id; copy.content = JSON.stringify(workbook); }
         if (documents.has(request.copyId)) return structuredClone(get(request.copyId));
         const children = [...documents.values()].filter(document => document.meta.parentId === source.meta.id && !document.meta.deleted);
         documents.set(copy.meta.id, copy);
