@@ -1,4 +1,59 @@
 allowBuilds:
   es5-ext: false
+  protobufjs: false
+minimumReleaseAgeExclude:
+  - '@univerjs/core@1.2.0'
+  - '@univerjs/design@1.2.0'
+  - '@univerjs/docs-ui@1.2.0'
+  - '@univerjs/docs@1.2.0'
+  - '@univerjs/drawing@1.2.0'
+  - '@univerjs/engine-formula@1.2.0'
+  - '@univerjs/engine-render@1.2.0'
+  - '@univerjs/network@1.2.0'
+  - '@univerjs/preset-sheets-core@1.2.0'
+  - '@univerjs/presets@1.2.0'
+  - '@univerjs/protocol@1.2.0'
+  - '@univerjs/rpc@1.2.0'
+  - '@univerjs/sheets-formula-ui@1.2.0'
+  - '@univerjs/sheets-formula@1.2.0'
+  - '@univerjs/sheets-numfmt-ui@1.2.0'
+  - '@univerjs/sheets-numfmt@1.2.0'
+  - '@univerjs/sheets-ui@1.2.0'
+  - '@univerjs/sheets@1.2.0'
+  - '@univerjs/telemetry@1.2.0'
+  - '@univerjs/themes@1.2.0'
+  - '@univerjs/ui@1.2.0'
 patchedDependencies:
+  '@drawnix/drawnix@0.4.0-0': patches/@drawnix__drawnix@0.4.0-0.patch
   '@xterm/xterm@6.1.0-beta.303': patches/@xterm__xterm@6.1.0-beta.303.patch
+
+# Published Drawnix 0.4.0-0 omits these external runtime imports.
+# Keep its Slate isolated from wangEditor, which requires Slate 0.72.
+packageExtensions:
+  '@drawnix/drawnix@0.4.0-0':
+    dependencies:
+      '@plait-board/react-board': 0.4.0-0
+      '@plait/common': 0.89.2
+      '@plait/core': 0.89.2
+      '@plait/draw': 0.89.2
+      '@plait/mind': 0.89.2
+      '@plait/text-plugins': 0.89.2
+      classnames: 2.5.1
+      laser-pen: 1.0.1
+      lodash: 4.17.21
+      slate: 0.116.0
+      slate-react: 0.116.0
+      slate-dom: 0.116.0
+  '@plait-board/react-board@0.4.0-0':
+    dependencies:
+      '@plait-board/react-text': 0.4.0-0
+      roughjs: 4.6.6
+      slate: 0.116.0
+      slate-react: 0.116.0
+      slate-dom: 0.116.0
+  'slate-dom@0.116.0':
+    dependencies:
+      slate: 0.116.0
+  'slate-history@0.115.0':
+    dependencies:
+      slate: 0.116.0

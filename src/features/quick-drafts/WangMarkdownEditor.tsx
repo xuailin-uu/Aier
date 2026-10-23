@@ -1,5 +1,6 @@
 import {
   Boot,
+  DomEditor,
   type IDomEditor,
   type IEditorConfig,
   type IToolbarConfig,
@@ -358,7 +359,17 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
       if (updateTimerRef.current !== null) window.clearTimeout(updateTimerRef.current);
       const currentEditor = editorRef.current;
       editorRef.current = null;
-      if (currentEditor && !currentEditor.isDestroyed) currentEditor.destroy();
+      if (currentEditor && !currentEditor.isDestroyed) {
+        // wangEditor 5.1.23 removes the selectionchange listener on destroy,
+        // but leaves its 100 ms debounce queued. Rapid document switches would
+        // then read an already destroyed editor. Keep this version-specific
+        // workaround here until upstream exposes/cancels the pending callback.
+        const pending: unknown = Reflect.get(DomEditor.getTextarea(currentEditor), "onDOMSelectionChange");
+        if (typeof pending === "function" && "cancel" in pending && typeof pending.cancel === "function") {
+          pending.cancel();
+        }
+        currentEditor.destroy();
+      }
     }, [flush]);
 
     const toolbarConfig = useMemo<Partial<IToolbarConfig>>(() => ({}), []);
