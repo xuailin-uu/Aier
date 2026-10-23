@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::error::{AppErrorDto, AppResult};
+use crate::modules::quick_drafts::domain::QuickDraftEncoding;
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
@@ -37,6 +38,8 @@ pub struct CloudDocumentMeta {
     pub base_revision: Option<String>,
     pub content_hash: String,
     pub content_bytes: u32,
+    #[serde(default = "default_encoding")]
+    pub encoding: QuickDraftEncoding,
     pub pinned: bool,
     pub deleted: bool,
     pub created_at: String,
@@ -66,6 +69,27 @@ pub struct CloudListRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CloudDocumentPage {
     pub entries: Vec<CloudDocumentMeta>,
+    pub next_offset: Option<u32>,
+}
+
+fn default_encoding() -> QuickDraftEncoding {
+    QuickDraftEncoding::Utf8
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudMigrationFailure {
+    pub draft_id: String,
+    pub name: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudMigrationReport {
+    pub imported: u32,
+    pub existing: u32,
+    pub failures: Vec<CloudMigrationFailure>,
     pub next_offset: Option<u32>,
 }
 

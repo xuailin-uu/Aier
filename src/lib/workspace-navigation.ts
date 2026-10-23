@@ -44,7 +44,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
     label: "文件",
     icon: FolderSearch2,
     children: [
-      { label: "快速草稿", path: "/files/drafts", icon: FileText },
+      { label: "云文档", path: "/files/drafts", icon: FileText },
       { label: "文件管理", path: "/files/explorer", icon: FolderSearch2 },
     ],
   },

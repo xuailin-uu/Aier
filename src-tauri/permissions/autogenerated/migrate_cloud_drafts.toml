@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-migrate-cloud-drafts"
+description = "Enables the migrate_cloud_drafts command without any pre-configured scope."
+commands.allow = ["migrate_cloud_drafts"]
+
+[[permission]]
+identifier = "deny-migrate-cloud-drafts"
+description = "Denies the migrate_cloud_drafts command without any pre-configured scope."
+commands.deny = ["migrate_cloud_drafts"]

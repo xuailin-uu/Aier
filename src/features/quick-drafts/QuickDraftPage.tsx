@@ -83,7 +83,7 @@ function replaceDraft(list: QuickDraft[], next: QuickDraft): QuickDraft[] {
   return found ? list.map((draft) => draft.id === next.id ? next : draft) : [next, ...list];
 }
 
-export function QuickDraftPage() {
+export function QuickDraftPage({ registerFlush }: { registerFlush?: (flush: (() => Promise<void>) | null) => void } = {}) {
   const location = useLocation();
   const codeEditorRef = useRef<TextCodeEditorHandle>(null);
   const markdownEditorRef = useRef<WangMarkdownEditorHandle>(null);
@@ -92,6 +92,7 @@ export function QuickDraftPage() {
   const renameFromContextMenuRef = useRef(false);
   const autosaveTimerRef = useRef<number | null>(null);
   const latestDraftRef = useRef<QuickDraft | null>(null);
+  const writesRef = useRef(new Set<Promise<QuickDraft>>());
   const [drafts, setDrafts] = useState<QuickDraft[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -182,17 +183,24 @@ export function QuickDraftPage() {
 
   const persistDraft = useCallback(async (draft: QuickDraft | null) => {
     if (!draft) return null;
+    if (writesRef.current.size >= 4) {
+      setAutosaveState("error");
+      toast.error("草稿保存繁忙，请稍后重试", { className: severeToastClassName });
+      return null;
+    }
     if (autosaveTimerRef.current !== null) {
       window.clearTimeout(autosaveTimerRef.current);
       autosaveTimerRef.current = null;
     }
     setAutosaveState("saving");
     try {
-      const persisted = await quickDraftCommandData(commands.updateQuickDraft({
+      const write = quickDraftCommandData(commands.updateQuickDraft({
         draftId: draft.id,
         name: draft.name,
         content: draft.content,
       }));
+      writesRef.current.add(write);
+      const persisted = await write.finally(() => writesRef.current.delete(write));
       setDrafts((current) => current.map((candidate) => {
         if (candidate.id !== persisted.id) return candidate;
         return candidate.name === persisted.name && candidate.content === persisted.content
@@ -214,6 +222,17 @@ export function QuickDraftPage() {
       return null;
     }
   }, []);
+
+  useEffect(() => {
+    registerFlush?.(async () => {
+      markdownEditorRef.current?.flush();
+      if (autosaveTimerRef.current !== null) { window.clearTimeout(autosaveTimerRef.current); autosaveTimerRef.current = null; }
+      await Promise.allSettled([...writesRef.current]);
+      const latest = latestDraftRef.current;
+      if (latest && !await persistDraft(latest)) throw new Error("旧草稿恢复内容保存失败");
+    });
+    return () => registerFlush?.(null);
+  }, [persistDraft, registerFlush]);
 
   const scheduleAutosave = useCallback((draft: QuickDraft) => {
     if (autosaveTimerRef.current !== null) window.clearTimeout(autosaveTimerRef.current);

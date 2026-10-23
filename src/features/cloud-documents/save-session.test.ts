@@ -3,7 +3,7 @@ import type { CloudDocument, SaveCloudDocumentRequest } from "../../lib/ipc/bind
 import { DocumentSaveSession } from "./save-session";
 
 const document: CloudDocument = {
-  meta: { schemaVersion: 1, id: "document", parentId: null, name: "unknown.custom", kind: "text", revision: "revision-0", baseRevision: null, contentHash: "hash", contentBytes: 0, pinned: false, deleted: false, createdAt: "now", updatedAt: "now" },
+  meta: { schemaVersion: 1, id: "document", parentId: null, name: "unknown.custom", kind: "text", revision: "revision-0", baseRevision: null, contentHash: "hash", contentBytes: 0, encoding: "utf8", pinned: false, deleted: false, createdAt: "now", updatedAt: "now" },
   content: "", waitingForSync: false,
 };
 const saved = (request: SaveCloudDocumentRequest, revision: string): CloudDocument => ({ ...document, content: request.content, meta: { ...document.meta, revision } });

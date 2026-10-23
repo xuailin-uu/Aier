@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, FilePlus2, FileText, Folder, FolderOpen, FolderPlus, RefreshCw, Save, Search, Trash2, Undo2 } from "lucide-react";
@@ -10,12 +10,19 @@ import { ConfirmDialog, ContextMenu, ContextMenuContent, ContextMenuItem, Contex
 import { commands, type CloudDocument, type CloudDocumentKind, type CloudDocumentMeta } from "../../lib/ipc/bindings";
 import { cloudData, cloudErrorMessage, CloudDocumentError } from "./ipc";
 import { DocumentSaveSession } from "./save-session";
+import type { WangMarkdownEditorHandle } from "../quick-drafts/markdown";
 import "./cloud-documents.css";
 
 type NameAction = { type: "create"; kind: CloudDocumentKind } | { type: "rename"; target: CloudDocumentMeta };
 const labels = { saved: "已保存到本地", dirty: "有未保存修改", saving: "正在保存到本地…", error: "保存失败，修改仍保留" };
+const MarkdownEditor = lazy(() => import("../quick-drafts/markdown").then(({ WangMarkdownEditor, MarkdownContextMenu }) => ({
+  default: function CloudMarkdown(props: React.ComponentProps<typeof WangMarkdownEditor> & { editorRef: React.RefObject<WangMarkdownEditorHandle | null> }) {
+    const { editorRef, ...editorProps } = props;
+    return <MarkdownContextMenu editorRef={editorRef}><WangMarkdownEditor {...editorProps} ref={editorRef} /></MarkdownContextMenu>;
+  },
+})));
 
-/** Local library slice. Markdown/board/sheet dispatch is added in subsequent stages. */
+/** Single active editor; the shared save session owns the durable revision. */
 export function CloudDocumentPage() {
   const [folder, setFolder] = useState<CloudDocumentMeta | null>(null);
   const [search, setSearch] = useState("");
@@ -25,6 +32,7 @@ export function CloudDocumentPage() {
   const [session, setSession] = useState<DocumentSaveSession | null>(null);
   const [generation, setGeneration] = useState(0);
   const sessionRef = useRef<DocumentSaveSession | null>(null);
+  const markdownRef = useRef<WangMarkdownEditorHandle | null>(null);
   const [, renderStatus] = useState(0);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -56,9 +64,13 @@ export function CloudDocumentPage() {
   const notifyError = (error: unknown) => toast.error(cloudErrorMessage(error), { className: severeToastClassName });
   const flush = useCallback(async () => {
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+    const current = sessionRef.current;
+    if (current?.document.meta.kind === "markdown" && markdownRef.current && !current.document.waitingForSync) {
+      current.update(markdownRef.current.flush());
+    }
     await sessionRef.current?.flush();
   }, []);
-  useProtectWorkspace("/files/drafts", () => sessionRef.current?.dirty ? {
+  useProtectWorkspace("/files/drafts", () => sessionRef.current && (sessionRef.current.dirty || (sessionRef.current.document.meta.kind === "markdown" && !sessionRef.current.document.waitingForSync && markdownRef.current?.hasPendingChanges())) ? {
     description: `${sessionRef.current.document.meta.name} 有未保存修改`,
     save: flush,
     discard: () => { sessionRef.current = null; setSession(null); },
@@ -77,6 +89,7 @@ export function CloudDocumentPage() {
     sessionRef.current = next; setSession(next); setGeneration((value) => value + 1); setMetrics(null);
   };
   const update = (content: string) => {
+    if (!mounted.current || sessionRef.current !== session) return;
     sessionRef.current?.update(content);
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => { timer.current = null; void flush().catch(notifyError); }, 350);
@@ -85,7 +98,7 @@ export function CloudDocumentPage() {
     if (meta.kind === "folder") { setFolder(meta); setOffset(0); setSearch(""); return; }
     activate(await cloudData(commands.readCloudDocument(meta.id)));
   });
-  const beginCreate = (kind: CloudDocumentKind) => { setName(kind === "folder" ? "新建文件夹" : "新建文档.txt"); setNameAction({ type: "create", kind }); };
+  const beginCreate = (kind: CloudDocumentKind) => { setName(kind === "folder" ? "新建文件夹" : kind === "markdown" ? "新建文档.md" : "新建文档.txt"); setNameAction({ type: "create", kind }); };
   const refresh = async () => { await list.refetch({ throwOnError: true }); };
   const submitName = () => run(async () => {
     if (!nameAction) return;
@@ -109,12 +122,13 @@ export function CloudDocumentPage() {
     <DropdownMenuTrigger asChild><button className="icon-button cloud-documents__primary" title="新建" aria-label="新建" disabled={busy || trash}><FilePlus2 size={16} /></button></DropdownMenuTrigger>
     <DropdownMenuContent align="end">
       <DropdownMenuItem onSelect={() => beginCreate("folder")}><FolderPlus size={15} />新建文件夹</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => beginCreate("markdown")}><FileText size={15} />Markdown</DropdownMenuItem>
       <DropdownMenuItem onSelect={() => beginCreate("text")}><FileText size={15} />普通文本（任意扩展名）</DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>;
   return <section className="cloud-documents" aria-label="云文档">
     {statusTargets && session && createPortal(<span role="status">{session.document.waitingForSync ? "等待同步文件到齐，当前版本只读" : labels[session.state]}</span>, statusTargets.left)}
-    {statusTargets && session && metrics && createPortal(<span>行 {metrics.row}，列 {metrics.column} · {metrics.length} 字符 · UTF-8</span>, statusTargets.right)}
+    {statusTargets && session && metrics && session.document.meta.kind === "text" && createPortal(<span>行 {metrics.row}，列 {metrics.column} · {metrics.length} 字符 · {session.document.meta.encoding}</span>, statusTargets.right)}
     <ResizablePanelGroup orientation="horizontal">
       <ResizablePanel defaultSize="19rem" minSize="14rem" maxSize="32rem">
         <aside className="cloud-documents__sidebar">
@@ -144,7 +158,7 @@ export function CloudDocumentPage() {
       <ResizableHandle withHandle />
       <ResizablePanel minSize="18rem"><div className="cloud-documents__workspace">
         {session ? <><header><strong>{session.document.meta.name}</strong><button className="icon-button cloud-documents__primary" title="保存（Ctrl+S）" aria-label="保存" disabled={busy || session.document.waitingForSync} onClick={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })}><Save size={16} /></button></header>
-          <TextCodeEditor key={generation} ariaLabel={`${session.document.meta.name} 文本编辑器`} fileName={session.document.meta.name} initialValue={session.document.content} onChange={update} onMetricsChange={setMetrics} onSave={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })} readOnly={session.document.waitingForSync || session.document.meta.deleted || busy} maxLength={2 * 1024 * 1024} />
+          {session.document.meta.kind === "markdown" ? <Suspense fallback={<p>正在加载 Markdown…</p>}><MarkdownEditor key={generation} editorRef={markdownRef} value={session.content} onChange={update} onSave={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })} disabled={session.document.waitingForSync || session.document.meta.deleted || busy} /></Suspense> : <TextCodeEditor key={generation} ariaLabel={`${session.document.meta.name} 文本编辑器`} fileName={session.document.meta.name} initialValue={session.document.content} onChange={update} onMetricsChange={setMetrics} onSave={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })} readOnly={session.document.waitingForSync || session.document.meta.deleted || busy} maxLength={2 * 1024 * 1024} />}
         </> : <div className="cloud-documents__empty"><FileText size={32} /><p>选择文档，或新建一个文档</p>{newMenu}</div>}
       </div></ResizablePanel>
     </ResizablePanelGroup>

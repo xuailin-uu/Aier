@@ -939,6 +939,12 @@
           "markdownDescription": "Enables the load_database_table_schema command without any pre-configured scope."
         },
         {
+          "description": "Enables the migrate_cloud_drafts command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-migrate-cloud-drafts",
+          "markdownDescription": "Enables the migrate_cloud_drafts command without any pre-configured scope."
+        },
+        {
           "description": "Enables the move_ai_chat_conversation command without any pre-configured scope.",
           "type": "string",
           "const": "allow-move-ai-chat-conversation",
@@ -2527,6 +2533,12 @@
           "type": "string",
           "const": "deny-load-database-table-schema",
           "markdownDescription": "Denies the load_database_table_schema command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the migrate_cloud_drafts command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-migrate-cloud-drafts",
+          "markdownDescription": "Denies the migrate_cloud_drafts command without any pre-configured scope."
         },
         {
           "description": "Denies the move_ai_chat_conversation command without any pre-configured scope.",

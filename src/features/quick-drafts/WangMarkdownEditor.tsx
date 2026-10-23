@@ -48,6 +48,7 @@ type InsertImage = (url: string, alt?: string, href?: string) => void;
 export type WangMarkdownEditorHandle = {
   deleteSelection: () => void;
   flush: () => string;
+  hasPendingChanges: () => boolean;
   focus: () => void;
   insertText: (text: string) => void;
   redo: () => void;
@@ -62,6 +63,8 @@ export type WangMarkdownEditorProps = {
   maxLength?: number;
   onChange: (markdown: string) => void;
   onSave?: () => void;
+  /** Optional library-owned attachment writer; quick drafts keep data URLs. */
+  uploadImage?: (file: File) => Promise<string>;
   placeholder?: string;
   value: string;
 };
@@ -86,6 +89,7 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
     maxLength = defaultMaxLength,
     onChange,
     onSave,
+    uploadImage,
     placeholder = "输入 Markdown 内容…",
     value,
   }, ref) {
@@ -96,6 +100,8 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
     const outlineRef = useRef<HTMLElement>(null);
     const onChangeRef = useRef(onChange);
     const onSaveRef = useRef(onSave);
+    const uploadImageRef = useRef(uploadImage);
+    uploadImageRef.current = uploadImage;
     const valueRef = useRef(value);
     const lastEmittedMarkdownRef = useRef<string | null>(null);
     const pendingHtmlRef = useRef<string | null>(null);
@@ -141,6 +147,7 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
         editorRef.current?.deleteFragment();
       },
       flush,
+      hasPendingChanges: () => pendingHtmlRef.current !== null,
       focus: () => editorRef.current?.focus(),
       insertText: (text) => {
         editorRef.current?.focus();
@@ -387,13 +394,13 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
           allowedFileTypes: ["image/*"],
           async customUpload(file: File, insertImage: InsertImage) {
             const estimatedDataUrlLength = Math.ceil(file.size / 3) * 4 + file.type.length + 16;
-            if (estimatedDataUrlLength + valueRef.current.length > maxLength) {
+            if (!uploadImageRef.current && estimatedDataUrlLength + valueRef.current.length > maxLength) {
               toast.error("图片过大，插入后将超过内容上限");
               return;
             }
             try {
-              const dataUrl = await fileAsDataUrl(file);
-              insertImage(dataUrl, file.name, "");
+              const dataUrl = await (uploadImageRef.current?.(file) ?? fileAsDataUrl(file));
+              if (editorRef.current && !editorRef.current.isDestroyed) insertImage(dataUrl, file.name, "");
             } catch (error) {
               toast.error(error instanceof Error ? error.message : "无法读取图片");
             }

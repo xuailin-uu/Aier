@@ -50,6 +50,21 @@ impl QuickDraftRepository {
         draft_from_row(&row)
     }
 
+    pub async fn migration_batch(&self, offset: u32) -> AppResult<Vec<QuickDraft>> {
+        if offset > 10_000 {
+            return Err(AppErrorDto::new(
+                "cloud_document.library_limit",
+                "旧草稿数量超过迁移上限",
+            ));
+        }
+        let rows = sqlx::query(
+            "SELECT id, name, content, file_path, encoding, file_dirty, created_at, updated_at, saved_at \
+             FROM quick_drafts ORDER BY id ASC LIMIT 25 OFFSET ?",
+        ).bind(offset as i64).fetch_all(self.pool()?).await
+            .app_error("quick_draft.storage_read_failed", "无法读取待迁移草稿")?;
+        rows.iter().map(draft_from_row).collect()
+    }
+
     pub async fn create_empty(&self) -> AppResult<QuickDraft> {
         let next_index: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(CAST(SUBSTR(name, 5, LENGTH(name) - 8) AS INTEGER)), 0) + 1 \

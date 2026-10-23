@@ -171,6 +171,7 @@ fn main() {
         "create_cloud_document",
         "save_cloud_document",
         "change_cloud_document",
+        "migrate_cloud_drafts",
         "create_quick_draft",
         "update_quick_draft",
         "delete_quick_draft",

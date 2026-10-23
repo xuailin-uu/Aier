@@ -14,16 +14,18 @@ const cacheDir = await mkdtemp(join(tmpdir(), "cloud-library-probe-"));
 const harness = `
 import React from 'react'; import {createRoot} from 'react-dom/client';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
+import {MemoryRouter} from 'react-router-dom';
 import {mockIPC} from '@tauri-apps/api/mocks';
 import {WorkspaceProtectionProvider,useWorkspaceProtection} from '/src/components/shell/WorkspaceProtection.tsx';
-import {CloudDocumentPage} from '/src/features/cloud-documents/index.ts';
+import {CloudDocumentsEntry} from '/src/features/cloud-documents/index.ts';
 import {createLibraryMock} from '/src/features/cloud-documents/library-mock.ts';
 import {Toaster} from 'sonner';
 import '/src/styles/tokens.css'; import '/src/styles/app.css';
 window.libraryMock=createLibraryMock();
+if(new URLSearchParams(location.search).has('migrationError'))window.libraryMock.failMigration();
 mockIPC((command,args)=>window.libraryMock.invoke(command,args));
 function ExitProbe(){const guard=useWorkspaceProtection();return React.createElement('button',{id:'exit-probe',onClick:()=>guard.request(['/files/drafts'],()=>{window.didExit=true;})},'exit')}
-createRoot(document.getElementById('root')).render(React.createElement(QueryClientProvider,{client:new QueryClient()},React.createElement(WorkspaceProtectionProvider,null,React.createElement(ExitProbe),React.createElement(CloudDocumentPage),React.createElement(Toaster))));
+createRoot(document.getElementById('root')).render(React.createElement(QueryClientProvider,{client:new QueryClient()},React.createElement(WorkspaceProtectionProvider,null,React.createElement(ExitProbe),React.createElement(MemoryRouter,null,React.createElement(CloudDocumentsEntry)),React.createElement(Toaster))));
 `;
 const server = await createServer({ root, cacheDir, server: { port: 1423, host: "127.0.0.1", strictPort: true }, plugins: [{
   name: "cloud-library-probe",
@@ -79,7 +81,30 @@ try {
   await page.locator("#exit-probe").click();
   await page.waitForFunction(() => window.didExit === true);
   assert.equal(await page.evaluate(() => [...window.libraryMock.documents.values()][0].content), "退出前最后修改");
+  await page.getByRole("button", { name: "新建", exact: true }).first().click();
+  await page.getByRole("menuitem", { name: "Markdown", exact: true }).click();
+  await page.getByRole("textbox", { name: "名称", exact: true }).fill("验证.md");
+  await page.getByRole("alertdialog").getByRole("button", { name: "保存", exact: true }).click();
+  const markdown = page.locator('[data-slate-editor]');
+  await markdown.waitFor();
+  await markdown.click();
+  await page.keyboard.insertText("Markdown 待转换内容");
+  await page.evaluate(() => { window.didExit = false; document.querySelector('#exit-probe').click(); });
+  await page.waitForFunction(() => window.didExit === true);
+  assert.match(await page.evaluate(() => [...window.libraryMock.documents.values()].find(value => value.meta.name === '验证.md').content), /Markdown 待转换内容/);
+  await page.getByRole("button", { name: "任意.custom", exact: true }).click();
+  assert.match(await page.locator(".cm-content").innerText(), /退出前最后修改/);
+  await page.getByRole("button", { name: "验证.md", exact: true }).click();
+  assert.match(await markdown.innerText(), /Markdown 待转换内容/);
+  console.log("PASS Markdown immediate close flush and A/B switch preserve both buffers");
+  await page.goto("http://127.0.0.1:1423/library-probe?migrationError=1");
+  await page.getByText("模拟旧草稿迁移失败", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "打开旧草稿", exact: true }).click();
+  await page.getByRole("region", { name: "快速草稿", exact: true }).waitFor();
+  await page.getByRole("button", { name: "返回云文档", exact: true }).click();
+  await page.getByText("模拟旧草稿迁移失败", { exact: true }).waitFor();
+  console.log("PASS failed legacy migration keeps recovery entry accessible");
   assert.deepEqual(errors, []);
   console.log("PASS workspace close waits for flush; no page errors");
-  console.log(JSON.stringify({ passed: 4, failed: 0, environment: "isolated typed IPC fixture; Rust filesystem tests separate" }));
+  console.log(JSON.stringify({ passed: 6, failed: 0, environment: "isolated typed IPC fixture; Rust filesystem tests separate" }));
 } finally { await browser?.close(); await server.close(); await rm(cacheDir, { recursive: true, force: true }); }

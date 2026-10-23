@@ -58,6 +58,52 @@ fn text_roundtrip_and_restart_preserve_unicode_and_line_endings() {
 }
 
 #[test]
+fn legacy_migration_is_idempotent_and_never_touches_external_file() {
+    use crate::modules::quick_drafts::domain::{QuickDraftFileState, QuickDraftLineEnding};
+    let (directory, mut store) = library();
+    let source = directory.path().join("source.md");
+    fs::write(&source, "external version").expect("fixture");
+    let draft = QuickDraft {
+        id: "old-draft-id".into(),
+        name: "笔记.md".into(),
+        content: "# 未保存的恢复内容\r\n".into(),
+        file_path: Some(source.to_string_lossy().into_owned()),
+        encoding: QuickDraftEncoding::Utf16Be,
+        file_state: QuickDraftFileState::Dirty,
+        line_ending: QuickDraftLineEnding::CrLf,
+        created_at: "created".into(),
+        updated_at: "updated".into(),
+        saved_at: None,
+    };
+    store.interrupt_before_publish = true;
+    assert!(store.migrate_draft(&draft).is_err());
+    assert!(store.catalog().expect("catalog").is_empty());
+    store.interrupt_before_publish = false;
+    assert!(store.migrate_draft(&draft).expect("retry"));
+    assert!(!store.migrate_draft(&draft).expect("idempotent retry"));
+    let entries = store.catalog().expect("catalog");
+    assert_eq!(entries.len(), 1);
+    let migrated = store.read(&entries[0].id).expect("read");
+    assert_eq!(migrated.content, draft.content);
+    assert_eq!(migrated.meta.encoding, QuickDraftEncoding::Utf16Be);
+    assert_eq!(migrated.meta.kind, CloudDocumentKind::Markdown);
+    let edited = save(&store, &migrated, "new edits").expect("edit migrated");
+    assert!(
+        !store
+            .migrate_draft(&draft)
+            .expect("must not overwrite edits")
+    );
+    assert_eq!(
+        store.read(&edited.meta.id).expect("read").content,
+        "new edits"
+    );
+    assert_eq!(
+        fs::read_to_string(source).expect("source"),
+        "external version"
+    );
+}
+
+#[test]
 fn stale_write_is_rejected_without_overwriting_new_revision() {
     let (_directory, store) = library();
     let initial = create(&store, "README", CloudDocumentKind::Text, None);

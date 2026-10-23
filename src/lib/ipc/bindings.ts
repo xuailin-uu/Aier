@@ -260,6 +260,7 @@ export const commands = {
 	createCloudDocument: (request: CreateCloudDocumentRequest) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("create_cloud_document", { request })),
 	saveCloudDocument: (request: SaveCloudDocumentRequest) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("save_cloud_document", { request })),
 	changeCloudDocument: (request: ChangeCloudDocumentRequest) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("change_cloud_document", { request })),
+	migrateCloudDrafts: (offset: number) => typedError<CloudMigrationReport, AppErrorDto>(__TAURI_INVOKE("migrate_cloud_drafts", { offset })),
 	createQuickDraft: () => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("create_quick_draft")),
 	updateQuickDraft: (request: UpdateQuickDraftRequest) => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("update_quick_draft", { request })),
 	deleteQuickDraft: (request: QuickDraftIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_quick_draft", { request })),
@@ -749,6 +750,7 @@ export type CloudDocumentMeta = {
 	baseRevision: string | null,
 	contentHash: string,
 	contentBytes: number,
+	encoding?: QuickDraftEncoding,
 	pinned: boolean,
 	deleted: boolean,
 	createdAt: string,
@@ -770,6 +772,19 @@ export type CloudListRequest = {
 	search: string,
 	deleted: boolean,
 	offset: number,
+};
+
+export type CloudMigrationFailure = {
+	draftId: string,
+	name: string,
+	message: string,
+};
+
+export type CloudMigrationReport = {
+	imported: number,
+	existing: number,
+	failures: CloudMigrationFailure[],
+	nextOffset: number | null,
 };
 
 export type CommandBlock = {

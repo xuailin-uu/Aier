@@ -53,3 +53,20 @@ pub async fn change_cloud_document(
 ) -> AppResult<CloudDocument> {
     state.cloud_documents.change(request).await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn migrate_cloud_drafts(
+    state: State<'_, AppState>,
+    offset: u32,
+) -> AppResult<CloudMigrationReport> {
+    state
+        .cloud_documents
+        .migrate(
+            crate::infrastructure::quick_draft_repository::QuickDraftRepository::from_persistence(
+                &state.persistence,
+            ),
+            offset,
+        )
+        .await
+}

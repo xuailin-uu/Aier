@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::AppResult;
 use crate::modules::cloud_documents::domain::*;
+use crate::modules::quick_drafts::domain::{QuickDraft, QuickDraftEncoding};
 
 const MAX_MANIFEST_BYTES: usize = 8 * 1024;
 const MAX_FILES: usize = 200_000;
@@ -214,12 +215,77 @@ impl CloudDocumentFiles {
             base_revision: None,
             content_hash: hash(b""),
             content_bytes: 0,
+            encoding: QuickDraftEncoding::Utf8,
             pinned: false,
             deleted: false,
             created_at: now.clone(),
             updated_at: now,
         };
         self.publish(meta, "")
+    }
+
+    /// The deterministic target is the migration journal: a published head
+    /// means the entire original payload was committed. Never rewrite it on retry.
+    pub fn migrate_draft(&self, draft: &QuickDraft) -> AppResult<bool> {
+        self.check()?;
+        let digest = Sha256::digest(format!("cloud-legacy-v1:{}:{}", self.library.id, draft.id));
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        let id = uuid::Uuid::from_bytes(bytes).to_string();
+        let pointer = self.root.join("documents").join(&id).join("meta.json");
+        if pointer.try_exists().map_err(io_error)? {
+            let existing = self.read(&id)?;
+            if existing.waiting_for_sync {
+                return Err(cloud_error(
+                    "incomplete_revision",
+                    "迁移目标尚未完整，请稍后重试",
+                ));
+            }
+            return Ok(false);
+        }
+        validate_name(&draft.name)?;
+        let catalog = self.catalog()?;
+        if catalog.len() >= MAX_ENTITIES {
+            return Err(cloud_error("library_limit", "文档库数量已达上限"));
+        }
+        let kind = if draft.name.to_ascii_lowercase().ends_with(".md")
+            || draft.name.to_ascii_lowercase().ends_with(".markdown")
+        {
+            CloudDocumentKind::Markdown
+        } else {
+            CloudDocumentKind::Text
+        };
+        validate_content(kind, &draft.content)?;
+        // A colliding old name is kept readable in the fallback, not silently renamed.
+        check_name_collision(&catalog, None, None, &draft.name)?;
+        let meta = CloudDocumentMeta {
+            schema_version: SCHEMA_VERSION,
+            id: id.clone(),
+            parent_id: None,
+            name: draft.name.clone(),
+            kind,
+            revision: uuid::Uuid::new_v4().to_string(),
+            base_revision: None,
+            content_hash: hash(draft.content.as_bytes()),
+            content_bytes: draft.content.len() as u32,
+            encoding: draft.encoding,
+            pinned: false,
+            deleted: false,
+            created_at: draft.created_at.clone(),
+            updated_at: draft.updated_at.clone(),
+        };
+        self.publish(meta, &draft.content)?;
+        let verified = self.read(&id)?;
+        if verified.content != draft.content
+            || verified.meta.encoding != draft.encoding
+            || verified.waiting_for_sync
+        {
+            return Err(cloud_error(
+                "migration_verification",
+                "迁移内容读回校验失败，旧草稿仍然保留",
+            ));
+        }
+        Ok(true)
     }
 
     pub fn save(&self, request: SaveCloudDocumentRequest) -> AppResult<CloudDocument> {

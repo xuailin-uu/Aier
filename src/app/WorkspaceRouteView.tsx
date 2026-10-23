@@ -31,8 +31,8 @@ const FileManagerPage = lazy(() =>
 );
 
 const QuickDraftPage = lazy(() =>
-  import("../features/quick-drafts").then((module) => ({
-    default: module.QuickDraftPage,
+  import("../features/cloud-documents").then((module) => ({
+    default: module.CloudDocumentsEntry,
   })),
 );
 
@@ -94,7 +94,7 @@ export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: Wor
       );
     case "/files/drafts":
       return (
-        <Suspense fallback={<div className="route-loading">正在恢复快速草稿…</div>}>
+        <Suspense fallback={<div className="route-loading">正在加载云文档…</div>}>
           <QuickDraftPage />
         </Suspense>
       );

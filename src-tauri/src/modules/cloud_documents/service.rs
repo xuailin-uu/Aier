@@ -20,6 +20,7 @@ pub struct CloudDocumentService {
     gate: Arc<Semaphore>,
     blocking_slots: Arc<Semaphore>,
     list_gate: Arc<Semaphore>,
+    migration_gate: Arc<Semaphore>,
     repository: Arc<OnceCell<CloudDocumentRepository>>,
     tasks: TaskRegistry,
     tracker: TaskTracker,
@@ -54,6 +55,7 @@ impl CloudDocumentService {
             gate: Arc::new(Semaphore::new(1)),
             blocking_slots,
             list_gate: Arc::new(Semaphore::new(1)),
+            migration_gate: Arc::new(Semaphore::new(1)),
             repository: Arc::new(OnceCell::new()),
             tasks,
             tracker: TaskTracker::new(),
@@ -209,6 +211,41 @@ impl CloudDocumentService {
         self.run(None, move |files| files.change(request)).await
     }
 
+    pub async fn migrate(
+        &self,
+        repository: crate::infrastructure::quick_draft_repository::QuickDraftRepository,
+        offset: u32,
+    ) -> AppResult<CloudMigrationReport> {
+        let _migration = self
+            .migration_gate
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| cloud_error("busy", "旧草稿迁移正在进行，请稍后重试").retryable())?;
+        let drafts = repository.migration_batch(offset).await?;
+        self.run(None, move |files| {
+            let next_offset = (drafts.len() == 25).then_some(offset + 25);
+            let mut report = CloudMigrationReport {
+                imported: 0,
+                existing: 0,
+                failures: Vec::new(),
+                next_offset,
+            };
+            for draft in drafts {
+                match files.migrate_draft(&draft) {
+                    Ok(true) => report.imported += 1,
+                    Ok(false) => report.existing += 1,
+                    Err(error) => report.failures.push(CloudMigrationFailure {
+                        draft_id: draft.id,
+                        name: draft.name,
+                        message: error.message,
+                    }),
+                }
+            }
+            Ok(report)
+        })
+        .await
+    }
+
     #[cfg(feature = "desktop")]
     pub async fn choose_library(&self) -> AppResult<Option<CloudLibrary>> {
         use tauri_plugin_dialog::DialogExt;
@@ -256,6 +293,7 @@ impl CloudDocumentService {
         self.shutdown.cancel();
         self.gate.close();
         self.list_gate.close();
+        self.migration_gate.close();
         self.tracker.close();
     }
     pub async fn wait_for_shutdown(&self) {
@@ -296,6 +334,79 @@ fn read_location(path: &Path) -> AppResult<Option<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn migration_reads_sqlite_recovery_and_retains_original_records() {
+        use crate::infrastructure::{
+            database::Persistence, protection::TestDataProtector,
+            quick_draft_repository::QuickDraftRepository,
+        };
+        use crate::modules::quick_drafts::domain::{QuickDraftEncoding, ValidatedQuickDraftInput};
+        let directory = tempfile::tempdir().expect("fixture");
+        let persistence = Persistence::for_test(
+            &directory.path().join("legacy.sqlite"),
+            Arc::new(TestDataProtector),
+        )
+        .await;
+        let repository = QuickDraftRepository::from_persistence(&persistence);
+        let old = repository
+            .create_from_file(
+                "migration.md".into(),
+                "disk version".into(),
+                "C:\\untouched\\source.md".into(),
+                QuickDraftEncoding::Utf16Le,
+            )
+            .await
+            .expect("legacy fixture");
+        repository
+            .update(&ValidatedQuickDraftInput {
+                id: old.id.clone(),
+                name: old.name.clone(),
+                content: "# recovery content\r\n".into(),
+            })
+            .await
+            .expect("unsaved recovery");
+        let service = CloudDocumentService::new(
+            directory.path(),
+            Arc::new(Semaphore::new(4)),
+            TaskRegistry::default(),
+        );
+        let first = service
+            .migrate(repository.clone(), 0)
+            .await
+            .expect("migrate");
+        assert_eq!(first.imported, 1);
+        assert!(first.failures.is_empty());
+        let second = service.migrate(repository.clone(), 0).await.expect("retry");
+        assert_eq!(second.existing, 1);
+        let page = service
+            .list(CloudListRequest {
+                parent_id: None,
+                search: String::new(),
+                deleted: false,
+                offset: 0,
+            })
+            .await
+            .expect("list");
+        assert_eq!(page.entries.len(), 1);
+        let migrated = service
+            .read(page.entries[0].id.clone())
+            .await
+            .expect("read");
+        assert_eq!(migrated.content, "# recovery content\r\n");
+        assert_eq!(migrated.meta.encoding, QuickDraftEncoding::Utf16Le);
+        assert_eq!(
+            repository
+                .get(&old.id)
+                .await
+                .expect("original retained")
+                .content,
+            migrated.content
+        );
+        service.shutdown();
+        service.wait_for_shutdown().await;
+        persistence.close().await;
+    }
     #[tokio::test]
     async fn service_restarts_and_shutdown_rejects_new_work() {
         let directory = tempfile::tempdir().expect("fixture");
