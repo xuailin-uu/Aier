@@ -35,6 +35,7 @@ import {
   SidebarProvider,
 } from "../ui/Sidebar";
 import { ThemeSwitcher } from "./ThemeSwitcher";
+import { CollapsedNavigationGroup } from "./CollapsedNavigationGroup";
 
 const HorizontalNavigation = lazy(() =>
   import("./HorizontalNavigation").then((module) => ({
@@ -75,12 +76,6 @@ function VerticalNavigation({ onOpenSettings }: { onOpenSettings: () => void }) 
   });
 
   const toggleGroup = (groupId: string) => {
-    if (sidebarCollapsed) {
-      setSidebarCollapsed(false);
-      setExpandedGroups((current) => ({ ...current, [groupId]: true }));
-      return;
-    }
-
     setExpandedGroups((current) => ({
       ...current,
       [groupId]: !current[groupId],
@@ -115,6 +110,7 @@ function VerticalNavigation({ onOpenSettings }: { onOpenSettings: () => void }) 
                           >
                             <NavLink
                               to={directPath}
+                              aria-label={group.label}
                               viewTransition
                               onFocus={() =>
                                 void preloadWorkspaceRoute(directPath, queryClient)
@@ -127,6 +123,14 @@ function VerticalNavigation({ onOpenSettings }: { onOpenSettings: () => void }) 
                               {!sidebarCollapsed && <span>{group.label}</span>}
                             </NavLink>
                           </SidebarMenuButton>
+                        </SidebarMenuItem>
+                      );
+                    }
+
+                    if (sidebarCollapsed) {
+                      return (
+                        <SidebarMenuItem key={group.id}>
+                          <CollapsedNavigationGroup group={group} />
                         </SidebarMenuItem>
                       );
                     }

@@ -21,7 +21,7 @@ const storageKey = "developer-toolbox.ui";
 const defaultSettings: PersistedUiSettings = {
   version: 1,
   navigationLayout: "vertical",
-  sidebarCollapsed: false,
+  sidebarCollapsed: true,
   theme: "system",
 };
 
