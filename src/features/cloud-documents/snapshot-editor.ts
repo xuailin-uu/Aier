@@ -10,6 +10,7 @@ export type SnapshotEditorProps = {
   onDirty: () => void;
   onPending?: () => void;
   onSave: () => Promise<void>;
+  onOpen?: () => Promise<void>;
   onError: (error: unknown) => void;
   onStatus: (status: string) => void;
   ref?: React.Ref<SnapshotEditorHandle>;

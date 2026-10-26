@@ -1,0 +1,11 @@
+.cloud-sync-settings fieldset { display: grid; gap: var(--space-4); max-width: 42rem; margin: 0; padding: 0; border: 0; min-width: 0; }
+.cloud-sync-settings label { display: grid; gap: var(--space-2); font-size: var(--text-sm); color: var(--foreground); }
+.cloud-sync-settings__hint { color: var(--muted-foreground); font-size: var(--text-xs); margin: 0; }
+.cloud-sync-settings__auto { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); }
+.cloud-sync-settings__auto > div { display: grid; gap: var(--space-1); }
+.cloud-sync-settings__interval { display: grid; gap: var(--space-2); }
+.cloud-sync-settings__interval [data-slot="select-trigger"] { min-width: 9rem; }
+.cloud-sync-settings__actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+.cloud-sync-settings__actions .el-button > span { display: inline-flex; align-items: center; gap: var(--space-2); }
+.cloud-sync-settings .settings-field-control:hover:not(:disabled) { border-color: var(--muted-foreground); }
+.cloud-sync-settings .settings-field-control:focus-visible { border-color: var(--ring); outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }

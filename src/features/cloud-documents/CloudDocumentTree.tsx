@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
-import { Check, ChevronDown, ChevronRight, FileText, Folder, PencilRuler, Sheet, GripVertical, Minus, Pin } from "lucide-react";
-import { useDraggable, useDroppable } from "@dnd-kit/core";
+import { Check, ChevronDown, ChevronRight, Minus, Pin, MoreHorizontal } from "lucide-react";
+import { useDndContext, useDraggable, useDroppable } from "@dnd-kit/core";
 import { Checkbox } from "radix-ui";
+import { CloudDocumentIcon, documentDisplayName } from "./presentation";
 import { selectionState, type TreeSelection } from "./tree-selection";
-import { ContextMenu, ContextMenuContent, ContextMenuTrigger, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../../components/ui";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, ContextMenu, ContextMenuContent, ContextMenuTrigger, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../../components/ui";
 import type { CloudDocumentMeta, CloudDocumentPage } from "../../lib/ipc/bindings";
 
 type Props = {
@@ -18,15 +19,17 @@ type Props = {
   busy: boolean;
   revealId: string | null;
   onToggle: (meta: CloudDocumentMeta) => void;
+  onTogglePin: (meta: CloudDocumentMeta) => void;
   onOpen: (meta: CloudDocumentMeta) => void;
   onReveal: (id: string) => void;
-  actions: (meta: CloudDocumentMeta) => ReactNode;
+  actions: (meta: CloudDocumentMeta, menu: "context" | "dropdown") => ReactNode;
   folderActions: (meta: CloudDocumentMeta) => ReactNode;
 };
 
 /** Only the current metadata page is retained; offscreen rows have no editor instances. */
-export function CloudDocumentTree({ page, expanded, flat, activeId, busy, revealId, onToggle, onOpen, onReveal, actions, folderActions, batch, selection, onSelect }: Props) {
+export function CloudDocumentTree({ page, expanded, flat, activeId, busy, revealId, onToggle, onTogglePin, onOpen, onReveal, actions, folderActions, batch, selection, onSelect }: Props) {
   const scroll = useRef<HTMLDivElement>(null);
+  const rootDrop = useDroppable({ id: "cloud-root-tree", data: { parentId: null }, disabled: busy });
   const [focused, setFocused] = useState<string | null>(null);
   const rows = page.entries;
   const focusIndex = Math.max(0, rows.findIndex(meta => meta.id === focused));
@@ -43,7 +46,7 @@ export function CloudDocumentTree({ page, expanded, flat, activeId, busy, reveal
     const next = Math.max(0, Math.min(rows.length - 1, index));
     setFocused(rows[next]?.id ?? null); virtual.scrollToIndex(next);
   };
-  return <div className="cloud-documents__tree" ref={scroll} role="tree" aria-label="文档树" tabIndex={0}
+  return <div className="cloud-documents__tree" ref={node => { scroll.current = node; rootDrop.setNodeRef(node); }} data-root-over={rootDrop.isOver} role="tree" aria-label="文档树" tabIndex={0}
     aria-activedescendant={rows[focusIndex] ? `cloud-tree-${rows[focusIndex].id}` : undefined}
     onKeyDown={event => {
       if (busy || (event.target !== event.currentTarget && !(event.target instanceof HTMLElement && event.target.closest(".cloud-documents__row")))) return;
@@ -68,8 +71,8 @@ export function CloudDocumentTree({ page, expanded, flat, activeId, busy, reveal
         return <CloudTreeRow key={meta.id} meta={meta} depth={depth} ancestors={page.ancestors[meta.id] ?? []} path={page.paths[meta.id] ?? meta.name}
           style={{ transform: `translateY(${item.start}px)`, paddingInlineStart: (depth - 1) * 16, minWidth: (depth - 1) * 16 + 220 }}
           focused={focusIndex === item.index} onFocus={() => setFocused(meta.id)} onClick={() => { setFocused(meta.id); scroll.current?.focus(); if (meta.kind === "folder" && !flat) onToggle(meta); else onOpen(meta); }}
-          expanded={expanded.has(meta.id)} active={activeId === meta.id} flat={flat} busy={busy} batch={batch} selection={selection} onSelect={() => onSelect(meta)}
-          actions={actions(meta)} folderActions={meta.kind === "folder" ? folderActions(meta) : null} />;
+          expanded={expanded.has(meta.id)} hasChildren={page.foldersWithChildren.includes(meta.id)} active={activeId === meta.id} flat={flat} busy={busy} batch={batch} selection={selection} onSelect={() => onSelect(meta)} onTogglePin={() => onTogglePin(meta)}
+          actions={actions(meta, "context")} moreActions={actions(meta, "dropdown")} folderActions={meta.kind === "folder" ? folderActions(meta) : null} />;
       })}
     </SidebarMenu>
   </div>;
@@ -78,33 +81,36 @@ export function CloudDocumentTree({ page, expanded, flat, activeId, busy, reveal
 
 type RowProps = {
   meta: CloudDocumentMeta; depth: number; ancestors: string[]; path: string; style: CSSProperties;
-  focused: boolean; onFocus: () => void; onClick: () => void; expanded: boolean; active: boolean; flat: boolean; busy: boolean;
-  batch: boolean; selection: TreeSelection; onSelect: () => void; actions: ReactNode; folderActions: ReactNode;
+  focused: boolean; onFocus: () => void; onClick: () => void; expanded: boolean; hasChildren: boolean; active: boolean; flat: boolean; busy: boolean;
+  batch: boolean; selection: TreeSelection; onSelect: () => void; onTogglePin: () => void; actions: ReactNode; moreActions: ReactNode; folderActions: ReactNode;
 };
-function CloudTreeRow({ meta, depth, ancestors, path, style, focused, onFocus, onClick, expanded, active, flat, busy, batch, selection, onSelect, actions, folderActions }: RowProps) {
+function CloudTreeRow({ meta, depth, ancestors, path, style, focused, onFocus, onClick, expanded, hasChildren, active, flat, busy, batch, selection, onSelect, onTogglePin, actions, moreActions, folderActions }: RowProps) {
+  const { active: activeDrag } = useDndContext();
   const drag = useDraggable({ id: meta.id, data: { meta }, disabled: busy || meta.deleted });
-  const drop = useDroppable({ id: `cloud-folder:${meta.id}`, data: { parentId: meta.id }, disabled: busy || meta.deleted || meta.kind !== "folder" });
+  const drop = useDroppable({ id: `cloud-folder:${meta.id}`, data: { parentId: meta.id }, disabled: busy || meta.deleted || meta.kind !== "folder" || activeDrag?.id === meta.id || ancestors.includes(String(activeDrag?.id)) });
   const checked = selectionState(meta.id, ancestors, selection);
   return <SidebarMenuItem ref={drop.setNodeRef} role="treeitem" id={`cloud-tree-${meta.id}`} aria-label={meta.name} aria-level={depth}
-    aria-expanded={meta.kind === "folder" && !flat ? expanded : undefined} aria-selected={batch ? checked === true : active}
-    className="cloud-documents__tree-row" style={style} data-over={drop.isOver} data-dragging={drag.isDragging}>
+    aria-expanded={meta.kind === "folder" && !flat && hasChildren ? expanded : undefined} aria-selected={batch ? checked === true : active}
+    className="cloud-documents__tree-row" style={style} data-drop-id={`cloud-folder:${meta.id}`} data-over={drop.isOver} data-dragging={drag.isDragging}>
     {batch && <Checkbox.Root className="cloud-documents__checkbox" aria-label={`选择 ${meta.name}`} checked={checked} disabled={busy} onCheckedChange={onSelect}>
       <Checkbox.Indicator>{checked === "indeterminate" ? <Minus size={12} /> : <Check size={12} />}</Checkbox.Indicator>
     </Checkbox.Root>}
     <ContextMenu><ContextMenuTrigger asChild>
-      <SidebarMenuButton ref={drag.setNodeRef} className="cloud-documents__row" aria-label={meta.name}
-        aria-current={active ? "page" : undefined}
+      <SidebarMenuButton ref={drag.setNodeRef} className="cloud-documents__row" {...drag.listeners} aria-label={meta.name}
+        aria-current={active && meta.kind !== "folder" ? "page" : undefined}
         data-focused={focused} tabIndex={-1} disabled={busy} title={path} onFocus={onFocus} onClick={onClick}>
-        {meta.kind === "folder" ? <>{expanded && !flat ? <ChevronDown size={12} /> : <ChevronRight size={12} />}<Folder size={15} /></> : meta.kind === "board" ? <PencilRuler size={15} /> : meta.kind === "sheet" ? <Sheet size={15} /> : <FileText size={15} />}
-        <span>{meta.name}</span>{meta.pinned && <Pin size={12} aria-label="已置顶" />}
+        {meta.kind === "folder" && !flat && hasChildren ? (expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />) : <span className="cloud-documents__tree-indent" aria-hidden="true" />}<CloudDocumentIcon kind={meta.kind} name={meta.name} folderColor={meta.folderColor} />
+        <span className="cloud-documents__row-label">{documentDisplayName(meta)}</span>
       </SidebarMenuButton>
     </ContextMenuTrigger><ContextMenuContent>{actions}</ContextMenuContent></ContextMenu>
-    {!meta.deleted && <button ref={drag.setActivatorNodeRef} className="icon-button cloud-documents__drag" {...drag.attributes} {...drag.listeners} disabled={busy} aria-label={`拖动 ${meta.name}`} title="拖入文件夹；也可通过右键菜单移动"><GripVertical size={13} /></button>}
-    {folderActions}
+    {meta.pinned && <button className="cloud-documents__pin-button" aria-label={`取消置顶 ${meta.name}`} title="取消置顶" disabled={busy} onClick={onTogglePin}><Pin size={13} /></button>}
+    <div className="cloud-documents__row-actions">{folderActions}
+      <DropdownMenu><DropdownMenuTrigger asChild><button className="icon-button" aria-label={`${meta.name} 更多`} title="更多" disabled={busy}><MoreHorizontal size={16} /></button></DropdownMenuTrigger><DropdownMenuContent align="end">{moreActions}</DropdownMenuContent></DropdownMenu>
+    </div>
   </SidebarMenuItem>;
 }
 
 export function CloudTreeRoot({ children }: { children: ReactNode }) {
   const drop = useDroppable({ id: "cloud-root", data: { parentId: null } });
-  return <strong ref={drop.setNodeRef} className="cloud-documents__drop-root" data-over={drop.isOver}>{children}</strong>;
+  return <div ref={drop.setNodeRef} className="cloud-documents__drop-root" data-over={drop.isOver}>{children}</div>;
 }

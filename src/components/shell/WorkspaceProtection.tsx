@@ -44,7 +44,9 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
       for (const protection of currentProtections()) {
         if (!protection.save) continue;
         try { await protection.save(); }
-        catch (error) { toast.error(message(error)); return false; }
+        // A failed save must keep the buffer, but must not trap the user here.
+        // The remaining guard below requires explicit consent before discarding it.
+        catch (error) { toast.error(message(error)); }
       }
       const protections = currentProtections();
       if (protections.length === 0) { await action(); return true; }

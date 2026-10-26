@@ -1,26 +1,24 @@
 .cloud-documents { height: 100%; min-height: 0; min-width: 0; background: var(--background); color: var(--foreground); }
-.cloud-documents__sidebar { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: var(--space-2); padding: var(--space-2); background: var(--sidebar); }
-.cloud-documents__sidebar > header, .cloud-documents__workspace > header { display: flex; align-items: center; justify-content: space-between; min-height: 2.75rem; gap: var(--space-2); }
+.cloud-documents__sidebar { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: var(--space-1); padding: var(--space-2); background: var(--split-pane-sidebar-background); }
+.cloud-documents__sidebar > header, .cloud-documents__workspace > header { display: flex; align-items: center; justify-content: space-between; min-height: 2.75rem; gap: var(--space-1); }
 .cloud-documents__sidebar > header > div, .cloud-documents__workspace > header > div { display: flex; gap: var(--space-1); }
 .cloud-documents__sidebar > header strong, .cloud-documents__workspace > header strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); }
 .cloud-documents__list { flex: 1; overflow: auto; min-height: 0; }
 .cloud-documents__list p { padding: var(--space-3); color: var(--muted-foreground); font-size: var(--text-sm); }
-.cloud-documents__row { display: flex; align-items: center; gap: var(--space-2); width: 100%; padding: var(--space-2); border: 0; border-radius: var(--radius-sm); color: inherit; background: transparent; cursor: pointer; text-align: left; }
-.cloud-documents__row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cloud-documents__row { display: flex; align-items: center; gap: var(--cloud-list-inner-gap); width: 100%; padding: var(--space-2); border: 0; border-radius: var(--radius-sm); color: inherit; background: transparent; cursor: pointer; text-align: left; }
+.cloud-documents__row-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cloud-document-icon + .cloud-documents__row-label { margin-inline-start: calc(var(--cloud-file-name-gap) - var(--cloud-list-inner-gap)); }
 .cloud-documents__row svg { flex-shrink: 0; }
-.cloud-documents__row:hover, .cloud-documents__row[aria-current] { background: var(--accent); color: var(--accent-foreground); }
+.cloud-documents .cloud-documents__row:hover:not(:disabled) { background: var(--split-pane-item-hover); color: var(--foreground); }
+.cloud-documents .cloud-documents__row[aria-current] { background: var(--split-pane-item-selected); color: var(--foreground); }
 .cloud-documents__row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-.cloud-documents__row:active { background: var(--muted); }
+.cloud-documents .cloud-documents__row:active:not(:disabled) { background: var(--split-pane-item-selected); }
 .cloud-documents__row:disabled { opacity: .6; cursor: default; }
-.cloud-documents__primary { background: var(--primary); color: var(--primary-foreground); }
-.cloud-documents__primary:hover { background: color-mix(in srgb, var(--primary) 88%, var(--foreground)); color: var(--primary-foreground); }
-.cloud-documents__primary:active { background: color-mix(in srgb, var(--primary) 78%, var(--foreground)); }
-.cloud-documents__primary:disabled { opacity: .5; }
 .cloud-documents__workspace { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; }
 .cloud-documents__workspace > header { padding: 0 var(--space-3); border-bottom: 1px solid var(--border); }
 .cloud-documents__workspace > .text-code-editor { flex: 1; min-height: 0; }
 .cloud-documents__empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); flex: 1; color: var(--muted-foreground); }
-.cloud-documents__pagination { display: flex; justify-content: space-between; gap: var(--space-2); }
+.cloud-documents__pagination { display: flex; justify-content: space-between; gap: var(--space-1); }
 .cloud-documents-entry { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .cloud-documents-entry > .cloud-documents, .cloud-documents-entry > .quick-draft-page { flex: 1; min-height: 0; }
 .cloud-documents-entry__notice { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--muted); color: var(--foreground); font-size: var(--text-sm); }
@@ -33,7 +31,11 @@
 .cloud-documents__tree-rows { position: relative; display: block; margin: 0; padding: 0; }
 .cloud-documents__tree-row { position: absolute; inset: 0 0 auto; height: 36px; display: flex; align-items: center; gap: var(--space-1); }
 .cloud-documents__tree-row > .cloud-documents__row { flex: 1; min-width: 0; height: 32px; }
-.cloud-documents__tree-row > .cloud-documents__row > span { flex: 1; text-align: left; }
+.cloud-documents__tree-row > .cloud-documents__row > .cloud-documents__row-label { flex: 1; text-align: left; }
+.cloud-documents__pin-button { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 24px; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted-foreground); cursor: pointer; }
+.cloud-documents__pin-button:hover:not(:disabled) { background: transparent; color: var(--primary); }
+.cloud-documents__pin-button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.cloud-documents__pin-button:disabled { opacity: var(--control-disabled-opacity); cursor: default; }
 .cloud-documents__tree:focus-visible .cloud-documents__row[data-focused=true] { outline: 1px solid var(--ring); outline-offset: -1px; }
 
 .cloud-documents__checkbox { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: 0 0 16px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--background); color: var(--foreground); }
@@ -42,17 +44,137 @@
 .cloud-documents__checkbox:hover { border-color: var(--ring); }
 .cloud-documents__checkbox:active { filter: brightness(.9); }
 .cloud-documents__checkbox:disabled { opacity: .5; cursor: default; }
-.cloud-documents__tree-row[data-over=true], .cloud-documents__drop-root[data-over=true] { background: var(--accent); outline: 1px solid var(--ring); }
+.cloud-documents__tree-row[data-over=true], .cloud-documents__drop-root[data-over=true] { background: var(--split-pane-item-hover); outline: 1px solid var(--border); }
+.cloud-documents__tree[data-root-over=true] { outline: 1px solid var(--border); outline-offset: -1px; }
+.cloud-documents__tree-indent { width: 12px; flex: 0 0 12px !important; }
 .cloud-documents__tree-row[data-dragging=true] { opacity: .5; }
-.cloud-documents__drag { touch-action: none; cursor: grab; }
+.cloud-documents__drag-overlay { z-index: var(--z-popover); pointer-events: none; }
+.cloud-documents__drag-preview { display: flex; align-items: center; gap: var(--cloud-list-inner-gap); max-width: 18rem; height: 32px; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--popover); color: var(--popover-foreground); box-shadow: var(--shadow-popover); font-size: var(--text-sm); }
 .cloud-documents__batch { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--popover); color: var(--popover-foreground); box-shadow: var(--shadow-popover); }
 .cloud-documents__batch > span { flex: 1; font-size: var(--text-xs); }
 .cloud-documents__batch-report { display: flex; flex-direction: column; gap: var(--space-2); max-height: 20rem; overflow: auto; }
-.cloud-documents__drag-preview { padding: var(--space-2); border-radius: var(--radius-sm); background: var(--popover); color: var(--popover-foreground); box-shadow: var(--shadow-popover); }
 
-.cloud-documents__delete { background: var(--delete-action-background); color: var(--delete-action-foreground); }
-.cloud-documents__delete:hover { background: color-mix(in srgb, var(--delete-action-background) 85%, var(--delete-action-foreground)); color: var(--delete-action-foreground); }
-.cloud-documents__delete:active { background: color-mix(in srgb, var(--delete-action-background) 75%, var(--delete-action-foreground)); }
 
 .cloud-documents__workspace > .cloud-documents__native-editor { flex: 1; min-height: 0; height: auto; }
 .cloud-documents__native-editor { display: flex; min-height: 0; min-width: 0; flex: 1; }
+
+.cloud-documents .icon-button:hover:not(:disabled),
+.cloud-documents-entry__notice .icon-button:hover:not(:disabled) { color: var(--foreground); background: var(--split-pane-button-hover); }
+.cloud-documents .icon-button:active:not(:disabled),
+.cloud-documents .icon-button[aria-pressed=true],
+.cloud-documents .icon-button[data-state=open] { color: var(--foreground); background: var(--split-pane-item-selected); }
+.cloud-documents .icon-button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.cloud-documents .icon-button:disabled { opacity: var(--control-disabled-opacity); cursor: not-allowed; color: var(--sidebar-muted); background: transparent; }
+.cloud-documents__filters { display: flex; gap: var(--space-1); }
+.cloud-documents__workspace > header { flex-shrink: 0; }
+.cloud-documents__native-editor > .cloud-editor { height: auto; align-self: stretch; }
+
+/* The shared document editor owns its CodeMirror surface and active-line styling. */
+.cloud-documents__workspace { background: var(--split-pane-content-background); }
+
+/* Cloud library navigation and home compose the shared split-pane palette. */
+.cloud-documents { overflow: hidden; }
+.cloud-documents__layout { min-width: 0; min-height: 0; }
+.cloud-documents__sidebar { width: 100%; overflow: hidden; }
+.cloud-documents .cloud-documents__separator { flex-shrink: 0; background: var(--border); }
+.cloud-documents .cloud-documents__separator:is(:hover, :focus-visible, [data-separator=active]) { background: var(--primary); }
+.cloud-documents__sidebar > header { flex-shrink: 0; }
+.cloud-documents__sidebar > header > .icon-button { margin-left: auto; }
+.cloud-documents__sidebar .search-field { flex-shrink: 0; background: var(--split-pane-content-background); }
+.cloud-documents__home-link, .cloud-documents__section-toggle { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--foreground); text-align: left; cursor: pointer; }
+.cloud-documents__home-link { flex-shrink: 0; }
+.cloud-documents__home-link:hover:not(:disabled):not([aria-current=page]) { background: var(--split-pane-item-hover); }
+.cloud-documents__home-link[aria-current=page] { background: var(--split-pane-item-selected); }
+.cloud-documents__section-toggle { color: var(--split-pane-muted-foreground); font-size: var(--text-sm); font-weight: var(--weight-normal); }
+.cloud-documents__section-toggle > svg { transition: transform var(--duration-fast); }
+.cloud-documents__section-toggle[data-state=closed] > svg { transform: rotate(-90deg); }
+.cloud-documents__section-toggle:hover { background: var(--split-pane-item-hover); }
+.cloud-documents__section-heading { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; }
+.cloud-documents__section-heading > div { display: flex; gap: var(--space-1); }
+.cloud-documents__section-heading > .cloud-documents__drop-root { flex: 1; min-width: 0; }
+.cloud-documents__library { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.cloud-documents__library-content { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.cloud-documents__library-content > .cloud-documents__list { min-height: 0; }
+.cloud-documents__pinned { flex: 0 1 auto; min-height: 0; max-height: 30%; display: flex; flex-direction: column; }
+.cloud-documents__pinned > .cloud-documents__section-toggle { flex-shrink: 0; }
+.cloud-documents__pinned-list { overflow: auto; min-height: 0; }
+.cloud-documents__pinned-rows { position: relative; }
+.cloud-documents__pinned-row { position: absolute; inset: 0 0 auto; height: 36px; display: flex; align-items: center; border-radius: var(--radius-sm); }
+.cloud-documents__pinned-row > .cloud-documents__row { min-width: 0; flex: 1; }
+.cloud-documents__tree-row { border-radius: var(--radius-sm); }
+.cloud-documents__tree-row:hover, .cloud-documents__tree-row:focus-within,
+.cloud-documents__pinned-row:hover, .cloud-documents__pinned-row:focus-within { background: var(--split-pane-item-hover); }
+.cloud-documents__tree-row[aria-selected=true],
+.cloud-documents__tree-row:has(.cloud-documents__row[aria-current]),
+.cloud-documents__pinned-row:has(.cloud-documents__row[aria-current]) { background: var(--split-pane-item-selected); }
+.cloud-documents__tree-row[data-over=true] { background: var(--split-pane-item-hover); outline: 1px solid var(--border); }
+.cloud-documents .cloud-documents__tree-row > .cloud-documents__row,
+.cloud-documents .cloud-documents__pinned-row > .cloud-documents__row { background: transparent; }
+.cloud-documents .cloud-documents__tree-row > .cloud-documents__row:is(:hover, :active, [aria-current]),
+.cloud-documents .cloud-documents__pinned-row > .cloud-documents__row:is(:hover, :active, [aria-current]) { background: transparent; }
+.cloud-documents__row-actions { display: flex; flex: 0 0 auto; gap: var(--space-1); opacity: 0; pointer-events: none; }
+.cloud-documents__more { opacity: 0; pointer-events: none; }
+.cloud-documents__tree-row:is(:hover, :focus-within) .cloud-documents__row-actions,
+.cloud-documents__row-actions:has([data-state=open]),
+.cloud-documents__pinned-row:is(:hover, :focus-within) .cloud-documents__more,
+.cloud-documents__more[data-state=open] { opacity: 1; pointer-events: auto; }
+.cloud-documents__row-actions .icon-button { width: 1.75rem; height: 1.75rem; }
+.cloud-document-icon { flex-shrink: 0; stroke-width: 1.75; }
+.cloud-document-icon--folder { color: var(--decorative-amber); }
+.cloud-document-icon--markdown { color: var(--decorative-blue); }
+.cloud-document-icon--sheet { color: var(--decorative-green); }
+.cloud-document-icon--board { color: var(--decorative-purple); }
+.cloud-document-icon--text { color: var(--decorative-cyan); }
+.cloud-document-icon--folder[data-folder-color=blue], .cloud-documents__color-dot[data-folder-color=blue] { color: var(--decorative-blue); }
+.cloud-document-icon--folder[data-folder-color=cyan], .cloud-documents__color-dot[data-folder-color=cyan] { color: var(--decorative-cyan); }
+.cloud-document-icon--folder[data-folder-color=green], .cloud-documents__color-dot[data-folder-color=green] { color: var(--decorative-green); }
+.cloud-document-icon--folder[data-folder-color=purple], .cloud-documents__color-dot[data-folder-color=purple] { color: var(--decorative-purple); }
+.cloud-document-icon--folder[data-folder-color=rose], .cloud-documents__color-dot[data-folder-color=rose] { color: var(--decorative-rose); }
+.cloud-documents__color-dot { width: 12px; height: 12px; flex: 0 0 12px; border-radius: var(--radius-full); background: currentColor; color: var(--decorative-amber); }
+.cloud-documents__title-button { max-width: min(70%, 32rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; border-radius: var(--radius-sm); padding: var(--space-1); background: transparent; color: var(--foreground); font-size: var(--text-sm); font-weight: var(--weight-semibold); text-align: left; cursor: pointer; }
+.cloud-documents__title-button:hover:not(:disabled) { background: var(--split-pane-button-hover); }
+.cloud-documents__title-button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.cloud-documents__title-button:disabled { opacity: var(--control-disabled-opacity); cursor: default; }
+.cloud-documents-home { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; padding: var(--space-5); gap: var(--space-5); }
+.cloud-documents-home > header { display: flex; flex-direction: column; gap: var(--space-5); }
+.cloud-documents-home h1 { margin: 0; font-size: var(--text-xl); font-weight: var(--weight-semibold); }
+.cloud-documents-home__toolbar { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.cloud-documents-home__action { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); min-height: var(--control-height); padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: transparent; color: var(--foreground); cursor: pointer; }
+.cloud-documents-home__action:hover:not(:disabled) { background: var(--split-pane-button-hover); }
+.cloud-documents-home__action:active:not(:disabled) { background: var(--split-pane-item-selected); }
+.cloud-documents-home__action--primary { color: var(--primary-foreground); background: var(--primary); border-color: transparent; }
+.cloud-documents-home__action--primary:is(:hover, :active):not(:disabled) { background: var(--primary-hover); }
+.cloud-documents-home__filters { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.cloud-documents-home__filters > label { display: flex; align-items: center; gap: var(--space-2); color: var(--muted-foreground); }
+.cloud-documents-home__table { flex: 1; min-height: 0; overflow: auto; }
+.cloud-documents-home__table table { width: 100%; border-collapse: collapse; border-inline: 0; }
+.cloud-documents-home__table th, .cloud-documents-home__table td { border-inline: 0; padding: var(--space-3) var(--space-2); font-size: var(--text-sm); }
+.cloud-documents-home__table thead { position: sticky; top: 0; z-index: 1; background: var(--split-pane-content-background); }
+.cloud-documents-home__table th { color: var(--muted-foreground); font-weight: var(--weight-normal); }
+.cloud-documents-home__table tr { border-bottom: 1px solid var(--border-subtle); }
+.cloud-documents-home__table tbody tr:hover { background: var(--split-pane-item-hover); }
+.cloud-documents-home__table tbody tr.cloud-documents-home__data-row { cursor: pointer; }
+.cloud-documents-home__table tbody tr.cloud-documents-home__data-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.cloud-documents-home__table tbody tr.cloud-documents-home__spacer { border: 0; background: transparent; }
+.cloud-documents-home__filename { display: flex; align-items: center; gap: var(--cloud-list-inner-gap); max-width: 24rem; padding: 0; border: 0; background: transparent; color: var(--foreground); cursor: pointer; text-align: left; }
+.cloud-documents-home__filename .cloud-documents__row-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cloud-documents-home > .cloud-documents__pagination { justify-content: flex-end; }
+.cloud-documents :is(.cloud-documents-home__action, .cloud-documents-home__filename, .cloud-documents__home-link, .cloud-documents__section-toggle):focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.cloud-documents :is(.cloud-documents-home__action, .cloud-documents-home__filename, .cloud-documents__home-link):disabled { opacity: var(--control-disabled-opacity); cursor: not-allowed; }
+.cloud-documents__sync-progress { display: flex; align-items: center; flex-shrink: 0; gap: var(--space-2); margin-top: auto; color: var(--muted-foreground); font-size: var(--text-xs); }
+.cloud-documents__sync-ring { display: grid; place-items: center; flex-shrink: 0; color: var(--primary); }
+.cloud-documents__sync-ring > * { grid-area: 1 / 1; }
+.cloud-documents__sync-ring > span { color: var(--foreground); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.cloud-documents__sync-ring circle { transition: stroke-dashoffset var(--duration-normal) var(--ease-standard); }
+.cloud-documents.is-sidebar-collapsed .cloud-documents__sidebar { padding-inline: var(--space-1); }
+.cloud-documents.is-sidebar-collapsed .cloud-documents__sync-ring svg { width: 32px; height: 32px; }
+@media (prefers-reduced-motion: reduce) { .cloud-documents__sync-ring circle, .cloud-documents__section-toggle > svg { transition: none; } }
+
+.cloud-documents-home__table td { padding-block: var(--space-2); }
+
+/* Tree and pinned rows own their surface in both hover and selected states. */
+.cloud-documents .cloud-documents__tree-row .cloud-documents__row-actions .icon-button,
+.cloud-documents .cloud-documents__pinned-row .cloud-documents__more:is(:hover, :active, [data-state=open]),
+.cloud-documents .cloud-documents-home__table tbody tr .icon-button:is(:hover, :active, [data-state=open]) {
+  background: transparent;
+}

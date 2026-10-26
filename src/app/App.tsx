@@ -13,6 +13,8 @@ import {
 } from "../routes";
 import { WorkspaceRouteView } from "./WorkspaceRouteView";
 
+const CloudSyncSettingsPage = lazy(() => import("../features/cloud-documents").then(module => ({ default: module.CloudSyncSettingsPage })));
+
 const AiProvidersPage = lazy(() =>
   import("../features/ai-settings").then((module) => ({
     default: module.AiProvidersPage,
@@ -109,6 +111,7 @@ export function App() {
           <Route path="/settings" element={<SettingsPage />}>
             <Route index element={<Navigate to="appearance" replace />} />
             <Route path="appearance" element={<AppearanceSettingsPage />} />
+            <Route path="sync" element={<Suspense fallback={<SettingsRouteFallback />}><CloudSyncSettingsPage /></Suspense>} />
             <Route
               path="ai/general"
               element={

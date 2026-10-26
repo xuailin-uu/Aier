@@ -14,7 +14,7 @@ describe("cloud document desktop IPC availability", () => {
       expect(handlers).toContain(`            ${command},`);
       expect(manifest).toContain(`"${command}"`);
     }
-    expect(commands).toHaveLength(10);
+    expect(commands).toHaveLength(16);
     const capability = JSON.parse(source("capabilities/main-window.json")) as { webviews: string[]; remote?: unknown; permissions: string[] };
     expect(capability.webviews).toEqual(["main"]);
     expect(capability.remote).toBeUndefined();

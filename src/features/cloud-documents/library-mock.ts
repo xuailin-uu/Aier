@@ -1,21 +1,62 @@
 // Isolated browser verification fixture; never imported by a production module.
-import type { CloudBatchReport, CloudBatchRequest, ChangeCloudDocumentRequest, CloudDocument, CloudListRequest, CopyCloudDocumentRequest, CreateCloudDocumentRequest, SaveCloudDocumentRequest } from "../../lib/ipc/bindings";
+import type { CloudDocumentActivity, CloudBatchReport, CloudBatchRequest, ChangeCloudDocumentRequest, CloudDocument, CloudListRequest, CopyCloudDocumentRequest, CreateCloudDocumentRequest, SaveCloudDocumentRequest, ImportCloudDocumentRequest, ExportCloudDocumentRequest, CloudSyncSettings, SaveCloudSyncSettingsRequest } from "../../lib/ipc/bindings";
 
 export function createLibraryMock() {
+  const activity: Record<string, CloudDocumentActivity> = {};
   const documents = new Map<string, CloudDocument>();
   const operations = new Map<string, CloudBatchReport>();
   let failBatchId: string | null = null;
   let failSave = false;
   let failMigration = false;
+  let selectedImport: Pick<CloudDocument["meta"], "name" | "kind" | "encoding"> & { content: string } | null = null;
+  const exports: CloudDocument[] = [];
+  let cancelExport = false;
+  let syncSettings: CloudSyncSettings = { serverUrl: "https://dav.jianguoyun.com/dav/", account: "", remoteFolder: "DeveloperToolbox", hasPassword: false, autoSyncEnabled: false, autoSyncIntervalMinutes: 30 };
+  let syncCalls = 0;
   const failure = (message: string) => ({ code: "cloud_document.fixture_error", message, requestId: "fixture", retryable: false, field: null });
   const get = (id: string) => { const value = documents.get(id); if (!value) throw failure("文档不存在"); return value; };
   const lineage = (id: string): string[] => { const parent = get(id).meta.parentId; return parent ? [...lineage(parent), parent] : []; };
   return {
     documents,
+    exports,
+    selectImport: (value: typeof selectedImport) => { selectedImport = value; },
+    cancelNextExport: () => { cancelExport = true; },
+    syncCalls: () => syncCalls,
     failBatchItem: (id: string) => { failBatchId = id; },
     failNextSave: () => { failSave = true; },
     failMigration: () => { failMigration = true; },
     invoke(command: string, args: Record<string, unknown> = {}): unknown {
+      if (command === "get_cloud_sync_settings") return structuredClone(syncSettings);
+      if (command === "save_cloud_sync_settings") {
+        const request = args.request as SaveCloudSyncSettingsRequest;
+        if (!request.account || (!request.password && !syncSettings.hasPassword)) throw failure("请填写账号和应用密码");
+        syncSettings = { serverUrl: request.serverUrl, account: request.account, remoteFolder: request.remoteFolder, hasPassword: true, autoSyncEnabled: request.autoSyncEnabled ?? false, autoSyncIntervalMinutes: request.autoSyncIntervalMinutes ?? 30 };
+        return structuredClone(syncSettings);
+      }
+      if (command === "test_cloud_sync_connection") {
+        const request = args.request as SaveCloudSyncSettingsRequest;
+        if (!request.account || (!request.password && !syncSettings.hasPassword)) throw failure("请填写账号和应用密码");
+        return true;
+      }
+      if (command === "sync_cloud_documents") { if (!syncSettings.hasPassword) throw failure("请先在设置 → 同步中保存坚果云配置"); syncCalls++; for (const { meta } of documents.values()) activity[meta.id] = { lastAccessedAt: activity[meta.id]?.lastAccessedAt ?? null, syncedRevision: meta.revision }; return { uploaded: documents.size, downloaded: 0, conflicts: 0 }; }
+      if (command === "import_cloud_document") {
+        const request = args.request as ImportCloudDocumentRequest;
+        const selected = selectedImport; selectedImport = null;
+        if (!selected) return null;
+        if ([...documents.values()].some(document => document.meta.name === selected.name && document.meta.parentId === request.parentId)) throw failure("目录存在同名项目");
+        const document = this.invoke("create_cloud_document", { request: { name: selected.name, kind: request.asText ? "text" : selected.kind, parentId: request.parentId } }) as CloudDocument;
+        document.content = selected.content; document.meta.encoding = selected.encoding ?? "utf8";
+        if (document.meta.kind === "sheet") { const value = JSON.parse(document.content) as { id: string }; value.id = document.meta.id; document.content = JSON.stringify(value); }
+        documents.set(document.meta.id, structuredClone(document)); return document;
+      }
+      if (command === "export_cloud_document") {
+        if (cancelExport) { cancelExport = false; return false; }
+        const request = args.request as ExportCloudDocumentRequest;
+        const document = get(request.id);
+        if (document.meta.revision !== request.expectedRevision) throw failure("修订冲突");
+        if (exports.length >= 200) throw failure("fixture export limit");
+        exports.push(structuredClone(document)); return true;
+      }
       if (command === "migrate_cloud_drafts") {
         if (failMigration) throw failure("模拟旧草稿迁移失败");
         return { imported: 0, existing: 0, failures: [], nextOffset: null };
@@ -24,15 +65,15 @@ export function createLibraryMock() {
       if (command === "list_cloud_documents") {
         const request = args.request as CloudListRequest;
         const path = (id: string) => [...lineage(id), id].map(key => get(key).meta.name).join(" / ");
-        const tree = request.expandedIds !== null && !request.search && !request.pinnedOnly && !request.deleted;
+        const tree = request.expandedIds !== null && !request.search && !request.pinnedOnly && !request.deleted && !request.allDocuments;
         const ordered = [...documents.values()].map(document => document.meta).sort((a, b) => Number(b.pinned) - Number(a.pinned) || Number(b.kind === "folder") - Number(a.kind === "folder") || a.name.localeCompare(b.name));
         const flatten = (parent: string | null): typeof ordered => ordered.filter(meta => meta.parentId === parent && !meta.deleted).flatMap(meta => [meta, ...(request.expandedIds?.includes(meta.id) ? flatten(meta.id) : [])]);
-        const entries = (tree ? flatten(null) : ordered).filter(meta => meta.deleted === request.deleted && !lineage(meta.id).some(id => get(id).meta.deleted) && (!request.pinnedOnly || meta.pinned) && (!request.foldersOnly || meta.kind === "folder") && (tree || request.pinnedOnly || request.search || meta.parentId === request.parentId) && path(meta.id).includes(request.search));
+        const entries = (tree ? flatten(null) : ordered).filter(meta => meta.deleted === request.deleted && !lineage(meta.id).some(id => get(id).meta.deleted) && (!request.pinnedOnly || meta.pinned) && (!request.kind || meta.kind === request.kind) && (!request.foldersOnly || meta.kind === "folder") && (tree || request.allDocuments || request.pinnedOnly || request.search || meta.parentId === request.parentId) && path(meta.id).includes(request.search));
         const size = request.foldersOnly ? 40 : 100;
         const index = entries.findIndex(meta => meta.id === request.revealId);
         const offset = index >= 0 ? Math.floor(index / size) * size : request.offset;
         const slice = entries.slice(offset, offset + size);
-        return { offset, ancestors: Object.fromEntries(slice.map(meta => [meta.id, lineage(meta.id)])), paths: Object.fromEntries(slice.map(meta => [meta.id, path(meta.id)])), entries: slice, nextOffset: entries.length > offset + size ? offset + size : null };
+        return { activity: structuredClone(activity), offset, ancestors: Object.fromEntries(slice.map(meta => [meta.id, lineage(meta.id)])), paths: Object.fromEntries(slice.map(meta => [meta.id, path(meta.id)])), foldersWithChildren: slice.filter(meta => meta.kind === "folder" && [...documents.values()].some(document => document.meta.parentId === meta.id && !document.meta.deleted)).map(meta => meta.id), entries: slice, nextOffset: entries.length > offset + size ? offset + size : null };
       }
       if (command === "create_cloud_document") {
         if (documents.size >= 200) throw failure("fixture entity limit");
@@ -63,7 +104,7 @@ export function createLibraryMock() {
         }) };
         operations.set(request.operationId, report); return structuredClone(report);
       }
-      if (command === "read_cloud_document") return structuredClone(get(String(args.id)));
+      if (command === "read_cloud_document") { const id = String(args.id); const doc = get(id); activity[id] = { lastAccessedAt: new Date().toISOString(), syncedRevision: activity[id]?.syncedRevision ?? null }; return structuredClone(doc); }
       if (command === "copy_cloud_document") {
         const request = args.request as CopyCloudDocumentRequest;
         const source = get(request.id);
@@ -98,6 +139,7 @@ export function createLibraryMock() {
             current.meta.parentId = parent; break;
           }
           case "pin": current.meta.pinned = request.change.value; break;
+          case "folderColor": current.meta.folderColor = request.change.value; break;
         }
         current.meta.baseRevision = current.meta.revision; current.meta.revision = crypto.randomUUID();
         documents.set(current.meta.id, current); return structuredClone(current);

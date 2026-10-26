@@ -1,0 +1,22 @@
+import { Folder, PencilRuler, Sheet } from "lucide-react";
+import { VscodeFileIcon } from "../../components/file-icons";
+import type { CloudDocumentMeta } from "../../lib/ipc/bindings";
+
+export function documentDisplayName(meta: Pick<CloudDocumentMeta, "name" | "kind">): string {
+  if (meta.kind === "folder") return meta.name;
+  return meta.name.replace(/(?:\.univer\.json|\.drawnix|\.drwanix|\.md)$/i, "") || meta.name;
+}
+export const documentKindLabels = { folder: "文件夹", markdown: "Markdown", sheet: "表格", board: "画板", text: "文本文件" };
+export function CloudDocumentIcon({ kind, name, folderColor }: Pick<CloudDocumentMeta, "kind" | "name"> & { folderColor?: CloudDocumentMeta["folderColor"] }) {
+  if (kind === "text" || kind === "markdown") return <VscodeFileIcon name={name} isDirectory={false} size={18} className="cloud-document-icon" />;
+  const Icon = kind === "folder" ? Folder : kind === "board" ? PencilRuler : Sheet;
+  return <Icon size={18} className={`cloud-document-icon cloud-document-icon--${kind}`} data-folder-color={kind === "folder" ? folderColor ?? "amber" : undefined} aria-hidden="true" />;
+}
+export function documentDate(value?: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+}
+export function documentSize(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}

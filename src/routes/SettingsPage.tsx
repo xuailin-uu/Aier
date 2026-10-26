@@ -1,5 +1,6 @@
 import {
   ChevronLeft,
+  RefreshCw,
   Cpu,
   Database,
   Globe2,
@@ -36,6 +37,7 @@ import {
   type ThemePreference,
 } from "../stores/ui-store";
 import { useWorkspaceTabsStore } from "../stores/workspace-tabs-store";
+import { useWorkspaceProtection } from "../components/shell/WorkspaceProtection";
 
 type ThemeOption = {
   description: string;
@@ -92,6 +94,7 @@ const settingsNavigationGroups = [
     label: "通用",
     items: [
       { icon: Paintbrush, label: "外观", path: "/settings/appearance" },
+      { icon: RefreshCw, label: "同步", path: "/settings/sync" },
     ],
   },
   {
@@ -111,6 +114,7 @@ const settingsNavigationGroups = [
 ] as const;
 
 export function SettingsPage() {
+  const protection = useWorkspaceProtection();
   const location = useLocation();
   const navigate = useNavigate();
   const lastWorkPath = useWorkspaceTabsStore((state) => state.lastWorkPath);
@@ -133,7 +137,7 @@ export function SettingsPage() {
             <Button
               className="settings-navigation__back"
               type="text"
-              onClick={() => navigate(lastWorkPath)}
+              onClick={() => void protection.request([location.pathname], () => navigate(lastWorkPath), "navigate")}
             >
               <span className="sr-only">返回设置前的工作页面</span>
               <ChevronLeft size={18} aria-hidden="true" />
@@ -175,7 +179,7 @@ export function SettingsPage() {
                         }
                         key={item.path}
                         type="text"
-                        onClick={() => navigate(item.path)}
+                        onClick={() => void protection.request([location.pathname], () => navigate(item.path), "navigate")}
                       >
                         <item.icon size={16} aria-hidden="true" />
                         {item.label}

@@ -1,0 +1,23 @@
+import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createElement } from "react";
+import { CloudDocumentIcon, documentDisplayName, documentSize, documentDate } from "./presentation";
+
+describe("cloud document presentation", () => {
+  it.each(["note.md", "note.univer.json", "note.drawnix", "note.drwanix", "note.MD"])("hides supported extension in %s", name => {
+    expect(documentDisplayName({ name, kind: "text" })).toBe("note");
+  });
+  it("preserves folders and other extensions", () => {
+    expect(documentDisplayName({ name: "folder.md", kind: "folder" })).toBe("folder.md");
+    expect(documentDisplayName({ name: "config.json", kind: "text" })).toBe("config.json");
+    expect(documentDisplayName({ name: "note.md.txt", kind: "text" })).toBe("note.md.txt");
+  });
+  it("formats byte boundaries and absent visit dates", () => {
+    expect(documentSize(1023)).toBe("1023 B"); expect(documentSize(1024)).toBe("1.0 KB");
+    expect(documentSize(1048576)).toBe("1.0 MB"); expect(documentDate(null)).toBe("—"); expect(documentDate("invalid")).toBe("—");
+  });
+  it("uses the file manager icon mapping for Markdown and other extensions", () => {
+    expect(renderToStaticMarkup(createElement(CloudDocumentIcon, { kind: "markdown", name: "notes.md" }))).toContain('data-vscode-icon="markdown"');
+    expect(renderToStaticMarkup(createElement(CloudDocumentIcon, { kind: "text", name: "index.html" }))).toContain('data-vscode-icon="html"');
+  });
+});

@@ -64,18 +64,21 @@ export function Context({
 
 function ContextIcon() {
   const { usedTokens, maxTokens } = useContextValue();
-  const circumference = 2 * Math.PI * iconRadius;
-  const usedPercent = contextPercent(usedTokens, maxTokens) ?? 0;
-  const dashOffset = circumference * (1 - usedPercent);
+  return <UsageRing percent={(contextPercent(usedTokens, maxTokens) ?? 0) * 100} label="模型上下文用量" className="ai-element-context__icon" />;
+}
 
+/** Shared ring geometry used by context usage and bounded task progress. */
+export function UsageRing({ percent, label, className, size = 20 }: { percent: number; label: string; className?: string; size?: number }) {
+  const circumference = 2 * Math.PI * iconRadius;
+  const dashOffset = circumference * (1 - Math.max(0, Math.min(100, percent)) / 100);
   return (
     <svg
-      aria-label="模型上下文用量"
-      className="ai-element-context__icon"
-      height="20"
+      aria-label={label}
+      className={className}
+      height={size}
       role="img"
       viewBox={`0 0 ${iconViewBox} ${iconViewBox}`}
-      width="20"
+      width={size}
     >
       <circle
         cx={iconCenter}
