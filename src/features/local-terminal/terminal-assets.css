@@ -564,3 +564,11 @@
 
 .terminal-host-verification.dialog-content { z-index: calc(var(--z-dialog) + 2); }
 .terminal-host-verification-overlay { z-index: calc(var(--z-dialog) + 1); }
+
+/* Keep the selected tree surface visible behind the disclosure control. */
+.terminal-asset-tree-context .ant-tree .ant-tree-treenode:has(> .ant-tree-node-selected) .ant-tree-switcher:hover::before {
+  background: transparent;
+}
+.terminal-assets-workspace .terminal-asset-table tr[data-state="selected"] .icon-button {
+  background: transparent;
+}

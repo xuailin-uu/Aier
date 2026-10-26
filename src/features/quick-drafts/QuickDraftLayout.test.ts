@@ -142,7 +142,7 @@ describe("quick draft integration", () => {
     expect(textEditorSource).toContain('Find: "搜索"');
     expect(textEditorSource).toContain('"replace all": "全部替换"');
     expect(textEditorSource).toContain("<ContextMenuItem");
-    expect(textEditorSource).toContain("<Trash2 size={14} /> 删除所选文本");
+    expect(textEditorSource).toContain("<Trash2 size={14} /> 删除");
     expect(markdownMenuSource).toContain("<Trash2 size={14} /> 删除所选文本");
     expect(markdownMenuSource).toContain('run("delete")');
     expect(textEditorSource).toContain('key: "Mod-s"');
@@ -242,14 +242,14 @@ describe("quick draft integration", () => {
     expect(textEditorStyles).toContain("border: 1px solid var(--border)");
   });
 
-  it("uses the dedicated file-list surface and the same hover and selected row background", () => {
+  it("uses shared list surfaces with distinct hover and selected backgrounds", () => {
     expect(pageStyles).toContain("font-size: var(--text-sm)");
     expect(pageStyles).toContain(".quick-draft-row.is-active");
     expect(pageStyles).toContain("background: var(--draft-list-background)");
     expect(pageStyles).toContain("background: var(--draft-list-row-active)");
     expect(pageStyles).not.toContain("box-shadow: inset 3px 0 0 var(--decorative-blue)");
-    expect(tokensStyles).toContain("--draft-list-background: #f9f9f9");
-    expect(tokensStyles).toContain("--draft-list-row-active: #eceded");
+    expect(tokensStyles).toContain("--draft-list-background: var(--split-pane-sidebar-background)");
+    expect(tokensStyles).toContain("--draft-list-row-active: var(--split-pane-item-selected)");
     expect(pageStyles).not.toContain("border-bottom: 1px solid var(--border-subtle)");
     expect(pageStyles).not.toMatch(
       /\.quick-draft-sidebar__header\s*\{[^}]*border-bottom:/s,

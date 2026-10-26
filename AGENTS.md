@@ -24,6 +24,8 @@
 - TypeScript 必须 strict，禁止无理由 `any`、`@ts-ignore` 和手写 Rust DTO；重型功能按需加载，长列表虚拟化。
 - Zustand 只存跨页面 UI 状态，TanStack Query 管后端数据；终端正文、日志流不得进入全局 React state。
 - UI 只使用 `DESIGN.md` 语义令牌并支持 Light/Dark/System；禁止硬编码主题色或混用间距、圆角、阴影体系。
+- 每次进行样式设计、配色建议或 UI 样式修改前，必须先读取根目录 `DESIGN.md`，核对 `src/styles/tokens.css`、已有组件及目标页面的实际样式来源；不得凭记忆另拟配色。交付前必须检查 Light/Dark/System、hover、focus-visible、active、selected、disabled 及层叠覆盖，并明确未验证项。用户指定新样式时，同批更新 DESIGN.md、全局令牌和目标页面，禁止只改业务 CSS。
+- 功能区内容页的“左侧列表／右侧内容”布局统一使用 `DESIGN.md` 第 3.4 节的 `--split-pane-*` 令牌；选中态优先于悬停态。外层导航、设置页及主操作、编辑、删除、菜单、弹窗保留各自语义规范。
 - 实现任何前端组件前，必须先检索项目已有组件与下列组件库并优先复用；基础组件按 [shadcn/ui](https://ui.shadcn.com/docs/components) → [Kibo UI](https://www.kibo-ui.com/) → [Chánh Đại Components](https://chanhdai.com/components/elastic-slider) 的顺序评估，AI 场景同时优先检索 [AI SDK Elements](https://elements.ai-sdk.dev/components)。
 - 设置页面的基础控件优先使用 [Element React](https://elemefe.github.io/element-react/#/zh-CN/quick-start)，此优先级高于设置场景中的 shadcn/ui；仅可使用与当前 React 版本兼容的 Element 组件，仍依赖 legacy context、`findDOMNode` 或旧式挂载 API 的组件必须保留现有兼容实现，并在代码中收敛为同一套设置页样式。
 - 若现有组件与上述组件库均无合适实现，必须先向用户说明检索结果、复用受阻原因和拟手写方案，获得明确确认后方可手写组件；不得以临时占位、自建近似组件或复制改名绕过确认。

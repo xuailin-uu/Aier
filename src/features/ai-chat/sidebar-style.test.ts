@@ -10,24 +10,24 @@ const sidebarSource = readFileSync(new URL("./AiChatSidebar.tsx", import.meta.ur
 
 describe("AI 会话侧栏操作样式", () => {
   it("为浅色模式会话列表使用指定的面板背景", () => {
-    expect(tokensCss).toContain("--conversation-list-background: #f6f6f6;");
+    expect(tokensCss).toContain("--conversation-list-background: var(--split-pane-sidebar-background);");
     expect(appCss).toContain("background:var(--conversation-list-background);");
   });
 
   it("为浅色模式历史会话选中项使用指定背景", () => {
-    expect(tokensCss).toContain("--conversation-list-selected: #e9eaea;");
+    expect(tokensCss).toContain("--conversation-list-selected: var(--split-pane-item-selected);");
     expect(appCss).toContain("background:var(--conversation-list-selected);");
   });
 
   it("为浅色模式会话项移入状态使用指定背景", () => {
-    expect(tokensCss).toContain("--conversation-list-item-hover: #eeeeee;");
+    expect(tokensCss).toContain("--conversation-list-item-hover: var(--split-pane-item-hover);");
     expect(appCss).toContain(
       ".ai-chat-conversation-row:hover,.ai-chat-conversation-row:focus-within { background:var(--conversation-list-item-hover); }",
     );
   });
 
   it("为折叠态顶部按钮和展开态折叠按钮应用指定的浅色移入背景", () => {
-    expect(tokensCss).toContain("--conversation-list-panel-action-hover: #e8ebf1;");
+    expect(tokensCss).toContain("--conversation-list-panel-action-hover: var(--split-pane-button-hover);");
     expect(appCss).toContain(
       ".ai-chat-sidebar__collapsed-actions > .icon-button:hover:not(:disabled) { background:var(--conversation-list-panel-action-hover); }",
     );
@@ -93,9 +93,12 @@ describe("AI 会话侧栏操作样式", () => {
     expect(appCss).toContain(".ai-chat-groups-heading > .icon-button:hover { background:transparent; }");
   });
 
-  it("深色模式使用主题表面色", () => {
-    expect(tokensCss).toContain("--conversation-list-item-hover: var(--muted);");
-    expect(tokensCss).toContain("--conversation-list-panel-action-hover: var(--muted);");
+  it("深色模式使用共享布局的独立悬停和选中表面", () => {
+    expect(tokensCss).toContain("--split-pane-item-hover: #2c2c2c;");
+    expect(tokensCss).toContain("--split-pane-item-selected: #383838;");
+    expect(tokensCss).toContain("--split-pane-button-hover: #33363e;");
+    expect(tokensCss).toContain("--conversation-list-item-hover: var(--split-pane-item-hover);");
+    expect(tokensCss).toContain("--conversation-list-panel-action-hover: var(--split-pane-button-hover);");
     expect(tokensCss).toContain("--conversation-list-more-hover-foreground: var(--foreground);");
   });
 });

@@ -1,5 +1,5 @@
 .database-page { display: flex; height: 100%; min-height: 0; color: var(--foreground); background: var(--background); }
-.database-page__sidebar { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+.database-page__sidebar { background: var(--split-pane-sidebar-background); display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; overflow: hidden; }
 .database-page__content { flex: 1; height: 100%; min-width: 0; overflow: auto; padding: 0; }
 .database-page__toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
 .database-page__toolbar h2 { margin: 0 var(--space-3) 0 0; font-size: var(--text-base); }
@@ -7,8 +7,8 @@
 .database-page__connection { display: flex; align-items: center; gap: var(--space-2); width: 100%; padding: var(--space-2); text-align: left; border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--foreground); background: transparent; }
 .database-page__connection span { min-width: 0; overflow-wrap: anywhere; }
 .database-page__connection small { display: block; color: var(--muted-foreground); }
-.database-page__connection:hover { background: var(--secondary); }
-.database-page__connection[aria-pressed="true"], .database-page__connection:active { background: var(--muted); color: var(--foreground); }
+.database-page__connection:hover { background: var(--split-pane-item-hover); }
+.database-page__connection[aria-pressed="true"], .database-page__connection:active { background: var(--split-pane-item-selected); color: var(--foreground); }
 .database-page__connection:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .database-page__details { display: grid; grid-template-columns: auto 1fr; gap: var(--space-2) var(--space-4); }
 .database-page__details dt, .database-page .database-muted, .database-connection-dialog .database-muted { color: var(--muted-foreground); }
@@ -245,8 +245,8 @@
   --database-header-height: 3rem;
   --accent: var(--muted);
   --accent-foreground: var(--foreground);
-  --database-tree-hover: var(--secondary);
-  --database-tree-selected: var(--muted);
+  --database-tree-hover: var(--split-pane-item-hover);
+  --database-tree-selected: var(--split-pane-item-selected);
   --database-tree-selected-border: var(--border-strong);
   --database-scrollbar-thumb: color-mix(in oklab, var(--muted-foreground) 24%, transparent);
   --database-scrollbar-thumb-hover: color-mix(in oklab, var(--muted-foreground) 45%, transparent);
