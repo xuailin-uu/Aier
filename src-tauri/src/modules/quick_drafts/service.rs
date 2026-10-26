@@ -242,7 +242,7 @@ fn read_text_file(path: &Path) -> AppResult<(String, String, QuickDraftEncoding)
     Ok((normalize_draft_name(name)?, content, encoding))
 }
 
-fn decode_text(bytes: &[u8]) -> AppResult<(String, QuickDraftEncoding)> {
+pub(crate) fn decode_text(bytes: &[u8]) -> AppResult<(String, QuickDraftEncoding)> {
     if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
         let content = String::from_utf8(bytes[3..].to_vec())
             .app_error("quick_draft.invalid_encoding", "文件不是有效的 UTF-8 文本")?;
@@ -290,7 +290,7 @@ fn decode_utf16(bytes: &[u8], little_endian: bool) -> AppResult<String> {
         .app_error("quick_draft.invalid_encoding", "文件不是有效的 UTF-16 文本")
 }
 
-fn encode_text(content: &str, encoding: QuickDraftEncoding) -> Vec<u8> {
+pub(crate) fn encode_text(content: &str, encoding: QuickDraftEncoding) -> Vec<u8> {
     match encoding {
         QuickDraftEncoding::Utf8 => content.as_bytes().to_vec(),
         QuickDraftEncoding::Utf8Bom => {

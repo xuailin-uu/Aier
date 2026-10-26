@@ -1,6 +1,8 @@
 pub mod ai_repository;
 pub mod cloud_document_files;
 pub mod cloud_document_repository;
+pub(crate) mod cloud_document_transfer;
+pub(crate) mod cloud_sync_settings;
 pub mod database;
 pub mod knowledge_document_repository;
 pub mod knowledge_repository;
@@ -24,3 +26,5 @@ pub mod terminal_asset_repository;
 pub mod translation_repository;
 pub mod vector_database_repository;
 pub mod web_search_repository;
+
+pub mod cloud_document_activity;

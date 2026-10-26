@@ -48,6 +48,8 @@ pub struct CloudDocumentMeta {
     #[serde(default)]
     pub last_operation: Option<String>,
     pub pinned: bool,
+    #[serde(default)]
+    pub folder_color: Option<CloudFolderColor>,
     pub deleted: bool,
     pub created_at: String,
     pub updated_at: String,
@@ -66,6 +68,10 @@ pub struct CloudDocument {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CloudListRequest {
+    #[serde(default)]
+    pub all_documents: bool,
+    #[serde(default)]
+    pub kind: Option<CloudDocumentKind>,
     /// Some enables preorder tree pagination; None lists one folder/search.
     #[serde(default)]
     pub expanded_ids: Option<Vec<String>>,
@@ -84,9 +90,11 @@ pub struct CloudListRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CloudDocumentPage {
+    pub activity: std::collections::BTreeMap<String, CloudDocumentActivity>,
     pub ancestors: std::collections::BTreeMap<String, Vec<String>>,
     pub offset: u32,
     pub entries: Vec<CloudDocumentMeta>,
+    pub folders_with_children: Vec<String>,
     pub paths: std::collections::BTreeMap<String, String>,
     pub next_offset: Option<u32>,
 }
@@ -185,6 +193,21 @@ pub struct CreateCloudDocumentRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportCloudDocumentRequest {
+    pub parent_id: Option<String>,
+    /// Explicit opt-in for inspecting a damaged native snapshot as plain text.
+    pub as_text: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportCloudDocumentRequest {
+    pub id: String,
+    pub expected_revision: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveCloudDocumentRequest {
     pub id: String,
     pub expected_revision: String,
@@ -210,8 +233,20 @@ pub enum CloudDocumentChange {
     Rename(String),
     Move(Option<String>),
     Pin(bool),
+    FolderColor(Option<CloudFolderColor>),
     Trash,
     Restore,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudFolderColor {
+    Amber,
+    Blue,
+    Cyan,
+    Green,
+    Purple,
+    Rose,
 }
 
 pub fn cloud_error(code: &str, message: &str) -> AppErrorDto {
@@ -332,6 +367,12 @@ impl CloudDocumentMeta {
             validate_id(id)?;
         }
         validate_name(&self.name)?;
+        if self.kind != CloudDocumentKind::Folder && self.folder_color.is_some() {
+            return Err(cloud_error(
+                "invalid_manifest",
+                "只有文件夹可以设置图标颜色",
+            ));
+        }
         if let Some(source) = &self.copied_from {
             validate_id(&source.id)?;
             validate_id(&source.revision)?;
@@ -381,4 +422,12 @@ mod tests {
         );
         assert!(validate_content(CloudDocumentKind::Text, "binary\0").is_err());
     }
+}
+
+/// Local activity never enters the synchronized document revision.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudDocumentActivity {
+    pub last_accessed_at: Option<String>,
+    pub synced_revision: Option<String>,
 }

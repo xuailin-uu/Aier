@@ -263,6 +263,20 @@ export const commands = {
 	migrateCloudDrafts: (offset: number) => typedError<CloudMigrationReport, AppErrorDto>(__TAURI_INVOKE("migrate_cloud_drafts", { offset })),
 	copyCloudDocument: (request: CopyCloudDocumentRequest) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("copy_cloud_document", { request })),
 	batchCloudDocuments: (request: CloudBatchRequest) => typedError<CloudBatchReport, AppErrorDto>(__TAURI_INVOKE("batch_cloud_documents", { request })),
+	importCloudDocument: (request: ImportCloudDocumentRequest) => typedError<{
+	meta: CloudDocumentMeta,
+	content: string,
+	/**
+	 *  A complete previous revision is readable while sync is still arriving.
+	 *  Such a document is read-only until the head is complete or resolved.
+	 */
+	waitingForSync: boolean,
+} | null, AppErrorDto>(__TAURI_INVOKE("import_cloud_document", { request })),
+	exportCloudDocument: (request: ExportCloudDocumentRequest) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("export_cloud_document", { request })),
+	getCloudSyncSettings: () => typedError<CloudSyncSettings, AppErrorDto>(__TAURI_INVOKE("get_cloud_sync_settings")),
+	saveCloudSyncSettings: (request: SaveCloudSyncSettingsRequest) => typedError<CloudSyncSettings, AppErrorDto>(__TAURI_INVOKE("save_cloud_sync_settings", { request })),
+	testCloudSyncConnection: (request: SaveCloudSyncSettingsRequest) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("test_cloud_sync_connection", { request })),
+	syncCloudDocuments: (onProgress: Channel<CloudSyncProgress>) => typedError<CloudSyncReport, AppErrorDto>(__TAURI_INVOKE("sync_cloud_documents", { onProgress })),
 	createQuickDraft: () => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("create_quick_draft")),
 	updateQuickDraft: (request: UpdateQuickDraftRequest) => typedError<QuickDraft, AppErrorDto>(__TAURI_INVOKE("update_quick_draft", { request })),
 	deleteQuickDraft: (request: QuickDraftIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_quick_draft", { request })),
@@ -329,6 +343,7 @@ export const commands = {
 
 /** Events */
 export const events = {
+	cloudDocumentsAutoSynced: makeEvent<CloudDocumentsAutoSynced>("cloud-documents-auto-synced"),
 	everythingStatusChanged: makeEvent<EverythingStatusChanged>("everything-status-changed"),
 };
 
@@ -764,7 +779,13 @@ export type CloudDocument = {
 	waitingForSync: boolean,
 };
 
-export type CloudDocumentChange = { type: "rename"; value: string } | { type: "move"; value: string | null } | { type: "pin"; value: boolean } | { type: "trash" } | { type: "restore" };
+/**  Local activity never enters the synchronized document revision. */
+export type CloudDocumentActivity = {
+	lastAccessedAt: string | null,
+	syncedRevision: string | null,
+};
+
+export type CloudDocumentChange = { type: "rename"; value: string } | { type: "move"; value: string | null } | { type: "pin"; value: boolean } | { type: "folderColor"; value: CloudFolderColor | null } | { type: "trash" } | { type: "restore" };
 
 export type CloudDocumentKind = "folder" | "text" | "markdown" | "board" | "sheet";
 
@@ -782,18 +803,29 @@ export type CloudDocumentMeta = {
 	copiedFrom?: CloudCopySource | null,
 	lastOperation?: string | null,
 	pinned: boolean,
+	folderColor?: CloudFolderColor | null,
 	deleted: boolean,
 	createdAt: string,
 	updatedAt: string,
 };
 
 export type CloudDocumentPage = {
+	activity: { [key in string]: CloudDocumentActivity },
 	ancestors: { [key in string]: string[] },
 	offset: number,
 	entries: CloudDocumentMeta[],
+	foldersWithChildren: string[],
 	paths: { [key in string]: string },
 	nextOffset: number | null,
 };
+
+export type CloudDocumentsAutoSynced = {
+	uploaded: number,
+	downloaded: number,
+	conflicts: number,
+};
+
+export type CloudFolderColor = "amber" | "blue" | "cyan" | "green" | "purple" | "rose";
 
 export type CloudLibrary = {
 	schemaVersion: number,
@@ -801,6 +833,8 @@ export type CloudLibrary = {
 };
 
 export type CloudListRequest = {
+	allDocuments?: boolean,
+	kind?: CloudDocumentKind | null,
 	/**  Some enables preorder tree pagination; None lists one folder/search. */
 	expandedIds?: string[] | null,
 	revealId?: string | null,
@@ -830,6 +864,26 @@ export type CloudSelectionRule = {
 	id: string,
 	expectedRevision: string,
 	selected: boolean,
+};
+
+export type CloudSyncProgress = {
+	percent: number,
+	phase: string,
+};
+
+export type CloudSyncReport = {
+	uploaded: number,
+	downloaded: number,
+	conflicts: number,
+};
+
+export type CloudSyncSettings = {
+	serverUrl: string,
+	account: string,
+	remoteFolder: string,
+	hasPassword: boolean,
+	autoSyncEnabled?: boolean,
+	autoSyncIntervalMinutes?: number,
 };
 
 export type CommandBlock = {
@@ -1419,6 +1473,11 @@ export type ExecuteDatabaseTableOperationRequest = {
 	confirmationToken: string,
 };
 
+export type ExportCloudDocumentRequest = {
+	id: string,
+	expectedRevision: string,
+};
+
 export type ExtraBodyArraySelectionMode = "fixed" | "single" | "multiple";
 
 export type ExtraBodyObjectItem = ExtraBodyObjectItem_Serialize | ExtraBodyObjectItem_Deserialize;
@@ -1605,6 +1664,12 @@ export type GenerationDefaults = {
 	topP: number | null,
 	frequencyPenalty: number | null,
 	presencePenalty: number | null,
+};
+
+export type ImportCloudDocumentRequest = {
+	parentId: string | null,
+	/**  Explicit opt-in for inspecting a damaged native snapshot as plain text. */
+	asText: boolean,
 };
 
 export type InstallMcpPluginRequest = {
@@ -2903,6 +2968,15 @@ export type SaveCloudDocumentRequest = {
 	id: string,
 	expectedRevision: string,
 	content: string,
+};
+
+export type SaveCloudSyncSettingsRequest = {
+	serverUrl: string,
+	account: string,
+	remoteFolder: string,
+	password: string | null,
+	autoSyncEnabled?: boolean,
+	autoSyncIntervalMinutes?: number,
 };
 
 export type SaveDatabaseConnectionRequest = {

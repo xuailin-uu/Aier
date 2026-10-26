@@ -6702,6 +6702,7 @@ dependencies = [
  "parking_lot",
  "pin-project-lite",
  "portable-pty",
+ "quick-xml",
  "redis",
  "reqwest",
  "rmcp",

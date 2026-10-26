@@ -217,6 +217,13 @@ permissions = [
   "allow-migrate-cloud-drafts",
   "allow-copy-cloud-document",
   "allow-batch-cloud-documents",
+  "allow-import-cloud-document",
+  "allow-export-cloud-document",
+  "allow-get-cloud-sync-settings",
+  "allow-save-cloud-sync-settings",
+  "allow-test-cloud-sync-connection",
+  "allow-sync-cloud-documents",
+
   "allow-list-quick-drafts",
   "allow-create-quick-draft",
   "allow-update-quick-draft",

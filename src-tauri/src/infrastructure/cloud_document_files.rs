@@ -169,7 +169,7 @@ impl CloudDocumentFiles {
         }
     }
 
-    fn read_revision(&self, id: &str, revision: &str) -> AppResult<CloudDocument> {
+    pub(crate) fn read_revision(&self, id: &str, revision: &str) -> AppResult<CloudDocument> {
         validate_id(id)?;
         validate_id(revision)?;
         let dir = self
@@ -200,6 +200,14 @@ impl CloudDocumentFiles {
     }
 
     pub fn create(&self, request: CreateCloudDocumentRequest) -> AppResult<CloudDocument> {
+        self.create_payload(request, None)
+    }
+
+    pub(crate) fn create_payload(
+        &self,
+        request: CreateCloudDocumentRequest,
+        imported: Option<(String, QuickDraftEncoding)>,
+    ) -> AppResult<CloudDocument> {
         self.check()?;
         validate_name(&request.name)?;
         let catalog = self.catalog()?;
@@ -209,7 +217,7 @@ impl CloudDocumentFiles {
         self.validate_parent(None, request.parent_id.as_deref())?;
         check_name_collision(&catalog, None, request.parent_id.as_deref(), &request.name)?;
         let now = chrono::Utc::now().to_rfc3339();
-        let meta = CloudDocumentMeta {
+        let mut meta = CloudDocumentMeta {
             schema_version: SCHEMA_VERSION,
             id: uuid::Uuid::new_v4().to_string(),
             parent_id: request.parent_id,
@@ -223,11 +231,17 @@ impl CloudDocumentFiles {
             copied_from: None,
             last_operation: None,
             pinned: false,
+            folder_color: None,
             deleted: false,
             created_at: now.clone(),
             updated_at: now,
         };
-        let content = initial_content(meta.kind, &meta.id, &meta.name)?;
+        let content = if let Some((content, encoding)) = imported {
+            meta.encoding = encoding;
+            copy_content(meta.kind, &meta.id, &content)?
+        } else {
+            initial_content(meta.kind, &meta.id, &meta.name)?
+        };
         self.publish(meta, &content)
     }
 
@@ -279,6 +293,7 @@ impl CloudDocumentFiles {
             copied_from: None,
             last_operation: None,
             pinned: false,
+            folder_color: None,
             deleted: false,
             created_at: draft.created_at.clone(),
             updated_at: draft.updated_at.clone(),
@@ -462,6 +477,12 @@ impl CloudDocumentFiles {
                 document.meta.parent_id = parent;
             }
             CloudDocumentChange::Pin(value) => document.meta.pinned = value,
+            CloudDocumentChange::FolderColor(value) => {
+                if document.meta.kind != CloudDocumentKind::Folder {
+                    return Err(cloud_error("invalid_change", "只有文件夹可以设置图标颜色"));
+                }
+                document.meta.folder_color = value;
+            }
             CloudDocumentChange::Trash => document.meta.deleted = true,
             CloudDocumentChange::Restore => document.meta.deleted = false,
         }
@@ -500,7 +521,16 @@ impl CloudDocumentFiles {
         Ok(depth)
     }
 
-    fn publish(&self, mut meta: CloudDocumentMeta, content: &str) -> AppResult<CloudDocument> {
+    fn publish(&self, meta: CloudDocumentMeta, content: &str) -> AppResult<CloudDocument> {
+        self.publish_inner(meta, content, true)
+    }
+
+    fn publish_inner(
+        &self,
+        mut meta: CloudDocumentMeta,
+        content: &str,
+        check_base: bool,
+    ) -> AppResult<CloudDocument> {
         self.check()?;
         validate_document_content(meta.kind, &meta.id, content)?;
         meta.content_hash = hash(content.as_bytes());
@@ -525,6 +555,7 @@ impl CloudDocumentFiles {
             return Err(cloud_error("io", "模拟发布前写入中断"));
         }
         if let Some(base) = &meta.base_revision
+            && check_base
             && self.meta(&meta.id)?.revision != *base
         {
             return Err(cloud_error(
@@ -544,6 +575,182 @@ impl CloudDocumentFiles {
             content: content.to_owned(),
             waiting_for_sync: false,
         })
+    }
+
+    /// Remote data is validated like WebView input. A received immutable revision
+    /// may reference an older revision that has not arrived on this device yet.
+    pub(crate) fn receive_sync(
+        &self,
+        incoming: CloudDocument,
+        protect_folder_delete: bool,
+    ) -> AppResult<(bool, bool)> {
+        self.check()?;
+        incoming.meta.validate()?;
+        if incoming.meta.created_at.len() > 64 || incoming.meta.updated_at.len() > 64 {
+            return Err(cloud_error("invalid_sync_data", "远端修订时间字段过长"));
+        }
+        validate_document_content(incoming.meta.kind, &incoming.meta.id, &incoming.content)?;
+        if incoming.waiting_for_sync
+            || incoming.meta.content_bytes as usize != incoming.content.len()
+            || incoming.meta.content_hash != hash(incoming.content.as_bytes())
+        {
+            return Err(cloud_error("invalid_sync_data", "远端修订内容校验失败"));
+        }
+        let mut parent = incoming.meta.parent_id.clone();
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(incoming.meta.id.clone());
+        while let Some(id) = parent {
+            if seen.len() > MAX_DEPTH || !seen.insert(id.clone()) {
+                return Err(cloud_error(
+                    "invalid_parent",
+                    "同步目录存在循环或超过深度限制",
+                ));
+            }
+            let meta = self.meta(&id)?;
+            if meta.kind != CloudDocumentKind::Folder {
+                return Err(cloud_error("invalid_parent", "远端父目录无效"));
+            }
+            parent = meta.parent_id;
+        }
+        let folder_path = self
+            .root
+            .join("folders")
+            .join(format!("{}.json", incoming.meta.id));
+        let document_path = self
+            .root
+            .join("documents")
+            .join(&incoming.meta.id)
+            .join("meta.json");
+        ensure_safe_path(&folder_path)?;
+        ensure_safe_path(&document_path)?;
+        let exists = folder_path.exists() || document_path.exists();
+        if !exists {
+            if self.catalog()?.len() >= MAX_ENTITIES {
+                return Err(cloud_error("library_limit", "文档库最多 10,000 个实体"));
+            }
+            self.publish_inner(incoming.meta, &incoming.content, false)?;
+            return Ok((true, false));
+        }
+        let current = self.read(&incoming.meta.id)?;
+        if current.meta.kind != incoming.meta.kind {
+            return Err(cloud_error("invalid_sync_data", "同步修订不能改变文档类型"));
+        }
+        if let Ok(known) = self.read_revision(&incoming.meta.id, &incoming.meta.revision) {
+            if known.meta != incoming.meta || known.content != incoming.content {
+                return Err(cloud_error("invalid_sync_data", "相同修订标识对应不同内容"));
+            }
+            return Ok((false, false));
+        }
+        if protect_folder_delete
+            && incoming.meta.kind == CloudDocumentKind::Folder
+            && incoming.meta.deleted
+        {
+            return Ok((false, true));
+        }
+        if incoming.meta.base_revision.as_deref() == Some(&current.meta.revision) {
+            self.publish_inner(incoming.meta, &incoming.content, false)?;
+            return Ok((true, false));
+        }
+        if current.meta.base_revision.as_deref() == Some(&incoming.meta.revision) {
+            return Ok((false, false));
+        }
+        // Both devices choose the same winner and the same loser-copy identity.
+        // No shared remote head is overwritten, so a stale scan cannot lose data.
+        let incoming_wins = incoming.meta.revision > current.meta.revision;
+        let loser = if incoming_wins { &current } else { &incoming };
+        let key = format!(
+            "cloud-sync-conflict:{}:{}",
+            loser.meta.id, loser.meta.revision
+        );
+        let stable_id = |key: &str| {
+            let digest = Sha256::digest(key);
+            let mut bytes = [0; 16];
+            bytes.copy_from_slice(&digest[..16]);
+            uuid::Uuid::from_bytes(bytes).to_string()
+        };
+        let copy_id = stable_id(&key);
+        let copy_path = if loser.meta.kind == CloudDocumentKind::Folder {
+            self.root.join("folders").join(format!("{copy_id}.json"))
+        } else {
+            self.root.join("documents").join(&copy_id).join("meta.json")
+        };
+        ensure_safe_path(&copy_path)?;
+        if copy_path.exists() {
+            let saved = self.read(&copy_id)?;
+            let expected_content = copy_content(loser.meta.kind, &copy_id, &loser.content)?;
+            if saved.waiting_for_sync
+                || saved.meta.copied_from.as_ref()
+                    != Some(&CloudCopySource {
+                        id: loser.meta.id.clone(),
+                        revision: loser.meta.revision.clone(),
+                    })
+                || saved.content != expected_content
+            {
+                return Err(cloud_error(
+                    "sync_conflict_changed",
+                    "已有冲突副本被修改或尚未完整到齐，未覆盖当前文档",
+                ));
+            }
+        } else {
+            if self.catalog()?.len() >= MAX_ENTITIES {
+                return Err(cloud_error(
+                    "library_limit",
+                    "文档库已满，无法保留同步冲突副本",
+                ));
+            }
+            let mut meta = loser.meta.clone();
+            meta.id = copy_id;
+            meta.revision = stable_id(&format!("{key}:revision"));
+            meta.base_revision = None;
+            meta.name = format!(
+                "{}（同步冲突 {}）",
+                loser.meta.name.chars().take(120).collect::<String>(),
+                &loser.meta.revision[..8]
+            );
+            meta.copied_from = Some(CloudCopySource {
+                id: loser.meta.id.clone(),
+                revision: loser.meta.revision.clone(),
+            });
+            meta.last_operation = None;
+            meta.deleted = false;
+            let content = copy_content(meta.kind, &meta.id, &loser.content)?;
+            self.publish(meta, &content)?;
+        }
+        if incoming_wins {
+            self.publish_inner(incoming.meta, &incoming.content, false)?;
+        }
+        Ok((incoming_wins, true))
+    }
+
+    pub(crate) fn has_sync_source(
+        &self,
+        source: &crate::modules::cloud_documents::sync_domain::RemoteRevision,
+    ) -> AppResult<bool> {
+        use crate::modules::cloud_documents::sync_domain::RemoteRevision;
+        self.check()?;
+        if self
+            .read_revision(&source.id, &source.revision)
+            .is_ok_and(|doc| RemoteRevision::from_meta(&doc.meta) == *source)
+        {
+            return Ok(true);
+        }
+        let stable_id = |key: &str| {
+            let digest = Sha256::digest(key);
+            let mut bytes = [0; 16];
+            bytes.copy_from_slice(&digest[..16]);
+            uuid::Uuid::from_bytes(bytes).to_string()
+        };
+        let key = format!("cloud-sync-conflict:{}:{}", source.id, source.revision);
+        let id = stable_id(&key);
+        let revision = stable_id(&format!("{key}:revision"));
+        Ok(self.read_revision(&id, &revision).is_ok_and(|doc| {
+            doc.meta.copied_from
+                == Some(CloudCopySource {
+                    id: source.id.clone(),
+                    revision: source.revision.clone(),
+                })
+                && (doc.meta.kind == CloudDocumentKind::Folder) == source.folder
+        }))
     }
 
     fn ensure_capacity(&self, incoming: u64) -> AppResult<()> {

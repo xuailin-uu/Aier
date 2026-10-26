@@ -14,20 +14,21 @@ const cacheDir = await mkdtemp(join(tmpdir(), "cloud-library-probe-"));
 const harness = `
 import React from 'react'; import {createRoot} from 'react-dom/client';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
-import {MemoryRouter} from 'react-router-dom';
+import {MemoryRouter,Routes,Route,useNavigate} from 'react-router-dom';
 import {mockIPC} from '@tauri-apps/api/mocks';
 import {WorkspaceProtectionProvider,useWorkspaceProtection} from '/src/components/shell/WorkspaceProtection.tsx';
-import {CloudDocumentsEntry} from '/src/features/cloud-documents/index.ts';
+import {CloudDocumentsEntry,CloudSyncSettingsPage} from '/src/features/cloud-documents/index.ts';
 import {createLibraryMock} from '/src/features/cloud-documents/library-mock.ts';
 import {Toaster} from 'sonner';
 import '/src/styles/tokens.css'; import '/src/styles/app.css';
 window.libraryMock=createLibraryMock();
 if(new URLSearchParams(location.search).has('migrationError'))window.libraryMock.failMigration();
 mockIPC((command,args)=>window.libraryMock.invoke(command,args));
+function ReturnToDocs(){const navigate=useNavigate();return React.createElement('button',{id:'back-to-documents',onClick:()=>navigate('/')},'back')}
 function ExitProbe(){const guard=useWorkspaceProtection();return React.createElement('button',{id:'exit-probe',onClick:()=>guard.request(['/files/drafts'],()=>{window.didExit=true;})},'exit')}
-createRoot(document.getElementById('root')).render(React.createElement(QueryClientProvider,{client:new QueryClient()},React.createElement(WorkspaceProtectionProvider,null,React.createElement(ExitProbe),React.createElement(MemoryRouter,null,React.createElement(CloudDocumentsEntry)),React.createElement(Toaster))));
+createRoot(document.getElementById('root')).render(React.createElement(QueryClientProvider,{client:new QueryClient()},React.createElement(WorkspaceProtectionProvider,null,React.createElement(ExitProbe),React.createElement(MemoryRouter,null,React.createElement(Routes,null,React.createElement(Route,{path:'/',element:React.createElement(CloudDocumentsEntry)}),React.createElement(Route,{path:'/settings/sync',element:React.createElement(CloudSyncSettingsPage)})),React.createElement(ReturnToDocs)),React.createElement(Toaster))));
 `;
-const server = await createServer({ root, cacheDir, server: { port: 1423, host: "127.0.0.1", strictPort: true }, plugins: [{
+const server = await createServer({ root, cacheDir, server: { port: 1423, host: "127.0.0.1", strictPort: true, watch: { ignored: ["**/src-tauri/**", "**/.env", "**/.env.*"] } }, plugins: [{
   name: "cloud-library-probe",
   resolveId(id) { if (id === "virtual:library-probe") return "\0library-probe.tsx"; },
   load(id) { if (id === "\0library-probe.tsx") return harness; },
@@ -48,7 +49,7 @@ try {
   await page.getByRole("button", { name: "新建", exact: true }).first().click();
   await page.getByRole("menuitem", { name: "普通文本（任意扩展名）" }).click();
   await page.getByRole("textbox", { name: "名称", exact: true }).fill("任意.custom");
-  await page.getByRole("alertdialog").getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "保存", exact: true }).click();
   await page.locator(".cm-content").fill("文本第一版");
   await page.waitForFunction(() => [...window.libraryMock.documents.values()][0]?.content === "文本第一版");
   console.log("PASS arbitrary extension create/edit/autosave");
@@ -60,8 +61,9 @@ try {
   assert.match(await page.locator(".cm-content").innerText(), /未保存的修改/);
   await page.evaluate(() => window.libraryMock.failNextSave());
   await page.locator("#exit-probe").click();
-  await page.waitForTimeout(100);
+  await page.getByRole("alertdialog").waitFor();
   assert.equal(await page.evaluate(() => window.didExit === true), false);
+  await page.getByRole("alertdialog").getByRole("button", { name: "取消", exact: true }).click();
   assert.match(await page.locator(".cm-content").innerText(), /未保存的修改/);
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await page.waitForFunction(() => [...window.libraryMock.documents.values()][0]?.content === "未保存的修改");
@@ -84,7 +86,7 @@ try {
   await page.getByRole("button", { name: "新建", exact: true }).first().click();
   await page.getByRole("menuitem", { name: "Markdown", exact: true }).click();
   await page.getByRole("textbox", { name: "名称", exact: true }).fill("验证.md");
-  await page.getByRole("alertdialog").getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "保存", exact: true }).click();
   const markdown = page.locator('[data-slate-editor]');
   await markdown.waitFor();
   await markdown.click();
@@ -113,12 +115,12 @@ try {
   await page.getByRole("button", { name: "新建", exact: true }).first().click();
   await page.getByRole("menuitem", { name: "新建文件夹", exact: true }).click();
   await page.getByRole("textbox", { name: "名称", exact: true }).fill("嵌套目录");
-  await page.getByRole("alertdialog").getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "保存", exact: true }).click();
   await page.getByRole("treeitem", { name: "嵌套目录", exact: true }).waitFor();
   await page.getByRole("button", { name: "在此文件夹新建", exact: true }).click();
   await page.getByRole("menuitem", { name: "普通文本（任意扩展名）", exact: true }).click();
   await page.getByRole("textbox", { name: "名称", exact: true }).fill("子文档");
-  await page.getByRole("alertdialog").getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "保存", exact: true }).click();
   await page.getByRole("treeitem", { name: "子文档", exact: true }).waitFor();
   assert.equal(await page.getByRole("treeitem", { name: "子文档", exact: true }).getAttribute("aria-level"), "2");
   await page.getByRole("treeitem", { name: "嵌套目录", exact: true }).click();
@@ -133,10 +135,16 @@ try {
   assert.equal(await page.getByRole("treeitem", { name: "子文档", exact: true }).getAttribute("aria-level"), "2");
   await page.getByRole("treeitem", { name: "子文档", exact: true }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "移动到", exact: true }).hover();
-  await page.getByRole("menuitem", { name: "移至文档库根目录", exact: true }).click();
+  await page.getByRole("menuitem", { name: "嵌套目录", exact: true }).waitFor();
+  assert.equal(await page.getByRole("menuitem", { name: "嵌套目录", exact: true }).getAttribute("aria-haspopup"), "menu");
+  await page.getByRole("menuitem", { name: "嵌套目录", exact: true }).hover();
+  await page.getByRole("menuitem", { name: "根目录", exact: true }).waitFor();
+  assert.equal(await page.getByRole("menuitem", { name: "移入此文件夹", exact: true }).count(), 0);
+  assert.equal(await page.getByText("没有子文件夹", { exact: true }).count(), 0);
+  await page.getByRole("menuitem", { name: "根目录", exact: true }).click();
   await page.waitForFunction(() => [...window.libraryMock.documents.values()].find(value => value.meta.name === '子文档')?.meta.parentId === null);
   await page.waitForFunction(() => [...document.querySelectorAll('[role=treeitem]')].find(node => node.textContent === '子文档')?.getAttribute('aria-level') === '1');
-  console.log("PASS nested creation, controlled expand, keyboard, search locate and cascading move");
+  console.log("PASS nested creation, controlled expand, keyboard, search locate and direct move targets");
   await page.evaluate(() => {
     const parent = [...window.libraryMock.documents.values()].find(value => value.meta.name === '嵌套目录').meta.id;
     for (const name of ['批量A', '批量B']) window.libraryMock.invoke('create_cloud_document', { request: { name, parentId: parent, kind: 'text' } });
@@ -175,7 +183,7 @@ try {
   console.log("PASS partial failure report retains failed selection and retry completes it");
   await page.getByRole("checkbox", { name: "选择 批量A", exact: true }).click();
   await page.getByRole("checkbox", { name: "选择 批量B", exact: true }).click();
-  const handle = page.getByRole('button', { name: '拖动 批量A', exact: true });
+  const handle = page.getByRole('button', { name: '批量A', exact: true });
   await handle.scrollIntoViewIfNeeded();
   const handleBox = await handle.boundingBox();
   const rootBox = await page.locator('.cloud-documents__drop-root').boundingBox();
@@ -190,7 +198,7 @@ try {
   await page.getByRole("button", { name: "新建", exact: true }).first().click();
   await page.getByRole("menuitem", { name: "画板", exact: true }).click();
   await page.getByRole("textbox", { name: "名称", exact: true }).fill("正式画板.drawnix");
-  await page.getByRole("alertdialog").getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "保存", exact: true }).click();
   await page.locator('.cloud-editor--board .board-host-svg').waitFor();
   assert.equal(await page.locator('.cm-editor').count(), 0);
   await page.locator('button[title^="画笔"],button[aria-label^="画笔"]').click();
@@ -216,10 +224,49 @@ try {
     await writeFile(join(process.env.CLOUD_EDITOR_FIXTURE_DIR,'board.drawnix'),JSON.stringify(savedBoard,null,2));
   }
   console.log("PASS real new-board menu, drawing, autosave, immediate switch/reopen and failed save retry");
+  const boardBox = await page.locator('.cloud-editor--board').boundingBox();
+  const viewportBox = await page.locator('.plait-board-container').boundingBox();
+  assert.ok(boardBox && viewportBox && Math.abs(boardBox.height - viewportBox.height) < 2);
+  assert.equal(await page.locator('.cloud-documents-entry__notice').count(), 0);
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas'); canvas.width = 8; canvas.height = 8;
+    canvas.getContext('2d').fillRect(0, 0, 8, 8);
+    const bytes = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([bytes], 'actually-png.jpg', {type:'image/jpeg'}));
+    document.querySelector('.board-host-svg').dispatchEvent(new DragEvent('drop', { bubbles:true, cancelable:true, dataTransfer:transfer, clientX:650, clientY:400 }));
+  });
+  await page.waitForFunction(() => JSON.parse([...window.libraryMock.documents.values()].find(doc => doc.meta.name === '正式画板.drawnix').content).elements.some(element => element.type === 'image' && element.url.startsWith('data:image/png;base64,')));
+  await page.getByRole('treeitem', {name:'子文档',exact:true}).click();
+  await page.getByRole('treeitem', {name:'正式画板.drawnix',exact:true}).click();
+  await page.locator('.cloud-editor--board .board-host-svg').waitFor();
+  console.log('PASS mismatched filename/MIME image insert, autosave, switch/reopen and full-height board');
+  await page.evaluate(() => window.libraryMock.failNextSave());
+  await page.locator('button[title^="画笔"],button[aria-label^="画笔"]').click();
+  await page.mouse.move(700, 450); await page.mouse.down(); await page.mouse.move(760, 470, {steps:5}); await page.mouse.up();
+  await page.getByText('保存失败，修改仍保留',{exact:true}).waitFor();
+  await page.evaluate(() => window.libraryMock.failNextSave());
+  await page.getByRole('treeitem', {name:'子文档',exact:true}).click();
+  await page.getByRole('alertdialog').waitFor();
+  assert.equal(await page.locator('.cloud-editor--board').count(), 1);
+  await page.getByRole('alertdialog').getByRole('button',{name:'取消',exact:true}).click();
+  await page.evaluate(() => window.libraryMock.failNextSave());
+  await page.getByRole('treeitem', {name:'子文档',exact:true}).click();
+  await page.getByRole('alertdialog').getByRole('button',{name:'放弃并继续',exact:true}).click();
+  await page.locator('.cm-editor').waitFor();
+  await page.evaluate(() => window.libraryMock.failNextSave());
+  await page.locator('.cm-content').fill('unsavable close buffer');
+  await page.getByText('保存失败，修改仍保留',{exact:true}).waitFor();
+  await page.evaluate(() => { window.didExit = false; window.libraryMock.failNextSave(); });
+  await page.locator('#exit-probe').click();
+  await page.getByRole('alertdialog').getByRole('button',{name:'放弃并继续',exact:true}).click();
+  await page.waitForFunction(() => window.didExit === true);
+  console.log('PASS failed save can cancel switch, explicitly discard to switch, and explicitly discard to close');
+
   await page.getByRole("button", { name: "新建", exact: true }).first().click();
   await page.getByRole("menuitem", { name: "表格", exact: true }).click();
   await page.getByRole("textbox", { name: "名称", exact: true }).fill("正式表格.univer.json");
-  await page.getByRole("alertdialog").getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "保存", exact: true }).click();
   await page.waitForFunction(() => [...document.querySelectorAll('.cloud-editor--sheet canvas')].some(canvas => canvas.clientHeight > 100));
   let sheetBox = await page.locator('.cloud-editor--sheet').boundingBox(); assert.ok(sheetBox);
   await page.mouse.click(sheetBox.x + 90, sheetBox.y + 136); await page.keyboard.press('Control+Home');
@@ -252,6 +299,46 @@ try {
   assert.equal(await page.evaluate(() => JSON.parse([...window.libraryMock.documents.values()].find(value => value.meta.name==='正式表格.univer.json').content).sheets.sheet1.cellData[0][0].v),99);
   await page.getByRole('textbox',{name:'搜索文档',exact:true}).fill('');
   console.log("PASS real new-sheet menu, editing, uncommitted-cell close flush, reopen and independent copy");
+  await page.evaluate(() => window.libraryMock.selectImport({ name:'导入无扩展名',kind:'text',content:'原始\r\n文本\n',encoding:'utf16Le' }));
+  await page.getByRole('button',{name:'新建',exact:true}).first().click();
+  await page.getByRole('menuitem',{name:'上传文件',exact:true}).click();
+  await page.locator('.cm-editor').waitFor();
+  assert.match(await page.locator('.cm-content').innerText(), /原始/);
+  await page.locator('.cm-content').click();
+  await page.keyboard.press('Control+Home'); await page.keyboard.insertText('导出前');
+  await page.keyboard.press('Control+End'); await page.keyboard.insertText('未自动保存');
+  await page.getByRole('button',{name:'导出文件',exact:true}).click();
+  await page.waitForFunction(() => window.libraryMock.exports.length === 1);
+  assert.equal(await page.evaluate(() => window.libraryMock.exports[0].content),'导出前原始\r\n文本\n未自动保存');
+  assert.equal(await page.evaluate(() => window.libraryMock.exports[0].meta.encoding),'utf16Le');
+  console.log('PASS upload arbitrary filename and export awaits newest buffer while retaining encoding');
+  const beforeCancel = await page.evaluate(() => window.libraryMock.documents.size);
+  await page.getByRole('button',{name:'新建',exact:true}).first().click();
+  await page.getByRole('menuitem',{name:'上传文件',exact:true}).click();
+  await page.getByRole('button',{name:'导出文件',exact:true}).waitFor({state:'visible'});
+  assert.equal(await page.evaluate(() => window.libraryMock.documents.size),beforeCancel);
+  await page.evaluate(() => window.libraryMock.cancelNextExport());
+  await page.getByRole('button',{name:'导出文件',exact:true}).click();
+  await page.waitForFunction(() => !document.querySelector('button[aria-label="导出文件"]').disabled);
+  assert.equal(await page.evaluate(() => window.libraryMock.exports.length),1);
+  console.log('PASS canceled native import/export leaves the current document intact');
+  await page.evaluate(content => window.libraryMock.selectImport({name:'导入画板.drawnix',kind:'board',content,encoding:'utf8'}),JSON.stringify(savedBoard));
+  await page.getByRole('button',{name:'新建',exact:true}).first().click();
+  await page.getByRole('menuitem',{name:'上传文件',exact:true}).click();
+  await page.locator('.cloud-editor--board .board-host-svg').waitFor();
+  const nativeSheet = await page.evaluate(() => [...window.libraryMock.documents.values()].find(document=>document.meta.name==='正式表格.univer.json').content);
+  await page.evaluate(content => window.libraryMock.selectImport({name:'导入工作簿.univer.json',kind:'sheet',content,encoding:'utf8'}),nativeSheet);
+  await page.locator('.cloud-editor--board').dispatchEvent('keydown',{key:'o',ctrlKey:true,bubbles:true});
+  await page.waitForFunction(() => [...document.querySelectorAll('.cloud-editor--sheet canvas')].some(canvas=>canvas.clientHeight>100));
+  assert.equal(await page.evaluate(() => {const document=[...window.libraryMock.documents.values()].find(doc=>doc.meta.name==='导入工作簿.univer.json'); return JSON.parse(document.content).id===document.meta.id;}),true);
+  console.log('PASS native board import and hosted Ctrl+O imports an independent native workbook');
+  await page.evaluate(() => window.libraryMock.selectImport({name:'inspect.drawnix',kind:'board',content:'invalid native JSON',encoding:'utf8'}));
+  await page.getByRole('treeitem',{name:'嵌套目录',exact:true}).getByRole('button',{name:'在此文件夹新建',exact:true}).click();
+  await page.getByRole('menuitem',{name:'以普通文本上传',exact:true}).click();
+  await page.locator('.cm-editor').waitFor();
+  assert.equal(await page.locator('.cm-content').innerText(),'invalid native JSON');
+  assert.equal(await page.evaluate(() => {const document=[...window.libraryMock.documents.values()].find(doc=>doc.meta.name==='inspect.drawnix');return document.meta.kind==='text' && document.meta.parentId === [...window.libraryMock.documents.values()].find(doc=>doc.meta.name==='嵌套目录').meta.id;}),true);
+  console.log('PASS folder upload and explicit plain-text interpretation of native extension');
   await page.evaluate(() => { for (let n = 0; n < 150; n++) window.libraryMock.invoke('create_cloud_document', { request: { name: '虚拟节点' + String(n).padStart(3, '0'), parentId: null, kind: 'text' } }); });
   await page.getByRole("button", { name: "置顶文档", exact: true }).click();
   await page.getByRole("button", { name: "查看全部文档", exact: true }).click();
@@ -263,16 +350,28 @@ try {
   await page.getByRole("button", { name: "上一页", exact: true }).waitFor();
   assert.ok(await page.getByRole('treeitem').count() < 40);
   console.log("PASS paged virtual tree keeps rendered rows bounded");
-  await page.goto("http://127.0.0.1:1423/library-probe?migrationError=1");
-  await page.getByText("模拟旧草稿迁移失败", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "打开旧草稿", exact: true }).click();
-  await page.getByRole("region", { name: "快速草稿", exact: true }).waitFor();
-  await page.getByRole("button", { name: "返回云文档", exact: true }).click();
-  await page.getByText("模拟旧草稿迁移失败", { exact: true }).waitFor();
-  console.log("PASS failed legacy migration keeps recovery entry accessible");
+  await page.getByRole('button',{name:'同步设置',exact:true}).click();
+  await page.getByRole('heading',{name:'同步',exact:true}).waitFor();
+  await page.getByLabel('坚果云账号',{exact:true}).fill('fixture@example.com');
+  await page.getByLabel('应用密码',{exact:true}).fill('fixture-password');
+  await page.getByLabel('同步目录',{exact:true}).fill('DeveloperToolbox-Test');
+  await page.getByRole('button',{name:'测试连接',exact:true}).click();
+  await page.getByText('坚果云连接成功',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.libraryMock.invoke('get_cloud_sync_settings').hasPassword),false);
+  await page.getByRole('button',{name:'保存',exact:true}).click();
+  await page.waitForFunction(()=>window.libraryMock.invoke('get_cloud_sync_settings').hasPassword);
+  await page.waitForFunction(()=>document.querySelector('input[type=password]').value==='');
+  console.log('PASS settings connection test does not save, explicit save keeps only secret presence in UI');
+  await page.locator('#back-to-documents').click();
+  await page.getByRole('button',{name:'同步',exact:true}).waitFor();
+  await page.getByRole('button',{name:'同步',exact:true}).click();
+  await page.waitForFunction(()=>window.libraryMock.syncCalls()===1);
+  await page.getByText(/同步完成：上传/).waitFor();
+  assert.equal(await page.getByRole('button',{name:'打开旧草稿',exact:true}).count(),0);
+  console.log('PASS saved configuration drives direct manual sync without legacy draft migration');
   assert.deepEqual(errors, []);
   console.log("PASS workspace close waits for flush; no page errors");
-  console.log(JSON.stringify({ passed: 14, failed: 0, environment: "isolated typed IPC fixture; Rust filesystem tests separate" }));
+  console.log(JSON.stringify({ passed: 21, failed: 0, environment: "isolated typed IPC fixture; Rust filesystem tests separate" }));
 } catch(error) {
   const diagnosticPage=browser?.contexts()[0]?.pages()[0];
   if(diagnosticPage){

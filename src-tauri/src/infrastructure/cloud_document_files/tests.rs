@@ -58,6 +58,37 @@ fn text_roundtrip_and_restart_preserve_unicode_and_line_endings() {
 }
 
 #[test]
+fn folder_color_survives_restart_and_rejects_files() {
+    let (_directory, store) = library();
+    let folder = create(&store, "彩色目录", CloudDocumentKind::Folder, None);
+    let colored = change(
+        &store,
+        &folder,
+        CloudDocumentChange::FolderColor(Some(CloudFolderColor::Blue)),
+    )
+    .expect("color folder");
+    let reopened =
+        CloudDocumentFiles::open(store.root(), CancellationToken::new()).expect("restart");
+    assert_eq!(
+        reopened
+            .read(&colored.meta.id)
+            .expect("read")
+            .meta
+            .folder_color,
+        Some(CloudFolderColor::Blue)
+    );
+    let file = create(&store, "plain.txt", CloudDocumentKind::Text, None);
+    assert!(
+        change(
+            &store,
+            &file,
+            CloudDocumentChange::FolderColor(Some(CloudFolderColor::Blue))
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn legacy_migration_is_idempotent_and_never_touches_external_file() {
     use crate::modules::quick_drafts::domain::{QuickDraftFileState, QuickDraftLineEnding};
     let (directory, mut store) = library();
@@ -349,6 +380,7 @@ async fn index_rebuild_pages_metadata_and_hides_deleted_subtrees() {
     use crate::infrastructure::cloud_document_repository::CloudDocumentRepository;
     let (_directory, store) = library();
     let folder = create(&store, "folder", CloudDocumentKind::Folder, None);
+    let empty_folder = create(&store, "empty", CloudDocumentKind::Folder, None);
     create(
         &store,
         "child",
@@ -372,6 +404,8 @@ async fn index_rebuild_pages_metadata_and_hides_deleted_subtrees() {
     repository.rebuild(&entries).await.expect("rebuild");
     let page = repository
         .list(CloudListRequest {
+            all_documents: false,
+            kind: None,
             expanded_ids: None,
             reveal_id: None,
             folders_only: false,
@@ -386,8 +420,12 @@ async fn index_rebuild_pages_metadata_and_hides_deleted_subtrees() {
     assert_eq!(page.entries.len(), 100);
     assert_eq!(page.next_offset, Some(100));
     assert_eq!(page.entries[0].kind, CloudDocumentKind::Folder);
+    assert!(page.folders_with_children.contains(&folder.meta.id));
+    assert!(!page.folders_with_children.contains(&empty_folder.meta.id));
     let page = repository
         .list(CloudListRequest {
+            all_documents: false,
+            kind: None,
             expanded_ids: None,
             reveal_id: None,
             folders_only: false,
@@ -412,6 +450,8 @@ async fn index_rebuild_pages_metadata_and_hides_deleted_subtrees() {
         .expect("rebuild after trash");
     let children = repository
         .list(CloudListRequest {
+            all_documents: false,
+            kind: None,
             expanded_ids: None,
             reveal_id: None,
             folders_only: false,
@@ -446,6 +486,8 @@ async fn index_searches_paths_literally_and_lists_pins_across_folders() {
         .expect("rebuild");
     let page = repository
         .list(CloudListRequest {
+            all_documents: false,
+            kind: None,
             expanded_ids: None,
             reveal_id: None,
             folders_only: false,
@@ -464,6 +506,8 @@ async fn index_searches_paths_literally_and_lists_pins_across_folders() {
     );
     let pins = repository
         .list(CloudListRequest {
+            all_documents: false,
+            kind: None,
             expanded_ids: None,
             reveal_id: None,
             folders_only: false,
@@ -507,6 +551,8 @@ async fn tree_pages_preorder_reveals_paths_and_bounds_expansion() {
     let repository = CloudDocumentRepository::new().await.expect("index");
     repository.rebuild(&entries).await.expect("rebuild");
     let mut request = CloudListRequest {
+        all_documents: false,
+        kind: None,
         parent_id: None,
         search: String::new(),
         deleted: false,

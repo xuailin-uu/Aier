@@ -564,6 +564,14 @@ pub struct EverythingStatusChanged {
     pub status: EverythingStatus,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudDocumentsAutoSynced {
+    pub uploaded: u32,
+    pub downloaded: u32,
+    pub conflicts: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum EverythingAvailability {

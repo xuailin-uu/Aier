@@ -1,6 +1,7 @@
 use crate::app::AppState;
 use crate::error::AppResult;
 use crate::modules::cloud_documents::domain::*;
+use crate::modules::cloud_documents::sync_domain::*;
 use tauri::State;
 
 #[tauri::command]
@@ -27,7 +28,7 @@ pub async fn read_cloud_document(
     state: State<'_, AppState>,
     id: String,
 ) -> AppResult<CloudDocument> {
-    state.cloud_documents.read(id).await
+    state.cloud_documents.open_document(id).await
 }
 #[tauri::command]
 #[specta::specta]
@@ -87,4 +88,60 @@ pub async fn batch_cloud_documents(
     request: CloudBatchRequest,
 ) -> AppResult<CloudBatchReport> {
     state.cloud_documents.batch(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn import_cloud_document(
+    state: State<'_, AppState>,
+    request: ImportCloudDocumentRequest,
+) -> AppResult<Option<CloudDocument>> {
+    state.cloud_documents.import_file(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn export_cloud_document(
+    state: State<'_, AppState>,
+    request: ExportCloudDocumentRequest,
+) -> AppResult<bool> {
+    state.cloud_documents.export_file(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_cloud_sync_settings(state: State<'_, AppState>) -> AppResult<CloudSyncSettings> {
+    state.cloud_documents.sync_settings().await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn save_cloud_sync_settings(
+    state: State<'_, AppState>,
+    request: SaveCloudSyncSettingsRequest,
+) -> AppResult<CloudSyncSettings> {
+    state.cloud_documents.save_sync_settings(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn test_cloud_sync_connection(
+    state: State<'_, AppState>,
+    request: SaveCloudSyncSettingsRequest,
+) -> AppResult<bool> {
+    state.cloud_documents.test_sync_connection(request).await?;
+    Ok(true)
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_cloud_documents(
+    state: State<'_, AppState>,
+    on_progress: tauri::ipc::Channel<CloudSyncProgress>,
+) -> AppResult<CloudSyncReport> {
+    state
+        .cloud_documents
+        .sync_documents_with_progress(Some(std::sync::Arc::new(move |progress| {
+            on_progress
+                .send(progress)
+                .map_err(|_| cloud_error("sync_disconnected", "同步进度接收端已关闭"))
+        })))
+        .await
 }

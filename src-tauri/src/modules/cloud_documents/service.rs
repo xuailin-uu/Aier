@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{OnceCell, Semaphore};
+use tokio::sync::{Notify, OnceCell, Semaphore};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::error::AppResult;
@@ -16,17 +17,21 @@ use super::domain::*;
 
 #[derive(Clone)]
 pub struct CloudDocumentService {
-    app_data: PathBuf,
+    pub(super) app_data: PathBuf,
     gate: Arc<Semaphore>,
     blocking_slots: Arc<Semaphore>,
     list_gate: Arc<Semaphore>,
     migration_gate: Arc<Semaphore>,
     repository: Arc<OnceCell<CloudDocumentRepository>>,
-    tasks: TaskRegistry,
-    tracker: TaskTracker,
-    shutdown: CancellationToken,
+    pub(super) tasks: TaskRegistry,
+    pub(super) tracker: TaskTracker,
+    pub(super) shutdown: CancellationToken,
+    pub(super) sync_gate: Arc<Semaphore>,
+    pub(super) auto_sync_notify: Arc<Notify>,
+    pub(super) auto_sync_started: Arc<AtomicBool>,
+    pub(super) protector: Arc<dyn crate::infrastructure::protection::DataProtector>,
     #[cfg(feature = "desktop")]
-    dialog_app: Arc<parking_lot::Mutex<Option<tauri::AppHandle>>>,
+    pub(super) dialog_app: Arc<parking_lot::Mutex<Option<tauri::AppHandle>>>,
     #[cfg(feature = "desktop")]
     picker_gate: Arc<Semaphore>,
 }
@@ -60,6 +65,10 @@ impl CloudDocumentService {
             tasks,
             tracker: TaskTracker::new(),
             shutdown: CancellationToken::new(),
+            sync_gate: Arc::new(Semaphore::new(1)),
+            auto_sync_notify: Arc::new(Notify::new()),
+            auto_sync_started: Arc::new(AtomicBool::new(false)),
+            protector: Arc::new(crate::infrastructure::protection::UserDataProtector),
             #[cfg(feature = "desktop")]
             dialog_app: Arc::new(parking_lot::Mutex::new(None)),
             #[cfg(feature = "desktop")]
@@ -72,11 +81,14 @@ impl CloudDocumentService {
         *self.dialog_app.lock() = Some(app);
     }
 
-    async fn run<T, F>(&self, selected: Option<PathBuf>, operation: F) -> AppResult<T>
+    pub(super) async fn run<T, F>(&self, selected: Option<PathBuf>, operation: F) -> AppResult<T>
     where
         T: Send + 'static,
         F: FnOnce(&CloudDocumentFiles) -> AppResult<T> + Send + 'static,
     {
+        if selected.is_some() && self.sync_gate.available_permits() == 0 {
+            return Err(cloud_error("sync_busy", "同步期间不能切换文档库"));
+        }
         if self.shutdown.is_cancelled() {
             return Err(cloud_error("shutting_down", "应用正在退出"));
         }
@@ -187,15 +199,70 @@ impl CloudDocumentService {
                 if service.shutdown.is_cancelled() {
                     return Err(cloud_error("shutting_down", "应用正在退出"));
                 }
-                let index = service
-                    .repository
-                    .get_or_try_init(CloudDocumentRepository::new)
+                let indexed = async {
+                    let index = service
+                        .repository
+                        .get_or_try_init(CloudDocumentRepository::new)
+                        .await?;
+                    index.rebuild(&entries).await?;
+                    index.list(request.clone()).await
+                }
+                .await;
+                let mut page =
+                    match indexed {
+                        Ok(page) => page,
+                        Err(error) if error.code == "cloud_document.index_failed" => {
+                            let blocking =
+                                service.blocking_slots.clone().try_acquire_owned().map_err(
+                                    |_| cloud_error("busy", "文件操作繁忙，请稍后重试").retryable(),
+                                )?;
+                            tokio::task::spawn_blocking(move || {
+                                let _blocking = blocking;
+                                CloudDocumentRepository::list_catalog(&entries, &request)
+                            })
+                            .await
+                            .map_err(|_| {
+                                cloud_error("index_failed", "文档目录读取失败，请重试")
+                            })??
+                        }
+                        Err(error) => return Err(error),
+                    };
+                let root = service.app_data.clone();
+                let ids = page
+                    .entries
+                    .iter()
+                    .map(|meta| meta.id.clone())
+                    .collect::<std::collections::HashSet<_>>();
+                page.activity = service
+                    .run(None, move |files| {
+                        let mut activity = crate::infrastructure::cloud_document_activity::load(
+                            &root,
+                            &files.library.id,
+                        )?;
+                        activity.retain(|id, _| ids.contains(id));
+                        Ok(activity)
+                    })
                     .await?;
-                index.rebuild(&entries).await?;
-                index.list(request).await
+                Ok(page)
             })
             .await
             .map_err(|_| cloud_error("worker_failed", "目录查询未完成"))?
+    }
+
+    pub async fn open_document(&self, id: String) -> AppResult<CloudDocument> {
+        let root = self.app_data.clone();
+        self.run(None, move |files| {
+            let document = files.read(&id)?;
+            crate::infrastructure::cloud_document_activity::update(
+                &root,
+                &files.library.id,
+                &files.catalog()?,
+                Some(&id),
+                false,
+            )?;
+            Ok(document)
+        })
+        .await
     }
 
     pub async fn read(&self, id: String) -> AppResult<CloudDocument> {
@@ -221,6 +288,111 @@ impl CloudDocumentService {
 
     pub async fn batch(&self, request: CloudBatchRequest) -> AppResult<CloudBatchReport> {
         self.run(None, move |files| files.batch(request)).await
+    }
+
+    pub async fn import_file(
+        &self,
+        request: ImportCloudDocumentRequest,
+    ) -> AppResult<Option<CloudDocument>> {
+        if let Some(parent) = &request.parent_id {
+            validate_id(parent)?;
+        }
+        let Some(path) = self.pick_transfer_file(None).await? else {
+            return Ok(None);
+        };
+        self.run(None, move |files| {
+            crate::infrastructure::cloud_document_transfer::import_file(files, &path, request)
+        })
+        .await
+        .map(Some)
+    }
+
+    pub async fn export_file(&self, request: ExportCloudDocumentRequest) -> AppResult<bool> {
+        validate_id(&request.id)?;
+        validate_id(&request.expected_revision)?;
+        let document = self.read(request.id.clone()).await?;
+        if document.meta.revision != request.expected_revision {
+            return Err(cloud_error("revision_conflict", "文档已改变，请重新导出"));
+        }
+        if document.meta.kind == CloudDocumentKind::Folder
+            || document.meta.deleted
+            || document.waiting_for_sync
+        {
+            return Err(cloud_error("read_only", "当前文档不能导出"));
+        }
+        let mut name = document.meta.name;
+        let extension = match document.meta.kind {
+            CloudDocumentKind::Board => Some(".drawnix"),
+            CloudDocumentKind::Sheet => Some(".univer.json"),
+            _ => None,
+        };
+        if let Some(extension) = extension
+            && !name.to_lowercase().ends_with(extension)
+        {
+            name.push_str(extension);
+        }
+        let Some(path) = self.pick_transfer_file(Some(name)).await? else {
+            return Ok(false);
+        };
+        self.run(None, move |files| {
+            crate::infrastructure::cloud_document_transfer::export_file(files, &path, request)
+        })
+        .await?;
+        Ok(true)
+    }
+
+    #[cfg(feature = "desktop")]
+    async fn pick_transfer_file(&self, save_name: Option<String>) -> AppResult<Option<PathBuf>> {
+        use tauri_plugin_dialog::DialogExt;
+        if self.shutdown.is_cancelled() {
+            return Err(cloud_error("shutting_down", "应用正在退出"));
+        }
+        let picker = self
+            .picker_gate
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| cloud_error("busy", "文件选择窗口已打开"))?;
+        let app = self
+            .dialog_app
+            .lock()
+            .clone()
+            .ok_or_else(|| cloud_error("dialog_unavailable", "文件选择窗口尚未就绪"))?;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let callback = move |path| {
+            let _picker = picker;
+            let _ = sender.send(path);
+        };
+        if let Some(name) = save_name {
+            app.dialog()
+                .file()
+                .set_title("导出云文档")
+                .set_file_name(name)
+                .save_file(callback);
+        } else {
+            // All files are selectable. Content validation happens after selection.
+            app.dialog()
+                .file()
+                .set_title("上传文件到云文档库")
+                .pick_file(callback);
+        }
+        let selected = tokio::select! {
+            result = receiver => result.map_err(|_| cloud_error("dialog_unavailable", "文件选择窗口已关闭"))?,
+            () = self.shutdown.cancelled() => return Err(cloud_error("shutting_down", "应用正在退出")),
+        };
+        selected
+            .map(|path| {
+                path.into_path()
+                    .map_err(|_| cloud_error("invalid_path", "所选文件路径无效"))
+            })
+            .transpose()
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    async fn pick_transfer_file(&self, _save_name: Option<String>) -> AppResult<Option<PathBuf>> {
+        Err(cloud_error(
+            "dialog_unavailable",
+            "当前环境不支持原生文件选择窗口",
+        ))
     }
 
     pub async fn migrate(
@@ -261,6 +433,9 @@ impl CloudDocumentService {
     #[cfg(feature = "desktop")]
     pub async fn choose_library(&self) -> AppResult<Option<CloudLibrary>> {
         use tauri_plugin_dialog::DialogExt;
+        if self.sync_gate.available_permits() == 0 {
+            return Err(cloud_error("sync_busy", "同步期间不能切换文档库"));
+        }
         let picker = self
             .picker_gate
             .clone()
@@ -289,6 +464,9 @@ impl CloudDocumentService {
         let path = selected
             .into_path()
             .map_err(|_| cloud_error("invalid_path", "所选目录无效"))?;
+        if self.sync_gate.available_permits() == 0 {
+            return Err(cloud_error("sync_busy", "同步期间不能切换文档库"));
+        }
         self.run(Some(path), |files| Ok(files.library.clone()))
             .await
             .map(Some)
@@ -306,6 +484,7 @@ impl CloudDocumentService {
         self.gate.close();
         self.list_gate.close();
         self.migration_gate.close();
+        self.sync_gate.close();
         self.tracker.close();
     }
     pub async fn wait_for_shutdown(&self) {
@@ -346,6 +525,59 @@ fn read_location(path: &Path) -> AppResult<Option<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn list_uses_synced_catalog_when_local_index_is_unavailable() {
+        let directory = tempfile::tempdir().expect("fixture");
+        let service = CloudDocumentService::new(
+            directory.path(),
+            Arc::new(Semaphore::new(4)),
+            TaskRegistry::default(),
+        );
+        let folder = service
+            .create(CreateCloudDocumentRequest {
+                parent_id: None,
+                name: "目录".into(),
+                kind: CloudDocumentKind::Folder,
+            })
+            .await
+            .expect("folder");
+        let child = service
+            .create(CreateCloudDocumentRequest {
+                parent_id: Some(folder.meta.id.clone()),
+                name: "文档.md".into(),
+                kind: CloudDocumentKind::Markdown,
+            })
+            .await
+            .expect("document");
+        let index = CloudDocumentRepository::new().await.expect("index");
+        index.close().await;
+        assert!(service.repository.set(index).is_ok());
+        let page = service
+            .list(CloudListRequest {
+                all_documents: false,
+                kind: None,
+                expanded_ids: Some(vec![folder.meta.id.clone()]),
+                reveal_id: None,
+                folders_only: false,
+                pinned_only: false,
+                parent_id: None,
+                search: String::new(),
+                deleted: false,
+                offset: 0,
+            })
+            .await
+            .expect("catalog fallback");
+        assert_eq!(
+            page.entries
+                .iter()
+                .map(|meta| meta.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![folder.meta.id.as_str(), child.meta.id.as_str()]
+        );
+        assert_eq!(page.folders_with_children, vec![folder.meta.id]);
+        service.shutdown();
+    }
 
     #[tokio::test]
     async fn migration_reads_sqlite_recovery_and_retains_original_records() {
@@ -393,6 +625,8 @@ mod tests {
         assert_eq!(second.existing, 1);
         let page = service
             .list(CloudListRequest {
+                all_documents: false,
+                kind: None,
                 expanded_ids: None,
                 reveal_id: None,
                 folders_only: false,
@@ -466,6 +700,8 @@ mod tests {
         );
         let page = restarted
             .list(CloudListRequest {
+                all_documents: false,
+                kind: None,
                 expanded_ids: None,
                 reveal_id: None,
                 folders_only: false,

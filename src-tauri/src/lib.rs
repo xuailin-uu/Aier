@@ -45,8 +45,10 @@ use commands::app_lifecycle::{
 };
 use commands::cloud_documents::{
     batch_cloud_documents, change_cloud_document, choose_cloud_library, copy_cloud_document,
-    create_cloud_document, get_cloud_library, list_cloud_documents, migrate_cloud_drafts,
-    read_cloud_document, save_cloud_document,
+    create_cloud_document, export_cloud_document, get_cloud_library, get_cloud_sync_settings,
+    import_cloud_document, list_cloud_documents, migrate_cloud_drafts, read_cloud_document,
+    save_cloud_document, save_cloud_sync_settings, sync_cloud_documents,
+    test_cloud_sync_connection,
 };
 use commands::environment_variables::{
     delete_environment_variable, list_environment_variables, open_environment_directory,
@@ -154,7 +156,7 @@ use commands::web_search::{
     get_web_search_settings, test_firecrawl, test_web_search_provider, update_firecrawl_config,
     update_web_search_preferences, update_web_search_provider,
 };
-use contracts::EverythingStatusChanged;
+use contracts::{CloudDocumentsAutoSynced, EverythingStatusChanged};
 #[cfg(feature = "desktop")]
 use infrastructure::database::Persistence;
 
@@ -167,7 +169,10 @@ type CommandMetadataRuntime = tauri::test::MockRuntime;
 
 pub fn specta_builder<R: Runtime>() -> Builder<R> {
     Builder::<R>::new()
-        .events(collect_events![EverythingStatusChanged])
+        .events(collect_events![
+            EverythingStatusChanged,
+            CloudDocumentsAutoSynced
+        ])
         .commands(collect_commands![
             register_window_close_guard::<CommandMetadataRuntime>,
             release_window_close_guard::<CommandMetadataRuntime>,
@@ -397,6 +402,12 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             migrate_cloud_drafts,
             copy_cloud_document,
             batch_cloud_documents,
+            import_cloud_document,
+            export_cloud_document,
+            get_cloud_sync_settings,
+            save_cloud_sync_settings,
+            test_cloud_sync_connection,
+            sync_cloud_documents,
             create_quick_draft,
             update_quick_draft,
             delete_quick_draft,
@@ -489,10 +500,9 @@ pub fn run() -> tauri::Result<()> {
 
     app.run(|handle, event| {
         if matches!(&event, tauri::RunEvent::Ready) {
-            handle
-                .state::<AppState>()
-                .managed_databases
-                .start_auto_connect("main".into());
+            let state = handle.state::<AppState>();
+            state.managed_databases.start_auto_connect("main".into());
+            state.cloud_documents.start_auto_sync();
         }
         let should_shutdown = match &event {
             tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => true,
