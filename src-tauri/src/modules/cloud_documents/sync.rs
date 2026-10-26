@@ -36,11 +36,13 @@ impl Drop for Completion {
 
 impl CloudDocumentService {
     pub fn start_auto_sync(&self) {
-        if self.auto_sync_started.swap(true, Ordering::AcqRel) {
+        if self.shutdown.is_cancelled() || self.auto_sync_started.swap(true, Ordering::AcqRel) {
             return;
         }
         let service = self.clone();
-        self.tracker.spawn(async move {
+        // RunEvent::Ready runs on the UI thread, outside a Tokio runtime context.
+        // Keep tracker ownership while explicitly selecting Tauri's shared runtime.
+        self.tracker.spawn_on(async move {
             loop {
                 if service.shutdown.is_cancelled() {
                     break;
@@ -91,7 +93,7 @@ impl CloudDocumentService {
                     Err(_) => {}
                 }
             }
-        });
+        }, tauri::async_runtime::handle().inner());
     }
 
     async fn sync_cache(

@@ -23,6 +23,34 @@ fn request(password: Option<&str>) -> SaveCloudSyncSettingsRequest {
     }
 }
 
+#[test]
+fn automatic_sync_starts_outside_tokio_and_drains_on_shutdown() {
+    // Match Tauri's synchronous Ready callback, rather than a #[tokio::test].
+    assert!(tokio::runtime::Handle::try_current().is_err());
+    let dir = tempfile::tempdir().expect("fixture");
+    let service = service(dir.path());
+    service.start_auto_sync();
+    service.start_auto_sync();
+    assert!(service.auto_sync_started.load(Ordering::Acquire));
+    service.shutdown();
+    tauri::async_runtime::block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), service.wait_for_shutdown())
+            .await
+            .expect("automatic sync must release tracked work");
+    });
+    assert!(service.tracker.is_empty());
+}
+
+#[test]
+fn automatic_sync_does_not_start_after_shutdown() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let service = service(dir.path());
+    service.shutdown();
+    service.start_auto_sync();
+    assert!(!service.auto_sync_started.load(Ordering::Acquire));
+    assert!(service.tracker.is_empty());
+}
+
 #[tokio::test]
 async fn cloud_sync_settings_encrypt_secret_and_retain_it_when_password_is_blank() {
     let dir = tempfile::tempdir().expect("fixture");
