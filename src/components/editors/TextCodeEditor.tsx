@@ -1,3 +1,4 @@
+import { preservedLineEndings } from "./preserved-line-endings";
 import {
   forwardRef,
   useEffect,
@@ -68,16 +69,22 @@ export type TextEditorMetrics = {
 export type TextCodeEditorHandle = {
   focus: () => void;
   openSearch: () => void;
+  undo: () => void;
+  redo: () => void;
 };
 
 type TextCodeEditorProps = {
   readOnly?: boolean;
+  appearance?: "default" | "document";
   ariaLabel: string;
   fileName: string;
   initialValue: string;
+  preserveLineEndings?: boolean;
   onChange: (value: string) => void;
   onMetricsChange?: (metrics: TextEditorMetrics) => void;
   onReadyChange?: (ready: boolean) => void;
+  onHistoryChange?: (canUndo: boolean, canRedo: boolean) => void;
+  showHistoryInMenu?: boolean;
   onSave: () => void;
   onExecute?: () => void;
   maxLength?: number;
@@ -119,7 +126,8 @@ const editorTheme = EditorView.theme({
     backgroundColor: "var(--muted)",
     borderRightColor: "var(--border)",
   },
-  ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "var(--accent)" },
+  ".cm-activeLine": { backgroundColor: "var(--code-active-line-background, var(--accent))" },
+  ".cm-activeLineGutter": { backgroundColor: "var(--code-active-line-gutter-background, var(--accent))" },
   ".cm-selectionBackground": { backgroundColor: "var(--selection) !important" },
   "&.cm-focused": { outline: "none" },
 });
@@ -166,7 +174,7 @@ function editorMetrics(view: EditorView): TextEditorMetrics {
 
 export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorProps>(
   function TextCodeEditor(
-    { readOnly = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onSave, onExecute, maxLength, historyDepth, onLimitExceeded },
+    { readOnly = false, appearance = "default", preserveLineEndings = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onHistoryChange, showHistoryInMenu = true, onSave, onExecute, maxLength, historyDepth, onLimitExceeded },
     forwardedRef,
   ) {
     const hostRef = useRef<HTMLDivElement>(null);
@@ -174,6 +182,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
     const onChangeRef = useRef(onChange);
     const onMetricsChangeRef = useRef(onMetricsChange);
     const onReadyChangeRef = useRef(onReadyChange);
+    const onHistoryChangeRef = useRef(onHistoryChange);
     const onSaveRef = useRef(onSave);
     const onExecuteRef = useRef(onExecute);
     const onLimitExceededRef = useRef(onLimitExceeded);
@@ -183,12 +192,15 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
     onChangeRef.current = onChange;
     onMetricsChangeRef.current = onMetricsChange;
     onReadyChangeRef.current = onReadyChange;
+    onHistoryChangeRef.current = onHistoryChange;
     onSaveRef.current = onSave;
     onExecuteRef.current = onExecute;
     onLimitExceededRef.current = onLimitExceeded;
 
     useImperativeHandle(forwardedRef, () => ({
       focus: () => viewRef.current?.focus(),
+      undo: () => { if (viewRef.current) undo(viewRef.current); },
+      redo: () => { if (viewRef.current) redo(viewRef.current); },
       openSearch: () => {
         const view = viewRef.current;
         if (!view) return;
@@ -203,9 +215,11 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
       const languageCompartment = new Compartment();
       const fontSizeCompartment = new Compartment();
       let editorFontSize = DEFAULT_EDITOR_FONT_SIZE;
+      const lineEndings = preserveLineEndings ? preservedLineEndings(initialValue) : null;
       const state = EditorState.create({
         doc: initialValue,
         extensions: [
+          ...(lineEndings ? [lineEndings.extension] : []),
           EditorState.readOnly.of(readOnly),
           EditorView.editable.of(!readOnly),
           lineNumbers(),
@@ -264,12 +278,13 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
             ...historyKeymap,
           ]),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) onChangeRef.current(update.state.doc.toString());
+            if (update.docChanged) onChangeRef.current(lineEndings ? lineEndings.read(update.state) : update.state.doc.toString());
             if (update.docChanged || update.selectionSet) {
               const selection = update.state.selection.main;
               setHasSelection(selection.from !== selection.to);
               setCanUndo(undoDepth(update.state) > 0);
               setCanRedo(redoDepth(update.state) > 0);
+              onHistoryChangeRef.current?.(undoDepth(update.state) > 0, redoDepth(update.state) > 0);
               onMetricsChangeRef.current?.(editorMetrics(update.view));
             }
           }),
@@ -278,6 +293,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
       const view = new EditorView({ state, parent: host });
       viewRef.current = view;
       onReadyChangeRef.current?.(true);
+      onHistoryChangeRef.current?.(false, false);
       onMetricsChangeRef.current?.(editorMetrics(view));
       let disposed = false;
       const language = LanguageDescription.matchFilename(languages, fileName);
@@ -294,7 +310,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
         onReadyChangeRef.current?.(false);
         if (viewRef.current === view) viewRef.current = null;
       };
-    }, [ariaLabel, fileName, maxLength, historyDepth, readOnly]);
+    }, [ariaLabel, fileName, maxLength, historyDepth, readOnly, preserveLineEndings]);
 
     const selectionText = () => {
       const view = viewRef.current;
@@ -357,24 +373,21 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
     return (
       <ContextMenu>
         <ContextMenuTrigger asChild>
-          <div className="text-code-editor" ref={hostRef} style={{ width: "100%", height: "100%" }} />
+          <div className={appearance === "document" ? "text-code-editor text-code-editor--document" : "text-code-editor"} ref={hostRef} style={{ width: "100%", height: "100%" }} />
         </ContextMenuTrigger>
         <ContextMenuContent>
-          <ContextMenuItem disabled={!canUndo} onSelect={() => viewRef.current && undo(viewRef.current)}>
+          {showHistoryInMenu && <><ContextMenuItem disabled={!canUndo} onSelect={() => viewRef.current && undo(viewRef.current)}>
             <Undo2 size={14} /> 撤销
           </ContextMenuItem>
           <ContextMenuItem disabled={!canRedo} onSelect={() => viewRef.current && redo(viewRef.current)}>
             <Redo2 size={14} /> 重做
           </ContextMenuItem>
-          <ContextMenuSeparator />
+          <ContextMenuSeparator /></>}
           <ContextMenuItem disabled={!hasSelection} onSelect={() => void copySelection(false)}>
             <Copy size={14} /> 复制
           </ContextMenuItem>
           <ContextMenuItem disabled={!hasSelection} onSelect={() => void copySelection(true)}>
             <Scissors size={14} /> 剪切
-          </ContextMenuItem>
-          <ContextMenuItem variant="destructive" disabled={!hasSelection} onSelect={deleteSelection}>
-            <Trash2 size={14} /> 删除所选文本
           </ContextMenuItem>
           <ContextMenuItem onSelect={() => void paste()}>
             <ClipboardPaste size={14} /> 粘贴
@@ -382,6 +395,10 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
           <ContextMenuSeparator />
           <ContextMenuItem onSelect={selectAll}>
             <TextSelect size={14} /> 全选
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem variant="destructive" disabled={!hasSelection} onSelect={deleteSelection}>
+            <Trash2 size={14} /> 删除
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>

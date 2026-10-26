@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 const environmentVariables = readFileSync(new URL("./environment-variables/EnvironmentVariablesPage.tsx", import.meta.url), "utf8");
 const fileManagerDialogs = readFileSync(new URL("./file-manager/FileManagerDialogs.tsx", import.meta.url), "utf8");
+const textEntryDialog = readFileSync(new URL("../components/ui/TextEntryDialog.tsx", import.meta.url), "utf8");
 const networkPage = readFileSync(new URL("./network/NetworkPage.tsx", import.meta.url), "utf8");
 const portProcessesPage = readFileSync(new URL("./port-processes/PortProcessesPage.tsx", import.meta.url), "utf8");
 const promptLibrary = readFileSync(new URL("./prompts/PromptLibraryPage.tsx", import.meta.url), "utf8");
@@ -21,7 +22,8 @@ describe("前台功能区弹窗操作按钮", () => {
     expect(appStyles).toContain(".dialog-content .dialog-actions > .settings-action.el-button");
     expect(appStyles).not.toContain(":is(.terminal-dialog, .ai-chat-dialog, .workspace-dialog)");
     expect(environmentVariables.match(/workspace-dialog/g)).toHaveLength(3);
-    expect(fileManagerDialogs.match(/workspace-dialog/g)).toHaveLength(2);
+    expect(fileManagerDialogs.match(/workspace-dialog/g)).toHaveLength(1);
+    expect(textEntryDialog).toContain('workspace-dialog text-entry-dialog');
     expect(networkPage.match(/workspace-dialog/g)).toHaveLength(5);
     expect(portProcessesPage.match(/workspace-dialog/g)).toHaveLength(1);
     expect(promptLibrary.match(/workspace-dialog/g)).toHaveLength(1);

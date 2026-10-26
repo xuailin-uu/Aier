@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { LoaderCircle, Save, Search } from "lucide-react";
+import { LoaderCircle, Redo2, Save, Search, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -36,7 +36,10 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
   const savingRef = useRef(false);
   const [status, setStatus] = useState<EditorStatus>("saved");
   const [editorReady, setEditorReady] = useState(false);
+  const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
   activeEntryRef.current = entry.entryRef;
+
+  useEffect(() => { setHistoryState({ canUndo: false, canRedo: false }); }, [entry.entryRef]);
 
   const textQuery = useQuery({
     queryKey: ["file-text-editor", entry.entryRef],
@@ -97,6 +100,8 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
       <div className="file-text-editor__toolbar">
         <span role="status" aria-live="polite" data-status={status}>{statusLabel}</span>
         <div>
+          <button className="icon-button" type="button" title="撤销（Ctrl+Z）" aria-label="撤销" disabled={!editorReady || !historyState.canUndo} onClick={() => editorRef.current?.undo()}><Undo2 size={16} /></button>
+          <button className="icon-button" type="button" title="重做（Ctrl+Y）" aria-label="重做" disabled={!editorReady || !historyState.canRedo} onClick={() => editorRef.current?.redo()}><Redo2 size={16} /></button>
           <button
             className="icon-button"
             type="button"
@@ -107,14 +112,8 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
           >
             <Search size={15} />
           </button>
-          <button
-            className="button button--primary file-text-editor__save"
-            type="button"
-            disabled={status !== "dirty" && status !== "error"}
-            onClick={() => void save()}
-          >
-            {status === "saving" ? <LoaderCircle className="is-spinning" size={14} /> : <Save size={14} />}
-            保存
+          <button className="icon-button" type="button" title="保存（Ctrl+S）" aria-label="保存" disabled={status !== "dirty" && status !== "error"} onClick={() => void save()}>
+            {status === "saving" ? <LoaderCircle className="is-spinning" size={16} /> : <Save size={16} />}
           </button>
         </div>
       </div>
@@ -122,6 +121,9 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
         {textQuery.data && (
           <div className="file-text-editor__codemirror">
             <TextCodeEditor
+              appearance="document"
+              preserveLineEndings
+              showHistoryInMenu={false}
               ref={editorRef}
               key={`${entry.entryRef}:${textQuery.data.revision}`}
               ariaLabel={`${entry.name} 文件编辑器`}
@@ -134,6 +136,7 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
                 }
               }}
               onReadyChange={setEditorReady}
+              onHistoryChange={(canUndo, canRedo) => setHistoryState(previous => previous.canUndo === canUndo && previous.canRedo === canRedo ? previous : { canUndo, canRedo })}
               onSave={() => void save()}
             />
           </div>

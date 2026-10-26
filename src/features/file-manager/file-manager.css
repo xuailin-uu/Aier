@@ -768,11 +768,12 @@
   min-width: 0;
   flex: 1;
   flex-direction: column;
+  --code-background: var(--split-pane-content-background);
 }
 
 .file-text-editor__toolbar {
   display: flex;
-  min-height: calc(var(--control-height-sm) + var(--space-2));
+  min-height: 2.75rem;
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
@@ -780,7 +781,7 @@
   padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
   border-bottom: 1px solid var(--border);
   color: var(--muted-foreground);
-  background: var(--background);
+  background: var(--split-pane-content-background);
   font-size: var(--text-xs);
 }
 
@@ -795,12 +796,8 @@
   gap: var(--space-1);
 }
 
-.file-text-editor__save {
-  height: var(--control-height-sm);
-  min-height: 0;
-  padding-inline: var(--space-2);
-  font-size: var(--text-xs);
-}
+.file-text-editor__toolbar .icon-button:hover:not(:disabled) { color: var(--foreground); background: var(--split-pane-button-hover); }
+.file-text-editor__toolbar .icon-button:active:not(:disabled) { color: var(--foreground); background: var(--split-pane-item-selected); }
 
 .file-text-editor__surface {
   position: relative;
@@ -880,23 +877,6 @@
 
 .file-manager-state--error {
   color: var(--destructive);
-}
-
-.file-manager-dialog input {
-  width: 100%;
-  height: var(--control-height);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--input);
-  border-radius: var(--radius-sm);
-  outline: 0;
-  color: var(--foreground);
-  background: var(--card);
-  font: inherit;
-}
-
-.file-manager-dialog input:focus-visible {
-  border-color: var(--ring);
-  outline: 0;
 }
 
 .is-spinning {

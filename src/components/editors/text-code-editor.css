@@ -3,6 +3,16 @@
   height: 100%;
 }
 
+.text-code-editor--document {
+  --code-background: var(--split-pane-content-background);
+  --code-active-line-background: var(--document-editor-active-line-background);
+  --code-active-line-gutter-background: transparent;
+}
+
+.text-code-editor--document .cm-activeLineGutter {
+  color: var(--document-editor-active-line-number-foreground);
+}
+
 .text-code-editor .cm-scroller {
   overflow: auto;
 }
