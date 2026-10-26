@@ -1,12 +1,21 @@
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
-import { CommandType, createUniver, LifecycleStages, LocaleType, type IWorkbookData } from "@univerjs/presets";
+import { CommandType, createUniver, LifecycleStages, LocaleType, mergeLocales, type IWorkbookData } from "@univerjs/presets";
 import { UniverSheetsCorePreset } from "@univerjs/preset-sheets-core";
 import zhCN from "@univerjs/preset-sheets-core/locales/zh-CN";
+import { UniverSheetsSortPreset } from "@univerjs/preset-sheets-sort";
+import sortZhCN from "@univerjs/preset-sheets-sort/locales/zh-CN";
+import { UniverSheetsFilterPreset } from "@univerjs/preset-sheets-filter";
+import filterZhCN from "@univerjs/preset-sheets-filter/locales/zh-CN";
+import { UniverSheetsConditionalFormattingPreset } from "@univerjs/preset-sheets-conditional-formatting";
+import conditionalFormattingZhCN from "@univerjs/preset-sheets-conditional-formatting/locales/zh-CN";
 
 import "@univerjs/preset-sheets-core/lib/index.css";
+import "@univerjs/preset-sheets-sort/lib/index.css";
+import "@univerjs/preset-sheets-filter/lib/index.css";
+import "@univerjs/preset-sheets-conditional-formatting/lib/index.css";
 import "./editors.css";
 
-export type UniverEditorHandle = { snapshot: () => IWorkbookData; flush: (commitEditing?: boolean) => Promise<IWorkbookData>; hasPendingChanges: () => boolean };
+export type UniverEditorHandle = { activeSheetId: () => string | undefined; snapshot: () => IWorkbookData; flush: (commitEditing?: boolean) => Promise<IWorkbookData>; hasPendingChanges: () => boolean };
 type Runtime = ReturnType<typeof createUniver>;
 type Props = {
   initialSnapshot: Partial<IWorkbookData>;
@@ -28,6 +37,7 @@ export function UniverEditor({ initialSnapshot, dark, onDirty, onReady, ref, rea
   callbacks.current = { onDirty, onReady, readOnly, onPending, onSave };
   darkRef.current = dark;
   useImperativeHandle(ref, () => ({
+    activeSheetId: () => runtimeRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet().getSheetId(),
     async flush(commitEditing = true) {
       const workbook = runtimeRef.current?.univerAPI.getActiveWorkbook();
       if (!workbook) throw new Error("表格尚未就绪");
@@ -35,6 +45,8 @@ export function UniverEditor({ initialSnapshot, dark, onDirty, onReady, ref, rea
         const ended = await workbook.endEditingAsync(true);
         if (!ended || workbook.isCellEditing()) throw new Error("当前单元格尚未提交，请确认输入后重试保存");
       }
+      // XLS/CSV export cached values, so explicit saves must include applied formula results.
+      if (commitEditing) await runtimeRef.current?.univerAPI.getFormula().onCalculationResultApplied(5_000);
       return structuredClone(workbook.save());
     },
     hasPendingChanges: () => runtimeRef.current?.univerAPI.getActiveWorkbook()?.isCellEditing() ?? false,
@@ -55,9 +67,14 @@ export function UniverEditor({ initialSnapshot, dark, onDirty, onReady, ref, rea
     let runtime: Runtime;
     try { runtime = createUniver({
       locale: LocaleType.ZH_CN,
-      locales: { [LocaleType.ZH_CN]: zhCN },
+      locales: { [LocaleType.ZH_CN]: mergeLocales(zhCN, sortZhCN, filterZhCN, conditionalFormattingZhCN) },
       darkMode: darkRef.current,
-      presets: [UniverSheetsCorePreset({ container })],
+      presets: [
+        UniverSheetsCorePreset({ container }),
+        UniverSheetsSortPreset(),
+        UniverSheetsFilterPreset(),
+        UniverSheetsConditionalFormattingPreset(),
+      ],
     }); } catch (error) { container.remove(); throw error; }
     let rendered = false;
     const lifecycle = runtime.univerAPI.addEvent(runtime.univerAPI.Event.LifeCycleChanged, ({ stage }) => {

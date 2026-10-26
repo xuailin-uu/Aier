@@ -4,13 +4,19 @@ import { createElement } from "react";
 import { CloudDocumentIcon, documentDisplayName, documentSize, documentDate } from "./presentation";
 
 describe("cloud document presentation", () => {
-  it.each(["note.md", "note.univer.json", "note.drawnix", "note.drwanix", "note.MD"])("hides supported extension in %s", name => {
+  it.each(["note.md", "note.univer.json", "note.drawnix", "note.drwanix", "note.MD", "note.univer-docs.json", "note.univer-slides.json"])("hides supported extension in %s", name => {
     expect(documentDisplayName({ name, kind: "text" })).toBe("note");
   });
   it("preserves folders and other extensions", () => {
     expect(documentDisplayName({ name: "folder.md", kind: "folder" })).toBe("folder.md");
     expect(documentDisplayName({ name: "config.json", kind: "text" })).toBe("config.json");
     expect(documentDisplayName({ name: "note.md.txt", kind: "text" })).toBe("note.md.txt");
+  });
+  it.each(["sheet", "document", "slides"] as const)("uses raster Office icon for %s snapshots", kind => {
+    const icon = renderToStaticMarkup(createElement(CloudDocumentIcon, { kind, name: "重命名后没有后缀" }));
+    expect(icon).toContain("data-office-icon=");
+    expect(icon).toContain(".png");
+    expect(icon).not.toContain("<svg");
   });
   it("formats byte boundaries and absent visit dates", () => {
     expect(documentSize(1023)).toBe("1023 B"); expect(documentSize(1024)).toBe("1.0 KB");

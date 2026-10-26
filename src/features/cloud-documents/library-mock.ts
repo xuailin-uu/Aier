@@ -41,13 +41,13 @@ export function createLibraryMock() {
       if (command === "sync_cloud_documents") { if (!syncSettings.hasPassword) throw failure("请先在设置 → 同步中保存坚果云配置"); syncCalls++; for (const { meta } of documents.values()) activity[meta.id] = { lastAccessedAt: activity[meta.id]?.lastAccessedAt ?? null, syncedRevision: meta.revision }; return { uploaded: documents.size, downloaded: 0, conflicts: 0 }; }
       if (command === "import_cloud_document") {
         const request = args.request as ImportCloudDocumentRequest;
-        const selected = selectedImport; selectedImport = null;
+        const selected = request.spreadsheet ? { ...request.spreadsheet, kind: "sheet" as const, encoding: "utf8" as const } : selectedImport; selectedImport = null;
         if (!selected) return null;
         if ([...documents.values()].some(document => document.meta.name === selected.name && document.meta.parentId === request.parentId)) throw failure("目录存在同名项目");
         const document = this.invoke("create_cloud_document", { request: { name: selected.name, kind: request.asText ? "text" : selected.kind, parentId: request.parentId } }) as CloudDocument;
         document.content = selected.content; document.meta.encoding = selected.encoding ?? "utf8";
-        if (document.meta.kind === "sheet") { const value = JSON.parse(document.content) as { id: string }; value.id = document.meta.id; document.content = JSON.stringify(value); }
-        documents.set(document.meta.id, structuredClone(document)); return document;
+        if (["sheet", "document", "slides"].includes(document.meta.kind)) { const value = JSON.parse(document.content) as { id: string }; value.id = document.meta.id; document.content = JSON.stringify(value); }
+        documents.set(document.meta.id, structuredClone(document)); return { type: "document", value: document };
       }
       if (command === "export_cloud_document") {
         if (cancelExport) { cancelExport = false; return false; }
@@ -78,6 +78,7 @@ export function createLibraryMock() {
       if (command === "create_cloud_document") {
         if (documents.size >= 200) throw failure("fixture entity limit");
         const request = args.request as CreateCloudDocumentRequest;
+        if (request.kind === "document" || request.kind === "slides") throw failure("已移除 Word 和演示文稿支持");
         const content = request.kind === "board" ? JSON.stringify({ type: "drawnix", version: 1, source: "web", elements: [], viewport: { zoom: 1 } }) : "";
         const document: CloudDocument = { content, waitingForSync: false, meta: { ...request, schemaVersion: 1, id: crypto.randomUUID(), revision: crypto.randomUUID(), baseRevision: null, contentHash: "fixture", contentBytes: 0, encoding: "utf8", copiedFrom: null, lastOperation: null, createdAt: "now", updatedAt: "now", deleted: false, pinned: false } };
         if (request.kind === "sheet") document.content = JSON.stringify({ id: document.meta.id, name: request.name, styles: {}, sheetOrder: ["sheet1"], sheets: { sheet1: { id: "sheet1", name: "工作表1", rowCount: 1000, columnCount: 26, cellData: {} } } });
@@ -109,7 +110,7 @@ export function createLibraryMock() {
         const request = args.request as CopyCloudDocumentRequest;
         const source = get(request.id);
         const copy = { ...structuredClone(source), meta: { ...source.meta, id: request.copyId, revision: crypto.randomUUID(), name: `${source.meta.name} - 副本`, parentId: request.parentId, copiedFrom: { id: request.id, revision: request.expectedRevision } } };
-        if (source.meta.kind === "sheet") { const workbook = JSON.parse(copy.content) as { id: string }; workbook.id = copy.meta.id; copy.content = JSON.stringify(workbook); }
+        if (["sheet", "document", "slides"].includes(source.meta.kind)) { const workbook = JSON.parse(copy.content) as { id: string }; workbook.id = copy.meta.id; copy.content = JSON.stringify(workbook); }
         if (documents.has(request.copyId)) return structuredClone(get(request.copyId));
         const children = [...documents.values()].filter(document => document.meta.parentId === source.meta.id && !document.meta.deleted);
         documents.set(copy.meta.id, copy);
@@ -120,6 +121,7 @@ export function createLibraryMock() {
         const request = args.request as SaveCloudDocumentRequest;
         if (failSave) { failSave = false; throw failure("模拟磁盘写入失败"); }
         const current = get(request.id);
+        if (current.meta.kind === "document" || current.meta.kind === "slides") throw failure("此文档类型已停用，可导出原始快照备份");
         if (current.meta.revision !== request.expectedRevision) throw failure("修订冲突");
         const document = { ...current, content: request.content, meta: { ...current.meta, baseRevision: current.meta.revision, revision: crypto.randomUUID() } };
         documents.set(document.meta.id, document); return structuredClone(document);

@@ -1,0 +1,1 @@
+Office PNG icons are rasterized at 64×64 from the existing `@iconify/icons-vscode-icons` 1.2.29 assets (`file-type-excel`, `file-type-word`, `file-type-powerpoint`). The application loads only the PNG assets for these file types. Source: https://github.com/vscode-icons/vscode-icons . Logos remain the property of their respective owners; upstream attribution and license apply.

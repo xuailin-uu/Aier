@@ -1,15 +1,15 @@
-import { Folder, PencilRuler, Sheet } from "lucide-react";
+import { Folder, PencilRuler } from "lucide-react";
 import { VscodeFileIcon } from "../../components/file-icons";
 import type { CloudDocumentMeta } from "../../lib/ipc/bindings";
 
 export function documentDisplayName(meta: Pick<CloudDocumentMeta, "name" | "kind">): string {
   if (meta.kind === "folder") return meta.name;
-  return meta.name.replace(/(?:\.univer\.json|\.drawnix|\.drwanix|\.md)$/i, "") || meta.name;
+  return meta.name.replace(/(?:\.univer(?:-docs|-slides)?\.json|\.drawnix|\.drwanix|\.md)$/i, "") || meta.name;
 }
-export const documentKindLabels = { folder: "文件夹", markdown: "Markdown", sheet: "表格", board: "画板", text: "文本文件" };
+export const documentKindLabels = { folder: "文件夹", markdown: "Markdown", sheet: "表格", document: "文字文档（已停用）", slides: "演示文稿（已停用）", board: "画板", text: "文本文件" };
 export function CloudDocumentIcon({ kind, name, folderColor }: Pick<CloudDocumentMeta, "kind" | "name"> & { folderColor?: CloudDocumentMeta["folderColor"] }) {
-  if (kind === "text" || kind === "markdown") return <VscodeFileIcon name={name} isDirectory={false} size={18} className="cloud-document-icon" />;
-  const Icon = kind === "folder" ? Folder : kind === "board" ? PencilRuler : Sheet;
+  if (kind !== "folder" && kind !== "board") return <VscodeFileIcon name={kind === "sheet" ? "workbook.xlsx" : kind === "document" ? "document.docx" : kind === "slides" ? "presentation.pptx" : name} isDirectory={false} size={18} className="cloud-document-icon" />;
+  const Icon = kind === "folder" ? Folder : PencilRuler;
   return <Icon size={18} className={`cloud-document-icon cloud-document-icon--${kind}`} data-folder-color={kind === "folder" ? folderColor ?? "amber" : undefined} aria-hidden="true" />;
 }
 export function documentDate(value?: string | null): string {

@@ -293,15 +293,26 @@ impl CloudDocumentService {
     pub async fn import_file(
         &self,
         request: ImportCloudDocumentRequest,
-    ) -> AppResult<Option<CloudDocument>> {
+    ) -> AppResult<Option<CloudDocumentImport>> {
         if let Some(parent) = &request.parent_id {
             validate_id(parent)?;
+        }
+        if request.spreadsheet.is_some() {
+            return self
+                .run(None, move |files| {
+                    crate::infrastructure::cloud_document_transfer::commit_spreadsheet(
+                        files, request,
+                    )
+                    .map(|document| CloudDocumentImport::Document(Box::new(document)))
+                })
+                .await
+                .map(Some);
         }
         let Some(path) = self.pick_transfer_file(None).await? else {
             return Ok(None);
         };
         self.run(None, move |files| {
-            crate::infrastructure::cloud_document_transfer::import_file(files, &path, request)
+            crate::infrastructure::cloud_document_transfer::prepare_import(files, &path, request)
         })
         .await
         .map(Some)
@@ -321,10 +332,25 @@ impl CloudDocumentService {
             return Err(cloud_error("read_only", "当前文档不能导出"));
         }
         let mut name = document.meta.name;
-        let extension = match document.meta.kind {
-            CloudDocumentKind::Board => Some(".drawnix"),
-            CloudDocumentKind::Sheet => Some(".univer.json"),
-            _ => None,
+        let extension = if let Some(converted) = &request.converted {
+            if document.meta.kind != CloudDocumentKind::Sheet {
+                return Err(cloud_error("invalid_format", "只有表格可以转换导出"));
+            }
+            for suffix in [".univer.json", ".xlsx", ".xls", ".csv"] {
+                if name.to_lowercase().ends_with(suffix) {
+                    name.truncate(name.len() - suffix.len());
+                    break;
+                }
+            }
+            Some(converted.format.extension())
+        } else {
+            match document.meta.kind {
+                CloudDocumentKind::Board => Some(".drawnix"),
+                CloudDocumentKind::Sheet => Some(".univer.json"),
+                CloudDocumentKind::Document => Some(".univer-docs.json"),
+                CloudDocumentKind::Slides => Some(".univer-slides.json"),
+                _ => None,
+            }
         };
         if let Some(extension) = extension
             && !name.to_lowercase().ends_with(extension)

@@ -263,15 +263,10 @@ export const commands = {
 	migrateCloudDrafts: (offset: number) => typedError<CloudMigrationReport, AppErrorDto>(__TAURI_INVOKE("migrate_cloud_drafts", { offset })),
 	copyCloudDocument: (request: CopyCloudDocumentRequest) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("copy_cloud_document", { request })),
 	batchCloudDocuments: (request: CloudBatchRequest) => typedError<CloudBatchReport, AppErrorDto>(__TAURI_INVOKE("batch_cloud_documents", { request })),
-	importCloudDocument: (request: ImportCloudDocumentRequest) => typedError<{
-	meta: CloudDocumentMeta,
-	content: string,
-	/**
-	 *  A complete previous revision is readable while sync is still arriving.
-	 *  Such a document is read-only until the head is complete or resolved.
-	 */
-	waitingForSync: boolean,
-} | null, AppErrorDto>(__TAURI_INVOKE("import_cloud_document", { request })),
+	importCloudDocument: (request: ImportCloudDocumentRequest) => typedError<{ type: "document"; value: CloudDocument } | { type: "spreadsheet"; value: {
+	name: string,
+	bytes: number[],
+} } | null, AppErrorDto>(__TAURI_INVOKE("import_cloud_document", { request })),
 	exportCloudDocument: (request: ExportCloudDocumentRequest) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("export_cloud_document", { request })),
 	getCloudSyncSettings: () => typedError<CloudSyncSettings, AppErrorDto>(__TAURI_INVOKE("get_cloud_sync_settings")),
 	saveCloudSyncSettings: (request: SaveCloudSyncSettingsRequest) => typedError<CloudSyncSettings, AppErrorDto>(__TAURI_INVOKE("save_cloud_sync_settings", { request })),
@@ -787,7 +782,12 @@ export type CloudDocumentActivity = {
 
 export type CloudDocumentChange = { type: "rename"; value: string } | { type: "move"; value: string | null } | { type: "pin"; value: boolean } | { type: "folderColor"; value: CloudFolderColor | null } | { type: "trash" } | { type: "restore" };
 
-export type CloudDocumentKind = "folder" | "text" | "markdown" | "board" | "sheet";
+export type CloudDocumentImport = { type: "document"; value: CloudDocument } | { type: "spreadsheet"; value: {
+	name: string,
+	bytes: number[],
+} };
+
+export type CloudDocumentKind = "folder" | "text" | "markdown" | "board" | "sheet" | "document" | "slides";
 
 export type CloudDocumentMeta = {
 	schemaVersion: number,
@@ -865,6 +865,13 @@ export type CloudSelectionRule = {
 	expectedRevision: string,
 	selected: boolean,
 };
+
+export type CloudSpreadsheetExport = {
+	format: CloudSpreadsheetFormat,
+	bytes: number[],
+};
+
+export type CloudSpreadsheetFormat = "xls" | "xlsx" | "csv";
 
 export type CloudSyncProgress = {
 	percent: number,
@@ -1476,6 +1483,7 @@ export type ExecuteDatabaseTableOperationRequest = {
 export type ExportCloudDocumentRequest = {
 	id: string,
 	expectedRevision: string,
+	converted?: CloudSpreadsheetExport | null,
 };
 
 export type ExtraBodyArraySelectionMode = "fixed" | "single" | "multiple";
@@ -1670,6 +1678,12 @@ export type ImportCloudDocumentRequest = {
 	parentId: string | null,
 	/**  Explicit opt-in for inspecting a damaged native snapshot as plain text. */
 	asText: boolean,
+	spreadsheet?: ImportedCloudSpreadsheet | null,
+};
+
+export type ImportedCloudSpreadsheet = {
+	name: string,
+	content: string,
 };
 
 export type InstallMcpPluginRequest = {

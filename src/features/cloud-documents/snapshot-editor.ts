@@ -1,5 +1,6 @@
 /** Shared boundary for lazy native editors; IPC DTOs remain generated from Rust. */
 export type SnapshotEditorHandle = {
+  activeSheetId?: () => string | undefined;
   flush: (commitEditing?: boolean) => Promise<string>;
   hasPendingChanges: () => boolean;
 };

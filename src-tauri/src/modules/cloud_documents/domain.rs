@@ -20,6 +20,9 @@ pub enum CloudDocumentKind {
     Markdown,
     Board,
     Sheet,
+    // Retained only to deserialize and export existing library records.
+    Document,
+    Slides,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -197,6 +200,47 @@ pub struct ImportCloudDocumentRequest {
     pub parent_id: Option<String>,
     /// Explicit opt-in for inspecting a damaged native snapshot as plain text.
     pub as_text: bool,
+    #[serde(default)]
+    pub spreadsheet: Option<ImportedCloudSpreadsheet>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportedCloudSpreadsheet {
+    pub name: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "type", content = "value", rename_all = "camelCase")]
+pub enum CloudDocumentImport {
+    Document(Box<CloudDocument>),
+    Spreadsheet { name: String, bytes: Vec<u8> },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum CloudSpreadsheetFormat {
+    Xls,
+    Xlsx,
+    Csv,
+}
+
+impl CloudSpreadsheetFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Xls => ".xls",
+            Self::Xlsx => ".xlsx",
+            Self::Csv => ".csv",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudSpreadsheetExport {
+    pub format: CloudSpreadsheetFormat,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -204,6 +248,8 @@ pub struct ImportCloudDocumentRequest {
 pub struct ExportCloudDocumentRequest {
     pub id: String,
     pub expected_revision: String,
+    #[serde(default)]
+    pub converted: Option<CloudSpreadsheetExport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -288,7 +334,10 @@ pub fn validate_name(name: &str) -> AppResult<()> {
 
 pub fn content_limit(kind: CloudDocumentKind) -> usize {
     match kind {
-        CloudDocumentKind::Board | CloudDocumentKind::Sheet => MAX_SNAPSHOT_BYTES,
+        CloudDocumentKind::Board
+        | CloudDocumentKind::Sheet
+        | CloudDocumentKind::Document
+        | CloudDocumentKind::Slides => MAX_SNAPSHOT_BYTES,
         _ => MAX_TEXT_BYTES,
     }
 }
@@ -300,6 +349,7 @@ pub fn initial_content(kind: CloudDocumentKind, id: &str, name: &str) -> AppResu
                 .to_owned(),
         ),
         CloudDocumentKind::Sheet => Ok(serde_json::json!({"id":id,"name":name,"sheetOrder":["sheet1"],"sheets":{"sheet1":{"id":"sheet1","name":"工作表1","rowCount":1000,"columnCount":26,"cellData":{}}},"styles":{}}).to_string()),
+        CloudDocumentKind::Document | CloudDocumentKind::Slides => Err(cloud_error("unsupported_kind", "已移除 Word 和演示文稿支持")),
         _ => Ok(String::new()),
     }
 }
@@ -310,7 +360,10 @@ pub fn validate_document_content(
     content: &str,
 ) -> AppResult<()> {
     validate_content(kind, content)?;
-    if kind == CloudDocumentKind::Sheet {
+    if matches!(
+        kind,
+        CloudDocumentKind::Sheet | CloudDocumentKind::Document | CloudDocumentKind::Slides
+    ) {
         let value: serde_json::Value = serde_json::from_str(content)
             .map_err(|_| cloud_error("invalid_snapshot", "表格快照无效"))?;
         if value.get("id").and_then(serde_json::Value::as_str) != Some(id) {
@@ -323,6 +376,14 @@ pub fn validate_document_content(
 pub fn copy_content(kind: CloudDocumentKind, id: &str, content: &str) -> AppResult<String> {
     if kind == CloudDocumentKind::Sheet {
         super::snapshots::rekey_workbook(content, id)
+    } else if matches!(
+        kind,
+        CloudDocumentKind::Document | CloudDocumentKind::Slides
+    ) {
+        let mut value: serde_json::Value = serde_json::from_str(content)
+            .map_err(|_| cloud_error("invalid_snapshot", "文档快照无效"))?;
+        value["id"] = id.into();
+        Ok(value.to_string())
     } else {
         Ok(content.to_owned())
     }
@@ -340,6 +401,18 @@ pub fn validate_content(kind: CloudDocumentKind, content: &str) -> AppResult<()>
     }
     if kind == CloudDocumentKind::Sheet {
         return super::snapshots::validate_workbook(content);
+    }
+    if matches!(
+        kind,
+        CloudDocumentKind::Document | CloudDocumentKind::Slides
+    ) {
+        // No editor mounts these snapshots; keep existing records readable for backup.
+        let value: serde_json::Value = serde_json::from_str(content)
+            .map_err(|_| cloud_error("invalid_snapshot", "历史文档快照无效"))?;
+        if !value.is_object() {
+            return Err(cloud_error("invalid_snapshot", "历史文档快照必须为对象"));
+        }
+        return Ok(());
     }
     if content.contains('\0') || (kind == CloudDocumentKind::Folder && !content.is_empty()) {
         return Err(cloud_error("invalid_content", "内容不是有效的文本文档"));

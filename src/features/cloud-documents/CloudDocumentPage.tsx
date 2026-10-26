@@ -3,7 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { useNavigate } from "react-router-dom";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Home, PanelLeftClose, PanelLeftOpen, MoreHorizontal, Pencil, ChevronLeft, ChevronRight, Download, Upload, Copy, FilePlus2, FileText, PencilRuler, Sheet, FolderOpen, FolderPlus, ListChecks, MoveRight, Pin, PinOff, Redo2, RefreshCw, Save, Search, Settings2, Trash2, Undo2, X, Palette } from "lucide-react";
+import { ChevronDown, Home, PanelLeftClose, PanelLeftOpen, MoreHorizontal, Pencil, ChevronLeft, ChevronRight, Download, Upload, Copy, FilePlus2, FileText, PencilRuler, FolderOpen, FolderPlus, ListChecks, MoveRight, Pin, PinOff, Redo2, RefreshCw, Save, Search, Settings2, Trash2, Undo2, X, Palette } from "lucide-react";
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, useSensor, useSensors, type CollisionDetection } from "@dnd-kit/core";
 import { Channel } from "@tauri-apps/api/core";
 import type { PanelImperativeHandle } from "react-resizable-panels";
@@ -16,7 +16,7 @@ import { toast } from "sonner";
 import { TextCodeEditor, type TextCodeEditorHandle, type TextEditorMetrics } from "../../components/editors";
 import { useProtectWorkspace, useWorkspaceProtection } from "../../components/shell/WorkspaceProtection";
 import { ConfirmDialog, ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, ResizableHandle, ResizablePanel, ResizablePanelGroup, TextEntryDialog, showSaveSuccessToast, severeToastClassName } from "../../components/ui";
-import { commands, events, type CloudSyncProgress, type CloudDocument, type CloudDocumentKind, type CloudDocumentMeta, type CloudFolderColor, type CopyCloudDocumentRequest, type CloudBatchAction, type CloudBatchRequest, type CloudBatchReport } from "../../lib/ipc/bindings";
+import { commands, events, type CloudSpreadsheetFormat, type CloudSyncProgress, type CloudDocument, type CloudDocumentKind, type CloudDocumentMeta, type CloudFolderColor, type CopyCloudDocumentRequest, type CloudBatchAction, type CloudBatchRequest, type CloudBatchReport } from "../../lib/ipc/bindings";
 import { cloudData, cloudErrorMessage, CloudDocumentError } from "./ipc";
 import { DocumentSaveSession } from "./save-session";
 import type { WangMarkdownEditorHandle } from "../quick-drafts/markdown";
@@ -25,9 +25,12 @@ import { CloudMoveMenu } from "./CloudMoveMenu";
 import { selectionState, toggleSelection, type TreeSelection } from "./tree-selection";
 import type { SnapshotEditorHandle } from "./snapshot-editor";
 import "./cloud-documents.css";
+import { VscodeFileIcon } from "../../components/file-icons";
+import { convertSpreadsheet } from "./spreadsheet-transfer";
 
 type NameAction = { type: "create"; kind: CloudDocumentKind; parentId: string | null } | { type: "rename"; target: CloudDocumentMeta };
 const SheetEditor = lazy(() => import("./CloudSheetEditor").then(module => ({ default: module.CloudSheetEditor })));
+const isSnapshotKind = (kind?: CloudDocumentKind) => kind === "board" || kind === "sheet";
 const BoardEditor = lazy(() => import("./CloudBoardEditor").then(module => ({ default: module.CloudBoardEditor })));
 const labels = { saved: "已保存到本地", dirty: "有未保存修改", saving: "正在保存到本地…", error: "保存失败，修改仍保留" };
 const cloudDropCollision: CollisionDetection = args => {
@@ -54,6 +57,12 @@ const MarkdownEditor = lazy(() => import("../quick-drafts/markdown").then(({ Wan
 
 /** Single active editor; the shared save session owns the durable revision. */
 export function CloudDocumentPage() {
+  const conversionOwner = useRef(new AbortController());
+  const [exportTarget, setExportTarget] = useState<{ meta: CloudDocumentMeta; format: CloudSpreadsheetFormat } | null>(null);
+  useEffect(() => {
+    conversionOwner.current = new AbortController();
+    return () => conversionOwner.current.abort();
+  }, []);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [syncing, setSyncing] = useState(false);
@@ -159,7 +168,7 @@ export function CloudDocumentPage() {
     const current = sessionRef.current;
     const task = Promise.resolve().then(async () => {
       if (current?.document.meta.kind === "markdown" && markdownRef.current && !current.document.waitingForSync) current.update(markdownRef.current.flush());
-      if ((current?.document.meta.kind === "board" || current?.document.meta.kind === "sheet") && snapshotRef.current && !current.document.waitingForSync) {
+      if (current && isSnapshotKind(current.document.meta.kind) && snapshotRef.current && !current.document.waitingForSync) {
         do {
           current.update(await snapshotRef.current.flush(commitEditing));
           snapshotDirty.current = snapshotRef.current.hasPendingChanges();
@@ -222,10 +231,13 @@ export function CloudDocumentPage() {
     setExpanded(new Set(ancestors ?? list.data?.ancestors[meta.id] ?? []));
     setCollapsed(false); setLibraryExpanded(true); setSearch(""); setDebouncedSearch(""); setPinnedOnly(false); setRevealId(meta.id); setOffset(0);
   };
-  const open = (meta: CloudDocumentMeta, ancestors?: string[]) => void run(async () => {
-    if (meta.kind === "folder") { await cloudData(commands.readCloudDocument(meta.id)); locate(meta, ancestors); setSelectedFolderId(meta.id); setExpanded(current => new Set([...current, meta.id])); setHomeVersion(value => value + 1); return; }
-    activate(await cloudData(commands.readCloudDocument(meta.id)));
-  }, true);
+  const open = (meta: CloudDocumentMeta, ancestors?: string[]) => {
+    if (meta.kind === "document" || meta.kind === "slides") { toast.info("此文档类型已停用，可从更多菜单导出原始快照备份"); return; }
+    void run(async () => {
+      if (meta.kind === "folder") { await cloudData(commands.readCloudDocument(meta.id)); locate(meta, ancestors); setSelectedFolderId(meta.id); setExpanded(current => new Set([...current, meta.id])); setHomeVersion(value => value + 1); return; }
+      activate(await cloudData(commands.readCloudDocument(meta.id)));
+    }, true);
+  };
   const beginCreate = (kind: CloudDocumentKind, parentId: string | null) => { setName(kind === "folder" ? "新建文件夹" : kind === "markdown" ? "新建文档.md" : kind === "board" ? "新建画板.drawnix" : kind === "sheet" ? "新建表格.univer.json" : "新建文档.txt"); setNameAction({ type: "create", kind, parentId }); };
   const refresh = async () => { await list.refetch({ throwOnError: true }); setHomeVersion(value => value + 1); };
   const submitName = (nextName: string) => run(async () => {
@@ -302,18 +314,37 @@ export function CloudDocumentPage() {
     await refresh();
   });
   const batchButton = (meta?: CloudDocumentMeta) => <button className="icon-button" title="批量管理" aria-label={meta ? `批量管理 ${meta.name}` : "批量管理"} disabled={busy || trash} onClick={() => beginBatch(meta)}><ListChecks size={15} /></button>;
-  const importDocument = (parentId: string | null = null, asText = false) => run(async () => {
-    const document = await cloudData(commands.importCloudDocument({ parentId, asText }));
-    if (!document) return;
+  const finishImport = async (document: CloudDocument, parentId: string | null) => {
     activate(document);
     setSearch(""); setDebouncedSearch(""); setPinnedOnly(false); setTrash(false);
     setExpanded(new Set([...(list.data?.ancestors[parentId ?? ""] ?? []), ...(parentId ? [parentId] : [])]));
     setRevealId(document.meta.id); setOffset(0);
     showSaveSuccessToast("已导入到本地"); await refresh();
+  };
+  const importDocument = (parentId: string | null = null, asText = false) => run(async () => {
+    let imported = await cloudData(commands.importCloudDocument({ parentId, asText, spreadsheet: null }));
+    if (!imported) return;
+    if (imported.type === "spreadsheet") {
+      const converted = await convertSpreadsheet({ type: "import", name: imported.value.name, bytes: Uint8Array.from(imported.value.bytes) }, conversionOwner.current.signal);
+      if (converted.type !== "import") throw new Error("表格转换结果无效");
+      imported = await cloudData(commands.importCloudDocument({ parentId, asText: false, spreadsheet: { name: imported.value.name.replace(/\.(xlsx?|csv)$/i, ".univer.json"), content: converted.content } }));
+    }
+    if (!imported || imported.type !== "document") throw new Error("表格导入未完成");
+    await finishImport(imported.value, parentId);
   }, true);
-  const exportDocument = (meta: CloudDocumentMeta) => run(async () => {
+  const exportDocument = (meta: CloudDocumentMeta, format?: CloudSpreadsheetFormat) => run(async () => {
     const current = sessionRef.current?.document.meta.id === meta.id ? sessionRef.current.document.meta : meta;
-    if (await cloudData(commands.exportCloudDocument({ id: current.id, expectedRevision: current.revision }))) toast.success("已导出文件");
+    let converted = null;
+    if (format) {
+      const document = await cloudData(commands.readCloudDocument(current.id));
+      if (document.meta.revision !== current.revision) throw new Error("文档已改变，请重新导出");
+      const activeSheetId = sessionRef.current?.document.meta.id === meta.id ? snapshotRef.current?.activeSheetId?.() : undefined;
+      const result = await convertSpreadsheet({ type: "export", content: document.content, format, ...(activeSheetId ? { activeSheetId } : {}) }, conversionOwner.current.signal);
+      if (result.type !== "export") throw new Error("表格转换结果无效");
+      converted = { format, bytes: Array.from(result.bytes) };
+    }
+    if (await cloudData(commands.exportCloudDocument({ id: current.id, expectedRevision: current.revision, converted }))) toast.success("已导出文件");
+    setExportTarget(null);
   });
   const synchronize = () => run(async () => {
     setSyncing(true); setSyncProgress({ percent: 0, phase: "准备同步" });
@@ -336,12 +367,19 @@ export function CloudDocumentPage() {
       <DropdownMenuItem onSelect={() => void importDocument(parentId)}><Upload size={15} />上传文件</DropdownMenuItem>
       <DropdownMenuItem onSelect={() => void importDocument(parentId, true)}><FileText size={15} />以普通文本上传</DropdownMenuItem>
       <DropdownMenuItem onSelect={() => beginCreate("folder", parentId)}><FolderPlus size={15} />新建文件夹</DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => beginCreate("sheet", parentId)}><Sheet size={15} />表格</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => beginCreate("sheet", parentId)}><VscodeFileIcon name="workbook.xlsx" isDirectory={false} size={15} />表格</DropdownMenuItem>
       <DropdownMenuItem onSelect={() => beginCreate("board", parentId)}><PencilRuler size={15} />画板</DropdownMenuItem>
       <DropdownMenuItem onSelect={() => beginCreate("markdown", parentId)}><FileText size={15} />Markdown</DropdownMenuItem>
       <DropdownMenuItem onSelect={() => beginCreate("text", parentId)}><FileText size={15} />普通文本（任意扩展名）</DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>;
+  const sheetExportItems = (meta: CloudDocumentMeta, menu: "context" | "dropdown") => {
+    const Item = menu === "context" ? ContextMenuItem : DropdownMenuItem;
+    return <>{(["xlsx", "xls", "csv"] as const).map(format => <Item key={format} disabled={busy} onSelect={() => setExportTarget({ meta, format })}>导出 {format.toUpperCase()}{format === "csv" ? "（当前工作表）" : ""}</Item>)}<Item disabled={busy} onSelect={() => void exportDocument(meta)}>导出原始快照</Item></>;
+  };
+  const sheetExportMenu = (meta: CloudDocumentMeta, menu: "context" | "dropdown") => menu === "context"
+    ? <ContextMenuSub><ContextMenuSubTrigger disabled={busy}><Download size={14} />导出表格</ContextMenuSubTrigger><ContextMenuSubContent>{sheetExportItems(meta, menu)}</ContextMenuSubContent></ContextMenuSub>
+    : <DropdownMenuSub><DropdownMenuSubTrigger disabled={busy}><Download size={14} />导出表格</DropdownMenuSubTrigger><DropdownMenuSubContent>{sheetExportItems(meta, menu)}</DropdownMenuSubContent></DropdownMenuSub>;
   const documentActions = (meta: CloudDocumentMeta, menu: "context" | "dropdown") => {
     const Item = menu === "context" ? ContextMenuItem : DropdownMenuItem;
     return <>
@@ -349,7 +387,7 @@ export function CloudDocumentPage() {
                   {(!!debouncedSearch || pinnedOnly) && <Item onSelect={() => locate(meta)}>在文档树中定位</Item>}
                   <Item disabled={busy} onSelect={() => { setName(meta.name); setNameAction({ type: "rename", target: meta }); }}><Pencil size={14} />重命名</Item>
                   {meta.kind === "folder" && (menu === "context" ? <ContextMenuSub><ContextMenuSubTrigger><Palette size={14} />颜色</ContextMenuSubTrigger><ContextMenuSubContent>{folderColors.map(color => <ContextMenuItem key={color.label} onSelect={() => void setFolderColor(meta, color.value)}><span className="cloud-documents__color-dot" data-folder-color={color.value ?? "amber"} />{color.label}{(meta.folderColor ?? null) === color.value && " ✓"}</ContextMenuItem>)}</ContextMenuSubContent></ContextMenuSub> : <DropdownMenuSub><DropdownMenuSubTrigger><Palette size={14} />颜色</DropdownMenuSubTrigger><DropdownMenuSubContent>{folderColors.map(color => <DropdownMenuItem key={color.label} onSelect={() => void setFolderColor(meta, color.value)}><span className="cloud-documents__color-dot" data-folder-color={color.value ?? "amber"} />{color.label}{(meta.folderColor ?? null) === color.value && " ✓"}</DropdownMenuItem>)}</DropdownMenuSubContent></DropdownMenuSub>)}
-                  {meta.kind !== "folder" && <Item disabled={busy} onSelect={() => void exportDocument(meta)}><Download size={14} />导出文件</Item>}
+                  {meta.kind === "sheet" ? sheetExportMenu(meta, menu) : meta.kind !== "folder" && <Item disabled={busy} onSelect={() => void exportDocument(meta)}><Download size={14} />导出文件</Item>}
                   <Item disabled={busy} onSelect={() => void copyDocument(meta)}><Copy size={14} />创建副本</Item>
                   <CloudMoveMenu menu={menu} excluded={new Set([meta.id])} disabled={busy} onMove={parentId => void moveDocument(meta, parentId)} />
                   <Item disabled={busy} onSelect={() => void togglePinned(meta)}>{meta.pinned ? <PinOff size={14} /> : <Pin size={14} />}{meta.pinned ? "取消置顶" : "置顶"}</Item>
@@ -370,7 +408,7 @@ export function CloudDocumentPage() {
   </>;
   return <section className={`cloud-documents${collapsed ? " is-sidebar-collapsed" : ""}`} aria-label="云文档">
     {statusTargets && session && createPortal(<span role="status">{syncing ? "正在同步云文档…" : session.document.waitingForSync ? "等待同步文件到齐，当前版本只读" : snapshotDirty.current && session.state === "saved" ? labels.dirty : labels[session.state]}</span>, statusTargets.left)}
-    {statusTargets && snapshotStatus && (session?.document.meta.kind === "board" || session?.document.meta.kind === "sheet") && createPortal(<span>{snapshotStatus}</span>, statusTargets.right)}
+    {statusTargets && snapshotStatus && isSnapshotKind(session?.document.meta.kind) && createPortal(<span>{snapshotStatus}</span>, statusTargets.right)}
     {statusTargets && session && metrics && session.document.meta.kind === "text" && createPortal(<span>行 {metrics.row}，列 {metrics.column} · {metrics.length} 字符 · {session.document.meta.encoding}</span>, statusTargets.right)}
 
     <ResizablePanelGroup orientation="horizontal" className="cloud-documents__layout">
@@ -441,13 +479,14 @@ export function CloudDocumentPage() {
       <ResizableHandle className="cloud-documents__separator" aria-label="调整云文档侧栏宽度" />
       <ResizablePanel id="cloud-documents-content" minSize="320px">
       <div className="cloud-documents__workspace">
-        {session ? <><header><button className="cloud-documents__title-button" title="点击重命名" disabled={busy || session.document.waitingForSync || session.document.meta.deleted} onClick={() => { setName(session.document.meta.name); setNameAction({ type: "rename", target: session.document.meta }); }}>{documentDisplayName(session.document.meta)}</button><div>{session.document.meta.kind !== "sheet" && session.document.meta.kind !== "board" && session.document.meta.kind !== "markdown" && <><button className="icon-button" title="撤销（Ctrl+Z）" aria-label="撤销" disabled={busy || session.document.waitingForSync || session.document.meta.deleted || !textHistory.canUndo} onClick={() => textEditorRef.current?.undo()}><Undo2 size={16} /></button><button className="icon-button" title="重做（Ctrl+Y）" aria-label="重做" disabled={busy || session.document.waitingForSync || session.document.meta.deleted || !textHistory.canRedo} onClick={() => textEditorRef.current?.redo()}><Redo2 size={16} /></button></>}<button className="icon-button" title="导出文件" aria-label="导出文件" disabled={busy || session.document.waitingForSync || session.document.meta.deleted} onClick={() => void exportDocument(session.document.meta)}><Download size={16} /></button><button className="icon-button" title="保存（Ctrl+S）" aria-label="保存" disabled={busy || session.document.waitingForSync} onClick={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })}><Save size={16} /></button></div></header>
-          {session.document.meta.kind === "sheet" ? <Suspense fallback={<p>正在加载表格…</p>}><SheetEditor key={generation} ref={snapshotRef} content={session.document.content} readOnly={session.document.waitingForSync || session.document.meta.deleted} disabled={busy} onDirty={nativeDirty} onPending={nativePending} onSave={() => run(async () => { showSaveSuccessToast("已保存到本地"); })} onError={notifyError} onStatus={setSnapshotStatus} /></Suspense> : session.document.meta.kind === "board" ? <Suspense fallback={<p>正在加载画板…</p>}><BoardEditor key={generation} ref={snapshotRef} content={session.document.content} readOnly={session.document.waitingForSync || session.document.meta.deleted} disabled={busy} onDirty={nativeDirty} onOpen={() => importDocument(session.document.meta.parentId)} onSave={() => run(async () => { showSaveSuccessToast("已保存到本地"); })} onError={notifyError} onStatus={setSnapshotStatus} /></Suspense> : session.document.meta.kind === "markdown" ? <Suspense fallback={<p>正在加载 Markdown…</p>}><MarkdownEditor key={generation} editorRef={markdownRef} value={session.content} onChange={update} onSave={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })} disabled={session.document.waitingForSync || session.document.meta.deleted || busy} /></Suspense> : <TextCodeEditor appearance="document" preserveLineEndings showHistoryInMenu={false} key={generation} ref={textEditorRef} ariaLabel={`${session.document.meta.name} 文本编辑器`} fileName={session.document.meta.name} initialValue={session.document.content} onChange={update} onMetricsChange={setMetrics} onHistoryChange={(canUndo, canRedo) => setTextHistory(previous => previous.canUndo === canUndo && previous.canRedo === canRedo ? previous : { canUndo, canRedo })} onSave={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })} readOnly={session.document.waitingForSync || session.document.meta.deleted || busy} maxLength={2 * 1024 * 1024} />}
+        {session ? <><header><button className="cloud-documents__title-button" title="点击重命名" disabled={busy || session.document.waitingForSync || session.document.meta.deleted} onClick={() => { setName(session.document.meta.name); setNameAction({ type: "rename", target: session.document.meta }); }}>{documentDisplayName(session.document.meta)}</button><div>{!isSnapshotKind(session.document.meta.kind) && session.document.meta.kind !== "markdown" && <><button className="icon-button" title="撤销（Ctrl+Z）" aria-label="撤销" disabled={busy || session.document.waitingForSync || session.document.meta.deleted || !textHistory.canUndo} onClick={() => textEditorRef.current?.undo()}><Undo2 size={16} /></button><button className="icon-button" title="重做（Ctrl+Y）" aria-label="重做" disabled={busy || session.document.waitingForSync || session.document.meta.deleted || !textHistory.canRedo} onClick={() => textEditorRef.current?.redo()}><Redo2 size={16} /></button></>}{session.document.meta.kind === "sheet" ? <DropdownMenu><DropdownMenuTrigger asChild><button className="icon-button" title="导出表格" aria-label="导出表格" disabled={busy || session.document.waitingForSync || session.document.meta.deleted}><Download size={16} /></button></DropdownMenuTrigger><DropdownMenuContent align="end">{sheetExportItems(session.document.meta, "dropdown")}</DropdownMenuContent></DropdownMenu> : <button className="icon-button" title="导出文件" aria-label="导出文件" disabled={busy || session.document.waitingForSync || session.document.meta.deleted} onClick={() => void exportDocument(session.document.meta)}><Download size={16} /></button>}<button className="icon-button" title="保存（Ctrl+S）" aria-label="保存" disabled={busy || session.document.waitingForSync} onClick={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })}><Save size={16} /></button></div></header>
+          {session.document.meta.kind === "document" || session.document.meta.kind === "slides" ? <p role="status">此文档类型已停用，可从文件菜单导出原始快照备份。</p> : session.document.meta.kind === "sheet" ? <Suspense fallback={<p>正在加载表格…</p>}><SheetEditor key={generation} ref={snapshotRef} content={session.document.content} readOnly={session.document.waitingForSync || session.document.meta.deleted} disabled={busy} onDirty={nativeDirty} onPending={nativePending} onSave={() => run(async () => { showSaveSuccessToast("已保存到本地"); })} onError={notifyError} onStatus={setSnapshotStatus} /></Suspense> : session.document.meta.kind === "board" ? <Suspense fallback={<p>正在加载画板…</p>}><BoardEditor key={generation} ref={snapshotRef} content={session.document.content} readOnly={session.document.waitingForSync || session.document.meta.deleted} disabled={busy} onDirty={nativeDirty} onOpen={() => importDocument(session.document.meta.parentId)} onSave={() => run(async () => { showSaveSuccessToast("已保存到本地"); })} onError={notifyError} onStatus={setSnapshotStatus} /></Suspense> : session.document.meta.kind === "markdown" ? <Suspense fallback={<p>正在加载 Markdown…</p>}><MarkdownEditor key={generation} editorRef={markdownRef} value={session.content} onChange={update} onSave={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })} disabled={session.document.waitingForSync || session.document.meta.deleted || busy} /></Suspense> : <TextCodeEditor appearance="document" preserveLineEndings showHistoryInMenu={false} key={generation} ref={textEditorRef} ariaLabel={`${session.document.meta.name} 文本编辑器`} fileName={session.document.meta.name} initialValue={session.document.content} onChange={update} onMetricsChange={setMetrics} onHistoryChange={(canUndo, canRedo) => setTextHistory(previous => previous.canUndo === canUndo && previous.canRedo === canRedo ? previous : { canUndo, canRedo })} onSave={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })} readOnly={session.document.waitingForSync || session.document.meta.deleted || busy} maxLength={2 * 1024 * 1024} />}
         </> : <CloudDocumentsHome key={`${trash}:${debouncedSearch}`} search={debouncedSearch} trash={trash} busy={busy} version={homeVersion} toolbar={homeToolbar} onOpen={open} onSync={() => void synchronize()} actions={documentActions} />}
       </div>
       </ResizablePanel>
     </ResizablePanelGroup>
     <TextEntryDialog open={nameAction !== null} title={nameAction?.type === "rename" ? "重命名" : "新建"} label="名称" initialValue={name} maxLength={160} confirmLabel="保存" pending={busy} onOpenChange={open => { if (!open) setNameAction(null); }} onConfirm={submitName} />
+    <ConfirmDialog open={exportTarget !== null} title={`导出 ${exportTarget?.format.toUpperCase() ?? ""}`} description={exportTarget?.format === "csv" ? "仅导出当前工作表的显示值，不保留公式、合并单元格、样式、筛选规则和条件格式；未打开的表格导出第一张工作表。" : exportTarget?.format === "xls" ? "导出所有工作表，公式转为当前计算值。字体、颜色、图表、图片、筛选规则和条件格式不保留；需要公式时请选择 XLSX。" : "导出所有工作表并保留普通公式、数值格式、合并单元格及行列尺寸。字体、颜色、图表、图片、筛选规则和条件格式不保留；完整编辑内容请另存原始快照。"} confirmLabel="导出" confirmVariant="primary" pending={busy} onOpenChange={open => { if (!open) setExportTarget(null); }} onConfirm={() => exportTarget ? exportDocument(exportTarget.meta, exportTarget.format) : undefined} />
     <ConfirmDialog open={confirmBatchDelete} title="批量移入回收站" description="将选中项目及其已选子项移入回收站？未选子项会保留。" pending={busy} onOpenChange={setConfirmBatchDelete} onConfirm={() => executeBatch({ type: "trash" })} />
     <ConfirmDialog open={batchReport !== null} title="批量操作结果" description={<span className="cloud-documents__batch-report">{batchReport?.items.map(item => <span key={item.id}>{item.name}：{item.error ? item.error.message : "已完成"}</span>)}</span>} confirmLabel="确认" confirmVariant="primary" onOpenChange={open => { if (!open) setBatchReport(null); }} onConfirm={() => setBatchReport(null)} />
     <ConfirmDialog open={deleteTarget !== null} title="移入回收站" description={`将“${deleteTarget?.name ?? ""}”移入回收站？可恢复此项目及其子项。`} pending={busy} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }} onConfirm={() => deleteTarget ? mutate(deleteTarget, "trash") : undefined} />

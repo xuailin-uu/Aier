@@ -7,7 +7,7 @@ export function scopeCloudEditorStyles(): Plugin {
     Once(root) {
       const path = (root.source?.input.file ?? "").replaceAll("\\", "/");
       const board = path.includes("/@drawnix/drawnix/") && path.endsWith("/index.css");
-      const sheet = path.includes("/@univerjs/preset-sheets-core/") && path.endsWith("/index.css");
+      const sheet = /\/@univerjs\/preset-sheets-(?:core|sort|filter|conditional-formatting)\//.test(path) && path.endsWith("/index.css");
       if (!board && !sheet) return;
       // Univer portals carry its unique classes even when mounted outside the host.
       const scope = board ? ".cloud-editor--board" : ':where(.cloud-editor--sheet, [class^="univer-"], [class*=" univer-"])';

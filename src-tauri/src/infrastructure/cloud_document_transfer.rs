@@ -10,6 +10,98 @@ use crate::modules::quick_drafts::service::{decode_text, encode_text};
 
 use super::cloud_document_files::{CloudDocumentFiles, ensure_safe_path};
 
+/// Conversion runs in a disposable Web Worker; publish only the validated snapshot.
+pub(crate) fn commit_spreadsheet(
+    files: &CloudDocumentFiles,
+    request: ImportCloudDocumentRequest,
+) -> AppResult<CloudDocument> {
+    if request.as_text {
+        return Err(cloud_error(
+            "invalid_format",
+            "表格导入不能同时使用文本模式",
+        ));
+    }
+    let payload = request
+        .spreadsheet
+        .ok_or_else(|| cloud_error("invalid_format", "缺少表格内容"))?;
+    validate_name(&payload.name)?;
+    validate_content(CloudDocumentKind::Sheet, &payload.content)?;
+    files.create_payload(
+        CreateCloudDocumentRequest {
+            parent_id: request.parent_id,
+            name: payload.name,
+            kind: CloudDocumentKind::Sheet,
+        },
+        Some((payload.content, QuickDraftEncoding::Utf8)),
+    )
+}
+
+pub(crate) fn prepare_import(
+    files: &CloudDocumentFiles,
+    path: &Path,
+    request: ImportCloudDocumentRequest,
+) -> AppResult<CloudDocumentImport> {
+    let extension = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if request.as_text || !matches!(extension.as_str(), "xls" | "xlsx" | "csv") {
+        return import_file(files, path, request)
+            .map(|document| CloudDocumentImport::Document(Box::new(document)));
+    }
+    files.check()?;
+    ensure_safe_path(path)?;
+    if !std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_file() && m.len() <= MAX_SNAPSHOT_BYTES as u64)
+    {
+        return Err(cloud_error(
+            "content_too_large",
+            "请选择不超过 10 MiB 的普通表格文件",
+        ));
+    }
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| cloud_error("invalid_name", "文件名无效"))?
+        .to_owned();
+    validate_name(&name)?;
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(|_| cloud_error("io", "无法读取表格"))?
+        .take(MAX_SNAPSHOT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| cloud_error("io", "无法完整读取表格"))?;
+    if bytes.len() > MAX_SNAPSHOT_BYTES {
+        return Err(cloud_error("content_too_large", "表格超过 10 MiB"));
+    }
+    // Bound decompressed XLSX data before passing it to the browser parser.
+    if extension == "xlsx" {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes))
+            .map_err(|_| cloud_error("invalid_format", "XLSX 文件损坏或已加密"))?;
+        if archive.len() > 2_048 {
+            return Err(cloud_error(
+                "content_too_large",
+                "XLSX 内部文件数量超过限制",
+            ));
+        }
+        let mut expanded = 0u64;
+        for index in 0..archive.len() {
+            let file = archive
+                .by_index(index)
+                .map_err(|_| cloud_error("invalid_format", "XLSX 内部文件无效"))?;
+            expanded = expanded.saturating_add(file.size());
+            if expanded > 32 * 1024 * 1024 {
+                return Err(cloud_error(
+                    "content_too_large",
+                    "XLSX 解压内容不能超过 32 MiB",
+                ));
+            }
+        }
+    }
+    Ok(CloudDocumentImport::Spreadsheet { name, bytes })
+}
+
 pub(crate) fn import_file(
     files: &CloudDocumentFiles,
     path: &Path,
@@ -24,6 +116,23 @@ pub(crate) fn import_file(
         .to_owned();
     validate_name(&name)?;
     let lower = name.to_lowercase();
+    if !request.as_text
+        && [
+            ".doc",
+            ".docx",
+            ".ppt",
+            ".pptx",
+            ".univer-docs.json",
+            ".univer-slides.json",
+        ]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+    {
+        return Err(cloud_error(
+            "unsupported_kind",
+            "已移除 Word 和演示文稿支持；Office 文件仅支持 XLS/XLSX/CSV 表格",
+        ));
+    }
     let kind = if request.as_text {
         CloudDocumentKind::Text
     } else if lower.ends_with(".drawnix") {
@@ -65,7 +174,13 @@ pub(crate) fn import_file(
     })?;
     validate_content(kind, &content)?;
     // Native snapshots are portable UTF-8 JSON; text keeps its original encoding.
-    if matches!(kind, CloudDocumentKind::Board | CloudDocumentKind::Sheet) {
+    if matches!(
+        kind,
+        CloudDocumentKind::Board
+            | CloudDocumentKind::Sheet
+            | CloudDocumentKind::Document
+            | CloudDocumentKind::Slides
+    ) {
         encoding = QuickDraftEncoding::Utf8;
     }
     files.create_payload(
@@ -123,7 +238,26 @@ pub(crate) fn export_file(
             "当前文档不支持导出，请等待完整修订到齐或恢复文档",
         ));
     }
-    let bytes = encode_text(&document.content, document.meta.encoding);
+    let bytes = if let Some(converted) = request.converted {
+        if document.meta.kind != CloudDocumentKind::Sheet
+            || converted.bytes.len() > MAX_SNAPSHOT_BYTES
+        {
+            return Err(cloud_error("invalid_format", "表格导出类型或大小无效"));
+        }
+        let valid = match converted.format {
+            CloudSpreadsheetFormat::Xlsx => converted.bytes.starts_with(b"PK\x03\x04"),
+            CloudSpreadsheetFormat::Xls => converted
+                .bytes
+                .starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+            CloudSpreadsheetFormat::Csv => std::str::from_utf8(&converted.bytes).is_ok(),
+        };
+        if !valid {
+            return Err(cloud_error("invalid_format", "转换后的表格格式无效"));
+        }
+        converted.bytes
+    } else {
+        encode_text(&document.content, document.meta.encoding)
+    };
     if bytes.len() > content_limit(document.meta.kind) {
         return Err(cloud_error(
             "content_too_large",
@@ -162,6 +296,7 @@ mod tests {
             ImportCloudDocumentRequest {
                 parent_id: None,
                 as_text: false,
+                spreadsheet: None,
             },
         )
     }
@@ -172,6 +307,7 @@ mod tests {
             ExportCloudDocumentRequest {
                 id: document.meta.id.clone(),
                 expected_revision: document.meta.revision.clone(),
+                converted: None,
             },
         )
     }
@@ -201,6 +337,65 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn retired_office_types_reject_import_and_creation_but_keep_backup_data() {
+        let (dir, files) = setup();
+        for name in [
+            "sample.docx",
+            "sample.pptx",
+            "old.univer-docs.json",
+            "old.univer-slides.json",
+        ] {
+            let source = dir.path().join(name);
+            std::fs::write(&source, b"{}").expect("source");
+            assert_eq!(
+                import(&files, &source).expect_err("unsupported").code,
+                "cloud_document.unsupported_kind"
+            );
+            assert!(files.catalog().expect("catalog").is_empty());
+        }
+        for kind in [CloudDocumentKind::Document, CloudDocumentKind::Slides] {
+            let request = CreateCloudDocumentRequest {
+                name: format!("legacy-{kind:?}"),
+                kind,
+                parent_id: None,
+            };
+            assert!(files.create(request.clone()).is_err());
+            let original = files
+                .create_payload(
+                    request,
+                    Some((
+                        r#"{"id":"legacy","body":{"dataStream":"保留内容"}}"#.into(),
+                        QuickDraftEncoding::Utf8,
+                    )),
+                )
+                .expect("historical fixture");
+            assert_eq!(
+                files.read(&original.meta.id).expect("read").content,
+                original.content
+            );
+            assert!(
+                files
+                    .save(SaveCloudDocumentRequest {
+                        id: original.meta.id.clone(),
+                        expected_revision: original.meta.revision.clone(),
+                        content: "{}".into()
+                    })
+                    .is_err()
+            );
+            assert_eq!(
+                files.read(&original.meta.id).expect("unchanged").content,
+                original.content
+            );
+            let target = dir.path().join(format!("backup-{kind:?}.json"));
+            export(&files, &target, &original).expect("backup");
+            assert_eq!(
+                std::fs::read_to_string(target).expect("backup content"),
+                original.content
+            );
+        }
+    }
+
     #[test]
     fn native_snapshots_validate_and_imported_workbooks_get_an_independent_identity() {
         let (dir, files) = setup();
@@ -253,6 +448,7 @@ mod tests {
             ImportCloudDocumentRequest {
                 parent_id: None,
                 as_text: true,
+                spreadsheet: None,
             },
         )
         .expect("explicit text import");
@@ -263,7 +459,8 @@ mod tests {
                 &source,
                 ImportCloudDocumentRequest {
                     parent_id: None,
-                    as_text: true
+                    as_text: true,
+                    spreadsheet: None,
                 }
             )
             .is_err()
@@ -292,6 +489,140 @@ mod tests {
             "content"
         );
     }
+    #[test]
+    fn spreadsheet_selection_does_not_publish_until_validated_commit() {
+        let (dir, files) = setup();
+        let source = dir.path().join("sample.xlsx");
+        let bytes =
+            include_bytes!("../../../test/fixtures/cloud-documents/spreadsheets/sample.xlsx");
+        std::fs::write(&source, bytes).expect("fixture");
+        let selected = prepare_import(
+            &files,
+            &source,
+            ImportCloudDocumentRequest {
+                parent_id: None,
+                as_text: false,
+                spreadsheet: None,
+            },
+        )
+        .expect("select");
+        assert!(matches!(selected, CloudDocumentImport::Spreadsheet { .. }));
+        assert!(files.catalog().expect("catalog").is_empty());
+        let document = commit_spreadsheet(
+            &files,
+            ImportCloudDocumentRequest {
+                parent_id: None,
+                as_text: false,
+                spreadsheet: Some(ImportedCloudSpreadsheet {
+                    name: "sample.univer.json".into(),
+                    content: include_str!("../../../test/fixtures/cloud-documents/workbook.json")
+                        .into(),
+                }),
+            },
+        )
+        .expect("commit");
+        assert_eq!(document.meta.kind, CloudDocumentKind::Sheet);
+        validate_document_content(document.meta.kind, &document.meta.id, &document.content)
+            .expect("identity");
+        assert_eq!(std::fs::read(source).expect("source retained"), bytes);
+    }
+
+    #[test]
+    fn invalid_spreadsheet_commit_and_zip_budget_publish_nothing() {
+        let (dir, files) = setup();
+        for name in ["valid.univer.json", "../escape.univer.json"] {
+            assert!(
+                commit_spreadsheet(
+                    &files,
+                    ImportCloudDocumentRequest {
+                        parent_id: None,
+                        as_text: false,
+                        spreadsheet: Some(ImportedCloudSpreadsheet {
+                            name: name.into(),
+                            content: "{}".into()
+                        }),
+                    }
+                )
+                .is_err()
+            );
+        }
+        let path = dir.path().join("oversize.xlsx");
+        let mut zip = zip::ZipWriter::new(File::create(&path).expect("fixture"));
+        zip.start_file(
+            "sheet.xml",
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated),
+        )
+        .expect("entry");
+        zip.write_all(&vec![b' '; 32 * 1024 * 1024 + 1])
+            .expect("body");
+        zip.finish().expect("zip");
+        assert!(
+            prepare_import(
+                &files,
+                &path,
+                ImportCloudDocumentRequest {
+                    parent_id: None,
+                    as_text: false,
+                    spreadsheet: None
+                }
+            )
+            .is_err()
+        );
+        assert!(files.catalog().expect("catalog").is_empty());
+    }
+
+    #[test]
+    fn converted_exports_keep_revision_and_path_guards() {
+        let (dir, files) = setup();
+        let source = dir.path().join("book.univer.json");
+        std::fs::write(
+            &source,
+            include_str!("../../../test/fixtures/cloud-documents/workbook.json"),
+        )
+        .expect("fixture");
+        let document = import(&files, &source).expect("sheet");
+        for (format, bytes) in [
+            (
+                CloudSpreadsheetFormat::Xlsx,
+                include_bytes!("../../../test/fixtures/cloud-documents/spreadsheets/sample.xlsx")
+                    .as_slice(),
+            ),
+            (
+                CloudSpreadsheetFormat::Xls,
+                include_bytes!("../../../test/fixtures/cloud-documents/spreadsheets/sample.xls")
+                    .as_slice(),
+            ),
+            (
+                CloudSpreadsheetFormat::Csv,
+                include_bytes!("../../../test/fixtures/cloud-documents/spreadsheets/sample.csv")
+                    .as_slice(),
+            ),
+        ] {
+            let target = dir.path().join(format!("export{}", format.extension()));
+            let request = ExportCloudDocumentRequest {
+                id: document.meta.id.clone(),
+                expected_revision: document.meta.revision.clone(),
+                converted: Some(CloudSpreadsheetExport {
+                    format,
+                    bytes: bytes.to_vec(),
+                }),
+            };
+            export_file(&files, &target, request.clone()).expect("export");
+            assert_eq!(std::fs::read(&target).expect("exported"), bytes);
+            assert!(
+                export_file(&files, &files.root().join("manifest.json"), request.clone()).is_err()
+            );
+            let mut stale = request.clone();
+            stale.expected_revision = uuid::Uuid::new_v4().to_string();
+            assert!(export_file(&files, &target, stale).is_err());
+            let mut invalid = request;
+            invalid.converted.as_mut().expect("payload").bytes = vec![0xff];
+            assert!(export_file(&files, &target, invalid).is_err());
+            assert_eq!(std::fs::read(&target).expect("retained"), bytes);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlink_sources_and_destinations_are_rejected() {

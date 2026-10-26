@@ -95,7 +95,7 @@ pub async fn batch_cloud_documents(
 pub async fn import_cloud_document(
     state: State<'_, AppState>,
     request: ImportCloudDocumentRequest,
-) -> AppResult<Option<CloudDocument>> {
+) -> AppResult<Option<CloudDocumentImport>> {
     state.cloud_documents.import_file(request).await
 }
 

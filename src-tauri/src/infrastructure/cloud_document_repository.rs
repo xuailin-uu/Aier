@@ -165,6 +165,8 @@ impl CloudDocumentRepository {
             CloudDocumentKind::Markdown => "markdown",
             CloudDocumentKind::Board => "board",
             CloudDocumentKind::Sheet => "sheet",
+            CloudDocumentKind::Document => "document",
+            CloudDocumentKind::Slides => "slides",
         });
         let rows = sqlx::query(query)
             .bind(tree)

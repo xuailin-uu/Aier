@@ -316,6 +316,15 @@ impl CloudDocumentFiles {
         validate_id(&request.expected_revision)?;
         let mut document = self.read(&request.id)?;
         check_expected(&document, &request.expected_revision)?;
+        if matches!(
+            document.meta.kind,
+            CloudDocumentKind::Document | CloudDocumentKind::Slides
+        ) {
+            return Err(cloud_error(
+                "unsupported_kind",
+                "此文档类型已停用，可导出原始快照备份",
+            ));
+        }
         if document.meta.deleted {
             return Err(cloud_error("deleted", "请先从回收站恢复文档"));
         }
@@ -835,6 +844,8 @@ fn payload_name(kind: CloudDocumentKind) -> &'static str {
         CloudDocumentKind::Markdown => "content.md",
         CloudDocumentKind::Board => "board.drawnix",
         CloudDocumentKind::Sheet => "workbook.json",
+        CloudDocumentKind::Document => "document.json",
+        CloudDocumentKind::Slides => "slides.json",
         _ => "content.txt",
     }
 }

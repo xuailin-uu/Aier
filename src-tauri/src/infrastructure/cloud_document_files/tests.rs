@@ -943,3 +943,40 @@ fn actual_univer_snapshot_restarts_and_copies_with_an_independent_workbook_id() 
             .expect("JSON");
     assert_eq!(child_data["id"], child.id);
 }
+
+#[test]
+fn sheet_extension_resources_survive_save_restart_and_copy() {
+    let (_directory, store) = library();
+    let initial = create(
+        &store,
+        "扩展表格.univer.json",
+        CloudDocumentKind::Sheet,
+        None,
+    );
+    let mut snapshot: serde_json::Value = serde_json::from_str(&initial.content).expect("snapshot");
+    let range = serde_json::json!({"startRow":0,"endRow":3,"startColumn":0,"endColumn":1});
+    let resources = serde_json::json!([
+        {"name":"SHEET_FILTER_PLUGIN","data":serde_json::json!({"sheet1":{"ref":range,"filterColumns":[{"colId":0,"filters":{"filters":["已完成"]}}]}}).to_string()},
+        {"name":"SHEET_CONDITIONAL_FORMATTING_PLUGIN","data":serde_json::json!({"sheet1":[{"cfId":"progress","ranges":[range],"rule":{"type":"highlightCell","subType":"number","operator":"greaterThan","value":70,"style":{"bl":1}}}]}).to_string()}
+    ]);
+    snapshot["resources"] = resources.clone();
+    snapshot["sheets"]["sheet1"]["cellData"] =
+        serde_json::json!({"0":{"0":{"v":"状态"}},"1":{"0":{"v":"已完成"}}});
+    let saved = save(&store, &initial, &snapshot.to_string()).expect("save resources");
+    let reopened =
+        CloudDocumentFiles::open(store.root(), CancellationToken::new()).expect("restart");
+    let read = reopened.read(&saved.meta.id).expect("read");
+    let restored: serde_json::Value = serde_json::from_str(&read.content).expect("restored");
+    assert_eq!(restored["resources"], resources);
+    let copied = reopened
+        .copy_document(CopyCloudDocumentRequest {
+            id: read.meta.id.clone(),
+            expected_revision: read.meta.revision,
+            parent_id: None,
+            copy_id: uuid::Uuid::new_v4().to_string(),
+        })
+        .expect("copy");
+    let copied: serde_json::Value = serde_json::from_str(&copied.content).expect("copied");
+    assert_eq!(copied["resources"], resources);
+    assert_eq!(copied["sheets"], snapshot["sheets"]);
+}

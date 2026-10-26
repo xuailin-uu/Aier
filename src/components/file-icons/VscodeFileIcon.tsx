@@ -1,3 +1,6 @@
+import excelPng from "./assets/excel.png";
+import wordPng from "./assets/word.png";
+import powerpointPng from "./assets/powerpoint.png";
 import { Icon, type IconifyIcon } from "@iconify/react/offline";
 import type { CSSProperties } from "react";
 import defaultFile from "@iconify/icons-vscode-icons/default-file";
@@ -384,6 +387,8 @@ export function VscodeFileIcon({
   size?: number;
   className?: string;
 }) {
+  const officeType = !isDirectory ? /\.(?:xlsx?|csv|univer\.json)$/i.test(name) ? "excel" : /\.(?:docx?|docs|univer-docs\.json)$/i.test(name) ? "word" : /\.(?:pptx?|univer-slides\.json)$/i.test(name) ? "powerpoint" : null : null;
+  if (officeType) return <img src={{ excel: excelPng, word: wordPng, powerpoint: powerpointPng }[officeType]} width={size} height={size} className={clsx("vscode-file-icon", className)} data-office-icon={officeType} style={{ width: size, height: size }} alt="" aria-hidden="true" draggable={false} />;
   const iconKey = resolveVscodeFileIconKey(name, isDirectory);
   const icon = unwrapIconifyData(VSCODE_ICONS[iconKey]);
   const style = { width: size, height: size } satisfies CSSProperties;

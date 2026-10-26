@@ -7643,6 +7643,12 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   vertical-align: middle;
 }
 
+.vscode-file-icon[data-office-icon] {
+  object-fit: contain;
+  width: var(--office-file-icon-size);
+  height: var(--office-file-icon-size);
+}
+
 .vscode-file-icon > svg {
   display: block;
   width: 100%;

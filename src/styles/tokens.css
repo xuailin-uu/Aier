@@ -1,3 +1,8 @@
+:root {
+  /* Office raster assets share one size across cloud lists, file manager and drag previews. */
+  --office-file-icon-size: 1.125rem;
+}
+
 :root,
 [data-theme="light"] {
   color-scheme: light;

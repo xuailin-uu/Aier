@@ -16,6 +16,7 @@ export function CloudSheetEditor({ content, readOnly, disabled, onDirty, onPendi
   const dark = useDocumentDarkMode();
   useEffect(() => { owner.current = true; return () => { owner.current = false; }; }, []);
   useImperativeHandle(ref, () => ({
+    activeSheetId: () => editor.current?.activeSheetId(),
     async flush(commitEditing = true) {
       if (!ready.current || !editor.current) return buffer.current;
       if (version.current === savedVersion.current && !editor.current.hasPendingChanges()) return buffer.current;
