@@ -15,14 +15,7 @@ set "PATH=%USERPROFILE%\.cargo\bin;%LOCALAPPDATA%\pnpm\bin;%PATH%"
 
 if not defined RUST_LOG set "RUST_LOG=info"
 
-echo Preparing Developer Toolbox development environment...
-fltmc >nul 2>&1
-if errorlevel 1 (
-  echo ERROR: Administrator permission is required.
-  echo Start this file from an Administrator Command Prompt.
-  exit /b 5
-)
-echo Administrator permission confirmed.
+echo Preparing Developer Toolbox development environment without administrator elevation...
 
 if not exist "%PROJECT_ROOT%\package.json" (
   echo ERROR: Project root was not found: %PROJECT_ROOT%
