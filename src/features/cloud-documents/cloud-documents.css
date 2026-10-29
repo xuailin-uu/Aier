@@ -20,6 +20,41 @@
 .cloud-documents__empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); flex: 1; color: var(--muted-foreground); }
 .cloud-documents__pagination { display: flex; justify-content: space-between; gap: var(--space-1); }
 .cloud-documents-entry { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+
+/* Upload results float above the existing global status bar, below modal dialogs. */
+.cloud-upload-panel { position: fixed; right: var(--space-4); bottom: calc(var(--statusbar-height) + var(--space-4)); z-index: var(--z-upload-panel); width: min(var(--upload-panel-width), calc(100vw - 2 * var(--space-4))); overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--upload-panel-background); color: var(--upload-panel-foreground); box-shadow: var(--shadow-popover); }
+.cloud-upload-panel__header { display: flex; align-items: center; gap: var(--space-4); min-height: 4rem; padding: var(--space-3) var(--space-4); }
+.cloud-upload-panel__header > strong { flex: 1; min-width: 0; font-size: var(--text-xl); font-weight: var(--weight-semibold); }
+.cloud-upload-panel__status-icon { flex-shrink: 0; }
+.cloud-upload-panel__status-icon[data-status="success"] { color: var(--success); }
+.cloud-upload-panel__status-icon[data-status="failed"] { color: var(--warning); }
+.cloud-upload-panel__status-icon[data-status="running"] { color: var(--info); animation: cloud-upload-spin 1s linear infinite; }
+.cloud-documents .cloud-upload-panel button.icon-button { flex-shrink: 0; background: transparent; color: var(--upload-panel-muted-foreground); }
+.cloud-documents .cloud-upload-panel button.icon-button:hover:not(:disabled) { background: var(--upload-panel-summary-background); color: var(--upload-panel-foreground); }
+.cloud-documents .cloud-upload-panel button.icon-button:active:not(:disabled) { background: var(--split-pane-item-selected); }
+.cloud-documents .cloud-upload-panel button.icon-button:focus-visible { outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }
+.cloud-documents .cloud-upload-panel button.icon-button:disabled { opacity: var(--control-disabled-opacity); cursor: default; }
+.cloud-upload-panel__chevron[data-expanded="false"] { transform: rotate(180deg); }
+.cloud-upload-panel__summary { padding: var(--space-2) var(--space-4); background: var(--upload-panel-summary-background); font-size: var(--text-base); }
+.cloud-upload-panel__progress { display: block; width: 100%; height: var(--space-1); border: 0; appearance: none; background: var(--upload-panel-summary-background); accent-color: var(--primary); }
+.cloud-upload-panel__progress::-webkit-progress-bar { background: var(--upload-panel-summary-background); }
+.cloud-upload-panel__progress::-webkit-progress-value { background: var(--primary); }
+.cloud-upload-panel__progress::-moz-progress-bar { background: var(--primary); }
+.cloud-upload-panel__list { max-height: 40vh; overflow: auto; }
+.cloud-upload-panel__item { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: var(--space-4); height: 72px; padding: var(--space-3) var(--space-4); }
+.cloud-upload-panel__details { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.cloud-upload-panel__details > span, .cloud-upload-panel__details > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cloud-upload-panel__details > span { font-size: var(--text-base); }
+.cloud-upload-panel__details > small { color: var(--upload-panel-muted-foreground); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.cloud-upload-panel__failure { display: flex; align-items: center; gap: var(--space-1); }
+.cloud-upload-panel__failure > svg { flex-shrink: 0; color: var(--destructive); }
+.cloud-upload-panel__error { max-height: 6rem; overflow: auto; margin: 0; padding: var(--space-3) var(--space-4); color: var(--destructive); font-size: var(--text-sm); }
+.cloud-upload-status { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-1); border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--foreground); cursor: pointer; font-size: var(--text-xs); }
+.cloud-upload-status:hover { background: var(--muted); }
+.cloud-upload-status:active { background: var(--split-pane-item-selected); }
+.cloud-upload-status:focus-visible { outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }
+@keyframes cloud-upload-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .cloud-upload-panel__status-icon[data-status="running"] { animation: none; } }
 .cloud-documents-entry > .cloud-documents, .cloud-documents-entry > .quick-draft-page { flex: 1; min-height: 0; }
 .cloud-documents-entry__notice { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--muted); color: var(--foreground); font-size: var(--text-sm); }
 .cloud-documents-entry__notice span { flex: 1; }

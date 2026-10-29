@@ -2,7 +2,7 @@
 //! Keep the last published paths/hashes separately so renames and remote edits
 //! cannot silently replace an unrelated file with the same display name.
 use super::*;
-use crate::modules::quick_drafts::service::{decode_text, encode_text};
+use crate::modules::quick_drafts::service::decode_text;
 use reqwest::header::{HeaderMap, HeaderValue, IF_MATCH};
 use serde::{Deserialize, Serialize};
 
@@ -66,16 +66,18 @@ fn checked_envelope(data: &[u8], item: &RemoteRevision) -> AppResult<CloudDocume
     let document = envelope.document;
     document.meta.validate()?;
     validate_document_content(document.meta.kind, &document.meta.id, &document.content)?;
+    let payload = stored_content_bytes(document.meta.kind, &document.content)?;
     if envelope.schema_version != 1
         || RemoteRevision::from_meta(&document.meta) != *item
         || document.waiting_for_sync
-        || document.meta.content_bytes as usize != document.content.len()
-        || document.meta.content_hash != digest(document.content.as_bytes())
+        || document.meta.content_bytes as usize != payload.len()
+        || document.meta.content_hash != digest(&payload)
         || document.meta.created_at.len() > 64
         || document.meta.updated_at.len() > 64
     {
         return Err(cloud_error("invalid_sync_data", "远端修订校验失败"));
     }
+    drop(payload);
     Ok(document)
 }
 
@@ -407,10 +409,7 @@ impl Projection {
             }
             let expected_hash = service
                 .run(None, move |_| {
-                    Ok(digest(&encode_text(
-                        &original.content,
-                        original.meta.encoding,
-                    )))
+                    Ok(digest(&transfer_content_bytes(&original)?))
                 })
                 .await?;
             if expected_hash != entry.hash {
@@ -452,16 +451,20 @@ impl Projection {
                         if let Ok(current) = files.read(&meta.id)
                             && !current.waiting_for_sync
                             && !current.meta.deleted
-                            && encode_text(&current.content, current.meta.encoding) == bytes
+                            && transfer_content_bytes(&current)? == bytes
                         {
                             return Ok((current.meta, (false, false)));
                         }
-                        let (content, encoding) = decode_text(&bytes).map_err(|_| {
-                            cloud_error(
-                                "invalid_sync_data",
-                                "远端正文不是受支持的文本编码，本地内容已保留",
-                            )
-                        })?;
+                        let (content, encoding) = if meta.kind == CloudDocumentKind::Binary {
+                            (binary_content(&bytes), meta.encoding)
+                        } else {
+                            decode_text(&bytes).map_err(|_| {
+                                cloud_error(
+                                    "invalid_sync_data",
+                                    "远端正文不是受支持的文本编码，本地内容已保留",
+                                )
+                            })?
+                        };
                         validate_document_content(meta.kind, &meta.id, &content)?;
                         let key = format!(
                             "webdav-content:{}:{}:{}",
@@ -475,8 +478,10 @@ impl Projection {
                         meta.base_revision = Some(meta.revision.clone());
                         meta.revision = uuid::Uuid::from_bytes(id).to_string();
                         meta.encoding = encoding;
-                        meta.content_hash = digest(content.as_bytes());
-                        meta.content_bytes = content.len() as u32;
+                        let payload = stored_content_bytes(meta.kind, &content)?;
+                        meta.content_hash = digest(&payload);
+                        meta.content_bytes = payload.len() as u32;
+                        drop(payload);
                         // Derive a stable timestamp too: retries on another device
                         // must not assign different metadata to the same revision.
                         meta.last_operation = None;
@@ -521,7 +526,7 @@ impl Projection {
                     if document.waiting_for_sync || document.meta != meta {
                         return Err(cloud_error("sync_modified", "文档已改变，请重新同步"));
                     }
-                    let bytes = encode_text(&document.content, meta.encoding);
+                    let bytes = transfer_content_bytes(&document)?;
                     if bytes.len() > content_limit(meta.kind) {
                         return Err(cloud_error("sync_budget", "原编码文档超过传输大小限制"));
                     }
@@ -620,7 +625,7 @@ impl Projection {
                     if document.meta != entry.meta {
                         return Err(cloud_error("sync_modified", "文档已改变，请重新同步"));
                     }
-                    entry.hash = digest(&encode_text(&document.content, document.meta.encoding));
+                    entry.hash = digest(&transfer_content_bytes(&document)?);
                 }
                 serde_json::to_vec(&Manifest {
                     schema_version: 1,

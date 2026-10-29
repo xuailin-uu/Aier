@@ -6,7 +6,9 @@ use std::path::Path;
 use crate::error::AppResult;
 use crate::modules::cloud_documents::domain::*;
 use crate::modules::quick_drafts::domain::QuickDraftEncoding;
-use crate::modules::quick_drafts::service::{decode_text, encode_text};
+use crate::modules::quick_drafts::service::decode_text;
+#[cfg(test)]
+use crate::modules::quick_drafts::service::encode_text;
 
 use super::cloud_document_files::{CloudDocumentFiles, ensure_safe_path};
 
@@ -256,7 +258,7 @@ pub(crate) fn export_file(
         }
         converted.bytes
     } else {
-        encode_text(&document.content, document.meta.encoding)
+        transfer_content_bytes(&document)?
     };
     if bytes.len() > content_limit(document.meta.kind) {
         return Err(cloud_error(

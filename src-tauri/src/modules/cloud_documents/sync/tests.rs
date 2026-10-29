@@ -340,6 +340,73 @@ async fn save(
 }
 
 #[tokio::test]
+async fn cloud_sync_binary_upload_download_and_external_edit_preserve_exact_bytes() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let a = service(&dir.path().join("a"));
+    let b = service(&dir.path().join("b"));
+    let server = Server::start().await;
+    let source = dir.path().join("合同 #%.docx");
+    let bytes = (0..=255).collect::<Vec<u8>>();
+    std::fs::write(&source, &bytes).expect("source");
+    let original = a
+        .run(None, move |files| {
+            let report = crate::infrastructure::cloud_document_upload::upload_paths(
+                files,
+                vec![source],
+                UploadCloudDocumentsRequest {
+                    parent_id: None,
+                    directory: false,
+                },
+                |_| Ok(()),
+            )?;
+            files.read(&report.items[0].document.as_ref().expect("metadata").id)
+        })
+        .await
+        .expect("upload");
+    assert_eq!(original.meta.kind, CloudDocumentKind::Binary);
+    exchange(&a, server.dav()).await.expect("publish original");
+    exchange(&b, server.dav()).await.expect("download original");
+    let received = b.read(original.meta.id.clone()).await.expect("read");
+    assert_eq!(transfer_content_bytes(&received).expect("bytes"), bytes);
+    let mut dav = server.dav();
+    let url = dav
+        .path_url(std::slice::from_ref(&original.meta.name), false)
+        .expect("url");
+    let (status, remote) = dav
+        .request(Method::GET, url.clone(), None, None, MAX_SNAPSHOT_BYTES)
+        .await
+        .expect("raw GET");
+    assert_eq!(status, 200);
+    assert_eq!(remote, bytes);
+    let modified = vec![0, 0xff, 0xfe, 0x80, 0, 42];
+    let (status, _) = dav
+        .request(Method::PUT, url, Some(modified.clone()), None, 1024)
+        .await
+        .expect("external edit");
+    assert!(matches!(status.as_u16(), 200 | 201 | 204));
+    exchange(&a, server.dav())
+        .await
+        .expect("receive binary edit");
+    exchange(&b, server.dav())
+        .await
+        .expect("receive binary revision");
+    for service in [&a, &b] {
+        let current = service
+            .read(original.meta.id.clone())
+            .await
+            .expect("modified");
+        assert_eq!(
+            transfer_content_bytes(&current).expect("modified bytes"),
+            modified
+        );
+        assert_eq!(current.meta.content_bytes as usize, modified.len());
+        service.shutdown();
+        service.wait_for_shutdown().await;
+    }
+    server.close().await;
+}
+
+#[tokio::test]
 async fn cloud_sync_two_devices_roundtrip_conflicts_retries_and_tombstones() {
     let dir = tempfile::tempdir().expect("fixture");
     let a = service(&dir.path().join("a"));

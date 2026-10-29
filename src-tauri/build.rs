@@ -175,6 +175,7 @@ fn main() {
         "copy_cloud_document",
         "batch_cloud_documents",
         "import_cloud_document",
+        "upload_cloud_documents",
         "export_cloud_document",
         "get_cloud_sync_settings",
         "save_cloud_sync_settings",

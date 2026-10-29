@@ -1,5 +1,8 @@
 // Isolated browser verification fixture; never imported by a production module.
-import type { CloudDocumentActivity, CloudBatchReport, CloudBatchRequest, ChangeCloudDocumentRequest, CloudDocument, CloudListRequest, CopyCloudDocumentRequest, CreateCloudDocumentRequest, SaveCloudDocumentRequest, ImportCloudDocumentRequest, ExportCloudDocumentRequest, CloudSyncSettings, SaveCloudSyncSettingsRequest } from "../../lib/ipc/bindings";
+import type { Channel } from "@tauri-apps/api/core";
+import type { CloudDocumentActivity, CloudBatchReport, CloudBatchRequest, ChangeCloudDocumentRequest, CloudDocument, CloudListRequest, CopyCloudDocumentRequest, CreateCloudDocumentRequest, SaveCloudDocumentRequest, ImportCloudDocumentRequest, ExportCloudDocumentRequest, CloudSyncSettings, SaveCloudSyncSettingsRequest, UploadCloudDocumentsRequest, CloudUploadProgress, CloudUploadReport } from "../../lib/ipc/bindings";
+
+type UploadFixtureEntry = Pick<CloudDocument["meta"], "name" | "kind"> & { content: string; parentIndex: number | null; encoding?: CloudDocument["meta"]["encoding"] };
 
 export function createLibraryMock() {
   const activity: Record<string, CloudDocumentActivity> = {};
@@ -9,6 +12,7 @@ export function createLibraryMock() {
   let failSave = false;
   let failMigration = false;
   let selectedImport: Pick<CloudDocument["meta"], "name" | "kind" | "encoding"> & { content: string } | null = null;
+  let selectedUpload: UploadFixtureEntry[] | null = null;
   const exports: CloudDocument[] = [];
   let cancelExport = false;
   let syncSettings: CloudSyncSettings = { serverUrl: "https://dav.jianguoyun.com/dav/", account: "", remoteFolder: "DeveloperToolbox", hasPassword: false, autoSyncEnabled: false, autoSyncIntervalMinutes: 30 };
@@ -20,6 +24,7 @@ export function createLibraryMock() {
     documents,
     exports,
     selectImport: (value: typeof selectedImport) => { selectedImport = value; },
+    selectUpload: (value: typeof selectedUpload) => { selectedUpload = value; },
     cancelNextExport: () => { cancelExport = true; },
     syncCalls: () => syncCalls,
     failBatchItem: (id: string) => { failBatchId = id; },
@@ -39,6 +44,41 @@ export function createLibraryMock() {
         return true;
       }
       if (command === "sync_cloud_documents") { if (!syncSettings.hasPassword) throw failure("请先在设置 → 同步中保存坚果云配置"); syncCalls++; for (const { meta } of documents.values()) activity[meta.id] = { lastAccessedAt: activity[meta.id]?.lastAccessedAt ?? null, syncedRevision: meta.revision }; return { uploaded: documents.size, downloaded: 0, conflicts: 0 }; }
+      if (command === "upload_cloud_documents") {
+        const request = args.request as UploadCloudDocumentsRequest;
+        const entries: UploadFixtureEntry[] | null = selectedUpload ?? (selectedImport ? [{ ...selectedImport, parentIndex: null }] : null);
+        selectedUpload = null; selectedImport = null;
+        if (!entries) return null;
+        const size = (entry: typeof entries[number]) => entry.kind === "binary" ? atob(entry.content).length : new TextEncoder().encode(entry.content).length;
+        const progress: CloudUploadProgress = { total: entries.length, completed: 0, uploaded: 0, failed: 0, totalBytes: entries.reduce((total, entry) => total + size(entry), 0), uploadedBytes: 0, item: null };
+        const channel = args.onProgress as Channel<CloudUploadProgress> | undefined;
+        const report: CloudUploadReport = { progress, items: [] };
+        const send = () => channel?.onmessage?.(structuredClone(progress));
+        send();
+        for (const [index, entry] of entries.entries()) {
+          const parentId = entry.parentIndex === null ? request.parentId : report.items[entry.parentIndex]?.document?.id;
+          let document: CloudDocument["meta"] | null = null;
+          let error: ReturnType<typeof failure> | null = null;
+          try {
+            if (parentId === undefined) throw failure("父文件夹上传失败");
+            if ([...documents.values()].some(document => !document.meta.deleted && document.meta.name === entry.name && document.meta.parentId === parentId)) throw failure("目录存在同名项目");
+            const created = this.invoke("create_cloud_document", { request: { parentId, name: entry.name, kind: entry.kind } }) as CloudDocument;
+            created.content = entry.content;
+            created.meta.encoding = entry.encoding ?? "utf8";
+            created.meta.contentBytes = size(entry);
+            if (["sheet", "document", "slides"].includes(entry.kind)) { const value = JSON.parse(created.content) as { id: string }; value.id = created.meta.id; created.content = JSON.stringify(value); }
+            documents.set(created.meta.id, structuredClone(created));
+            document = created.meta;
+            progress.uploaded++; progress.uploadedBytes += size(entry);
+          } catch (caught) { error = caught as ReturnType<typeof failure>; progress.failed++; }
+          progress.completed++;
+          const name = entry.parentIndex === null ? entry.name : `${report.items[entry.parentIndex]?.name}/${entry.name}`;
+          progress.item = { index, name, bytes: size(entry), document, error };
+          report.items.push(progress.item);
+          send();
+        }
+        return structuredClone(report);
+      }
       if (command === "import_cloud_document") {
         const request = args.request as ImportCloudDocumentRequest;
         const selected = request.spreadsheet ? { ...request.spreadsheet, kind: "sheet" as const, encoding: "utf8" as const } : selectedImport; selectedImport = null;
@@ -121,7 +161,7 @@ export function createLibraryMock() {
         const request = args.request as SaveCloudDocumentRequest;
         if (failSave) { failSave = false; throw failure("模拟磁盘写入失败"); }
         const current = get(request.id);
-        if (current.meta.kind === "document" || current.meta.kind === "slides") throw failure("此文档类型已停用，可导出原始快照备份");
+        if (current.meta.kind === "document" || current.meta.kind === "slides" || (current.meta.kind === "binary" && !/\.csv$/i.test(current.meta.name))) throw failure("此文档类型只读，可导出原文件备份");
         if (current.meta.revision !== request.expectedRevision) throw failure("修订冲突");
         const document = { ...current, content: request.content, meta: { ...current.meta, baseRevision: current.meta.revision, revision: crypto.randomUUID() } };
         documents.set(document.meta.id, document); return structuredClone(document);

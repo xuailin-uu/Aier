@@ -267,6 +267,11 @@ export const commands = {
 	name: string,
 	bytes: number[],
 } } | null, AppErrorDto>(__TAURI_INVOKE("import_cloud_document", { request })),
+	uploadCloudDocuments: (request: UploadCloudDocumentsRequest, onProgress: Channel<CloudUploadProgress>) => typedError<{
+	progress: CloudUploadProgress,
+	/**  Bounded final snapshot makes IPC reply/channel delivery ordering irrelevant. */
+	items: CloudUploadItem[],
+} | null, AppErrorDto>(__TAURI_INVOKE("upload_cloud_documents", { request, onProgress })),
 	exportCloudDocument: (request: ExportCloudDocumentRequest) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("export_cloud_document", { request })),
 	getCloudSyncSettings: () => typedError<CloudSyncSettings, AppErrorDto>(__TAURI_INVOKE("get_cloud_sync_settings")),
 	saveCloudSyncSettings: (request: SaveCloudSyncSettingsRequest) => typedError<CloudSyncSettings, AppErrorDto>(__TAURI_INVOKE("save_cloud_sync_settings", { request })),
@@ -787,7 +792,7 @@ export type CloudDocumentImport = { type: "document"; value: CloudDocument } | {
 	bytes: number[],
 } };
 
-export type CloudDocumentKind = "folder" | "text" | "markdown" | "board" | "sheet" | "document" | "slides";
+export type CloudDocumentKind = "folder" | "text" | "markdown" | "board" | "sheet" | "binary" | "document" | "slides";
 
 export type CloudDocumentMeta = {
 	schemaVersion: number,
@@ -891,6 +896,30 @@ export type CloudSyncSettings = {
 	hasPassword: boolean,
 	autoSyncEnabled?: boolean,
 	autoSyncIntervalMinutes?: number,
+};
+
+export type CloudUploadItem = {
+	index: number,
+	name: string,
+	bytes: number,
+	document: CloudDocumentMeta | null,
+	error: AppErrorDto | null,
+};
+
+export type CloudUploadProgress = {
+	total: number,
+	completed: number,
+	uploaded: number,
+	failed: number,
+	totalBytes: number,
+	uploadedBytes: number,
+	item: CloudUploadItem | null,
+};
+
+export type CloudUploadReport = {
+	progress: CloudUploadProgress,
+	/**  Bounded final snapshot makes IPC reply/channel delivery ordering irrelevant. */
+	items: CloudUploadItem[],
 };
 
 export type CommandBlock = {
@@ -3679,6 +3708,11 @@ export type UploadAiChatAttachmentRequest = {
 	fileName: string,
 	mediaType: string,
 	dataBase64: string,
+};
+
+export type UploadCloudDocumentsRequest = {
+	parentId: string | null,
+	directory: boolean,
 };
 
 export type UploadKnowledgeDocumentRequest = {

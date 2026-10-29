@@ -1,6 +1,12 @@
 :root {
   /* Office raster assets share one size across cloud lists, file manager and drag previews. */
   --office-file-icon-size: 1.125rem;
+  --upload-panel-width: 32rem;
+  --upload-panel-background: var(--popover);
+  --upload-panel-summary-background: var(--muted);
+  --upload-panel-foreground: var(--foreground);
+  --upload-panel-muted-foreground: var(--muted-foreground);
+  --z-upload-panel: 70;
 }
 
 :root,
@@ -192,6 +198,9 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
+
+  --upload-panel-background: #262626;
+  --upload-panel-summary-background: #353535;
 
   --chat-composer-shadow: 0 6px 18px oklch(0.02 0.01 264 / 0.34);
 

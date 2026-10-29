@@ -75,6 +75,10 @@ impl CloudDocumentFiles {
         &self.root
     }
 
+    pub(crate) fn set_upload_deadline(&mut self) {
+        self.deadline = Instant::now() + Duration::from_secs(120);
+    }
+
     pub fn check(&self) -> AppResult<()> {
         if self.cancellation.is_cancelled() {
             return Err(cloud_error("cancelled", "操作已取消，已提交的修订保持可读"));
@@ -189,8 +193,12 @@ impl CloudDocumentFiles {
                 "修订内容尚未完整到达或校验失败",
             ));
         }
-        let content = String::from_utf8(bytes)
-            .map_err(|_| cloud_error("corrupt_revision", "修订内容编码无效"))?;
+        let content = if meta.kind == CloudDocumentKind::Binary {
+            binary_content(&bytes)
+        } else {
+            String::from_utf8(bytes)
+                .map_err(|_| cloud_error("corrupt_revision", "修订内容编码无效"))?
+        };
         validate_document_content(meta.kind, &meta.id, &content)?;
         Ok(CloudDocument {
             meta,
@@ -319,10 +327,12 @@ impl CloudDocumentFiles {
         if matches!(
             document.meta.kind,
             CloudDocumentKind::Document | CloudDocumentKind::Slides
-        ) {
+        ) || (document.meta.kind == CloudDocumentKind::Binary
+            && !document.meta.name.to_ascii_lowercase().ends_with(".csv"))
+        {
             return Err(cloud_error(
                 "unsupported_kind",
-                "此文档类型已停用，可导出原始快照备份",
+                "此文件类型不支持编辑保存，可导出原文件备份",
             ));
         }
         if document.meta.deleted {
@@ -542,10 +552,11 @@ impl CloudDocumentFiles {
     ) -> AppResult<CloudDocument> {
         self.check()?;
         validate_document_content(meta.kind, &meta.id, content)?;
-        meta.content_hash = hash(content.as_bytes());
-        meta.content_bytes = content.len() as u32;
+        let bytes = stored_content_bytes(meta.kind, content)?;
+        meta.content_hash = hash(&bytes);
+        meta.content_bytes = bytes.len() as u32;
         meta.validate()?;
-        self.ensure_capacity(content.len() as u64 + (MAX_MANIFEST_BYTES * 3) as u64)?;
+        self.ensure_capacity(bytes.len() as u64 + (MAX_MANIFEST_BYTES * 3) as u64)?;
         let directory = self
             .root
             .join("documents")
@@ -555,7 +566,7 @@ impl CloudDocumentFiles {
         ensure_safe_path(&directory)?;
         fs::create_dir_all(&directory).map_err(io_error)?;
         // A UUID revision is never overwritten, even after interrupted publication.
-        write_new(&directory.join(payload_name(meta.kind)), content.as_bytes())?;
+        write_new(&directory.join(payload_name(meta.kind)), &bytes)?;
         atomic_json(&directory.join("revision.json"), &meta)?;
         sync_directory(&directory)?;
         self.check()?;
@@ -599,9 +610,10 @@ impl CloudDocumentFiles {
             return Err(cloud_error("invalid_sync_data", "远端修订时间字段过长"));
         }
         validate_document_content(incoming.meta.kind, &incoming.meta.id, &incoming.content)?;
+        let bytes = stored_content_bytes(incoming.meta.kind, &incoming.content)?;
         if incoming.waiting_for_sync
-            || incoming.meta.content_bytes as usize != incoming.content.len()
-            || incoming.meta.content_hash != hash(incoming.content.as_bytes())
+            || incoming.meta.content_bytes as usize != bytes.len()
+            || incoming.meta.content_hash != hash(&bytes)
         {
             return Err(cloud_error("invalid_sync_data", "远端修订内容校验失败"));
         }
@@ -846,6 +858,7 @@ fn payload_name(kind: CloudDocumentKind) -> &'static str {
         CloudDocumentKind::Sheet => "workbook.json",
         CloudDocumentKind::Document => "document.json",
         CloudDocumentKind::Slides => "slides.json",
+        CloudDocumentKind::Binary => "content.bin",
         _ => "content.txt",
     }
 }

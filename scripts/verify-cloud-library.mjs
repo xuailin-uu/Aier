@@ -47,7 +47,7 @@ try {
   await page.getByText("此目录为空", { exact: true }).waitFor();
   assert.equal(await page.locator(".cm-editor").count(), 0);
   await page.getByRole("button", { name: "新建", exact: true }).first().click();
-  await page.getByRole("menuitem", { name: "普通文本（任意扩展名）" }).click();
+  await page.getByRole("menuitem", { name: "其他" }).click();
   await page.getByRole("textbox", { name: "名称", exact: true }).fill("任意.custom");
   await page.getByRole("dialog").getByRole("button", { name: "保存", exact: true }).click();
   await page.locator(".cm-content").fill("文本第一版");
@@ -118,7 +118,7 @@ try {
   await page.getByRole("dialog").getByRole("button", { name: "保存", exact: true }).click();
   await page.getByRole("treeitem", { name: "嵌套目录", exact: true }).waitFor();
   await page.getByRole("button", { name: "在此文件夹新建", exact: true }).click();
-  await page.getByRole("menuitem", { name: "普通文本（任意扩展名）", exact: true }).click();
+  await page.getByRole("menuitem", { name: "其他", exact: true }).click();
   await page.getByRole("textbox", { name: "名称", exact: true }).fill("子文档");
   await page.getByRole("dialog").getByRole("button", { name: "保存", exact: true }).click();
   await page.getByRole("treeitem", { name: "子文档", exact: true }).waitFor();
@@ -301,7 +301,9 @@ try {
   console.log("PASS real new-sheet menu, editing, uncommitted-cell close flush, reopen and independent copy");
   await page.evaluate(() => window.libraryMock.selectImport({ name:'导入无扩展名',kind:'text',content:'原始\r\n文本\n',encoding:'utf16Le' }));
   await page.getByRole('button',{name:'新建',exact:true}).first().click();
+  await page.getByRole('menuitem',{name:'本地上传',exact:true}).hover();
   await page.getByRole('menuitem',{name:'上传文件',exact:true}).click();
+  await page.getByRole('button',{name:'打开 导入无扩展名',exact:true}).click();
   await page.locator('.cm-editor').waitFor();
   assert.match(await page.locator('.cm-content').innerText(), /原始/);
   await page.locator('.cm-content').click();
@@ -314,6 +316,7 @@ try {
   console.log('PASS upload arbitrary filename and export awaits newest buffer while retaining encoding');
   const beforeCancel = await page.evaluate(() => window.libraryMock.documents.size);
   await page.getByRole('button',{name:'新建',exact:true}).first().click();
+  await page.getByRole('menuitem',{name:'本地上传',exact:true}).hover();
   await page.getByRole('menuitem',{name:'上传文件',exact:true}).click();
   await page.getByRole('button',{name:'导出文件',exact:true}).waitFor({state:'visible'});
   assert.equal(await page.evaluate(() => window.libraryMock.documents.size),beforeCancel);
@@ -324,7 +327,9 @@ try {
   console.log('PASS canceled native import/export leaves the current document intact');
   await page.evaluate(content => window.libraryMock.selectImport({name:'导入画板.drawnix',kind:'board',content,encoding:'utf8'}),JSON.stringify(savedBoard));
   await page.getByRole('button',{name:'新建',exact:true}).first().click();
+  await page.getByRole('menuitem',{name:'本地上传',exact:true}).hover();
   await page.getByRole('menuitem',{name:'上传文件',exact:true}).click();
+  await page.getByRole('button',{name:'打开 导入画板.drawnix',exact:true}).click();
   await page.locator('.cloud-editor--board .board-host-svg').waitFor();
   const nativeSheet = await page.evaluate(() => [...window.libraryMock.documents.values()].find(document=>document.meta.name==='正式表格.univer.json').content);
   await page.evaluate(content => window.libraryMock.selectImport({name:'导入工作簿.univer.json',kind:'sheet',content,encoding:'utf8'}),nativeSheet);
@@ -332,13 +337,22 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll('.cloud-editor--sheet canvas')].some(canvas=>canvas.clientHeight>100));
   assert.equal(await page.evaluate(() => {const document=[...window.libraryMock.documents.values()].find(doc=>doc.meta.name==='导入工作簿.univer.json'); return JSON.parse(document.content).id===document.meta.id;}),true);
   console.log('PASS native board import and hosted Ctrl+O imports an independent native workbook');
-  await page.evaluate(() => window.libraryMock.selectImport({name:'inspect.drawnix',kind:'board',content:'invalid native JSON',encoding:'utf8'}));
+  await page.evaluate(() => window.libraryMock.selectUpload([
+    {name:'本地文件夹',kind:'folder',content:'',parentIndex:null},
+    {name:'合同.docx',kind:'binary',content:btoa(String.fromCharCode(0,255,42)),parentIndex:0},
+    {name:'空目录',kind:'folder',content:'',parentIndex:0},
+  ]));
   await page.getByRole('treeitem',{name:'嵌套目录',exact:true}).getByRole('button',{name:'在此文件夹新建',exact:true}).click();
-  await page.getByRole('menuitem',{name:'以普通文本上传',exact:true}).click();
-  await page.locator('.cm-editor').waitFor();
-  assert.equal(await page.locator('.cm-content').innerText(),'invalid native JSON');
-  assert.equal(await page.evaluate(() => {const document=[...window.libraryMock.documents.values()].find(doc=>doc.meta.name==='inspect.drawnix');return document.meta.kind==='text' && document.meta.parentId === [...window.libraryMock.documents.values()].find(doc=>doc.meta.name==='嵌套目录').meta.id;}),true);
-  console.log('PASS folder upload and explicit plain-text interpretation of native extension');
+  await page.getByRole('menuitem',{name:'本地上传',exact:true}).hover();
+  await page.getByRole('menuitem',{name:'上传文件夹',exact:true}).click();
+  await page.getByText('全部上传成功',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(() => {const root=[...window.libraryMock.documents.values()].find(doc=>doc.meta.name==='本地文件夹');const binary=[...window.libraryMock.documents.values()].find(doc=>doc.meta.name==='合同.docx');return root.meta.parentId === [...window.libraryMock.documents.values()].find(doc=>doc.meta.name==='嵌套目录').meta.id && binary.meta.parentId===root.meta.id && binary.meta.kind==='binary';}),true);
+  await page.getByRole('button',{name:'打开 本地文件夹/合同.docx',exact:true}).click();
+  await page.getByRole('button',{name:'导出原文件',exact:true}).waitFor();
+  await page.getByRole('button',{name:'关闭上传面板',exact:true}).click();
+  await page.getByRole('button',{name:'已上传 3 个任务',exact:true}).click();
+  await page.getByText('全部上传成功',{exact:true}).waitFor();
+  console.log('PASS nested folder upload, binary file, empty folder and upload panel reopen');
   await page.evaluate(() => { for (let n = 0; n < 150; n++) window.libraryMock.invoke('create_cloud_document', { request: { name: '虚拟节点' + String(n).padStart(3, '0'), parentId: null, kind: 'text' } }); });
   await page.getByRole("button", { name: "置顶文档", exact: true }).click();
   await page.getByRole("button", { name: "查看全部文档", exact: true }).click();

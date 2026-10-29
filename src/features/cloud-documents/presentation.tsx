@@ -3,10 +3,10 @@ import { VscodeFileIcon } from "../../components/file-icons";
 import type { CloudDocumentMeta } from "../../lib/ipc/bindings";
 
 export function documentDisplayName(meta: Pick<CloudDocumentMeta, "name" | "kind">): string {
-  if (meta.kind === "folder") return meta.name;
+  if (meta.kind === "folder" || meta.kind === "binary") return meta.name;
   return meta.name.replace(/(?:\.univer(?:-docs|-slides)?\.json|\.drawnix|\.drwanix|\.md)$/i, "") || meta.name;
 }
-export const documentKindLabels = { folder: "文件夹", markdown: "Markdown", sheet: "表格", document: "文字文档（已停用）", slides: "演示文稿（已停用）", board: "画板", text: "文本文件" };
+export const documentKindLabels = { folder: "文件夹", markdown: "Markdown", sheet: "表格", document: "文字文档（已停用）", slides: "演示文稿（已停用）", board: "画板", text: "文本文件", binary: "其他文件" };
 export function CloudDocumentIcon({ kind, name, folderColor }: Pick<CloudDocumentMeta, "kind" | "name"> & { folderColor?: CloudDocumentMeta["folderColor"] }) {
   if (kind !== "folder" && kind !== "board") return <VscodeFileIcon name={kind === "sheet" ? "workbook.xlsx" : kind === "document" ? "document.docx" : kind === "slides" ? "presentation.pptx" : name} isDirectory={false} size={18} className="cloud-document-icon" />;
   const Icon = kind === "folder" ? Folder : PencilRuler;
@@ -17,6 +17,6 @@ export function documentDate(value?: string | null): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 }
-export function documentSize(bytes: number): string {
-  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+export function documentSize(bytes: number, precision: 1 | 2 = 1): string {
+  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(precision)} KB` : `${(bytes / (1024 * 1024)).toFixed(precision)} MB`;
 }

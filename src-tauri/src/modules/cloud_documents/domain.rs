@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -20,6 +21,8 @@ pub enum CloudDocumentKind {
     Markdown,
     Board,
     Sheet,
+    // Arbitrary file bytes; IPC/envelopes use base64, immutable payloads use raw bytes.
+    Binary,
     // Retained only to deserialize and export existing library records.
     Document,
     Slides,
@@ -206,6 +209,43 @@ pub struct ImportCloudDocumentRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UploadCloudDocumentsRequest {
+    pub parent_id: Option<String>,
+    pub directory: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudUploadItem {
+    pub index: u32,
+    pub name: String,
+    pub bytes: u64,
+    pub document: Option<CloudDocumentMeta>,
+    pub error: Option<AppErrorDto>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudUploadProgress {
+    pub total: u32,
+    pub completed: u32,
+    pub uploaded: u32,
+    pub failed: u32,
+    pub total_bytes: u64,
+    pub uploaded_bytes: u64,
+    pub item: Option<CloudUploadItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudUploadReport {
+    pub progress: CloudUploadProgress,
+    /// Bounded final snapshot makes IPC reply/channel delivery ordering irrelevant.
+    pub items: Vec<CloudUploadItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImportedCloudSpreadsheet {
     pub name: String,
     pub content: String,
@@ -337,7 +377,8 @@ pub fn content_limit(kind: CloudDocumentKind) -> usize {
         CloudDocumentKind::Board
         | CloudDocumentKind::Sheet
         | CloudDocumentKind::Document
-        | CloudDocumentKind::Slides => MAX_SNAPSHOT_BYTES,
+        | CloudDocumentKind::Slides
+        | CloudDocumentKind::Binary => MAX_SNAPSHOT_BYTES,
         _ => MAX_TEXT_BYTES,
     }
 }
@@ -350,6 +391,7 @@ pub fn initial_content(kind: CloudDocumentKind, id: &str, name: &str) -> AppResu
         ),
         CloudDocumentKind::Sheet => Ok(serde_json::json!({"id":id,"name":name,"sheetOrder":["sheet1"],"sheets":{"sheet1":{"id":"sheet1","name":"工作表1","rowCount":1000,"columnCount":26,"cellData":{}}},"styles":{}}).to_string()),
         CloudDocumentKind::Document | CloudDocumentKind::Slides => Err(cloud_error("unsupported_kind", "已移除 Word 和演示文稿支持")),
+        CloudDocumentKind::Binary => Err(cloud_error("unsupported_kind", "通用文件请通过本地上传添加")),
         _ => Ok(String::new()),
     }
 }
@@ -390,6 +432,9 @@ pub fn copy_content(kind: CloudDocumentKind, id: &str, content: &str) -> AppResu
 }
 
 pub fn validate_content(kind: CloudDocumentKind, content: &str) -> AppResult<()> {
+    if kind == CloudDocumentKind::Binary {
+        return stored_content_bytes(kind, content).map(|_| ());
+    }
     if content.len() > content_limit(kind) {
         return Err(cloud_error(
             "content_too_large",
@@ -418,6 +463,41 @@ pub fn validate_content(kind: CloudDocumentKind, content: &str) -> AppResult<()>
         return Err(cloud_error("invalid_content", "内容不是有效的文本文档"));
     }
     Ok(())
+}
+
+/// Disk hashes and sizes always describe the immutable payload, not IPC base64.
+pub fn stored_content_bytes(
+    kind: CloudDocumentKind,
+    content: &str,
+) -> AppResult<std::borrow::Cow<'_, [u8]>> {
+    if kind != CloudDocumentKind::Binary {
+        return Ok(std::borrow::Cow::Borrowed(content.as_bytes()));
+    }
+    if content.len() > MAX_SNAPSHOT_BYTES.div_ceil(3) * 4 {
+        return Err(cloud_error("content_too_large", "文件不能超过 10 MiB"));
+    }
+    let bytes = STANDARD
+        .decode(content)
+        .map_err(|_| cloud_error("invalid_content", "文件编码无效"))?;
+    if bytes.len() > MAX_SNAPSHOT_BYTES {
+        return Err(cloud_error("content_too_large", "文件不能超过 10 MiB"));
+    }
+    Ok(std::borrow::Cow::Owned(bytes))
+}
+
+pub fn binary_content(bytes: &[u8]) -> String {
+    STANDARD.encode(bytes)
+}
+
+pub fn transfer_content_bytes(document: &CloudDocument) -> AppResult<Vec<u8>> {
+    if document.meta.kind == CloudDocumentKind::Binary {
+        return stored_content_bytes(document.meta.kind, &document.content)
+            .map(|bytes| bytes.into_owned());
+    }
+    Ok(crate::modules::quick_drafts::service::encode_text(
+        &document.content,
+        document.meta.encoding,
+    ))
 }
 
 impl CloudDocumentMeta {

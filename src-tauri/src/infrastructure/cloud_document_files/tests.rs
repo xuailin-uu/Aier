@@ -45,6 +45,77 @@ fn change(
 }
 
 #[test]
+fn csv_revisions_save_in_place_and_other_binary_files_stay_read_only() {
+    let (_directory, store) = library();
+    let initial = store
+        .create_payload(
+            CreateCloudDocumentRequest {
+                parent_id: None,
+                name: "上传.CSV".into(),
+                kind: CloudDocumentKind::Binary,
+            },
+            Some((
+                binary_content(b"id,name\r\n00123,original\r\n"),
+                QuickDraftEncoding::Utf8,
+            )),
+        )
+        .expect("opaque CSV");
+    let edited = "id,name\r\n00123,编辑后的中文\r\n".as_bytes();
+    let saved = save(&store, &initial, &binary_content(edited)).expect("save CSV in place");
+    assert_eq!(saved.meta.id, initial.meta.id);
+    assert_eq!(saved.meta.name, initial.meta.name);
+    assert_ne!(saved.meta.revision, initial.meta.revision);
+    assert_eq!(transfer_content_bytes(&saved).expect("raw CSV"), edited);
+    assert_eq!(store.catalog().expect("no duplicate").len(), 1);
+    assert!(save(&store, &initial, &binary_content(b"stale")).is_err());
+    assert!(save(&store, &saved, "invalid base64!").is_err());
+    assert_eq!(
+        transfer_content_bytes(&store.read(&saved.meta.id).expect("retained")).expect("bytes"),
+        edited
+    );
+    let renamed = change(
+        &store,
+        &saved,
+        CloudDocumentChange::Rename("archive.zip".into()),
+    )
+    .expect("rename");
+    assert_eq!(
+        save(&store, &renamed, &binary_content(b"zip bytes"))
+            .expect_err("read only binary")
+            .code,
+        "cloud_document.unsupported_kind"
+    );
+}
+
+#[test]
+fn csv_text_edits_preserve_original_encoding_name_and_identity() {
+    let (_directory, store) = library();
+    let initial = store
+        .create_payload(
+            CreateCloudDocumentRequest {
+                parent_id: None,
+                name: "已有.csv".into(),
+                kind: CloudDocumentKind::Text,
+            },
+            Some((
+                "id,name\r\n00123,旧内容\r\n".into(),
+                QuickDraftEncoding::Utf16Le,
+            )),
+        )
+        .expect("existing text CSV");
+    let content = "\"id\",\"name\"\r\n\"00123\",\"新内容😀\"\r\n";
+    let saved = save(&store, &initial, content).expect("save text CSV");
+    assert_eq!(saved.meta.id, initial.meta.id);
+    assert_eq!(saved.meta.name, "已有.csv");
+    assert_eq!(saved.meta.encoding, QuickDraftEncoding::Utf16Le);
+    assert_eq!(
+        transfer_content_bytes(&saved).expect("original encoding"),
+        crate::modules::quick_drafts::service::encode_text(content, QuickDraftEncoding::Utf16Le)
+    );
+    assert_eq!(store.catalog().expect("no copy").len(), 1);
+}
+
+#[test]
 fn text_roundtrip_and_restart_preserve_unicode_and_line_endings() {
     let (_directory, store) = library();
     let initial = create(&store, "任意.custom", CloudDocumentKind::Text, None);

@@ -101,6 +101,42 @@ pub async fn import_cloud_document(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn upload_cloud_documents(
+    state: State<'_, AppState>,
+    request: UploadCloudDocumentsRequest,
+    on_progress: tauri::ipc::Channel<CloudUploadProgress>,
+) -> AppResult<Option<CloudUploadReport>> {
+    // The blocking producer has 16 metadata slots; disconnect releases the receiver
+    // and stops production at the next item. At most 1,001 messages per upload.
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+    let upload = state
+        .cloud_documents
+        .upload_documents(request, move |progress| {
+            sender.blocking_send(progress).map_err(|_| {
+                cloud_error(
+                    "upload_disconnected",
+                    "上传状态接收端已关闭，已完成项目保留",
+                )
+            })
+        });
+    let forward = async move {
+        while let Some(progress) = receiver.recv().await {
+            on_progress.send(progress).map_err(|_| {
+                cloud_error(
+                    "upload_disconnected",
+                    "上传状态接收端已关闭，已完成项目保留",
+                )
+            })?;
+        }
+        Ok::<_, crate::error::AppErrorDto>(())
+    };
+    let (result, forwarded) = tokio::join!(upload, forward);
+    forwarded?;
+    result
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn export_cloud_document(
     state: State<'_, AppState>,
     request: ExportCloudDocumentRequest,

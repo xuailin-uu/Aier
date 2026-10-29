@@ -48,7 +48,7 @@ use commands::cloud_documents::{
     create_cloud_document, export_cloud_document, get_cloud_library, get_cloud_sync_settings,
     import_cloud_document, list_cloud_documents, migrate_cloud_drafts, read_cloud_document,
     save_cloud_document, save_cloud_sync_settings, sync_cloud_documents,
-    test_cloud_sync_connection,
+    test_cloud_sync_connection, upload_cloud_documents,
 };
 use commands::environment_variables::{
     delete_environment_variable, list_environment_variables, open_environment_directory,
@@ -403,6 +403,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             copy_cloud_document,
             batch_cloud_documents,
             import_cloud_document,
+            upload_cloud_documents,
             export_cloud_document,
             get_cloud_sync_settings,
             save_cloud_sync_settings,

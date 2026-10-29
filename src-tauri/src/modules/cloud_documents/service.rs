@@ -86,6 +86,20 @@ impl CloudDocumentService {
         T: Send + 'static,
         F: FnOnce(&CloudDocumentFiles) -> AppResult<T> + Send + 'static,
     {
+        self.run_with_upload_budget(selected, false, operation)
+            .await
+    }
+
+    async fn run_with_upload_budget<T, F>(
+        &self,
+        selected: Option<PathBuf>,
+        upload: bool,
+        operation: F,
+    ) -> AppResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&CloudDocumentFiles) -> AppResult<T> + Send + 'static,
+    {
         if selected.is_some() && self.sync_gate.available_permits() == 0 {
             return Err(cloud_error("sync_busy", "同步期间不能切换文档库"));
         }
@@ -151,7 +165,10 @@ impl CloudDocumentService {
                     .map_err(|_| cloud_error("io", "无法建立本机文档写入锁"))?;
                 lock.try_lock()
                     .map_err(|_| cloud_error("busy", "另一个应用实例正在写入文档库").retryable())?;
-                let files = CloudDocumentFiles::open(&root, cancellation)?;
+                let mut files = CloudDocumentFiles::open(&root, cancellation)?;
+                if upload {
+                    files.set_upload_deadline();
+                }
                 let result = operation(&files)?;
                 if selected.is_some() {
                     atomic_json(
@@ -316,6 +333,86 @@ impl CloudDocumentService {
         })
         .await
         .map(Some)
+    }
+
+    pub async fn upload_documents(
+        &self,
+        request: UploadCloudDocumentsRequest,
+        progress: impl Fn(CloudUploadProgress) -> AppResult<()> + Send + 'static,
+    ) -> AppResult<Option<CloudUploadReport>> {
+        if let Some(parent) = &request.parent_id {
+            validate_id(parent)?;
+        }
+        let Some(paths) = self.pick_upload_paths(request.directory).await? else {
+            return Ok(None);
+        };
+        if paths.is_empty() || paths.len() > 1_000 {
+            return Err(cloud_error("upload_limit", "每次最多选择 1,000 个文件"));
+        }
+        self.run_with_upload_budget(None, true, move |files| {
+            crate::infrastructure::cloud_document_upload::upload_paths(
+                files, paths, request, progress,
+            )
+        })
+        .await
+        .map(Some)
+    }
+
+    #[cfg(feature = "desktop")]
+    async fn pick_upload_paths(&self, directory: bool) -> AppResult<Option<Vec<PathBuf>>> {
+        use tauri_plugin_dialog::DialogExt;
+        if self.shutdown.is_cancelled() {
+            return Err(cloud_error("shutting_down", "应用正在退出"));
+        }
+        let picker = self
+            .picker_gate
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| cloud_error("busy", "文件选择窗口已打开"))?;
+        let app = self
+            .dialog_app
+            .lock()
+            .clone()
+            .ok_or_else(|| cloud_error("dialog_unavailable", "文件选择窗口尚未就绪"))?;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let callback = move |paths| {
+            let _picker = picker;
+            let _ = sender.send(paths);
+        };
+        if directory {
+            app.dialog()
+                .file()
+                .set_title("上传文件夹到云文档库")
+                .pick_folder(move |path| callback(path.map(|path| vec![path])));
+        } else {
+            app.dialog()
+                .file()
+                .set_title("上传文件到云文档库")
+                .pick_files(callback);
+        }
+        let paths = tokio::select! {
+            result = receiver => result.map_err(|_| cloud_error("dialog_unavailable", "文件选择窗口已关闭"))?,
+            () = self.shutdown.cancelled() => return Err(cloud_error("shutting_down", "应用正在退出")),
+        };
+        paths
+            .map(|paths| {
+                paths
+                    .into_iter()
+                    .map(|path| {
+                        path.into_path()
+                            .map_err(|_| cloud_error("invalid_path", "所选上传路径无效"))
+                    })
+                    .collect()
+            })
+            .transpose()
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    async fn pick_upload_paths(&self, _directory: bool) -> AppResult<Option<Vec<PathBuf>>> {
+        Err(cloud_error(
+            "dialog_unavailable",
+            "当前环境不支持原生文件选择窗口",
+        ))
     }
 
     pub async fn export_file(&self, request: ExportCloudDocumentRequest) -> AppResult<bool> {

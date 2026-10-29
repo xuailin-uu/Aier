@@ -218,6 +218,7 @@ permissions = [
   "allow-copy-cloud-document",
   "allow-batch-cloud-documents",
   "allow-import-cloud-document",
+  "allow-upload-cloud-documents",
   "allow-export-cloud-document",
   "allow-get-cloud-sync-settings",
   "allow-save-cloud-sync-settings",
