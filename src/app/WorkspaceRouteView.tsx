@@ -4,6 +4,8 @@ import { workspaceEmptyPath } from "../lib/workspace-navigation";
 import { loadPromptFeature } from "../lib/workspace-preload";
 import { WorkspaceEmptyPage } from "../routes";
 
+const ApiCapturePage = lazy(() => import("../features/api-capture").then(module => ({ default: module.ApiCapturePage })));
+
 const DatabasePage = lazy(() => import("../features/database").then((module) => ({ default: module.DatabasePage })));
 
 const LocalTerminalPage = lazy(() =>
@@ -60,6 +62,8 @@ type WorkspaceRouteViewProps = {
 
 export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: WorkspaceRouteViewProps) {
   switch (path) {
+    case "/api":
+      return <Suspense fallback={<div className="route-loading">正在加载接口…</div>}><ApiCapturePage /></Suspense>;
     case "/database":
       return <Suspense fallback={<div className="route-loading">正在加载数据库…</div>}><DatabasePage /></Suspense>;
     case "/ai/chat":

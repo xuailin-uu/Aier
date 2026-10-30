@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-api-capture"
+description = "Enables the get_api_capture command without any pre-configured scope."
+commands.allow = ["get_api_capture"]
+
+[[permission]]
+identifier = "deny-get-api-capture"
+description = "Denies the get_api_capture command without any pre-configured scope."
+commands.deny = ["get_api_capture"]

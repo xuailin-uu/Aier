@@ -53,6 +53,7 @@ where
 }
 
 pub struct AppState {
+    pub api_capture: crate::modules::api_capture::CaptureService,
     pub persistence: Persistence,
     pub managed_databases: crate::modules::managed_databases::ManagedDatabaseService,
     pub ai: Arc<AiService>,
@@ -169,7 +170,13 @@ impl AppState {
             QuickDraftRepository::from_persistence(&persistence),
             blocking_slots.clone(),
         );
+        let api_capture = crate::modules::api_capture::CaptureService::new(
+            app_data,
+            tasks.clone(),
+            blocking_slots.clone(),
+        );
         Ok(Self {
+            api_capture,
             cloud_documents: crate::modules::cloud_documents::service::CloudDocumentService::new(
                 app_data,
                 blocking_slots.clone(),
@@ -222,6 +229,7 @@ impl AppState {
             return;
         }
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
+        self.api_capture.shutdown();
         self.managed_databases.shutdown();
         self.mcp_market.shutdown();
         self.mcp_plugins.shutdown();
@@ -243,6 +251,7 @@ impl AppState {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let close_result = (!remaining.is_zero()).then(|| {
             block_on_with_timeout(remaining, async {
+                self.api_capture.wait_for_shutdown().await;
                 self.mcp_market.wait_for_shutdown().await;
                 self.mcp_plugins.wait_for_shutdown().await;
                 self.port_processes.wait_for_shutdown().await;

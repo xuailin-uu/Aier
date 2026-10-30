@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-favorite-api-capture"
+description = "Enables the favorite_api_capture command without any pre-configured scope."
+commands.allow = ["favorite_api_capture"]
+
+[[permission]]
+identifier = "deny-favorite-api-capture"
+description = "Denies the favorite_api_capture command without any pre-configured scope."
+commands.deny = ["favorite_api_capture"]

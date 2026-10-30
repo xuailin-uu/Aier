@@ -1,4 +1,10 @@
 :root {
+  /* API capture reuses the document split surfaces in both resolved themes. */
+  --capture-navigation-width: var(--feature-list-width);
+  --capture-settings-tab-height: 44px;
+  --capture-settings-width: 48rem;
+  --capture-inspector-width: 46rem;
+  --capture-table-header: var(--split-pane-sidebar-background);
   /* Office raster assets share one size across cloud lists, file manager and drag previews. */
   --office-file-icon-size: 1.125rem;
   --upload-panel-width: 32rem;

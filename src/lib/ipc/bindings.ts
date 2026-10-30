@@ -5,6 +5,18 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	subscribeApiCapture: (channel: Channel<CaptureNotice>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("subscribe_api_capture", { channel })),
+	acknowledgeApiCapture: (sessionId: string, sequence: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("acknowledge_api_capture", { sessionId, sequence })),
+	disconnectApiCapture: (sessionId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("disconnect_api_capture", { sessionId })),
+	startApiCapture: (request: CaptureListenRequest) => typedError<CaptureStatus, AppErrorDto>(__TAURI_INVOKE("start_api_capture", { request })),
+	stopApiCapture: () => typedError<CaptureStatus, AppErrorDto>(__TAURI_INVOKE("stop_api_capture")),
+	pauseApiCapture: (paused: boolean) => typedError<CaptureStatus, AppErrorDto>(__TAURI_INVOKE("pause_api_capture", { paused })),
+	clearApiCapture: () => typedError<null, AppErrorDto>(__TAURI_INVOKE("clear_api_capture")),
+	listApiCaptures: () => typedError<CaptureSummary[], AppErrorDto>(__TAURI_INVOKE("list_api_captures")),
+	getApiCapture: (id: number) => typedError<CaptureRecord, AppErrorDto>(__TAURI_INVOKE("get_api_capture", { id })),
+	favoriteApiCapture: (id: number, favorite: boolean) => typedError<null, AppErrorDto>(__TAURI_INVOKE("favorite_api_capture", { id, favorite })),
+	getCaptureCertificate: () => typedError<CaptureCertificateStatus, AppErrorDto>(__TAURI_INVOKE("get_capture_certificate")),
+	trustCaptureCertificate: (install: boolean, confirmed: boolean) => typedError<CaptureCertificateStatus, AppErrorDto>(__TAURI_INVOKE("trust_capture_certificate", { install, confirmed })),
 	registerWindowCloseGuard: () => typedError<string, AppErrorDto>(__TAURI_INVOKE("register_window_close_guard")),
 	releaseWindowCloseGuard: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("release_window_close_guard", { id })),
 	requestApplicationClose: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("request_application_close", { id })),
@@ -730,6 +742,70 @@ export type CancelAiChatTaskRequest = {
 
 export type CancelAiTransientChatRequest = {
 	sessionId: string,
+};
+
+export type CaptureCertificateStatus = {
+	available: boolean,
+	installed: boolean,
+	fingerprint: string,
+	subject: string,
+};
+
+export type CaptureHeader = {
+	name: string,
+	value: string,
+};
+
+export type CaptureListenRequest = {
+	ip: string,
+	port: number,
+	systemProxy?: boolean,
+};
+
+export type CaptureNotice = {
+	sessionId: string,
+	sequence: number,
+	status: CaptureStatus,
+};
+
+export type CaptureRecord = {
+	summary: CaptureSummary,
+	requestProtocol: string,
+	requestHeaders: CaptureHeader[],
+	responseHeaders: CaptureHeader[],
+	requestBody: string,
+	responseBody: string,
+	requestTruncated: boolean,
+	responseTruncated: boolean,
+	requestBinary: boolean,
+	responseBinary: boolean,
+	error: string | null,
+};
+
+export type CaptureStatus = {
+	running: boolean,
+	paused: boolean,
+	systemProxy: boolean,
+	error: string | null,
+	address: string,
+	count: number,
+	evicted: number,
+	revision: number,
+};
+
+export type CaptureSummary = {
+	id: number,
+	method: string,
+	url: string,
+	protocol: string,
+	status: number | null,
+	state: string,
+	serverAddress: string,
+	durationMs: number,
+	size: number,
+	contentType: string,
+	startedAt: string,
+	favorite: boolean,
 };
 
 export type ChangeCloudDocumentRequest = {

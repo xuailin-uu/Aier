@@ -1,6 +1,19 @@
 [default]
 description = "Allows the main window to use typed AI, vector database, web search and translation settings, prompt library, cloud documents, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
 permissions = [
+  "allow-subscribe-api-capture",
+  "allow-acknowledge-api-capture",
+  "allow-disconnect-api-capture",
+  "allow-start-api-capture",
+  "allow-stop-api-capture",
+  "allow-pause-api-capture",
+  "allow-clear-api-capture",
+  "allow-list-api-captures",
+  "allow-get-api-capture",
+  "allow-favorite-api-capture",
+  "allow-get-capture-certificate",
+  "allow-trust-capture-certificate",
+
   "core:event:allow-listen",
   "core:event:allow-unlisten",
   "allow-register-window-close-guard",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-subscribe-api-capture"
+description = "Enables the subscribe_api_capture command without any pre-configured scope."
+commands.allow = ["subscribe_api_capture"]
+
+[[permission]]
+identifier = "deny-subscribe-api-capture"
+description = "Denies the subscribe_api_capture command without any pre-configured scope."
+commands.deny = ["subscribe_api_capture"]

@@ -1,5 +1,17 @@
 fn main() {
     const COMMANDS: &[&str] = &[
+        "subscribe_api_capture",
+        "acknowledge_api_capture",
+        "disconnect_api_capture",
+        "start_api_capture",
+        "stop_api_capture",
+        "pause_api_capture",
+        "clear_api_capture",
+        "list_api_captures",
+        "get_api_capture",
+        "favorite_api_capture",
+        "get_capture_certificate",
+        "trust_capture_certificate",
         "register_window_close_guard",
         "release_window_close_guard",
         "request_application_close",

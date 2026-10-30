@@ -1,0 +1,94 @@
+use crate::{app::AppState, error::AppResult, modules::api_capture::domain::*};
+use tauri::{State, ipc::Channel};
+#[tauri::command]
+#[specta::specta]
+pub async fn subscribe_api_capture(
+    state: State<'_, AppState>,
+    channel: Channel<CaptureNotice>,
+) -> AppResult<String> {
+    state.api_capture.subscribe(channel).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn acknowledge_api_capture(
+    state: State<'_, AppState>,
+    session_id: String,
+    sequence: u32,
+) -> AppResult<()> {
+    state.api_capture.acknowledge(&session_id, sequence).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn disconnect_api_capture(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> AppResult<()> {
+    state.api_capture.disconnect(&session_id).await;
+    Ok(())
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn start_api_capture(
+    state: State<'_, AppState>,
+    request: CaptureListenRequest,
+) -> AppResult<CaptureStatus> {
+    state.api_capture.start(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_api_capture(state: State<'_, AppState>) -> AppResult<CaptureStatus> {
+    state.api_capture.stop().await?;
+    Ok(state.api_capture.status())
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn pause_api_capture(
+    state: State<'_, AppState>,
+    paused: bool,
+) -> AppResult<CaptureStatus> {
+    state.api_capture.pause(paused)
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_api_capture(state: State<'_, AppState>) -> AppResult<()> {
+    state.api_capture.clear();
+    Ok(())
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn list_api_captures(state: State<'_, AppState>) -> AppResult<Vec<CaptureSummary>> {
+    Ok(state.api_capture.list())
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn get_api_capture(state: State<'_, AppState>, id: u32) -> AppResult<CaptureRecord> {
+    state.api_capture.detail(id)
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn favorite_api_capture(
+    state: State<'_, AppState>,
+    id: u32,
+    favorite: bool,
+) -> AppResult<()> {
+    state.api_capture.favorite(id, favorite)
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn get_capture_certificate(
+    state: State<'_, AppState>,
+) -> AppResult<CaptureCertificateStatus> {
+    state.api_capture.certificate_status().await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn trust_capture_certificate(
+    state: State<'_, AppState>,
+    install: bool,
+    confirmed: bool,
+) -> AppResult<CaptureCertificateStatus> {
+    state
+        .api_capture
+        .certificate_trust(install, confirmed)
+        .await
+}

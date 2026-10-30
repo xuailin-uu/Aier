@@ -69,3 +69,13 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## HTTP capture transport and certificates
+
+The API capture backend uses [hyper](https://github.com/hyperium/hyper),
+`hyper-util` and `http-body-util` (MIT) for HTTP transport, the existing
+reqwest/rustls stack with `tokio-rustls` (MIT OR Apache-2.0), and
+[rcgen](https://github.com/rustls/rcgen) (MIT OR Apache-2.0) for local debug
+certificate generation. Versions and transitive dependencies are recorded in
+`src-tauri/Cargo.lock`. The inspector reuses the project's Radix, shadcn Table,
+CodeMirror and Ant Design Tree components.

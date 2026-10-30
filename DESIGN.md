@@ -288,6 +288,17 @@
 - 云文档普通文本编辑器与文件管理右侧文本预览编辑器共用 `TextCodeEditor` 的 `document` 外观及配置：内容画布使用 `--split-pane-content-background`，正文光标所在行使用 `--document-editor-active-line-background`（Light `#f6f8fa`、Dark `--accent`），行号槽仍透出 `--muted` 背景；当前行号文字使用 `--document-editor-active-line-number-foreground`（Light 黑色、Dark `--foreground`），离开后恢复弱化色。正文始终按文件扩展名保留语法颜色。
 - 两处文档编辑器都保留原始换行符，右键菜单末尾为“删除”，撤销和重做放在编辑区右上角并随历史状态启用或禁用。文件管理的保存继续遵守其后端 4 MB 字节限制及文件修订冲突校验，不使用云文档的 2 MiB 字符输入上限。其他复用文本编辑器仍可保留右键菜单中的历史操作入口。
 
+### 3.5 接口捕获工作台
+
+- 接口左栏复用云文档 ResizablePanel：初始 18rem（`--feature-list-width`），最小 14rem、最大 45%，可拖拽。调试工具栏采用 32px 中性图标按钮并保留标题、可访问名称和完整状态；清空保持删除语义。配置以 44px 高的“HTTPS 证书”页签组织，内容最大 48rem，仅显示状态、名称、信任范围、可换行指纹与操作；不重复展示说明段落。对应令牌为 `--capture-settings-tab-height`、`--capture-settings-width`。
+
+- “接口”使用 `.split-pane-page`；左侧调试、集合、配置导航沿用 3.4 节云文档分栏配色。集合未提供设计前仅显示禁用入口。
+- `--capture-navigation-width` 为 18rem，`--capture-inspector-width` 为 46rem；抽屉最大不超过内容区。`--capture-table-header` 映射 `--split-pane-sidebar-background`，Light/Dark/System 均不增加独立配色。
+- 顶部代理地址、端口与启动／暂停／停止／清空同排；搜索在左，收藏操作在右，协议／类型／状态筛选横向排列。捕获表格使用虚拟滚动，中性选中态优先于悬停态。
+- 详情抽屉上下分为请求与响应，两区独立标签与滚动；搜索、复制固定在各内容区右上方。正文复用 TextCodeEditor 文档外观；JSON 与 Tree 切换，二进制显示 Hex，截断必须标记。
+- 证书配置复用兼容 ElementButton，主要动作使用设置页蓝色令牌。安装／移除使用全局确认弹窗，支持键盘操作与焦点环；普通工具栏保持中性，收藏仅图标使用收藏语义色。
+- 状态与捕获数量进入 AppShell 全局状态栏，不在页面创建底栏。抽屉进场遵循减少动态效果偏好。
+
 ## 4. 字体令牌
 
 应用 Chrome 和普通正文使用 Windows-first 的系统无衬线字体；命令、代码和结构化数据继续使用随包自托管的 JetBrains Mono Variable：

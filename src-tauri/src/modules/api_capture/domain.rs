@@ -1,0 +1,75 @@
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CaptureListenRequest {
+    pub ip: String,
+    pub port: u16,
+    #[serde(default)]
+    pub system_proxy: bool,
+}
+#[derive(Clone, Default, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureStatus {
+    pub running: bool,
+    pub paused: bool,
+    pub system_proxy: bool,
+    pub error: Option<String>,
+    pub address: String,
+    pub count: u32,
+    pub evicted: u32,
+    pub revision: u32,
+}
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureNotice {
+    pub session_id: String,
+    pub sequence: u32,
+    pub status: CaptureStatus,
+}
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureHeader {
+    pub name: String,
+    pub value: String,
+}
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureSummary {
+    pub id: u32,
+    pub method: String,
+    pub url: String,
+    pub protocol: String,
+    pub status: Option<u16>,
+    pub state: String,
+    pub server_address: String,
+    pub duration_ms: u32,
+    pub size: u32,
+    pub content_type: String,
+    pub started_at: String,
+    pub favorite: bool,
+}
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureRecord {
+    pub summary: CaptureSummary,
+    pub request_protocol: String,
+    pub request_headers: Vec<CaptureHeader>,
+    pub response_headers: Vec<CaptureHeader>,
+    pub request_body: String,
+    pub response_body: String,
+    pub request_truncated: bool,
+    pub response_truncated: bool,
+    pub request_binary: bool,
+    pub response_binary: bool,
+    pub error: Option<String>,
+}
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureCertificateStatus {
+    pub available: bool,
+    pub installed: bool,
+    pub fingerprint: String,
+    pub subject: String,
+}

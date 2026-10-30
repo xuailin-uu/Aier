@@ -40,6 +40,11 @@ use commands::ai_chat::{
     set_ai_chat_conversation_model, set_ai_chat_conversation_pinned, start_ai_chat_generation,
     start_ai_transient_chat, subscribe_ai_chat_task, upload_ai_chat_attachment,
 };
+use commands::api_capture::{
+    acknowledge_api_capture, clear_api_capture, disconnect_api_capture, favorite_api_capture,
+    get_api_capture, get_capture_certificate, list_api_captures, pause_api_capture,
+    start_api_capture, stop_api_capture, subscribe_api_capture, trust_capture_certificate,
+};
 use commands::app_lifecycle::{
     register_window_close_guard, release_window_close_guard, request_application_close,
 };
@@ -174,6 +179,18 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             CloudDocumentsAutoSynced
         ])
         .commands(collect_commands![
+            subscribe_api_capture,
+            acknowledge_api_capture,
+            disconnect_api_capture,
+            start_api_capture,
+            stop_api_capture,
+            pause_api_capture,
+            clear_api_capture,
+            list_api_captures,
+            get_api_capture,
+            favorite_api_capture,
+            get_capture_certificate,
+            trust_capture_certificate,
             register_window_close_guard::<CommandMetadataRuntime>,
             release_window_close_guard::<CommandMetadataRuntime>,
             request_application_close::<CommandMetadataRuntime>,
@@ -482,6 +499,9 @@ pub fn run() -> tauri::Result<()> {
                 &app_data.join("tools-desktop.sqlite3"),
             ));
             let state = AppState::new(persistence, &app_data)?;
+            if let Err(e) = tauri::async_runtime::block_on(state.api_capture.recover_proxy()) {
+                tracing::error!(code = %e.code, "Capture system proxy recovery failed");
+            }
             state.everything.set_app_handle(app.handle().clone());
             state.quick_drafts.set_app_handle(app.handle().clone());
             state.cloud_documents.set_app_handle(app.handle().clone());

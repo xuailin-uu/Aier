@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
   Cable,
+  RadioTower,
   Cpu,
   Database,
   FileText,
@@ -22,12 +23,13 @@ export type NavigationItem = {
 export type NavigationGroup = {
   children: readonly NavigationItem[];
   icon: LucideIcon;
-  id: "ai" | "files" | "terminal" | "system" | "database";
+  id: "ai" | "files" | "terminal" | "system" | "database" | "api";
   label: string;
   path?: string;
 };
 
 export const navigationGroups: readonly NavigationGroup[] = [
+  { id: "api", label: "接口", icon: RadioTower, path: "/api", children: [] },
   { id: "database", label: "数据库", icon: Database, path: "/database", children: [] },
   {
     id: "ai",

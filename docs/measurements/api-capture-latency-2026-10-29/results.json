@@ -1,0 +1,173 @@
+{
+  "schemaVersion": 1,
+  "baseCommit": "708949906c73c9b030ae1dc11908cefb2ea1fb46",
+  "workingTree": "uncommitted API capture changes",
+  "workload": "local HTTP/1 server, 100 ms response delay; 4 serial requests; then 16 completed-but-open browser sockets and one new request; 3 rounds; 1500 ms deadline",
+  "windows": {
+    "before": {
+      "profile": {
+        "os": "windows",
+        "arch": "x86_64",
+        "profile": "debug",
+        "origin_delay_ms": 100,
+        "rounds": [
+          {
+            "round": 1,
+            "direct_ms": 104.5334,
+            "serial_4_ms": 441.1692,
+            "serial_upstream_connections": 4,
+            "after_16_idle_completed": false,
+            "after_16_idle_ms": 1514.3562
+          },
+          {
+            "round": 2,
+            "direct_ms": 107.3697,
+            "serial_4_ms": 445.5954,
+            "serial_upstream_connections": 4,
+            "after_16_idle_completed": false,
+            "after_16_idle_ms": 1502.4998
+          },
+          {
+            "round": 3,
+            "direct_ms": 107.9031,
+            "serial_4_ms": 439.453,
+            "serial_upstream_connections": 4,
+            "after_16_idle_completed": false,
+            "after_16_idle_ms": 1514.4361
+          }
+        ]
+      },
+      "fixturePassed": true,
+      "resourcePeaks": {
+        "cpuMs": 156.25,
+        "privateBytes": 3473408,
+        "workingSetBytes": 16769024,
+        "handles": 162,
+        "threads": 6
+      },
+      "binarySha256": "9A995E78CDE4FCB12F4F152693FC04668A69672235B6A6C319EE4183504BEE7A"
+    },
+    "after": {
+      "profile": {
+        "os": "windows",
+        "arch": "x86_64",
+        "profile": "debug",
+        "origin_delay_ms": 100,
+        "rounds": [
+          {
+            "round": 1,
+            "direct_ms": 109.2983,
+            "serial_4_ms": 442.24989999999997,
+            "serial_upstream_connections": 1,
+            "after_16_idle_completed": true,
+            "after_16_idle_ms": 110.8369
+          },
+          {
+            "round": 2,
+            "direct_ms": 102.242,
+            "serial_4_ms": 436.7669,
+            "serial_upstream_connections": 1,
+            "after_16_idle_completed": true,
+            "after_16_idle_ms": 109.7255
+          },
+          {
+            "round": 3,
+            "direct_ms": 102.713,
+            "serial_4_ms": 439.9104,
+            "serial_upstream_connections": 1,
+            "after_16_idle_completed": true,
+            "after_16_idle_ms": 107.1797
+          }
+        ]
+      },
+      "fixturePassed": true,
+      "resourcePeaks": {
+        "cpuMs": 265.625,
+        "privateBytes": 4771840,
+        "workingSetBytes": 18522112,
+        "handles": 195,
+        "threads": 7
+      },
+      "binarySha256": "AC3CA0A4CA3FC004287CC15420EFEB39EDB4C633D15FD20ED25C64DA56528A4C"
+    },
+    "environment": {
+      "osVersion": "10.0.19045",
+      "osBuild": "19045",
+      "cpu": "13th Gen Intel(R) Core(TM) i9-13900H",
+      "logicalProcessors": 20,
+      "physicalMemoryKiB": 33288056,
+      "sampleIntervalMs": 100
+    }
+  },
+  "wsl": {
+    "before": {
+      "os": "linux",
+      "arch": "x86_64",
+      "profile": "debug",
+      "origin_delay_ms": 100,
+      "rounds": [
+        {
+          "round": 1,
+          "direct_ms": 102.026897,
+          "serial_4_ms": 416.161992,
+          "serial_upstream_connections": 4,
+          "after_16_idle_completed": false,
+          "after_16_idle_ms": 1501.447265
+        },
+        {
+          "round": 2,
+          "direct_ms": 101.16003699999999,
+          "serial_4_ms": 418.243125,
+          "serial_upstream_connections": 4,
+          "after_16_idle_completed": false,
+          "after_16_idle_ms": 1500.776929
+        },
+        {
+          "round": 3,
+          "direct_ms": 101.66489200000001,
+          "serial_4_ms": 413.035029,
+          "serial_upstream_connections": 4,
+          "after_16_idle_completed": false,
+          "after_16_idle_ms": 1501.916716
+        }
+      ]
+    },
+    "after": {
+      "os": "linux",
+      "arch": "x86_64",
+      "profile": "debug",
+      "origin_delay_ms": 100,
+      "rounds": [
+        {
+          "round": 1,
+          "direct_ms": 102.041624,
+          "serial_4_ms": 460.226259,
+          "serial_upstream_connections": 1,
+          "after_16_idle_completed": true,
+          "after_16_idle_ms": 124.611627
+        },
+        {
+          "round": 2,
+          "direct_ms": 101.813801,
+          "serial_4_ms": 430.490561,
+          "serial_upstream_connections": 1,
+          "after_16_idle_completed": true,
+          "after_16_idle_ms": 124.53093799999999
+        },
+        {
+          "round": 3,
+          "direct_ms": 101.782237,
+          "serial_4_ms": 429.407718,
+          "serial_upstream_connections": 1,
+          "after_16_idle_completed": true,
+          "after_16_idle_ms": 125.030427
+        }
+      ]
+    }
+  },
+  "finalSourceSha256": {
+    "src-tauri/src/modules/api_capture/proxy.rs": "92ad2854056ef2406c43fff1761448753bb659c614ae3a0d55d3f7c5f4b2bd2c",
+    "src-tauri/src/modules/api_capture/connection.rs": "5d480b39f9fca7a615deb3631e10cf0b7c975e72f4e0cf5f8d0b9b8040b7aa67",
+    "src-tauri/src/modules/api_capture/latency_tests.rs": "7e2139469bd2b9ce82a7d501158abe7d8c25942fc15ca96bafcc9cfb7d3cc5f3"
+  }
+}
