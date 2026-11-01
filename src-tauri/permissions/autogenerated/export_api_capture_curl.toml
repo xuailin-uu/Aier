@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-export-api-capture-curl"
+description = "Enables the export_api_capture_curl command without any pre-configured scope."
+commands.allow = ["export_api_capture_curl"]
+
+[[permission]]
+identifier = "deny-export-api-capture-curl"
+description = "Denies the export_api_capture_curl command without any pre-configured scope."
+commands.deny = ["export_api_capture_curl"]

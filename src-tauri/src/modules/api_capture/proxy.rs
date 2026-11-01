@@ -124,6 +124,7 @@ pub async fn run(
                     origin: None,
                     stopping: cancelled.clone(),
                     activity: activity.clone(),
+                    application: None,
                 };
                 let handle = connections.spawn(async move {
                     let _ =
@@ -186,6 +187,7 @@ struct Context {
     origin: Option<String>,
     stopping: CancellationToken,
     activity: Arc<Activity>,
+    application: Option<String>,
 }
 enum Tunnel {
     Tls(OnUpgrade, Arc<rustls::ServerConfig>, String, Exchange),
@@ -193,6 +195,33 @@ enum Tunnel {
     WebSocket(OnUpgrade, reqwest::Response, Option<Record>, Exchange),
 }
 async fn connection(socket: TcpStream, context: Context) {
+    #[cfg(windows)]
+    let context = {
+        let mut context = context;
+        if let (Ok(peer), Ok(local)) = (socket.peer_addr(), socket.local_addr()) {
+            // Attribution is best effort: never wait indefinitely for the
+            // shared blocking budget. Started jobs remain owned by the tracker.
+            if let Ok(Ok(permit)) = tokio::time::timeout(
+                Duration::from_millis(100),
+                context.inner.blocking.clone().acquire_owned(),
+            )
+            .await
+            {
+                let job = context.inner.tls_jobs.spawn_blocking(move || {
+                    let _permit = permit;
+                    crate::infrastructure::platform::windows::port_processes::capture_application(
+                        peer, local,
+                    )
+                });
+                context.application = tokio::time::timeout(Duration::from_millis(250), job)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten();
+            }
+        }
+        context
+    };
     if let Some(tunnel) = serve(socket, context.clone()).await {
         handle_tunnel(tunnel, context).await;
     }
@@ -423,15 +452,36 @@ async fn handle(
     let no_body = request.body().is_end_stream();
     let inner = context.inner.clone();
     let request_record = record.clone();
+    let expected_request_length = headers
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    let mut request_received = 0u64;
     let body = request
         .into_body()
         .into_data_stream()
         .inspect_ok(move |bytes| {
             if let Some(r) = &request_record {
-                r.lock().append(false, bytes);
+                request_received = request_received.saturating_add(bytes.len() as u64);
+                {
+                    let mut record = r.lock();
+                    record.append(false, bytes);
+                    // With a fixed Content-Length, Hyper may stop polling after
+                    // the final byte instead of requesting a separate EOF.
+                    if expected_request_length == Some(request_received) {
+                        record.request_complete = true;
+                    }
+                }
                 changed(&inner);
             }
         });
+    let finished_request = record.clone();
+    let body = body.chain(futures::stream::poll_fn(move |_| {
+        if let Some(record) = &finished_request {
+            record.lock().request_complete = true;
+        }
+        std::task::Poll::Ready(None)
+    }));
     let mut completion = Completion::new(record.clone(), context.inner.clone());
     let Ok(client) = context
         .client
@@ -605,11 +655,13 @@ fn begin(context: &Context, request: &Request<Incoming>, url: String) -> Option<
             status: None,
             state: "pending".into(),
             server_address: String::new(),
+            application: context.application.clone(),
             duration_ms: 0,
             size: 0,
             content_type: String::new(),
             started_at: chrono::Utc::now().to_rfc3339(),
             favorite: false,
+            highlight: CaptureHighlight::None,
         },
         request_protocol: format_version(request.version()).into(),
         request_headers: header_pairs(request.headers()),
@@ -622,6 +674,7 @@ fn begin(context: &Context, request: &Request<Incoming>, url: String) -> Option<
         response_binary: false,
         error: None,
     });
+    record.lock().request_complete = request.body().is_end_stream();
     context.inner.changed.notify_one();
     Some(record)
 }

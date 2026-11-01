@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mutate-api-captures"
+description = "Enables the mutate_api_captures command without any pre-configured scope."
+commands.allow = ["mutate_api_captures"]
+
+[[permission]]
+identifier = "deny-mutate-api-captures"
+description = "Denies the mutate_api_captures command without any pre-configured scope."
+commands.deny = ["mutate_api_captures"]

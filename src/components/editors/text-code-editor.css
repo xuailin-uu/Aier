@@ -108,3 +108,5 @@
   outline: 0;
   background: var(--accent);
 }
+
+.text-code-editor .cm-external-search-match { background: var(--selection); color: inherit; }

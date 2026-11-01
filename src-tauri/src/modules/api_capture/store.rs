@@ -9,6 +9,7 @@ pub const MAX_PREVIEW: usize = 32 * 1024;
 pub struct StoredRecord {
     pub data: CaptureRecord,
     pub request: Vec<u8>,
+    pub request_complete: bool,
     pub response: Vec<u8>,
     pub started: Instant,
 }
@@ -38,6 +39,7 @@ impl CaptureStore {
         let record = Arc::new(Mutex::new(StoredRecord {
             data,
             request: vec![],
+            request_complete: false,
             response: vec![],
             started: Instant::now(),
         }));

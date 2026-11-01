@@ -1,3 +1,4 @@
+mod actions;
 mod certificate;
 mod connection;
 pub mod domain;
@@ -58,6 +59,7 @@ pub struct CaptureService {
     running: Arc<AsyncMutex<Option<Running>>>,
     subscriber: Arc<AsyncMutex<Option<Subscriber>>>,
     certificate_lock: Arc<AsyncMutex<()>>,
+    replay_gate: Arc<Semaphore>,
     certificate_path: PathBuf,
     proxy_path: PathBuf,
     tasks: TaskRegistry,
@@ -80,6 +82,7 @@ impl CaptureService {
             running: Arc::new(AsyncMutex::new(None)),
             subscriber: Arc::new(AsyncMutex::new(None)),
             certificate_lock: Arc::new(AsyncMutex::new(())),
+            replay_gate: Arc::new(Semaphore::new(1)),
             certificate_path: path.join("capture-ca.dpapi"),
             proxy_path: path.join("capture-proxy.dpapi"),
             tasks,

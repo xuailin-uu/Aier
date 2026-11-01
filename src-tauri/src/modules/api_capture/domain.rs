@@ -44,11 +44,13 @@ pub struct CaptureSummary {
     pub status: Option<u16>,
     pub state: String,
     pub server_address: String,
+    pub application: Option<String>,
     pub duration_ms: u32,
     pub size: u32,
     pub content_type: String,
     pub started_at: String,
     pub favorite: bool,
+    pub highlight: CaptureHighlight,
 }
 #[derive(Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -72,4 +74,42 @@ pub struct CaptureCertificateStatus {
     pub installed: bool,
     pub fingerprint: String,
     pub subject: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureHighlight {
+    None,
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+}
+#[derive(Clone, Deserialize, Type)]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
+pub enum CaptureMutation {
+    Favorite(bool),
+    Highlight(CaptureHighlight),
+    Delete,
+}
+#[derive(Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CaptureMutationRequest {
+    pub ids: Vec<u32>,
+    pub action: CaptureMutation,
+}
+
+#[derive(Clone, Copy, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CaptureReplayOptions {
+    pub times: u16,
+    pub delay_ms: u32,
+    pub interval_ms: u32,
 }

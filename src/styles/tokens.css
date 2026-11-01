@@ -2,9 +2,31 @@
   /* API capture reuses the document split surfaces in both resolved themes. */
   --capture-navigation-width: var(--feature-list-width);
   --capture-settings-tab-height: 44px;
+  --capture-replay-dialog-width: 32rem;
+  --capture-replay-form-background: var(--muted);
+  --capture-replay-input-background: var(--popover);
   --capture-settings-width: 48rem;
+  --capture-url-scheme: var(--decorative-green);
+  --capture-url-separator: #000000;
+  --capture-url-domain: var(--decorative-purple);
+  --capture-url-path: var(--primary);
+  --capture-inspector-tools-height: calc(var(--control-height-sm) + var(--space-1) * 2);
   --capture-inspector-width: 46rem;
   --capture-table-header: var(--split-pane-sidebar-background);
+  --capture-row-selected-background: #d3def6;
+  --capture-row-selected-foreground: #336df4;
+  --capture-table-stripe: var(--split-pane-sidebar-background);
+  --capture-running-indicator: var(--success);
+  --capture-column-divider: var(--border-strong);
+  --capture-column-resize-gap: 2px;
+  --capture-highlight-red: var(--decorative-rose);
+  --capture-highlight-orange: var(--decorative-amber);
+  --capture-highlight-yellow: var(--decorative-yellow);
+  --capture-highlight-green: var(--decorative-green);
+  --capture-highlight-blue: var(--decorative-blue);
+  --capture-highlight-purple: var(--decorative-purple);
+  --capture-highlight-tint: 28%;
+  --capture-keyboard-focus: var(--border-strong);
   /* Office raster assets share one size across cloud lists, file manager and drag previews. */
   --office-file-icon-size: 1.125rem;
   --upload-panel-width: 32rem;

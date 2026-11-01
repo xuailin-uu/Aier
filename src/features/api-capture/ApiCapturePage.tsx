@@ -5,23 +5,29 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { isTauri } from "@tauri-apps/api/core";
 import { Collapsible, ToggleGroup } from "radix-ui";
-import { Activity, ChevronRight, Folder, Globe, Pause, Play, RefreshCw, Search, Settings2, Square, Star, Trash2 } from "lucide-react";
+import { Activity, ChevronRight, Folder, Globe, Pause, Play, RefreshCw, Search, Settings2, Square, Star, Trash2, ChevronDown, Ellipsis, Copy, ExternalLink, RotateCw, Paintbrush, Circle, Check, ListChecks } from "lucide-react";
 import { toast } from "sonner";
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
-import { commands, type CaptureStatus } from "../../lib/ipc/bindings";
+import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuSeparator, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuItem, Popover, PopoverTrigger, PopoverContent, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
+import { commands, type CaptureStatus, type CaptureHighlight, type CaptureMutationRequest, type CaptureReplayOptions } from "../../lib/ipc/bindings";
 import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
+import { CaptureReplayDialog } from "./CaptureReplayDialog";
 import { CaptureInspector } from "./CaptureInspector";
 import { CaptureSettings } from "./CaptureSettings";
 import { captureData, captureError, connectCapture } from "./api";
-import { captureAddresses, filterCaptures, formatSize, initialFilters, stateLabels, type CaptureFilters } from "./model";
+import { copyCaptureRows, captureSelectionRange, matchingCaptureIds, type CaptureCopyKind, captureColumns as columns, captureColumnLayout, captureAddresses, filterCaptures, formatSize, initialFilters, stateLabels, displayCaptureUrl, serverIp, type CaptureFilters } from "./model";
 import "./capture.css";
 
 const filterGroups = [
-  { key: "transport", label: "传输类型", values: [["all", "All"], ["http", "HTTP"], ["https", "HTTPS"], ["websocket", "WebSocket"], ["sse", "SSE"]] },
-  { key: "protocol", label: "HTTP 版本", values: [["all", "全部版本"], ["HTTP/1", "HTTP1"], ["HTTP/2", "HTTP2"]] },
-  { key: "content", label: "内容类型", values: [["all", "全部类型"], ["json", "JSON"], ["xml", "XML"], ["text", "文本"], ["html", "HTML"], ["js", "JS"], ["image", "图片"], ["media", "媒体"], ["binary", "二进制"]] },
-  { key: "status", label: "状态码", values: [["all", "全部状态"], ["1", "1xx"], ["2", "2xx"], ["3", "3xx"], ["4", "4xx"], ["5", "5xx"]] },
+  { key: "transport", label: "传输类型", values: [["http", "HTTP"], ["https", "HTTPS"], ["websocket", "WebSocket"], ["sse", "SSE"]] },
+  { key: "protocol", label: "HTTP 版本", values: [["HTTP/1", "HTTP1"], ["HTTP/2", "HTTP2"]] },
+  { key: "status", label: "状态码范围", values: [["1", "1xx"], ["2", "2xx"], ["3", "3xx"], ["4", "4xx"], ["5", "5xx"]] },
+  { key: "content", label: "内容类型", values: [["json", "JSON"], ["xml", "XML"], ["text", "文本"], ["html", "HTML"], ["image", "图片"], ["media", "媒体"], ["binary", "二进制"]] },
 ] as const;
+type ColumnKey = typeof columns[number]["key"];
+type FacetKey = "methods" | "statuses" | "servers" | "applications";
+const resourceOptions = [["css", "CSS"], ["js", "JS"]] as const;
+const highlightOptions: readonly [CaptureHighlight, string][] = [["none", "无高亮"], ["red", "红色"], ["orange", "橙色"], ["yellow", "黄色"], ["green", "绿色"], ["blue", "蓝色"], ["purple", "紫色"]];
+type DragSelection = { pointerId: number; anchor: number; start: number; ids: number[]; base: Set<number>; x: number; y: number; startX: number; startY: number; moved: boolean; modifier: boolean; dismissed: boolean };
 const emptyStatus: CaptureStatus = { running: false, paused: false, systemProxy: false, error: null, address: "", count: 0, evicted: 0, revision: 0 };
 export function ApiCapturePage() {
   const client = useQueryClient();
@@ -29,13 +35,61 @@ export function ApiCapturePage() {
   const [ip, setIp] = useState("");
   const [systemProxy, setSystemProxy] = useState(true);
   const [port, setPort] = useState("9000");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [filters, setFilters] = useState<CaptureFilters>(initialFilters);
+  const [checked, setChecked] = useState<Set<number>>(new Set());
+  const [contextId, setContextId] = useState<number | null>(null);
+  const anchor = useRef<number | null>(null);
+  const drag = useRef<DragSelection | null>(null);
+  const dismissDetailPointer = useRef<number | null>(null);
+  const dragFrame = useRef<number | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
+  const [customReplayIds, setCustomReplayIds] = useState<number[] | null>(null);
+  const openingReplay = useRef(false);
+  const [replaying, setReplaying] = useState(false);
   const [pending, setPending] = useState(false);
   const [connected, setConnected] = useState(false);
   const [connectionEpoch, setConnectionEpoch] = useState(0);
   const [container, setContainer] = useState<HTMLElement | null>(null);
+  const [columnWidths, setColumnWidths] = useState<Partial<Record<ColumnKey, number>>>({});
+  const columnHeaders = useRef(new Map<ColumnKey, HTMLDivElement>());
   const viewport = useRef<HTMLDivElement>(null);
+  const [tableViewportWidth, setTableViewportWidth] = useState(0);
+  const layout = useMemo(() => captureColumnLayout(tableViewportWidth, columnWidths), [columnWidths, tableViewportWidth]);
+  const effectiveWidths = layout.widths;
+  const tableColumnCount = columns.length + 1 + (layout.trailingWidth > 0 ? 1 : 0);
+  const expectedWidths = useRef(effectiveWidths);
+  expectedWidths.current = effectiveWidths;
+  const columnWidth = (column: typeof columns[number]) => effectiveWidths[column.key];
+  useEffect(() => {
+    const scroll = viewport.current;
+    if (!scroll) return;
+    const observer = new ResizeObserver(() => setTableViewportWidth(scroll.clientWidth));
+    observer.observe(scroll);
+    setTableViewportWidth(scroll.clientWidth);
+    return () => observer.disconnect();
+  }, [page]);
+  // Ignore our own responsive layout changes; retain only native user resizes.
+  // The native box excludes the 2px inset and 1px header divider.
+  useEffect(() => {
+    const observer = new ResizeObserver(entries => {
+      setColumnWidths(previous => {
+        let next = previous;
+        for (const entry of entries) {
+          const key = entry.target.getAttribute("data-column") as ColumnKey;
+          if (entry.contentRect.width <= 0) continue;
+          const width = Math.max(48, Math.min(1200, Math.round(entry.contentRect.width + 3)));
+          if (width !== expectedWidths.current[key]) {
+            if (next === previous) next = { ...expectedWidths.current, ...previous };
+            next[key] = width;
+          }
+        }
+        return next;
+      });
+    });
+    for (const header of columnHeaders.current.values()) observer.observe(header);
+    return () => observer.disconnect();
+  }, [page]);
   const revision = useRef(-1);
   const lastError = useRef<string | null>(null);
   const location = useLocation();
@@ -61,12 +115,91 @@ export function ApiCapturePage() {
     }, error => { setConnected(false); toast.error(captureError(error)); });
   }, [client, connectionEpoch]);
   const rows = useMemo(() => filterCaptures(list.data ?? [], filters), [list.data, filters]);
+  const facets = useMemo(() => {
+    const data = list.data ?? [];
+    const values = (items: string[]) => [...new Set(items)].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    return {
+      methods: values([...data.map(row => row.method), ...filters.methods]),
+      statuses: values([...data.map(row => row.status === null ? "pending" : String(row.status)), ...filters.statuses]),
+      servers: values([...data.map(row => serverIp(row.serverAddress)), ...filters.servers]).filter(Boolean),
+      applications: values([...data.map(row => row.application ?? "unknown"), ...filters.applications]),
+    };
+  }, [list.data, filters.methods, filters.statuses, filters.servers, filters.applications]);
+  function toggleFacet(key: FacetKey | "resources", value: string, checked: boolean) {
+    setFilters(previous => ({ ...previous, [key]: checked ? [...new Set([...previous[key], value])] : previous[key].filter(item => item !== value), ...(key === "resources" ? { content: "all" } : {}) }));
+  }
+  function facetMenu(key: FacetKey, label: string) {
+    return <DropdownMenu modal={false}><DropdownMenuTrigger asChild><button type="button" className="capture-column-filter" aria-label={`筛选${label}`} data-filtered={filters[key].length > 0}>{label}<ChevronDown size={12} />{filters[key].length > 0 && <span>{filters[key].length}</span>}</button></DropdownMenuTrigger><DropdownMenuContent className="capture-filter-menu" align="start" aria-label={`${label}复选筛选`}>{facets[key].length ? facets[key].map(value => <DropdownMenuCheckboxItem key={value} checked={filters[key].includes(value)} onSelect={event => event.preventDefault()} onCheckedChange={checked => toggleFacet(key, value, checked === true)}>{value === "pending" ? "等待状态码" : value === "unknown" ? "未知应用" : value}</DropdownMenuCheckboxItem>) : <DropdownMenuItem disabled>暂无可选值</DropdownMenuItem>}</DropdownMenuContent></DropdownMenu>;
+  }
+  const allResources = filters.transport === "all" && filters.protocol === "all" && filters.content === "all" && filters.status === "all" && !filters.search && !filters.favorites && !filters.resources.length && !filters.methods.length && !filters.statuses.length && !filters.servers.length && !filters.applications.length;
+  const contextRow = rows.find(row => row.id === contextId);
+  const contextRows = contextRow ? checked.has(contextRow.id) ? rows.filter(row => checked.has(row.id)) : [contextRow] : [];
+  const contextIds = contextRows.map(row => row.id);
+  const allFavorites = contextRows.length > 0 && contextRows.every(row => row.favorite);
+  useEffect(() => {
+    const retained = new Set((list.data ?? []).map(row => row.id));
+    setChecked(previous => {
+      const next = new Set([...previous].filter(id => retained.has(id)));
+      return next.size === previous.size ? previous : next;
+    });
+    if (selected !== null && list.data && !retained.has(selected)) setSelected(null);
+  }, [list.data, selected]);
+  function cancelDrag() {
+    if (dragFrame.current !== null) cancelAnimationFrame(dragFrame.current);
+    dragFrame.current = null; drag.current = null;
+  }
+  useEffect(() => cancelDrag, [page]);
+  function updateDrag() {
+    const active = drag.current;
+    if (!active) return;
+    const row = document.elementFromPoint(active.x, active.y)?.closest<HTMLElement>("[data-capture-id]");
+    const current = Number(row?.dataset.captureId);
+    if (row && active.ids.includes(current)) setChecked(captureSelectionRange(active.ids, active.anchor, current, active.base));
+  }
+  function scrollDrag() {
+    dragFrame.current = null;
+    const active = drag.current; const scroll = viewport.current;
+    if (!active || !active.moved || !scroll) return;
+    const box = scroll.getBoundingClientRect();
+    const delta = active.y < box.top + 40 ? -16 : active.y > box.bottom - 32 ? 16 : 0;
+    if (!delta) return;
+    const before = scroll.scrollTop; scroll.scrollTop += delta;
+    active.y = Math.max(box.top + 34, Math.min(box.bottom - 4, active.y));
+    updateDrag();
+    if (scroll.scrollTop !== before) dragFrame.current = requestAnimationFrame(scrollDrag);
+  }
+  async function copyRows(kind: CaptureCopyKind | "curl") {
+    if (!contextIds.length) return;
+    try {
+      const value = kind === "curl" ? await captureData(commands.exportApiCaptureCurl(contextIds)) : copyCaptureRows(contextRows, kind);
+      await navigator.clipboard.writeText(value); toast.success("已复制");
+    } catch (error) { toast.error(captureError(error)); }
+  }
+  function mutate(action: CaptureMutationRequest["action"]) {
+    void operate(async () => {
+      await captureData(commands.mutateApiCaptures({ ids: contextIds, action }));
+      if (action.kind === "delete") { setChecked(new Set()); if (selected !== null && contextIds.includes(selected)) setSelected(null); }
+    });
+  }
+  function selectGroup(kind: "all" | "invert" | "domain" | "path" | "url") {
+    if (kind === "all") setChecked(new Set(rows.map(row => row.id)));
+    else if (kind === "invert") setChecked(new Set(rows.filter(row => !checked.has(row.id)).map(row => row.id)));
+    else if (contextRow) setChecked(matchingCaptureIds(rows, contextRow, kind));
+    setSelected(null);
+  }
   const virtualizer = useVirtualizer({ count: rows.length, getScrollElement: () => viewport.current, estimateSize: () => 32, overscan: 12, getItemKey: index => rows[index]?.id ?? index });
   const items = virtualizer.getVirtualItems();
   async function operate(action: () => Promise<unknown>) {
     if (pending) return; setPending(true);
     try { await action(); await client.invalidateQueries({ queryKey: ["api-capture"] }); }
     catch (error) { toast.error(captureError(error)); } finally { setPending(false); }
+  }
+  async function replay(options: CaptureReplayOptions, ids = contextIds) {
+    if (pending || replaying || !ids.length) return;
+    setReplaying(true);
+    try { const sent = await captureData(commands.replayApiCaptures(ids, options)); toast.success(`已重发 ${sent} 次`); }
+    catch (error) { const message = captureError(error); if (message.includes("已取消")) toast.info(message); else toast.error(message); }
+    finally { setReplaying(false); await client.invalidateQueries({ queryKey: ["api-capture"] }); }
   }
   function favorite(id: number, value: boolean) { void operate(() => captureData(commands.favoriteApiCapture(id, value))); }
   function start() {
@@ -88,9 +221,9 @@ export function ApiCapturePage() {
     </ResizablePanel>
     <ResizableHandle className="capture-resizer" aria-label="调整接口侧栏宽度" />
     <ResizablePanel id="capture-content" minSize="320px">
-    <section className="capture-workspace" aria-label="接口工作区" ref={setContainer}>
+    <section className="capture-workspace" aria-label="接口工作区">
       {page === "settings" ? <CaptureSettings /> : <>
-        <div className="capture-proxy-bar"><span className="capture-running-dot" data-running={status.running && !status.paused} aria-hidden="true" /><span className="capture-proxy-label">代理</span>
+        <div className="capture-proxy-bar"><span className="capture-running-dot" data-running={status.running} title={status.running ? status.paused ? "捕获已暂停，代理仍在运行" : "捕获运行中" : "捕获未启动"} aria-hidden="true" /><span className="capture-proxy-label">代理</span>
           <Select value={ip} onValueChange={setIp} disabled={status.running || pending || !addresses.length}><SelectTrigger className="capture-address-select" aria-label="本机 IPv4 地址"><SelectValue placeholder={interfaces.isPending ? "读取 IPv4…" : "无可用 IPv4"} /></SelectTrigger><SelectContent>{addresses.map(address => <SelectItem key={address.ip} value={address.ip}>{address.ip} · {address.name}</SelectItem>)}</SelectContent></Select><span>:</span><input aria-label="代理端口" className="capture-proxy-port" inputMode="numeric" value={port} disabled={status.running || pending} onChange={e => setPort(e.target.value)} />
           <button type="button" className="icon-button" aria-label="刷新本机 IPv4 地址" title="刷新本机 IPv4 地址" disabled={!isTauri() || status.running || pending || interfaces.isFetching} onClick={() => void interfaces.refetch()}><RefreshCw size={16} /></button>
           <span className="capture-proxy-bar__spacer" />
@@ -98,24 +231,82 @@ export function ApiCapturePage() {
           {isTauri() && !connected && <button type="button" className="icon-button" aria-label="重新连接捕获" title="重新连接捕获" onClick={() => setConnectionEpoch(value => value + 1)}><RefreshCw size={16} /></button>}
           <button type="button" className="icon-button capture-system-proxy" aria-label="自动接管系统代理" title="自动接管系统代理；停止后还原" aria-pressed={systemProxy} disabled={status.running || pending} onClick={() => setSystemProxy(value => !value)}><Globe size={16} /></button>
           {status.running && <button type="button" className="icon-button" title={status.paused ? "继续捕获" : "暂停捕获"} aria-label={status.paused ? "继续捕获" : "暂停捕获"} disabled={pending} onClick={() => void operate(async () => { client.setQueryData(["api-capture", "status"], await captureData(commands.pauseApiCapture(!status.paused))); })}>{status.paused ? <Play size={15} /> : <Pause size={15} />}</button>}
-          <button type="button" className="icon-button" title={status.running ? "停止捕获" : "启动捕获"} aria-label={status.running ? "停止捕获" : "启动捕获"} disabled={!connected || pending || !ip} onClick={status.running ? () => void operate(async () => { client.setQueryData(["api-capture", "status"], await captureData(commands.stopApiCapture())); }) : start}>{status.running ? <Square size={15} /> : <Play size={15} />}</button>
+          <button type="button" className="icon-button" title={status.running ? "停止捕获" : "启动捕获"} aria-label={status.running ? "停止捕获" : "启动捕获"} disabled={!connected || pending || (!status.running && !ip)} onClick={status.running ? () => void operate(async () => { client.setQueryData(["api-capture", "status"], await captureData(commands.stopApiCapture())); }) : start}>{status.running ? <Square size={15} /> : <Play size={15} />}</button>
           <button type="button" className="icon-button icon-button--destructive" aria-label="清空捕获" title="清空捕获（包含本次收藏）" disabled={!connected || pending || !status.count} onClick={() => void operate(async () => { await captureData(commands.clearApiCapture()); setSelected(null); })}><Trash2 size={16} /></button>
         </div>
-        <div className="capture-toolbar"><label className="capture-search"><Search size={16} /><input type="search" aria-label="搜索捕获" placeholder="搜索 URL、方法、状态码或服务器…" value={filters.search} onChange={e => setFilters(f => ({ ...f, search: e.target.value }))} /></label><div className="capture-toolbar__actions"><button type="button" className="icon-button capture-favorite" aria-label="我的收藏" title="我的收藏" aria-pressed={filters.favorites} onClick={() => setFilters(f => ({ ...f, favorites: !f.favorites }))}><Star size={16} /></button></div></div>
-        <div className="capture-filters">{filterGroups.map(group => <ToggleGroup.Root className="capture-filter-group" key={group.key} type="single" value={filters[group.key]} aria-label={group.label} onValueChange={value => { if (value) setFilters(f => ({ ...f, [group.key]: value })); }}>{group.values.map(([value, label]) => <ToggleGroup.Item key={value} value={value}>{label}</ToggleGroup.Item>)}</ToggleGroup.Root>)}</div>
-        <div className="capture-table-scroll" ref={viewport}><Table className="capture-table" aria-label="捕获请求列表" aria-rowcount={rows.length + 1}><TableHeader><TableRow><TableHead aria-label="状态" /><TableHead>ID</TableHead><TableHead>方法</TableHead><TableHead>URL</TableHead><TableHead>状态码</TableHead><TableHead>服务器 IP</TableHead><TableHead>时长</TableHead><TableHead>大小</TableHead><TableHead>收藏</TableHead></TableRow></TableHeader><TableBody>
-          {items.length > 0 && <TableRow aria-hidden="true"><TableCell colSpan={9} style={{ height: items[0]?.start ?? 0, padding: 0, border: 0 }} /></TableRow>}
-          {items.map(item => { const row = rows[item.index]; if (!row) return null; return <TableRow key={row.id} aria-rowindex={item.index + 2} aria-selected={selected === row.id} tabIndex={0} onClick={event => { event.currentTarget.focus(); setSelected(row.id); }} onKeyDown={e => { if (e.target !== e.currentTarget) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelected(row.id); } }}><TableCell><span className="capture-row-state" data-state={row.state} title={stateLabels[row.state] ?? row.state}>{row.state === "failed" ? "!" : "●"}</span></TableCell><TableCell>{row.id}</TableCell><TableCell>{row.method}</TableCell><TableCell title={row.url}>{row.url}</TableCell><TableCell>{row.status ?? "—"}</TableCell><TableCell title={row.serverAddress}>{row.serverAddress || "—"}</TableCell><TableCell>{row.durationMs} ms</TableCell><TableCell>{formatSize(row.size)}</TableCell><TableCell><button type="button" className="icon-button capture-favorite" aria-label={row.favorite ? "取消收藏" : "收藏捕获"} aria-pressed={row.favorite} disabled={pending} onClick={e => { e.stopPropagation(); favorite(row.id, !row.favorite); }}><Star size={14} /></button></TableCell></TableRow>; })}
-          {items.length > 0 && <TableRow aria-hidden="true"><TableCell colSpan={9} style={{ height: virtualizer.getTotalSize() - (items.at(-1)?.end ?? 0), padding: 0, border: 0 }} /></TableRow>}
+        <div className="capture-filter-bar">
+          <div className="capture-filters"><button type="button" aria-pressed={allResources} data-state={allResources ? "on" : "off"} title="重置全部筛选" onClick={() => { setFilters(initialFilters); setSearchOpen(false); }}>All</button>{filterGroups.map(group => <ToggleGroup.Root className="capture-filter-group" key={group.key} type="single" value={filters[group.key] === "all" ? "" : filters[group.key]} aria-label={group.label} onValueChange={value => setFilters(f => ({ ...f, [group.key]: value || "all", ...(group.key === "content" ? { resources: [] } : {}) }))}>{group.values.map(([value, label]) => <ToggleGroup.Item key={value} value={value}>{label}</ToggleGroup.Item>)}</ToggleGroup.Root>)}</div>
+          <div className="capture-filter-actions">
+            <Popover open={searchOpen} onOpenChange={setSearchOpen}><PopoverTrigger asChild><button type="button" className="icon-button capture-search-trigger" aria-label="搜索捕获" title="搜索捕获" data-filtered={!!filters.search}><Search size={16} /></button></PopoverTrigger><PopoverContent align="end" className="capture-search-popover"><label className="capture-search"><Search size={16} /><input type="search" aria-label="搜索捕获" placeholder="搜索 URL、方法、状态码、服务器或应用…" value={filters.search} onChange={event => setFilters(f => ({ ...f, search: event.target.value }))} /></label></PopoverContent></Popover>
+            <button type="button" className="icon-button capture-favorite" aria-label="我的收藏" title="我的收藏" aria-pressed={filters.favorites} onClick={() => setFilters(f => ({ ...f, favorites: !f.favorites }))}><Star size={16} /></button>
+            <DropdownMenu modal={false}><DropdownMenuTrigger asChild><button type="button" className="icon-button capture-more-filters" aria-label="更多资源类型筛选" title="更多资源类型筛选" data-filtered={!!filters.resources.length}><Ellipsis size={16} /></button></DropdownMenuTrigger><DropdownMenuContent className="capture-filter-menu" align="end" aria-label="更多资源类型">{resourceOptions.map(([value, label]) => <DropdownMenuCheckboxItem key={value} checked={filters.resources.includes(value)} onSelect={event => event.preventDefault()} onCheckedChange={checked => toggleFacet("resources", value, checked === true)}>{label}</DropdownMenuCheckboxItem>)}</DropdownMenuContent></DropdownMenu>
+          </div>
+        </div>
+        <div className="capture-results" ref={setContainer}><ContextMenu><ContextMenuTrigger asChild><div className="capture-table-scroll" ref={viewport} tabIndex={-1}
+          onPointerDownCapture={event => { if (event.button === 0) dismissDetailPointer.current = selected !== null ? event.pointerId : null; }}
+          onContextMenu={event => { if (!(event.target instanceof Element) || !event.target.closest("[data-capture-id]")) setContextId(null); }}
+          onPointerMove={event => {
+            const active = drag.current; if (!active || event.pointerId !== active.pointerId) return;
+            active.x = event.clientX; active.y = event.clientY;
+            if (Math.abs(active.x - active.startX) + Math.abs(active.y - active.startY) > 4) active.moved = true;
+            if (active.moved) { setSelected(null); updateDrag(); if (dragFrame.current === null) dragFrame.current = requestAnimationFrame(scrollDrag); }
+          }}
+          onPointerUp={event => {
+            const active = drag.current; dismissDetailPointer.current = null; if (!active || event.pointerId !== active.pointerId) return;
+            if (!active.moved && !active.modifier && !active.dismissed) setSelected(active.start);
+            cancelDrag(); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+          }} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag}
+          onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") { event.preventDefault(); selectGroup("all"); } }}
+        ><Table className="capture-table" style={{ width: layout.tableWidth }} aria-label="捕获请求列表" aria-rowcount={rows.length + 1}><colgroup><col style={{ width: 26 }} />{columns.map(column => <col key={column.key} style={{ width: columnWidth(column) }} />)}{layout.trailingWidth > 0 && <col style={{ width: layout.trailingWidth }} />}</colgroup><TableHeader><TableRow><TableHead aria-label="状态" />{columns.map(column => <TableHead key={column.key}><div className="capture-column-size" data-column={column.key} style={{ width: columnWidth(column) - 3 }} ref={element => { if (element) columnHeaders.current.set(column.key, element); else columnHeaders.current.delete(column.key); }} tabIndex={0} aria-label={`${column.label}列宽`} title="拖动右下角或使用左右方向键调整列宽" onKeyDown={event => {
+          if (event.target !== event.currentTarget || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+          event.preventDefault();
+          const delta = (event.key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? 40 : 10);
+          setColumnWidths(previous => ({ ...expectedWidths.current, ...previous, [column.key]: Math.max(48, Math.min(1200, (previous[column.key] ?? expectedWidths.current[column.key]) + delta)) }));
+        }}>{column.key === "methods" || column.key === "statuses" || column.key === "servers" || column.key === "applications" ? facetMenu(column.key, column.label) : <span>{column.label}</span>}</div></TableHead>)}{layout.trailingWidth > 0 && <TableHead className="capture-table-fill" aria-hidden="true" />}</TableRow></TableHeader><TableBody>
+          {items.length > 0 && <TableRow aria-hidden="true"><TableCell colSpan={tableColumnCount} style={{ height: items[0]?.start ?? 0, padding: 0, border: 0 }} /></TableRow>}
+          {items.map(item => { const row = rows[item.index]; if (!row) return null; return <TableRow key={row.id} data-capture-row="true" data-capture-id={row.id} data-highlight={row.highlight} data-stripe={item.index % 2 === 1} aria-rowindex={item.index + 2} aria-selected={checked.has(row.id)} tabIndex={0}
+            onPointerDown={event => {
+              if (event.button !== 0 || !viewport.current) return;
+              event.preventDefault(); cancelDrag(); event.currentTarget.focus({ preventScroll: true });
+              const modifier = event.ctrlKey || event.metaKey || event.shiftKey;
+              const ids = rows.map(record => record.id);
+              const start = event.shiftKey && anchor.current !== null && ids.includes(anchor.current) ? anchor.current : row.id;
+              const base = event.ctrlKey || event.metaKey ? new Set(checked) : new Set<number>();
+              if ((event.ctrlKey || event.metaKey) && checked.has(row.id)) base.delete(row.id);
+              setChecked(event.ctrlKey || event.metaKey ? checked.has(row.id) ? base : new Set([...base, row.id]) : captureSelectionRange(ids, start, row.id));
+              if (!event.shiftKey) anchor.current = row.id;
+              drag.current = { pointerId: event.pointerId, anchor: start, start: row.id, ids, base, x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY, moved: false, modifier, dismissed: dismissDetailPointer.current === event.pointerId || selected !== null };
+              viewport.current.setPointerCapture(event.pointerId);
+            }}
+            onContextMenu={() => { cancelDrag(); setContextId(row.id); if (!checked.has(row.id)) setChecked(new Set([row.id])); setSelected(null); }}
+            onKeyDown={event => {
+              if (event.target !== event.currentTarget) return;
+              if (event.key === "Enter") { event.preventDefault(); setChecked(new Set([row.id])); setSelected(row.id); }
+              if (event.key === " ") { event.preventDefault(); setChecked(previous => { const next = new Set(previous); if (next.has(row.id)) next.delete(row.id); else next.add(row.id); return next; }); }
+            }}>
+            <TableCell><span className="capture-row-state" data-state={row.state} title={stateLabels[row.state] ?? row.state}>{row.state === "failed" ? "!" : "●"}</span></TableCell><TableCell>{row.id}</TableCell><TableCell>{row.method}</TableCell><TableCell title={displayCaptureUrl(row.url)}>{displayCaptureUrl(row.url)}</TableCell><TableCell>{row.status ?? "—"}</TableCell><TableCell title={serverIp(row.serverAddress)}>{serverIp(row.serverAddress) || "—"}</TableCell><TableCell title={row.application ?? "无法识别发起请求的应用程序"}>{row.application ?? "未知应用"}</TableCell><TableCell>{row.durationMs} ms</TableCell><TableCell>{formatSize(row.size)}</TableCell>{layout.trailingWidth > 0 && <TableCell className="capture-table-fill" aria-hidden="true" />}</TableRow>; })}
+          {items.length > 0 && <TableRow aria-hidden="true"><TableCell colSpan={tableColumnCount} style={{ height: virtualizer.getTotalSize() - (items.at(-1)?.end ?? 0), padding: 0, border: 0 }} /></TableRow>}
         </TableBody></Table>
         {rows.length === 0 && <div className="capture-empty"><Activity size={28} /><strong>{list.error ? "捕获列表加载失败" : filters.favorites ? "没有收藏的捕获" : (list.data?.length ?? 0) > 0 ? "没有匹配的捕获" : "等待捕获请求"}</strong><p>{list.error ? captureError(list.error) : status.running ? status.systemProxy ? "系统代理已接管，等待应用发送请求。" : `代理地址 ${status.address}` : interfaces.error ? captureError(interfaces.error) : "启动捕获以查看请求"}</p></div>}
-        </div>
-        <CaptureInspector id={selected} container={container} onClose={() => setSelected(null)} onFavorite={favorite} />
+        </div></ContextMenuTrigger><ContextMenuContent className="capture-context-menu" aria-label="捕获记录操作" onCloseAutoFocus={event => { if (openingReplay.current) { event.preventDefault(); openingReplay.current = false; } }}>
+          <ContextMenuItem disabled={pending || replaying || !contextIds.length} onSelect={() => void copyRows("curl")}><Copy size={14} />复制 cURL</ContextMenuItem>
+          <ContextMenuSub><ContextMenuSubTrigger disabled={!contextIds.length}><Copy size={14} />复制</ContextMenuSubTrigger><ContextMenuSubContent className="capture-context-menu">{([["url", "URL"], ["domain", "域名"], ["path", "路径"], ["row", "行"]] as const).map(([kind, label]) => <ContextMenuItem key={kind} onSelect={() => void copyRows(kind)}>{label}</ContextMenuItem>)}</ContextMenuSubContent></ContextMenuSub>
+          <ContextMenuSub><ContextMenuSubTrigger><ListChecks size={14} />选择</ContextMenuSubTrigger><ContextMenuSubContent className="capture-context-menu">{([["all", "全选"], ["invert", "反选"], ["domain", "相同域名"], ["path", "相同路径"], ["url", "相同 URL"]] as const).map(([kind, label]) => <ContextMenuItem key={kind} disabled={!contextRow && kind !== "all" && kind !== "invert"} onSelect={() => selectGroup(kind)}>{label}</ContextMenuItem>)}</ContextMenuSubContent></ContextMenuSub>
+          <ContextMenuSeparator />
+          <ContextMenuItem disabled={!contextRow || pending} onSelect={() => { if (contextRow) void operate(() => captureData(commands.openApiCaptureBrowser(contextRow.id))); }}><ExternalLink size={14} />浏览器打开</ContextMenuItem>
+          <ContextMenuSub><ContextMenuSubTrigger disabled={pending || replaying || !status.running || !contextIds.length}><RotateCw size={14} />重发</ContextMenuSubTrigger><ContextMenuSubContent className="capture-context-menu">{[1, 2, 3, 4, 5].map(times => <ContextMenuItem key={times} onSelect={() => void replay({ times, delayMs: 0, intervalMs: 0 })}>{times} 次</ContextMenuItem>)}<ContextMenuSeparator /><ContextMenuItem onSelect={() => { openingReplay.current = true; setCustomReplayIds([...contextIds]); }}>自定义…</ContextMenuItem></ContextMenuSubContent></ContextMenuSub>
+          <ContextMenuSub><ContextMenuSubTrigger disabled={pending || !contextIds.length}><Paintbrush size={14} />高亮</ContextMenuSubTrigger><ContextMenuSubContent className="capture-context-menu">{highlightOptions.map(([color, label]) => <ContextMenuItem key={color} onSelect={() => mutate({ kind: "highlight", value: color })}><Circle size={12} className="capture-highlight-swatch" data-color={color} fill={color === "none" ? "none" : "currentColor"} />{label}{contextRows.every(row => row.highlight === color) && <Check size={13} className="capture-context-check" />}</ContextMenuItem>)}</ContextMenuSubContent></ContextMenuSub>
+          <ContextMenuItem disabled={pending || !contextIds.length} onSelect={() => mutate({ kind: "favorite", value: !allFavorites })}><Star size={14} />{allFavorites ? "取消收藏" : "收藏"}</ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem variant="destructive" className="capture-context-delete" disabled={pending || !contextIds.length} onSelect={() => mutate({ kind: "delete" })}><Trash2 size={14} />删除</ContextMenuItem>
+        </ContextMenuContent></ContextMenu>
+        {customReplayIds && <CaptureReplayDialog count={customReplayIds.length} enabled={status.running && !pending && !replaying} onClose={() => setCustomReplayIds(null)} onRestoreFocus={() => { const row = viewport.current?.querySelector<HTMLElement>(`[data-capture-id="${customReplayIds[0]}"]`); (row ?? viewport.current)?.focus({ preventScroll: true }); }} onConfirm={options => { const ids = customReplayIds; setCustomReplayIds(null); void replay(options, ids); }} />}
+        <CaptureInspector id={selected} container={container} onClose={() => setSelected(null)} onFavorite={favorite} /></div>
       </>}
     </section>
     </ResizablePanel>
     </ResizablePanelGroup>
     {leftSlot && createPortal(<span>{statusText}</span>, leftSlot)}
-    {rightSlot && createPortal(<span>显示 {rows.length} / {status.count} 条{status.evicted > 0 ? ` · 已淘汰 ${status.evicted} 条` : ""} · 最多保留 300 条</span>, rightSlot)}
+    {rightSlot && createPortal(<span>已选 {rows.filter(row => checked.has(row.id)).length} 条 · 显示 {rows.length} / {status.count} 条{status.evicted > 0 ? ` · 已淘汰 ${status.evicted} 条` : ""} · 最多保留 300 条</span>, rightSlot)}
   </div>;
 }

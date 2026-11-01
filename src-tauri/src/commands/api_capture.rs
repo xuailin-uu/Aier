@@ -92,3 +92,34 @@ pub async fn trust_capture_certificate(
         .certificate_trust(install, confirmed)
         .await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mutate_api_captures(
+    state: State<'_, AppState>,
+    request: CaptureMutationRequest,
+) -> AppResult<()> {
+    state.api_capture.mutate(request)
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn export_api_capture_curl(
+    state: State<'_, AppState>,
+    ids: Vec<u32>,
+) -> AppResult<String> {
+    state.api_capture.export_curl(ids)
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn open_api_capture_browser(state: State<'_, AppState>, id: u32) -> AppResult<()> {
+    state.api_capture.open_browser(id).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn replay_api_captures(
+    state: State<'_, AppState>,
+    ids: Vec<u32>,
+    options: CaptureReplayOptions,
+) -> AppResult<u32> {
+    state.api_capture.replay(ids, options).await
+}

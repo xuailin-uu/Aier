@@ -41,8 +41,9 @@ use commands::ai_chat::{
     start_ai_transient_chat, subscribe_ai_chat_task, upload_ai_chat_attachment,
 };
 use commands::api_capture::{
-    acknowledge_api_capture, clear_api_capture, disconnect_api_capture, favorite_api_capture,
-    get_api_capture, get_capture_certificate, list_api_captures, pause_api_capture,
+    acknowledge_api_capture, clear_api_capture, disconnect_api_capture, export_api_capture_curl,
+    favorite_api_capture, get_api_capture, get_capture_certificate, list_api_captures,
+    mutate_api_captures, open_api_capture_browser, pause_api_capture, replay_api_captures,
     start_api_capture, stop_api_capture, subscribe_api_capture, trust_capture_certificate,
 };
 use commands::app_lifecycle::{
@@ -179,6 +180,10 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             CloudDocumentsAutoSynced
         ])
         .commands(collect_commands![
+            mutate_api_captures,
+            export_api_capture_curl,
+            open_api_capture_browser,
+            replay_api_captures,
             subscribe_api_capture,
             acknowledge_api_capture,
             disconnect_api_capture,

@@ -1,5 +1,9 @@
 fn main() {
     const COMMANDS: &[&str] = &[
+        "mutate_api_captures",
+        "export_api_capture_curl",
+        "open_api_capture_browser",
+        "replay_api_captures",
         "subscribe_api_capture",
         "acknowledge_api_capture",
         "disconnect_api_capture",

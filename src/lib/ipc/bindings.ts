@@ -5,6 +5,10 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	mutateApiCaptures: (request: CaptureMutationRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("mutate_api_captures", { request })),
+	exportApiCaptureCurl: (ids: number[]) => typedError<string, AppErrorDto>(__TAURI_INVOKE("export_api_capture_curl", { ids })),
+	openApiCaptureBrowser: (id: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_api_capture_browser", { id })),
+	replayApiCaptures: (ids: number[], options: CaptureReplayOptions) => typedError<number, AppErrorDto>(__TAURI_INVOKE("replay_api_captures", { ids, options })),
 	subscribeApiCapture: (channel: Channel<CaptureNotice>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("subscribe_api_capture", { channel })),
 	acknowledgeApiCapture: (sessionId: string, sequence: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("acknowledge_api_capture", { sessionId, sequence })),
 	disconnectApiCapture: (sessionId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("disconnect_api_capture", { sessionId })),
@@ -756,10 +760,19 @@ export type CaptureHeader = {
 	value: string,
 };
 
+export type CaptureHighlight = "none" | "red" | "orange" | "yellow" | "green" | "blue" | "purple";
+
 export type CaptureListenRequest = {
 	ip: string,
 	port: number,
 	systemProxy?: boolean,
+};
+
+export type CaptureMutation = { kind: "favorite"; value: boolean } | { kind: "highlight"; value: CaptureHighlight } | { kind: "delete" };
+
+export type CaptureMutationRequest = {
+	ids: number[],
+	action: CaptureMutation,
 };
 
 export type CaptureNotice = {
@@ -782,6 +795,12 @@ export type CaptureRecord = {
 	error: string | null,
 };
 
+export type CaptureReplayOptions = {
+	times: number,
+	delayMs: number,
+	intervalMs: number,
+};
+
 export type CaptureStatus = {
 	running: boolean,
 	paused: boolean,
@@ -801,11 +820,13 @@ export type CaptureSummary = {
 	status: number | null,
 	state: string,
 	serverAddress: string,
+	application: string | null,
 	durationMs: number,
 	size: number,
 	contentType: string,
 	startedAt: string,
 	favorite: boolean,
+	highlight: CaptureHighlight,
 };
 
 export type ChangeCloudDocumentRequest = {

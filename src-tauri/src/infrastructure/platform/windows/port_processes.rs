@@ -275,6 +275,71 @@ mod implementation {
         Ok(truncated)
     }
 
+    /// Resolve the client side of the accepted proxy connection once, without
+    /// polling or a process cache. Match both endpoints to avoid port reuse errors.
+    pub fn capture_application(
+        peer: std::net::SocketAddr,
+        proxy: std::net::SocketAddr,
+    ) -> Option<String> {
+        let pid = match (peer, proxy) {
+            (std::net::SocketAddr::V4(peer), std::net::SocketAddr::V4(proxy)) => {
+                let buffer = tcp_table(AF_INET.0.into()).ok()?;
+                rows::<MIB_TCPROW_OWNER_PID>(&buffer)
+                    .ok()?
+                    .0
+                    .into_iter()
+                    .find(|row| {
+                        Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()) == *peer.ip()
+                            && network_port(row.dwLocalPort) == peer.port()
+                            && Ipv4Addr::from(row.dwRemoteAddr.to_ne_bytes()) == *proxy.ip()
+                            && network_port(row.dwRemotePort) == proxy.port()
+                    })?
+                    .dwOwningPid
+            }
+            (std::net::SocketAddr::V6(peer), std::net::SocketAddr::V6(proxy)) => {
+                let buffer = tcp_table(AF_INET6.0.into()).ok()?;
+                rows::<MIB_TCP6ROW_OWNER_PID>(&buffer)
+                    .ok()?
+                    .0
+                    .into_iter()
+                    .find(|row| {
+                        Ipv6Addr::from(row.ucLocalAddr) == *peer.ip()
+                            && network_port(row.dwLocalPort) == peer.port()
+                            && Ipv6Addr::from(row.ucRemoteAddr) == *proxy.ip()
+                            && network_port(row.dwRemotePort) == proxy.port()
+                            && row.dwLocalScopeId == peer.scope_id()
+                            && row.dwRemoteScopeId == proxy.scope_id()
+                    })?
+                    .dwOwningPid
+            }
+            _ => return None,
+        };
+        let path = limited_executable_path(pid)?;
+        Path::new(&path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn capture_identifies_the_client_of_a_live_local_connection() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = listener.local_addr().unwrap();
+        let client = std::net::TcpStream::connect(proxy).unwrap();
+        let (_accepted, peer) = listener.accept().unwrap();
+        let executable = std::env::current_exe().unwrap();
+        let expected = executable.file_name().unwrap().to_string_lossy();
+        assert_eq!(
+            capture_application(peer, proxy).as_deref(),
+            Some(expected.as_ref())
+        );
+        assert_eq!(
+            capture_application(std::net::SocketAddr::new(peer.ip(), 0), proxy),
+            None
+        );
+        drop(client);
+    }
+
     fn tcp_table(family: u32) -> AppResult<Vec<u8>> {
         table_buffer(|buffer, size| {
             // SAFETY: table_buffer provides a valid optional buffer and size pointer.
@@ -292,7 +357,10 @@ mod implementation {
     fn table_buffer(call: impl Fn(Option<*mut c_void>, *mut u32) -> u32) -> AppResult<Vec<u8>> {
         let mut size = 0u32;
         let first = call(None, &mut size);
-        if first != ERROR_INSUFFICIENT_BUFFER || size < size_of::<u32>() as u32 {
+        if first != ERROR_INSUFFICIENT_BUFFER
+            || size < size_of::<u32>() as u32
+            || size > 4 * 1024 * 1024
+        {
             return Err(AppErrorDto::new(
                 "system.port_scan_failed",
                 "无法确定 Windows 端口表大小",

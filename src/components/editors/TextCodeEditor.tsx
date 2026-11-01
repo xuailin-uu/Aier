@@ -1,3 +1,4 @@
+import { externalSearchHighlights } from "./external-search";
 import { preservedLineEndings } from "./preserved-line-endings";
 import {
   forwardRef,
@@ -23,6 +24,11 @@ import {
 import { languages } from "@codemirror/language-data";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import {
+  findNext,
+  findPrevious,
+  getSearchQuery,
+  SearchQuery,
+  setSearchQuery,
   highlightSelectionMatches,
   openSearchPanel,
   search as searchExtension,
@@ -69,11 +75,15 @@ export type TextEditorMetrics = {
 export type TextCodeEditorHandle = {
   focus: () => void;
   openSearch: () => void;
+  nextSearchResult: (backward?: boolean) => void;
   undo: () => void;
   redo: () => void;
 };
 
 type TextCodeEditorProps = {
+  extensions?: Extension;
+  externalSearch?: string;
+  onSearchRequest?: () => void;
   readOnly?: boolean;
   appearance?: "default" | "document";
   ariaLabel: string;
@@ -174,11 +184,14 @@ function editorMetrics(view: EditorView): TextEditorMetrics {
 
 export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorProps>(
   function TextCodeEditor(
-    { readOnly = false, appearance = "default", preserveLineEndings = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onHistoryChange, showHistoryInMenu = true, onSave, onExecute, maxLength, historyDepth, onLimitExceeded },
+    { extensions, externalSearch, onSearchRequest, readOnly = false, appearance = "default", preserveLineEndings = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onHistoryChange, showHistoryInMenu = true, onSave, onExecute, maxLength, historyDepth, onLimitExceeded },
     forwardedRef,
   ) {
     const hostRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<EditorView | null>(null);
+    const searchCompartment = useRef<Compartment | null>(null);
+    const searchRequestRef = useRef(onSearchRequest);
+    searchRequestRef.current = onSearchRequest;
     const onChangeRef = useRef(onChange);
     const onMetricsChangeRef = useRef(onMetricsChange);
     const onReadyChangeRef = useRef(onReadyChange);
@@ -202,10 +215,15 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
       undo: () => { if (viewRef.current) undo(viewRef.current); },
       redo: () => { if (viewRef.current) redo(viewRef.current); },
       openSearch: () => {
+        if (searchRequestRef.current) { searchRequestRef.current(); return; }
         const view = viewRef.current;
         if (!view) return;
         openSearchPanel(view);
         view.focus();
+      },
+      nextSearchResult: (backward = false) => {
+        const view = viewRef.current;
+        if (view && getSearchQuery(view.state).valid) (backward ? findPrevious : findNext)(view);
       },
     }), []);
 
@@ -213,9 +231,17 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
       const host = hostRef.current;
       if (!host) return;
       const languageCompartment = new Compartment();
+      const externalSearchCompartment = new Compartment();
+      searchCompartment.current = externalSearchCompartment;
       const fontSizeCompartment = new Compartment();
       let editorFontSize = DEFAULT_EDITOR_FONT_SIZE;
       const lineEndings = preserveLineEndings ? preservedLineEndings(initialValue) : null;
+      const navigateExternalSearch = (view: EditorView, backward = false) => {
+        if (!searchRequestRef.current) return false;
+        if (!getSearchQuery(view.state).valid) searchRequestRef.current();
+        else (backward ? findPrevious : findNext)(view);
+        return true;
+      };
       const state = EditorState.create({
         doc: initialValue,
         extensions: [
@@ -236,12 +262,14 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
           highlightSelectionMatches(),
           searchExtension({ top: true, literal: true }),
           searchPhrases,
+          externalSearchCompartment.of([]),
+          ...(extensions ? [extensions] : []),
           languageCompartment.of([]),
           fontSizeCompartment.of(editorFontSizeTheme(editorFontSize)),
           syntaxHighlighting(editorHighlightStyle),
           editorTheme,
           EditorView.lineWrapping,
-          EditorView.contentAttributes.of({ "aria-label": ariaLabel, spellcheck: "false" }),
+          EditorView.contentAttributes.of({ "aria-label": ariaLabel, spellcheck: "false", ...(readOnly ? { tabindex: "0" } : {}) }),
           EditorView.domEventHandlers({
             wheel(event, view) {
               if (!event.ctrlKey || event.deltaY === 0) return false;
@@ -264,6 +292,9 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
             },
           }),
           keymap.of([
+            { key: "Mod-f", run: () => { if (!searchRequestRef.current) return false; searchRequestRef.current(); return true; } },
+            { key: "F3", run: view => navigateExternalSearch(view), shift: view => navigateExternalSearch(view, true) },
+            { key: "Mod-g", run: view => navigateExternalSearch(view), shift: view => navigateExternalSearch(view, true) },
             { key: "Mod-Enter", run: () => { if (!onExecuteRef.current) return false; onExecuteRef.current(); return true; } },
             {
               key: "Mod-s",
@@ -310,7 +341,15 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
         onReadyChangeRef.current?.(false);
         if (viewRef.current === view) viewRef.current = null;
       };
-    }, [ariaLabel, fileName, maxLength, historyDepth, readOnly, preserveLineEndings]);
+    }, [ariaLabel, fileName, maxLength, historyDepth, readOnly, preserveLineEndings, extensions]);
+
+    useEffect(() => {
+      const view = viewRef.current; const compartment = searchCompartment.current;
+      if (externalSearch === undefined || !view || !compartment) return;
+      const query = externalSearch.slice(0, 256);
+      view.dispatch({ selection: { anchor: 0 }, effects: [compartment.reconfigure(externalSearchHighlights(query)), setSearchQuery.of(new SearchQuery({ search: query, literal: true }))] });
+      if (query) findNext(view);
+    }, [externalSearch, ariaLabel, fileName, maxLength, historyDepth, readOnly, preserveLineEndings, extensions]);
 
     const selectionText = () => {
       const view = viewRef.current;
