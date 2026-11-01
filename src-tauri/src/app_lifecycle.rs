@@ -97,7 +97,13 @@ pub fn request_close<R: Runtime>(app: &AppHandle<R>, owner: &str, id: &str) -> A
         {
             state.window_close_guard.retry(&token);
             tracing::error!("main window destruction failed after application shutdown");
+            return;
         }
+        // Destroying the last WebView does not always end the native event
+        // loop (for example after a native modal window). Workers are drained
+        // above; explicitly finish the application rather than leaving a
+        // background process holding its executable and database handles.
+        handle.exit(0);
     });
     if result.is_err() {
         app.state::<AppState>().window_close_guard.retry(id);

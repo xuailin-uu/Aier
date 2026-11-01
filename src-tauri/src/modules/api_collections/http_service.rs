@@ -46,6 +46,10 @@ pub(super) struct RunContext {
     pub(super) setup_jobs: TaskTracker,
     pub(super) upload_released: Mutex<Option<CancellationToken>>,
     pub(super) connection: Mutex<Option<JoinHandle<()>>>,
+    pub(super) quic: Mutex<Option<super::http3::QuicOwner>>,
+    pub(super) auxiliary: super::http_drivers::Drivers,
+    #[cfg(test)]
+    pub(super) test_roots: Vec<rustls::pki_types::CertificateDer<'static>>,
     pub(super) history: Mutex<Option<super::history::HistoryDraft>>,
     pub(super) network_started: std::sync::atomic::AtomicBool,
     pub(super) warning: Mutex<Option<crate::error::AppErrorDto>>,
@@ -195,6 +199,8 @@ struct Inner {
     timeout: Duration,
     ack_timeout: Duration,
     picker: Mutex<Option<file_picker::Picker>>,
+    #[cfg(test)]
+    test_roots: Mutex<Vec<rustls::pki_types::CertificateDer<'static>>>,
     #[cfg(feature = "desktop")]
     app: Mutex<Option<tauri::AppHandle>>,
 }
@@ -226,6 +232,8 @@ impl CollectionHttpService {
                 timeout: Duration::from_secs(60),
                 ack_timeout: Duration::from_secs(10),
                 picker: Mutex::new(None),
+                #[cfg(test)]
+                test_roots: Mutex::new(Vec::new()),
                 #[cfg(feature = "desktop")]
                 app: Mutex::new(None),
             }),
@@ -529,15 +537,21 @@ impl CollectionHttpService {
             },
         );
         let service = self.clone();
+        let setup_jobs = TaskTracker::new();
+        let auxiliary = super::http_drivers::Drivers::new(setup_jobs.clone());
         let context = Arc::new(RunContext {
             cancel,
             cleanup: CancellationToken::new(),
             started: Instant::now(),
             timeout: self.inner.timeout,
             blocking_slots: self.inner.blocking.clone(),
-            setup_jobs: TaskTracker::new(),
+            setup_jobs,
+            auxiliary,
             upload_released: Mutex::new(None),
             connection: Mutex::new(None),
+            quic: Mutex::new(None),
+            #[cfg(test)]
+            test_roots: self.inner.test_roots.lock().clone(),
             history: Mutex::new(None),
             network_started: std::sync::atomic::AtomicBool::new(false),
             warning: Mutex::new(None),
@@ -649,6 +663,11 @@ impl CollectionHttpService {
             connection.abort();
             let _ = connection.await;
         }
+        let quic = context.quic.lock().take();
+        if let Some(quic) = quic {
+            quic.close().await;
+        }
+        context.auxiliary.close().await;
         context.setup_jobs.close();
         context.setup_jobs.wait().await;
         let upload_released = context.upload_released.lock().clone();

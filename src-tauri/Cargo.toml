@@ -15,6 +15,11 @@ name = "export-bindings"
 path = "src/bin/export-bindings.rs"
 required-features = ["binding-export"]
 
+[[bin]]
+name = "collection-protocol-fixture"
+path = "src/bin/collection-protocol-fixture.rs"
+required-features = ["binding-export"]
+
 [features]
 default = ["desktop"]
 binding-export = ["tauri/test"]
@@ -37,7 +42,10 @@ futures = "=0.3.34"
 hmac = "=0.12.1"
 http = "=1.5.0"
 http-body-util = "=0.1.5"
-hyper = { version = "=1.11.0", features = ["client", "server", "http1"] }
+hyper = { version = "=1.11.0", features = ["client", "server", "http1", "http2"] }
+h3 = "=0.0.8"
+h3-quinn = "=0.0.10"
+quinn = { version = "=0.11.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 hyper-util = { version = "=0.1.20", features = ["tokio"] }
 rcgen = { version = "=0.14.10", features = ["x509-parser"] }
 tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }

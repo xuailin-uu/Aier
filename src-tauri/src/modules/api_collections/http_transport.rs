@@ -31,6 +31,7 @@ pub(super) struct PreparedHttp {
     pub settings: super::settings::CollectionRequestSettings,
     pub collection_id: String,
     pub sensitive: HashSet<String>,
+    pub manual_http1: bool,
 }
 pub(super) struct ReceivedHttp {
     pub status: u16,
@@ -99,11 +100,8 @@ pub(super) async fn prepare(
         )
         .await?;
     let settings = http.settings.clone();
-    if !matches!(
-        settings.protocol,
-        super::protocol::CollectionProtocol::Auto | super::protocol::CollectionProtocol::Http11
-    ) {
-        return Err(error("protocol_unavailable", "请求的协议尚未就绪"));
+    if settings.protocol == super::protocol::CollectionProtocol::Http3 && url.scheme() != "https" {
+        return Err(error("protocol_requires_https", "HTTP/3 需要 HTTPS 地址"));
     }
     if context.cancel.is_cancelled() {
         return Err(cancelled());
@@ -308,6 +306,24 @@ pub(super) async fn prepare(
             "TRACE 不允许携带授权或 Cookie 等敏感请求头",
         ));
     }
+    let manual_http1 = headers
+        .keys()
+        .any(|name| matches!(name.as_str(), "connection" | "keep-alive"))
+        || headers
+            .get_all("te")
+            .iter()
+            .any(|value| value.as_bytes() != b"trailers");
+    if manual_http1
+        && matches!(
+            settings.protocol,
+            super::protocol::CollectionProtocol::Http2 | super::protocol::CollectionProtocol::Http3
+        )
+    {
+        return Err(error(
+            "protocol_header",
+            "自定义 Connection 等字段仅支持 HTTP/1.1，请移除该字段或调整协议",
+        ));
+    }
     let save_history = settings.save_history;
     let request_method = request.method;
     let mut headers = headers;
@@ -386,6 +402,7 @@ pub(super) async fn prepare(
         settings,
         collection_id: node.collection_id,
         sensitive,
+        manual_http1,
     })
 }
 
@@ -498,6 +515,7 @@ pub(super) async fn execute(
         settings,
         collection_id,
         mut sensitive,
+        manual_http1,
     } = prepared;
     let timeout = context.timeout;
 
@@ -534,8 +552,12 @@ pub(super) async fn execute(
         let mut response = super::http_connection::send(
             builder.build().map_err(network_error)?,
             context,
+            super::http_connection::Options {
+                protocol: settings.protocol,
+                verify_ssl: settings.verify_ssl,
+                manual_http1,
+            },
             decode,
-            settings.verify_ssl,
             redactor.as_ref(),
         )
         .await?;

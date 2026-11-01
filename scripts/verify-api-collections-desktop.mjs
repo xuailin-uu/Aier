@@ -62,6 +62,7 @@ async function command(name, args) {
 }
 async function navigate() {
   await wait(`!!document.getElementById('root')?.childElementCount`);
+  if(await evaluate(`!!document.querySelector('.api-collections')?.getBoundingClientRect().width&&!!document.querySelector('.collection-sidebar-tools button')`)){if(await evaluate(`!!document.querySelector('.collection-sidebar-tools input[type=search]')?.value`)){await text('.collection-sidebar-tools input[type=search]','');await wait(`document.querySelector('.collection-sidebar').dataset.search==='false'`);}return;}
   await evaluate(`(async () => { const {useWorkspaceTabsStore} = await import('/src/stores/workspace-tabs-store.ts'); useWorkspaceTabsStore.getState().openTab('/api'); })()`);
   await wait(`(()=>{const entry=[...document.querySelectorAll('button')].find(element=>element.textContent.trim()==='接口'&&!element.closest('.api-capture')&&element.getBoundingClientRect().width>0);if(!entry)return false;entry.click();return true;})()`);
   await wait(`!!document.querySelector('.capture-collection')`);
@@ -401,7 +402,7 @@ async function httpRequests(requestId) {
 
 async function nativeFileDialog(action,path='') {
   const folder=process.argv[4], applicationPid=Number(process.argv[5]);
-  assert.ok(folder?.includes('api-collections-p5-')&&applicationPid>0);
+  assert.ok(folder&&/api-collections-p(?:5|7)-/.test(folder)&&applicationPid>0);
   await new Promise((resolve,reject)=>{
     const child=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',join(folder,'file-dialog.ps1'),'-ApplicationPid',String(applicationPid),'-Action',action,...(path?['-SelectedPath',path]:[])],{windowsHide:true});
     let output='';const timeout=setTimeout(()=>{child.kill();reject(new Error('Owned file-dialog fixture timed out'));},25000);
@@ -513,6 +514,47 @@ async function settingsRequests(requestId, restoring=false) {
   } finally {await evaluate(`if(window.__collectionClipboardOriginal)Object.defineProperty(navigator.clipboard,'readText',{configurable:true,value:window.__collectionClipboardOriginal})`).catch(()=>undefined);for(const connection of connections)connection.destroy();await Promise.all([server,tls].map(service=>new Promise(resolve=>service.close(resolve))));}
 }
 
+async function protocolRequests(requestId) {
+  const folder=process.argv[4];assert.ok(folder?.includes('api-collections-p7-'));
+  const child=spawn(join(folder,'protocol-fixture.exe'),[folder],{windowsHide:true,stdio:['pipe','pipe','pipe']});
+  let buffer='',metadata,stderr='';const wire=[];
+  const ready=new Promise((resolve,reject)=>{child.on('error',reject);child.stdout.on('data',chunk=>{buffer+=chunk;assert.ok(buffer.length<1024*1024);for(;;){const index=buffer.indexOf('\n');if(index<0)break;const value=JSON.parse(buffer.slice(0,index));buffer=buffer.slice(index+1);if(value.http3Port){metadata=value;resolve(value);}else if(value.wire){assert.ok(wire.length<96);wire.push(value.wire);}}});child.stderr.on('data',chunk=>{stderr=(stderr+chunk).slice(-8192);});child.on('exit',code=>{if(!metadata)reject(new Error(`Protocol fixture exited ${code}: ${stderr}`));});});
+  const until=async check=>{const deadline=Date.now()+30000;while(!check()){assert.ok(Date.now()<deadline,'native protocol fixture reached its expected state');await delay(40);}};
+  const connections=new Set(),listeners=[];
+  let ports;
+  async function toggleSsl(value){await configTab('设置');const selector='[aria-label="SSL 证书校验"]';if(await evaluate(`document.querySelector(${literal(selector)}).checked`)!==value)await click(selector);}
+  async function send(url){const count=wire.length;await text('.collection-url-label input',url);await click('[aria-label="发送请求"]');await until(()=>wire.length===count+1);await wait(`document.querySelector('.collection-response-summary strong')?.textContent==='200'&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);return wire.at(-1);}
+  try {
+    ports=await Promise.race([ready,delay(10000).then(()=>{throw new Error('Protocol fixture did not start');})]);
+    await openRecord(requestId);await delay(100);if(await evaluate(`[...document.querySelectorAll('.api-collections button')].some(e=>e.textContent.trim()==='重新连接')`)){await evaluate(`[...document.querySelectorAll('.api-collections button')].find(e=>e.textContent.trim()==='重新连接').click()`);await wait(`!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);}await configTab('请求体');await choose('[aria-label="请求体类型"]','无');await choose('[aria-label="请求方法"]','GET');await toggleSsl(false);
+    for(const [label,scheme,port,expected] of [['自动','http',ports.httpPort,'HTTP/1.1'],['HTTP/1.1','http',ports.httpPort,'HTTP/1.1'],['HTTP/2','http',ports.http2Port,'HTTP/2.0'],['自动','https',ports.httpsPort,'HTTP/2.0'],['HTTP/1.1','https',ports.httpsPort,'HTTP/1.1'],['HTTP/2','https',ports.httpsPort,'HTTP/2.0'],['HTTP/3','https',ports.http3Port,'HTTP/3.0']]){
+      await configTab('设置');await choose('[aria-label="协议"]',label);const actual=await send(`${scheme}://127.0.0.1:${port}/echo`);assert.equal(actual.protocol,expected);assert.ok(await evaluate(`document.querySelector('.collection-response-summary').textContent.includes(${literal(expected)})`));pass(`${label} ${scheme} uses the real ${expected} transport in the Windows app`);
+    }
+    await configTab('设置');await choose('[aria-label="协议"]','HTTP/2');const before=wire.length;await text('.collection-url-label input',`http://127.0.0.1:${ports.httpPort}/no-fallback`);await click('[aria-label="发送请求"]');await wait(`document.querySelector('.collection-http-response').textContent.includes('HTTP/2 请求或响应失败')&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);assert.equal(wire.length,before);pass('an explicit HTTP/2 request fails against an HTTP/1 server without sending a downgraded request');
+    await configTab('设置');await choose('[aria-label="协议"]','HTTP/3');await text('.collection-url-label input',`http://127.0.0.1:${ports.httpPort}/no-quic`);await click('[aria-label="发送请求"]');await wait(`document.querySelector('.collection-http-response').textContent.includes('HTTP/3 需要 HTTPS')&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);pass('HTTP/3 rejects a cleartext HTTP target before network send');
+    for(const [label,port,expected] of [['HTTP/2',ports.httpsPort,'HTTP/2.0'],['HTTP/3',ports.http3Port,'HTTP/3.0']]){
+      await configTab('设置');await choose('[aria-label="协议"]',label);await choose('[aria-label="请求方法"]','POST');await configTab('请求体');await choose('[aria-label="请求体类型"]','text');const body='协议正文\nUTF-8';await wait(`!!document.querySelector('.collection-body-editor .cm-content')`);await evaluate(`document.querySelector('.collection-body-editor .cm-content').focus()`);await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});await cdp('Input.insertText',{text:body});const actual=await send(`https://127.0.0.1:${port}/body`);assert.equal(actual.protocol,expected);assert.equal(actual.size,Buffer.byteLength(body));assert.equal(actual.sha256,createHash('sha256').update(body).digest('hex'));pass(`${label} carries the exact UTF-8 request body`);
+    }
+    const path=join(folder,'protocol-upload.bin'),size=64*1024*1024,fd=openSync(path,'w');try{writeSync(fd,Buffer.from('prefix'));ftruncateSync(fd,size);}finally{closeSync(fd);}const hash=createHash('sha256');hash.update('prefix');const zero=Buffer.alloc(65536);for(let left=size-6;left;){const count=Math.min(left,zero.length);hash.update(zero.subarray(0,count));left-=count;}const expectedHash=hash.digest('hex');
+    await configTab('请求体');await choose('[aria-label="请求体类型"]','文件');await click('.collection-body-file .button');await nativeFileDialog('select',path);await wait(`document.querySelector('.collection-body-file')?.textContent.includes('protocol-upload.bin')&&!document.querySelector('.collection-body-file .button')?.disabled`);
+    for(const [label,port] of [['HTTP/2',ports.httpsPort],['HTTP/3',ports.http3Port]]){await configTab('设置');await choose('[aria-label="协议"]',label);const actual=await send(`https://127.0.0.1:${port}/upload`);assert.equal(actual.size,size);assert.equal(actual.sha256,expectedHash);pass(`${label} streams a real 64 MiB Windows file with its exact hash`);}
+    await text('.collection-url-label input',`https://127.0.0.1:${ports.http3Port}/backpressure`);await saveConfig();const count=wire.length;await click('[aria-label="发送请求"]');await until(()=>wire.length===count+1);await delay(300);await click('.collection-tab[data-selected=true] button[aria-label^="关闭 "]');await wait(`!document.querySelector('.collection-tab[data-node-id="${requestId}"]')`);writeFileSync(path,Buffer.from('released'));pass('closing a backpressured HTTP/3 upload waits for its real Windows file handle to close');
+    await openRecord(requestId);await configTab('请求体');await choose('[aria-label="请求体类型"]','无');await choose('[aria-label="请求方法"]','CONNECT');await configTab('设置');await choose('[aria-label="协议"]','HTTP/1.1');
+    const cert={key:readFileSync(join(folder,'server-key.pem')),cert:readFileSync(join(folder,'server.pem'))};
+    for(const [host,port,secure] of [['127.0.0.2',80,false],['127.0.0.2',443,true],['::1',80,false],['::1',443,true]]){
+      const server=secure?createHttpsServer({...cert,ALPNProtocols:['http/1.1']}):createServer();let target;
+      server.on('connect',(request,socket)=>{socket.on('error',()=>{});target={url:request.url,host:request.headers.host};socket.end('HTTP/1.1 200 Connection Established\r\n\r\n');});server.on('connection',connection=>{connection.on('error',()=>{});connections.add(connection);connection.on('close',()=>connections.delete(connection));});server.on('secureConnection',socket=>socket.on('error',()=>{}));server.on('tlsClientError',()=>{});
+      await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,host,resolve);});listeners.push(server);const authority=host.includes(':')?`[${host}]`:host;
+      await text('.collection-url-label input',`${secure?'https':'http'}://${authority}/`);await click('[aria-label="发送请求"]');await until(()=>target);await wait(`document.querySelector('.collection-response-summary strong')?.textContent==='200'&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);assert.deepEqual(target,{url:`${authority}:${port}`,host:`${authority}:${port}`});pass(`CONNECT preserves ${authority}:${port} authority and default port over ${secure?'TLS':'TCP'}`);
+      for(const connection of connections)connection.destroy();await new Promise(resolve=>server.close(resolve));listeners.pop();
+    }
+    await choose('[aria-label="请求方法"]','GET');await text('.collection-url-label input',`https://127.0.0.1:${ports.http3Port}/restore`);await configTab('设置');await choose('[aria-label="协议"]','HTTP/3');await saveConfig();console.log(JSON.stringify({passed,failed:0,ports,fixturePid:child.pid}));
+  } finally {
+    for(const connection of connections)connection.destroy();for(const listener of listeners)await new Promise(resolve=>listener.close(resolve));
+    const exited=new Promise(resolve=>child.once('exit',resolve));child.stdin.end('stop\n');if(child.exitCode===null){const timeout=Symbol();const result=await Promise.race([exited,delay(5000).then(()=>timeout)]);if(result===timeout){child.kill();await exited;throw new Error('Protocol fixture required forced cleanup');}}
+  }
+}
+
 try {
   if (process.argv[2] !== "shutdown") await navigate();
   if (process.argv[2] === "cleanup") {
@@ -529,8 +571,18 @@ try {
     const closing=evaluate(`(async()=>{const {commands}=await import('/src/lib/ipc/bindings.ts');const guard=await commands.registerWindowCloseGuard();if(guard.status!=='ok')throw new Error(guard.error.message);const result=await commands.requestApplicationClose(guard.data);if(result.status!=='ok')throw new Error(result.error.message);return true;})()`);
     await Promise.race([closing,closed]);
     pass('owned development application accepts normal guarded shutdown');
+    const applicationPid=Number(process.argv[3]);
+    if(Number.isInteger(applicationPid)&&applicationPid>0){
+      const deadline=Date.now()+6000;let exited=false;
+      while(Date.now()<deadline){exited=await new Promise((resolve,reject)=>{const probe=spawn('powershell.exe',['-NoProfile','-Command',`if(Get-Process -Id ${applicationPid} -ErrorAction SilentlyContinue){exit 1}else{exit 0}`],{windowsHide:true,stdio:'ignore'});const timer=setTimeout(()=>{probe.kill();reject(new Error('Owned process-exit probe timed out'));},2000);probe.on('error',error=>{clearTimeout(timer);reject(error);});probe.on('exit',code=>{clearTimeout(timer);resolve(code===0);});});if(exited)break;await delay(100);}
+      assert.ok(exited,'the owned native process exits after its window closes');pass('the native application process actually exits after normal shutdown');
+    }
   } else if (process.argv[2] === "http") {
     await httpRequests(process.argv[3]);
+  } else if (process.argv[2] === "protocol-restore") {
+    const definition=await openRecord(process.argv[3]);assert.equal(definition.http.settings.protocol,'http3');await configTab('设置');assert.ok(await evaluate(`document.querySelector('[aria-label="协议"]').textContent.includes('HTTP/3')`));pass('restart restores the selected HTTP/3 protocol in the native settings');console.log(JSON.stringify({passed,failed:0}));
+  } else if (process.argv[2] === "protocol") {
+    await protocolRequests(process.argv[3]);
   } else if (process.argv[2] === "settings" || process.argv[2] === "settings-restore") {
     await settingsRequests(process.argv[3],process.argv[2] === "settings-restore");
   } else if (process.argv[2] === "body-restore") {
