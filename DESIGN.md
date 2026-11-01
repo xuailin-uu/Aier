@@ -4,7 +4,7 @@
 > 适用范围：Tauri 桌面应用全部 React UI  
 > 平台：Windows-first  
 > 主题：Light / Dark / System  
-> 最后更新：2026-10-25
+> 最后更新：2026-11-02
 
 ## 0. 样式设计前置检查（强制）
 
@@ -296,6 +296,8 @@
 - 集合工作标签使用 Radix Tabs，页签高度为 `--collection-tab-height`（`--control-height`），单页签最大宽度为 `--collection-tab-max-width`（15rem），保留关闭和未保存标记；正文使用分栏内容背景，下方展示层级面包屑。集合、文件夹和接口定义的保存复用主操作和保存成功 Toast，关闭脏页签及工作区复用全局弹窗保护；不创建页面底部状态栏。
 - 集合树顶部使用现有 `.search-field` 与新建集合图标；搜索结果保留祖先路径，行高使用 `--collection-search-row-height`（44px）。目录菜单复用 Radix ContextMenu，删除沿用全局破坏性语义。拖拽复用 Ant Design Tree，落点线与移入提示使用 `--primary`，源行透明度使用禁用令牌；同时支持 Alt+方向键移动和 Shift+F10 菜单。清空搜索恢复展开及滚动，所有行保留选中优先于悬停规则。
 - 集合/文件夹/接口的共用配置使用 Radix 水平下划线页签，包含参数、请求头、脚本、授权。键值表复用公共 Table 与现有输入/复选控件，TanStack Virtual 按 `--collection-grid-row-height`（36px）虚拟化；滚动上限为 `--collection-grid-max-height`（18rem），单元格不增加卡片表面。有效配置预览显示来源和敏感值掩码。授权类型复用 Select，密码、Token 和敏感键值通过全局 Dialog 表单编辑，正文和按钮沿用统一弹窗语义；确认后只在标签状态保存受保护引用。Python 编辑器复用 TextCodeEditor，初始高度为 `--collection-script-editor-height`（18rem），启用复选框与语言提示同排。
+- HTTP 接口以方法、URL、发送/取消同排，发送按钮使用主操作语义与 `--collection-send-min-width`（5rem）；名称通过目录菜单编辑。下方复用 Resizable 的请求/响应分栏，请求配置与响应均独立滚动，分隔条保留键盘焦点。响应复用 TextCodeEditor、Table 与 Ant Design Tree，正文视图的选中态优先于悬停态；状态码、真实协议、耗时与字节数使用紧凑中性文字。取消中与释放中禁用重复动作，未发送时显示空状态；有效状态进入全局状态栏，不添加页面底栏。
+- 集合内输入框和选择器沿用单边框焦点，按钮与复选框保留键盘焦点环。集合内编辑器的活动行使用 `--collection-editor-active-line-background`（映射 `--split-pane-item-hover`）的中性表面。响应复制复用 CopyButton 的图标及状态反馈，标签文字采用屏幕阅读器可读的收起样式，按钮与响应页签各自保留宽度，避免窄栏溢出。
 - `--capture-navigation-width` 为 18rem，`--capture-inspector-width` 为 46rem；抽屉最大不超过内容区。`--capture-table-header` 映射 `--split-pane-sidebar-background`，Light/Dark/System 均不增加独立配色。
 - 顶部代理地址、端口与启动／暂停／停止／清空同排；代理左侧圆点以 `running` 为准，启动成功后使用 `--capture-running-indicator`（映射绿色 `--success`），暂停时因代理仍运行而保持绿色，停止或未启动时使用中性弱化色；搜索收敛为筛选栏右对齐的图标，点击打开搜索框；右侧依次为搜索、收藏、更多，收藏紧邻更多左侧。横向筛选保留 1xx–5xx，默认 All，不显示“全部版本／全部类型／全部状态”。右侧固定更多图标，通过复选菜单筛选 CSS、JS；方法、状态码、服务器 IP、应用程序在各自表头提供下拉复选筛选；菜单只列选项，不重复显示字段标题或“清除筛选”，勾选图标在右侧。同列取并集、跨列取交集，未选择表示不限；点击 All 重置搜索、收藏、全部分类及字段过滤。捕获表格使用虚拟滚动，斑马纹按过滤后行索引计算，使用 `--capture-table-stripe`（映射分栏侧栏表面）；捕获数据行选中态使用 `--capture-row-selected-background`（`#d3def6`）和 `--capture-row-selected-foreground`（`#336df4`），Light/Dark/System 均使用用户指定值；选中态优先于悬停、按压、斑马纹及高亮背景，悬停／按压选中行不变色。状态图标和高亮色条保留语义色。删除收藏列，保留详情收藏和收藏筛选；新增应用程序列。表头复用数据库表格原生水平拖拽与 ResizeObserver，同步列宽；观察表格视口的实际可用宽度，未手动调宽时将剩余宽度优先分配给 URL，再分配其他列，填满可用空间；首次鼠标或键盘调宽时快照固定所有当前字段宽度，后续只改变被操作的字段，空余宽度由最右侧无字段的留白区吸收，禁止自动转移到 ID 或其他字段。表格与拖拽区共用最终列宽，避免浏览器额外扩列造成错位。仅表头显示竖分割线，数据行不绘制竖线；表头竖分割线使用 `--capture-column-divider`（映射 `--border-strong`），拖拽区与分割线净距使用 `--capture-column-resize-gap`（2px）；计算列宽时统一计入净距及 1px 分割线。支持方向键与 Shift 调宽，范围 48–1200px。鼠标点击导航、数据行或面板空白不出现焦点框；键盘使用 `--capture-keyboard-focus`（中性强边框）保留焦点反馈。
 - 捕获数据行支持左键滑动连续多选、Ctrl/Cmd 加选／切换、Shift 连选和 Space 切换；拖动时不打开详情，靠近视口上下边缘时使用单个 requestAnimationFrame 有界滚动并在结束／取消／卸载时清理。全选、反选及相同域名／路径／URL 作用于当前筛选结果，包含未挂载的虚拟行。右键已选行保留多选，右键未选行改为单选；普通单击继续打开详情。

@@ -12,6 +12,13 @@ permissions = [
   "allow-stage-api-collection-secret",
   "allow-release-api-collection-secrets",
   "allow-preview-api-collection-configuration",
+  "allow-subscribe-api-collection-requests",
+  "allow-acknowledge-api-collection-requests",
+  "allow-disconnect-api-collection-requests",
+  "allow-start-api-collection-request",
+  "allow-stop-api-collection-request",
+  "allow-close-api-collection-request",
+  "allow-get-api-collection-response",
 
   "allow-mutate-api-captures",
   "allow-export-api-capture-curl",

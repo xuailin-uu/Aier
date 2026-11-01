@@ -12,6 +12,17 @@ use super::*;
 mod tests;
 
 impl ApiCollectionRepository {
+    pub(crate) async fn descendant_ids(&self, id: &str) -> AppResult<HashSet<String>> {
+        let _operation = self.admit()?;
+        validate_id(id)?;
+        let mut tx = self.pool()?.begin().await.map_err(storage)?;
+        tx_node(&mut tx, id).await?;
+        Ok(subtree(&mut tx, id)
+            .await?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect())
+    }
     pub async fn deletion_preview(&self, id: &str) -> AppResult<CollectionDeletionPreview> {
         let _operation = self.admit()?;
         validate_id(id)?;

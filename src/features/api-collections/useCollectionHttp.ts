@@ -1,0 +1,77 @@
+import { useEffect, useRef, useState } from "react";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { commands, type CollectionHttpExecution } from "../../lib/ipc/bindings";
+import { collectionData, collectionError, type CollectionEditorTab } from "./api";
+import { collectionHttpActive, collectionHttpKey, connectCollectionHttp } from "./http-api";
+
+const emptyExecutions: CollectionHttpExecution[] = [];
+export function useCollectionHttp() {
+  const queryClient = useQueryClient();
+  const metadata = useQuery<CollectionHttpExecution[]>({ queryKey: collectionHttpKey, queryFn: skipToken, initialData: [], gcTime: 0 });
+  const [owner, setOwner] = useState("");
+  const [generation, setGeneration] = useState(0);
+  const [problem, setProblem] = useState(false);
+  const lease = useRef<ReturnType<typeof connectCollectionHttp> | null>(null);
+  const runs = useRef<CollectionHttpExecution[]>([]);
+  runs.current = metadata.data ?? emptyExecutions;
+  useEffect(() => {
+    let disposed = false;
+    let reported = false;
+    setOwner(""); setProblem(false);
+    queryClient.setQueryData(collectionHttpKey, []);
+    const connection = connectCollectionHttp(notice => {
+      if (disposed) return;
+      const previous = new Map(runs.current.map(run => [run.executionId, run]));
+      for (const run of notice.executions) {
+        if (run.state === "failed" && run.error && previous.get(run.executionId)?.state !== "failed") toast.error(run.error.message);
+      }
+      runs.current = notice.executions;
+      queryClient.setQueryData(collectionHttpKey, notice.executions);
+    }, error => {
+      if (disposed) return;
+      setOwner(""); setProblem(true);
+      if (!reported) { reported = true; toast.error(collectionError(error)); }
+    });
+    lease.current = connection;
+    void connection.ready.then(id => { if (!disposed && id) setOwner(id); }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      if (lease.current === connection) lease.current = null;
+      void connection.close().catch(error => toast.error(collectionError(error)));
+      queryClient.removeQueries({ queryKey: ["collection-http", "response"] });
+    };
+  }, [generation, queryClient]);
+  async function currentOwner() {
+    const id = await lease.current?.ready;
+    if (!id) throw new Error("请求通道尚未连接，请稍后重试。");
+    return id;
+  }
+  return {
+    owner, problem, executions: metadata.data ?? emptyExecutions,
+    activeCount: (metadata.data ?? emptyExecutions).filter(run => collectionHttpActive(run.state)).length,
+    reconnect: () => setGeneration(value => value + 1),
+    start: async (tab: CollectionEditorTab) => {
+      const ownerId = await currentOwner();
+      const execution = await collectionData(commands.startApiCollectionRequest({ ownerId, executionId: crypto.randomUUID(), nodeId: tab.draft.node.id, expectedRevision: tab.saved.node.revision, method: tab.draft.method, url: tab.draft.url, configuration: tab.draft.configuration }));
+      queryClient.setQueryData<CollectionHttpExecution[]>(collectionHttpKey, value => {
+        const previous = value?.find(run => run.executionId === execution.executionId);
+        if (previous && previous.version > execution.version) return value;
+        return [...(value ?? []).filter(run => run.nodeId !== execution.nodeId), execution];
+      });
+    },
+    stop: async (nodeId: string) => collectionData(commands.stopApiCollectionRequest(await currentOwner(), nodeId)),
+    closeNode: async (nodeId: string) => {
+      const ownerId = await lease.current?.ready;
+      if (ownerId) {
+        try { await collectionData(commands.closeApiCollectionRequest(ownerId, nodeId)); }
+        catch (error) {
+          if (!error || typeof error !== "object" || !("code" in error) || error.code !== "collection.channel_closed") throw error;
+          await lease.current?.close();
+          setOwner(""); setProblem(true);
+        }
+      }
+    },
+    disconnect: async () => { await lease.current?.close(); runs.current = []; queryClient.setQueryData(collectionHttpKey, []); setOwner(""); },
+  };
+}

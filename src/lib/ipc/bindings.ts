@@ -17,6 +17,13 @@ export const commands = {
 	stageApiCollectionSecret: (request: StageCollectionSecretRequest) => typedError<string, AppErrorDto>(__TAURI_INVOKE("stage_api_collection_secret", { request })),
 	releaseApiCollectionSecrets: (ids: string[]) => typedError<null, AppErrorDto>(__TAURI_INVOKE("release_api_collection_secrets", { ids })),
 	previewApiCollectionConfiguration: (request: PreviewCollectionConfigurationRequest) => typedError<EffectiveCollectionConfiguration, AppErrorDto>(__TAURI_INVOKE("preview_api_collection_configuration", { request })),
+	subscribeApiCollectionRequests: (channel: Channel<CollectionHttpNotice>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("subscribe_api_collection_requests", { channel })),
+	acknowledgeApiCollectionRequests: (ownerId: string, sequence: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("acknowledge_api_collection_requests", { ownerId, sequence })),
+	disconnectApiCollectionRequests: (ownerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("disconnect_api_collection_requests", { ownerId })),
+	startApiCollectionRequest: (request: StartCollectionHttpRequest) => typedError<CollectionHttpExecution, AppErrorDto>(__TAURI_INVOKE("start_api_collection_request", { request })),
+	stopApiCollectionRequest: (ownerId: string, nodeId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("stop_api_collection_request", { ownerId, nodeId })),
+	closeApiCollectionRequest: (ownerId: string, nodeId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("close_api_collection_request", { ownerId, nodeId })),
+	getApiCollectionResponse: (ownerId: string, executionId: string) => typedError<CollectionHttpResponse, AppErrorDto>(__TAURI_INVOKE("get_api_collection_response", { ownerId, executionId })),
 	exportApiCaptureCurl: (ids: number[]) => typedError<string, AppErrorDto>(__TAURI_INVOKE("export_api_capture_curl", { ids })),
 	openApiCaptureBrowser: (id: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_api_capture_browser", { id })),
 	replayApiCaptures: (ids: number[], options: CaptureReplayOptions) => typedError<number, AppErrorDto>(__TAURI_INVOKE("replay_api_captures", { ids, options })),
@@ -1069,7 +1076,47 @@ export type CollectionDeletionPreview = {
 	count: number,
 };
 
+export type CollectionHttpBodyEncoding = "text" | "hex";
+
+export type CollectionHttpExecution = {
+	executionId: string,
+	nodeId: string,
+	method: CollectionHttpMethod,
+	state: CollectionHttpState,
+	startedAt: string,
+	version: number,
+	status: number | null,
+	protocol: string | null,
+	receivedBytes: number,
+	durationMs: number,
+	truncated: boolean,
+	responseAvailable: boolean,
+	error: AppErrorDto | null,
+};
+
+export type CollectionHttpHeader = {
+	name: string,
+	value: string,
+};
+
 export type CollectionHttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS" | "CONNECT" | "TRACE";
+
+export type CollectionHttpNotice = {
+	sessionId: string,
+	sequence: number,
+	executions: CollectionHttpExecution[],
+};
+
+export type CollectionHttpResponse = {
+	execution: CollectionHttpExecution,
+	headers: CollectionHttpHeader[],
+	body: string,
+	encoding: CollectionHttpBodyEncoding,
+	note: string | null,
+	redacted: boolean,
+};
+
+export type CollectionHttpState = "preparing" | "sending" | "receiving" | "cancelling" | "completed" | "failed" | "cancelled";
 
 export type CollectionKeyValue = {
 	id: string,
@@ -3587,6 +3634,16 @@ export type StartAiTransientChatRequest = {
 	modelConfigId: string | null,
 	messages: AiTransientChatMessage[],
 	extraBodySelections?: ExtraBodySelection[],
+};
+
+export type StartCollectionHttpRequest = {
+	ownerId: string,
+	executionId: string,
+	nodeId: string,
+	expectedRevision: number,
+	method: CollectionHttpMethod,
+	url: string,
+	configuration: CollectionConfiguration,
 };
 
 export type StartDatabaseExportRequest = {

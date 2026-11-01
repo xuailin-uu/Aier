@@ -1,6 +1,8 @@
 // Runs with Windows Node against the native app started by DeveloperToolbox-Dev.cmd.
 // Only fixture collection records are created; results go to stdout, not report files.
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { writeFileSync } from "node:fs";
 
 const endpoint = "http://127.0.0.1:9222";
 const pages = await fetch(`${endpoint}/json/list`).then(response => response.json());
@@ -56,8 +58,7 @@ async function command(name, args) {
 }
 async function navigate() {
   await evaluate(`(async () => { const {useWorkspaceTabsStore} = await import('/src/stores/workspace-tabs-store.ts'); useWorkspaceTabsStore.getState().openTab('/api'); })()`);
-  await wait(`[...document.querySelectorAll('button')].some(element => element.textContent.trim() === '接口' && !element.closest('.api-capture'))`);
-  await evaluate(`[...document.querySelectorAll('button')].find(element => element.textContent.trim() === '接口' && !element.closest('.api-capture')).click()`);
+  await wait(`(()=>{const entry=[...document.querySelectorAll('button')].find(element=>element.textContent.trim()==='接口'&&!element.closest('.api-capture')&&element.getBoundingClientRect().width>0);if(!entry)return false;entry.click();return true;})()`);
   await wait(`!!document.querySelector('.capture-collection')`);
   await click(".capture-collection");
   await wait(`!!document.querySelector('.collection-sidebar-tools button')`);
@@ -71,13 +72,13 @@ async function createFromDialog(name) {
   await text(".text-entry-dialog input", name);
   await click(".text-entry-dialog button[type=submit]");
   await wait(`!document.querySelector('.text-entry-dialog') && document.querySelector('.collection-tab[data-selected=true] [role=tab]')?.textContent.includes(${literal(name)})`);
+  await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
 }
 async function contextCreate(parentName, kind, name) {
   const found = await evaluate(`{ const name = [...document.querySelectorAll('.collection-tree-name')].find(element => element.textContent === ${literal(parentName)}); if (!name) false; else { const title = name.closest('.collection-tree-title'); const box = title.getBoundingClientRect(); title.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true,button:2,clientX:box.x+20,clientY:box.y+10})); true; } }`);
   assert.ok(found, "parent visible in the real tree");
   const label = kind === "folder" ? "新建文件夹" : kind === "http" ? "新建 HTTP" : "新建 WebSocket";
-  await wait(`[...document.querySelectorAll('[role=menuitem]')].some(item => item.textContent.includes(${literal(label)}))`);
-  await evaluate(`[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.includes(${literal(label)})).click()`);
+  await wait(`(()=>{const item=[...document.querySelectorAll('[role=menuitem]')].find(item=>item.textContent.includes(${literal(label)}));if(!item)return false;item.click();return true;})()`);
   await createFromDialog(name);
 }
 async function expand(name) {
@@ -117,9 +118,9 @@ async function states(requestId) {
       await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(theme)}))()`);
       await delay(150);
       await evaluate(`document.querySelector('.collection-url-label input').focus()`);
-      assert.ok(await evaluate(`{const e=document.querySelector('.collection-url-label input');e.matches(':focus-visible')&&parseFloat(getComputedStyle(e).outlineWidth)>0;}`));
-      pass(`${theme} input keeps a visible keyboard focus ring`);
-      const save = ".collection-definition-form button[type=submit]";
+      await wait(`{const e=document.querySelector('.collection-url-label input'),p=document.createElement('span');p.style.border='1px solid var(--ring)';e.parentElement.append(p);const expected=getComputedStyle(p).borderTopColor;p.remove();const s=getComputedStyle(e);e.matches(':focus-visible')&&s.borderTopColor===expected&&parseFloat(s.outlineWidth)===0&&s.boxShadow==='none';}`);
+      pass(`${theme} input keeps the semantic single-border keyboard focus`);
+      const save = ".collection-breadcrumb button[title]";
       assert.ok(await evaluate(`document.querySelector(${literal(save)}).disabled`));
       const before = await evaluate(`getComputedStyle(document.querySelector(${literal(save)})).backgroundColor`);
       await point(save);
@@ -212,8 +213,8 @@ async function choose(selector,label) {
   await evaluate(`[...document.querySelectorAll('[role=option]')].find(e=>e.textContent===${literal(label)}).click()`);
 }
 async function saveConfig() {
-  await click('.collection-definition-form button[type=submit]');
-  await wait(`document.querySelector('.collection-definition-form button[type=submit]').disabled&&!document.querySelector('.collection-tab[data-selected=true] [aria-label=未保存]')`);
+  await click('.collection-breadcrumb button[title]');
+  await wait(`document.querySelector('.collection-breadcrumb button[title]').disabled&&!document.querySelector('.collection-tab[data-selected=true] [aria-label=未保存]')`);
 }
 async function addConfigRow(label,key,value) {
   await configTab(label);
@@ -305,9 +306,113 @@ async function configurationAuthTypes(requestId) {
   await choose('[aria-label="授权类型"]','继承');await saveConfig();definition=await command('getApiCollectionDefinition',[node.id]);const effective=await command('previewApiCollectionConfiguration',[{nodeId:node.id,expectedRevision:definition.node.revision,configuration:definition.configuration}]);assert.equal(effective.authorization.kind,'bearer');pass('no-auth clears local credentials and inheritance resumes the parent authorization');
   await contextAction(node.id,'删除');await wait(`!!document.querySelector('[role=alertdialog]')`);await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='删除').click()`);await wait(`!document.querySelector('[role=alertdialog]')`);await text('.collection-sidebar-tools input[type=search]','');await wait(`document.querySelector('.collection-sidebar').dataset.search==='false'`);await openRecord(requestId);console.log(JSON.stringify({passed,failed:0}));
 }
+async function httpRequests(requestId) {
+  const wire = [], connections = new Set(); let closed = 0;
+  const server = createServer((request, response) => {
+    assert.ok(wire.length < 128, "fixture request log remains bounded");
+    wire.push({ method: request.method, url: request.url, headers: request.headers });
+    const path = request.url.split("?")[0];
+    if (path === "/stall") return;
+    response.statusCode = path === "/404" ? 404 : path === "/500" ? 500 : 200;
+    response.setHeader("Connection", "close");
+    if (path === "/binary") { response.setHeader("Content-Type", "application/octet-stream"); response.end(Buffer.from([0, 1, 255])); }
+    else if (path === "/large") { response.setHeader("Content-Type", "text/plain"); response.end("z".repeat(2 * 1024 * 1024 + 100)); }
+    else { response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(wire.at(-1))); }
+  });
+  server.on("connect", (request, socket) => { wire.push({ method: request.method, url: request.url, headers: request.headers }); socket.end("HTTP/1.1 200 Connection Established\r\n\r\n"); });
+  server.on("connection", connection => { assert.ok(connections.size < 8); connections.add(connection); connection.on("close", () => { connections.delete(connection); closed++; }); });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  async function until(check) { const deadline = Date.now() + 8000; while (!check()) { assert.ok(Date.now() < deadline, "local server reached the expected state"); await delay(30); } }
+  async function send(path, status = 200) {
+    const count = wire.length;
+    await text(".collection-url-label input", `${url}${path}`);
+    await click('[aria-label="发送请求"]');
+    await until(() => wire.length > count);
+    await wait(`document.querySelector('.collection-response-summary strong')?.textContent===${literal(String(status))}&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);
+    await delay(100);
+    return wire.at(-1);
+  }
+  let root;
+  try {
+    const definition = await openRecord(requestId); root = definition.ancestors[0];
+    for (const method of ["GET","POST","PUT","PATCH","DELETE","HEAD","OPTIONS","CONNECT","TRACE"]) {
+      await choose('[aria-label="请求方法"]',method);
+      const request = await send("/echo"); assert.equal(request.method,method);
+      assert.equal(request.url,method === "CONNECT" ? url.slice(7) : "/echo");
+      assert.match(await evaluate(`document.querySelector('.collection-response-summary').textContent`),/HTTP\/1\.1/);
+      if (method === "CONNECT") await wait(`document.querySelector('.collection-response-tools').textContent.includes('连接已关闭')`);
+      pass(`${method} sends from the native editor with the expected wire target`);
+    }
+    await choose('[aria-label="请求方法"]',"GET");
+    await openRecord(root.id); await addConfigRow("参数","lang","zh"); await addConfigRow("请求头","X-Native-Team","root"); await configTab("授权"); await choose('[aria-label="授权类型"]',"Bearer Token"); await click('.collection-authorization .collection-secret-value'); await enterSecret("native-http-private-fixture"); await saveConfig();
+    await openRecord(requestId); await addConfigRow("参数","lang","en"); await addConfigRow("参数","lang","fr"); await addConfigRow("参数","empty","");
+    const inherited = await send("/echo?region=%E4%B8%AD%E6%96%87&raw=%25#fragment");
+    assert.equal(inherited.url,"/echo?region=%E4%B8%AD%E6%96%87&raw=%25&lang=en&lang=fr&empty"); assert.equal(inherited.headers["x-native-team"],"root"); assert.equal(inherited.headers.authorization,"Bearer native-http-private-fixture");
+    await wait(`document.querySelector('.collection-response-tools').textContent.includes('已隐藏凭据')&&document.querySelector('.collection-response-content .cm-content')?.textContent.includes('<redacted>')`);
+    assert.ok(!await evaluate(`document.querySelector('.collection-http-response').textContent.includes('native-http-private-fixture')`)); pass("real inherited query, header and Bearer values reach the server while response credentials stay masked");
+    for (const status of [404,500]) { await send(`/${status}`,status); pass(`HTTP ${status} is displayed as a received response`); }
+    await send("/binary"); await wait(`document.querySelector('.collection-response-content .cm-content')?.textContent.includes('0001FF')`); pass("binary response uses the Hex preview");
+    await send("/large"); await wait(`document.querySelector('.collection-response-tools').textContent.includes('预览已截断')`); pass("large response shows an explicit bounded preview");
+    await send("/echo");
+    await evaluate(`[...document.querySelectorAll('[aria-label="HTTP 响应数据"] [role=tab]')].find(e=>e.textContent.startsWith('响应头')).dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}))`);
+    await wait(`document.querySelector('.collection-response-content').textContent.includes('content-type')&&document.querySelector('.collection-response-content').textContent.includes('application/json')`);
+    await evaluate(`[...document.querySelectorAll('[aria-label="HTTP 响应数据"] [role=tab]')].find(e=>e.textContent==='原始').dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}))`);
+    await wait(`document.querySelector('.collection-response-content .cm-content')?.textContent.startsWith('HTTP/1.1 200')`);pass('response headers and reconstructed raw view show the received data');
+    await evaluate(`{window.__collectionClipboardWrite=navigator.clipboard.writeText.bind(navigator.clipboard);navigator.clipboard.writeText=async value=>{window.__collectionCopiedResponse=value;return window.__collectionClipboardWrite(value);};}`);
+    try { await click('[aria-label="复制响应内容"]');await wait(`document.querySelector('.collection-copy').dataset.copyState!=='idle'`);assert.ok(await evaluate(`window.__collectionCopiedResponse.includes('<redacted>')&&!window.__collectionCopiedResponse.includes('native-http-private-fixture')`));pass('response copy passes only the masked displayed text to the clipboard API'); }
+    finally { await evaluate(`{navigator.clipboard.writeText=window.__collectionClipboardWrite;delete window.__collectionClipboardWrite;delete window.__collectionCopiedResponse;}`); }
+    await evaluate(`[...document.querySelectorAll('[aria-label="HTTP 响应数据"] [role=tab]')].find(e=>e.textContent==='响应体').dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}))`);
+    const theme = await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().theme)()`);
+    try {
+      for (const value of ["light","dark","system"]) {
+        await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(value)}))()`); await delay(120);
+        const button = '.collection-response-tools button[data-state=on]', before = await evaluate(`getComputedStyle(document.querySelector(${literal(button)})).backgroundColor`); await point(button); await point(button,"mousePressed"); assert.equal(await evaluate(`getComputedStyle(document.querySelector(${literal(button)})).backgroundColor`),before); await point(button,"mouseReleased");
+        await evaluate(`[...document.querySelectorAll('.collection-response-tools button')].find(e=>e.textContent==="JSON").click()`); await wait(`!!document.querySelector('.collection-response-content .cm-content')`);
+        await evaluate(`[...document.querySelectorAll('.collection-response-tools button')].find(e=>e.textContent==="Tree").click()`); await wait(`!!document.querySelector('.collection-response-tree [role=tree]')||!!document.querySelector('.collection-response-tree.ant-tree')`);
+        await evaluate(`[...document.querySelectorAll('.collection-response-tools button')].find(e=>e.textContent==="Text").click()`);
+        assert.ok(await evaluate(`document.querySelector('.collection-http-panels').getBoundingClientRect().height>100&&document.querySelectorAll('.api-collections [data-slot=resizable-panel]').length===2`));
+        assert.ok(await evaluate(`{const copy=document.querySelector('.collection-copy').getBoundingClientRect(),bar=document.querySelector('.collection-response-tabs .collection-config-tabbar').getBoundingClientRect(),line=document.querySelector('.collection-response-content .cm-activeLine');copy.right<=bar.right&&(!line||getComputedStyle(line).backgroundColor!=='rgb(246, 248, 250)')}`));
+        if (process.argv[4]) { const picture = await cdp("Page.captureScreenshot",{format:"png"}); writeFileSync(`${process.argv[4]}-${value}.png`,Buffer.from(picture.data,"base64")); }
+        pass(`${value} response modes, selected hover/active and split layout are usable`);
+      }
+    } finally { await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(theme)}))()`); }
+    const rejectedCount=wire.length,invalidUrl='http://user:pass@127.0.0.1/';await text('.collection-url-label input',invalidUrl);await click('[aria-label="发送请求"]');await wait(`document.querySelector('[data-sonner-toast][data-type=error]')?.textContent.includes('有效的接口地址')`);assert.equal(await evaluate(`document.querySelector('.collection-url-label input').value`),invalidUrl);assert.equal(wire.length,rejectedCount);pass('invalid URL gives an error toast and keeps the unsaved input without network traffic');
+    await text('.collection-url-label input',`${url}/stall`); await saveConfig();
+    let count = wire.length, previousClosed = closed;
+    await evaluate(`{const form=document.querySelector('.collection-http-address');form.requestSubmit();form.requestSubmit();}`); await until(()=>wire.length>count); await wait(`!!document.querySelector('[aria-label="取消请求"]:not(:disabled)')`); await delay(160); assert.equal(wire.length,count+1);
+    await click('[aria-label="取消请求"]'); await wait(`document.querySelector('.collection-response-summary strong')?.textContent==='已取消'`); await until(()=>closed>previousClosed); pass("double submit sends once and cancellation releases the server connection");
+    count=wire.length; await click('[aria-label="发送请求"]'); await until(()=>wire.length>count); await wait(`!!document.querySelector('[aria-label="取消请求"]:not(:disabled)')`);
+    await openRecord(root.id); await openRecord(requestId); assert.ok(await evaluate(`!!document.querySelector('[aria-label="取消请求"]')`)); pass("switching collection tabs preserves the in-flight request");
+    previousClosed=closed; await click('.collection-tab[data-selected=true] button[aria-label^="关闭 "]'); await wait(`!document.querySelector('.collection-tab[data-node-id="${requestId}"]')`); await until(()=>closed>previousClosed); await openRecord(requestId); await wait(`document.querySelector('.collection-response-summary').textContent==='请求尚未开始'`); pass("closing a clean running tab waits for release and reopening starts with no cached response");
+    count=wire.length; await click('[aria-label="发送请求"]'); await until(()=>wire.length>count); await wait(`!!document.querySelector('[aria-label="取消请求"]:not(:disabled)')`); previousClosed=closed;
+    await contextAction(root.id,"删除"); await wait(`!!document.querySelector('[role=alertdialog]')`); await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='删除').click()`); await wait(`!document.querySelector('[role=alertdialog]')&&!document.querySelector('.collection-tab[data-node-id="${requestId}"]')`); await until(()=>closed>previousClosed); pass("deleting a parent stops descendant requests before committing the directory deletion");
+    console.log(JSON.stringify({passed,failed:0,deletedRoot:root.id,fixturePort:server.address().port}));
+  } finally {
+    for (const connection of connections) connection.destroy();
+    await new Promise(resolve=>server.close(resolve));
+  }
+}
+
 try {
   await navigate();
-  if (process.argv[2] === "configuration-refresh") {
+  if (process.argv[2] === "cleanup") {
+    const preview=await command('previewApiCollectionDeletion',[process.argv[3]]);
+    assert.ok(preview.node.name.startsWith('接口集合验收-'),'only an explicitly selected fixture root can be cleaned');assert.equal(preview.node.kind,'collection');
+    await command('mutateApiCollectionNavigation',[{mutationId:crypto.randomUUID(),nodeId:preview.node.id,expectedRevision:preview.node.revision,action:{type:'delete',expectedCount:preview.count},watchedIds:[]}]);
+    console.log(JSON.stringify({deletedRoot:preview.node.id,count:preview.count}));
+  } else if (process.argv[2] === "inspect") {
+    const roots=await command('listApiCollectionNodes',[{parentId:null,offset:0,limit:100}]);
+    console.log(JSON.stringify({roots:roots.items,dirty:await evaluate(`document.querySelectorAll('.collection-tab [aria-label=未保存]').length`)}));
+  } else if (process.argv[2] === "shutdown") {
+    assert.equal(await evaluate(`document.querySelectorAll('.collection-tab [aria-label=未保存]').length`),0,"all fixture tabs are saved before normal shutdown");
+    const closed=new Promise(resolve=>socket.addEventListener('close',resolve,{once:true}));
+    const closing=evaluate(`(async()=>{const {commands}=await import('/src/lib/ipc/bindings.ts');const guard=await commands.registerWindowCloseGuard();if(guard.status!=='ok')throw new Error(guard.error.message);const result=await commands.requestApplicationClose(guard.data);if(result.status!=='ok')throw new Error(result.error.message);return true;})()`);
+    await Promise.race([closing,closed]);
+    pass('owned development application accepts normal guarded shutdown');
+  } else if (process.argv[2] === "http") {
+    await httpRequests(process.argv[3]);
+  } else if (process.argv[2] === "configuration-refresh") {
     const definition=await openRecord(process.argv[3]),root=definition.ancestors[0];await configTab('参数');await click('[aria-label="查看有效配置"]');await wait(`!!document.querySelector('.collection-effective-preview')`);
     await contextAction(root.id,'重命名');await text('.text-entry-dialog input',root.name+'-已改名');await click('.text-entry-dialog button[type=submit]');await wait(`!document.querySelector('.text-entry-dialog')&&document.querySelector('.collection-breadcrumb').textContent.includes('已改名')&&!document.querySelector('.collection-effective-preview')`);
     await click('[aria-label="查看有效配置"]');await wait(`document.querySelector('.collection-effective-preview')?.textContent.includes('已改名')`);pass('ancestor changes clear a stale preview and recomputation uses the new source');console.log(JSON.stringify({passed,failed:0}));
@@ -350,7 +455,7 @@ try {
     assert.equal((await command("getApiCollectionDefinition", [original.node.id])).url, "http://127.0.0.1:65534/keyboard-save-fixture");
     pass("Ctrl+S saves when focus is in the breadcrumb toolbar");
     await text(".collection-url-label input", original.url);
-    await click(".collection-definition-form button[type=submit]");
+    await click(".collection-breadcrumb button[title]");
     await wait(`!document.querySelector('.collection-tab[data-selected=true] [aria-label=未保存]')`);
     const status = await evaluate(`document.getElementById('bottom-status-bar-right-slot').textContent`);
     assert.match(status, /已保存/);
@@ -399,8 +504,8 @@ try {
     await click(".collection-request-address [role=combobox]");
     await wait(`[...document.querySelectorAll('[role=option]')].some(element => element.textContent === 'POST')`);
     await evaluate(`[...document.querySelectorAll('[role=option]')].find(element => element.textContent === 'POST').click()`);
-    await click(".collection-definition-form button[type=submit]");
-    await wait(`document.querySelector('.collection-definition-form button[type=submit]').disabled && !document.querySelector('.collection-tab[data-selected=true] [aria-label=未保存]')`);
+    await click(".collection-breadcrumb button[title]");
+    await wait(`document.querySelector('.collection-breadcrumb button[title]').disabled && !document.querySelector('.collection-tab[data-selected=true] [aria-label=未保存]')`);
     const root = (await command("listApiCollectionNodes", [{ parentId: null, offset: 0, limit: 100 }])).items.find(item => item.name === rootName);
     const folder1 = (await command("listApiCollectionNodes", [{ parentId: root.id, offset: 0, limit: 50 }])).items[0];
     const folder2 = (await command("listApiCollectionNodes", [{ parentId: folder1.id, offset: 0, limit: 50 }])).items[0];

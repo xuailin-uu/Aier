@@ -287,6 +287,22 @@ impl ApiCollectionRepository {
         &self,
         request: PreviewCollectionConfigurationRequest,
     ) -> AppResult<ResolvedCollectionConfiguration> {
+        self.resolve_snapshot_inner(request, None).await
+    }
+
+    pub(crate) async fn resolve_http_snapshot(
+        &self,
+        request: PreviewCollectionConfigurationRequest,
+    ) -> AppResult<ResolvedCollectionConfiguration> {
+        self.resolve_snapshot_inner(request, Some(CollectionNodeKind::Http))
+            .await
+    }
+
+    async fn resolve_snapshot_inner(
+        &self,
+        request: PreviewCollectionConfigurationRequest,
+        required_kind: Option<CollectionNodeKind>,
+    ) -> AppResult<ResolvedCollectionConfiguration> {
         let _operation = self.admit()?;
         validate_id(&request.node_id)?;
         let _mutation = self
@@ -294,6 +310,12 @@ impl ApiCollectionRepository {
             .try_lock()
             .map_err(|_| error("busy", "配置正在更新，请稍后重试").retryable())?;
         let path = self.path(&request.node_id).await?;
+        if required_kind.is_some_and(|kind| kind != path.node.kind) {
+            return Err(error(
+                "invalid_operation",
+                "只有 HTTP 接口可以发送 HTTP 请求",
+            ));
+        }
         if path.node.revision != request.expected_revision {
             return Err(error(
                 "revision_conflict",

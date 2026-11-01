@@ -53,6 +53,7 @@ where
 }
 
 pub struct AppState {
+    pub collection_http: crate::modules::api_collections::http_service::CollectionHttpService,
     pub api_collections: crate::infrastructure::api_collection_repository::ApiCollectionRepository,
     pub api_capture: crate::modules::api_capture::CaptureService,
     pub persistence: Persistence,
@@ -176,12 +177,20 @@ impl AppState {
             tasks.clone(),
             blocking_slots.clone(),
         );
+        let api_collections =
+            crate::infrastructure::api_collection_repository::ApiCollectionRepository::new(
+                &persistence,
+                blocking_slots.clone(),
+            );
+        let collection_http =
+            crate::modules::api_collections::http_service::CollectionHttpService::new(
+                api_collections.clone(),
+                tasks.clone(),
+                blocking_slots.clone(),
+            );
         Ok(Self {
-            api_collections:
-                crate::infrastructure::api_collection_repository::ApiCollectionRepository::new(
-                    &persistence,
-                    blocking_slots.clone(),
-                ),
+            api_collections,
+            collection_http,
             api_capture,
             cloud_documents: crate::modules::cloud_documents::service::CloudDocumentService::new(
                 app_data,
@@ -235,6 +244,7 @@ impl AppState {
             return;
         }
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
+        self.collection_http.shutdown();
         self.api_collections.shutdown();
         self.api_capture.shutdown();
         self.managed_databases.shutdown();
@@ -258,6 +268,7 @@ impl AppState {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let close_result = (!remaining.is_zero()).then(|| {
             block_on_with_timeout(remaining, async {
+                self.collection_http.wait_for_shutdown().await;
                 self.api_capture.wait_for_shutdown().await;
                 self.mcp_market.wait_for_shutdown().await;
                 self.mcp_plugins.wait_for_shutdown().await;

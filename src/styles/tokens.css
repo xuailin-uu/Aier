@@ -6,6 +6,8 @@
   --collection-script-editor-height: 18rem;
   --collection-tab-height: var(--control-height);
   --collection-tab-max-width: 15rem;
+  --collection-send-min-width: 5rem;
+  --collection-editor-active-line-background: var(--split-pane-item-hover);
   /* API capture reuses the document split surfaces in both resolved themes. */
   --capture-navigation-width: var(--feature-list-width);
   --capture-settings-tab-height: 44px;

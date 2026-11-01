@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-start-api-collection-request"
+description = "Enables the start_api_collection_request command without any pre-configured scope."
+commands.allow = ["start_api_collection_request"]
+
+[[permission]]
+identifier = "deny-start-api-collection-request"
+description = "Denies the start_api_collection_request command without any pre-configured scope."
+commands.deny = ["start_api_collection_request"]

@@ -1,0 +1,670 @@
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use futures::FutureExt;
+use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
+use tauri::ipc::Channel;
+use tokio::{
+    sync::{
+        Mutex as AsyncMutex, Notify, OwnedRwLockWriteGuard, OwnedSemaphorePermit, RwLock,
+        Semaphore, mpsc,
+    },
+    task::JoinHandle,
+};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+
+use super::{
+    domain::{
+        CollectionNavigationAction, CollectionNavigationResult, MutateCollectionNavigationRequest,
+        error, validate_id,
+    },
+    http_domain::*,
+    http_transport,
+};
+use crate::{
+    error::AppResult,
+    infrastructure::api_collection_repository::ApiCollectionRepository,
+    tasks::{TaskRegistry, TaskState},
+};
+
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[cfg(test)]
+mod tests;
+
+pub(super) struct RunContext {
+    pub cancel: CancellationToken,
+    pub started: Instant,
+    pub timeout: Duration,
+    blocking_slots: Arc<Semaphore>,
+    setup_jobs: TaskTracker,
+    service: CollectionHttpService,
+    execution_id: String,
+}
+
+impl RunContext {
+    pub(super) fn update(&self, change: impl FnOnce(&mut CollectionHttpExecution)) {
+        let mut state = self.service.inner.state.lock();
+        if let Some(active) = state.active.get_mut(&self.execution_id) {
+            change(&mut active.meta);
+            if self.cancel.is_cancelled() {
+                active.meta.state = CollectionHttpState::Cancelling;
+            }
+            active.meta.duration_ms =
+                self.started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
+            active.meta.version = active.meta.version.saturating_add(1);
+        }
+        drop(state);
+        self.service.inner.changed.notify_one();
+    }
+    pub(super) async fn blocking<T: Send + 'static>(
+        &self,
+        job: impl FnOnce() -> AppResult<T> + Send + 'static,
+    ) -> AppResult<T> {
+        if self.cancel.is_cancelled() {
+            return Err(error("request_cancelled", "请求已取消"));
+        }
+        let permit = self
+            .blocking_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| error("busy", "后台操作繁忙，请稍后重试").retryable())?;
+        self.setup_jobs
+            .spawn_blocking(move || {
+                let _permit = permit;
+                job()
+            })
+            .await
+            .map_err(|_| error("worker_failed", "请求后台操作异常结束"))?
+    }
+}
+
+struct Active {
+    started: Instant,
+    owner: String,
+    signature: [u8; 32],
+    meta: CollectionHttpExecution,
+    cancel: CancellationToken,
+    done: CancellationToken,
+}
+struct Finished {
+    owner: String,
+    signature: [u8; 32],
+    meta: CollectionHttpExecution,
+    response: Option<CollectionHttpResponse>,
+    bytes: usize,
+}
+#[derive(Default)]
+struct HttpState {
+    owner: Option<String>,
+    active: HashMap<String, Active>,
+    finished: VecDeque<Finished>,
+    bytes: usize,
+}
+
+impl HttpState {
+    fn metadata(&self) -> Vec<CollectionHttpExecution> {
+        self.active
+            .values()
+            .map(|run| {
+                let mut meta = run.meta.clone();
+                meta.duration_ms =
+                    run.started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
+                meta
+            })
+            .chain(self.finished.iter().map(|run| run.meta.clone()))
+            .collect()
+    }
+    fn trim(&mut self) {
+        while self.finished.len() > MAX_HTTP_RESULTS || self.bytes > MAX_HTTP_CACHE_BYTES {
+            if let Some(run) = self.finished.pop_front() {
+                self.bytes = self.bytes.saturating_sub(run.bytes);
+            } else {
+                break;
+            }
+        }
+    }
+    fn clear_nodes(&mut self, ids: &HashSet<String>) {
+        self.finished.retain(|run| !ids.contains(&run.meta.node_id));
+        self.bytes = self.finished.iter().map(|run| run.bytes).sum();
+    }
+}
+
+struct Subscriber {
+    id: String,
+    cancel: CancellationToken,
+    acknowledgements: mpsc::Sender<u32>,
+    task: JoinHandle<()>,
+    registration: String,
+}
+struct Inner {
+    repository: ApiCollectionRepository,
+    tasks: TaskRegistry,
+    blocking: Arc<Semaphore>,
+    state: Mutex<HttpState>,
+    subscriber: AsyncMutex<Option<Subscriber>>,
+    changed: Notify,
+    admission: Mutex<()>,
+    closed: CancellationToken,
+    jobs: TaskTracker,
+    slots: Arc<Semaphore>,
+    structure: Arc<RwLock<()>>,
+    timeout: Duration,
+    ack_timeout: Duration,
+}
+
+#[derive(Clone)]
+pub struct CollectionHttpService {
+    inner: Arc<Inner>,
+}
+
+impl CollectionHttpService {
+    pub fn new(
+        repository: ApiCollectionRepository,
+        tasks: TaskRegistry,
+        blocking: Arc<Semaphore>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                repository,
+                tasks,
+                blocking,
+                state: Mutex::new(HttpState::default()),
+                subscriber: AsyncMutex::new(None),
+                changed: Notify::new(),
+                admission: Mutex::new(()),
+                closed: CancellationToken::new(),
+                jobs: TaskTracker::new(),
+                slots: Arc::new(Semaphore::new(MAX_HTTP_REQUESTS)),
+                structure: Arc::new(RwLock::new(())),
+                timeout: Duration::from_secs(60),
+                ack_timeout: Duration::from_secs(10),
+            }),
+        }
+    }
+    pub async fn subscribe(&self, channel: Channel<CollectionHttpNotice>) -> AppResult<String> {
+        let mut slot = self.inner.subscriber.lock().await;
+        if self.inner.closed.is_cancelled() {
+            return Err(error("closing", "请求工作区正在关闭"));
+        }
+        if let Some(old) = slot.as_mut() {
+            old.cancel.cancel();
+            self.cancel_owner(&old.id);
+            if tokio::time::timeout(CLOSE_TIMEOUT, &mut old.task)
+                .await
+                .is_err()
+            {
+                return Err(
+                    error("cleanup_pending", "上一个请求通道仍在释放资源，请稍后重试").retryable(),
+                );
+            }
+            self.inner.tasks.remove(&old.registration);
+        }
+        *slot = None;
+        let _admission = self.inner.admission.lock();
+        if self.inner.closed.is_cancelled() {
+            return Err(error("closing", "请求工作区正在关闭"));
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        self.inner.state.lock().owner = Some(id.clone());
+        let registration = self
+            .inner
+            .tasks
+            .register(id.clone(), "collection-http-channel");
+        self.inner
+            .tasks
+            .set_state(&registration.id, TaskState::Running);
+        let cancel = registration.cancellation.clone();
+        let (acknowledgements, mut received) = mpsc::channel(1);
+        let service = self.clone();
+        let owner = id.clone();
+        let cancelled = cancel.clone();
+        let task_id = registration.id.clone();
+        let task=self.inner.jobs.spawn(async move {
+            let mut sequence=0u32;
+            loop {
+                if cancelled.is_cancelled()||service.inner.closed.is_cancelled(){break;}
+                let Some(next)=sequence.checked_add(1)else{break;};sequence=next;
+                let notice=CollectionHttpNotice{session_id:owner.clone(),sequence,executions:service.inner.state.lock().metadata()};
+                if serde_json::to_vec(&notice).map_or(true,|bytes|bytes.len()>64*1024)||channel.send(notice).is_err(){break;}
+                let valid=tokio::select!{biased;_ = cancelled.cancelled()=>false,_ = service.inner.closed.cancelled()=>false,result=tokio::time::timeout(service.inner.ack_timeout,received.recv())=>matches!(result,Ok(Some(value))if value==sequence),};
+                if !valid{break;}
+                tokio::select!{biased;_ = cancelled.cancelled()=>break,_ = service.inner.closed.cancelled()=>break,_ = service.inner.changed.notified()=>{},_ = tokio::time::sleep(Duration::from_secs(3))=>{},}
+                tokio::select!{biased;_ = cancelled.cancelled()=>break,_ = service.inner.closed.cancelled()=>break,_ = tokio::time::sleep(Duration::from_millis(50))=>{},}
+            }
+            service.inner.tasks.set_state(&task_id,TaskState::Cancelling);
+            service.cancel_owner(&owner);
+            // No successful disconnect is reported before every owned worker, including
+            // its bounded blocking jobs, has reached its terminal release barrier.
+            service.wait_owner(&owner).await;
+            service.inner.tasks.remove(&task_id);
+        });
+        *slot = Some(Subscriber {
+            id: id.clone(),
+            cancel,
+            acknowledgements,
+            task,
+            registration: registration.id,
+        });
+        Ok(id)
+    }
+    pub async fn acknowledge(&self, owner: &str, sequence: u32) -> AppResult<()> {
+        validate_id(owner)?;
+        let slot = self.inner.subscriber.lock().await;
+        let subscriber = slot
+            .as_ref()
+            .filter(|value| value.id == owner && !value.task.is_finished())
+            .ok_or_else(|| error("channel_closed", "请求通道已关闭"))?;
+        subscriber
+            .acknowledgements
+            .try_send(sequence)
+            .map_err(|_| error("invalid_ack", "请求进度确认序号无效"))
+    }
+    fn cancel_owner(&self, owner: &str) {
+        let mut state = self.inner.state.lock();
+        if state.owner.as_deref() == Some(owner) {
+            state.owner = None;
+        }
+        for active in state.active.values_mut().filter(|run| run.owner == owner) {
+            active.cancel.cancel();
+            active.meta.state = CollectionHttpState::Cancelling;
+            active.meta.version = active.meta.version.saturating_add(1);
+        }
+        state.finished.retain(|run| run.owner != owner);
+        state.bytes = state.finished.iter().map(|run| run.bytes).sum();
+        drop(state);
+        self.inner.changed.notify_one();
+    }
+    async fn wait_owner(&self, owner: &str) {
+        let done: Vec<_> = self
+            .inner
+            .state
+            .lock()
+            .active
+            .values()
+            .filter(|run| run.owner == owner)
+            .map(|run| run.done.clone())
+            .collect();
+        futures::future::join_all(done.iter().map(CancellationToken::cancelled)).await;
+    }
+    pub async fn disconnect(&self, owner: &str) -> AppResult<()> {
+        validate_id(owner)?;
+        let mut slot = self.inner.subscriber.lock().await;
+        if let Some(subscriber) = slot.as_mut().filter(|value| value.id == owner) {
+            subscriber.cancel.cancel();
+            self.cancel_owner(owner);
+            if tokio::time::timeout(CLOSE_TIMEOUT, &mut subscriber.task)
+                .await
+                .is_err()
+            {
+                return Err(error("cleanup_pending", "请求仍在释放资源，请稍后重试").retryable());
+            }
+            self.inner.tasks.remove(&subscriber.registration);
+            *slot = None;
+        }
+        Ok(())
+    }
+    pub async fn mutate_navigation(
+        &self,
+        request: MutateCollectionNavigationRequest,
+    ) -> AppResult<CollectionNavigationResult> {
+        let _structure = if matches!(
+            request.action,
+            CollectionNavigationAction::Delete { .. } | CollectionNavigationAction::Move { .. }
+        ) {
+            Some(self.structure_change().await?)
+        } else {
+            None
+        };
+        let deleted = if matches!(request.action, CollectionNavigationAction::Delete { .. }) {
+            let ids = match self.inner.repository.descendant_ids(&request.node_id).await {
+                Ok(ids) => ids,
+                Err(cause) if cause.code == "collection.not_found" => {
+                    return self.inner.repository.mutate_navigation(request).await;
+                }
+                Err(cause) => return Err(cause),
+            };
+            self.stop_nodes(&ids).await?;
+            Some(ids)
+        } else {
+            None
+        };
+        let result = self.inner.repository.mutate_navigation(request).await?;
+        if let Some(ids) = deleted {
+            self.release_nodes(&ids);
+        }
+        Ok(result)
+    }
+    pub async fn structure_change(&self) -> AppResult<OwnedRwLockWriteGuard<()>> {
+        self.inner
+            .structure
+            .clone()
+            .try_write_owned()
+            .map_err(|_| error("busy", "请求正在启动或目录正在变更，请稍后重试").retryable())
+    }
+
+    pub async fn start(
+        &self,
+        request: StartCollectionHttpRequest,
+    ) -> AppResult<CollectionHttpExecution> {
+        validate_id(&request.owner_id)?;
+        validate_id(&request.execution_id)?;
+        validate_id(&request.node_id)?;
+        if self.inner.closed.is_cancelled() {
+            return Err(error("closing", "请求工作区正在关闭"));
+        }
+        super::protocol::validate_target(&request.url, false)?;
+        super::configuration::validate_configuration(
+            super::domain::CollectionNodeKind::Http,
+            &request.configuration,
+        )?;
+        let signature_request = request.clone();
+        let signature_job = {
+            let _admission = self.inner.admission.lock();
+            if self.inner.closed.is_cancelled() {
+                return Err(error("closing", "请求工作区正在关闭"));
+            }
+            let permit = self
+                .inner
+                .blocking
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| error("busy", "后台操作繁忙，请稍后重试").retryable())?;
+            self.inner.jobs.spawn_blocking(move || {
+                let _permit = permit;
+                let bytes = zeroize::Zeroizing::new(
+                    serde_json::to_vec(&signature_request)
+                        .map_err(|_| error("invalid_definition", "请求快照无效"))?,
+                );
+                if bytes.len() > 2 * 1024 * 1024 {
+                    return Err(error("payload_limit", "请求配置超过 2 MiB 上限"));
+                }
+                Ok::<[u8; 32], crate::error::AppErrorDto>(Sha256::digest(&bytes).into())
+            })
+        };
+        let signature = signature_job
+            .await
+            .map_err(|_| error("worker_failed", "无法冻结请求快照"))??;
+        let _structure = self
+            .inner
+            .structure
+            .clone()
+            .try_read_owned()
+            .map_err(|_| error("busy", "目录正在变更，请稍后重试").retryable())?;
+        let _admission = self.inner.admission.lock();
+        if self.inner.closed.is_cancelled() {
+            return Err(error("closing", "请求工作区正在关闭"));
+        }
+        let mut state = self.inner.state.lock();
+        if state.owner.as_deref() != Some(&request.owner_id) {
+            return Err(error("channel_closed", "请求工作区连接已关闭，请重新连接"));
+        }
+        if let Some(existing) = state.active.get(&request.execution_id) {
+            return if existing.signature == signature {
+                Ok(existing.meta.clone())
+            } else {
+                Err(error("mutation_conflict", "执行标识已用于其他请求快照"))
+            };
+        }
+        if let Some(existing) = state
+            .finished
+            .iter()
+            .find(|run| run.meta.execution_id == request.execution_id)
+        {
+            return if existing.signature == signature {
+                Ok(existing.meta.clone())
+            } else {
+                Err(error("mutation_conflict", "执行标识已用于其他请求快照"))
+            };
+        }
+        if state
+            .active
+            .values()
+            .any(|run| run.meta.node_id == request.node_id)
+        {
+            return Err(error("request_busy", "此接口已有进行中的请求").retryable());
+        }
+        let slot = self
+            .inner
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| error("request_limit", "最多同时执行 4 个请求").retryable())?;
+        let registration = self
+            .inner
+            .tasks
+            .register(request.node_id.clone(), "collection-http-request");
+        self.inner
+            .tasks
+            .set_state(&registration.id, TaskState::Running);
+        let meta = CollectionHttpExecution {
+            execution_id: request.execution_id.clone(),
+            node_id: request.node_id.clone(),
+            method: request.method,
+            state: CollectionHttpState::Preparing,
+            started_at: chrono::Utc::now().to_rfc3339(),
+            version: 1,
+            status: None,
+            protocol: None,
+            received_bytes: 0,
+            duration_ms: 0,
+            truncated: false,
+            response_available: false,
+            error: None,
+        };
+        let done = CancellationToken::new();
+        let cancel = registration.cancellation.clone();
+        state.clear_nodes(&HashSet::from([request.node_id.clone()]));
+        state.active.insert(
+            request.execution_id.clone(),
+            Active {
+                started: Instant::now(),
+                owner: request.owner_id.clone(),
+                signature,
+                meta: meta.clone(),
+                cancel: cancel.clone(),
+                done: done.clone(),
+            },
+        );
+        let service = self.clone();
+        let context = Arc::new(RunContext {
+            cancel,
+            started: Instant::now(),
+            timeout: self.inner.timeout,
+            blocking_slots: self.inner.blocking.clone(),
+            setup_jobs: TaskTracker::new(),
+            service: self.clone(),
+            execution_id: request.execution_id.clone(),
+        });
+        self.inner.jobs.spawn(async move {
+            service
+                .run(request, context, signature, registration.id, done, slot)
+                .await;
+        });
+        drop(state);
+        self.inner.changed.notify_one();
+        Ok(meta)
+    }
+
+    async fn run(
+        &self,
+        request: StartCollectionHttpRequest,
+        context: Arc<RunContext>,
+        signature: [u8; 32],
+        registration: String,
+        done: CancellationToken,
+        slot: OwnedSemaphorePermit,
+    ) {
+        let outcome = std::panic::AssertUnwindSafe(async {
+            let prepared =
+                http_transport::prepare(&self.inner.repository, &request, &context).await?;
+            http_transport::execute(&request, prepared, &context).await
+        })
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| Err(error("worker_failed", "请求任务异常结束")));
+        context.setup_jobs.close();
+        context.setup_jobs.wait().await;
+        let mut state = self.inner.state.lock();
+        if let Some(mut active) = state.active.remove(&request.execution_id) {
+            active.meta.duration_ms = context
+                .started
+                .elapsed()
+                .as_millis()
+                .min(u128::from(u32::MAX)) as u32;
+            active.meta.version = active.meta.version.saturating_add(1);
+            let response = if context.cancel.is_cancelled() {
+                active.meta.state = CollectionHttpState::Cancelled;
+                active.meta.error = None;
+                None
+            } else {
+                match outcome {
+                    Ok(response) => {
+                        active.meta.state = CollectionHttpState::Completed;
+                        active.meta.status = Some(response.status);
+                        active.meta.protocol = Some(response.protocol);
+                        active.meta.truncated = response.truncated;
+                        active.meta.response_available = true;
+                        Some(CollectionHttpResponse {
+                            execution: active.meta.clone(),
+                            headers: response.headers,
+                            body: response.body,
+                            encoding: response.encoding,
+                            note: response.note,
+                            redacted: response.redacted,
+                        })
+                    }
+                    Err(cause) => {
+                        active.meta.state = CollectionHttpState::Failed;
+                        active.meta.error = Some(cause);
+                        None
+                    }
+                }
+            };
+            self.inner.tasks.set_state(
+                &registration,
+                match active.meta.state {
+                    CollectionHttpState::Completed => TaskState::Completed,
+                    CollectionHttpState::Cancelled => TaskState::Cancelled,
+                    _ => TaskState::Failed,
+                },
+            );
+            if state.owner.as_deref() == Some(&request.owner_id)
+                && !self.inner.closed.is_cancelled()
+            {
+                let bytes = response.as_ref().map_or(0, |response| {
+                    response.body.len()
+                        + response
+                            .headers
+                            .iter()
+                            .map(|header| header.name.len() + header.value.len())
+                            .sum::<usize>()
+                });
+                state.bytes += bytes;
+                state.finished.push_back(Finished {
+                    owner: request.owner_id,
+                    signature,
+                    meta: active.meta,
+                    response,
+                    bytes,
+                });
+                state.trim();
+            }
+        }
+        drop(state);
+        self.inner.tasks.remove(&registration);
+        drop(slot);
+        done.cancel();
+        self.inner.changed.notify_one();
+    }
+
+    pub async fn stop_nodes(&self, ids: &HashSet<String>) -> AppResult<()> {
+        if ids.len() > 10_000 {
+            return Err(error("node_limit", "目录节点数量超过上限"));
+        }
+        for id in ids {
+            validate_id(id)?;
+        }
+        let done = {
+            let mut state = self.inner.state.lock();
+            state
+                .active
+                .values_mut()
+                .filter(|run| ids.contains(&run.meta.node_id))
+                .map(|run| {
+                    run.cancel.cancel();
+                    run.meta.state = CollectionHttpState::Cancelling;
+                    run.meta.version = run.meta.version.saturating_add(1);
+                    run.done.clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        self.inner.changed.notify_one();
+        tokio::time::timeout(
+            CLOSE_TIMEOUT,
+            futures::future::join_all(done.iter().map(CancellationToken::cancelled)),
+        )
+        .await
+        .map_err(|_| error("cleanup_pending", "请求仍在释放资源，请稍后重试").retryable())?;
+        Ok(())
+    }
+    pub async fn close_node(&self, owner: &str, id: &str) -> AppResult<()> {
+        self.stop_node(owner, id).await?;
+        self.release_nodes(&HashSet::from([id.to_owned()]));
+        Ok(())
+    }
+    pub async fn stop_node(&self, owner: &str, id: &str) -> AppResult<()> {
+        validate_id(owner)?;
+        validate_id(id)?;
+        let _structure = self.structure_change().await?;
+        {
+            let state = self.inner.state.lock();
+            if state.owner.as_deref() != Some(owner) {
+                return Err(error("channel_closed", "请求工作区连接已关闭"));
+            }
+        }
+        let ids = HashSet::from([id.to_owned()]);
+        self.stop_nodes(&ids).await?;
+        Ok(())
+    }
+    pub fn release_nodes(&self, ids: &HashSet<String>) {
+        self.inner.state.lock().clear_nodes(ids);
+        self.inner.changed.notify_one();
+    }
+    pub fn response(&self, owner: &str, id: &str) -> AppResult<CollectionHttpResponse> {
+        validate_id(owner)?;
+        validate_id(id)?;
+        self.inner
+            .state
+            .lock()
+            .finished
+            .iter()
+            .find(|run| run.owner == owner && run.meta.execution_id == id)
+            .and_then(|run| run.response.clone())
+            .ok_or_else(|| {
+                error(
+                    "response_unavailable",
+                    "响应预览已回收或尚未完成，请重新发送",
+                )
+            })
+    }
+    pub fn shutdown(&self) {
+        let _admission = self.inner.admission.lock();
+        self.inner.closed.cancel();
+        self.inner.slots.close();
+        let owner = self.inner.state.lock().owner.clone();
+        if let Some(owner) = owner {
+            self.cancel_owner(&owner);
+        }
+        self.inner.jobs.close();
+    }
+    pub async fn wait_for_shutdown(&self) {
+        self.inner.jobs.wait().await;
+        self.inner.state.lock().finished.clear();
+        self.inner.state.lock().bytes = 0;
+    }
+}

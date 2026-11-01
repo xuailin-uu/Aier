@@ -1,6 +1,7 @@
 use tauri::State;
 
 use crate::modules::api_collections::configuration::*;
+use crate::modules::api_collections::http_domain::*;
 use crate::{app::AppState, error::AppResult, modules::api_collections::domain::*};
 
 #[tauri::command]
@@ -45,7 +46,7 @@ pub async fn mutate_api_collection_navigation(
     state: State<'_, AppState>,
     request: MutateCollectionNavigationRequest,
 ) -> AppResult<CollectionNavigationResult> {
-    state.api_collections.mutate_navigation(request).await
+    state.collection_http.mutate_navigation(request).await
 }
 
 #[tauri::command]
@@ -100,4 +101,71 @@ pub async fn preview_api_collection_configuration(
     request: PreviewCollectionConfigurationRequest,
 ) -> AppResult<EffectiveCollectionConfiguration> {
     state.api_collections.preview_configuration(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn subscribe_api_collection_requests(
+    state: State<'_, AppState>,
+    channel: tauri::ipc::Channel<CollectionHttpNotice>,
+) -> AppResult<String> {
+    state.collection_http.subscribe(channel).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn acknowledge_api_collection_requests(
+    state: State<'_, AppState>,
+    owner_id: String,
+    sequence: u32,
+) -> AppResult<()> {
+    state.collection_http.acknowledge(&owner_id, sequence).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn disconnect_api_collection_requests(
+    state: State<'_, AppState>,
+    owner_id: String,
+) -> AppResult<()> {
+    state.collection_http.disconnect(&owner_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_api_collection_request(
+    state: State<'_, AppState>,
+    request: StartCollectionHttpRequest,
+) -> AppResult<CollectionHttpExecution> {
+    state.collection_http.start(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_api_collection_request(
+    state: State<'_, AppState>,
+    owner_id: String,
+    node_id: String,
+) -> AppResult<()> {
+    state.collection_http.stop_node(&owner_id, &node_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn close_api_collection_request(
+    state: State<'_, AppState>,
+    owner_id: String,
+    node_id: String,
+) -> AppResult<()> {
+    state.collection_http.close_node(&owner_id, &node_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_api_collection_response(
+    state: State<'_, AppState>,
+    owner_id: String,
+    execution_id: String,
+) -> AppResult<CollectionHttpResponse> {
+    state.collection_http.response(&owner_id, &execution_id)
 }

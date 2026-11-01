@@ -2,30 +2,14 @@ import { useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog, Tabs, ToggleGroup } from "radix-ui";
 import { Search, Star, X } from "lucide-react";
 import { Tree } from "antd";
-import type { DataNode } from "antd/es/tree";
 import { useQuery } from "@tanstack/react-query";
 import { CopyButton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
-import { TextCodeEditor, type TextCodeEditorHandle } from "../../components/editors";
+import { TextCodeEditor, jsonTreeNodes, type TextCodeEditorHandle } from "../../components/editors";
 import { commands, type CaptureHeader, type CaptureRecord } from "../../lib/ipc/bindings";
 import { captureHttpHighlighting } from "./http-highlighting";
 import { captureData, captureError } from "./api";
 import { cookiePairs, headersText, queryPairs, stateLabels, formatSize, displayCaptureUrl, serverIp, captureUrlSegments } from "./model";
 
-function treeNodes(value: unknown): DataNode[] {
-  let count = 0;
-  function node(value: unknown, label: string, path: string, depth: number): DataNode {
-    count++;
-    if (value !== null && typeof value === "object") {
-      if (depth >= 24 || count >= 1500) return { key: path, title: `${label}: …（请使用 JSON 视图）` };
-      const entries = Object.entries(value);
-      const children: DataNode[] = [];
-      for (const [key, child] of entries) { if (count >= 1500) { children.push({ key: `${path}/limit`, title: "更多内容请使用 JSON 视图" }); break; } children.push(node(child, key, `${path}/${JSON.stringify(key)}`, depth + 1)); }
-      return { key: path, title: `${label} ${Array.isArray(value) ? `[${entries.length}]` : `{${entries.length}}`}`, children };
-    }
-    return { key: path, title: `${label}: ${JSON.stringify(value)}` };
-  }
-  return [node(value, "root", "root", 0)];
-}
 function PairTable({ pairs, search }: { pairs: CaptureHeader[]; search: string }) {
   const values = pairs.filter(h => `${h.name} ${h.value}`.toLowerCase().includes(search.toLowerCase()));
   return <div className="capture-pairs"><Table><TableHeader><TableRow><TableHead>名称</TableHead><TableHead>值</TableHead></TableRow></TableHeader><TableBody>{values.map((h, i) => <TableRow key={`${i}-${h.name}`}><TableCell>{h.name}</TableCell><TableCell>{h.value || "—"}</TableCell></TableRow>)}</TableBody></Table>{values.length === 0 && <p className="capture-empty">没有匹配的数据</p>}</div>;
@@ -58,7 +42,7 @@ function InspectorPanel({ record, response = false, actions }: { record: Capture
   ];
   const pairs = tab === "overview" ? overview : tab === "params" ? parameters : tab === "cookies" ? cookies : headers;
   const parsed = useMemo(() => { try { return { valid: true as const, value: JSON.parse(body) as unknown }; } catch { return { valid: false as const }; } }, [body]);
-  const nodes = useMemo(() => parsed.valid ? treeNodes(parsed.value) : [], [parsed]);
+  const nodes = useMemo(() => parsed.valid ? jsonTreeNodes(parsed.value) : [], [parsed]);
   const raw = `${response ? `${summary.protocol} ${summary.status ?? ""}` : `${summary.method} ${summary.url} ${record.requestProtocol}`}\r\n${headersText(headers)}\r\n\r\n${body}`;
   const text = tab === "raw" ? raw : mode === "json" && parsed.valid ? JSON.stringify(parsed.value, null, 2) : body;
   const isText = tab === "raw" || tab === "body";

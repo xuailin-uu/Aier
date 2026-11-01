@@ -1,0 +1,564 @@
+use std::{
+    collections::HashSet,
+    net::ToSocketAddrs,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
+use base64::Engine;
+use reqwest::{
+    Url,
+    header::{HeaderMap, HeaderName, HeaderValue},
+};
+
+use super::{
+    configuration::*,
+    domain::error,
+    http_domain::*,
+    http_service::RunContext,
+    protocol::{CollectionHttpMethod, validate_target},
+};
+use crate::{
+    error::{AppErrorDto, AppResult},
+    infrastructure::api_collection_repository::ApiCollectionRepository,
+};
+
+pub(super) struct PreparedHttp {
+    pub url: Url,
+    pub headers: HeaderMap,
+    pub redactor: Option<AhoCorasick>,
+}
+pub(super) struct ReceivedHttp {
+    pub status: u16,
+    pub protocol: String,
+    pub headers: Vec<CollectionHttpHeader>,
+    pub body: String,
+    pub encoding: CollectionHttpBodyEncoding,
+    pub truncated: bool,
+    pub redacted: bool,
+    pub note: Option<String>,
+}
+
+fn cancelled() -> AppErrorDto {
+    error("request_cancelled", "请求已取消")
+}
+
+fn source_depth(
+    configuration: &ResolvedCollectionConfiguration,
+    source: &CollectionConfigSource,
+) -> usize {
+    configuration
+        .revisions
+        .iter()
+        .position(|item| item.node_id == source.node_id)
+        .unwrap_or(0)
+}
+
+/// Manual values at the same or a nearer scope override generated authorization.
+fn use_authorization(
+    configuration: &ResolvedCollectionConfiguration,
+    key: &str,
+    header: bool,
+) -> bool {
+    let Some(auth_source) = &configuration.authorization_source else {
+        return false;
+    };
+    let depth = source_depth(configuration, auth_source);
+    let rows = if header {
+        &configuration.headers
+    } else {
+        &configuration.parameters
+    };
+    !rows.iter().any(|row| {
+        (if header {
+            row.key.eq_ignore_ascii_case(key)
+        } else {
+            row.key == key
+        }) && source_depth(configuration, &row.source) >= depth
+    })
+}
+
+pub(super) async fn prepare(
+    repo: &ApiCollectionRepository,
+    request: &StartCollectionHttpRequest,
+    context: &Arc<RunContext>,
+) -> AppResult<PreparedHttp> {
+    let mut url = validate_target(&request.url, false)?;
+    let configuration = repo
+        .resolve_http_snapshot(PreviewCollectionConfigurationRequest {
+            node_id: request.node_id.clone(),
+            expected_revision: request.expected_revision,
+            configuration: request.configuration.clone(),
+        })
+        .await?;
+    if context.cancel.is_cancelled() {
+        return Err(cancelled());
+    }
+    if !configuration.scripts.is_empty() {
+        return Err(error(
+            "script_runtime_unavailable",
+            "已启用 Python 脚本，请等待脚本运行环境就绪后发送",
+        ));
+    }
+    let mut sensitive = HashSet::<String>::new();
+    let url_pairs: Vec<_> = url
+        .query_pairs()
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    let url_keys: HashSet<_> = url_pairs.iter().map(|(key, _)| key.as_str()).collect();
+    let local_keys: HashSet<_> = configuration
+        .parameters
+        .iter()
+        .filter(|row| row.source.node_id == request.node_id)
+        .map(|row| row.key.as_str())
+        .collect();
+    let mut parameters: Vec<(String, String, bool)> = configuration
+        .parameters
+        .iter()
+        .filter(|row| row.source.node_id != request.node_id && !url_keys.contains(row.key.as_str()))
+        .map(|row| (row.key.clone(), row.value.clone(), row.secret))
+        .collect();
+    parameters.extend(
+        url_pairs
+            .iter()
+            .filter(|(key, _)| !local_keys.contains(key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone(), sensitive_key(key))),
+    );
+    parameters.extend(
+        configuration
+            .parameters
+            .iter()
+            .filter(|row| row.source.node_id == request.node_id)
+            .map(|row| (row.key.clone(), row.value.clone(), row.secret)),
+    );
+    let auth = &configuration.authorization;
+    let auth_key = if auth.kind == CollectionAuthType::ApiKey {
+        auth.key_name.as_str()
+    } else {
+        "authorization"
+    };
+    let auth_header = auth.kind != CollectionAuthType::ApiKey
+        || auth.location == CollectionApiKeyLocation::Header;
+    let url_auth_override = !auth_header && url_pairs.iter().any(|(key, _)| key == auth_key);
+    let apply_auth = !url_auth_override
+        && !matches!(
+            auth.kind,
+            CollectionAuthType::None | CollectionAuthType::Inherit
+        )
+        && use_authorization(&configuration, auth_key, auth_header);
+    let mut headers = HeaderMap::new();
+    for row in &configuration.headers {
+        if matches!(
+            row.key.to_ascii_lowercase().as_str(),
+            "host"
+                | "content-length"
+                | "transfer-encoding"
+                | "proxy-authorization"
+                | "proxy-connection"
+                | "upgrade"
+        ) {
+            return Err(error(
+                "managed_header",
+                "Host、长度和代理/升级字段由发送端维护",
+            ));
+        }
+        if apply_auth && auth_header && row.key.eq_ignore_ascii_case(auth_key) {
+            continue;
+        }
+        let name = HeaderName::from_bytes(row.key.as_bytes())
+            .map_err(|_| error("invalid_header", "请求头名称无效"))?;
+        let mut value = HeaderValue::from_str(&row.value)
+            .map_err(|_| error("invalid_header", "请求头值无效"))?;
+        value.set_sensitive(row.secret || sensitive_key(&row.key));
+        if value.is_sensitive() && !row.value.is_empty() {
+            sensitive.insert(row.value.clone());
+        }
+        headers.append(name, value);
+    }
+    if apply_auth {
+        let value = auth
+            .secret
+            .as_deref()
+            .ok_or_else(|| error("authorization_incomplete", "请先填写授权凭据"))?;
+        if value.is_empty() && auth.kind != CollectionAuthType::Basic {
+            return Err(error("authorization_incomplete", "授权值不能为空"));
+        }
+        if !value.is_empty() {
+            sensitive.insert(value.to_owned());
+        }
+        let value = match auth.kind {
+            CollectionAuthType::Basic => {
+                let encoded = base64::engine::general_purpose::STANDARD
+                    .encode(format!("{}:{value}", auth.username));
+                sensitive.insert(encoded.clone());
+                format!("Basic {encoded}")
+            }
+            CollectionAuthType::Bearer => format!("Bearer {value}"),
+            CollectionAuthType::ApiKey => {
+                if auth.key_name.is_empty() {
+                    return Err(error("authorization_incomplete", "请填写 API Key 名称"));
+                }
+                value.to_owned()
+            }
+            _ => return Err(error("invalid_auth", "授权配置无效")),
+        };
+        if auth_header {
+            let name = HeaderName::from_bytes(auth_key.as_bytes())
+                .map_err(|_| error("invalid_header", "授权请求头名称无效"))?;
+            let mut header = HeaderValue::from_str(&value)
+                .map_err(|_| error("invalid_header", "授权请求头值无效"))?;
+            header.set_sensitive(true);
+            headers.insert(name, header);
+            sensitive.insert(value);
+        } else {
+            parameters.retain(|(key, _, _)| key != auth_key);
+            parameters.push((auth.key_name.clone(), value, true));
+        }
+    }
+    if parameters.len() > MAX_EFFECTIVE_ROWS {
+        return Err(error(
+            "effective_row_limit",
+            "URL 与继承参数合计超过 512 项",
+        ));
+    }
+    if request.method == CollectionHttpMethod::Connect && !parameters.is_empty() {
+        return Err(error(
+            "connect_parameters",
+            "CONNECT 只发送主机和端口，不支持查询参数",
+        ));
+    }
+    if request.method == CollectionHttpMethod::Connect {
+        // CONNECT has no path; normalize it before hyper's warning can log user input.
+        url.set_path("/");
+    }
+    url.set_query(None);
+    if !parameters.is_empty() {
+        url.query_pairs_mut()
+            .extend_pairs(parameters.iter().map(|(key, value, _)| (key, value)));
+        // The default empty-value policy omits '='; P6 exposes the corresponding setting.
+        let query = url
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .map(|pair| pair.strip_suffix('=').unwrap_or(pair))
+            .collect::<Vec<_>>()
+            .join("&");
+        for ((_, value, secret), pair) in parameters.iter().zip(query.split('&')) {
+            if *secret && !value.is_empty() {
+                sensitive.insert(value.clone());
+                if let Some((_, encoded)) = pair.split_once('=') {
+                    sensitive.insert(encoded.to_owned());
+                }
+            }
+        }
+        url.set_query(Some(&query));
+    }
+    if url.as_str().len() > 32 * 1024 {
+        return Err(error("url_limit", "拼接后的请求地址超过 32 KiB 上限"));
+    }
+    if headers.get_all("authorization").iter().count() > 1 {
+        return Err(error("invalid_header", "Authorization 请求头只能有一项"));
+    }
+    if request.method == CollectionHttpMethod::Trace
+        && headers
+            .iter()
+            .any(|(name, value)| value.is_sensitive() || sensitive_key(name.as_str()))
+    {
+        return Err(error(
+            "trace_credentials",
+            "TRACE 不允许携带授权或 Cookie 等敏感请求头",
+        ));
+    }
+    let bytes: usize = headers
+        .iter()
+        .map(|(key, value)| key.as_str().len() + value.as_bytes().len())
+        .sum();
+    if headers.len() > MAX_HTTP_HEADERS || bytes > MAX_HTTP_HEADER_BYTES {
+        return Err(error("header_limit", "有效请求头超过 128 项或 32 KiB 上限"));
+    }
+    let redactor = context
+        .blocking(move || {
+            if sensitive.is_empty() {
+                return Ok(None);
+            }
+            if sensitive.len() > 1200
+                || sensitive.iter().map(String::len).sum::<usize>() > 128 * 1024
+            {
+                return Err(error("redaction_limit", "敏感值匹配数据超过上限"));
+            }
+            // JSON APIs commonly echo escaped strings instead of literal credential bytes.
+            let escaped: Vec<_> = sensitive
+                .iter()
+                .filter_map(|value| {
+                    let json = serde_json::to_string(value).ok()?;
+                    let encoded = &json[1..json.len() - 1];
+                    (encoded != value).then(|| encoded.to_owned())
+                })
+                .collect();
+            sensitive.extend(escaped);
+            if sensitive.len() > 1200
+                || sensitive.iter().map(String::len).sum::<usize>() > 128 * 1024
+            {
+                return Err(error("redaction_limit", "敏感值匹配数据超过上限"));
+            }
+            let matcher = AhoCorasick::builder()
+                .kind(Some(AhoCorasickKind::NoncontiguousNFA))
+                .match_kind(MatchKind::LeftmostLongest)
+                .build(sensitive)
+                .map_err(|_| error("redaction_failed", "无法准备响应敏感值隐藏"))?;
+            if matcher.memory_usage() > 8 * 1024 * 1024 {
+                return Err(error("redaction_limit", "敏感值匹配器超过 8 MiB 上限"));
+            }
+            Ok(Some(matcher))
+        })
+        .await?;
+    Ok(PreparedHttp {
+        url,
+        headers,
+        redactor,
+    })
+}
+
+struct BudgetedDns {
+    context: Arc<RunContext>,
+}
+impl reqwest::dns::Resolve for BudgetedDns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let context = self.context.clone();
+        Box::pin(async move {
+            let host = name.as_str().to_owned();
+            let addresses = context
+                .blocking(move || {
+                    (host.as_str(), 0)
+                        .to_socket_addrs()
+                        .map(|addresses| addresses.take(32).collect::<Vec<_>>())
+                        .map_err(|_| error("dns_failed", "无法解析目标主机"))
+                })
+                .await
+                .map_err(|cause| Box::new(cause) as Box<dyn std::error::Error + Send + Sync>)?;
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn network_error(cause: reqwest::Error) -> AppErrorDto {
+    // reqwest errors can contain credential-bearing URLs: never log or expose them.
+    if cause.is_timeout() {
+        error("request_timeout", "请求超过时间限制").retryable()
+    } else if cause.is_connect() {
+        error("connection_failed", "无法连接目标服务器").retryable()
+    } else {
+        error("request_failed", "请求发送或响应读取失败").retryable()
+    }
+}
+
+fn redact(bytes: &[u8], matcher: Option<&AhoCorasick>, limit: usize) -> (Vec<u8>, bool, bool) {
+    let mut result = Vec::with_capacity(bytes.len().min(limit));
+    let mut offset = 0;
+    let mut masked = false;
+    let mut truncated = false;
+    if let Some(matcher) = matcher {
+        for found in matcher.find_iter(bytes) {
+            for chunk in [&bytes[offset..found.start()], b"<redacted>".as_slice()] {
+                let available = limit.saturating_sub(result.len());
+                result.extend_from_slice(&chunk[..chunk.len().min(available)]);
+                if available < chunk.len() {
+                    truncated = true;
+                    break;
+                }
+            }
+            masked = true;
+            offset = found.end();
+            if truncated {
+                break;
+            }
+        }
+    }
+    if !truncated {
+        let tail = &bytes[offset..];
+        let available = limit.saturating_sub(result.len());
+        result.extend_from_slice(&tail[..tail.len().min(available)]);
+        truncated = tail.len() > available;
+    }
+    (result, masked, truncated)
+}
+
+pub(super) async fn execute(
+    request: &StartCollectionHttpRequest,
+    prepared: PreparedHttp,
+    context: &Arc<RunContext>,
+) -> AppResult<ReceivedHttp> {
+    let PreparedHttp {
+        url,
+        headers: request_headers,
+        redactor,
+    } = prepared;
+    let resolver = Arc::new(BudgetedDns {
+        context: context.clone(),
+    });
+    let timeout = context.timeout;
+    let preview_limit =
+        MAX_HTTP_PREVIEW_BYTES + redactor.as_ref().map_or(0, AhoCorasick::max_pattern_len);
+    let client = context
+        .blocking(move || {
+            reqwest::Client::builder()
+                .no_proxy()
+                .http1_only()
+                .dns_resolver(resolver)
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .connect_timeout(Duration::from_secs(10).min(timeout))
+                .timeout(timeout)
+                .pool_max_idle_per_host(0)
+                .pool_idle_timeout(Duration::from_secs(15))
+                .build()
+                .map_err(|_| error("client_failed", "无法初始化请求客户端"))
+        })
+        .await?;
+    if context.cancel.is_cancelled() {
+        return Err(cancelled());
+    }
+    context.update(|meta| meta.state = CollectionHttpState::Sending);
+    let network = async {
+        let mut response = client
+            .request(request.method.wire_method(), url)
+            .headers(request_headers)
+            .send()
+            .await
+            .map_err(network_error)?;
+        let status = response.status().as_u16();
+        let protocol = format!("{:?}", response.version());
+        let bytes: usize = response
+            .headers()
+            .iter()
+            .map(|(key, value)| key.as_str().len() + value.as_bytes().len())
+            .sum();
+        if response.headers().len() > MAX_HTTP_HEADERS || bytes > MAX_HTTP_HEADER_BYTES {
+            return Err(error(
+                "response_header_limit",
+                "响应头超过 128 项或 32 KiB 上限",
+            ));
+        }
+        let headers: Vec<_> = response
+            .headers()
+            .iter()
+            .map(|(name, value)| CollectionHttpHeader {
+                name: name.as_str().into(),
+                value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            })
+            .collect();
+        context.update(|meta| {
+            meta.state = CollectionHttpState::Receiving;
+            meta.status = Some(status);
+            meta.protocol = Some(protocol.clone());
+        });
+        let mut preview = Vec::new();
+        let mut total = 0usize;
+        let mut last_notice = Instant::now();
+        if request.method != CollectionHttpMethod::Connect {
+            while let Some(chunk) = response.chunk().await.map_err(network_error)? {
+                total = total
+                    .checked_add(chunk.len())
+                    .ok_or_else(|| error("response_limit", "响应大小超过上限"))?;
+                if total > MAX_HTTP_READ_BYTES {
+                    return Err(error("response_limit", "响应超过 16 MiB 读取上限"));
+                }
+                let count = chunk.len().min(preview_limit.saturating_sub(preview.len()));
+                preview.extend_from_slice(&chunk[..count]);
+                if last_notice.elapsed() >= Duration::from_millis(100) {
+                    context.update(|meta| meta.received_bytes = total as u32);
+                    last_notice = Instant::now();
+                }
+            }
+        }
+        drop(response);
+        context.update(|meta| meta.received_bytes = total as u32);
+        Ok((status, protocol, headers, preview, total))
+    };
+    let remaining = context.timeout.saturating_sub(context.started.elapsed());
+    let result = tokio::select! {biased;_ = context.cancel.cancelled()=>Err(cancelled()),result=tokio::time::timeout(remaining,network)=>result.unwrap_or_else(|_|Err(error("request_timeout","请求超过时间限制").retryable())),};
+    drop(client);
+    let (status, protocol, headers, preview, total) = result?;
+    let connect = request.method == CollectionHttpMethod::Connect;
+    context
+        .blocking(move || {
+            let controls = |text: &str| {
+                text.chars()
+                    .any(|value| value.is_control() && !matches!(value, '\n' | '\r' | '\t'))
+            };
+            let binary = headers.iter().any(|header| {
+                header.name.eq_ignore_ascii_case("content-type")
+                    && (header.value.starts_with("image/")
+                        || header.value.starts_with("audio/")
+                        || header.value.starts_with("video/")
+                        || header.value.starts_with("application/octet-stream"))
+            }) || match std::str::from_utf8(&preview) {
+                Ok(text) => controls(text),
+                Err(cause) => {
+                    cause.error_len().is_some()
+                        || std::str::from_utf8(&preview[..cause.valid_up_to()]).is_ok_and(controls)
+                }
+            };
+            let limit = if binary {
+                MAX_HTTP_PREVIEW_BYTES / 2
+            } else {
+                MAX_HTTP_PREVIEW_BYTES
+            };
+            let (mut public, mut redacted, more) = redact(&preview, redactor.as_ref(), limit);
+            let body = if binary {
+                {
+                    let digits = b"0123456789ABCDEF";
+                    let mut text = String::with_capacity(public.len() * 2);
+                    for value in &public {
+                        text.push(digits[usize::from(value >> 4)] as char);
+                        text.push(digits[usize::from(value & 15)] as char);
+                    }
+                    text
+                }
+            } else {
+                loop {
+                    match std::str::from_utf8(&public) {
+                        Ok(text) => break text.to_owned(),
+                        Err(cause) if cause.error_len().is_none() => {
+                            public.truncate(cause.valid_up_to());
+                        }
+                        Err(_) => return Err(error("response_encoding", "响应文本编码无效")),
+                    }
+                }
+            };
+            let headers = headers
+                .into_iter()
+                .map(|mut header| {
+                    if sensitive_key(&header.name) {
+                        header.value = "<redacted>".into();
+                        redacted = true;
+                    } else {
+                        let (bytes, masked, _) = redact(
+                            header.value.as_bytes(),
+                            redactor.as_ref(),
+                            MAX_HTTP_HEADER_BYTES,
+                        );
+                        header.value = String::from_utf8_lossy(&bytes).into_owned();
+                        redacted |= masked;
+                    }
+                    header
+                })
+                .collect();
+            Ok(ReceivedHttp {
+                status,
+                protocol,
+                headers,
+                body,
+                encoding: if binary {
+                    CollectionHttpBodyEncoding::Hex
+                } else {
+                    CollectionHttpBodyEncoding::Text
+                },
+                truncated: total > preview.len() || more,
+                redacted,
+                note: connect.then(|| "CONNECT 握手完成，连接已关闭。".into()),
+            })
+        })
+        .await
+}

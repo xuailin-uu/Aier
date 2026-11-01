@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-subscribe-api-collection-requests"
+description = "Enables the subscribe_api_collection_requests command without any pre-configured scope."
+commands.allow = ["subscribe_api_collection_requests"]
+
+[[permission]]
+identifier = "deny-subscribe-api-collection-requests"
+description = "Denies the subscribe_api_collection_requests command without any pre-configured scope."
+commands.deny = ["subscribe_api_collection_requests"]
