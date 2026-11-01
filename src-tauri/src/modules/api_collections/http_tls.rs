@@ -8,9 +8,17 @@ pub(super) async fn configuration(
     protocol: CollectionProtocol,
 ) -> AppResult<Arc<rustls::ClientConfig>> {
     #[cfg(test)]
-    let roots = context.test_roots.clone();
+    let mut roots = context.test_roots.clone();
     #[cfg(not(test))]
-    let roots = Vec::<rustls::pki_types::CertificateDer<'static>>::new();
+    let mut roots = Vec::<rustls::pki_types::CertificateDer<'static>>::new();
+    if let Some(ca) = context
+        .route
+        .lock()
+        .as_ref()
+        .and_then(|route| route.ca.clone())
+    {
+        roots.push(ca);
+    }
     context
         .blocking(move || {
             let provider = Arc::new(rustls::crypto::ring::default_provider());

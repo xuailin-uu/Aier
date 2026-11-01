@@ -37,6 +37,7 @@ pub struct CaptureHeader {
 #[derive(Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureSummary {
+    pub collection_source: Option<CollectionCaptureSource>,
     pub id: u32,
     pub method: String,
     pub url: String,
@@ -112,4 +113,12 @@ pub struct CaptureReplayOptions {
     pub times: u16,
     pub delay_ms: u32,
     pub interval_ms: u32,
+}
+
+/// Only the backend can attach a source, through the registered local socket.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionCaptureSource {
+    pub execution_id: String,
+    pub node_id: String,
 }

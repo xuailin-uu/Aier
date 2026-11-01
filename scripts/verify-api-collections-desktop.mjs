@@ -555,6 +555,127 @@ async function protocolRequests(requestId) {
   }
 }
 
+async function captureFollowing(requestId, folder) {
+  const connections = new Set(), wire = [];
+  const listeners = [];
+  const serve = (request, response) => {
+    assert.ok(wire.length < 32);
+    const chunks = []; let size = 0;
+    request.on('data', bytes => { size += bytes.length; assert.ok(size <= 65536); chunks.push(bytes); });
+    request.on('end', () => {
+      wire.push({ method: request.method, url: request.url, headers: request.headers, body: Buffer.concat(chunks).toString() });
+      if (request.url === '/stall') return;
+      response.setHeader('Content-Type', 'application/json'); response.setHeader('Connection', 'close');
+      response.end(JSON.stringify(wire.at(-1)));
+    });
+  };
+  async function listen(server) {
+    server.on('connection', socket => { socket.on('error', () => {}); connections.add(socket); socket.on('close', () => connections.delete(socket)); });
+    server.on('secureConnection', socket => socket.on('error', () => {})); server.on('tlsClientError', () => {});
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+    listeners.push(server); return server.address().port;
+  }
+  const httpPort = await listen(createServer(serve));
+  const tlsPort = await listen(createHttpsServer({ key: readFileSync(join(folder, 'server-key.pem')), cert: readFileSync(join(folder, 'server.pem')) }, serve));
+  const probe = createServer(); await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
+  const capturePort = probe.address().port; await new Promise(resolve => probe.close(resolve));
+  const certificateBefore = await command('getCaptureCertificate', []);
+  const trustedUpstream = process.argv[5] === "trusted-upstream";
+  const tlsStatus = trustedUpstream ? 200 : 502;
+  let started = false;
+  async function until(check) { const deadline = Date.now() + 8000; while (!(await check())) { assert.ok(Date.now() < deadline); await delay(40); } }
+  async function send(url, status = 200) {
+    const before = wire.length, records = await command('listApiCaptures', []);
+    await text('.collection-url-label input', url); await click('[aria-label="发送请求"]');
+    if (status === 200) await until(() => wire.length > before);
+    await wait(`document.querySelector('.collection-response-summary strong')?.textContent===${literal(String(status))}&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);
+    await until(async () => (await command('listApiCaptures', [])).length > records.length);
+    return (await command('listApiCaptures', [])).at(-1);
+  }
+  try {
+    await openRecord(requestId); await choose('[aria-label="请求方法"]', 'GET');
+    if (await evaluate(`document.querySelector('[aria-label="跟随调试"]').getAttribute('aria-pressed')==='true'`)) await click('[aria-label="跟随调试"]');
+    await configTab('设置'); await choose('[aria-label="协议"]', '自动');
+    if (!(await evaluate(`document.querySelector('[aria-label="SSL 证书校验"]').checked`))) await click('[aria-label="SSL 证书校验"]');
+    const previousRecords = await command('listApiCaptures', []);
+    assert.ok(previousRecords.every(record => record.collectionSource?.nodeId === requestId), 'fixture cleanup only touches this fixture request');
+    await command('clearApiCapture', []);
+    assert.ok(await evaluate(`document.querySelector('[aria-label="跟随调试"]').disabled`)); pass('following is disabled with an explanation before capture starts');
+    await command('startApiCapture', [{ ip: '127.0.0.1', port: capturePort, systemProxy: false }]); started = true;
+    await wait(`!document.querySelector('[aria-label="跟随调试"]').disabled`);
+    await click('[aria-label="跟随调试"]'); assert.equal(await evaluate(`document.querySelector('[aria-label="跟随调试"]').getAttribute('aria-pressed')`), 'true');
+    const originalTheme = await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().theme)()`);
+    try {
+      for (const theme of ['light', 'dark', 'system']) {
+        await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(theme)}))()`);
+        await point('[aria-label="跟随调试"]'); await delay(200); await point('[aria-label="跟随调试"]', 'mousePressed'); await delay(150);
+        assert.ok(await evaluate(`{const e=document.querySelector('[aria-label="跟随调试"]'),p=document.createElement('span');p.style.background='var(--split-pane-item-selected)';p.style.color='var(--primary)';e.append(p);const a=getComputedStyle(e),b=getComputedStyle(p),ok=a.backgroundColor===b.backgroundColor&&a.color===b.color;p.remove();ok;}`));
+        // Release outside the control so the visual active check does not toggle it.
+        await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 1, y: 1, button: 'left', clickCount: 1 });
+        await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', windowsVirtualKeyCode: 9 });
+        await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', windowsVirtualKeyCode: 9 });
+        await evaluate(`document.querySelector('[aria-label="跟随调试"]').focus()`);
+        assert.ok(await evaluate(`{const e=document.querySelector('[aria-label="跟随调试"]');e.matches(':focus-visible')&&parseFloat(getComputedStyle(e).outlineWidth)>0;}`));
+        pass(`${theme} follow toggle keeps selected colors through hover/active and exposes keyboard focus`);
+      }
+    } finally { await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 1, y: 1, button: 'left', clickCount: 1 }); await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(originalTheme)}))()`); }
+    const record = await send(`http://127.0.0.1:${httpPort}/echo`);
+    assert.equal(record.collectionSource.nodeId, requestId); assert.equal(record.protocol, 'HTTP/1.1');
+    assert.ok(!JSON.stringify(wire.at(-1)).includes(record.collectionSource.executionId)); pass('HTTP follows the existing capture listener and correlates the execution without a wire marker');
+    await command('pauseApiCapture', [true]); await wait(`document.querySelector('[aria-label="发送请求"]').disabled`);
+    assert.match(await evaluate(`document.querySelector('[aria-label="发送请求"]').title`), /暂停/); pass('paused capture blocks new followed requests with a reason');
+    await click('[aria-label="跟随调试"]'); const count = (await command('listApiCaptures', [])).length;
+    await text('.collection-url-label input', `http://127.0.0.1:${httpPort}/off`); const beforeOff = wire.length;
+    await click('[aria-label="发送请求"]'); await until(() => wire.length > beforeOff);
+    await wait(`!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);
+    assert.equal((await command('listApiCaptures', [])).length, count); pass('turning follow off bypasses the paused application capture listener');
+    await command('pauseApiCapture', [false]);
+    await configTab('设置');
+    for (const label of ['HTTP/2', 'HTTP/3']) { await choose('[aria-label="协议"]', label); assert.ok(await evaluate(`document.querySelector('[aria-label="跟随调试"]').disabled`)); }
+    pass('forced HTTP/2 and HTTP/3 disable following without changing the selected protocol');
+    await choose('[aria-label="协议"]', '自动'); await click('[aria-label="跟随调试"]');
+    await click('[aria-label="协议"]'); await wait(`document.querySelectorAll('[role=option]').length===4`);
+    assert.ok(await evaluate(`[...document.querySelectorAll('[role=option]')].filter(e=>['HTTP/2','HTTP/3'].includes(e.textContent)).every(e=>e.getAttribute('aria-disabled')==='true')`));
+    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', windowsVirtualKeyCode: 27 });
+    await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', windowsVirtualKeyCode: 27 }); pass('active following explains and disables incompatible protocol options');
+    const strictRecord = await send(`https://localhost:${tlsPort}/strict`, tlsStatus);
+    if (trustedUpstream) assert.equal(strictRecord.serverAddress, "127.0.0.1:8888");
+    pass(trustedUpstream ? "HTTPS following preserves the existing trusted local upstream; direct TLS rejection is covered by isolated Rust tests" : "HTTPS following keeps upstream certificate validation enabled");
+    await click('[aria-label="SSL 证书校验"]');
+    const tlsRecord = await send(`https://localhost:${tlsPort}/unchecked`);
+    assert.equal(tlsRecord.collectionSource.nodeId, requestId); pass('HTTPS follows with a privately trusted local CA and no system trust installation');
+    await click('[aria-label="SSL 证书校验"]'); await send(`https://localhost:${tlsPort}/strict-again`, tlsStatus); pass(trustedUpstream ? 'SSL validation returns to enabled and HTTPS continues through the preserved upstream' : 'disabling upstream SSL validation is scoped to the request');
+    await configTab('授权'); await choose('[aria-label="授权类型"]', 'Bearer Token');
+    await click('.collection-authorization .collection-secret-value'); await enterSecret('native-follow-private-token');
+    const protectedRecord = await send(`http://127.0.0.1:${httpPort}/protected`);
+    assert.equal(wire.at(-1).headers.authorization, 'Bearer native-follow-private-token');
+    const detail = await command('getApiCapture', [protectedRecord.id]);
+    assert.ok(!JSON.stringify(detail).includes('native-follow-private-token'));
+    assert.ok(!(await command('exportApiCaptureCurl', [[protectedRecord.id]])).includes('native-follow-private-token')); pass('capture details and cURL export mask protected collection credentials while the server receives them');
+    await choose('[aria-label="授权类型"]', '无');
+    await text('.collection-url-label input', `http://127.0.0.1:${httpPort}/stall`); const beforeStall = wire.length;
+    await click('[aria-label="发送请求"]'); await until(() => wire.length > beforeStall);
+    await command('stopApiCapture', []); started = false;
+    await wait(`!!document.querySelector('[aria-label="发送请求"]:disabled')&&document.querySelector('.collection-http-response')?.textContent.includes('调试捕获已停止')`); pass('stopping capture terminates the in-flight followed request');
+    await click('[aria-label="跟随调试"]'); await saveConfig();
+    const certificateAfter = await command('getCaptureCertificate', []); assert.equal(certificateAfter.installed, certificateBefore.installed);
+    await click('.capture-navigation > button:first-of-type');
+    await wait(`!!document.querySelector('[data-capture-id="${protectedRecord.id}"]')`);
+    assert.ok(await evaluate(`document.querySelector('[data-capture-id="${protectedRecord.id}"]').textContent.includes('集合 · 跟随调试')`));
+    await evaluate(`document.querySelector('[data-capture-id="${protectedRecord.id}"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`);
+    await wait(`document.querySelector('.capture-inspector')?.textContent.includes(${literal(protectedRecord.collectionSource.executionId)})&&document.querySelector('.capture-inspector')?.textContent.includes(${literal(requestId)})`);
+    assert.ok(!(await evaluate(`document.querySelector('.capture-inspector').textContent`)).includes('native-follow-private-token'));
+    pass('the real debug table identifies the followed request and its inspector shows both source IDs without credentials');
+    await click('[aria-label="关闭捕获详情"]'); await click('.capture-collection'); await wait(`!!document.querySelector('.api-collections')?.getBoundingClientRect().width`);
+    await command('clearApiCapture', []); pass('capture remains a single listener and does not change system certificate trust');
+    console.log(JSON.stringify({ passed, failed: 0, ports: [httpPort, tlsPort, capturePort], connections: connections.size }));
+  } finally {
+    if (started) await command('stopApiCapture', []);
+    for (const socket of connections) socket.destroy();
+    for (const server of listeners) await new Promise(resolve => server.close(resolve));
+  }
+}
+
 try {
   if (process.argv[2] !== "shutdown") await navigate();
   if (process.argv[2] === "cleanup") {
@@ -577,6 +698,8 @@ try {
       while(Date.now()<deadline){exited=await new Promise((resolve,reject)=>{const probe=spawn('powershell.exe',['-NoProfile','-Command',`if(Get-Process -Id ${applicationPid} -ErrorAction SilentlyContinue){exit 1}else{exit 0}`],{windowsHide:true,stdio:'ignore'});const timer=setTimeout(()=>{probe.kill();reject(new Error('Owned process-exit probe timed out'));},2000);probe.on('error',error=>{clearTimeout(timer);reject(error);});probe.on('exit',code=>{clearTimeout(timer);resolve(code===0);});});if(exited)break;await delay(100);}
       assert.ok(exited,'the owned native process exits after its window closes');pass('the native application process actually exits after normal shutdown');
     }
+  } else if (process.argv[2] === "capture") {
+    await captureFollowing(process.argv[3], process.argv[4]);
   } else if (process.argv[2] === "http") {
     await httpRequests(process.argv[3]);
   } else if (process.argv[2] === "protocol-restore") {

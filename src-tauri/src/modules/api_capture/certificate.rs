@@ -114,13 +114,17 @@ impl Authority {
         let cert = params
             .signed_by(&key, &self.issuer)
             .map_err(|_| failure())?;
-        let mut config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![cert.der().clone(), CertificateDer::from(self.der.clone())],
-                PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-            )
-            .map_err(|_| failure())?;
+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|_| failure())?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone(), CertificateDer::from(self.der.clone())],
+            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .map_err(|_| failure())?;
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(Arc::new(config))
     }

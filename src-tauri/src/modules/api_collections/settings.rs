@@ -6,6 +6,8 @@ use specta::Type;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CollectionRequestSettings {
     pub protocol: CollectionProtocol,
+    #[serde(default)]
+    pub follow_debug: bool,
     pub save_history: bool,
     pub use_cookies: bool,
     pub request_id: bool,
@@ -17,6 +19,7 @@ impl Default for CollectionRequestSettings {
     fn default() -> Self {
         Self {
             protocol: CollectionProtocol::Auto,
+            follow_debug: false,
             save_history: true,
             use_cookies: true,
             request_id: true,

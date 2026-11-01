@@ -840,6 +840,7 @@ export type CaptureStatus = {
 };
 
 export type CaptureSummary = {
+	collectionSource: CollectionCaptureSource | null,
 	id: number,
 	method: string,
 	url: string,
@@ -1074,6 +1075,12 @@ export type CollectionBodyText = {
 	xml: string,
 };
 
+/**  Only the backend can attach a source, through the registered local socket. */
+export type CollectionCaptureSource = {
+	executionId: string,
+	nodeId: string,
+};
+
 export type CollectionConfigSource = {
 	nodeId: string,
 	name: string,
@@ -1247,6 +1254,7 @@ export type CollectionRequestBody = {
 
 export type CollectionRequestSettings = {
 	protocol: CollectionProtocol,
+	followDebug?: boolean,
 	saveHistory: boolean,
 	useCookies: boolean,
 	requestId: boolean,

@@ -66,16 +66,27 @@ impl Drop for Exchange {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ClientFactory {
+    verify_ssl: bool,
     upstream: Upstream,
     #[cfg(test)]
     roots: Vec<reqwest::Certificate>,
 }
+impl Default for ClientFactory {
+    fn default() -> Self {
+        Self::new(Upstream::default())
+    }
+}
 impl ClientFactory {
+    pub(super) fn verification(mut self, verify: bool) -> Self {
+        self.verify_ssl = verify;
+        self
+    }
     pub fn new(upstream: Upstream) -> Self {
         Self {
             upstream,
+            verify_ssl: true,
             #[cfg(test)]
             roots: Vec::new(),
         }
@@ -89,6 +100,7 @@ impl ClientFactory {
         let mut builder = self
             .upstream
             .configure(reqwest::Client::builder().no_proxy())
+            .danger_accept_invalid_certs(!self.verify_ssl)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))

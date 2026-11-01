@@ -116,7 +116,7 @@ impl CaptureService {
         self.inner.changed.notify_one();
         Ok(())
     }
-    fn request_copies(&self, ids: &[u32]) -> AppResult<Vec<RequestCopy>> {
+    fn request_copies(&self, ids: &[u32], public: bool) -> AppResult<Vec<RequestCopy>> {
         let wanted = ids_set(ids)?;
         let store = self.inner.store.lock();
         let mut result = Vec::with_capacity(wanted.len());
@@ -147,8 +147,18 @@ impl CaptureService {
                     "仅支持已完成且请求正文完整的普通 HTTP/HTTPS 记录",
                 ));
             }
-            let hop_names: HashSet<String> = record
-                .data
+            if !public && (record.protected || record.redactor.is_some()) {
+                return Err(error(
+                    "collection_replay_required",
+                    "此记录来自含受保护配置的集合接口，请在集合中重新发送",
+                ));
+            }
+            let data = if public {
+                record.snapshot()
+            } else {
+                record.data.clone()
+            };
+            let hop_names: HashSet<String> = data
                 .request_headers
                 .iter()
                 .filter(|header| header.name.eq_ignore_ascii_case("connection"))
@@ -160,7 +170,7 @@ impl CaptureService {
                 })
                 .collect();
             let mut headers = reqwest::header::HeaderMap::new();
-            for header in &record.data.request_headers {
+            for header in &data.request_headers {
                 if !retained_header(&header.name)
                     || hop_names.contains(&header.name.to_ascii_lowercase())
                 {
@@ -173,11 +183,20 @@ impl CaptureService {
                 headers.append(name, value);
             }
             result.push(RequestCopy {
-                method: reqwest::Method::from_bytes(record.data.summary.method.as_bytes())
+                method: reqwest::Method::from_bytes(data.summary.method.as_bytes())
                     .map_err(|_| error("invalid_method", "请求方法无效"))?,
-                url: target(&record.data.summary.url)?,
+                url: target(&data.summary.url)?,
                 headers,
-                body: record.request.clone(),
+                body: if public && data.summary.collection_source.is_some() {
+                    crate::modules::api_collections::http_transport::redact(
+                        &record.request,
+                        record.redactor.as_deref(),
+                        super::store::MAX_PREVIEW,
+                    )
+                    .0
+                } else {
+                    record.request.clone()
+                },
             });
         }
         Ok(result)
@@ -187,7 +206,7 @@ impl CaptureService {
             .replay_gate
             .try_acquire()
             .map_err(|_| error("replay_busy", "已有导出或重发任务，请稍后再试"))?;
-        let requests = self.request_copies(&ids)?;
+        let requests = self.request_copies(&ids, true)?;
         let mut output = String::new();
         for request in requests {
             let mut command = format!(
@@ -238,7 +257,7 @@ impl CaptureService {
             .clone()
             .try_acquire_owned()
             .map_err(|_| error("replay_busy", "已有重发任务，请等待完成或停止捕获"))?;
-        let requests = self.request_copies(&ids)?;
+        let requests = self.request_copies(&ids, false)?;
         let running = self.running.lock().await;
         let run = running
             .as_ref()
@@ -384,6 +403,7 @@ mod tests {
     fn record(service: &CaptureService, url: String, body: &[u8]) -> u32 {
         let entry = service.inner.store.lock().insert(CaptureRecord {
             summary: CaptureSummary {
+                collection_source: None,
                 id: 0,
                 method: "POST".into(),
                 url,

@@ -12,6 +12,10 @@ pub struct StoredRecord {
     pub request_complete: bool,
     pub response: Vec<u8>,
     pub started: Instant,
+    pub redactor: Option<Arc<aho_corasick::AhoCorasick>>,
+    pub protected: bool,
+    pub request_stream_closed: bool,
+    pub response_stream_closed: bool,
 }
 pub type Record = Arc<Mutex<StoredRecord>>;
 pub struct CaptureStore {
@@ -42,6 +46,10 @@ impl CaptureStore {
             request_complete: false,
             response: vec![],
             started: Instant::now(),
+            redactor: None,
+            protected: false,
+            request_stream_closed: false,
+            response_stream_closed: false,
         }));
         if self.records.len() == MAX_RECORDS {
             // Favorites are a view on this bounded session, not an unbounded archive.
@@ -80,12 +88,78 @@ impl StoredRecord {
         self.data.summary.duration_ms =
             self.started.elapsed().as_millis().min(u32::MAX as u128) as u32;
     }
+    pub fn seal(&mut self) {
+        if self.request_stream_closed && self.response_stream_closed && self.redactor.is_some() {
+            let public = self.snapshot();
+            self.request = public.request_body.as_bytes().to_vec();
+            self.response = public.response_body.as_bytes().to_vec();
+            self.data = public;
+            self.protected = true;
+            // Finished records retain sanitized previews, not an 8 MiB matcher
+            // for each of the 300 ring entries. Streaming owners share it only
+            // until both request and response bodies are actually destroyed.
+            self.redactor.take();
+        }
+    }
+    pub fn summary(&self) -> CaptureSummary {
+        let mut result = self.data.summary.clone();
+        if result.collection_source.is_some() {
+            result.url = self.mask(&result.url, 8192);
+        }
+        result
+    }
+    fn mask(&self, text: &str, limit: usize) -> String {
+        String::from_utf8_lossy(
+            &crate::modules::api_collections::http_transport::redact(
+                text.as_bytes(),
+                self.redactor.as_deref(),
+                limit,
+            )
+            .0,
+        )
+        .into_owned()
+    }
     pub fn snapshot(&self) -> CaptureRecord {
         let mut result = self.data.clone();
         result.request_binary = is_binary(&self.request);
         result.response_binary = is_binary(&self.response);
         result.request_body = preview(&self.request, result.request_binary);
         result.response_body = preview(&self.response, result.response_binary);
+        if result.summary.collection_source.is_some() {
+            result.summary = self.summary();
+            for header in result
+                .request_headers
+                .iter_mut()
+                .chain(result.response_headers.iter_mut())
+            {
+                header.value = if crate::modules::api_collections::configuration::sensitive_key(
+                    &header.name,
+                ) {
+                    "***".into()
+                } else {
+                    self.mask(&header.value, MAX_PREVIEW)
+                };
+            }
+            // The retained suffix is lookahead for a secret spanning the
+            // preview boundary. Never expose a partial secret when truncated.
+            let limit = MAX_PREVIEW.saturating_sub(
+                self.redactor
+                    .as_ref()
+                    .map_or(0, |matcher| matcher.max_pattern_len()),
+            );
+            result.request_truncated |= self.request.len() > limit;
+            result.response_truncated |= self.response.len() > limit;
+            for (text, raw) in [
+                (&mut result.request_body, &self.request),
+                (&mut result.response_body, &self.response),
+            ] {
+                if !is_binary(raw) {
+                    *text = self.mask(&String::from_utf8_lossy(raw), limit);
+                } else if self.redactor.is_some() {
+                    *text = "二进制预览含受保护配置，已隐藏".into();
+                }
+            }
+        }
         result
     }
 }

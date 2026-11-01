@@ -64,21 +64,85 @@ pub(super) async fn resolve(
 async fn connect(
     url: &reqwest::Url,
     context: &Arc<RunContext>,
-    options: Options,
-) -> AppResult<(Box<dyn Transport>, Version)> {
-    let (host, addresses) = resolve(url, context).await?;
+    mut options: Options,
+    is_connect: bool,
+) -> AppResult<(Box<dyn Transport>, Version, bool)> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let route = context.route.lock().clone();
+    let proxy = route.as_ref().and_then(|route| route.proxy.as_ref());
+    let following = route.as_ref().is_some_and(|route| route.following());
+    if following {
+        options.protocol = CollectionProtocol::Http11;
+    }
+    let (host, _) = resolve_host(url)?;
+    let (_, addresses) = resolve(proxy.unwrap_or(url), context).await?;
     let connecting = async {
         let mut connected = None;
         for address in addresses {
-            if let Ok(stream) = TcpStream::connect(address).await {
+            let result = if following {
+                let socket = if address.is_ipv4() {
+                    tokio::net::TcpSocket::new_v4()
+                } else {
+                    tokio::net::TcpSocket::new_v6()
+                }
+                .map_err(|_| error("connection_failed", "无法创建调试连接"))?;
+                socket
+                    .bind(SocketAddr::new(address.ip(), 0))
+                    .map_err(|_| error("connection_failed", "无法绑定调试连接"))?;
+                let peer = socket
+                    .local_addr()
+                    .map_err(|_| error("connection_failed", "无法识别调试连接"))?;
+                if let Some(route) = &route
+                    && let Some(registration) = route.register(peer)?
+                {
+                    context.follow_registrations.lock().push(registration);
+                }
+                socket.connect(address).await
+            } else {
+                TcpStream::connect(address).await
+            };
+            if let Ok(stream) = result {
                 connected = Some(stream);
                 break;
             }
         }
-        let stream = connected
-            .ok_or_else(|| error("connection_failed", "无法连接目标服务器").retryable())?;
+        let mut stream = connected
+            .ok_or_else(|| error("connection_failed", "无法连接服务器或代理").retryable())?;
         let _ = stream.set_nodelay(true);
-        if url.scheme() != "https" {
+        let tls = url.scheme() == "https" && !(following && is_connect);
+        if proxy.is_some() && tls {
+            let authority = format!(
+                "{}:{}",
+                url.host_str().unwrap_or(""),
+                url.port_or_known_default().unwrap_or(443)
+            );
+            stream
+                .write_all(
+                    format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n").as_bytes(),
+                )
+                .await
+                .map_err(|_| error("proxy_connect_failed", "无法建立 HTTPS 代理隧道"))?;
+            let mut headers = Vec::with_capacity(1024);
+            loop {
+                if headers.len() >= 16 * 1024 {
+                    return Err(error("proxy_header_limit", "代理响应头超过 16 KiB"));
+                }
+                headers.push(
+                    stream
+                        .read_u8()
+                        .await
+                        .map_err(|_| error("proxy_connect_failed", "代理隧道响应中断"))?,
+                );
+                if headers.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let status = headers.split(|b| *b == b' ').nth(1);
+            if status != Some(b"200") {
+                return Err(error("proxy_connect_failed", "代理拒绝 HTTPS 隧道"));
+            }
+        }
+        if !tls {
             return Ok((
                 Box::new(stream) as Box<dyn Transport>,
                 if options.protocol == CollectionProtocol::Http2 {
@@ -86,10 +150,17 @@ async fn connect(
                 } else {
                     Version::HTTP_11
                 },
+                proxy.is_some() && !is_connect,
             ));
         }
-        let config =
-            super::http_tls::configuration(context, options.verify_ssl, options.protocol).await?;
+        // The local interception certificate is always verified. The request's
+        // SSL choice is applied to this connection's upstream client instead.
+        let config = super::http_tls::configuration(
+            context,
+            options.verify_ssl || following,
+            options.protocol,
+        )
+        .await?;
         let name = rustls::pki_types::ServerName::try_from(host)
             .map_err(|_| error("invalid_url", "TLS 主机名无效"))?;
         let tls = tokio_rustls::TlsConnector::from(config)
@@ -110,6 +181,7 @@ async fn connect(
             } else {
                 Version::HTTP_11
             },
+            false,
         ))
     };
     tokio::time::timeout(
@@ -118,6 +190,17 @@ async fn connect(
     )
     .await
     .map_err(|_| error("request_timeout", "连接或 TLS 握手超时").retryable())?
+}
+
+fn resolve_host(url: &reqwest::Url) -> AppResult<(String, u16)> {
+    Ok((
+        url.host_str()
+            .ok_or_else(|| error("invalid_url", "请求地址缺少主机"))?
+            .trim_matches(['[', ']'])
+            .to_owned(),
+        url.port_or_known_default()
+            .ok_or_else(|| error("invalid_url", "请求端口无效"))?,
+    ))
 }
 
 pub(super) fn protocol_headers(
@@ -265,8 +348,8 @@ pub(super) async fn send(
         return super::http3::send(request, &url, context, options, decode, bodyless, redactor)
             .await;
     }
-    let (io, version) = connect(&url, context, options).await?;
-    if version == Version::HTTP_11 && !is_connect {
+    let (io, version, absolute_proxy) = connect(&url, context, options, is_connect).await?;
+    if version == Version::HTTP_11 && !is_connect && !absolute_proxy {
         let target = match url.query() {
             Some(query) => format!("{}?{query}", url.path()),
             None => url.path().to_owned(),

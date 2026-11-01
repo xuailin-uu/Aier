@@ -144,3 +144,5 @@
 .collection-history-dialog .collection-history-detail { margin-top: var(--space-3); font-size: var(--text-sm); }
 .collection-history-dialog .collection-history-detail p { overflow-wrap: anywhere; }
 .collection-history-dialog .collection-history-detail .text-code-editor { height: var(--collection-script-editor-height); border: 1px solid var(--border); }
+
+.api-collections .collection-follow[aria-pressed=true], .api-collections .collection-follow[aria-pressed=true]:is(:hover,:active):enabled { color: var(--primary); background: var(--split-pane-item-selected); }

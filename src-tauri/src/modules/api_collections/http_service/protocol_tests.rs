@@ -5,7 +5,7 @@ use crate::modules::api_collections::{
 };
 use sha2::Digest;
 #[path = "../../../../../test/fixtures/api_collection_protocol.rs"]
-mod wire_fixture;
+pub(super) mod wire_fixture;
 use wire_fixture::ProtocolFixture;
 
 async fn request(

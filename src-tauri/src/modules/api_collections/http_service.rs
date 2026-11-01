@@ -48,12 +48,15 @@ pub(super) struct RunContext {
     pub(super) connection: Mutex<Option<JoinHandle<()>>>,
     pub(super) quic: Mutex<Option<super::http3::QuicOwner>>,
     pub(super) auxiliary: super::http_drivers::Drivers,
+    pub(super) route: Mutex<Option<crate::modules::api_capture::collections::CollectionRoute>>,
+    pub(super) follow_registrations:
+        Mutex<Vec<crate::modules::api_capture::collections::FollowRegistration>>,
     #[cfg(test)]
     pub(super) test_roots: Vec<rustls::pki_types::CertificateDer<'static>>,
     pub(super) history: Mutex<Option<super::history::HistoryDraft>>,
     pub(super) network_started: std::sync::atomic::AtomicBool,
     pub(super) warning: Mutex<Option<crate::error::AppErrorDto>>,
-    service: CollectionHttpService,
+    pub(super) service: CollectionHttpService,
     execution_id: String,
 }
 
@@ -186,6 +189,7 @@ struct Subscriber {
 }
 struct Inner {
     repository: ApiCollectionRepository,
+    capture: Option<crate::modules::api_capture::CaptureService>,
     tasks: TaskRegistry,
     blocking: Arc<Semaphore>,
     state: Mutex<HttpState>,
@@ -215,10 +219,12 @@ impl CollectionHttpService {
         repository: ApiCollectionRepository,
         tasks: TaskRegistry,
         blocking: Arc<Semaphore>,
+        capture: Option<crate::modules::api_capture::CaptureService>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 repository,
+                capture,
                 tasks,
                 blocking,
                 state: Mutex::new(HttpState::default()),
@@ -412,6 +418,49 @@ impl CollectionHttpService {
             .map_err(|_| error("busy", "请求正在启动或目录正在变更，请稍后重试").retryable())
     }
 
+    pub(super) async fn route(
+        &self,
+        url: &reqwest::Url,
+        settings: &super::settings::CollectionRequestSettings,
+        node_id: &str,
+        execution_id: &str,
+        tunnel_only: bool,
+        redactor: Option<Arc<aho_corasick::AhoCorasick>>,
+    ) -> AppResult<Option<crate::modules::api_capture::collections::CollectionRoute>> {
+        super::protocol::validate_capture_protocol(settings.protocol, settings.follow_debug)?;
+        if let Some(capture) = &self.inner.capture {
+            let route = capture
+                .collection_route(
+                    url,
+                    settings.follow_debug,
+                    crate::modules::api_capture::domain::CollectionCaptureSource {
+                        node_id: node_id.into(),
+                        execution_id: execution_id.into(),
+                    },
+                    settings.verify_ssl,
+                    tunnel_only,
+                    redactor,
+                )
+                .await?;
+            if route.proxy.is_some()
+                && !route.following()
+                && (settings.protocol == super::protocol::CollectionProtocol::Http3
+                    || (settings.protocol == super::protocol::CollectionProtocol::Http2
+                        && url.scheme() == "http"))
+            {
+                return Err(error(
+                    "proxy_protocol_incompatible",
+                    "当前上游 HTTP 代理不支持此协议组合，请使用 HTTPS HTTP/2 或 HTTP/1.1",
+                ));
+            }
+            return Ok(Some(route));
+        }
+        if settings.follow_debug {
+            return Err(error("capture_unavailable", "调试捕获不可用"));
+        }
+        Ok(None)
+    }
+
     pub async fn start(
         &self,
         request: StartCollectionHttpRequest,
@@ -550,6 +599,8 @@ impl CollectionHttpService {
             upload_released: Mutex::new(None),
             connection: Mutex::new(None),
             quic: Mutex::new(None),
+            route: Mutex::new(None),
+            follow_registrations: Mutex::new(Vec::new()),
             #[cfg(test)]
             test_roots: self.inner.test_roots.lock().clone(),
             history: Mutex::new(None),
@@ -676,6 +727,8 @@ impl CollectionHttpService {
             // response future is dropped. Wait for the actual File destructor.
             released.cancelled().await;
         }
+        context.follow_registrations.lock().clear();
+        context.route.lock().take();
         let cancelled = context.cancel.is_cancelled();
         if let Err(_cause) = self.finish_history(&context, &outcome, cancelled).await {
             *context.warning.lock() = Some(error(

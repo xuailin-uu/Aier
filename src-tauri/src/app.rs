@@ -187,6 +187,7 @@ impl AppState {
                 api_collections.clone(),
                 tasks.clone(),
                 blocking_slots.clone(),
+                Some(api_capture.clone()),
             );
         Ok(Self {
             api_collections,

@@ -10,6 +10,6 @@ pub mod http_domain;
 mod http_drivers;
 pub mod http_service;
 mod http_tls;
-mod http_transport;
+pub(crate) mod http_transport;
 pub mod protocol;
 pub mod settings;

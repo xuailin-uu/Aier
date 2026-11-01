@@ -1,5 +1,6 @@
 mod actions;
 mod certificate;
+pub(crate) mod collections;
 mod connection;
 pub mod domain;
 mod proxy;
@@ -40,11 +41,13 @@ pub(super) struct Inner {
     pub blocking: Arc<Semaphore>,
     pub shutdown: CancellationToken,
     pub tls_jobs: tokio_util::task::TaskTracker,
+    follows: Mutex<std::collections::HashMap<std::net::SocketAddr, Arc<collections::FollowInfo>>>,
 }
 struct Running {
     cancel: CancellationToken,
     task: JoinHandle<AppResult<()>>,
     task_id: String,
+    route: collections::SessionRoute,
 }
 struct Subscriber {
     id: String,
@@ -78,6 +81,7 @@ impl CaptureService {
                 blocking,
                 shutdown: CancellationToken::new(),
                 tls_jobs: tokio_util::task::TaskTracker::new(),
+                follows: Mutex::new(Default::default()),
             }),
             running: Arc::new(AsyncMutex::new(None)),
             subscriber: Arc::new(AsyncMutex::new(None)),
@@ -99,7 +103,7 @@ impl CaptureService {
             .lock()
             .records
             .iter()
-            .map(|r| r.lock().data.summary.clone())
+            .map(|r| r.lock().summary())
             .collect()
     }
     pub fn detail(&self, id: u32) -> AppResult<CaptureRecord> {
@@ -256,8 +260,8 @@ impl CaptureService {
             self.tasks.remove(&old.task_id);
         }
         // Prepare trust and network state before binding; failures leave no listener.
-        let authority = self.load_authority(false).await?;
-        let authority = if let Some(ca) = authority {
+        let collection_authority = self.load_authority(cfg!(windows)).await?;
+        let authority = if let Some(ca) = collection_authority.clone() {
             let check = ca.clone();
             if self.blocking(move || Ok(check.status()?.installed)).await? {
                 Some(ca)
@@ -277,10 +281,12 @@ impl CaptureService {
         } else {
             None
         };
-        let upstream = plan
-            .as_ref()
-            .map(|p| p.upstream.clone())
-            .unwrap_or_default();
+        let upstream = if let Some(plan) = &plan {
+            plan.upstream.clone()
+        } else {
+            self.blocking(move || system_proxy::read_upstream(Some(address)))
+                .await?
+        };
         let client = connection::ClientFactory::new(upstream.clone());
         let check = client.clone();
         self.blocking(move || check.build(false).map(drop)).await?;
@@ -331,6 +337,13 @@ impl CaptureService {
         }
         inner.changed.notify_one();
         let proxy_path = self.proxy_path.clone();
+        let route = collections::SessionRoute {
+            address,
+            authority: collection_authority,
+            upstream: upstream.clone(),
+            cancel: cancel.clone(),
+            system_proxy: request.system_proxy,
+        };
         let handle = tokio::spawn(async move {
             let outcome = std::panic::AssertUnwindSafe(proxy::run(
                 listener,
@@ -372,6 +385,7 @@ impl CaptureService {
             cancel,
             task: handle,
             task_id: task.id,
+            route,
         });
         Ok(self.status())
     }

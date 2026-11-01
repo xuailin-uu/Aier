@@ -2,11 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Dialog, Tabs } from "radix-ui";
-import { FolderTree, Save, Send, Square, X } from "lucide-react";
+import { FolderTree, Radio, Save, Send, Square, X } from "lucide-react";
 import { toast } from "sonner";
 import { ConfirmDialog, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, TextEntryDialog, showSaveSuccessToast } from "../../components/ui";
 import { useProtectWorkspace } from "../../components/shell/WorkspaceProtection";
-import { commands, type CollectionDeletionPreview, type CollectionHttpMethod, type CollectionNavigationAction, type CollectionNode, type CollectionNodeKind } from "../../lib/ipc/bindings";
+import { commands, type CaptureStatus, type CollectionDeletionPreview, type CollectionHttpMethod, type CollectionNavigationAction, type CollectionNode, type CollectionNodeKind } from "../../lib/ipc/bindings";
 import { CollectionSidebar } from "./CollectionSidebar";
 import { CollectionConfigurationPanel } from "./CollectionConfigurationPanel";
 import { CollectionSecretDialog, type CollectionSecretEntry } from "./CollectionSecretDialog";
@@ -19,9 +19,9 @@ import { collectionHttpActive, collectionHttpLabels, collectionSize } from "./ht
 import "./collections.css";
 
 const methods: CollectionHttpMethod[] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT", "TRACE"];
-type Props = { active: boolean; sidebarSlot: HTMLElement | null };
+type Props = { active: boolean; sidebarSlot: HTMLElement | null; capture: CaptureStatus };
 
-export function ApiCollectionsWorkspace({ active, sidebarSlot }: Props) {
+export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props) {
   const queryClient = useQueryClient();
   const http = useCollectionHttp();
   const httpRef = useRef(http); httpRef.current = http;
@@ -92,6 +92,9 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot }: Props) {
   const tab = tabs.find(value => value.saved.node.id === selected);
   const execution = http.executions.find(run => run.nodeId === selected);
   const running = !!execution && collectionHttpActive(execution.state);
+  const follow = tab?.draft.http?.settings.followDebug ?? false;
+  const protocol = tab?.draft.http?.settings.protocol;
+  const followReason = protocol === "http2" || protocol === "http3" ? "跟随调试仅支持自动或 HTTP/1.1，请先调整协议" : !capture.running ? "请先在调试页面启动捕获" : capture.paused ? "调试捕获已暂停，请先恢复捕获" : "";
   const preparing = pendingRequest === selected || execution?.state === "preparing";
   const requestAction = async () => {
     if (!tab || pendingRequestRef.current || releaseInFlight.current.has(selected)) return;
@@ -187,7 +190,8 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot }: Props) {
           <form className="collection-request-address collection-http-address" onSubmit={event => { event.preventDefault(); void requestAction(); }}>
             <Select value={tab.draft.method} onValueChange={method => { if (methods.includes(method as CollectionHttpMethod)) update(value => ({ ...value, method: method as CollectionHttpMethod })); }}><SelectTrigger aria-label="请求方法"><SelectValue /></SelectTrigger><SelectContent>{methods.map(method => <SelectItem value={method} key={method}>{method}</SelectItem>)}</SelectContent></Select>
             <CollectionUrlInput key={selected} collectionId={tab.draft.node.collectionId} value={tab.draft.url} enabled={tab.draft.http?.settings.urlSuggestions ?? false} onChange={url => update(value => ({ ...value, url }))} />
-            {http.problem ? <button type="button" className="button button--primary" onClick={http.reconnect}>重新连接</button> : <button type="submit" className="button button--primary" disabled={busy || !!releasing || !!pendingRequest || !http.owner || execution?.state === "cancelling"} aria-label={running ? "取消请求" : "发送请求"}>{running ? <Square size={15} /> : <Send size={15} />}{running ? "取消" : "发送"}</button>}
+            <button type="button" className="icon-button collection-follow" aria-label="跟随调试" aria-pressed={follow} title={followReason || (follow ? "已开启跟随调试，自动使用 HTTP/1.1" : "开启跟随调试")} disabled={!follow && !!followReason || preparing} onClick={() => update(value => value.http ? { ...value, http: { ...value.http, settings: { ...value.http.settings, followDebug: !follow } } } : value)}><Radio size={16} /></button>
+            {http.problem ? <button type="button" className="button button--primary" onClick={http.reconnect}>重新连接</button> : <button type="submit" className="button button--primary" disabled={busy || !!releasing || !!pendingRequest || !http.owner || execution?.state === "cancelling" || !running && follow && !!followReason} title={!running && follow ? followReason : undefined} aria-label={running ? "取消请求" : "发送请求"}>{running ? <Square size={15} /> : <Send size={15} />}{running ? "取消" : "发送"}</button>}
           </form>
           <ResizablePanelGroup className="collection-http-panels" orientation="horizontal"><ResizablePanel defaultSize="50%" minSize="28%"><div className="collection-http-request">{configurationPanel}</div></ResizablePanel><ResizableHandle /><ResizablePanel defaultSize="50%" minSize="28%">{active && http.owner && <CollectionHttpResponse key={selected} owner={http.owner} execution={execution} />}</ResizablePanel></ResizablePanelGroup>
         </> : <>

@@ -100,6 +100,7 @@ pub(super) async fn prepare(
         )
         .await?;
     let settings = http.settings.clone();
+    super::protocol::validate_capture_protocol(settings.protocol, settings.follow_debug)?;
     if settings.protocol == super::protocol::CollectionProtocol::Http3 && url.scheme() != "https" {
         return Err(error("protocol_requires_https", "HTTP/3 需要 HTTPS 地址"));
     }
@@ -463,7 +464,7 @@ fn network_error(cause: reqwest::Error) -> AppErrorDto {
     }
 }
 
-pub(super) fn redact(
+pub(crate) fn redact(
     bytes: &[u8],
     matcher: Option<&AhoCorasick>,
     limit: usize,
@@ -517,6 +518,22 @@ pub(super) async fn execute(
         mut sensitive,
         manual_http1,
     } = prepared;
+    let route = context
+        .service
+        .route(
+            &url,
+            &settings,
+            &request.node_id,
+            &request.execution_id,
+            request.method == CollectionHttpMethod::Connect,
+            redactor.clone().map(Arc::new),
+        )
+        .await?;
+    let capture_stopped = route
+        .as_ref()
+        .map(|route| route.cancel.clone())
+        .unwrap_or_default();
+    *context.route.lock() = route;
     let timeout = context.timeout;
 
     let decode = request_headers.contains_key("accept-encoding");
@@ -643,7 +660,7 @@ pub(super) async fn execute(
         Ok((status, protocol, headers, preview, total))
     };
     let remaining = context.timeout.saturating_sub(context.started.elapsed());
-    let result = tokio::select! {biased;_ = context.cancel.cancelled()=>Err(cancelled()),result=tokio::time::timeout(remaining,network)=>result.unwrap_or_else(|_|Err(error("request_timeout","请求超过时间限制").retryable())),};
+    let result = tokio::select! {biased;_ = context.cancel.cancelled()=>Err(cancelled()),_ = capture_stopped.cancelled()=>Err(error("capture_stopped", "调试捕获已停止，请求已结束")),result=tokio::time::timeout(remaining,network)=>result.unwrap_or_else(|_|Err(error("request_timeout","请求超过时间限制").retryable())),};
     drop(client);
     let (status, protocol, headers, preview, total) = result?;
     let connect = request.method == CollectionHttpMethod::Connect;

@@ -37,6 +37,7 @@ function InspectorPanel({ record, response = false, actions }: { record: Capture
     { name: "服务器地址", value: serverIp(summary.serverAddress) || "—" }, { name: "开始时间", value: new Date(summary.startedAt).toLocaleString() },
     { name: "时长", value: `${summary.durationMs} ms` }, { name: "大小", value: formatSize(summary.size) },
     { name: "应用程序", value: summary.application ?? "未知应用" },
+    ...(summary.collectionSource ? [{ name: "集合接口 ID", value: summary.collectionSource.nodeId }, { name: "执行 ID", value: summary.collectionSource.executionId }] : []),
     { name: "Content Type", value: summary.contentType || "—" },
     { name: "Keep Alive", value: headers.find(h => h.name.toLowerCase() === "connection")?.value ?? "默认（由协议决定）" },
   ];

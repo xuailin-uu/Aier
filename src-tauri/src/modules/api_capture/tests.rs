@@ -30,6 +30,7 @@ pub(super) async fn capture(
         blocking: Arc::new(Semaphore::new(4)),
         shutdown: CancellationToken::new(),
         tls_jobs: tokio_util::task::TaskTracker::new(),
+        follows: Mutex::new(Default::default()),
     });
     inner.store.lock().status.running = true;
     let cancel = CancellationToken::new();

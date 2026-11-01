@@ -115,9 +115,28 @@ pub async fn run(
             {
                 let activity = Activity::new(admission_changed.clone());
                 let cancelled = stopping.child_token();
+                let follow = next
+                    .socket
+                    .peer_addr()
+                    .ok()
+                    .and_then(|peer| inner.follows.lock().get(&peer).cloned());
                 let context = Context {
-                    client: ConnectionClient::new(client.clone()),
-                    ca: ca.clone(),
+                    client: ConnectionClient::new(if let Some(info) = &follow {
+                        client.clone().verification(info.verify_ssl)
+                    } else {
+                        client.clone()
+                    }),
+                    ca: follow
+                        .as_ref()
+                        .map(|info| {
+                            if info.tunnel_only {
+                                None
+                            } else {
+                                info.authority.clone()
+                            }
+                        })
+                        .unwrap_or_else(|| ca.clone()),
+                    follow,
                     upstream: upstream.clone(),
                     inner: inner.clone(),
                     address,
@@ -188,6 +207,7 @@ struct Context {
     stopping: CancellationToken,
     activity: Arc<Activity>,
     application: Option<String>,
+    follow: Option<Arc<super::collections::FollowInfo>>,
 }
 enum Tunnel {
     Tls(OnUpgrade, Arc<rustls::ServerConfig>, String, Exchange),
@@ -452,6 +472,7 @@ async fn handle(
     let no_body = request.body().is_end_stream();
     let inner = context.inner.clone();
     let request_record = record.clone();
+    let request_guard = RequestPreview(record.clone());
     let expected_request_length = headers
         .get(http::header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
@@ -461,6 +482,7 @@ async fn handle(
         .into_body()
         .into_data_stream()
         .inspect_ok(move |bytes| {
+            let _guard = &request_guard;
             if let Some(r) = &request_record {
                 request_received = request_received.saturating_add(bytes.len() as u64);
                 {
@@ -648,6 +670,7 @@ fn begin(context: &Context, request: &Request<Incoming>, url: String) -> Option<
     }
     let record = store.insert(CaptureRecord {
         summary: CaptureSummary {
+            collection_source: context.follow.as_ref().map(|info| info.source.clone()),
             id: 0,
             method: request.method().to_string(),
             url,
@@ -674,13 +697,30 @@ fn begin(context: &Context, request: &Request<Incoming>, url: String) -> Option<
         response_binary: false,
         error: None,
     });
-    record.lock().request_complete = request.body().is_end_stream();
+    {
+        let mut stored = record.lock();
+        stored.request_complete = request.body().is_end_stream();
+        stored.redactor = context
+            .follow
+            .as_ref()
+            .and_then(|info| info.redactor.clone());
+    }
     context.inner.changed.notify_one();
     Some(record)
 }
 fn changed(inner: &Inner) {
     inner.store.lock().changed();
     inner.changed.notify_one();
+}
+struct RequestPreview(Option<Record>);
+impl Drop for RequestPreview {
+    fn drop(&mut self) {
+        if let Some(record) = &self.0 {
+            let mut record = record.lock();
+            record.request_stream_closed = true;
+            record.seal();
+        }
+    }
 }
 struct Completion {
     record: Option<Record>,
@@ -710,9 +750,11 @@ impl Drop for Completion {
                 r.data.summary.state = if self.complete { "completed" } else { "failed" }.into();
                 r.data.summary.duration_ms =
                     r.started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                r.response_stream_closed = true;
                 if !self.complete && r.data.error.is_none() {
                     r.data.error = Some("连接已取消或中断".into());
                 }
+                r.seal();
             }
             changed(&self.inner);
         }

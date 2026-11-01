@@ -218,7 +218,7 @@ pub struct Upstream {
     bypass: Vec<String>,
 }
 impl Upstream {
-    fn from_settings(settings: &Settings, address: SocketAddr) -> AppResult<Self> {
+    pub(super) fn from_settings(settings: &Settings, address: SocketAddr) -> AppResult<Self> {
         if settings.flags & 2 == 0 {
             return Ok(Self::default());
         }
@@ -291,7 +291,7 @@ impl Upstream {
             wildcard(pattern.as_bytes(), host.as_bytes())
         })
     }
-    fn endpoint(&self, scheme: &str, host: &str) -> Option<&str> {
+    pub(crate) fn endpoint(&self, scheme: &str, host: &str) -> Option<&str> {
         if self.bypasses(host) {
             return None;
         }
@@ -613,5 +613,20 @@ mod tests {
         tunnel.read_exact(&mut body).await.unwrap();
         assert_eq!(&body, b"payload");
         task.await.unwrap();
+    }
+}
+
+/// Read-only snapshot. Sending a collection request never installs a proxy lease.
+pub(crate) fn read_upstream(address: Option<SocketAddr>) -> AppResult<Upstream> {
+    #[cfg(windows)]
+    {
+        let settings = WindowsSettings.read()?;
+        let address = address.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));
+        Plan::from_settings(settings, address).map(|plan| plan.upstream)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = address;
+        Ok(Upstream::default())
     }
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CaptureSummary, NetworkAdapterSnapshot } from "../../lib/ipc/bindings";
 import { captureUrlSegments, parseReplayOptions, captureSelectionRange, matchingCaptureIds, copyCaptureRows, captureColumns, captureColumnLayout, captureAddresses, contentKind, cookiePairs, filterCaptures, initialFilters, queryPairs, displayCaptureUrl, serverIp } from "./model";
-const sample: CaptureSummary = { id: 1, method: "GET", url: "https://localhost/items?q=hello", protocol: "HTTP/2", status: 200, state: "completed", serverAddress: "127.0.0.1:443", durationMs: 42, size: 128, contentType: "application/json", startedAt: "2026-10-29T00:00:00Z", favorite: false, highlight: "none", application: "browser.exe" };
+const sample: CaptureSummary = { collectionSource: null, id: 1, method: "GET", url: "https://localhost/items?q=hello", protocol: "HTTP/2", status: 200, state: "completed", serverAddress: "127.0.0.1:443", durationMs: 42, size: 128, contentType: "application/json", startedAt: "2026-10-29T00:00:00Z", favorite: false, highlight: "none", application: "browser.exe" };
 describe("capture filters", () => {
   it("combines text, transport, protocol, body and status filters", () => {
     expect(filterCaptures([sample], { ...initialFilters, search: "LOCALHOST", transport: "https", protocol: "HTTP/2", content: "json", status: "2" })).toEqual([sample]);

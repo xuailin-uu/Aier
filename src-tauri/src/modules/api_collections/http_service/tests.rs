@@ -11,6 +11,8 @@ use tokio::{
 
 #[path = "body_tests.rs"]
 mod body_tests;
+#[path = "capture_tests.rs"]
+mod capture_tests;
 #[path = "protocol_tests.rs"]
 mod protocol_tests;
 #[path = "settings_tests.rs"]
@@ -27,13 +29,23 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(timeout: Duration, acknowledge: bool) -> Self {
+        Self::with_capture(timeout, acknowledge, None).await
+    }
+    async fn with_capture(
+        timeout: Duration,
+        acknowledge: bool,
+        capture: Option<crate::modules::api_capture::CaptureService>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db =
             Persistence::for_test(&dir.path().join("http.db"), Arc::new(TestDataProtector)).await;
-        let blocking = Arc::new(Semaphore::new(4));
+        let blocking = capture
+            .as_ref()
+            .map(|service| service.collection_fixture_blocking())
+            .unwrap_or_else(|| Arc::new(Semaphore::new(4)));
         let repo = ApiCollectionRepository::new(&db, blocking.clone());
         let mut service =
-            CollectionHttpService::new(repo.clone(), TaskRegistry::default(), blocking);
+            CollectionHttpService::new(repo.clone(), TaskRegistry::default(), blocking, capture);
         let inner = Arc::get_mut(&mut service.inner).unwrap();
         inner.timeout = timeout;
         if !acknowledge {
