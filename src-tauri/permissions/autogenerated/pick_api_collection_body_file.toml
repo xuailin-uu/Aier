@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pick-api-collection-body-file"
+description = "Enables the pick_api_collection_body_file command without any pre-configured scope."
+commands.allow = ["pick_api_collection_body_file"]
+
+[[permission]]
+identifier = "deny-pick-api-collection-body-file"
+description = "Denies the pick_api_collection_body_file command without any pre-configured scope."
+commands.deny = ["pick_api_collection_body_file"]

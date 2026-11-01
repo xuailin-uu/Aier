@@ -9,6 +9,22 @@ use crate::modules::api_collections::configuration::*;
 const MAX_SECRET_DRAFTS: usize = 256;
 const SECRET_TTL: Duration = Duration::from_secs(30 * 60);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CollectionRowKind {
+    Parameter,
+    Header,
+    FormData,
+}
+impl CollectionRowKind {
+    fn purpose(self, row_id: String) -> CollectionSecretPurpose {
+        match self {
+            Self::Parameter => CollectionSecretPurpose::Parameter { row_id },
+            Self::Header => CollectionSecretPurpose::Header { row_id },
+            Self::FormData => CollectionSecretPurpose::FormData { row_id },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -41,6 +57,7 @@ impl ApiCollectionRepository {
         if ids.is_empty() {
             return Ok(());
         }
+        self.file_grants.release_nodes(ids);
         self.secret_drafts
             .lock()
             .map_err(|_| error("storage_failed", "敏感值暂存不可用"))?
@@ -66,7 +83,15 @@ impl ApiCollectionRepository {
         if request.value.len() > MAX_VALUE_BYTES || request.value.contains('\0') {
             return Err(error("secret_limit", "敏感值最多 8192 字节且不能含空字符"));
         }
-        self.node(&request.node_id).await?;
+        let node = self.node(&request.node_id).await?;
+        if matches!(request.purpose, CollectionSecretPurpose::FormData { .. })
+            && node.kind != CollectionNodeKind::Http
+        {
+            return Err(error(
+                "invalid_operation",
+                "只有 HTTP 接口支持 form-data 敏感字段",
+            ));
+        }
         match &request.purpose {
             CollectionSecretPurpose::Authorization {
                 kind: CollectionAuthType::None | CollectionAuthType::Inherit,
@@ -74,7 +99,8 @@ impl ApiCollectionRepository {
                 return Err(error("invalid_auth", "当前授权类型不接收敏感值"));
             }
             CollectionSecretPurpose::Parameter { row_id }
-            | CollectionSecretPurpose::Header { row_id } => validate_id(row_id)?,
+            | CollectionSecretPurpose::Header { row_id }
+            | CollectionSecretPurpose::FormData { row_id } => validate_id(row_id)?,
             _ => {}
         }
         if matches!(
@@ -180,31 +206,18 @@ impl ApiCollectionRepository {
         .map_err(|_| error("storage_failed", "无法读取敏感值草稿"))?
     }
 
-    async fn materialize_rows(
+    pub(super) async fn materialize_rows(
         &self,
         node: &str,
         rows: Vec<CollectionKeyValue>,
         previous: &[StoredKeyValue],
-        headers: bool,
+        kind: CollectionRowKind,
     ) -> AppResult<Vec<StoredKeyValue>> {
         let mut stored = Vec::with_capacity(rows.len());
         for row in rows {
             let value = if row.secret {
                 if let Some(id) = &row.secret_draft {
-                    self.secret(
-                        id,
-                        node,
-                        if headers {
-                            CollectionSecretPurpose::Header {
-                                row_id: row.id.clone(),
-                            }
-                        } else {
-                            CollectionSecretPurpose::Parameter {
-                                row_id: row.id.clone(),
-                            }
-                        },
-                    )
-                    .await?
+                    self.secret(id, node, kind.purpose(row.id.clone())).await?
                 } else {
                     previous
                         .iter()
@@ -215,7 +228,7 @@ impl ApiCollectionRepository {
             } else {
                 row.value
             };
-            if headers {
+            if kind == CollectionRowKind::Header {
                 reqwest::header::HeaderValue::from_str(&value)
                     .map_err(|_| error("invalid_header", "请求头值包含非法字符"))?;
             }
@@ -263,11 +276,16 @@ impl ApiCollectionRepository {
                 &node.id,
                 configuration.parameters,
                 &previous.parameters,
-                false,
+                CollectionRowKind::Parameter,
             )
             .await?;
         let headers = self
-            .materialize_rows(&node.id, configuration.headers, &previous.headers, true)
+            .materialize_rows(
+                &node.id,
+                configuration.headers,
+                &previous.headers,
+                CollectionRowKind::Header,
+            )
             .await?;
         Ok(StoredConfiguration {
             parameters,
@@ -287,22 +305,32 @@ impl ApiCollectionRepository {
         &self,
         request: PreviewCollectionConfigurationRequest,
     ) -> AppResult<ResolvedCollectionConfiguration> {
-        self.resolve_snapshot_inner(request, None).await
+        Ok(self.resolve_snapshot_inner(request, None, None).await?.0)
     }
 
     pub(crate) async fn resolve_http_snapshot(
         &self,
         request: PreviewCollectionConfigurationRequest,
-    ) -> AppResult<ResolvedCollectionConfiguration> {
-        self.resolve_snapshot_inner(request, Some(CollectionNodeKind::Http))
-            .await
+        http: Option<crate::modules::api_collections::body::CollectionHttpConfiguration>,
+    ) -> AppResult<(
+        ResolvedCollectionConfiguration,
+        crate::modules::api_collections::body::StoredHttpConfiguration,
+    )> {
+        let (configuration, http) = self
+            .resolve_snapshot_inner(request, Some(CollectionNodeKind::Http), http)
+            .await?;
+        Ok((configuration, http.unwrap_or_default()))
     }
 
     async fn resolve_snapshot_inner(
         &self,
         request: PreviewCollectionConfigurationRequest,
         required_kind: Option<CollectionNodeKind>,
-    ) -> AppResult<ResolvedCollectionConfiguration> {
+        http: Option<crate::modules::api_collections::body::CollectionHttpConfiguration>,
+    ) -> AppResult<(
+        ResolvedCollectionConfiguration,
+        Option<crate::modules::api_collections::body::StoredHttpConfiguration>,
+    )> {
         let _operation = self.admit()?;
         validate_id(&request.node_id)?;
         let _mutation = self
@@ -336,8 +364,9 @@ impl ApiCollectionRepository {
         let configuration = self
             .materialize_configuration(&node, request.configuration, payload.configuration)
             .await?;
+        let http = self.materialize_http(&node, http, payload.http).await?;
         effective.push(&node, configuration)?;
-        Ok(effective)
+        Ok((effective, http))
     }
 
     pub async fn preview_configuration(

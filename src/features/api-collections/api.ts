@@ -33,7 +33,7 @@ export async function listCollectionPage(parentId: string | null, offset: number
   finally { reads -= 1; waiting.shift()?.run(); }
 }
 
-export type CollectionPanelSection = "parameters" | "headers" | "script" | "authorization";
+export type CollectionPanelSection = "parameters" | "headers" | "script" | "authorization" | "body";
 export type CollectionEditorTab = { saved: CollectionDefinition; draft: CollectionDefinition; section?: CollectionPanelSection };
 const signatures = new WeakMap<CollectionConfiguration, string>();
 function configurationSignature(value: CollectionConfiguration) { let signature = signatures.get(value); if (signature === undefined) { signature = JSON.stringify(value); signatures.set(value, signature); } return signature; }
@@ -42,7 +42,7 @@ function definitionBytes(value: CollectionDefinition) { let bytes = weights.get(
 export function collectionDraftsFit(tabs: CollectionEditorTab[]) { return tabs.reduce((sum, tab) => sum + definitionBytes(tab.saved) + definitionBytes(tab.draft), 0) <= 16 * 1024 * 1024; }
 export function collectionSensitiveKey(value: string) { const key = value.toLowerCase().replace(/[-_]/g, ""); return ["authorization", "proxyauthorization", "cookie", "setcookie", "password", "passwd", "secret", "token", "apikey", "clientsecret", "accesstoken", "refreshtoken", "xapikey"].some(part => key === part || key.endsWith(part)); }
 export function isCollectionDirty(tab: CollectionEditorTab) {
-  return tab.draft.node.name !== tab.saved.node.name || tab.draft.method !== tab.saved.method || tab.draft.url !== tab.saved.url || configurationSignature(tab.draft.configuration) !== configurationSignature(tab.saved.configuration);
+  return tab.draft.node.name !== tab.saved.node.name || tab.draft.method !== tab.saved.method || tab.draft.url !== tab.saved.url || configurationSignature(tab.draft.configuration) !== configurationSignature(tab.saved.configuration) || JSON.stringify(tab.draft.http) !== JSON.stringify(tab.saved.http);
 }
 export function collectionNodeLabel(node: CollectionNode) {
   return node.kind === "collection" ? "集合配置" : node.kind === "folder" ? "文件夹配置" : node.kind === "websocket" ? "WebSocket" : node.method ?? "GET";

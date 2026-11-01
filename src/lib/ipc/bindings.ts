@@ -21,6 +21,11 @@ export const commands = {
 	acknowledgeApiCollectionRequests: (ownerId: string, sequence: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("acknowledge_api_collection_requests", { ownerId, sequence })),
 	disconnectApiCollectionRequests: (ownerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("disconnect_api_collection_requests", { ownerId })),
 	startApiCollectionRequest: (request: StartCollectionHttpRequest) => typedError<CollectionHttpExecution, AppErrorDto>(__TAURI_INVOKE("start_api_collection_request", { request })),
+	pickApiCollectionBodyFile: (ownerId: string, nodeId: string) => typedError<{
+	id: string,
+	name: string,
+	size: number,
+} | null, AppErrorDto>(__TAURI_INVOKE("pick_api_collection_body_file", { ownerId, nodeId })),
 	stopApiCollectionRequest: (ownerId: string, nodeId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("stop_api_collection_request", { ownerId, nodeId })),
 	closeApiCollectionRequest: (ownerId: string, nodeId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("close_api_collection_request", { ownerId, nodeId })),
 	getApiCollectionResponse: (ownerId: string, executionId: string) => typedError<CollectionHttpResponse, AppErrorDto>(__TAURI_INVOKE("get_api_collection_response", { ownerId, executionId })),
@@ -1050,6 +1055,21 @@ export type CollectionAuthorization = {
 	secretDraft: string | null,
 };
 
+export type CollectionBodyFile = {
+	id: string,
+	name: string,
+	size: number,
+};
+
+export type CollectionBodyKind = "none" | "json" | "text" | "raw" | "xml" | "formData" | "file";
+
+export type CollectionBodyText = {
+	json: string,
+	text: string,
+	raw: string,
+	xml: string,
+};
+
 export type CollectionConfigSource = {
 	nodeId: string,
 	name: string,
@@ -1063,12 +1083,21 @@ export type CollectionConfiguration = {
 	script: CollectionScript,
 };
 
+export type CollectionDefaultHeader = {
+	kind: CollectionDefaultHeaderKind,
+	enabled: boolean,
+	value: string | null,
+};
+
+export type CollectionDefaultHeaderKind = "requestId" | "host" | "userAgent" | "connection" | "accept" | "acceptEncoding" | "contentLength" | "contentType";
+
 export type CollectionDefinition = {
 	node: CollectionNode,
 	ancestors: CollectionNode[],
 	method: CollectionHttpMethod,
 	url: string,
 	configuration: CollectionConfiguration,
+	http: CollectionHttpConfiguration | null,
 };
 
 export type CollectionDeletionPreview = {
@@ -1077,6 +1106,11 @@ export type CollectionDeletionPreview = {
 };
 
 export type CollectionHttpBodyEncoding = "text" | "hex";
+
+export type CollectionHttpConfiguration = {
+	body: CollectionRequestBody,
+	defaultHeaders: CollectionDefaultHeader[],
+};
 
 export type CollectionHttpExecution = {
 	executionId: string,
@@ -1164,6 +1198,13 @@ export type CollectionNodePath = {
 
 export type CollectionPlacement = "before" | "after" | "inside";
 
+export type CollectionRequestBody = {
+	kind: CollectionBodyKind,
+	text: CollectionBodyText,
+	formData: CollectionKeyValue[],
+	file: CollectionBodyFile | null,
+};
+
 export type CollectionScript = {
 	enabled: boolean,
 	code: string,
@@ -1175,7 +1216,7 @@ export type CollectionSearchPage = {
 	scanned: number,
 };
 
-export type CollectionSecretPurpose = { type: "authorization"; kind: CollectionAuthType } | { type: "parameter"; rowId: string } | { type: "header"; rowId: string };
+export type CollectionSecretPurpose = { type: "authorization"; kind: CollectionAuthType } | { type: "parameter"; rowId: string } | { type: "header"; rowId: string } | { type: "formData"; rowId: string };
 
 export type CommandBlock = {
 	id: string,
@@ -3329,6 +3370,7 @@ export type SaveCollectionDefinitionRequest = {
 	method: CollectionHttpMethod,
 	url: string,
 	configuration: CollectionConfiguration,
+	http?: CollectionHttpConfiguration | null,
 };
 
 export type SaveDatabaseConnectionRequest = {
@@ -3644,6 +3686,7 @@ export type StartCollectionHttpRequest = {
 	method: CollectionHttpMethod,
 	url: string,
 	configuration: CollectionConfiguration,
+	http?: CollectionHttpConfiguration | null,
 };
 
 export type StartDatabaseExportRequest = {

@@ -87,6 +87,7 @@ pub enum CollectionSecretPurpose {
     Authorization { kind: CollectionAuthType },
     Parameter { row_id: String },
     Header { row_id: String },
+    FormData { row_id: String },
 }
 
 #[derive(Debug, Deserialize, Type)]

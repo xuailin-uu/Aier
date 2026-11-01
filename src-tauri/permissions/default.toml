@@ -16,6 +16,7 @@ permissions = [
   "allow-acknowledge-api-collection-requests",
   "allow-disconnect-api-collection-requests",
   "allow-start-api-collection-request",
+  "allow-pick-api-collection-body-file",
   "allow-stop-api-collection-request",
   "allow-close-api-collection-request",
   "allow-get-api-collection-response",

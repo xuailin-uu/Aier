@@ -169,3 +169,16 @@ pub async fn get_api_collection_response(
 ) -> AppResult<CollectionHttpResponse> {
     state.collection_http.response(&owner_id, &execution_id)
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pick_api_collection_body_file(
+    state: State<'_, AppState>,
+    owner_id: String,
+    node_id: String,
+) -> AppResult<Option<crate::modules::api_collections::body::CollectionBodyFile>> {
+    state
+        .collection_http
+        .pick_body_file(owner_id, node_id)
+        .await
+}

@@ -29,6 +29,7 @@ async fn save(
     configuration: CollectionConfiguration,
 ) -> CollectionDefinition {
     repo.save(SaveCollectionDefinitionRequest {
+        http: None,
         node_id: node.id.clone(),
         expected_revision: node.revision,
         name: node.name.clone(),
@@ -219,6 +220,7 @@ async fn opaque_drafts_are_node_and_field_bound_and_failed_save_does_not_consume
     config.authorization.secret_draft = Some(id.clone());
     let failed = repo
         .save(SaveCollectionDefinitionRequest {
+            http: None,
             node_id: root.id.clone(),
             expected_revision: 9,
             name: root.name.clone(),

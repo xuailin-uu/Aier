@@ -7,10 +7,15 @@ use crate::error::{AppErrorDto, AppResult};
 use crate::infrastructure::{database::Persistence, protection::DataProtector};
 use crate::modules::api_collections::domain::*;
 use crate::modules::api_collections::protocol::CollectionHttpMethod;
+use crate::modules::api_collections::{
+    body::{MAX_DEFINITION_BYTES, MAX_PROTECTED_DEFINITION_BYTES, encode_bounded},
+    files::CollectionFileGrants,
+};
 
-const MAX_PAYLOAD: usize = 2 * 1024 * 1024;
+const MAX_PAYLOAD: usize = MAX_DEFINITION_BYTES;
 const MAX_OPERATIONS: usize = 8;
 
+mod body;
 mod configuration;
 mod navigation;
 
@@ -22,6 +27,7 @@ pub struct ApiCollectionRepository {
     mutations: Arc<Mutex<()>>,
     operations: Arc<Semaphore>,
     secret_drafts: Arc<std::sync::Mutex<configuration::SecretDrafts>>,
+    pub(crate) file_grants: Arc<CollectionFileGrants>,
 }
 
 impl ApiCollectionRepository {
@@ -33,6 +39,7 @@ impl ApiCollectionRepository {
             mutations: Arc::new(Mutex::new(())),
             operations: Arc::new(Semaphore::new(MAX_OPERATIONS)),
             secret_drafts: Arc::new(std::sync::Mutex::new(configuration::SecretDrafts::default())),
+            file_grants: Arc::default(),
         }
     }
 
@@ -56,6 +63,7 @@ impl ApiCollectionRepository {
 
     pub fn shutdown(&self) {
         self.operations.close();
+        self.file_grants.clear();
         if let Ok(mut drafts) = self.secret_drafts.lock() {
             drafts.clear();
         }
@@ -70,25 +78,23 @@ impl ApiCollectionRepository {
         let protector = self.protector.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let bytes = zeroize::Zeroizing::new(
-                serde_json::to_vec(&payload)
-                    .map_err(|_| error("invalid_definition", "无法编码接口配置"))?,
-            );
-            if bytes.len() > MAX_PAYLOAD {
-                return Err(error("payload_limit", "接口配置超过 2 MiB 上限"));
-            }
+            let bytes = encode_bounded(&payload, MAX_PAYLOAD)?;
             let url = protector.protect(payload.url.as_bytes())?;
             if url.len() > 32768 {
                 return Err(error("payload_limit", "受保护地址超过上限"));
             }
-            Ok((protector.protect(&bytes)?, url))
+            let protected = protector.protect(&bytes)?;
+            if protected.len() > MAX_PROTECTED_DEFINITION_BYTES {
+                return Err(error("payload_limit", "受保护接口配置超过 3 MiB 存储上限"));
+            }
+            Ok((protected, url))
         })
         .await
         .map_err(|_| error("storage_failed", "无法保护接口配置"))?
     }
 
     async fn decode(&self, bytes: Vec<u8>) -> AppResult<DefinitionPayload> {
-        if bytes.len() > MAX_PAYLOAD + 64 * 1024 {
+        if bytes.len() > MAX_PROTECTED_DEFINITION_BYTES {
             return Err(error("invalid_data", "接口配置大小无效"));
         }
         let permit = self
@@ -101,7 +107,7 @@ impl ApiCollectionRepository {
             let _permit = permit;
             let plaintext = zeroize::Zeroizing::new(protector.unprotect(&bytes)?);
             if plaintext.len() > MAX_PAYLOAD {
-                return Err(error("payload_limit", "接口配置超过 2 MiB 上限"));
+                return Err(error("payload_limit", "接口配置编码后超过存储上限"));
             }
             serde_json::from_slice(&plaintext)
                 .map_err(|_| error("invalid_data", "接口配置版本或内容无效"))
@@ -184,6 +190,8 @@ impl ApiCollectionRepository {
         }
         ancestors.reverse();
         Ok(CollectionDefinition {
+            http: (node.kind == CollectionNodeKind::Http)
+                .then(|| payload.http.unwrap_or_default().view()),
             configuration: payload
                 .configuration
                 .unwrap_or_else(|| {
@@ -329,7 +337,21 @@ impl ApiCollectionRepository {
             .chain(&request.configuration.headers)
             .filter_map(|row| row.secret_draft.clone())
             .chain(request.configuration.authorization.secret_draft.clone())
+            .chain(request.http.as_ref().into_iter().flat_map(|http| {
+                http.body
+                    .form_data
+                    .iter()
+                    .filter_map(|row| row.secret_draft.clone())
+            }))
             .collect();
+        let used_file = request
+            .http
+            .as_ref()
+            .and_then(|http| http.body.file.as_ref())
+            .map(|file| file.id.clone());
+        let http = self
+            .materialize_http(&node, request.http, previous.http)
+            .await?;
         let configuration = self
             .materialize_configuration(&node, request.configuration, previous.configuration)
             .await?;
@@ -337,6 +359,7 @@ impl ApiCollectionRepository {
             method: request.method,
             url: request.url,
             configuration: Some(configuration),
+            http,
         };
         validate_definition(node.kind, &payload)?;
         if request.expected_revision == u32::MAX {
@@ -364,6 +387,9 @@ impl ApiCollectionRepository {
             .bind(&request.node_id).bind(protected_url).execute(&mut *transaction).await.map_err(storage)?;
         transaction.commit().await.map_err(storage)?;
         self.forget_secret_ids(&used_secrets)?;
+        if let Some(id) = used_file {
+            self.file_grants.consume(&request.node_id, &id);
+        }
         self.definition(&request.node_id).await
     }
 }
@@ -476,7 +502,7 @@ mod tests {
             .await
             .unwrap();
         let saved = repository
-            .save(SaveCollectionDefinitionRequest {
+            .save(SaveCollectionDefinitionRequest { http: None,
             configuration: crate::modules::api_collections::configuration::CollectionConfiguration::defaults(CollectionNodeKind::Http),
                 node_id: http.id.clone(),
                 expected_revision: 1,
@@ -600,6 +626,7 @@ mod tests {
             .await
             .unwrap();
         let save = |revision| SaveCollectionDefinitionRequest {
+            http: None,
             configuration:
                 crate::modules::api_collections::configuration::CollectionConfiguration::defaults(
                     CollectionNodeKind::Http,

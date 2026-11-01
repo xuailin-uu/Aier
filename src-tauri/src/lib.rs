@@ -50,10 +50,10 @@ use commands::api_collections::{
     acknowledge_api_collection_requests, close_api_collection_request, create_api_collection_node,
     disconnect_api_collection_requests, get_api_collection_definition, get_api_collection_paths,
     get_api_collection_response, list_api_collection_nodes, mutate_api_collection_navigation,
-    preview_api_collection_configuration, preview_api_collection_deletion,
-    release_api_collection_secrets, save_api_collection_definition, search_api_collection_nodes,
-    stage_api_collection_secret, start_api_collection_request, stop_api_collection_request,
-    subscribe_api_collection_requests,
+    pick_api_collection_body_file, preview_api_collection_configuration,
+    preview_api_collection_deletion, release_api_collection_secrets,
+    save_api_collection_definition, search_api_collection_nodes, stage_api_collection_secret,
+    start_api_collection_request, stop_api_collection_request, subscribe_api_collection_requests,
 };
 use commands::app_lifecycle::{
     register_window_close_guard, release_window_close_guard, request_application_close,
@@ -205,6 +205,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             acknowledge_api_collection_requests,
             disconnect_api_collection_requests,
             start_api_collection_request,
+            pick_api_collection_body_file,
             stop_api_collection_request,
             close_api_collection_request,
             get_api_collection_response,
@@ -534,6 +535,7 @@ pub fn run() -> tauri::Result<()> {
             if let Err(e) = tauri::async_runtime::block_on(state.api_capture.recover_proxy()) {
                 tracing::error!(code = %e.code, "Capture system proxy recovery failed");
             }
+            state.collection_http.set_app_handle(app.handle().clone());
             state.everything.set_app_handle(app.handle().clone());
             state.quick_drafts.set_app_handle(app.handle().clone());
             state.cloud_documents.set_app_handle(app.handle().clone());

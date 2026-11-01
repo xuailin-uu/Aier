@@ -2,7 +2,10 @@
 // Only fixture collection records are created; results go to stdout, not report files.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { writeFileSync } from "node:fs";
+import { writeFileSync, openSync, ftruncateSync, writeSync, closeSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
 
 const endpoint = "http://127.0.0.1:9222";
 const pages = await fetch(`${endpoint}/json/list`).then(response => response.json());
@@ -36,7 +39,7 @@ async function evaluate(expression) {
 }
 const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 async function wait(expression) {
-  const deadline = Date.now() + 12_000;
+  const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
     if (await evaluate(expression)) return;
     await delay(60);
@@ -394,8 +397,87 @@ async function httpRequests(requestId) {
   }
 }
 
+async function nativeFileDialog(action,path='') {
+  const folder=process.argv[4], applicationPid=Number(process.argv[5]);
+  assert.ok(folder?.includes('api-collections-p5-')&&applicationPid>0);
+  await new Promise((resolve,reject)=>{
+    const child=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',join(folder,'file-dialog.ps1'),'-ApplicationPid',String(applicationPid),'-Action',action,...(path?['-SelectedPath',path]:[])],{windowsHide:true});
+    let output='';const timeout=setTimeout(()=>{child.kill();reject(new Error('Owned file-dialog fixture timed out'));},25000);
+    child.stdout.on('data',chunk=>output+=chunk);child.stderr.on('data',chunk=>output+=chunk);
+    child.on('error',error=>{clearTimeout(timeout);reject(error);});child.on('exit',code=>{clearTimeout(timeout);if(code===0)resolve();else reject(new Error(output));});
+  });
+}
+
+async function largeUpload(requestId) {
+  const folder=process.argv[4], path=join(folder,'large-body.bin'), size=64*1024*1024;
+  const fd=openSync(path,'w');try{writeSync(fd,Buffer.from('prefix'));ftruncateSync(fd,size);}finally{closeSync(fd);}
+  let received, stalled, released=false;const connections=new Set();
+  const server=createServer((request,response)=>{
+    if(request.url==='/stall'){stalled=request;request.pause();request.on('error',()=>{});request.on('aborted',()=>{released=true;response.destroy();});return;}
+    let total=0;const hash=createHash('sha256');request.on('data',chunk=>{total+=chunk.length;assert.ok(total<=size);hash.update(chunk);});request.on('end',()=>{received={total,hash:hash.digest('hex'),length:Number(request.headers['content-length'])};response.setHeader('Connection','close');response.end('ok');});
+  });
+  server.on('connection',connection=>{connections.add(connection);connection.on('close',()=>connections.delete(connection));});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const url=`http://127.0.0.1:${server.address().port}`;
+  const until=async check=>{const deadline=Date.now()+15000;while(!check()){assert.ok(Date.now()<deadline,'native upload reaches expected lifecycle');await delay(50);}};
+  try{
+    await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await openRecord(requestId);await configTab('请求体');await choose('[aria-label="请求体类型"]','文件');await click('.collection-body-file .button');await nativeFileDialog('select',path);await wait(`document.querySelector('.collection-body-file')?.textContent.includes('large-body.bin')&&!document.querySelector('.collection-body-file .button')?.disabled`);
+    await text('.collection-url-label input',url+'/upload');await saveConfig();await click('[aria-label="发送请求"]');await until(()=>received);await wait(`document.querySelector('.collection-response-summary strong')?.textContent==='200'&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);
+    const hash=createHash('sha256');hash.update('prefix');const zeros=Buffer.alloc(65536);let left=size-6;while(left){const count=Math.min(left,zeros.length);hash.update(zeros.subarray(0,count));left-=count;}
+    assert.deepEqual(received,{total:size,length:size,hash:hash.digest('hex')});pass('native 64 MiB upload streams exact bytes and the derived Content-Length');
+    await text('.collection-url-label input',url+'/stall');await saveConfig();await click('[aria-label="发送请求"]');await until(()=>stalled);await wait(`!!document.querySelector('[aria-label="取消请求"]:not(:disabled)')`);
+    await click('.collection-tab[data-selected=true] button[aria-label^="关闭 "]');await wait(`!document.querySelector('.collection-tab[data-node-id="${requestId}"]')`);writeFileSync(path,Buffer.from('released'));stalled.resume();await until(()=>released||connections.size===0);pass('closing a native backpressured upload waits until the file is writable and its socket closes');
+    await openRecord(requestId);await configTab('请求体');await choose('[aria-label="请求体类型"]','JSON');await saveConfig();console.log(JSON.stringify({passed,failed:0,requestId,fixturePort:server.address().port}));
+  }finally{for(const connection of connections)connection.destroy();await new Promise(resolve=>server.close(resolve));}
+}
+
+async function bodyRequests(requestId) {
+  const folder=process.argv[4], applicationPid=Number(process.argv[5]);
+  assert.ok(folder?.includes('api-collections-p5-')&&applicationPid>0);
+  const requests=[], connections=new Set();
+  const server=createServer((request,response)=>{
+    let size=0, chunks=[], hash=createHash('sha256');
+    request.on('data',chunk=>{size+=chunk.length;assert.ok(size<=64*1024*1024);hash.update(chunk);if(size<=128*1024)chunks.push(chunk);});
+    request.on('end',()=>{requests.push({method:request.method,url:request.url,headers:request.headers,rawHeaders:request.rawHeaders,body:Buffer.concat(chunks),size,hash:hash.digest('hex')});response.setHeader('Connection','close');response.end('ok');});
+  });
+  server.on('connection',connection=>{assert.ok(connections.size<8);connections.add(connection);connection.on('close',()=>connections.delete(connection));});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const url=`http://127.0.0.1:${server.address().port}`;
+  const until=async check=>{const deadline=Date.now()+10000;while(!check()){assert.ok(Date.now()<deadline,'fixture received expected body');await delay(40);}};
+  async function send(){const count=requests.length;await click('[aria-label="发送请求"]');await until(()=>requests.length===count+1);await wait(`document.querySelector('.collection-response-summary strong')?.textContent==='200'&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);return requests.at(-1);}
+  async function code(value){const selector='.collection-body-editor .cm-content';await wait(`!!document.querySelector(${literal(selector)})`);await evaluate(`document.querySelector(${literal(selector)}).focus()`);await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});await cdp('Input.insertText',{text:value});await delay(100);}
+  const dialog=(action,path='')=>nativeFileDialog(action,path);
+  try {
+    await openRecord(requestId);await choose('[aria-label="请求方法"]','POST');await text('.collection-url-label input',url);await configTab('请求头');await click('[aria-label="显示默认请求头"]');for(const name of ['User-Agent','Connection','Accept','Accept-Encoding','request-Id']){const selector=`[aria-label="启用默认 ${name}"]`;if(!await evaluate(`document.querySelector(${literal(selector)}).checked`))await click(selector);}await configTab('请求体');
+    await choose('[aria-label="请求体类型"]','无');assert.ok(!await evaluate(`!!document.querySelector('.collection-body-editor')`));assert.equal((await send()).size,0);pass('none sends an empty body without creating a content editor');
+    for(const [kind,value,type] of [['JSON','{"汉字":"值"}','application/json'],['text','中文\nnext','text/plain'],['raw','raw %26 + 文本',undefined],['XML','<root>中文&amp;</root>','application/xml']]){
+      await choose('[aria-label="请求体类型"]',kind);await code(value);const wire=await send();assert.deepEqual(wire.body,Buffer.from(value));assert.equal(Number(wire.headers['content-length']),Buffer.byteLength(value));if(type)assert.ok(wire.headers['content-type'].startsWith(type));pass(`${kind} preserves actual UTF-8 body bytes and length`);
+    }
+    await choose('[aria-label="请求体类型"]','JSON');await wait(`document.querySelector('.collection-body-editor .cm-content')?.textContent.includes('汉字')`);pass('switching body types preserves each independent text draft');
+    await code('{invalid');const count=requests.length;await click('[aria-label="发送请求"]');await wait(`document.querySelector('[data-sonner-toast][data-type=error]')?.textContent.includes('JSON')`);assert.equal(requests.length,count);assert.ok(await evaluate(`document.querySelector('.collection-body-editor .cm-content').textContent.includes('invalid')`));pass('invalid JSON reports an error without sending or replacing its draft');
+    await code('{"fixed":true}');await code('中'.repeat(700000));assert.ok(await evaluate(`document.querySelector('.collection-body-editor .cm-content').textContent.includes('fixed')`));pass('oversized UTF-8 edits are rejected before changing the tracked editor draft');await choose('[aria-label="请求体类型"]','form-data');
+    await text('[aria-label="表单键 1"]','name');await text('[aria-label="表单值 1"]','中文');await text('[aria-label="表单键 2"]','name');await text('[aria-label="表单值 2"]','second');
+    const multipart=await send(),boundary=multipart.headers['content-type'].split('boundary=')[1];assert.ok(multipart.body.toString().startsWith(`--${boundary}\r\n`));assert.ok(multipart.body.toString().endsWith(`--${boundary}--\r\n`));assert.equal(multipart.body.toString().match(/name="name"/g).length,2);assert.equal(multipart.rawHeaders.filter((_,i)=>i%2===0&&multipart.rawHeaders[i].toLowerCase()==='content-type').length,1);assert.equal(Number(multipart.headers['content-length']),multipart.size);pass('form-data sends duplicate fields, one matching boundary and the actual byte length');
+    await configTab('请求头');assert.ok(!await evaluate(`!!document.querySelector('table[aria-label="默认请求头"]')`));await click('[aria-label="显示默认请求头"]');assert.equal(await evaluate(`document.querySelectorAll('table[aria-label="默认请求头"] tbody tr').length`),8);assert.ok(await evaluate(`document.querySelector('[aria-label="启用默认 Host"]').disabled&&document.querySelector('[aria-label="启用默认 Content-Length"]').disabled`));pass('eight defaults start hidden and derived fields remain locked');
+    await text('[aria-label="默认 User-Agent"]','Native-Body-Fixture');await configTab('请求体');const shown=await send();await configTab('请求头');await click('[aria-label="显示默认请求头"]');await click('[aria-label="隐藏默认请求头"]');const hidden=await send();assert.equal(shown.headers['user-agent'],'Native-Body-Fixture');assert.equal(hidden.headers['user-agent'],shown.headers['user-agent']);assert.equal(hidden.headers['content-type'].split(';')[0],shown.headers['content-type'].split(';')[0]);pass('default header visibility does not alter the generated request');
+    await click('[aria-label="显示默认请求头"]');await click('[aria-label="启用默认 Accept-Encoding"]');await click('[aria-label="启用默认 request-Id"]');await click('[aria-label="启用默认 User-Agent"]');await click('[aria-label="启用默认 Accept"]');await click('[aria-label="启用默认 Connection"]');const disabled=await send();for(const key of ['accept-encoding','request-id','user-agent','accept','connection'])assert.equal(disabled.headers[key],undefined);pass('disabled optional defaults stay absent on the real connection');
+    await configTab('请求体');await choose('[aria-label="请求体类型"]','文件');
+    const fixturePath=join(folder,'body-fixture.bin'), fixtureBytes=Buffer.from([0,1,2,255,128,17]);writeFileSync(fixturePath,fixtureBytes);
+    await click('.collection-body-file .button');await dialog('select',fixturePath);await wait(`document.querySelector('.collection-body-file').textContent.includes('body-fixture.bin')`);let fileWire=await send();assert.deepEqual(fileWire.body,fixtureBytes);assert.equal(fileWire.headers['content-type'],'application/octet-stream');pass('the real Windows file chooser grants a binary stream with exact bytes');
+    await saveConfig();const saved=await command('getApiCollectionDefinition',[requestId]);assert.equal(saved.http.body.file.name,'body-fixture.bin');assert.ok(!JSON.stringify(saved).includes(fixturePath));assert.ok(!JSON.stringify(saved).includes('identity'));pass('saved file definition exposes an opaque selection and no filesystem path');
+    await click('.collection-body-file .button');await dialog('cancel');await wait(`!document.querySelector('.collection-body-file .button').disabled`);assert.ok(await evaluate(`document.querySelector('.collection-body-file').textContent.includes('body-fixture.bin')`));pass('cancelling the native chooser preserves the existing selection');
+    await click('.collection-body-file .button');await dialog('inspect');await click('.collection-tab[data-selected=true] button[aria-label^="关闭 "]');await wait(`!document.querySelector('.collection-tab[data-node-id="${requestId}"]')`);await openRecord(requestId);await configTab('请求体');pass('closing the tab dismisses its native dialog and waits before reopening');
+    fileWire=await send();assert.deepEqual(fileWire.body,fixtureBytes);pass('a reopened saved file retains its node-bound selection');
+    writeFileSync(fixturePath,Buffer.from('changed'));const before=requests.length;await click('[aria-label="发送请求"]');await wait(`document.querySelector('[data-sonner-toast][data-type=error]')?.textContent.includes('变化')`);assert.equal(requests.length,before);pass('changed file identity fails before any upload');
+    const theme=await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().theme)()`);
+    try{for(const value of ['light','dark','system']){await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(value)}))()`);await configTab('请求头');await click('[aria-label="显示默认请求头"]');await delay(100);assert.ok(await evaluate(`document.querySelector('table[aria-label="默认请求头"]').getBoundingClientRect().width<=document.querySelector('.collection-http-request').getBoundingClientRect().width`));await click('[aria-label="隐藏默认请求头"]');await configTab('请求体');await choose('[aria-label="请求体类型"]','JSON');await wait(`!!document.querySelector('.collection-body-editor .cm-content')`);const picture=await cdp('Page.captureScreenshot',{format:'png'});writeFileSync(join(folder,`body-${value}.png`),Buffer.from(picture.data,'base64'));pass(`${value} body editor and default-header table stay within their panel`);}}
+    finally{await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(theme)}))()`);}
+    await saveConfig();console.log(JSON.stringify({passed,failed:0,fixturePort:server.address().port,requestId}));
+  } finally { for(const connection of connections)connection.destroy();await new Promise(resolve=>server.close(resolve)); }
+}
+
 try {
-  await navigate();
+  if (process.argv[2] !== "shutdown") await navigate();
   if (process.argv[2] === "cleanup") {
     const preview=await command('previewApiCollectionDeletion',[process.argv[3]]);
     assert.ok(preview.node.name.startsWith('接口集合验收-'),'only an explicitly selected fixture root can be cleaned');assert.equal(preview.node.kind,'collection');
@@ -412,6 +494,12 @@ try {
     pass('owned development application accepts normal guarded shutdown');
   } else if (process.argv[2] === "http") {
     await httpRequests(process.argv[3]);
+  } else if (process.argv[2] === "body-restore") {
+    const definition=await openRecord(process.argv[3]);assert.equal(definition.http.body.kind,'json');assert.equal(definition.http.body.text.json,'{"fixed":true}');assert.equal(definition.http.body.formData.length,2);assert.ok(definition.http.body.file);assert.ok(definition.http.defaultHeaders.filter(row=>['accept','userAgent','requestId','acceptEncoding','connection'].includes(row.kind)).every(row=>!row.enabled));await configTab('请求体');await wait(`document.querySelector('.collection-body-editor .cm-content')?.textContent.includes('fixed')`);pass('restart restores body drafts, protected file selection and optional default-header switches');console.log(JSON.stringify({passed,failed:0}));
+  } else if (process.argv[2] === "body-upload") {
+    await largeUpload(process.argv[3]);
+  } else if (process.argv[2] === "body") {
+    await bodyRequests(process.argv[3]);
   } else if (process.argv[2] === "configuration-refresh") {
     const definition=await openRecord(process.argv[3]),root=definition.ancestors[0];await configTab('参数');await click('[aria-label="查看有效配置"]');await wait(`!!document.querySelector('.collection-effective-preview')`);
     await contextAction(root.id,'重命名');await text('.text-entry-dialog input',root.name+'-已改名');await click('.text-entry-dialog button[type=submit]');await wait(`!document.querySelector('.text-entry-dialog')&&document.querySelector('.collection-breadcrumb').textContent.includes('已改名')&&!document.querySelector('.collection-effective-preview')`);

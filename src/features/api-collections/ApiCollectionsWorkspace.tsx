@@ -108,7 +108,7 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot }: Props) {
     const snapshot = target.draft;
     mutationInFlight.current = true; setBusy(true);
     try {
-      const saved = await collectionData(commands.saveApiCollectionDefinition({ nodeId: snapshot.node.id, expectedRevision: target.saved.node.revision, name: snapshot.node.name.trim(), method: snapshot.method, url: snapshot.url, configuration: snapshot.configuration }));
+      const saved = await collectionData(commands.saveApiCollectionDefinition({ nodeId: snapshot.node.id, expectedRevision: target.saved.node.revision, name: snapshot.node.name.trim(), method: snapshot.method, url: snapshot.url, configuration: snapshot.configuration, http: snapshot.http }));
       if (!alive.current) return false;
       setTabs(value => value.map(item => item.saved.node.id !== saved.node.id ? item : { ...item, saved, draft: item.draft === snapshot ? saved : { ...item.draft, node: { ...item.draft.node, revision: saved.node.revision } } }));
       await queryClient.invalidateQueries({ queryKey: collectionKeys.all });
@@ -169,7 +169,7 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot }: Props) {
     } catch (error) { toast.error(collectionError(error)); }
     finally { mutationInFlight.current = false; setBusy(false); }
   };
-  const configurationPanel = tab && <CollectionConfigurationPanel definition={tab.draft} revision={tab.saved.node.revision} section={tab.section ?? "parameters"} onSection={section => setTabs(value => value.map(item => item.saved.node.id === selected ? { ...item, section } : item))} onChange={configuration => update(value => ({ ...value, configuration }))} onSave={() => void save()} onSecret={(purpose, title, onStored) => setSecretEntry({ nodeId: selected, purpose, title, onStored })} />;
+  const configurationPanel = tab && <CollectionConfigurationPanel definition={tab.draft} revision={tab.saved.node.revision} owner={http.owner} onHttpChange={http => update(value => ({ ...value, http }))} canChange={draft => collectionDraftsFit(currentTabs.current.map(item => item.saved.node.id === selected ? { ...item, draft } : item))} section={tab.section ?? "parameters"} onSection={section => setTabs(value => value.map(item => item.saved.node.id === selected ? { ...item, section } : item))} onChange={configuration => update(value => ({ ...value, configuration }))} onSave={() => void save()} onSecret={(purpose, title, onStored) => setSecretEntry({ nodeId: selected, purpose, title, onStored })} />;
   const leftSlot = active ? document.getElementById("bottom-status-bar-left-slot") : null;
   const rightSlot = active ? document.getElementById("bottom-status-bar-right-slot") : null;
   return <div className="api-collections" hidden={!active} onKeyDown={event => { if (active && !event.defaultPrevented && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); void save(); } }}>

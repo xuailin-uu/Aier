@@ -99,6 +99,8 @@ type TextCodeEditorProps = {
   onExecute?: () => void;
   maxLength?: number;
   historyDepth?: number;
+  historyByteLimit?: number;
+  acceptChange?: (value: string) => boolean;
   onLimitExceeded?: () => void;
 };
 
@@ -184,7 +186,7 @@ function editorMetrics(view: EditorView): TextEditorMetrics {
 
 export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorProps>(
   function TextCodeEditor(
-    { extensions, externalSearch, onSearchRequest, readOnly = false, appearance = "default", preserveLineEndings = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onHistoryChange, showHistoryInMenu = true, onSave, onExecute, maxLength, historyDepth, onLimitExceeded },
+    { extensions, externalSearch, onSearchRequest, readOnly = false, appearance = "default", preserveLineEndings = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onHistoryChange, showHistoryInMenu = true, onSave, onExecute, maxLength, historyDepth, historyByteLimit, acceptChange, onLimitExceeded },
     forwardedRef,
   ) {
     const hostRef = useRef<HTMLDivElement>(null);
@@ -199,6 +201,8 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
     const onSaveRef = useRef(onSave);
     const onExecuteRef = useRef(onExecute);
     const onLimitExceededRef = useRef(onLimitExceeded);
+    const acceptChangeRef = useRef(acceptChange);
+    acceptChangeRef.current = acceptChange;
     const [hasSelection, setHasSelection] = useState(false);
     const [canUndo, setCanUndo] = useState(false);
     const [canRedo, setCanRedo] = useState(false);
@@ -242,6 +246,10 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
         else (backward ? findPrevious : findNext)(view);
         return true;
       };
+      const historyCompartment = new Compartment();
+      let historyBytes = 0;
+      let historyReset = false;
+      let disposed = false;
       const state = EditorState.create({
         doc: initialValue,
         extensions: [
@@ -251,10 +259,18 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
           lineNumbers(),
           highlightActiveLineGutter(),
           highlightSpecialChars(),
-          history({ minDepth: historyDepth ?? 100 }),
+          historyCompartment.of(history({ minDepth: historyDepth ?? 100 })),
+          EditorState.transactionExtender.of(transaction => {
+            if (!historyByteLimit || !transaction.docChanged) return null;
+            transaction.changes.iterChanges((from, to, _from, _to, inserted) => { historyBytes += ((to - from) + inserted.length) * 8 + 512; });
+            if (historyBytes < historyByteLimit) return null;
+            historyBytes = 0; historyReset = true;
+            return { effects: historyCompartment.reconfigure([]) };
+          }),
           EditorState.transactionFilter.of((transaction) => {
             if (readOnly && transaction.docChanged) return [];
             if (maxLength !== undefined && transaction.newDoc.length > maxLength) { onLimitExceededRef.current?.(); return []; }
+            if (transaction.docChanged && acceptChangeRef.current && !acceptChangeRef.current(lineEndings ? lineEndings.read(transaction.state) : transaction.newDoc.toString())) { onLimitExceededRef.current?.(); return []; }
             return transaction;
           }),
           drawSelection(),
@@ -309,6 +325,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
             ...historyKeymap,
           ]),
           EditorView.updateListener.of((update) => {
+            if (historyReset) { historyReset = false; queueMicrotask(() => { if (!disposed && viewRef.current === update.view) update.view.dispatch({ effects: historyCompartment.reconfigure(history({ minDepth: historyDepth ?? 100 })) }); }); }
             if (update.docChanged) onChangeRef.current(lineEndings ? lineEndings.read(update.state) : update.state.doc.toString());
             if (update.docChanged || update.selectionSet) {
               const selection = update.state.selection.main;
@@ -326,7 +343,6 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
       onReadyChangeRef.current?.(true);
       onHistoryChangeRef.current?.(false, false);
       onMetricsChangeRef.current?.(editorMetrics(view));
-      let disposed = false;
       const language = LanguageDescription.matchFilename(languages, fileName);
       if (language) {
         void language.load().then((support) => {
@@ -341,7 +357,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
         onReadyChangeRef.current?.(false);
         if (viewRef.current === view) viewRef.current = null;
       };
-    }, [ariaLabel, fileName, maxLength, historyDepth, readOnly, preserveLineEndings, extensions]);
+    }, [ariaLabel, fileName, maxLength, historyDepth, historyByteLimit, readOnly, preserveLineEndings, extensions]);
 
     useEffect(() => {
       const view = viewRef.current; const compartment = searchCompartment.current;
@@ -349,7 +365,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
       const query = externalSearch.slice(0, 256);
       view.dispatch({ selection: { anchor: 0 }, effects: [compartment.reconfigure(externalSearchHighlights(query)), setSearchQuery.of(new SearchQuery({ search: query, literal: true }))] });
       if (query) findNext(view);
-    }, [externalSearch, ariaLabel, fileName, maxLength, historyDepth, readOnly, preserveLineEndings, extensions]);
+    }, [externalSearch, ariaLabel, fileName, maxLength, historyDepth, historyByteLimit, readOnly, preserveLineEndings, extensions]);
 
     const selectionText = () => {
       const view = viewRef.current;

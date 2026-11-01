@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use super::body::{CollectionHttpConfiguration, StoredHttpConfiguration};
 use super::configuration::{CollectionConfiguration, StoredConfiguration, validate_configuration};
 use super::protocol::{CollectionHttpMethod, validate_target};
 use crate::error::{AppErrorDto, AppResult};
@@ -107,6 +108,7 @@ pub struct CollectionDefinition {
     pub method: CollectionHttpMethod,
     pub url: String,
     pub configuration: CollectionConfiguration,
+    pub http: Option<CollectionHttpConfiguration>,
 }
 
 #[derive(Debug, Clone, Deserialize, Type)]
@@ -118,6 +120,8 @@ pub struct SaveCollectionDefinitionRequest {
     pub method: CollectionHttpMethod,
     pub url: String,
     pub configuration: CollectionConfiguration,
+    #[serde(default)]
+    pub http: Option<CollectionHttpConfiguration>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +131,8 @@ pub struct DefinitionPayload {
     pub url: String,
     #[serde(default)]
     pub configuration: Option<StoredConfiguration>,
+    #[serde(default)]
+    pub http: Option<StoredHttpConfiguration>,
 }
 
 impl Default for DefinitionPayload {
@@ -135,6 +141,7 @@ impl Default for DefinitionPayload {
             method: CollectionHttpMethod::Get,
             url: String::new(),
             configuration: None,
+            http: None,
         }
     }
 }
@@ -148,6 +155,12 @@ pub fn validate_definition(kind: CollectionNodeKind, payload: &DefinitionPayload
     }
     if let Some(configuration) = &payload.configuration {
         validate_configuration(kind, &configuration.view())?;
+    }
+    if let Some(http) = &payload.http {
+        if kind != CollectionNodeKind::Http {
+            return Err(error("invalid_data", "非 HTTP 节点包含请求体配置"));
+        }
+        http.validate()?;
     }
     Ok(())
 }

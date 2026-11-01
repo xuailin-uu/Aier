@@ -1,6 +1,5 @@
 use std::{
     collections::HashSet,
-    net::ToSocketAddrs,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -28,6 +27,7 @@ pub(super) struct PreparedHttp {
     pub url: Url,
     pub headers: HeaderMap,
     pub redactor: Option<AhoCorasick>,
+    pub body: super::http_body::PreparedBody,
 }
 pub(super) struct ReceivedHttp {
     pub status: u16,
@@ -85,12 +85,15 @@ pub(super) async fn prepare(
     context: &Arc<RunContext>,
 ) -> AppResult<PreparedHttp> {
     let mut url = validate_target(&request.url, false)?;
-    let configuration = repo
-        .resolve_http_snapshot(PreviewCollectionConfigurationRequest {
-            node_id: request.node_id.clone(),
-            expected_revision: request.expected_revision,
-            configuration: request.configuration.clone(),
-        })
+    let (configuration, http) = repo
+        .resolve_http_snapshot(
+            PreviewCollectionConfigurationRequest {
+                node_id: request.node_id.clone(),
+                expected_revision: request.expected_revision,
+                configuration: request.configuration.clone(),
+            },
+            request.http.clone(),
+        )
         .await?;
     if context.cancel.is_cancelled() {
         return Err(cancelled());
@@ -149,15 +152,7 @@ pub(super) async fn prepare(
         && use_authorization(&configuration, auth_key, auth_header);
     let mut headers = HeaderMap::new();
     for row in &configuration.headers {
-        if matches!(
-            row.key.to_ascii_lowercase().as_str(),
-            "host"
-                | "content-length"
-                | "transfer-encoding"
-                | "proxy-authorization"
-                | "proxy-connection"
-                | "upgrade"
-        ) {
+        if super::http_body::managed_header(&row.key) {
             return Err(error(
                 "managed_header",
                 "Host、长度和代理/升级字段由发送端维护",
@@ -204,6 +199,12 @@ pub(super) async fn prepare(
             _ => return Err(error("invalid_auth", "授权配置无效")),
         };
         if auth_header {
+            if super::http_body::managed_header(auth_key) {
+                return Err(error(
+                    "managed_header",
+                    "授权名称不能使用 Host、长度、代理或升级字段",
+                ));
+            }
             let name = HeaderName::from_bytes(auth_key.as_bytes())
                 .map_err(|_| error("invalid_header", "授权请求头名称无效"))?;
             let mut header = HeaderValue::from_str(&value)
@@ -270,11 +271,25 @@ pub(super) async fn prepare(
             "TRACE 不允许携带授权或 Cookie 等敏感请求头",
         ));
     }
+    let request_method = request.method;
+    let mut headers = headers;
+    let body = context
+        .blocking(move || {
+            let body =
+                super::http_body::prepare_body(http, request_method, &mut headers, &mut sensitive)?;
+            Ok((body, headers, sensitive))
+        })
+        .await?;
+    let (body, headers, mut sensitive) = body;
     let bytes: usize = headers
         .iter()
         .map(|(key, value)| key.as_str().len() + value.as_bytes().len())
         .sum();
-    if headers.len() > MAX_HTTP_HEADERS || bytes > MAX_HTTP_HEADER_BYTES {
+    // Reserve the transport-derived Host, length and multipart type, including
+    // their names/values; these must also stay within the final wire budget.
+    if headers.len() + 3 > MAX_HTTP_HEADERS
+        || bytes + 512 + url.host_str().map_or(0, str::len) > MAX_HTTP_HEADER_BYTES
+    {
         return Err(error("header_limit", "有效请求头超过 128 项或 32 KiB 上限"));
     }
     let redactor = context
@@ -317,35 +332,29 @@ pub(super) async fn prepare(
         url,
         headers,
         redactor,
+        body,
     })
 }
 
-struct BudgetedDns {
-    context: Arc<RunContext>,
-}
-impl reqwest::dns::Resolve for BudgetedDns {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let context = self.context.clone();
-        Box::pin(async move {
-            let host = name.as_str().to_owned();
-            let addresses = context
-                .blocking(move || {
-                    (host.as_str(), 0)
-                        .to_socket_addrs()
-                        .map(|addresses| addresses.take(32).collect::<Vec<_>>())
-                        .map_err(|_| error("dns_failed", "无法解析目标主机"))
-                })
-                .await
-                .map_err(|cause| Box::new(cause) as Box<dyn std::error::Error + Send + Sync>)?;
-            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
-        })
-    }
-}
-
 fn network_error(cause: reqwest::Error) -> AppErrorDto {
+    let mut source = std::error::Error::source(&cause);
+    for _ in 0..8 {
+        let Some(current) = source else {
+            break;
+        };
+        if let Some(app) = current.downcast_ref::<AppErrorDto>() {
+            return app.clone();
+        }
+        source = current.source();
+    }
     // reqwest errors can contain credential-bearing URLs: never log or expose them.
     if cause.is_timeout() {
         error("request_timeout", "请求超过时间限制").retryable()
+    } else if cause.is_decode() {
+        error(
+            "response_decode_failed",
+            "响应压缩内容无法解码，请检查服务器的 Content-Encoding",
+        )
     } else if cause.is_connect() {
         error("connection_failed", "无法连接目标服务器").retryable()
     } else {
@@ -393,19 +402,17 @@ pub(super) async fn execute(
         url,
         headers: request_headers,
         redactor,
+        body,
     } = prepared;
-    let resolver = Arc::new(BudgetedDns {
-        context: context.clone(),
-    });
     let timeout = context.timeout;
     let preview_limit =
         MAX_HTTP_PREVIEW_BYTES + redactor.as_ref().map_or(0, AhoCorasick::max_pattern_len);
+    let decode = request_headers.contains_key("accept-encoding");
     let client = context
         .blocking(move || {
             reqwest::Client::builder()
                 .no_proxy()
                 .http1_only()
-                .dns_resolver(resolver)
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
                 .connect_timeout(Duration::from_secs(10).min(timeout))
@@ -419,14 +426,19 @@ pub(super) async fn execute(
     if context.cancel.is_cancelled() {
         return Err(cancelled());
     }
+    let builder = body
+        .apply(
+            client
+                .request(request.method.wire_method(), url)
+                .headers(request_headers),
+            context,
+        )
+        .await?;
     context.update(|meta| meta.state = CollectionHttpState::Sending);
     let network = async {
-        let mut response = client
-            .request(request.method.wire_method(), url)
-            .headers(request_headers)
-            .send()
-            .await
-            .map_err(network_error)?;
+        let mut response =
+            super::http_connection::send(builder.build().map_err(network_error)?, context, decode)
+                .await?;
         let status = response.status().as_u16();
         let protocol = format!("{:?}", response.version());
         let bytes: usize = response

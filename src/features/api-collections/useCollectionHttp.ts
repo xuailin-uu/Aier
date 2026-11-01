@@ -53,7 +53,7 @@ export function useCollectionHttp() {
     reconnect: () => setGeneration(value => value + 1),
     start: async (tab: CollectionEditorTab) => {
       const ownerId = await currentOwner();
-      const execution = await collectionData(commands.startApiCollectionRequest({ ownerId, executionId: crypto.randomUUID(), nodeId: tab.draft.node.id, expectedRevision: tab.saved.node.revision, method: tab.draft.method, url: tab.draft.url, configuration: tab.draft.configuration }));
+      const execution = await collectionData(commands.startApiCollectionRequest({ ownerId, executionId: crypto.randomUUID(), nodeId: tab.draft.node.id, expectedRevision: tab.saved.node.revision, method: tab.draft.method, url: tab.draft.url, configuration: tab.draft.configuration, http: tab.draft.http }));
       queryClient.setQueryData<CollectionHttpExecution[]>(collectionHttpKey, value => {
         const previous = value?.find(run => run.executionId === execution.executionId);
         if (previous && previous.version > execution.version) return value;

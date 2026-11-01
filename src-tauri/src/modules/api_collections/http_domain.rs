@@ -22,6 +22,8 @@ pub struct StartCollectionHttpRequest {
     pub method: CollectionHttpMethod,
     pub url: String,
     pub configuration: CollectionConfiguration,
+    #[serde(default)]
+    pub http: Option<super::body::CollectionHttpConfiguration>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]

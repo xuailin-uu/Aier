@@ -116,3 +116,10 @@
 .api-collections .collection-response-tree { background: transparent; color: var(--foreground); font-size: var(--text-sm); }
 .api-collections .collection-response-tree .ant-tree-node-content-wrapper:hover { background: var(--split-pane-item-hover); }
 .api-collections .collection-response-empty { display: flex; flex: 1; align-items: center; justify-content: center; }
+
+.api-collections .collection-body .collection-config-toolbar [data-slot=select-trigger] { width: var(--collection-body-selector-width); }
+.api-collections .collection-body-editor { height: var(--collection-body-editor-height); }
+.api-collections .collection-body-file { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-block: var(--space-3); font-size: var(--text-sm); }
+.api-collections .collection-body-file > span { max-width: 100%; overflow-wrap: anywhere; color: var(--muted-foreground); }
+.api-collections .collection-default-automatic { color: var(--muted-foreground); font-size: var(--text-xs); }
+.api-collections .collection-default-headers td svg { display: inline; margin-left: var(--space-1); color: var(--muted-foreground); }

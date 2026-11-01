@@ -33,20 +33,57 @@ use crate::{
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
+mod file_picker;
 #[cfg(test)]
 mod tests;
 
 pub(super) struct RunContext {
     pub cancel: CancellationToken,
+    pub cleanup: CancellationToken,
     pub started: Instant,
     pub timeout: Duration,
-    blocking_slots: Arc<Semaphore>,
-    setup_jobs: TaskTracker,
+    pub(super) blocking_slots: Arc<Semaphore>,
+    pub(super) setup_jobs: TaskTracker,
+    pub(super) upload_released: Mutex<Option<CancellationToken>>,
+    pub(super) connection: Mutex<Option<JoinHandle<()>>>,
     service: CollectionHttpService,
     execution_id: String,
 }
 
 impl RunContext {
+    pub(super) async fn file_io<T: Send + 'static>(
+        &self,
+        job: impl FnOnce() -> AppResult<T> + Send + 'static,
+    ) -> AppResult<T> {
+        let permit = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => return Err(error("request_cancelled", "请求已取消")),
+            _ = self.cleanup.cancelled() => return Err(error("request_cancelled", "请求已结束")),
+            permit = self.blocking_slots.clone().acquire_owned() => permit.map_err(|_|error("closing", "后台操作正在关闭"))?,
+        };
+        let io = super::files::FileIoCancellation::default();
+        let cancel_io = io.clone();
+        let finished = CancellationToken::new();
+        let complete = finished.clone();
+        let cancel = self.cancel.clone();
+        let cleanup = self.cleanup.clone();
+        self.setup_jobs.spawn(async move {
+            tokio::select! { biased; _ = complete.cancelled() => {}, _ = cancel.cancelled() => cancel_io.cancel(), _ = cleanup.cancelled() => cancel_io.cancel() }
+        });
+        self.setup_jobs
+            .spawn_blocking(move || {
+                let _permit = permit;
+                let _finished = finished.drop_guard();
+                let _io = io.bind_current_thread()?;
+                if io.is_cancelled() {
+                    return Err(error("request_cancelled", "文件读取已取消"));
+                }
+                job()
+            })
+            .await
+            .map_err(|_| error("file_read_failed", "文件读取线程异常结束"))?
+    }
+
     pub(super) fn update(&self, change: impl FnOnce(&mut CollectionHttpExecution)) {
         let mut state = self.service.inner.state.lock();
         if let Some(active) = state.active.get_mut(&self.execution_id) {
@@ -68,11 +105,10 @@ impl RunContext {
         if self.cancel.is_cancelled() {
             return Err(error("request_cancelled", "请求已取消"));
         }
-        let permit = self
-            .blocking_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| error("busy", "后台操作繁忙，请稍后重试").retryable())?;
+        let permit = tokio::select! { biased;
+            _ = self.cancel.cancelled() => return Err(error("request_cancelled", "请求已取消")),
+            permit = self.blocking_slots.clone().acquire_owned() => permit.map_err(|_|error("closing", "后台操作正在关闭"))?,
+        };
         self.setup_jobs
             .spawn_blocking(move || {
                 let _permit = permit;
@@ -155,6 +191,9 @@ struct Inner {
     structure: Arc<RwLock<()>>,
     timeout: Duration,
     ack_timeout: Duration,
+    picker: Mutex<Option<file_picker::Picker>>,
+    #[cfg(feature = "desktop")]
+    app: Mutex<Option<tauri::AppHandle>>,
 }
 
 #[derive(Clone)]
@@ -183,6 +222,9 @@ impl CollectionHttpService {
                 structure: Arc::new(RwLock::new(())),
                 timeout: Duration::from_secs(60),
                 ack_timeout: Duration::from_secs(10),
+                picker: Mutex::new(None),
+                #[cfg(feature = "desktop")]
+                app: Mutex::new(None),
             }),
         }
     }
@@ -277,6 +319,8 @@ impl CollectionHttpService {
         state.finished.retain(|run| run.owner != owner);
         state.bytes = state.finished.iter().map(|run| run.bytes).sum();
         drop(state);
+        self.cancel_picker_owner(owner);
+        self.inner.repository.release_owner_files(owner);
         self.inner.changed.notify_one();
     }
     async fn wait_owner(&self, owner: &str) {
@@ -289,6 +333,16 @@ impl CollectionHttpService {
             .filter(|run| run.owner == owner)
             .map(|run| run.done.clone())
             .collect();
+        let mut done = done;
+        if let Some(picker) = self
+            .inner
+            .picker
+            .lock()
+            .as_ref()
+            .filter(|p| p.owner == owner)
+        {
+            done.push(picker.done.clone());
+        }
         futures::future::join_all(done.iter().map(CancellationToken::cancelled)).await;
     }
     pub async fn disconnect(&self, owner: &str) -> AppResult<()> {
@@ -362,6 +416,9 @@ impl CollectionHttpService {
             super::domain::CollectionNodeKind::Http,
             &request.configuration,
         )?;
+        if let Some(http) = &request.http {
+            super::body::validate_http(http)?;
+        }
         let signature_request = request.clone();
         let signature_job = {
             let _admission = self.inner.admission.lock();
@@ -376,13 +433,10 @@ impl CollectionHttpService {
                 .map_err(|_| error("busy", "后台操作繁忙，请稍后重试").retryable())?;
             self.inner.jobs.spawn_blocking(move || {
                 let _permit = permit;
-                let bytes = zeroize::Zeroizing::new(
-                    serde_json::to_vec(&signature_request)
-                        .map_err(|_| error("invalid_definition", "请求快照无效"))?,
-                );
-                if bytes.len() > 2 * 1024 * 1024 {
-                    return Err(error("payload_limit", "请求配置超过 2 MiB 上限"));
-                }
+                let bytes = super::body::encode_bounded(
+                    &signature_request,
+                    super::body::MAX_DEFINITION_BYTES,
+                )?;
                 Ok::<[u8; 32], crate::error::AppErrorDto>(Sha256::digest(&bytes).into())
             })
         };
@@ -473,10 +527,13 @@ impl CollectionHttpService {
         let service = self.clone();
         let context = Arc::new(RunContext {
             cancel,
+            cleanup: CancellationToken::new(),
             started: Instant::now(),
             timeout: self.inner.timeout,
             blocking_slots: self.inner.blocking.clone(),
             setup_jobs: TaskTracker::new(),
+            upload_released: Mutex::new(None),
+            connection: Mutex::new(None),
             service: self.clone(),
             execution_id: request.execution_id.clone(),
         });
@@ -507,8 +564,20 @@ impl CollectionHttpService {
         .catch_unwind()
         .await
         .unwrap_or_else(|_| Err(error("worker_failed", "请求任务异常结束")));
+        context.cleanup.cancel();
+        let connection = context.connection.lock().take();
+        if let Some(connection) = connection {
+            connection.abort();
+            let _ = connection.await;
+        }
         context.setup_jobs.close();
         context.setup_jobs.wait().await;
+        let upload_released = context.upload_released.lock().clone();
+        if let Some(released) = upload_released {
+            // The HTTP connection can retain a backpressured Body after its
+            // response future is dropped. Wait for the actual File destructor.
+            released.cancelled().await;
+        }
         let mut state = self.inner.state.lock();
         if let Some(mut active) = state.active.remove(&request.execution_id) {
             active.meta.duration_ms = context
@@ -589,7 +658,7 @@ impl CollectionHttpService {
         for id in ids {
             validate_id(id)?;
         }
-        let done = {
+        let mut done = {
             let mut state = self.inner.state.lock();
             state
                 .active
@@ -603,6 +672,17 @@ impl CollectionHttpService {
                 })
                 .collect::<Vec<_>>()
         };
+        if let Some(picker) = self
+            .inner
+            .picker
+            .lock()
+            .as_ref()
+            .filter(|p| ids.contains(&p.node))
+        {
+            picker.cancel.cancel();
+            picker.control.cancel();
+            done.push(picker.done.clone());
+        }
         self.inner.changed.notify_one();
         tokio::time::timeout(
             CLOSE_TIMEOUT,
@@ -632,6 +712,7 @@ impl CollectionHttpService {
         Ok(())
     }
     pub fn release_nodes(&self, ids: &HashSet<String>) {
+        self.inner.repository.release_file_grants(ids);
         self.inner.state.lock().clear_nodes(ids);
         self.inner.changed.notify_one();
     }
@@ -659,6 +740,10 @@ impl CollectionHttpService {
         let owner = self.inner.state.lock().owner.clone();
         if let Some(owner) = owner {
             self.cancel_owner(&owner);
+        }
+        if let Some(picker) = self.inner.picker.lock().as_ref() {
+            picker.cancel.cancel();
+            picker.control.cancel();
         }
         self.inner.jobs.close();
     }

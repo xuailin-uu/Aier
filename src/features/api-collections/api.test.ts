@@ -7,7 +7,7 @@ vi.mock("../../lib/ipc/bindings", () => ({ commands: { listApiCollectionNodes: v
 
 const node: CollectionNode = { id: "node", collectionId: "root", parentId: "folder", kind: "http", name: "旧名称", method: "GET", position: 0, revision: 3, childCount: 0 };
 const ancestor: CollectionNode = { ...node, id: "folder", parentId: "root", kind: "folder", name: "旧目录", method: null };
-const definition: CollectionDefinition = { node, ancestors: [ancestor], method: "GET", url: "https://localhost/old", configuration: { parameters: [], headers: [], authorization: { kind: "inherit", username: "", keyName: "", location: "header", hasSecret: false, secretDraft: null }, script: { enabled: false, code: "" } } };
+const definition: CollectionDefinition = { http: null, node, ancestors: [ancestor], method: "GET", url: "https://localhost/old", configuration: { parameters: [], headers: [], authorization: { kind: "inherit", username: "", keyName: "", location: "header", hasSecret: false, secretDraft: null }, script: { enabled: false, code: "" } } };
 const changed: CollectionNodePath = { node: { ...node, name: "新名称", revision: 4, parentId: "other" }, ancestors: [{ ...ancestor, id: "other", name: "新目录" }] };
 const result: CollectionNavigationResult = { node: changed.node, previousRevision: 3, deletedCount: 0, deletedTabs: [] };
 
@@ -73,4 +73,17 @@ it("tracks unsaved configuration and enforces the total serialized draft budget"
 it("requires protected inputs for known credential field names", () => {
   for (const key of ["Authorization", "x-api-key", "client_secret", "access_token", "Cookie"]) expect(collectionSensitiveKey(key)).toBe(true);
   for (const key of ["lang", "region", "X-Team"]) expect(collectionSensitiveKey(key)).toBe(false);
+});
+
+it("protects body and default-header edits with the same dirty-tab and serialized budget rules", () => {
+  const http: NonNullable<CollectionDefinition["http"]> = { body: { kind: "text", text: { json: "", text: "saved", raw: "", xml: "" }, formData: [], file: null }, defaultHeaders: [{ kind: "accept", enabled: true, value: "*/*" }] };
+  const saved = { ...definition, http };
+  expect(isCollectionDirty({ saved, draft: structuredClone(saved) })).toBe(false);
+  const bodyDraft = { ...saved, http: { ...http, body: { ...http.body, text: { ...http.body.text, text: "changed" } } } };
+  expect(isCollectionDirty({ saved, draft: bodyDraft })).toBe(true);
+  expect(isCollectionDirty({ saved, draft: { ...saved, http: { ...http, defaultHeaders: [{ kind: "accept", enabled: true, value: "application/json" }] } } })).toBe(true);
+  const large = { ...saved, http: { ...http, body: { ...http.body, text: { ...http.body.text, text: "x".repeat(2 * 1024 * 1024) } } } };
+  expect(collectionDraftsFit(Array.from({ length: 4 }, () => ({ saved: large, draft: large })))).toBe(false);
+  const [refreshed] = refreshCollectionTabs([{ saved, draft: bodyDraft }], [changed], result);
+  expect(refreshed?.draft.http?.body.text.text).toBe("changed");
 });

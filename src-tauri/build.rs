@@ -15,6 +15,7 @@ fn main() {
         "acknowledge_api_collection_requests",
         "disconnect_api_collection_requests",
         "start_api_collection_request",
+        "pick_api_collection_body_file",
         "stop_api_collection_request",
         "close_api_collection_request",
         "get_api_collection_response",

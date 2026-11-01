@@ -9,6 +9,9 @@ use tokio::{
     net::TcpListener,
 };
 
+#[path = "body_tests.rs"]
+mod body_tests;
+
 struct Fixture {
     _dir: tempfile::TempDir,
     db: Persistence,
@@ -72,6 +75,7 @@ impl Fixture {
         )
         .await;
         StartCollectionHttpRequest {
+            http: None,
             owner_id: self.owner.clone(),
             execution_id: uuid::Uuid::new_v4().to_string(),
             node_id: node.id,
@@ -161,6 +165,7 @@ async fn save(
     configuration: CollectionConfiguration,
 ) {
     repo.save(SaveCollectionDefinitionRequest {
+        http: None,
         node_id: node.id.clone(),
         expected_revision: node.revision,
         name: node.name.clone(),
