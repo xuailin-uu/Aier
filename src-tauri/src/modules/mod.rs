@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod api_capture;
+pub mod api_collections;
 pub mod cloud_documents;
 pub mod environment_variables;
 pub mod everything;
