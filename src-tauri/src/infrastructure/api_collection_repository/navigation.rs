@@ -20,7 +20,7 @@ impl ApiCollectionRepository {
         let count = subtree(&mut tx, id).await?.len() as u32;
         Ok(CollectionDeletionPreview { node, count })
     }
-    async fn path(&self, id: &str) -> AppResult<CollectionNodePath> {
+    pub(super) async fn path(&self, id: &str) -> AppResult<CollectionNodePath> {
         let node = self.node(id).await?;
         let mut ancestors = Vec::new();
         let mut cursor = node.parent_id.clone();
@@ -207,6 +207,7 @@ impl ApiCollectionRepository {
             deleted_count: 0,
             deleted_tabs: Vec::new(),
         };
+        let mut deleted_ids = HashSet::new();
         match &request.action {
             CollectionNavigationAction::Rename { name } => {
                 sqlx::query("UPDATE api_collection_nodes SET name=?,revision=revision+1,updated_at=? WHERE id=?")
@@ -265,6 +266,7 @@ impl ApiCollectionRepository {
                     .filter(|id| ids.contains(*id))
                     .cloned()
                     .collect();
+                deleted_ids = ids;
                 sqlx::query("DELETE FROM api_collection_nodes WHERE id=?")
                     .bind(&node.id)
                     .execute(&mut *tx)
@@ -345,6 +347,7 @@ impl ApiCollectionRepository {
         .map_err(storage)?;
         sqlx::query("DELETE FROM api_collection_mutations WHERE rowid NOT IN (SELECT rowid FROM api_collection_mutations ORDER BY rowid DESC LIMIT 256)").execute(&mut *tx).await.map_err(storage)?;
         tx.commit().await.map_err(storage)?;
+        self.forget_secrets(&deleted_ids)?;
         Ok(result)
     }
 }

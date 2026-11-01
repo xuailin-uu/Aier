@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use super::configuration::{CollectionConfiguration, StoredConfiguration, validate_configuration};
 use super::protocol::{CollectionHttpMethod, validate_target};
 use crate::error::{AppErrorDto, AppResult};
 
@@ -105,6 +106,7 @@ pub struct CollectionDefinition {
     pub ancestors: Vec<CollectionNode>,
     pub method: CollectionHttpMethod,
     pub url: String,
+    pub configuration: CollectionConfiguration,
 }
 
 #[derive(Debug, Clone, Deserialize, Type)]
@@ -115,6 +117,7 @@ pub struct SaveCollectionDefinitionRequest {
     pub name: String,
     pub method: CollectionHttpMethod,
     pub url: String,
+    pub configuration: CollectionConfiguration,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +125,8 @@ pub struct SaveCollectionDefinitionRequest {
 pub struct DefinitionPayload {
     pub method: CollectionHttpMethod,
     pub url: String,
+    #[serde(default)]
+    pub configuration: Option<StoredConfiguration>,
 }
 
 impl Default for DefinitionPayload {
@@ -129,6 +134,7 @@ impl Default for DefinitionPayload {
         Self {
             method: CollectionHttpMethod::Get,
             url: String::new(),
+            configuration: None,
         }
     }
 }
@@ -139,6 +145,9 @@ pub fn validate_definition(kind: CollectionNodeKind, payload: &DefinitionPayload
     }
     if !payload.url.is_empty() {
         validate_target(&payload.url, kind == CollectionNodeKind::Websocket)?;
+    }
+    if let Some(configuration) = &payload.configuration {
+        validate_configuration(kind, &configuration.view())?;
     }
     Ok(())
 }

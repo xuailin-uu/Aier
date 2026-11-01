@@ -9,6 +9,10 @@ permissions = [
   "allow-get-api-collection-paths",
   "allow-search-api-collection-nodes",
   "allow-preview-api-collection-deletion",
+  "allow-stage-api-collection-secret",
+  "allow-release-api-collection-secrets",
+  "allow-preview-api-collection-configuration",
+
   "allow-mutate-api-captures",
   "allow-export-api-capture-curl",
   "allow-open-api-capture-browser",

@@ -14,6 +14,9 @@ export const commands = {
 	getApiCollectionPaths: (ids: string[]) => typedError<CollectionNodePath[], AppErrorDto>(__TAURI_INVOKE("get_api_collection_paths", { ids })),
 	searchApiCollectionNodes: (request: SearchCollectionNodesRequest) => typedError<CollectionSearchPage, AppErrorDto>(__TAURI_INVOKE("search_api_collection_nodes", { request })),
 	previewApiCollectionDeletion: (nodeId: string) => typedError<CollectionDeletionPreview, AppErrorDto>(__TAURI_INVOKE("preview_api_collection_deletion", { nodeId })),
+	stageApiCollectionSecret: (request: StageCollectionSecretRequest) => typedError<string, AppErrorDto>(__TAURI_INVOKE("stage_api_collection_secret", { request })),
+	releaseApiCollectionSecrets: (ids: string[]) => typedError<null, AppErrorDto>(__TAURI_INVOKE("release_api_collection_secrets", { ids })),
+	previewApiCollectionConfiguration: (request: PreviewCollectionConfigurationRequest) => typedError<EffectiveCollectionConfiguration, AppErrorDto>(__TAURI_INVOKE("preview_api_collection_configuration", { request })),
 	exportApiCaptureCurl: (ids: number[]) => typedError<string, AppErrorDto>(__TAURI_INVOKE("export_api_capture_curl", { ids })),
 	openApiCaptureBrowser: (id: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_api_capture_browser", { id })),
 	replayApiCaptures: (ids: number[], options: CaptureReplayOptions) => typedError<number, AppErrorDto>(__TAURI_INVOKE("replay_api_captures", { ids, options })),
@@ -1027,11 +1030,38 @@ export type CloudUploadReport = {
 	items: CloudUploadItem[],
 };
 
+export type CollectionApiKeyLocation = "header" | "query";
+
+export type CollectionAuthType = "none" | "inherit" | "basic" | "bearer" | "apiKey";
+
+export type CollectionAuthorization = {
+	kind: CollectionAuthType,
+	username: string,
+	keyName: string,
+	location: CollectionApiKeyLocation,
+	hasSecret: boolean,
+	secretDraft: string | null,
+};
+
+export type CollectionConfigSource = {
+	nodeId: string,
+	name: string,
+	revision: number,
+};
+
+export type CollectionConfiguration = {
+	parameters: CollectionKeyValue[],
+	headers: CollectionKeyValue[],
+	authorization: CollectionAuthorization,
+	script: CollectionScript,
+};
+
 export type CollectionDefinition = {
 	node: CollectionNode,
 	ancestors: CollectionNode[],
 	method: CollectionHttpMethod,
 	url: string,
+	configuration: CollectionConfiguration,
 };
 
 export type CollectionDeletionPreview = {
@@ -1040,6 +1070,16 @@ export type CollectionDeletionPreview = {
 };
 
 export type CollectionHttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS" | "CONNECT" | "TRACE";
+
+export type CollectionKeyValue = {
+	id: string,
+	enabled: boolean,
+	key: string,
+	value: string,
+	secret: boolean,
+	hasSecret: boolean,
+	secretDraft: string | null,
+};
 
 export type CollectionNavigationAction = { type: "rename"; name: string } | { type: "copy"; id: string } | { type: "delete"; expectedCount: number } | { type: "move"; targetId: string; placement: CollectionPlacement };
 
@@ -1077,11 +1117,18 @@ export type CollectionNodePath = {
 
 export type CollectionPlacement = "before" | "after" | "inside";
 
+export type CollectionScript = {
+	enabled: boolean,
+	code: string,
+};
+
 export type CollectionSearchPage = {
 	items: CollectionNodePath[],
 	nextCursor: string | null,
 	scanned: number,
 };
+
+export type CollectionSecretPurpose = { type: "authorization"; kind: CollectionAuthType } | { type: "parameter"; rowId: string } | { type: "header"; rowId: string };
 
 export type CommandBlock = {
 	id: string,
@@ -1590,6 +1637,22 @@ export type DuplicateKnowledgeBaseRequest = {
 	knowledgeBaseId: string,
 	/**  A distinct client UUID keeps retries idempotent. */
 	copyId: string,
+};
+
+export type EffectiveCollectionConfiguration = {
+	parameters: EffectiveCollectionRow[],
+	headers: EffectiveCollectionRow[],
+	authorization: CollectionAuthorization,
+	authorizationSource: CollectionConfigSource | null,
+	scripts: CollectionConfigSource[],
+	revisions: CollectionConfigSource[],
+};
+
+export type EffectiveCollectionRow = {
+	key: string,
+	value: string,
+	secret: boolean,
+	source: CollectionConfigSource,
 };
 
 export type EmptyResponse = {
@@ -2835,6 +2898,12 @@ export type PrepareMcpPluginInstallRequest = {
 	manual?: ManualMcpInstallRequest | null,
 };
 
+export type PreviewCollectionConfigurationRequest = {
+	nodeId: string,
+	expectedRevision: number,
+	configuration: CollectionConfiguration,
+};
+
 export type PreviewDatabaseCellRequest = {
 	sessionId: string,
 	operationId: string,
@@ -3212,6 +3281,7 @@ export type SaveCollectionDefinitionRequest = {
 	name: string,
 	method: CollectionHttpMethod,
 	url: string,
+	configuration: CollectionConfiguration,
 };
 
 export type SaveDatabaseConnectionRequest = {
@@ -3491,6 +3561,12 @@ export type SshSessionMetrics = {
 	memoryTotalBytes: number | null,
 	diskUsedBytes: number | null,
 	diskTotalBytes: number | null,
+};
+
+export type StageCollectionSecretRequest = {
+	nodeId: string,
+	purpose: CollectionSecretPurpose,
+	value: string,
 };
 
 export type StartAiChatGenerationRequest = {

@@ -11,6 +11,7 @@ use crate::modules::api_collections::protocol::CollectionHttpMethod;
 const MAX_PAYLOAD: usize = 2 * 1024 * 1024;
 const MAX_OPERATIONS: usize = 8;
 
+mod configuration;
 mod navigation;
 
 #[derive(Clone)]
@@ -20,6 +21,7 @@ pub struct ApiCollectionRepository {
     blocking: Arc<Semaphore>,
     mutations: Arc<Mutex<()>>,
     operations: Arc<Semaphore>,
+    secret_drafts: Arc<std::sync::Mutex<configuration::SecretDrafts>>,
 }
 
 impl ApiCollectionRepository {
@@ -30,6 +32,7 @@ impl ApiCollectionRepository {
             blocking,
             mutations: Arc::new(Mutex::new(())),
             operations: Arc::new(Semaphore::new(MAX_OPERATIONS)),
+            secret_drafts: Arc::new(std::sync::Mutex::new(configuration::SecretDrafts::default())),
         }
     }
 
@@ -53,6 +56,9 @@ impl ApiCollectionRepository {
 
     pub fn shutdown(&self) {
         self.operations.close();
+        if let Ok(mut drafts) = self.secret_drafts.lock() {
+            drafts.clear();
+        }
     }
 
     async fn encode(&self, payload: DefinitionPayload) -> AppResult<(Vec<u8>, Vec<u8>)> {
@@ -148,7 +154,7 @@ impl ApiCollectionRepository {
         self.definition(id).await
     }
 
-    async fn definition(&self, id: &str) -> AppResult<CollectionDefinition> {
+    async fn payload(&self, id: &str) -> AppResult<(CollectionNode, DefinitionPayload)> {
         validate_id(id)?;
         let row = sqlx::query("SELECT n.id,n.collection_id,n.parent_id,n.kind,n.name,n.method,n.position,n.revision,(SELECT COUNT(*) FROM api_collection_nodes c WHERE c.parent_id=n.id) AS child_count,d.schema_version,d.protected_payload FROM api_collection_nodes n JOIN api_collection_definitions d ON d.node_id=n.id WHERE n.id=?")
             .bind(id).fetch_optional(self.pool()?).await.map_err(storage)?
@@ -161,6 +167,11 @@ impl ApiCollectionRepository {
             .decode(row.try_get("protected_payload").map_err(storage)?)
             .await?;
         validate_definition(node.kind, &payload)?;
+        Ok((node, payload))
+    }
+
+    async fn definition(&self, id: &str) -> AppResult<CollectionDefinition> {
+        let (node, payload) = self.payload(id).await?;
         let mut ancestors = Vec::new();
         let mut parent = node.parent_id.clone();
         while let Some(id) = parent {
@@ -173,6 +184,14 @@ impl ApiCollectionRepository {
         }
         ancestors.reverse();
         Ok(CollectionDefinition {
+            configuration: payload
+                .configuration
+                .unwrap_or_else(|| {
+                    crate::modules::api_collections::configuration::StoredConfiguration::defaults(
+                        node.kind,
+                    )
+                })
+                .view(),
             node,
             ancestors,
             method: payload.method,
@@ -302,10 +321,22 @@ impl ApiCollectionRepository {
             .mutations
             .try_lock()
             .map_err(|_| error("busy", "接口正在保存，请稍后重试").retryable())?;
-        let node = self.node(&request.node_id).await?;
+        let (node, previous) = self.payload(&request.node_id).await?;
+        let used_secrets: std::collections::HashSet<_> = request
+            .configuration
+            .parameters
+            .iter()
+            .chain(&request.configuration.headers)
+            .filter_map(|row| row.secret_draft.clone())
+            .chain(request.configuration.authorization.secret_draft.clone())
+            .collect();
+        let configuration = self
+            .materialize_configuration(&node, request.configuration, previous.configuration)
+            .await?;
         let payload = DefinitionPayload {
             method: request.method,
             url: request.url,
+            configuration: Some(configuration),
         };
         validate_definition(node.kind, &payload)?;
         if request.expected_revision == u32::MAX {
@@ -332,6 +363,7 @@ impl ApiCollectionRepository {
         sqlx::query("INSERT INTO api_collection_urls (node_id,protected_url) VALUES (?,?) ON CONFLICT(node_id) DO UPDATE SET protected_url=excluded.protected_url")
             .bind(&request.node_id).bind(protected_url).execute(&mut *transaction).await.map_err(storage)?;
         transaction.commit().await.map_err(storage)?;
+        self.forget_secret_ids(&used_secrets)?;
         self.definition(&request.node_id).await
     }
 }
@@ -445,6 +477,7 @@ mod tests {
             .unwrap();
         let saved = repository
             .save(SaveCollectionDefinitionRequest {
+            configuration: crate::modules::api_collections::configuration::CollectionConfiguration::defaults(CollectionNodeKind::Http),
                 node_id: http.id.clone(),
                 expected_revision: 1,
                 name: "已保存请求".into(),
@@ -567,6 +600,10 @@ mod tests {
             .await
             .unwrap();
         let save = |revision| SaveCollectionDefinitionRequest {
+            configuration:
+                crate::modules::api_collections::configuration::CollectionConfiguration::defaults(
+                    CollectionNodeKind::Http,
+                ),
             node_id: http.id.clone(),
             expected_revision: revision,
             name: "新名称".into(),

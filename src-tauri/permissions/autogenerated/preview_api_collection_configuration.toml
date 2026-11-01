@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-api-collection-configuration"
+description = "Enables the preview_api_collection_configuration command without any pre-configured scope."
+commands.allow = ["preview_api_collection_configuration"]
+
+[[permission]]
+identifier = "deny-preview-api-collection-configuration"
+description = "Denies the preview_api_collection_configuration command without any pre-configured scope."
+commands.deny = ["preview_api_collection_configuration"]

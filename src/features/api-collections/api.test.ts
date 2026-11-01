@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { commands } from "../../lib/ipc/bindings";
 import type { CollectionDefinition, CollectionNavigationResult, CollectionNode, CollectionNodePath } from "../../lib/ipc/bindings";
-import { isCollectionDirty, listCollectionPage, refreshCollectionTabs } from "./api";
+import { collectionDraftsFit, collectionSensitiveKey, isCollectionDirty, listCollectionPage, refreshCollectionTabs } from "./api";
 
 vi.mock("../../lib/ipc/bindings", () => ({ commands: { listApiCollectionNodes: vi.fn() } }));
 
 const node: CollectionNode = { id: "node", collectionId: "root", parentId: "folder", kind: "http", name: "旧名称", method: "GET", position: 0, revision: 3, childCount: 0 };
 const ancestor: CollectionNode = { ...node, id: "folder", parentId: "root", kind: "folder", name: "旧目录", method: null };
-const definition: CollectionDefinition = { node, ancestors: [ancestor], method: "GET", url: "https://localhost/old" };
+const definition: CollectionDefinition = { node, ancestors: [ancestor], method: "GET", url: "https://localhost/old", configuration: { parameters: [], headers: [], authorization: { kind: "inherit", username: "", keyName: "", location: "header", hasSecret: false, secretDraft: null }, script: { enabled: false, code: "" } } };
 const changed: CollectionNodePath = { node: { ...node, name: "新名称", revision: 4, parentId: "other" }, ancestors: [{ ...ancestor, id: "other", name: "新目录" }] };
 const result: CollectionNavigationResult = { node: changed.node, previousRevision: 3, deletedCount: 0, deletedTabs: [] };
 
@@ -58,4 +58,19 @@ it("bounds metadata concurrency and removes cancelled queued reads", async () =>
   expect(vi.mocked(commands.listApiCollectionNodes).mock.calls.some(([request]) => request.parentId === "cancelled")).toBe(false);
   completions.slice(1).forEach(resolve => resolve(response));
   await Promise.all([...active, queued]);
+});
+
+it("tracks unsaved configuration and enforces the total serialized draft budget", () => {
+  const draft = { ...definition, configuration: { ...definition.configuration, script: { enabled: true, code: "print('fixture')" } } };
+  expect(isCollectionDirty({ saved: definition, draft })).toBe(true);
+  expect(isCollectionDirty({ saved: definition, draft: structuredClone(definition) })).toBe(false);
+  expect(collectionDraftsFit([{ saved: definition, draft }])).toBe(true);
+  const large = { ...definition, configuration: { ...definition.configuration, script: { enabled: true, code: "x".repeat(262144) } } };
+  expect(collectionDraftsFit(Array.from({ length: 32 }, () => ({ saved: large, draft: large })))).toBe(false);
+  expect(collectionDraftsFit(Array.from({ length: 16 }, () => ({ saved: large, draft: large })))).toBe(true);
+});
+
+it("requires protected inputs for known credential field names", () => {
+  for (const key of ["Authorization", "x-api-key", "client_secret", "access_token", "Cookie"]) expect(collectionSensitiveKey(key)).toBe(true);
+  for (const key of ["lang", "region", "X-Team"]) expect(collectionSensitiveKey(key)).toBe(false);
 });

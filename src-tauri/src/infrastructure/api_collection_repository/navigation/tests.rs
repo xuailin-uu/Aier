@@ -118,6 +118,10 @@ async fn copy_preserves_protected_definition_but_uses_independent_identity() {
     let node = create(&repo, Some(&root), CollectionNodeKind::Websocket, "socket").await;
     let saved = repo
         .save(SaveCollectionDefinitionRequest {
+            configuration:
+                crate::modules::api_collections::configuration::CollectionConfiguration::defaults(
+                    CollectionNodeKind::Http,
+                ),
             node_id: node.id.clone(),
             expected_revision: 1,
             name: node.name.clone(),
@@ -390,6 +394,10 @@ async fn search_matches_names_and_protected_urls_including_legacy_rows_without_e
     let root = create(&repo, None, CollectionNodeKind::Collection, "中文项目").await;
     let node = create(&repo, Some(&root), CollectionNodeKind::Http, "request").await;
     repo.save(SaveCollectionDefinitionRequest {
+        configuration:
+            crate::modules::api_collections::configuration::CollectionConfiguration::defaults(
+                CollectionNodeKind::Http,
+            ),
         node_id: node.id.clone(),
         expected_revision: 1,
         name: node.name.clone(),

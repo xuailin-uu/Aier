@@ -61,6 +61,10 @@ async function navigate() {
   await wait(`!!document.querySelector('.capture-collection')`);
   await click(".capture-collection");
   await wait(`!!document.querySelector('.collection-sidebar-tools button')`);
+  if (await evaluate(`!!document.querySelector('.collection-sidebar-tools input[type=search]')?.value`)) {
+    await text('.collection-sidebar-tools input[type=search]','');
+    await wait(`document.querySelector('.collection-sidebar').dataset.search==='false'`);
+  }
 }
 async function createFromDialog(name) {
   await wait(`!!document.querySelector('.text-entry-dialog input')`);
@@ -199,9 +203,125 @@ async function navigation(requestId) {
   assert.equal((await command('getApiCollectionDefinition',[copyId])).url,'http://localhost/saved-on-close-fixture'); pass('save-and-close persists the draft before closing');
   await openRecord(copyId); console.log(JSON.stringify({passed,failed:0,fixture:{rootId:root.id,requestId:copyId}}));
 }
+async function configTab(label) {
+  await evaluate(`{const e=[...document.querySelectorAll('.collection-config-tabbar [role=tab]')].find(e=>e.textContent.startsWith(${literal(label)}));e.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true,button:0}));}`);
+  await wait(`[...document.querySelectorAll('.collection-config-tabbar [role=tab]')].some(e=>e.dataset.state==='active'&&e.textContent.startsWith(${literal(label)}))`);
+}
+async function choose(selector,label) {
+  await click(selector);await wait(`[...document.querySelectorAll('[role=option]')].some(e=>e.textContent===${literal(label)})`);
+  await evaluate(`[...document.querySelectorAll('[role=option]')].find(e=>e.textContent===${literal(label)}).click()`);
+}
+async function saveConfig() {
+  await click('.collection-definition-form button[type=submit]');
+  await wait(`document.querySelector('.collection-definition-form button[type=submit]').disabled&&!document.querySelector('.collection-tab[data-selected=true] [aria-label=未保存]')`);
+}
+async function addConfigRow(label,key,value) {
+  await configTab(label);
+  const index=await evaluate(`[...document.querySelectorAll('.collection-key-values input')].filter(e=>e.getAttribute('aria-label')?.startsWith(${literal(label+'键 ')})).map(e=>Number(e.getAttribute('aria-label').split(' ').at(-1))).at(-1)`);
+  await text(`.collection-key-values input[aria-label="${label}键 ${index}"]`,key);
+  if (value!==undefined) await text(`.collection-key-values input[aria-label="${label}值 ${index}"]`,value);
+  return index;
+}
+async function enterSecret(value) {
+  await wait(`!!document.querySelector('.collection-secret-dialog input[type=password]')`);
+  await text('.collection-secret-dialog input[type=password]',value);
+  await click('.collection-secret-dialog button[type=submit]');
+  await wait(`!document.querySelector('.collection-secret-dialog')`);
+}
+async function configuration(requestId) {
+  const original=await openRecord(requestId),[root,folder,nested]=original.ancestors;
+  await openRecord(root.id);await addConfigRow('参数','lang','zh');await addConfigRow('请求头','X-Team','A');
+  await configTab('授权');await click('[aria-label="授权类型"]');
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('[role=option]')].map(e=>e.textContent)`),['无','Basic Auth','Bearer Token','API Key']);
+  await evaluate(`[...document.querySelectorAll('[role=option]')].find(e=>e.textContent==='Bearer Token').click()`);
+  await click('.collection-authorization .collection-secret-value');await enterSecret('native-private-bearer-fixture');await saveConfig();
+  const savedRoot=await command('getApiCollectionDefinition',[root.id]);assert.ok(savedRoot.configuration.authorization.hasSecret);assert.ok(!JSON.stringify(savedRoot).includes('native-private-bearer-fixture'));
+  pass('collection config saves table rows and a masked Bearer credential through the real controls');
+  await openRecord(folder.id);await configTab('授权');await click('[aria-label="授权类型"]');
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('[role=option]')].map(e=>e.textContent)`),['继承','无','Basic Auth','Bearer Token','API Key']);
+  await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await addConfigRow('参数','region','cn');await saveConfig();pass('an empty folder always offers inheritance independently of table contents');
+  await openRecord(nested.id);await addConfigRow('请求头','x-team','B');await configTab('授权');await choose('[aria-label="授权类型"]','无');await saveConfig();
+  await openRecord(requestId);await addConfigRow('参数','lang','en');await addConfigRow('参数','lang','fr');await addConfigRow('参数','region','disabled');await click('[aria-label="启用参数第 3 行"]');await saveConfig();
+  let current=await command('getApiCollectionDefinition',[requestId]);let effective=await command('previewApiCollectionConfiguration',[{nodeId:requestId,expectedRevision:current.node.revision,configuration:current.configuration}]);
+  assert.deepEqual(effective.parameters.map(row=>[row.key,row.value]),[['region','cn'],['lang','en'],['lang','fr']]);assert.equal(effective.headers[0].value,'B');assert.equal(effective.authorization.kind,'none');
+  await click('[aria-label="查看有效配置"]');await wait(`!!document.querySelector('.collection-effective-preview')`);
+  assert.ok(await evaluate(`document.querySelector('.collection-effective-preview').textContent.includes(${literal(nested.name)})`));
+  pass('three ancestors resolve duplicate parameters, disabled local rows, case-insensitive headers and explicit no-auth');
+  await openRecord(nested.id);await configTab('授权');await choose('[aria-label="授权类型"]','继承');await saveConfig();
+  await openRecord(requestId);current=await command('getApiCollectionDefinition',[requestId]);effective=await command('previewApiCollectionConfiguration',[{nodeId:requestId,expectedRevision:current.node.revision,configuration:current.configuration}]);
+  assert.equal(effective.authorization.kind,'bearer');assert.equal(effective.authorizationSource.nodeId,root.id);assert.ok(effective.authorization.hasSecret);assert.ok(!JSON.stringify(effective).includes('native-private-bearer-fixture'));
+  pass('changing a parent is used by the next preview without resaving the request');
+  const index=await addConfigRow('请求头','Authorization');await click(`button[aria-label="设置请求头敏感值 ${index}"]`);await enterSecret('native-private-header-fixture');
+  await openRecord(root.id);await openRecord(requestId);await configTab('请求头');assert.ok(await evaluate(`document.querySelector('.collection-key-values').textContent.includes('已设置')`));await saveConfig();
+  current=await command('getApiCollectionDefinition',[requestId]);assert.ok(current.configuration.headers[0].hasSecret);assert.equal(current.configuration.headers[0].value,'');assert.ok(!JSON.stringify(current).includes('native-private-header-fixture'));
+  pass('sensitive header drafts survive tab switches and are returned only as presence flags');
+  await addConfigRow('参数','temporary','remove-me');await click('[aria-label="移除参数第 4 行"]');await configTab('请求头');await openRecord(root.id);await openRecord(requestId);
+  assert.ok(await evaluate(`document.querySelector('.collection-config-tabbar [role=tab][data-state=active]').textContent.startsWith('请求头')`));
+  assert.equal((await command('getApiCollectionDefinition',[requestId])).configuration.parameters.length,3);pass('row removal and per-tab configuration selection preserve the saved definition');
+  await openRecord(root.id);await configTab('脚本');await wait(`!!document.querySelector('.collection-script-editor .cm-content')`);
+  await evaluate(`document.querySelector('.collection-script-editor .cm-content').focus()`);
+  await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65});
+  const code='def before_request(request):\n    return request\n';await cdp('Input.insertText',{text:code});await evaluate(`new Promise(r=>requestAnimationFrame(r))`);await click('.collection-script-toolbar input[type=checkbox]');await saveConfig();
+  assert.equal((await command('getApiCollectionDefinition',[root.id])).configuration.script.code,code);await wait(`document.querySelectorAll('.collection-script-editor .cm-content span').length>0`);pass('Python editor highlights, toggles and saves the request hook');
+  await openRecord(requestId);current=await command('getApiCollectionDefinition',[requestId]);effective=await command('previewApiCollectionConfiguration',[{nodeId:requestId,expectedRevision:current.node.revision,configuration:current.configuration}]);assert.deepEqual(effective.scripts.map(source=>source.nodeId),[root.id]);
+  pass('the enabled ancestor script appears once and in source order');
+  console.log(JSON.stringify({passed,failed:0,fixture:{rootId:root.id,requestId}}));
+}
+async function configurationStates(requestId) {
+  await openRecord(requestId);const original=await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().theme)()`);
+  try { for(const theme of ['light','dark','system']) {
+    await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(theme)}))()`);await configTab('参数');
+    await evaluate(`document.querySelector('[aria-label="参数键 1"]').focus()`);
+    assert.ok(await evaluate(`{const e=document.querySelector('[aria-label="参数键 1"]');e.matches(':focus-visible')&&parseFloat(getComputedStyle(e).outlineWidth)>0;}`));pass(`${theme} table input retains keyboard focus feedback`);
+    const colors=await evaluate(`{const root=document.querySelector('.api-collections'),e=root.querySelector('[aria-label="移除参数第 1 行"]'),probe=document.createElement('span');probe.style.background='var(--delete-action-background)';probe.style.color='var(--delete-action-foreground)';probe.style.borderColor='var(--border)';root.append(probe);const result={actualBg:getComputedStyle(e).backgroundColor,expectedBg:getComputedStyle(probe).backgroundColor,actualFg:getComputedStyle(e).color,expectedFg:getComputedStyle(probe).color,actualBorder:getComputedStyle(root.querySelector('.collection-key-values tbody tr[data-row-id]')).borderBottomColor,expectedBorder:getComputedStyle(probe).borderBottomColor};probe.remove();result;}`);
+    assert.equal(colors.actualBg,colors.expectedBg);assert.equal(colors.actualFg,colors.expectedFg);assert.equal(colors.actualBorder,colors.expectedBorder);pass(`${theme} table borders and removal use the shared semantic colors`);
+    const activeTab='.collection-config-tabbar [role=tab][data-state=active]',disabled='.collection-key-values [data-row-id]:last-child button[aria-label^="移除"]';
+    const border=await evaluate(`getComputedStyle(document.querySelector(${literal(activeTab)})).borderBottomColor`);await point(activeTab);await point(activeTab,'mousePressed');await point(activeTab,'mouseReleased');assert.equal(await evaluate(`getComputedStyle(document.querySelector(${literal(activeTab)})).borderBottomColor`),border);
+    const surface=await evaluate(`getComputedStyle(document.querySelector(${literal(disabled)})).backgroundColor`);await point(disabled);assert.equal(await evaluate(`getComputedStyle(document.querySelector(${literal(disabled)})).backgroundColor`),surface);pass(`${theme} selected tab and disabled removal retain their states on hover and press`);
+    assert.ok(await evaluate(`{const rows=[...document.querySelectorAll('.collection-key-values [data-row-id]')];rows.at(-1).querySelector('input[type=checkbox]').disabled&&rows.at(-1).querySelector('button[aria-label^="移除"]').disabled;}`));
+    await configTab('授权');assert.ok(await evaluate(`document.querySelector('.collection-authorization').textContent.includes('继承')`));pass(`${theme} inheritance and disabled trailing-row controls remain available`);
+  } } finally { await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(original)}))()`); }
+  const request=await command('getApiCollectionDefinition',[requestId]);const node=await command('createApiCollectionNode',[{id:crypto.randomUUID(),parentId:request.node.collectionId,kind:'http',name:'虚拟化表格验收'}]);let definition=await command('getApiCollectionDefinition',[node.id]);
+  const configuration={...definition.configuration,parameters:Array.from({length:256},(_,index)=>({id:crypto.randomUUID(),enabled:true,key:'field'+index,value:'value'+index,secret:false,hasSecret:false,secretDraft:null}))};
+  await command('saveApiCollectionDefinition',[{nodeId:node.id,expectedRevision:node.revision,name:node.name,method:definition.method,url:definition.url,configuration}]);
+  // Refresh the metadata page by changing a real browse selection before opening the new row.
+  await text('.collection-sidebar-tools input[type=search]','虚拟化表格验收');await wait(`!!document.querySelector('.collection-sidebar[data-search=true] .collection-tree-title[data-node-id="${node.id}"]')`);await click(`.collection-tree-title[data-node-id="${node.id}"]`);await wait(`!!document.querySelector('.collection-tab[data-node-id="${node.id}"][data-selected=true]')`);await configTab('参数');
+  assert.ok(await evaluate(`document.querySelectorAll('.collection-key-values [data-row-id]').length<30`));
+  await evaluate(`{const e=document.querySelector('.collection-key-values .collection-grid-scroll');e.scrollTop=e.scrollHeight;}`);await wait(`!!document.querySelector('[aria-label="参数键 256"]')`);
+  await text('[aria-label="参数值 256"]','edited-last-row');await saveConfig();definition=await command('getApiCollectionDefinition',[node.id]);assert.equal(definition.configuration.parameters.length,256);assert.equal(definition.configuration.parameters[255].value,'edited-last-row');pass('256 rows remain virtualized and the final row edits without dropping earlier values');
+  await contextAction(node.id,'删除');await wait(`!!document.querySelector('[role=alertdialog]')`);await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='删除').click()`);await wait(`!document.querySelector('[role=alertdialog]')`);
+  await text('.collection-sidebar-tools input[type=search]','');await wait(`document.querySelector('.collection-sidebar').dataset.search==='false'`);await openRecord(requestId);
+  console.log(JSON.stringify({passed,failed:0}));
+}
+async function configurationAuthTypes(requestId) {
+  const request=await openRecord(requestId),children=await command('listApiCollectionNodes',[{parentId:request.node.collectionId,offset:0,limit:50}]),node=children.items.find(node=>node.name==='授权类型验收')??await command('createApiCollectionNode',[{id:crypto.randomUUID(),parentId:request.node.collectionId,kind:'http',name:'授权类型验收'}]);
+  await text('.collection-sidebar-tools input[type=search]','授权类型验收');await wait(`!!document.querySelector('.collection-sidebar[data-search=true] .collection-tree-title[data-node-id="${node.id}"]')`);await click(`.collection-tree-title[data-node-id="${node.id}"]`);await wait(`!!document.querySelector('.collection-tab[data-node-id="${node.id}"][data-selected=true]')`);await configTab('授权');
+  await choose('[aria-label="授权类型"]','Basic Auth');await text('.collection-authorization input','fixture-user');await click('.collection-authorization .collection-secret-value');await enterSecret('native-private-basic-fixture');await saveConfig();
+  let definition=await command('getApiCollectionDefinition',[node.id]);assert.equal(definition.configuration.authorization.kind,'basic');assert.equal(definition.configuration.authorization.username,'fixture-user');assert.ok(definition.configuration.authorization.hasSecret);assert.ok(!JSON.stringify(definition).includes('native-private-basic-fixture'));pass('Basic Auth stores its username and returns a masked password');
+  await choose('[aria-label="授权类型"]','API Key');await text('.collection-authorization input','X-Fixture-Key');await click('.collection-authorization .collection-secret-value');await enterSecret('native-private-api-key-fixture');await saveConfig();
+  definition=await command('getApiCollectionDefinition',[node.id]);assert.equal(definition.configuration.authorization.location,'header');assert.ok(definition.configuration.authorization.hasSecret);await choose('[aria-label="API Key 位置"]','Query');await saveConfig();definition=await command('getApiCollectionDefinition',[node.id]);assert.equal(definition.configuration.authorization.location,'query');assert.ok(!JSON.stringify(definition).includes('native-private-api-key-fixture'));pass('API Key supports Header and Query while keeping the value masked');
+  await choose('[aria-label="授权类型"]','无');await saveConfig();definition=await command('getApiCollectionDefinition',[node.id]);assert.equal(definition.configuration.authorization.kind,'none');assert.equal(definition.configuration.authorization.hasSecret,false);
+  await choose('[aria-label="授权类型"]','继承');await saveConfig();definition=await command('getApiCollectionDefinition',[node.id]);const effective=await command('previewApiCollectionConfiguration',[{nodeId:node.id,expectedRevision:definition.node.revision,configuration:definition.configuration}]);assert.equal(effective.authorization.kind,'bearer');pass('no-auth clears local credentials and inheritance resumes the parent authorization');
+  await contextAction(node.id,'删除');await wait(`!!document.querySelector('[role=alertdialog]')`);await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='删除').click()`);await wait(`!document.querySelector('[role=alertdialog]')`);await text('.collection-sidebar-tools input[type=search]','');await wait(`document.querySelector('.collection-sidebar').dataset.search==='false'`);await openRecord(requestId);console.log(JSON.stringify({passed,failed:0}));
+}
 try {
   await navigate();
-  if (process.argv[2] === "clipboard") {
+  if (process.argv[2] === "configuration-refresh") {
+    const definition=await openRecord(process.argv[3]),root=definition.ancestors[0];await configTab('参数');await click('[aria-label="查看有效配置"]');await wait(`!!document.querySelector('.collection-effective-preview')`);
+    await contextAction(root.id,'重命名');await text('.text-entry-dialog input',root.name+'-已改名');await click('.text-entry-dialog button[type=submit]');await wait(`!document.querySelector('.text-entry-dialog')&&document.querySelector('.collection-breadcrumb').textContent.includes('已改名')&&!document.querySelector('.collection-effective-preview')`);
+    await click('[aria-label="查看有效配置"]');await wait(`document.querySelector('.collection-effective-preview')?.textContent.includes('已改名')`);pass('ancestor changes clear a stale preview and recomputation uses the new source');console.log(JSON.stringify({passed,failed:0}));
+  } else if (process.argv[2] === "configuration-auth") {
+    await configurationAuthTypes(process.argv[3]);
+  } else if (process.argv[2] === "configuration-states") {
+    await configurationStates(process.argv[3]);
+  } else if (process.argv[2] === "configuration") {
+    await configuration(process.argv[3]);
+  } else if (process.argv[2] === "configuration-restore") {
+    const definition=await openRecord(process.argv[3]);const effective=await command('previewApiCollectionConfiguration',[{nodeId:definition.node.id,expectedRevision:definition.node.revision,configuration:definition.configuration}]);
+    assert.equal(effective.authorization.kind,'bearer');assert.ok(effective.authorization.hasSecret);assert.equal(effective.headers.find(row=>row.key==='Authorization').value,'••••');assert.deepEqual(effective.parameters.map(row=>row.value),['cn','en','fr']);assert.equal(effective.scripts.length,1);
+    pass('restart restores protected credentials, inherited rows and the enabled script');console.log(JSON.stringify({passed,failed:0}));
+  } else if (process.argv[2] === "clipboard") {
     const definition=await openRecord(process.argv[3]);
     await evaluate(`{window.__collectionClipboardFixture={original:navigator.clipboard.writeText,written:null};navigator.clipboard.writeText=async function(value){window.__collectionClipboardFixture.written=value;return window.__collectionClipboardFixture.original.call(this,value);};}`);
     try {

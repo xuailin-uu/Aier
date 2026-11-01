@@ -1,4 +1,4 @@
-import { commands, type AppErrorDto, type CollectionDefinition, type CollectionNavigationResult, type CollectionNode, type CollectionNodePath } from "../../lib/ipc/bindings";
+import { commands, type AppErrorDto, type CollectionConfiguration, type CollectionDefinition, type CollectionNavigationResult, type CollectionNode, type CollectionNodePath } from "../../lib/ipc/bindings";
 
 export async function collectionData<T>(promise: Promise<{ status: "ok"; data: T } | { status: "error"; error: AppErrorDto }>): Promise<T> {
   const result = await promise;
@@ -33,9 +33,16 @@ export async function listCollectionPage(parentId: string | null, offset: number
   finally { reads -= 1; waiting.shift()?.run(); }
 }
 
-export type CollectionEditorTab = { saved: CollectionDefinition; draft: CollectionDefinition };
+export type CollectionPanelSection = "parameters" | "headers" | "script" | "authorization";
+export type CollectionEditorTab = { saved: CollectionDefinition; draft: CollectionDefinition; section?: CollectionPanelSection };
+const signatures = new WeakMap<CollectionConfiguration, string>();
+function configurationSignature(value: CollectionConfiguration) { let signature = signatures.get(value); if (signature === undefined) { signature = JSON.stringify(value); signatures.set(value, signature); } return signature; }
+const weights = new WeakMap<CollectionDefinition, number>();
+function definitionBytes(value: CollectionDefinition) { let bytes = weights.get(value); if (bytes === undefined) { bytes = new TextEncoder().encode(JSON.stringify(value)).length; weights.set(value, bytes); } return bytes; }
+export function collectionDraftsFit(tabs: CollectionEditorTab[]) { return tabs.reduce((sum, tab) => sum + definitionBytes(tab.saved) + definitionBytes(tab.draft), 0) <= 16 * 1024 * 1024; }
+export function collectionSensitiveKey(value: string) { const key = value.toLowerCase().replace(/[-_]/g, ""); return ["authorization", "proxyauthorization", "cookie", "setcookie", "password", "passwd", "secret", "token", "apikey", "clientsecret", "accesstoken", "refreshtoken", "xapikey"].some(part => key === part || key.endsWith(part)); }
 export function isCollectionDirty(tab: CollectionEditorTab) {
-  return tab.draft.node.name !== tab.saved.node.name || tab.draft.method !== tab.saved.method || tab.draft.url !== tab.saved.url;
+  return tab.draft.node.name !== tab.saved.node.name || tab.draft.method !== tab.saved.method || tab.draft.url !== tab.saved.url || configurationSignature(tab.draft.configuration) !== configurationSignature(tab.saved.configuration);
 }
 export function collectionNodeLabel(node: CollectionNode) {
   return node.kind === "collection" ? "集合配置" : node.kind === "folder" ? "文件夹配置" : node.kind === "websocket" ? "WebSocket" : node.method ?? "GET";
@@ -51,6 +58,6 @@ export function refreshCollectionTabs(tabs: CollectionEditorTab[], paths: Collec
     const ownChange = result?.node?.id === tab.saved.node.id && tab.saved.node.revision === result.previousRevision;
     const savedNode = ownChange ? path.node : { ...path.node, revision: tab.saved.node.revision, name: tab.saved.node.name };
     const draftName = ownChange && tab.draft.node.name === tab.saved.node.name ? path.node.name : tab.draft.node.name;
-    return { saved: { ...tab.saved, node: savedNode, ancestors: path.ancestors }, draft: { ...tab.draft, node: { ...savedNode, name: draftName }, ancestors: path.ancestors } };
+    return { ...tab, saved: { ...tab.saved, node: savedNode, ancestors: path.ancestors }, draft: { ...tab.draft, node: { ...savedNode, name: draftName }, ancestors: path.ancestors } };
   });
 }

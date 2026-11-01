@@ -1,5 +1,6 @@
 use tauri::State;
 
+use crate::modules::api_collections::configuration::*;
 use crate::{app::AppState, error::AppResult, modules::api_collections::domain::*};
 
 #[tauri::command]
@@ -72,4 +73,31 @@ pub async fn preview_api_collection_deletion(
     node_id: String,
 ) -> AppResult<CollectionDeletionPreview> {
     state.api_collections.deletion_preview(&node_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn stage_api_collection_secret(
+    state: State<'_, AppState>,
+    request: StageCollectionSecretRequest,
+) -> AppResult<String> {
+    state.api_collections.stage_secret(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn release_api_collection_secrets(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> AppResult<()> {
+    state.api_collections.release_secrets(ids).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_api_collection_configuration(
+    state: State<'_, AppState>,
+    request: PreviewCollectionConfigurationRequest,
+) -> AppResult<EffectiveCollectionConfiguration> {
+    state.api_collections.preview_configuration(request).await
 }

@@ -48,8 +48,10 @@ use commands::api_capture::{
 };
 use commands::api_collections::{
     create_api_collection_node, get_api_collection_definition, get_api_collection_paths,
-    list_api_collection_nodes, mutate_api_collection_navigation, preview_api_collection_deletion,
-    save_api_collection_definition, search_api_collection_nodes,
+    list_api_collection_nodes, mutate_api_collection_navigation,
+    preview_api_collection_configuration, preview_api_collection_deletion,
+    release_api_collection_secrets, save_api_collection_definition, search_api_collection_nodes,
+    stage_api_collection_secret,
 };
 use commands::app_lifecycle::{
     register_window_close_guard, release_window_close_guard, request_application_close,
@@ -194,6 +196,9 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             get_api_collection_paths,
             search_api_collection_nodes,
             preview_api_collection_deletion,
+            stage_api_collection_secret,
+            release_api_collection_secrets,
+            preview_api_collection_configuration,
             export_api_capture_curl,
             open_api_capture_browser,
             replay_api_captures,
