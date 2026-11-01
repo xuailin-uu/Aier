@@ -1,22 +1,40 @@
-import { useEffect, useRef, useState } from "react";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type KeyboardEventHandler } from "react";
+import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { ConfigProvider, Tree, type TreeDataNode } from "antd";
-import { ChevronLeft, ChevronRight, Folder, FolderPlus, FolderTree, Plus, Radio, Send, Settings2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, Folder, FolderPlus, FolderTree, Link, Pencil, Plus, Radio, Search, Send, Settings2, Trash2 } from "lucide-react";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../../components/ui";
-import type { CollectionNode, CollectionNodeKind } from "../../lib/ipc/bindings";
-import { collectionKeys, listCollectionPage } from "./api";
+import { commands, type CollectionNode, type CollectionNodeKind, type CollectionPlacement } from "../../lib/ipc/bindings";
+import { collectionData, collectionError, collectionKeys, listCollectionPage } from "./api";
 
-type Entry = TreeDataNode & { key: string; record?: CollectionNode; next?: () => void };
-type Props = { active: boolean; selected: string | null; onOpen: (node: CollectionNode) => void; onCreate: (parentId: string | null, kind: CollectionNodeKind) => void };
+type Entry = TreeDataNode & { key: string; record?: CollectionNode; path?: string; next?: () => void };
+type Props = { active: boolean; busy: boolean; selected: string | null; onOpen: (node: CollectionNode) => void; onCreate: (parentId: string | null, kind: CollectionNodeKind) => void; onAction: (node: CollectionNode, action: "rename" | "delete" | "copy" | "copyUrl") => void; onMove: (node: CollectionNode, target: CollectionNode, placement: CollectionPlacement) => void };
 
-export function CollectionSidebar({ active, selected, onOpen, onCreate }: Props) {
+export function CollectionSidebar({ active, busy, selected, onOpen, onCreate, onAction, onMove }: Props) {
   const [expanded, setExpanded] = useState<string[]>([]);
   const [offsets, setOffsets] = useState<Record<string, number>>({});
   const viewport = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(300);
-  const roots = useQuery({ queryKey: collectionKeys.page(null, offsets.root ?? 0), queryFn: () => listCollectionPage(null, offsets.root ?? 0), enabled: active && isTauri(), gcTime: 0, retry: false });
-  const children = useQueries({ queries: expanded.map(parentId => ({ queryKey: collectionKeys.page(parentId, offsets[parentId] ?? 0), queryFn: () => listCollectionPage(parentId, offsets[parentId] ?? 0), enabled: active && isTauri(), gcTime: 0, retry: false })) });
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  const dragNode = useRef<CollectionNode | null>(null);
+  const treeScroll = useRef(0);
+  const hadSearch = useRef(false);
+  useEffect(() => { const timer = window.setTimeout(() => setQuery(search.trim()), 350); return () => window.clearTimeout(timer); }, [search]);
+  useEffect(() => {
+    const holder = viewport.current?.querySelector(".ant-tree-list-holder");
+    const restore = !query && hadSearch.current;
+    hadSearch.current = !!query;
+    if (restore) { const frame = requestAnimationFrame(() => { if (holder) holder.scrollTop = treeScroll.current; }); return () => cancelAnimationFrame(frame); }
+  }, [query]);
+  const roots = useQuery({ queryKey: collectionKeys.page(null, offsets.root ?? 0), queryFn: ({ signal }) => listCollectionPage(null, offsets.root ?? 0, signal), enabled: active && !query && isTauri(), gcTime: 0, retry: false });
+  const children = useQueries({ queries: expanded.map(parentId => ({ queryKey: collectionKeys.page(parentId, offsets[parentId] ?? 0), queryFn: ({ signal }: { signal: AbortSignal }) => listCollectionPage(parentId, offsets[parentId] ?? 0, signal), enabled: active && !query && isTauri(), gcTime: 0, retry: false })) });
+  useEffect(() => {
+    const missing = expanded.filter((_, index) => { const failure: unknown = children[index]?.error; return failure && typeof failure === "object" && "code" in failure && failure.code === "collection.not_found"; });
+    if (missing.length) { setExpanded(value => value.filter(id => !missing.includes(id))); setOffsets(value => Object.fromEntries(Object.entries(value).filter(([id]) => !missing.includes(id)))); }
+  }, [children, expanded]);
+  const matches = useInfiniteQuery({ queryKey: [...collectionKeys.all, "search", query], initialPageParam: null as string | null, queryFn: ({ pageParam }) => collectionData(commands.searchApiCollectionNodes({ query, cursor: pageParam })), getNextPageParam: page => page.nextCursor ?? undefined, maxPages: 10, enabled: active && !!query && isTauri(), gcTime: 0, retry: false });
   useEffect(() => {
     const element = viewport.current;
     if (!element) return;
@@ -26,7 +44,7 @@ export function CollectionSidebar({ active, selected, onOpen, onCreate }: Props)
     return () => observer.disconnect();
   }, []);
   const pages = new Map(expanded.map((id, index) => [id, children[index]?.data]));
-  const treeData = (() => {
+  const browseData = (() => {
     const build = (records: CollectionNode[], depth: number): Entry[] => records.map(record => {
       const page = pages.get(record.id);
       const nested = page && depth < 32 ? build(page.items, depth + 1) : [];
@@ -36,33 +54,67 @@ export function CollectionSidebar({ active, selected, onOpen, onCreate }: Props)
     });
     return build(roots.data?.items ?? [], 0);
   })();
-  const failure = roots.error ?? children.find(query => query.error)?.error;
+  const treeData: Entry[] = query ? matches.data?.pages.flatMap(page => page.items.map(item => ({ key: item.node.id, record: item.node, isLeaf: true, path: item.ancestors.map(node => node.name).join(" / ") }))) ?? [] : browseData;
+  const records = [ ...(roots.data?.items ?? []), ...[...pages.values()].flatMap(page => page?.items ?? []) ];
+  const nodeById = new Map(records.map(node => [node.id, node]));
+  const failure = query ? matches.error : roots.error ?? children.find(query => query.error)?.error;
   const renderTitle = (entry: Entry) => {
     const node = entry.record;
     if (!node) return <button type="button" className="collection-page-action" onClick={event => { event.stopPropagation(); entry.next?.(); }}>{entry.title as string}</button>;
     const container = node.kind === "collection" || node.kind === "folder";
     return <ContextMenu><ContextMenuTrigger asChild><span className="collection-tree-title" data-node-id={node.id}>
       {node.kind === "collection" ? <FolderTree size={15} /> : node.kind === "folder" ? <Folder size={15} /> : <span className="collection-method" data-method={node.kind === "websocket" ? "WS" : node.method}>{node.kind === "websocket" ? "WS" : node.method}</span>}
-      <span className="collection-tree-name">{node.name}</span>
+      <span className="collection-tree-name" title={entry.path ? `${entry.path} / ${node.name}` : node.name}>{node.name}{entry.path && <small className="collection-search-path">{entry.path}</small>}</span>
       {node.kind === "collection" && <button type="button" className="icon-button split-pane-list-action" aria-label={`配置 ${node.name}`} title="集合配置" onClick={event => { event.stopPropagation(); onOpen(node); }}><Settings2 size={14} /></button>}
-    </span></ContextMenuTrigger><ContextMenuContent>
+    </span></ContextMenuTrigger><ContextMenuContent onClick={event => event.stopPropagation()}>
       {container ? <>
-        <ContextMenuItem onSelect={() => onCreate(node.id, "http")}><Send size={14} />新建 HTTP</ContextMenuItem>
-        <ContextMenuItem onSelect={() => onCreate(node.id, "websocket")}><Radio size={14} />新建 WebSocket</ContextMenuItem>
-        <ContextMenuItem onSelect={() => onCreate(node.id, "folder")}><FolderPlus size={14} />新建文件夹</ContextMenuItem>
-      </> : <ContextMenuItem onSelect={() => onOpen(node)}>打开</ContextMenuItem>}
+        <ContextMenuItem disabled={busy} onSelect={() => onCreate(node.id, "http")}><Send size={14} />新建 HTTP</ContextMenuItem>
+        <ContextMenuItem disabled={busy} onSelect={() => onCreate(node.id, "websocket")}><Radio size={14} />新建 WebSocket</ContextMenuItem>
+        <ContextMenuItem disabled={busy} onSelect={() => onCreate(node.id, "folder")}><FolderPlus size={14} />新建文件夹</ContextMenuItem>
+      </> : <><ContextMenuItem onSelect={() => onOpen(node)}>打开</ContextMenuItem><ContextMenuItem disabled={busy} onSelect={() => onAction(node, "copy")}><Copy size={14} />复制</ContextMenuItem><ContextMenuItem onSelect={() => onAction(node, "copyUrl")}><Link size={14} />复制 URL</ContextMenuItem></>}
+      <ContextMenuItem disabled={busy} onSelect={() => onAction(node, "rename")}><Pencil size={14} />重命名</ContextMenuItem>
+      <ContextMenuItem variant="destructive" disabled={busy} onSelect={() => onAction(node, "delete")}><Trash2 size={14} />删除</ContextMenuItem>
     </ContextMenuContent></ContextMenu>;
   };
-  return <div className="collection-sidebar">
-    <div className="collection-sidebar-tools"><span>集合</span><button type="button" className="icon-button" title="新建集合" aria-label="新建集合" disabled={!isTauri()} onClick={() => onCreate(null, "collection")}><Plus size={16} /></button></div>
-    <div ref={viewport} className="collection-tree-viewport">
+  const handleTreeKeyDown: KeyboardEventHandler<HTMLDivElement> = event => {
+    const title = viewport.current?.querySelector<HTMLElement>(".ant-tree-treenode-active .collection-tree-title") ?? viewport.current?.querySelector<HTMLElement>(".ant-tree-node-selected .collection-tree-title");
+    if (!title) return;
+    if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") { event.preventDefault(); event.stopPropagation(); const bounds = title.getBoundingClientRect(); title.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: bounds.left, clientY: bounds.bottom })); return; }
+    if (!event.altKey || query || busy || !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault(); event.stopPropagation();
+    const source = records.find(node => node.id === title.dataset.nodeId);
+    if (!source || source.kind === "collection") return;
+    const siblings = records.filter(node => node.parentId === source.parentId).sort((a,b) => a.position-b.position || a.id.localeCompare(b.id));
+    const index = siblings.findIndex(node => node.id === source.id);
+    const parent = records.find(node => node.id === source.parentId);
+    if (event.key === "ArrowLeft" && parent?.kind === "folder") onMove(source, parent, "after");
+    else { const target = siblings[index + (event.key === "ArrowDown" ? 1 : -1)]; if (target && event.key !== "ArrowLeft" && (event.key !== "ArrowRight" || target.kind === "folder")) onMove(source, target, event.key === "ArrowRight" ? "inside" : event.key === "ArrowDown" ? "after" : "before"); }
+
+  };
+  return <div className="collection-sidebar" data-search={!!query}>
+    <div className="collection-sidebar-tools"><label className="search-field"><Search size={14} aria-hidden="true" /><input type="search" value={search} maxLength={256} aria-label="搜索集合名称或 URL" placeholder="搜索名称或 URL" onChange={event => { if (!search && event.target.value) treeScroll.current = viewport.current?.querySelector(".ant-tree-list-holder")?.scrollTop ?? 0; setSearch(event.target.value); }} onKeyDown={event => { if (event.key === "Escape") setSearch(""); }} /></label><button type="button" className="icon-button" title="新建集合" aria-label="新建集合" disabled={!isTauri() || busy} onClick={() => onCreate(null, "collection")}><Plus size={16} /></button></div>
+    <div ref={viewport} onKeyDownCapture={handleTreeKeyDown} className="collection-tree-viewport" title="可拖拽移动；Alt+↑/↓ 调整同级顺序，Alt+←/→ 移出/移入目录" onDragStartCapture={event => {
+      const element = event.target;
+      if (!(element instanceof Element)) return;
+      const id = element.closest(".ant-tree-treenode")?.querySelector<HTMLElement>(".collection-tree-title")?.dataset.nodeId;
+      if (id && nodeById.get(id)?.kind === "collection") { event.preventDefault(); event.stopPropagation(); }
+    }}>
       <ConfigProvider theme={{ token: { motion: false, fontFamily: "var(--font-sans)", colorText: "var(--foreground)", colorBgContainer: "var(--split-pane-sidebar-background)" }, components: { Tree: { titleHeight: 28, indentSize: 16, nodeHoverBg: "var(--split-pane-item-hover)", nodeSelectedBg: "var(--split-pane-item-selected)", nodeSelectedColor: "var(--foreground)" } } }}>
-        <Tree<Entry> aria-label="接口集合目录" treeData={treeData} height={height} virtual blockNode itemHeight={28} motion={null} expandedKeys={expanded} selectedKeys={selected ? [selected] : []} titleRender={renderTitle} onExpand={keys => { if (keys.length <= 32) setExpanded(keys.map(String)); }} onSelect={(_, info) => { if (info.node.record) onOpen(info.node.record); else info.node.next?.(); }} switcherIcon={({ expanded: open }) => <ChevronRight size={13} data-expanded={open} className="collection-tree-chevron" />} />
+        <Tree<Entry> activeKey={focusKey} onActiveChange={key => setFocusKey(key == null ? null : String(key))} aria-label="接口集合目录" treeData={treeData} height={height} virtual blockNode itemHeight={query ? 44 : 28} motion={null} expandedKeys={query ? [] : expanded} selectedKeys={selected ? [selected] : []} titleRender={renderTitle} onExpand={keys => { if (keys.length <= 32) setExpanded(keys.map(String)); }} onSelect={(_, info) => { setFocusKey(String(info.node.key)); if (info.node.record) onOpen(info.node.record); else info.node.next?.(); }} switcherIcon={({ expanded: open }) => <ChevronRight size={13} data-expanded={open} className="collection-tree-chevron" />}
+          // rc-tree installs drop handlers only on draggable nodes. Keep roots as targets,
+          // and prevent starting a root drag in the capture handler above.
+          draggable={!query && !busy ? { icon: false, nodeDraggable: entry => nodeById.has(String(entry.key)) } : false}
+          onDragStart={({ node }) => { dragNode.current = node.record ?? null; }} onDragEnd={() => { dragNode.current = null; }}
+          allowDrop={({ dropNode, dropPosition }) => !!dropNode.record && !!dragNode.current && dropNode.record.collectionId === dragNode.current.collectionId && dropNode.record.id !== dragNode.current.id && (dropPosition !== 0 ? dropNode.record.kind !== "collection" : dropNode.record.kind === "collection" || dropNode.record.kind === "folder")}
+          onDrop={info => { const source = info.dragNode.record, target = info.node.record; if (!source || !target) return; const relative = info.dropPosition - Number(info.node.pos.split("-").at(-1)); onMove(source, target, !info.dropToGap ? "inside" : relative < 0 ? "before" : "after"); }}
+        />
       </ConfigProvider>
-      {roots.isPending && active && isTauri() && <p className="collection-empty">正在读取集合…</p>}
-      {!roots.isPending && !roots.data?.items.length && !failure && <p className="collection-empty">点击 + 创建集合</p>}
-      {failure && <p role="alert" className="collection-empty">无法读取目录，请切换页面后重试。</p>}
+      {(query ? matches.isPending : roots.isPending) && active && isTauri() && <p className="collection-empty">正在读取集合…</p>}
+      {!query && !roots.isPending && !roots.data?.items.length && !failure && <p className="collection-empty">点击 + 创建集合</p>}
+      {query && !matches.isPending && !treeData.length && !failure && <p className="collection-empty">{matches.hasNextPage ? "当前范围未匹配，请继续搜索。" : matches.data?.pageParams[0] ? "当前显示范围没有匹配，可清空后重新搜索。" : "没有匹配的名称或 URL。"}</p>}
+      {failure && <p role="alert" className="collection-empty">{collectionError(failure)}<button type="button" className="collection-page-action" onClick={() => void (query ? matches.refetch() : roots.refetch())}>重试</button></p>}
     </div>
-    {roots.data && roots.data.total > 50 && <div className="collection-pagination"><button type="button" className="icon-button" aria-label="集合上一页" disabled={!offsets.root} onClick={() => setOffsets(value => ({ ...value, root: Math.max(0, (value.root ?? 0) - 50) }))}><ChevronLeft size={14} /></button><span>{(offsets.root ?? 0) + 1} / {roots.data.total}</span><button type="button" className="icon-button" aria-label="集合下一页" disabled={roots.data.nextOffset === null} onClick={() => setOffsets(value => ({ ...value, root: roots.data?.nextOffset ?? 0 }))}><ChevronRight size={14} /></button></div>}
+    {query && matches.hasNextPage && <div className="collection-pagination"><span>分段显示，最多保留 500 项</span><button type="button" className="collection-page-action" disabled={matches.isFetchingNextPage} onClick={() => void matches.fetchNextPage()}>{matches.isFetchingNextPage ? "搜索中…" : "继续搜索"}</button></div>}
+    {!query && roots.data && roots.data.total > 50 && <div className="collection-pagination"><button type="button" className="icon-button" aria-label="集合上一页" disabled={!offsets.root} onClick={() => setOffsets(value => ({ ...value, root: Math.max(0, (value.root ?? 0) - 50) }))}><ChevronLeft size={14} /></button><span>{(offsets.root ?? 0) + 1} / {roots.data.total}</span><button type="button" className="icon-button" aria-label="集合下一页" disabled={roots.data.nextOffset === null} onClick={() => setOffsets(value => ({ ...value, root: roots.data?.nextOffset ?? 0 }))}><ChevronRight size={14} /></button></div>}
   </div>;
 }

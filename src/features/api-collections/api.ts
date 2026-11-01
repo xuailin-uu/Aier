@@ -1,4 +1,4 @@
-import { commands, type AppErrorDto, type CollectionDefinition, type CollectionNode } from "../../lib/ipc/bindings";
+import { commands, type AppErrorDto, type CollectionDefinition, type CollectionNavigationResult, type CollectionNode, type CollectionNodePath } from "../../lib/ipc/bindings";
 
 export async function collectionData<T>(promise: Promise<{ status: "ok"; data: T } | { status: "error"; error: AppErrorDto }>): Promise<T> {
   const result = await promise;
@@ -17,8 +17,20 @@ export const collectionKeys = {
   page: (parentId: string | null, offset: number) => ["api-collections", "nodes", parentId, offset] as const,
 };
 
-export function listCollectionPage(parentId: string | null, offset: number) {
-  return collectionData(commands.listApiCollectionNodes({ parentId, offset, limit: 50 }));
+// Expanding/refreshing 32 folders must not burst past the backend's eight-operation budget.
+let reads = 0;
+const waiting: Array<{ run: () => void; cancel: () => void }> = [];
+export async function listCollectionPage(parentId: string | null, offset: number, signal?: AbortSignal) {
+  await new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) { reject(new DOMException("读取已取消", "AbortError")); return; }
+    const cancel = () => { const index = waiting.indexOf(entry); if (index >= 0) waiting.splice(index, 1); reject(new DOMException("读取已取消", "AbortError")); };
+    const entry = { run: () => { signal?.removeEventListener("abort", cancel); reads += 1; resolve(); }, cancel };
+    if (reads < 4) entry.run();
+    else if (waiting.length >= 33) reject(new Error("目录读取已达上限，请稍后重试"));
+    else { waiting.push(entry); signal?.addEventListener("abort", cancel, { once: true }); }
+  });
+  try { return await collectionData(commands.listApiCollectionNodes({ parentId, offset, limit: 50 })); }
+  finally { reads -= 1; waiting.shift()?.run(); }
 }
 
 export type CollectionEditorTab = { saved: CollectionDefinition; draft: CollectionDefinition };
@@ -27,4 +39,18 @@ export function isCollectionDirty(tab: CollectionEditorTab) {
 }
 export function collectionNodeLabel(node: CollectionNode) {
   return node.kind === "collection" ? "集合配置" : node.kind === "folder" ? "文件夹配置" : node.kind === "websocket" ? "WebSocket" : node.method ?? "GET";
+}
+
+export function refreshCollectionTabs(tabs: CollectionEditorTab[], paths: CollectionNodePath[], result?: CollectionNavigationResult): CollectionEditorTab[] {
+  const byId = new Map(paths.map(path => [path.node.id, path]));
+  return tabs.filter(tab => !result?.deletedTabs.includes(tab.saved.node.id)).map(tab => {
+    const path = byId.get(tab.saved.node.id);
+    if (!path) return tab;
+    // Only our metadata mutation can advance an editor baseline. A concurrent definition save
+    // must still produce a revision conflict rather than silently overwriting its body/config.
+    const ownChange = result?.node?.id === tab.saved.node.id && tab.saved.node.revision === result.previousRevision;
+    const savedNode = ownChange ? path.node : { ...path.node, revision: tab.saved.node.revision, name: tab.saved.node.name };
+    const draftName = ownChange && tab.draft.node.name === tab.saved.node.name ? path.node.name : tab.draft.node.name;
+    return { saved: { ...tab.saved, node: savedNode, ancestors: path.ancestors }, draft: { ...tab.draft, node: { ...savedNode, name: draftName }, ancestors: path.ancestors } };
+  });
 }

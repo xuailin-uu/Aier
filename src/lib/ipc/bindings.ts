@@ -10,6 +10,10 @@ export const commands = {
 	getApiCollectionDefinition: (nodeId: string) => typedError<CollectionDefinition, AppErrorDto>(__TAURI_INVOKE("get_api_collection_definition", { nodeId })),
 	listApiCollectionNodes: (request: ListCollectionNodesRequest) => typedError<CollectionNodePage, AppErrorDto>(__TAURI_INVOKE("list_api_collection_nodes", { request })),
 	saveApiCollectionDefinition: (request: SaveCollectionDefinitionRequest) => typedError<CollectionDefinition, AppErrorDto>(__TAURI_INVOKE("save_api_collection_definition", { request })),
+	mutateApiCollectionNavigation: (request: MutateCollectionNavigationRequest) => typedError<CollectionNavigationResult, AppErrorDto>(__TAURI_INVOKE("mutate_api_collection_navigation", { request })),
+	getApiCollectionPaths: (ids: string[]) => typedError<CollectionNodePath[], AppErrorDto>(__TAURI_INVOKE("get_api_collection_paths", { ids })),
+	searchApiCollectionNodes: (request: SearchCollectionNodesRequest) => typedError<CollectionSearchPage, AppErrorDto>(__TAURI_INVOKE("search_api_collection_nodes", { request })),
+	previewApiCollectionDeletion: (nodeId: string) => typedError<CollectionDeletionPreview, AppErrorDto>(__TAURI_INVOKE("preview_api_collection_deletion", { nodeId })),
 	exportApiCaptureCurl: (ids: number[]) => typedError<string, AppErrorDto>(__TAURI_INVOKE("export_api_capture_curl", { ids })),
 	openApiCaptureBrowser: (id: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_api_capture_browser", { id })),
 	replayApiCaptures: (ids: number[], options: CaptureReplayOptions) => typedError<number, AppErrorDto>(__TAURI_INVOKE("replay_api_captures", { ids, options })),
@@ -1030,7 +1034,21 @@ export type CollectionDefinition = {
 	url: string,
 };
 
+export type CollectionDeletionPreview = {
+	node: CollectionNode,
+	count: number,
+};
+
 export type CollectionHttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS" | "CONNECT" | "TRACE";
+
+export type CollectionNavigationAction = { type: "rename"; name: string } | { type: "copy"; id: string } | { type: "delete"; expectedCount: number } | { type: "move"; targetId: string; placement: CollectionPlacement };
+
+export type CollectionNavigationResult = {
+	node: CollectionNode | null,
+	previousRevision: number,
+	deletedCount: number,
+	deletedTabs: string[],
+};
 
 export type CollectionNode = {
 	id: string,
@@ -1050,6 +1068,19 @@ export type CollectionNodePage = {
 	items: CollectionNode[],
 	total: number,
 	nextOffset: number | null,
+};
+
+export type CollectionNodePath = {
+	node: CollectionNode,
+	ancestors: CollectionNode[],
+};
+
+export type CollectionPlacement = "before" | "after" | "inside";
+
+export type CollectionSearchPage = {
+	items: CollectionNodePath[],
+	nextCursor: string | null,
+	scanned: number,
 };
 
 export type CommandBlock = {
@@ -2582,6 +2613,15 @@ export type MoveKnowledgeDocumentsRequest = {
 	folder: string,
 };
 
+export type MutateCollectionNavigationRequest = {
+	mutationId: string,
+	nodeId: string,
+	expectedRevision: number,
+	action: CollectionNavigationAction,
+	/**  Only open tabs are watched; never return an unbounded descendant list. */
+	watchedIds: string[],
+};
+
 export type MutateTerminalAssetRequest = {
 	expectedRevision: number,
 	mutation: TerminalAssetMutation,
@@ -3283,6 +3323,11 @@ export type SavedWifiProfile = {
 export type SearchAiChatConversationsRequest = {
 	query: string,
 	limit: number,
+};
+
+export type SearchCollectionNodesRequest = {
+	query: string,
+	cursor: string | null,
 };
 
 export type SearchEverythingFilesRequest = {

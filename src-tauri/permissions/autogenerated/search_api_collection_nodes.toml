@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-search-api-collection-nodes"
+description = "Enables the search_api_collection_nodes command without any pre-configured scope."
+commands.allow = ["search_api_collection_nodes"]
+
+[[permission]]
+identifier = "deny-search-api-collection-nodes"
+description = "Denies the search_api_collection_nodes command without any pre-configured scope."
+commands.deny = ["search_api_collection_nodes"]

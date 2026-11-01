@@ -142,3 +142,83 @@ pub fn validate_definition(kind: CollectionNodeKind, payload: &DefinitionPayload
     }
     Ok(())
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum CollectionNavigationAction {
+    Rename {
+        name: String,
+    },
+    Copy {
+        id: String,
+    },
+    Delete {
+        expected_count: u32,
+    },
+    Move {
+        target_id: String,
+        placement: CollectionPlacement,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CollectionPlacement {
+    Before,
+    After,
+    Inside,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MutateCollectionNavigationRequest {
+    pub mutation_id: String,
+    pub node_id: String,
+    pub expected_revision: u32,
+    pub action: CollectionNavigationAction,
+    /// Only open tabs are watched; never return an unbounded descendant list.
+    pub watched_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CollectionNavigationResult {
+    pub node: Option<CollectionNode>,
+    pub previous_revision: u32,
+    pub deleted_count: u32,
+    pub deleted_tabs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CollectionNodePath {
+    pub node: CollectionNode,
+    pub ancestors: Vec<CollectionNode>,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchCollectionNodesRequest {
+    pub query: String,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CollectionSearchPage {
+    pub items: Vec<CollectionNodePath>,
+    pub next_cursor: Option<String>,
+    pub scanned: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CollectionDeletionPreview {
+    pub node: CollectionNode,
+    pub count: u32,
+}

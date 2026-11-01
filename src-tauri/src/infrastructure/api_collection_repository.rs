@@ -11,6 +11,8 @@ use crate::modules::api_collections::protocol::CollectionHttpMethod;
 const MAX_PAYLOAD: usize = 2 * 1024 * 1024;
 const MAX_OPERATIONS: usize = 8;
 
+mod navigation;
+
 #[derive(Clone)]
 pub struct ApiCollectionRepository {
     pool: Option<SqlitePool>,
@@ -53,7 +55,7 @@ impl ApiCollectionRepository {
         self.operations.close();
     }
 
-    async fn encode(&self, payload: DefinitionPayload) -> AppResult<Vec<u8>> {
+    async fn encode(&self, payload: DefinitionPayload) -> AppResult<(Vec<u8>, Vec<u8>)> {
         let permit = self
             .blocking
             .clone()
@@ -69,7 +71,11 @@ impl ApiCollectionRepository {
             if bytes.len() > MAX_PAYLOAD {
                 return Err(error("payload_limit", "接口配置超过 2 MiB 上限"));
             }
-            protector.protect(&bytes)
+            let url = protector.protect(payload.url.as_bytes())?;
+            if url.len() > 32768 {
+                return Err(error("payload_limit", "受保护地址超过上限"));
+            }
+            Ok((protector.protect(&bytes)?, url))
         })
         .await
         .map_err(|_| error("storage_failed", "无法保护接口配置"))?
@@ -206,7 +212,7 @@ impl ApiCollectionRepository {
             }
             return Err(error("mutation_conflict", "创建标识已用于其他目录操作"));
         }
-        let protected = self.encode(DefinitionPayload::default()).await?;
+        let (protected, protected_url) = self.encode(DefinitionPayload::default()).await?;
         let mut transaction = self.pool()?.begin().await.map_err(storage)?;
         let collection_id = if let Some(parent_id) = &request.parent_id {
             let mut cursor = parent_id.clone();
@@ -275,6 +281,12 @@ impl ApiCollectionRepository {
             .execute(&mut *transaction).await.map_err(storage)?;
         sqlx::query("INSERT INTO api_collection_definitions (node_id,schema_version,protected_payload) VALUES (?,1,?)")
             .bind(&request.id).bind(protected).execute(&mut *transaction).await.map_err(storage)?;
+        sqlx::query("INSERT INTO api_collection_urls (node_id,protected_url) VALUES (?,?)")
+            .bind(&request.id)
+            .bind(protected_url)
+            .execute(&mut *transaction)
+            .await
+            .map_err(storage)?;
         transaction.commit().await.map_err(storage)?;
         self.node(&request.id).await
     }
@@ -299,7 +311,7 @@ impl ApiCollectionRepository {
         if request.expected_revision == u32::MAX {
             return Err(error("revision_limit", "接口修订号已达到上限"));
         }
-        let protected = self.encode(payload).await?;
+        let (protected, protected_url) = self.encode(payload).await?;
         let mut transaction = self.pool()?.begin().await.map_err(storage)?;
         let updated = sqlx::query("UPDATE api_collection_nodes SET name=?,method=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?")
             .bind(request.name).bind((node.kind == CollectionNodeKind::Http).then(|| request.method.wire_method().as_str().to_owned()))
@@ -317,6 +329,8 @@ impl ApiCollectionRepository {
             .execute(&mut *transaction)
             .await
             .map_err(storage)?;
+        sqlx::query("INSERT INTO api_collection_urls (node_id,protected_url) VALUES (?,?) ON CONFLICT(node_id) DO UPDATE SET protected_url=excluded.protected_url")
+            .bind(&request.node_id).bind(protected_url).execute(&mut *transaction).await.map_err(storage)?;
         transaction.commit().await.map_err(storage)?;
         self.definition(&request.node_id).await
     }

@@ -37,3 +37,39 @@ pub async fn save_api_collection_definition(
 ) -> AppResult<CollectionDefinition> {
     state.api_collections.save(request).await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mutate_api_collection_navigation(
+    state: State<'_, AppState>,
+    request: MutateCollectionNavigationRequest,
+) -> AppResult<CollectionNavigationResult> {
+    state.api_collections.mutate_navigation(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_api_collection_paths(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> AppResult<Vec<CollectionNodePath>> {
+    state.api_collections.paths(ids).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn search_api_collection_nodes(
+    state: State<'_, AppState>,
+    request: SearchCollectionNodesRequest,
+) -> AppResult<CollectionSearchPage> {
+    state.api_collections.search(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_api_collection_deletion(
+    state: State<'_, AppState>,
+    node_id: String,
+) -> AppResult<CollectionDeletionPreview> {
+    state.api_collections.deletion_preview(&node_id).await
+}

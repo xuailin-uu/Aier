@@ -106,7 +106,7 @@ async function states(requestId) {
   }
   await openRecord(requestId);
   assert.ok(await evaluate(`{const a=document.querySelector('.collection-tab[data-selected=true]').getBoundingClientRect(),b=document.querySelector('.collection-tab-list').getBoundingClientRect();a.left>=b.left-1&&a.right<=b.right+1;}`));
-  pass("the selected tab scrolls into view when the tab strip overflows");
+  pass("the selected tab remains visible in the tab strip");
   const original = await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().theme)()`);
   try {
     for (const theme of ["light", "dark", "system"]) {
@@ -141,9 +141,83 @@ async function states(requestId) {
 }
 let passed = 0;
 function pass(message) { passed++; console.log(`PASS ${message}`); }
+async function contextAction(id, label) {
+  await evaluate(`{const e=document.querySelector('.collection-tree-title[data-node-id="${id}"]'),b=e.getBoundingClientRect();e.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:b.x+15,clientY:b.y+10}));}`);
+  await wait(`[...document.querySelectorAll('[role=menuitem]')].some(e=>e.textContent.trim()===${literal(label)}&&!e.hasAttribute('data-disabled'))`);
+  const labels=await evaluate(`[...document.querySelectorAll('[role=menuitem]')].map(e=>e.textContent.trim())`);
+  await evaluate(`[...document.querySelectorAll('[role=menuitem]')].find(e=>e.textContent.trim()===${literal(label)}).click()`);
+  return labels;
+}
+async function drag(sourceId,targetId,placement) {
+  // Run the native Tree's HTML5 event handlers, without calling React internals.
+  for(const stage of ['start','enter','drop']) {
+    await evaluate(`{const source=document.querySelector('.collection-tree-title[data-node-id="${sourceId}"]').closest('[draggable=true]'),target=document.querySelector('.collection-tree-title[data-node-id="${targetId}"]').closest('.ant-tree-node-content-wrapper'),b=${stage==='start' ? 'source' : 'target'}.getBoundingClientRect(),init={bubbles:true,cancelable:true,dataTransfer:new DataTransfer(),clientX:b.x+40,clientY:b.y+${placement === 'inside' ? 'b.height/2' : placement === 'after' ? 'b.height-1' : '1'}};${stage==='start' ? "source.dispatchEvent(new DragEvent('dragstart',init));" : stage==='enter' ? "target.dispatchEvent(new DragEvent('dragenter',init));target.dispatchEvent(new DragEvent('dragover',init));" : "target.dispatchEvent(new DragEvent('drop',init));source.dispatchEvent(new DragEvent('dragend',init));"}}`);
+    await delay(160);
+  }
+}
+async function navigation(requestId) {
+  const original=await openRecord(requestId),root=original.ancestors[0],folder=original.ancestors[1],search='.collection-sidebar-tools input[type=search]';
+  const previousCopies=(await command('listApiCollectionNodes',[{parentId:root.id,offset:0,limit:50}])).items.filter(node=>node.kind==='http'&&node.name.startsWith(original.node.name+' 副本'));
+  for(const copy of previousCopies) {
+    await contextAction(copy.id,'删除'); await wait(`!!document.querySelector('[role=alertdialog]')`);
+    await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='删除').click()`);
+    await wait(`!document.querySelector('[role=alertdialog]')&&!document.querySelector('.collection-tree-title[data-node-id="${copy.id}"]')`);
+  }
+  await text(search,'collection-fixture');
+  await wait(`!!document.querySelector('.collection-sidebar[data-search=true] .collection-tree-title[data-node-id="${requestId}"]')`);
+  assert.ok(await evaluate(`document.querySelector('.collection-search-path').textContent.includes(${literal(folder.name)})`)); pass('URL search returns the request with its ancestor path');
+  await text(search,'no-match-unique-fixture'); await wait(`document.querySelector('.collection-sidebar').textContent.includes('没有匹配')`);
+  await text(search,''); await wait(`!!document.querySelector('.collection-sidebar[data-search=false] .collection-tree-title[data-node-id="${requestId}"]')`); pass('clearing search restores expanded folders');
+  assert.deepEqual(await contextAction(requestId,'打开'),['打开','复制','复制 URL','重命名','删除']);
+  await contextAction(requestId,'复制 URL'); await wait(`[...document.querySelectorAll('[data-sonner-toast]')].some(e=>e.textContent.includes('URL 已复制'))`); pass('request menu has all specified actions and copies its URL');
+  await text('.collection-url-label input','http://localhost/unsaved-navigation-fixture');
+  assert.deepEqual(await contextAction(folder.id,'重命名'),['新建 HTTP','新建 WebSocket','新建文件夹','重命名','删除']);
+  await text('.text-entry-dialog input','已重命名目录'); await click('.text-entry-dialog button[type=submit]');
+  await wait(`!document.querySelector('.text-entry-dialog')&&document.querySelector('.collection-breadcrumb').textContent.includes('已重命名目录')`);
+  assert.equal(await evaluate(`document.querySelector('.collection-url-label input').value`),'http://localhost/unsaved-navigation-fixture'); pass('rename updates open breadcrumbs and preserves drafts');
+  await contextAction(requestId,'复制'); await wait(`document.querySelector('.collection-tab[data-selected=true] [role=tab]').textContent.includes('副本')`);
+  const copyId=await evaluate(`document.querySelector('.collection-tab[data-selected=true]').dataset.nodeId`),copy=await command('getApiCollectionDefinition',[copyId]);
+  assert.notEqual(copyId,requestId); assert.equal(copy.url,original.url); pass('copy opens an independent saved definition');
+  await openRecord(copyId); await drag(copyId,root.id,'inside');
+  await wait(`!document.querySelector('.collection-breadcrumb').textContent.includes('已重命名目录')`);
+  assert.equal((await command('getApiCollectionDefinition',[copyId])).node.parentId,root.id); pass('dragging changes the parent and open breadcrumb');
+  await wait(`!!document.querySelector('.collection-tree-title[data-node-id="${copyId}"]')`); await drag(folder.id,copyId,'after');
+  const firstIs=id=>`(async()=>{const {commands}=await import('/src/lib/ipc/bindings.ts');const r=await commands.listApiCollectionNodes({parentId:${literal(root.id)},offset:0,limit:50});return r.status==='ok'&&r.data.items[0].id===${literal(id)};})()`;
+  await wait(firstIs(copyId)); pass('dragging siblings persists their new order');
+  await click(`.collection-tree-title[data-node-id="${copyId}"]`); await evaluate(`document.querySelector('.collection-sidebar [role=tree]').focus()`);
+  await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40,modifiers:1}); await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40});
+  await wait(firstIs(folder.id)); pass('Alt+Down reorders without dragging');
+  await openRecord(requestId); const preview=await command('previewApiCollectionDeletion',[folder.id]); await contextAction(folder.id,'删除'); await wait(`!!document.querySelector('[role=alertdialog]')`);
+  assert.ok(await evaluate(`document.querySelector('[role=alertdialog]').textContent.includes(${literal(`共 ${preview.count} 个节点`)})&&document.querySelector('[role=alertdialog]').textContent.includes('未保存修改')`));
+  await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='取消').click()`); await wait(`!document.querySelector('[role=alertdialog]')`);
+  assert.equal(await evaluate(`document.querySelector('.collection-url-label input').value`),'http://localhost/unsaved-navigation-fixture'); pass('deletion confirms descendants and cancellation keeps drafts');
+  await contextAction(folder.id,'删除'); await wait(`!!document.querySelector('[role=alertdialog]')`); await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='删除').click()`);
+  await wait(`!document.querySelector('[role=alertdialog]')&&!document.querySelector('.collection-tab[data-node-id="${requestId}"]')`);
+  assert.ok(await evaluate(`!!document.querySelector('.collection-tab[data-node-id="${copyId}"]')`)); pass('subtree deletion closes affected tabs and keeps the copy');
+  await openRecord(copyId); await text('.collection-url-label input','http://localhost/saved-on-close-fixture'); await click('.collection-tab[data-selected=true] button[aria-label^="关闭 "]'); await wait(`!!document.querySelector('.collection-close-dialog')`);
+  await evaluate(`[...document.querySelectorAll('.collection-close-dialog button')].find(e=>e.textContent==='保存并关闭').click()`); await wait(`!document.querySelector('.collection-close-dialog')&&!document.querySelector('.collection-tab[data-node-id="${copyId}"]')`);
+  assert.equal((await command('getApiCollectionDefinition',[copyId])).url,'http://localhost/saved-on-close-fixture'); pass('save-and-close persists the draft before closing');
+  await openRecord(copyId); console.log(JSON.stringify({passed,failed:0,fixture:{rootId:root.id,requestId:copyId}}));
+}
 try {
   await navigate();
-  if (process.argv[2] === "states") {
+  if (process.argv[2] === "clipboard") {
+    const definition=await openRecord(process.argv[3]);
+    await evaluate(`{window.__collectionClipboardFixture={original:navigator.clipboard.writeText,written:null};navigator.clipboard.writeText=async function(value){window.__collectionClipboardFixture.written=value;return window.__collectionClipboardFixture.original.call(this,value);};}`);
+    try {
+      await contextAction(definition.node.id,'复制 URL');
+      await wait(`window.__collectionClipboardFixture.written!==null`);
+      assert.equal(await evaluate(`window.__collectionClipboardFixture.written`),definition.url);
+      pass('copy URL passes the exact saved URL to the native WebView clipboard API');
+    } finally { await evaluate(`{navigator.clipboard.writeText=window.__collectionClipboardFixture.original;delete window.__collectionClipboardFixture;}`); }
+    console.log(JSON.stringify({passed,failed:0}));
+  } else if (process.argv[2] === "navigation") {
+    await navigation(process.argv[3]);
+  } else if (process.argv[2] === "navigation-restore") {
+    const definition=await openRecord(process.argv[3]); assert.equal(definition.url,'http://localhost/saved-on-close-fixture'); assert.equal(definition.ancestors.length,1);
+    const children=await command('listApiCollectionNodes',[{parentId:definition.node.collectionId,offset:0,limit:50}]); assert.equal(children.items.length,1); assert.equal(children.items[0].id,definition.node.id);
+    pass('restart preserves moved parent, saved copy and subtree deletion'); console.log(JSON.stringify({passed,failed:0}));
+  } else if (process.argv[2] === "states") {
     await states(process.argv[3]);
     console.log(JSON.stringify({passed,failed:0}));
   } else if (process.argv[2] === "shortcuts") {
@@ -217,10 +291,10 @@ try {
     pass("method and Unicode URL save through the native generated IPC contract");
     await text(".collection-url-label input", "http://localhost/unsaved-fixture");
     await click('.collection-tab[data-selected=true] button[aria-label^="关闭 "]');
-    await wait(`!!document.querySelector('.confirm-dialog, [role=alertdialog]')`);
-    const cancel = await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(button => button.textContent.trim() === '取消')?.click(); !!document.querySelector('.collection-url-label input')`);
+    await wait(`!!document.querySelector('.collection-close-dialog')`);
+    const cancel = await evaluate(`[...document.querySelectorAll('.collection-close-dialog button')].find(button => button.textContent.trim() === '取消')?.click(); !!document.querySelector('.collection-url-label input')`);
     assert.ok(cancel);
-    await wait(`!document.querySelector('[role=alertdialog]')`);
+    await wait(`!document.querySelector('.collection-close-dialog')`);
     assert.equal(await evaluate(`document.querySelector('.collection-url-label input').value`), "http://localhost/unsaved-fixture");
     pass("closing an unsaved tab requires confirmation and cancellation preserves the draft");
     await text(".collection-url-label input", saved.url);

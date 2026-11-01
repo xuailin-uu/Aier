@@ -1,5 +1,6 @@
 :root {
   --collection-row-height: 28px;
+  --collection-search-row-height: 44px;
   --collection-tab-height: var(--control-height);
   --collection-tab-max-width: 15rem;
   /* API capture reuses the document split surfaces in both resolved themes. */
