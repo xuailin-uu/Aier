@@ -53,6 +53,7 @@ where
 }
 
 pub struct AppState {
+    pub api_collections: crate::infrastructure::api_collection_repository::ApiCollectionRepository,
     pub api_capture: crate::modules::api_capture::CaptureService,
     pub persistence: Persistence,
     pub managed_databases: crate::modules::managed_databases::ManagedDatabaseService,
@@ -176,6 +177,11 @@ impl AppState {
             blocking_slots.clone(),
         );
         Ok(Self {
+            api_collections:
+                crate::infrastructure::api_collection_repository::ApiCollectionRepository::new(
+                    &persistence,
+                    blocking_slots.clone(),
+                ),
             api_capture,
             cloud_documents: crate::modules::cloud_documents::service::CloudDocumentService::new(
                 app_data,
@@ -229,6 +235,7 @@ impl AppState {
             return;
         }
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
+        self.api_collections.shutdown();
         self.api_capture.shutdown();
         self.managed_databases.shutdown();
         self.mcp_market.shutdown();

@@ -14,14 +14,15 @@ pub fn error(code: &str, message: &str) -> AppErrorDto {
 }
 
 pub fn validate_id(id: &str) -> AppResult<()> {
-    if uuid::Uuid::parse_str(id).is_err() {
+    if id.len() != 36 || uuid::Uuid::parse_str(id).is_err() {
         return Err(error("invalid_id", "集合节点标识无效"));
     }
     Ok(())
 }
 
 pub fn validate_name(name: &str) -> AppResult<()> {
-    if name.trim() != name
+    if name.len() > 512
+        || name.trim() != name
         || name.is_empty()
         || name.chars().count() > 128
         || name.chars().any(char::is_control)

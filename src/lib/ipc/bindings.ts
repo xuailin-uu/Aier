@@ -6,6 +6,10 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	mutateApiCaptures: (request: CaptureMutationRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("mutate_api_captures", { request })),
+	createApiCollectionNode: (request: CreateCollectionNodeRequest) => typedError<CollectionNode, AppErrorDto>(__TAURI_INVOKE("create_api_collection_node", { request })),
+	getApiCollectionDefinition: (nodeId: string) => typedError<CollectionDefinition, AppErrorDto>(__TAURI_INVOKE("get_api_collection_definition", { nodeId })),
+	listApiCollectionNodes: (request: ListCollectionNodesRequest) => typedError<CollectionNodePage, AppErrorDto>(__TAURI_INVOKE("list_api_collection_nodes", { request })),
+	saveApiCollectionDefinition: (request: SaveCollectionDefinitionRequest) => typedError<CollectionDefinition, AppErrorDto>(__TAURI_INVOKE("save_api_collection_definition", { request })),
 	exportApiCaptureCurl: (ids: number[]) => typedError<string, AppErrorDto>(__TAURI_INVOKE("export_api_capture_curl", { ids })),
 	openApiCaptureBrowser: (id: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_api_capture_browser", { id })),
 	replayApiCaptures: (ids: number[], options: CaptureReplayOptions) => typedError<number, AppErrorDto>(__TAURI_INVOKE("replay_api_captures", { ids, options })),
@@ -1019,6 +1023,35 @@ export type CloudUploadReport = {
 	items: CloudUploadItem[],
 };
 
+export type CollectionDefinition = {
+	node: CollectionNode,
+	ancestors: CollectionNode[],
+	method: CollectionHttpMethod,
+	url: string,
+};
+
+export type CollectionHttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS" | "CONNECT" | "TRACE";
+
+export type CollectionNode = {
+	id: string,
+	collectionId: string,
+	parentId: string | null,
+	kind: CollectionNodeKind,
+	name: string,
+	method: CollectionHttpMethod | null,
+	position: number,
+	revision: number,
+	childCount: number,
+};
+
+export type CollectionNodeKind = "collection" | "folder" | "http" | "websocket";
+
+export type CollectionNodePage = {
+	items: CollectionNode[],
+	total: number,
+	nextOffset: number | null,
+};
+
 export type CommandBlock = {
 	id: string,
 	paneId: string,
@@ -1112,6 +1145,14 @@ export type CreateCloudDocumentRequest = {
 	parentId: string | null,
 	name: string,
 	kind: CloudDocumentKind,
+};
+
+export type CreateCollectionNodeRequest = {
+	/**  Caller-generated UUID also makes repeated creation idempotent. */
+	id: string,
+	parentId: string | null,
+	kind: CollectionNodeKind,
+	name: string,
 };
 
 export type CreateEntryRequest = {
@@ -1996,6 +2037,12 @@ export type ListAiGeneratedImagesRequest = {
 	createdAtBefore: string | null,
 	outputFormat: AiImageGenerationFormat | null,
 	quality: AiGeneratedImageQualityFilter | null,
+};
+
+export type ListCollectionNodesRequest = {
+	parentId: string | null,
+	offset: number,
+	limit: number,
 };
 
 export type ListDirectoryEntriesRequest = {
@@ -3117,6 +3164,14 @@ export type SaveCloudSyncSettingsRequest = {
 	password: string | null,
 	autoSyncEnabled?: boolean,
 	autoSyncIntervalMinutes?: number,
+};
+
+export type SaveCollectionDefinitionRequest = {
+	nodeId: string,
+	expectedRevision: number,
+	name: string,
+	method: CollectionHttpMethod,
+	url: string,
 };
 
 export type SaveDatabaseConnectionRequest = {

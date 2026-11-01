@@ -1,6 +1,10 @@
 [default]
 description = "Allows the main window to use typed AI, vector database, web search and translation settings, prompt library, cloud documents, quick drafts, terminal, scoped file browser, environment variable, and local system commands."
 permissions = [
+  "allow-create-api-collection-node",
+  "allow-get-api-collection-definition",
+  "allow-list-api-collection-nodes",
+  "allow-save-api-collection-definition",
   "allow-mutate-api-captures",
   "allow-export-api-capture-curl",
   "allow-open-api-capture-browser",

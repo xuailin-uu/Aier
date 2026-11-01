@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { isTauri } from "@tauri-apps/api/core";
-import { Collapsible, ToggleGroup } from "radix-ui";
+import { ToggleGroup } from "radix-ui";
 import { Activity, ChevronRight, Folder, Globe, Pause, Play, RefreshCw, Search, Settings2, Square, Star, Trash2, ChevronDown, Ellipsis, Copy, ExternalLink, RotateCw, Paintbrush, Circle, Check, ListChecks } from "lucide-react";
 import { toast } from "sonner";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuSeparator, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuItem, Popover, PopoverTrigger, PopoverContent, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
@@ -16,6 +16,8 @@ import { CaptureSettings } from "./CaptureSettings";
 import { captureData, captureError, connectCapture } from "./api";
 import { copyCaptureRows, captureSelectionRange, matchingCaptureIds, type CaptureCopyKind, captureColumns as columns, captureColumnLayout, captureAddresses, filterCaptures, formatSize, initialFilters, stateLabels, displayCaptureUrl, serverIp, type CaptureFilters } from "./model";
 import "./capture.css";
+
+const ApiCollectionsWorkspace = lazy(() => import("../api-collections").then(module => ({ default: module.ApiCollectionsWorkspace })));
 
 const filterGroups = [
   { key: "transport", label: "传输类型", values: [["http", "HTTP"], ["https", "HTTPS"], ["websocket", "WebSocket"], ["sse", "SSE"]] },
@@ -31,7 +33,9 @@ type DragSelection = { pointerId: number; anchor: number; start: number; ids: nu
 const emptyStatus: CaptureStatus = { running: false, paused: false, systemProxy: false, error: null, address: "", count: 0, evicted: 0, revision: 0 };
 export function ApiCapturePage() {
   const client = useQueryClient();
-  const [page, setPage] = useState<"debug" | "settings">("debug");
+  const [page, setPage] = useState<"debug" | "settings" | "collections">("debug");
+  const [collectionsOpened, setCollectionsOpened] = useState(false);
+  const [collectionSidebar, setCollectionSidebar] = useState<HTMLDivElement | null>(null);
   const [ip, setIp] = useState("");
   const [systemProxy, setSystemProxy] = useState(true);
   const [port, setPort] = useState("9000");
@@ -208,21 +212,23 @@ export function ApiCapturePage() {
     void operate(async () => { const next = await captureData(commands.startApiCapture({ ip: ip.trim(), port: value, systemProxy })); client.setQueryData(["api-capture", "status"], next); });
   }
   const statusText = status.error ?? (!isTauri() ? "仅桌面版可捕获" : !connected ? "捕获连接未就绪" : !status.running ? "捕获未启动" : status.paused ? "捕获已暂停 · 代理仍在转发" : "正在捕获");
-  const leftSlot = visible ? document.getElementById("bottom-status-bar-left-slot") : null;
-  const rightSlot = visible ? document.getElementById("bottom-status-bar-right-slot") : null;
+  const leftSlot = visible && page !== "collections" ? document.getElementById("bottom-status-bar-left-slot") : null;
+  const rightSlot = visible && page !== "collections" ? document.getElementById("bottom-status-bar-right-slot") : null;
   return <div className="api-capture split-pane-page">
     <ResizablePanelGroup orientation="horizontal" className="capture-layout">
     <ResizablePanel id="capture-sidebar" defaultSize="18rem" minSize="14rem" maxSize="45%" groupResizeBehavior="preserve-pixel-size">
     <nav className="capture-navigation" aria-label="接口功能"><div className="capture-navigation__title">接口</div>
       <button type="button" className="split-pane-list-item" aria-current={page === "debug" ? "page" : undefined} onClick={() => setPage("debug")}><Activity size={16} />调试</button>
-      <Collapsible.Root><Collapsible.Trigger className="split-pane-list-item capture-collection" disabled title="集合设计待提供，暂不实现"><Folder size={16} />集合<ChevronRight size={14} /></Collapsible.Trigger></Collapsible.Root>
+      <button type="button" className="split-pane-list-item capture-collection" aria-current={page === "collections" ? "page" : undefined} onClick={() => { setCollectionsOpened(true); setPage("collections"); setSelected(null); }}><Folder size={16} />集合<ChevronRight size={14} /></button>
       <button type="button" className="split-pane-list-item" aria-current={page === "settings" ? "page" : undefined} onClick={() => { setPage("settings"); setSelected(null); }}><Settings2 size={16} />配置</button>
+      <div className="capture-collection-sidebar" hidden={page !== "collections"} ref={setCollectionSidebar} />
     </nav>
     </ResizablePanel>
     <ResizableHandle className="capture-resizer" aria-label="调整接口侧栏宽度" />
     <ResizablePanel id="capture-content" minSize="320px">
     <section className="capture-workspace" aria-label="接口工作区">
-      {page === "settings" ? <CaptureSettings /> : <>
+      {collectionsOpened && <Suspense fallback={<div className="capture-empty">正在加载集合…</div>}><ApiCollectionsWorkspace active={page === "collections" && visible} sidebarSlot={collectionSidebar} /></Suspense>}
+      {page === "collections" ? null : page === "settings" ? <CaptureSettings /> : <>
         <div className="capture-proxy-bar"><span className="capture-running-dot" data-running={status.running} title={status.running ? status.paused ? "捕获已暂停，代理仍在运行" : "捕获运行中" : "捕获未启动"} aria-hidden="true" /><span className="capture-proxy-label">代理</span>
           <Select value={ip} onValueChange={setIp} disabled={status.running || pending || !addresses.length}><SelectTrigger className="capture-address-select" aria-label="本机 IPv4 地址"><SelectValue placeholder={interfaces.isPending ? "读取 IPv4…" : "无可用 IPv4"} /></SelectTrigger><SelectContent>{addresses.map(address => <SelectItem key={address.ip} value={address.ip}>{address.ip} · {address.name}</SelectItem>)}</SelectContent></Select><span>:</span><input aria-label="代理端口" className="capture-proxy-port" inputMode="numeric" value={port} disabled={status.running || pending} onChange={e => setPort(e.target.value)} />
           <button type="button" className="icon-button" aria-label="刷新本机 IPv4 地址" title="刷新本机 IPv4 地址" disabled={!isTauri() || status.running || pending || interfaces.isFetching} onClick={() => void interfaces.refetch()}><RefreshCw size={16} /></button>

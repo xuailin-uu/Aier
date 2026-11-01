@@ -46,6 +46,10 @@ use commands::api_capture::{
     mutate_api_captures, open_api_capture_browser, pause_api_capture, replay_api_captures,
     start_api_capture, stop_api_capture, subscribe_api_capture, trust_capture_certificate,
 };
+use commands::api_collections::{
+    create_api_collection_node, get_api_collection_definition, list_api_collection_nodes,
+    save_api_collection_definition,
+};
 use commands::app_lifecycle::{
     register_window_close_guard, release_window_close_guard, request_application_close,
 };
@@ -181,6 +185,10 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
         ])
         .commands(collect_commands![
             mutate_api_captures,
+            create_api_collection_node,
+            get_api_collection_definition,
+            list_api_collection_nodes,
+            save_api_collection_definition,
             export_api_capture_curl,
             open_api_capture_browser,
             replay_api_captures,

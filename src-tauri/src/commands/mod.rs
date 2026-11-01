@@ -1,6 +1,7 @@
 pub mod ai;
 pub mod ai_chat;
 pub mod api_capture;
+pub mod api_collections;
 pub mod cloud_documents;
 pub mod environment_variables;
 pub mod file_browser;

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-api-collection-node"
+description = "Enables the create_api_collection_node command without any pre-configured scope."
+commands.allow = ["create_api_collection_node"]
+
+[[permission]]
+identifier = "deny-create-api-collection-node"
+description = "Denies the create_api_collection_node command without any pre-configured scope."
+commands.deny = ["create_api_collection_node"]

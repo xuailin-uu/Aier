@@ -1,5 +1,9 @@
 fn main() {
     const COMMANDS: &[&str] = &[
+        "create_api_collection_node",
+        "get_api_collection_definition",
+        "list_api_collection_nodes",
+        "save_api_collection_definition",
         "mutate_api_captures",
         "export_api_capture_curl",
         "open_api_capture_browser",

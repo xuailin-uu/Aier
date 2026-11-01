@@ -1,6 +1,9 @@
 .api-capture { display: flex; height: 100%; min-height: 0; min-width: 0; flex: 1; color: var(--foreground); background: var(--split-pane-content-background); }
 .api-capture .capture-navigation { width: 100%; height: 100%; overflow: auto; padding: var(--space-3) var(--space-2); border-right: 1px solid var(--border-subtle); background: var(--split-pane-sidebar-background); }
 .capture-navigation__title { padding: var(--space-2); margin-bottom: var(--space-3); font-size: var(--text-base); font-weight: var(--weight-semibold); }
+.api-capture .capture-navigation:has(.capture-collection-sidebar:not([hidden])) { display: flex; flex-direction: column; overflow: hidden; }
+.capture-collection-sidebar { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.capture-collection-sidebar[hidden] { display: none; }
 .capture-navigation .split-pane-list-item { display: flex; width: 100%; align-items: center; gap: var(--space-2); margin-bottom: var(--space-1); padding: var(--space-2); height: var(--control-height); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--foreground); text-align: left; font-size: var(--text-sm); cursor: pointer; }
 .capture-navigation .split-pane-list-item:hover:not(:disabled) { background: var(--split-pane-item-hover); }
 .capture-navigation .split-pane-list-item:active:not(:disabled), .capture-navigation .split-pane-list-item[aria-current=page], .capture-navigation .split-pane-list-item[aria-current=page]:hover:not(:disabled) { background: var(--split-pane-item-selected); }
