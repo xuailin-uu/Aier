@@ -33,7 +33,7 @@ export async function listCollectionPage(parentId: string | null, offset: number
   finally { reads -= 1; waiting.shift()?.run(); }
 }
 
-export type CollectionPanelSection = "parameters" | "headers" | "script" | "authorization" | "body";
+export type CollectionPanelSection = "parameters" | "headers" | "script" | "authorization" | "body" | "settings";
 export type CollectionEditorTab = { saved: CollectionDefinition; draft: CollectionDefinition; section?: CollectionPanelSection };
 const signatures = new WeakMap<CollectionConfiguration, string>();
 function configurationSignature(value: CollectionConfiguration) { let signature = signatures.get(value); if (signature === undefined) { signature = JSON.stringify(value); signatures.set(value, signature); } return signature; }

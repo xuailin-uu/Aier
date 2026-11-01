@@ -46,6 +46,9 @@ pub(super) struct RunContext {
     pub(super) setup_jobs: TaskTracker,
     pub(super) upload_released: Mutex<Option<CancellationToken>>,
     pub(super) connection: Mutex<Option<JoinHandle<()>>>,
+    pub(super) history: Mutex<Option<super::history::HistoryDraft>>,
+    pub(super) network_started: std::sync::atomic::AtomicBool,
+    pub(super) warning: Mutex<Option<crate::error::AppErrorDto>>,
     service: CollectionHttpService,
     execution_id: String,
 }
@@ -509,6 +512,7 @@ impl CollectionHttpService {
             truncated: false,
             response_available: false,
             error: None,
+            warning: None,
         };
         let done = CancellationToken::new();
         let cancel = registration.cancellation.clone();
@@ -534,6 +538,9 @@ impl CollectionHttpService {
             setup_jobs: TaskTracker::new(),
             upload_released: Mutex::new(None),
             connection: Mutex::new(None),
+            history: Mutex::new(None),
+            network_started: std::sync::atomic::AtomicBool::new(false),
+            warning: Mutex::new(None),
             service: self.clone(),
             execution_id: request.execution_id.clone(),
         });
@@ -545,6 +552,78 @@ impl CollectionHttpService {
         drop(state);
         self.inner.changed.notify_one();
         Ok(meta)
+    }
+
+    async fn finish_history(
+        &self,
+        context: &Arc<RunContext>,
+        outcome: &AppResult<http_transport::ReceivedHttp>,
+        cancelled: bool,
+    ) -> AppResult<()> {
+        let draft = context.history.lock().take();
+        let Some(mut draft) = draft else {
+            return Ok(());
+        };
+        if !context
+            .network_started
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(());
+        }
+        let meta = self
+            .inner
+            .state
+            .lock()
+            .active
+            .get(&context.execution_id)
+            .map(|run| run.meta.clone())
+            .ok_or_else(|| error("history_unavailable", "请求终态无法读取"))?;
+        let state = if cancelled {
+            CollectionHttpState::Cancelled
+        } else if outcome.is_ok() {
+            CollectionHttpState::Completed
+        } else {
+            CollectionHttpState::Failed
+        };
+        let mut status = meta.status;
+        if let Ok(response) = outcome {
+            status = Some(response.status);
+            draft.payload.response_headers = response.headers.clone();
+            let (body, more) = super::history::preview_text(
+                &response.body,
+                super::history::MAX_HISTORY_RESPONSE_PREVIEW,
+            );
+            draft.payload.response_body = body;
+            draft.payload.response_encoding = response.encoding;
+            draft.payload.response_truncated = response.truncated || more;
+        } else if !cancelled {
+            draft.payload.failure = outcome.as_ref().err().map(|cause| cause.message.clone());
+        }
+        let url = reqwest::Url::parse(&draft.payload.request_url)
+            .map_err(|_| error("invalid_history", "请求地址无效"))?;
+        self.inner
+            .repository
+            .append_history(
+                &draft.collection_id,
+                super::history::CollectionHistoryEntry {
+                    id: context.execution_id.clone(),
+                    node_id: Some(draft.node_id),
+                    name: draft.name,
+                    method: meta.method,
+                    target: url.origin().ascii_serialization(),
+                    state,
+                    status,
+                    started_at: meta.started_at,
+                    duration_ms: context
+                        .started
+                        .elapsed()
+                        .as_millis()
+                        .min(u128::from(u32::MAX)) as u32,
+                    received_bytes: meta.received_bytes,
+                },
+                draft.payload,
+            )
+            .await
     }
 
     async fn run(
@@ -559,7 +638,7 @@ impl CollectionHttpService {
         let outcome = std::panic::AssertUnwindSafe(async {
             let prepared =
                 http_transport::prepare(&self.inner.repository, &request, &context).await?;
-            http_transport::execute(&request, prepared, &context).await
+            http_transport::execute(&request, prepared, &context, &self.inner.repository).await
         })
         .catch_unwind()
         .await
@@ -578,6 +657,13 @@ impl CollectionHttpService {
             // response future is dropped. Wait for the actual File destructor.
             released.cancelled().await;
         }
+        let cancelled = context.cancel.is_cancelled();
+        if let Err(_cause) = self.finish_history(&context, &outcome, cancelled).await {
+            *context.warning.lock() = Some(error(
+                "history_save_failed",
+                "请求已结束，但历史记录保存失败，请稍后重试",
+            ));
+        }
         let mut state = self.inner.state.lock();
         if let Some(mut active) = state.active.remove(&request.execution_id) {
             active.meta.duration_ms = context
@@ -586,7 +672,8 @@ impl CollectionHttpService {
                 .as_millis()
                 .min(u128::from(u32::MAX)) as u32;
             active.meta.version = active.meta.version.saturating_add(1);
-            let response = if context.cancel.is_cancelled() {
+            active.meta.warning = context.warning.lock().clone();
+            let response = if cancelled {
                 active.meta.state = CollectionHttpState::Cancelled;
                 active.meta.error = None;
                 None

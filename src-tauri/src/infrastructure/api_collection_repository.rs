@@ -1,4 +1,8 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use tokio_util::task::TaskTracker;
 
 use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
@@ -17,7 +21,11 @@ const MAX_OPERATIONS: usize = 8;
 
 mod body;
 mod configuration;
+mod cookies;
 mod navigation;
+#[cfg(test)]
+mod record_tests;
+mod records;
 
 #[derive(Clone)]
 pub struct ApiCollectionRepository {
@@ -26,6 +34,8 @@ pub struct ApiCollectionRepository {
     blocking: Arc<Semaphore>,
     mutations: Arc<Mutex<()>>,
     operations: Arc<Semaphore>,
+    closing: Arc<AtomicBool>,
+    jobs: TaskTracker,
     secret_drafts: Arc<std::sync::Mutex<configuration::SecretDrafts>>,
     pub(crate) file_grants: Arc<CollectionFileGrants>,
 }
@@ -38,6 +48,8 @@ impl ApiCollectionRepository {
             blocking,
             mutations: Arc::new(Mutex::new(())),
             operations: Arc::new(Semaphore::new(MAX_OPERATIONS)),
+            closing: Arc::new(AtomicBool::new(false)),
+            jobs: TaskTracker::new(),
             secret_drafts: Arc::new(std::sync::Mutex::new(configuration::SecretDrafts::default())),
             file_grants: Arc::default(),
         }
@@ -50,7 +62,11 @@ impl ApiCollectionRepository {
     }
 
     fn admit(&self) -> AppResult<OwnedSemaphorePermit> {
-        self.operations
+        if self.closing.load(Ordering::Acquire) {
+            return Err(error("closing", "集合工作区正在关闭"));
+        }
+        let permit = self
+            .operations
             .clone()
             .try_acquire_owned()
             .map_err(|cause| match cause {
@@ -58,15 +74,40 @@ impl ApiCollectionRepository {
                 tokio::sync::TryAcquireError::NoPermits => {
                     error("busy", "集合操作已达到并发上限，请稍后重试").retryable()
                 }
-            })
+            })?;
+        if self.closing.load(Ordering::Acquire) {
+            return Err(error("closing", "集合工作区正在关闭"));
+        }
+        Ok(permit)
     }
 
     pub fn shutdown(&self) {
-        self.operations.close();
+        self.closing.store(true, Ordering::Release);
         self.file_grants.clear();
         if let Ok(mut drafts) = self.secret_drafts.lock() {
             drafts.clear();
         }
+    }
+
+    pub async fn wait_for_shutdown(&self) {
+        // Public commands have stopped. HTTP's at most four finalizers finish
+        // first, then drain all eight operation permits and their crypto jobs.
+        let _barrier = self
+            .operations
+            .clone()
+            .acquire_many_owned(MAX_OPERATIONS as u32)
+            .await;
+        self.operations.close();
+        self.jobs.close();
+        self.jobs.wait().await;
+    }
+
+    async fn finalizer_permit(&self) -> AppResult<OwnedSemaphorePermit> {
+        self.operations
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| error("closing", "集合存储正在关闭"))
     }
 
     async fn encode(&self, payload: DefinitionPayload) -> AppResult<(Vec<u8>, Vec<u8>)> {
@@ -76,21 +117,22 @@ impl ApiCollectionRepository {
             .try_acquire_owned()
             .map_err(|_| error("busy", "后台操作繁忙，请稍后重试").retryable())?;
         let protector = self.protector.clone();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let bytes = encode_bounded(&payload, MAX_PAYLOAD)?;
-            let url = protector.protect(payload.url.as_bytes())?;
-            if url.len() > 32768 {
-                return Err(error("payload_limit", "受保护地址超过上限"));
-            }
-            let protected = protector.protect(&bytes)?;
-            if protected.len() > MAX_PROTECTED_DEFINITION_BYTES {
-                return Err(error("payload_limit", "受保护接口配置超过 3 MiB 存储上限"));
-            }
-            Ok((protected, url))
-        })
-        .await
-        .map_err(|_| error("storage_failed", "无法保护接口配置"))?
+        self.jobs
+            .spawn_blocking(move || {
+                let _permit = permit;
+                let bytes = encode_bounded(&payload, MAX_PAYLOAD)?;
+                let url = protector.protect(payload.url.as_bytes())?;
+                if url.len() > 32768 {
+                    return Err(error("payload_limit", "受保护地址超过上限"));
+                }
+                let protected = protector.protect(&bytes)?;
+                if protected.len() > MAX_PROTECTED_DEFINITION_BYTES {
+                    return Err(error("payload_limit", "受保护接口配置超过 3 MiB 存储上限"));
+                }
+                Ok((protected, url))
+            })
+            .await
+            .map_err(|_| error("storage_failed", "无法保护接口配置"))?
     }
 
     async fn decode(&self, bytes: Vec<u8>) -> AppResult<DefinitionPayload> {
@@ -103,17 +145,18 @@ impl ApiCollectionRepository {
             .try_acquire_owned()
             .map_err(|_| error("busy", "后台操作繁忙，请稍后重试").retryable())?;
         let protector = self.protector.clone();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let plaintext = zeroize::Zeroizing::new(protector.unprotect(&bytes)?);
-            if plaintext.len() > MAX_PAYLOAD {
-                return Err(error("payload_limit", "接口配置编码后超过存储上限"));
-            }
-            serde_json::from_slice(&plaintext)
-                .map_err(|_| error("invalid_data", "接口配置版本或内容无效"))
-        })
-        .await
-        .map_err(|_| error("storage_failed", "无法解密接口配置"))?
+        self.jobs
+            .spawn_blocking(move || {
+                let _permit = permit;
+                let plaintext = zeroize::Zeroizing::new(protector.unprotect(&bytes)?);
+                if plaintext.len() > MAX_PAYLOAD {
+                    return Err(error("payload_limit", "接口配置编码后超过存储上限"));
+                }
+                serde_json::from_slice(&plaintext)
+                    .map_err(|_| error("invalid_data", "接口配置版本或内容无效"))
+            })
+            .await
+            .map_err(|_| error("storage_failed", "无法解密接口配置"))?
     }
 
     pub async fn list(&self, request: ListCollectionNodesRequest) -> AppResult<CollectionNodePage> {

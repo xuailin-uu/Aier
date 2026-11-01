@@ -223,11 +223,13 @@ pub struct CollectionDefaultHeader {
 pub struct CollectionHttpConfiguration {
     pub body: CollectionRequestBody,
     pub default_headers: Vec<CollectionDefaultHeader>,
+    pub settings: super::settings::CollectionRequestSettings,
 }
 impl Default for CollectionHttpConfiguration {
     fn default() -> Self {
         Self {
             body: CollectionRequestBody::default(),
+            settings: super::settings::CollectionRequestSettings::default(),
             default_headers: CollectionDefaultHeaderKind::ALL
                 .into_iter()
                 .map(|kind| CollectionDefaultHeader {
@@ -260,11 +262,14 @@ pub struct StoredRequestBody {
 pub struct StoredHttpConfiguration {
     pub body: StoredRequestBody,
     pub default_headers: Vec<CollectionDefaultHeader>,
+    #[serde(default)]
+    pub settings: super::settings::CollectionRequestSettings,
 }
 impl Default for StoredHttpConfiguration {
     fn default() -> Self {
         Self {
             body: StoredRequestBody::default(),
+            settings: super::settings::CollectionRequestSettings::default(),
             default_headers: CollectionHttpConfiguration::default().default_headers,
         }
     }
@@ -311,6 +316,7 @@ impl StoredHttpConfiguration {
                 file: self.body.file.as_ref().map(|file| file.selection.clone()),
             },
             default_headers: self.default_headers.clone(),
+            settings: self.settings.clone(),
         }
     }
 }

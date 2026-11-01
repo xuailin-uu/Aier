@@ -60,6 +60,7 @@ pub struct CollectionHttpExecution {
     pub truncated: bool,
     pub response_available: bool,
     pub error: Option<AppErrorDto>,
+    pub warning: Option<AppErrorDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -70,14 +71,14 @@ pub struct CollectionHttpNotice {
     pub executions: Vec<CollectionHttpExecution>,
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CollectionHttpHeader {
     pub name: String,
     pub value: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Type)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum CollectionHttpBodyEncoding {
     Text,

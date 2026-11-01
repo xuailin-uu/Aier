@@ -76,7 +76,7 @@ it("requires protected inputs for known credential field names", () => {
 });
 
 it("protects body and default-header edits with the same dirty-tab and serialized budget rules", () => {
-  const http: NonNullable<CollectionDefinition["http"]> = { body: { kind: "text", text: { json: "", text: "saved", raw: "", xml: "" }, formData: [], file: null }, defaultHeaders: [{ kind: "accept", enabled: true, value: "*/*" }] };
+  const http: NonNullable<CollectionDefinition["http"]> = { settings: { protocol: "auto", saveHistory: true, useCookies: true, requestId: true, verifySsl: true, omitEmptyEquals: true, urlSuggestions: true }, body: { kind: "text", text: { json: "", text: "saved", raw: "", xml: "" }, formData: [], file: null }, defaultHeaders: [{ kind: "accept", enabled: true, value: "*/*" }] };
   const saved = { ...definition, http };
   expect(isCollectionDirty({ saved, draft: structuredClone(saved) })).toBe(false);
   const bodyDraft = { ...saved, http: { ...http, body: { ...http.body, text: { ...http.body.text, text: "changed" } } } };

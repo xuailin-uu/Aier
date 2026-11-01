@@ -12,6 +12,8 @@ import { CollectionConfigurationPanel } from "./CollectionConfigurationPanel";
 import { CollectionSecretDialog, type CollectionSecretEntry } from "./CollectionSecretDialog";
 import { collectionData, collectionDraftsFit, collectionError, collectionKeys, collectionNodeLabel, isCollectionDirty, refreshCollectionTabs, type CollectionEditorTab } from "./api";
 import { useCollectionHttp } from "./useCollectionHttp";
+import { CollectionUrlInput } from "./CollectionUrlInput";
+import { CollectionHistoryDialog } from "./CollectionHistoryDialog";
 import { CollectionHttpResponse } from "./CollectionHttpResponse";
 import { collectionHttpActive, collectionHttpLabels, collectionSize } from "./http-api";
 import "./collections.css";
@@ -180,11 +182,11 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot }: Props) {
         <button type="button" className="icon-button" aria-label={`关闭 ${item.draft.node.name}`} disabled={releaseInFlight.current.has(item.saved.node.id)} onClick={() => isCollectionDirty(item) ? setClosing(item.saved.node.id) : void closeTab(item.saved.node.id)}><X size={13} /></button>
       </div>)}</Tabs.List>
       {tab ? <Tabs.Content className="collection-tab-content" data-kind={tab.draft.node.kind} value={selected} key={selected}>
-        <div className="collection-breadcrumb" aria-label="接口层级">{[...tab.draft.ancestors, tab.draft.node].map((node, index) => <span key={node.id}>{index > 0 && <span aria-hidden="true"> / </span>}{node.name}</span>)}<span className="collection-spacer" /><button type="button" className="icon-button" aria-label="保存接口配置" title="保存 (Ctrl+S)" disabled={busy || !!releasing || preparing || !isCollectionDirty(tab)} onClick={() => void save()}><Save size={16} /></button></div>
+        <div className="collection-breadcrumb" aria-label="接口层级">{[...tab.draft.ancestors, tab.draft.node].map((node, index) => <span key={node.id}>{index > 0 && <span aria-hidden="true"> / </span>}{node.name}</span>)}<span className="collection-spacer" /><CollectionHistoryDialog key={tab.draft.node.collectionId} collectionId={tab.draft.node.collectionId} /><button type="button" className="icon-button" aria-label="保存接口配置" title="保存 (Ctrl+S)" disabled={busy || !!releasing || preparing || !isCollectionDirty(tab)} onClick={() => void save()}><Save size={16} /></button></div>
         {tab.draft.node.kind === "http" ? <>
           <form className="collection-request-address collection-http-address" onSubmit={event => { event.preventDefault(); void requestAction(); }}>
             <Select value={tab.draft.method} onValueChange={method => { if (methods.includes(method as CollectionHttpMethod)) update(value => ({ ...value, method: method as CollectionHttpMethod })); }}><SelectTrigger aria-label="请求方法"><SelectValue /></SelectTrigger><SelectContent>{methods.map(method => <SelectItem value={method} key={method}>{method}</SelectItem>)}</SelectContent></Select>
-            <label className="field-label collection-url-label"><span className="sr-only">URL</span><input value={tab.draft.url} maxLength={8192} placeholder="https://" onChange={event => update(value => ({ ...value, url: event.target.value }))} /></label>
+            <CollectionUrlInput key={selected} collectionId={tab.draft.node.collectionId} value={tab.draft.url} enabled={tab.draft.http?.settings.urlSuggestions ?? false} onChange={url => update(value => ({ ...value, url }))} />
             {http.problem ? <button type="button" className="button button--primary" onClick={http.reconnect}>重新连接</button> : <button type="submit" className="button button--primary" disabled={busy || !!releasing || !!pendingRequest || !http.owner || execution?.state === "cancelling"} aria-label={running ? "取消请求" : "发送请求"}>{running ? <Square size={15} /> : <Send size={15} />}{running ? "取消" : "发送"}</button>}
           </form>
           <ResizablePanelGroup className="collection-http-panels" orientation="horizontal"><ResizablePanel defaultSize="50%" minSize="28%"><div className="collection-http-request">{configurationPanel}</div></ResizablePanel><ResizableHandle /><ResizablePanel defaultSize="50%" minSize="28%">{active && http.owner && <CollectionHttpResponse key={selected} owner={http.owner} execution={execution} />}</ResizablePanel></ResizablePanelGroup>

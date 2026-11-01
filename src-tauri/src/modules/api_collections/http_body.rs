@@ -116,7 +116,10 @@ pub(super) fn prepare_body(
             continue;
         }
         let value = match header.kind {
-            CollectionDefaultHeaderKind::RequestId => Some(uuid::Uuid::new_v4().to_string()),
+            CollectionDefaultHeaderKind::RequestId => http
+                .settings
+                .request_id
+                .then(|| uuid::Uuid::new_v4().to_string()),
             _ => header.value,
         };
         if let Some(value) = value {

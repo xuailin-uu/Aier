@@ -6,6 +6,8 @@
   --collection-script-editor-height: 18rem;
   --collection-tab-height: var(--control-height);
   --collection-tab-max-width: 15rem;
+  --collection-history-width: 56rem;
+  --collection-url-hints-width: 48rem;
   --collection-body-selector-width: 10rem;
   --collection-body-editor-height: 22rem;
   --collection-send-min-width: 5rem;

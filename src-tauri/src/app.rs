@@ -252,7 +252,6 @@ impl AppState {
         self.mcp_plugins.shutdown();
         self.knowledge_documents.shutdown();
         self.cloud_documents.shutdown();
-        self.blocking_slots.close();
         self.terminal_connections.shutdown();
         self.port_processes.shutdown();
         self.network.shutdown();
@@ -269,6 +268,8 @@ impl AppState {
         let close_result = (!remaining.is_zero()).then(|| {
             block_on_with_timeout(remaining, async {
                 self.collection_http.wait_for_shutdown().await;
+                self.api_collections.wait_for_shutdown().await;
+                self.blocking_slots.close();
                 self.api_capture.wait_for_shutdown().await;
                 self.mcp_market.wait_for_shutdown().await;
                 self.mcp_plugins.wait_for_shutdown().await;
@@ -284,6 +285,7 @@ impl AppState {
                 self.persistence.close().await;
             })
         });
+        self.blocking_slots.close();
         if close_result.is_none_or(|result| result.is_err()) {
             tracing::error!(
                 "background tasks, port/process collectors, or database exceeded application shutdown deadline"

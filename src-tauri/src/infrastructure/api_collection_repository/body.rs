@@ -47,6 +47,7 @@ impl ApiCollectionRepository {
                 file,
             },
             default_headers: requested.default_headers,
+            settings: requested.settings,
         };
         let bytes = [
             &stored.body.text.json,

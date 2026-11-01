@@ -28,6 +28,9 @@ pub(super) struct PreparedHttp {
     pub headers: HeaderMap,
     pub redactor: Option<AhoCorasick>,
     pub body: super::http_body::PreparedBody,
+    pub settings: super::settings::CollectionRequestSettings,
+    pub collection_id: String,
+    pub sensitive: HashSet<String>,
 }
 pub(super) struct ReceivedHttp {
     pub status: u16,
@@ -85,7 +88,7 @@ pub(super) async fn prepare(
     context: &Arc<RunContext>,
 ) -> AppResult<PreparedHttp> {
     let mut url = validate_target(&request.url, false)?;
-    let (configuration, http) = repo
+    let (configuration, http, node) = repo
         .resolve_http_snapshot(
             PreviewCollectionConfigurationRequest {
                 node_id: request.node_id.clone(),
@@ -95,6 +98,13 @@ pub(super) async fn prepare(
             request.http.clone(),
         )
         .await?;
+    let settings = http.settings.clone();
+    if !matches!(
+        settings.protocol,
+        super::protocol::CollectionProtocol::Auto | super::protocol::CollectionProtocol::Http11
+    ) {
+        return Err(error("protocol_unavailable", "请求的协议尚未就绪"));
+    }
     if context.cancel.is_cancelled() {
         return Err(cancelled());
     }
@@ -242,7 +252,13 @@ pub(super) async fn prepare(
             .query()
             .unwrap_or_default()
             .split('&')
-            .map(|pair| pair.strip_suffix('=').unwrap_or(pair))
+            .map(|pair| {
+                if settings.omit_empty_equals {
+                    pair.strip_suffix('=').unwrap_or(pair)
+                } else {
+                    pair
+                }
+            })
             .collect::<Vec<_>>()
             .join("&");
         for ((_, value, secret), pair) in parameters.iter().zip(query.split('&')) {
@@ -258,6 +274,27 @@ pub(super) async fn prepare(
     if url.as_str().len() > 32 * 1024 {
         return Err(error("url_limit", "拼接后的请求地址超过 32 KiB 上限"));
     }
+    if settings.use_cookies
+        && !headers.contains_key("cookie")
+        && let Some(value) = repo.request_cookies(&node.collection_id, &url).await?
+    {
+        let mut header =
+            HeaderValue::from_str(&value).map_err(|_| error("invalid_cookie", "Cookie 值无效"))?;
+        header.set_sensitive(true);
+        headers.insert("cookie", header);
+        sensitive.insert(value);
+    }
+    for value in headers
+        .get_all("cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        for cookie in cookie::Cookie::split_parse(value).flatten() {
+            if !cookie.value().is_empty() {
+                sensitive.insert(cookie.value().to_owned());
+            }
+        }
+    }
     if headers.get_all("authorization").iter().count() > 1 {
         return Err(error("invalid_header", "Authorization 请求头只能有一项"));
     }
@@ -271,16 +308,22 @@ pub(super) async fn prepare(
             "TRACE 不允许携带授权或 Cookie 等敏感请求头",
         ));
     }
+    let save_history = settings.save_history;
     let request_method = request.method;
     let mut headers = headers;
     let body = context
         .blocking(move || {
+            let preview = if save_history {
+                super::history::body_preview(&http.body)
+            } else {
+                (String::new(), false)
+            };
             let body =
                 super::http_body::prepare_body(http, request_method, &mut headers, &mut sensitive)?;
-            Ok((body, headers, sensitive))
+            Ok((body, headers, sensitive, preview))
         })
         .await?;
-    let (body, headers, mut sensitive) = body;
+    let (body, headers, sensitive, history_preview) = body;
     let bytes: usize = headers
         .iter()
         .map(|(key, value)| key.as_str().len() + value.as_bytes().len())
@@ -292,48 +335,89 @@ pub(super) async fn prepare(
     {
         return Err(error("header_limit", "有效请求头超过 128 项或 32 KiB 上限"));
     }
-    let redactor = context
+    let patterns = sensitive.clone();
+    let redactor = context.blocking(move || build_redactor(patterns)).await?;
+    let (redactor, history_preview) = context
         .blocking(move || {
-            if sensitive.is_empty() {
-                return Ok(None);
-            }
-            if sensitive.len() > 1200
-                || sensitive.iter().map(String::len).sum::<usize>() > 128 * 1024
-            {
-                return Err(error("redaction_limit", "敏感值匹配数据超过上限"));
-            }
-            // JSON APIs commonly echo escaped strings instead of literal credential bytes.
-            let escaped: Vec<_> = sensitive
-                .iter()
-                .filter_map(|value| {
-                    let json = serde_json::to_string(value).ok()?;
-                    let encoded = &json[1..json.len() - 1];
-                    (encoded != value).then(|| encoded.to_owned())
-                })
-                .collect();
-            sensitive.extend(escaped);
-            if sensitive.len() > 1200
-                || sensitive.iter().map(String::len).sum::<usize>() > 128 * 1024
-            {
-                return Err(error("redaction_limit", "敏感值匹配数据超过上限"));
-            }
-            let matcher = AhoCorasick::builder()
-                .kind(Some(AhoCorasickKind::NoncontiguousNFA))
-                .match_kind(MatchKind::LeftmostLongest)
-                .build(sensitive)
-                .map_err(|_| error("redaction_failed", "无法准备响应敏感值隐藏"))?;
-            if matcher.memory_usage() > 8 * 1024 * 1024 {
-                return Err(error("redaction_limit", "敏感值匹配器超过 8 MiB 上限"));
-            }
-            Ok(Some(matcher))
+            let (bytes, _, more) = redact(
+                history_preview.0.as_bytes(),
+                redactor.as_ref(),
+                super::history::MAX_HISTORY_REQUEST_PREVIEW,
+            );
+            Ok((
+                redactor,
+                (
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                    history_preview.1 || more,
+                ),
+            ))
         })
         .await?;
+    if save_history {
+        let (public_bytes, masked, _) = redact(url.as_str().as_bytes(), redactor.as_ref(), 32768);
+        let public_url = super::history::public_url(&String::from_utf8_lossy(&public_bytes));
+        let safe_suggestion = !masked && !url.query_pairs().any(|(key, _)| sensitive_key(&key));
+        *context.history.lock() = Some(super::history::HistoryDraft {
+            collection_id: node.collection_id.clone(),
+            node_id: node.id,
+            name: node.name,
+            payload: super::history::StoredHistory {
+                schema_version: 1,
+                request_url: url.to_string(),
+                public_request_url: public_url,
+                suggestion_url: safe_suggestion.then(|| url.to_string()),
+                request_headers: Vec::new(),
+                request_body: history_preview.0,
+                request_truncated: history_preview.1,
+                response_headers: Vec::new(),
+                response_body: String::new(),
+                response_encoding: CollectionHttpBodyEncoding::Text,
+                response_truncated: false,
+                failure: None,
+            },
+        });
+    }
+
     Ok(PreparedHttp {
         url,
         headers,
         redactor,
         body,
+        settings,
+        collection_id: node.collection_id,
+        sensitive,
     })
+}
+
+fn build_redactor(mut sensitive: HashSet<String>) -> AppResult<Option<AhoCorasick>> {
+    if sensitive.is_empty() {
+        return Ok(None);
+    }
+    if sensitive.len() > 1200 || sensitive.iter().map(String::len).sum::<usize>() > 128 * 1024 {
+        return Err(error("redaction_limit", "敏感值匹配数据超过上限"));
+    }
+    // JSON APIs commonly echo escaped strings instead of literal credential bytes.
+    let escaped: Vec<_> = sensitive
+        .iter()
+        .filter_map(|value| {
+            let json = serde_json::to_string(value).ok()?;
+            let encoded = &json[1..json.len() - 1];
+            (encoded != value).then(|| encoded.to_owned())
+        })
+        .collect();
+    sensitive.extend(escaped);
+    if sensitive.len() > 1200 || sensitive.iter().map(String::len).sum::<usize>() > 128 * 1024 {
+        return Err(error("redaction_limit", "敏感值匹配数据超过上限"));
+    }
+    let matcher = AhoCorasick::builder()
+        .kind(Some(AhoCorasickKind::NoncontiguousNFA))
+        .match_kind(MatchKind::LeftmostLongest)
+        .build(sensitive.iter())
+        .map_err(|_| error("redaction_failed", "无法准备响应敏感值隐藏"))?;
+    if matcher.memory_usage() > 8 * 1024 * 1024 {
+        return Err(error("redaction_limit", "敏感值匹配器超过 8 MiB 上限"));
+    }
+    Ok(Some(matcher))
 }
 
 fn network_error(cause: reqwest::Error) -> AppErrorDto {
@@ -362,33 +446,40 @@ fn network_error(cause: reqwest::Error) -> AppErrorDto {
     }
 }
 
-fn redact(bytes: &[u8], matcher: Option<&AhoCorasick>, limit: usize) -> (Vec<u8>, bool, bool) {
-    let mut result = Vec::with_capacity(bytes.len().min(limit));
+pub(super) fn redact(
+    bytes: &[u8],
+    matcher: Option<&AhoCorasick>,
+    limit: usize,
+) -> (Vec<u8>, bool, bool) {
+    // Bound source and output independently: shortening earlier secrets must not
+    // pull an incomplete secret from the lookahead into the public preview.
+    let source_limit = bytes.len().min(limit);
+    let mut result = Vec::with_capacity(source_limit);
     let mut offset = 0;
     let mut masked = false;
-    let mut truncated = false;
+    let mut truncated = bytes.len() > source_limit;
     if let Some(matcher) = matcher {
         for found in matcher.find_iter(bytes) {
+            if found.start() >= source_limit {
+                break;
+            }
             for chunk in [&bytes[offset..found.start()], b"<redacted>".as_slice()] {
                 let available = limit.saturating_sub(result.len());
                 result.extend_from_slice(&chunk[..chunk.len().min(available)]);
-                if available < chunk.len() {
-                    truncated = true;
-                    break;
-                }
+                truncated |= available < chunk.len();
             }
             masked = true;
             offset = found.end();
-            if truncated {
+            if offset >= source_limit || result.len() >= limit {
                 break;
             }
         }
     }
-    if !truncated {
-        let tail = &bytes[offset..];
+    if offset < source_limit {
+        let tail = &bytes[offset..source_limit];
         let available = limit.saturating_sub(result.len());
         result.extend_from_slice(&tail[..tail.len().min(available)]);
-        truncated = tail.len() > available;
+        truncated |= tail.len() > available;
     }
     (result, masked, truncated)
 }
@@ -397,16 +488,19 @@ pub(super) async fn execute(
     request: &StartCollectionHttpRequest,
     prepared: PreparedHttp,
     context: &Arc<RunContext>,
+    repo: &ApiCollectionRepository,
 ) -> AppResult<ReceivedHttp> {
     let PreparedHttp {
         url,
         headers: request_headers,
-        redactor,
+        mut redactor,
         body,
+        settings,
+        collection_id,
+        mut sensitive,
     } = prepared;
     let timeout = context.timeout;
-    let preview_limit =
-        MAX_HTTP_PREVIEW_BYTES + redactor.as_ref().map_or(0, AhoCorasick::max_pattern_len);
+
     let decode = request_headers.contains_key("accept-encoding");
     let client = context
         .blocking(move || {
@@ -426,6 +520,7 @@ pub(super) async fn execute(
     if context.cancel.is_cancelled() {
         return Err(cancelled());
     }
+    let response_url = url.clone();
     let builder = body
         .apply(
             client
@@ -436,9 +531,14 @@ pub(super) async fn execute(
         .await?;
     context.update(|meta| meta.state = CollectionHttpState::Sending);
     let network = async {
-        let mut response =
-            super::http_connection::send(builder.build().map_err(network_error)?, context, decode)
-                .await?;
+        let mut response = super::http_connection::send(
+            builder.build().map_err(network_error)?,
+            context,
+            decode,
+            settings.verify_ssl,
+            redactor.as_ref(),
+        )
+        .await?;
         let status = response.status().as_u16();
         let protocol = format!("{:?}", response.version());
         let bytes: usize = response
@@ -460,6 +560,38 @@ pub(super) async fn execute(
                 value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
             })
             .collect();
+        let cookies: Vec<String> = response
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|value| value.to_str().ok().map(str::to_owned))
+            .collect();
+        let mut added = false;
+        for raw in &cookies {
+            if let Ok(cookie) = cookie::Cookie::parse(raw.clone())
+                && !cookie.value().is_empty()
+            {
+                added |= sensitive.insert(cookie.value().to_owned());
+            }
+        }
+        if added {
+            drop(redactor.take());
+            let patterns = sensitive.clone();
+            redactor = context.blocking(move || build_redactor(patterns)).await?;
+        }
+        if settings.use_cookies
+            && repo
+                .store_cookies(&collection_id, &response_url, cookies)
+                .await
+                .is_err()
+        {
+            *context.warning.lock() = Some(error(
+                "cookie_save_failed",
+                "已收到响应，但 Cookie 保存失败",
+            ));
+        }
+        let preview_limit =
+            MAX_HTTP_PREVIEW_BYTES + redactor.as_ref().map_or(0, AhoCorasick::max_pattern_len);
         context.update(|meta| {
             meta.state = CollectionHttpState::Receiving;
             meta.status = Some(status);
@@ -573,4 +705,27 @@ pub(super) async fn execute(
             })
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shrinking_masks_never_expose_a_partial_secret_in_lookahead() {
+        let secret = "credential-that-crosses-the-input-boundary";
+        let matcher = build_redactor(HashSet::from([secret.to_owned()]))
+            .unwrap()
+            .unwrap();
+        let mut bytes = secret.as_bytes().repeat(3);
+        bytes.resize(150, b'x');
+        bytes.extend_from_slice(&secret.as_bytes()[..12]);
+        let (public, masked, more) = redact(&bytes, Some(&matcher), 150);
+        assert!(masked && more);
+        assert!(!String::from_utf8(public).unwrap().contains("credential"));
+        let mut bytes = vec![b'x'; 145];
+        bytes.extend_from_slice(secret.as_bytes());
+        let (public, masked, more) = redact(&bytes, Some(&matcher), 150);
+        assert!(masked && more);
+        assert!(!String::from_utf8(public).unwrap().contains("crede"));
+    }
 }

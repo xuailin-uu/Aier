@@ -119,13 +119,15 @@ impl ApiCollectionRepository {
             .try_acquire_owned()
             .map_err(|_| error("busy", "后台操作繁忙，请稍后重试").retryable())?;
         let protector = self.protector.clone();
-        let protected = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let value = zeroize::Zeroizing::new(request.value);
-            protector.protect(value.as_bytes())
-        })
-        .await
-        .map_err(|_| error("storage_failed", "无法保护敏感值草稿"))??;
+        let protected = self
+            .jobs
+            .spawn_blocking(move || {
+                let _permit = permit;
+                let value = zeroize::Zeroizing::new(request.value);
+                protector.protect(value.as_bytes())
+            })
+            .await
+            .map_err(|_| error("storage_failed", "无法保护敏感值草稿"))??;
         if protected.len() > MAX_VALUE_BYTES + 4096 {
             return Err(error("secret_limit", "受保护的敏感值超过上限"));
         }
@@ -133,7 +135,7 @@ impl ApiCollectionRepository {
             .secret_drafts
             .lock()
             .map_err(|_| error("storage_failed", "敏感值暂存不可用"))?;
-        if self.operations.is_closed() {
+        if self.closing.load(Ordering::Acquire) {
             return Err(error("closing", "集合工作区正在关闭"));
         }
         drafts.entries.retain(|_, value| {
@@ -192,18 +194,19 @@ impl ApiCollectionRepository {
             .try_acquire_owned()
             .map_err(|_| error("busy", "后台操作繁忙，请稍后重试").retryable())?;
         let protector = self.protector.clone();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let plain = zeroize::Zeroizing::new(protector.unprotect(&protected)?);
-            if plain.len() > MAX_VALUE_BYTES {
-                return Err(error("secret_limit", "敏感值超过上限"));
-            }
-            std::str::from_utf8(&plain)
-                .map(str::to_owned)
-                .map_err(|_| error("invalid_data", "敏感值内容无效"))
-        })
-        .await
-        .map_err(|_| error("storage_failed", "无法读取敏感值草稿"))?
+        self.jobs
+            .spawn_blocking(move || {
+                let _permit = permit;
+                let plain = zeroize::Zeroizing::new(protector.unprotect(&protected)?);
+                if plain.len() > MAX_VALUE_BYTES {
+                    return Err(error("secret_limit", "敏感值超过上限"));
+                }
+                std::str::from_utf8(&plain)
+                    .map(str::to_owned)
+                    .map_err(|_| error("invalid_data", "敏感值内容无效"))
+            })
+            .await
+            .map_err(|_| error("storage_failed", "无法读取敏感值草稿"))?
     }
 
     pub(super) async fn materialize_rows(
@@ -315,11 +318,12 @@ impl ApiCollectionRepository {
     ) -> AppResult<(
         ResolvedCollectionConfiguration,
         crate::modules::api_collections::body::StoredHttpConfiguration,
+        CollectionNode,
     )> {
-        let (configuration, http) = self
+        let (configuration, http, node) = self
             .resolve_snapshot_inner(request, Some(CollectionNodeKind::Http), http)
             .await?;
-        Ok((configuration, http.unwrap_or_default()))
+        Ok((configuration, http.unwrap_or_default(), node))
     }
 
     async fn resolve_snapshot_inner(
@@ -330,6 +334,7 @@ impl ApiCollectionRepository {
     ) -> AppResult<(
         ResolvedCollectionConfiguration,
         Option<crate::modules::api_collections::body::StoredHttpConfiguration>,
+        CollectionNode,
     )> {
         let _operation = self.admit()?;
         validate_id(&request.node_id)?;
@@ -366,7 +371,7 @@ impl ApiCollectionRepository {
             .await?;
         let http = self.materialize_http(&node, http, payload.http).await?;
         effective.push(&node, configuration)?;
-        Ok((effective, http))
+        Ok((effective, http, node))
     }
 
     pub async fn preview_configuration(

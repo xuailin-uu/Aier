@@ -2,7 +2,8 @@
 // Only fixture collection records are created; results go to stdout, not report files.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { writeFileSync, openSync, ftruncateSync, writeSync, closeSync } from "node:fs";
+import { createServer as createHttpsServer } from "node:https";
+import { readFileSync, writeFileSync, openSync, ftruncateSync, writeSync, closeSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -60,6 +61,7 @@ async function command(name, args) {
   return evaluate(`(async () => { const { commands } = await import('/src/lib/ipc/bindings.ts'); const result = await commands[${literal(name)}](...${literal(args)}); if (result.status !== 'ok') throw new Error(result.error.code + ': ' + result.error.message); return result.data; })()`);
 }
 async function navigate() {
+  await wait(`!!document.getElementById('root')?.childElementCount`);
   await evaluate(`(async () => { const {useWorkspaceTabsStore} = await import('/src/stores/workspace-tabs-store.ts'); useWorkspaceTabsStore.getState().openTab('/api'); })()`);
   await wait(`(()=>{const entry=[...document.querySelectorAll('button')].find(element=>element.textContent.trim()==='接口'&&!element.closest('.api-capture')&&element.getBoundingClientRect().width>0);if(!entry)return false;entry.click();return true;})()`);
   await wait(`!!document.querySelector('.capture-collection')`);
@@ -123,7 +125,7 @@ async function states(requestId) {
       await evaluate(`document.querySelector('.collection-url-label input').focus()`);
       await wait(`{const e=document.querySelector('.collection-url-label input'),p=document.createElement('span');p.style.border='1px solid var(--ring)';e.parentElement.append(p);const expected=getComputedStyle(p).borderTopColor;p.remove();const s=getComputedStyle(e);e.matches(':focus-visible')&&s.borderTopColor===expected&&parseFloat(s.outlineWidth)===0&&s.boxShadow==='none';}`);
       pass(`${theme} input keeps the semantic single-border keyboard focus`);
-      const save = ".collection-breadcrumb button[title]";
+      const save = ".collection-breadcrumb button[aria-label=保存接口配置]";
       assert.ok(await evaluate(`document.querySelector(${literal(save)}).disabled`));
       const before = await evaluate(`getComputedStyle(document.querySelector(${literal(save)})).backgroundColor`);
       await point(save);
@@ -216,8 +218,8 @@ async function choose(selector,label) {
   await evaluate(`[...document.querySelectorAll('[role=option]')].find(e=>e.textContent===${literal(label)}).click()`);
 }
 async function saveConfig() {
-  await click('.collection-breadcrumb button[title]');
-  await wait(`document.querySelector('.collection-breadcrumb button[title]').disabled&&!document.querySelector('.collection-tab[data-selected=true] [aria-label=未保存]')`);
+  await click('.collection-breadcrumb button[aria-label=保存接口配置]');
+  await wait(`document.querySelector('.collection-breadcrumb button[aria-label=保存接口配置]').disabled&&!document.querySelector('.collection-tab[data-selected=true] [aria-label=未保存]')`);
 }
 async function addConfigRow(label,key,value) {
   await configTab(label);
@@ -476,6 +478,41 @@ async function bodyRequests(requestId) {
   } finally { for(const connection of connections)connection.destroy();await new Promise(resolve=>server.close(resolve)); }
 }
 
+async function settingsRequests(requestId, restoring=false) {
+  const folder=process.argv[4]; assert.ok(folder?.includes('api-collections-p6-'));
+  const wire=[],connections=new Set();
+  const respond=(request,response)=>{assert.ok(wire.length<64);wire.push({url:request.url,headers:request.headers});response.setHeader('Connection','close');if(request.url.startsWith('/set-cookie'))response.setHeader('Set-Cookie','session=native-private-cookie; Path=/; HttpOnly');response.setHeader('Content-Type','application/json');response.end(JSON.stringify({wire:wire.at(-1),cookie:request.url.startsWith('/set-cookie')?'native-private-cookie':undefined}));};
+  const server=createServer(respond),tls=createHttpsServer({key:readFileSync(join(folder,'fixture-key.pem')),cert:readFileSync(join(folder,'fixture-cert.pem'))},respond);
+  for(const service of [server,tls])service.on('connection',connection=>{assert.ok(connections.size<8);connections.add(connection);connection.on('close',()=>connections.delete(connection));});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));await new Promise(resolve=>tls.listen(0,'127.0.0.1',resolve));
+  const url=`http://127.0.0.1:${server.address().port}`,secure=`https://127.0.0.1:${tls.address().port}`;
+  const until=async check=>{const end=Date.now()+10000;while(!check()){assert.ok(Date.now()<end);await delay(40);}};
+  async function toggle(label,value){const selector=`.collection-http-settings input[aria-label="${label}"]`;await configTab('设置');if(await evaluate(`document.querySelector(${literal(selector)}).checked`)!==value)await click(selector);}
+  async function send(path){const count=wire.length;await text('.collection-url-label input',path);await click('[aria-label="发送请求"]');await until(()=>wire.length===count+1);await wait(`document.querySelector('.collection-response-summary strong')?.textContent==='200'&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);await delay(80);return wire.at(-1);}
+  const flags=['自动保存','使用 Cookie','request ID','SSL 证书校验','参数省略等号','URL 输入提示'];
+  try {
+    const definition=await openRecord(requestId);const cid=definition.node.collectionId;
+    if(restoring){assert.ok(Object.entries(definition.http.settings).filter(([key])=>key!=='protocol').every(([,value])=>value===false));pass('restart restores all six disabled request settings');await toggle('使用 Cookie',true);const request=await send(url+'/restore-cookie');assert.equal(request.headers.cookie,'session=native-private-cookie');pass('the protected session Cookie survives a real application restart');await saveConfig();console.log(JSON.stringify({passed,failed:0}));return;}
+    await configTab('设置');assert.equal(await evaluate(`document.querySelectorAll('.collection-http-settings input[type=checkbox]:checked').length`),6);pass('all six settings are enabled on a new HTTP interface');
+    await command('clearApiCollectionCookies',[cid]);await send(url+'/set-cookie');await send(url+'/echo');assert.equal(wire.at(-1).headers.cookie,'session=native-private-cookie');assert.ok(!await evaluate(`document.querySelector('.collection-http-response').textContent.includes('native-private-cookie')`));pass('automatic Cookie receive/send works and response previews hide its value');
+    const history=await command('listApiCollectionHistory',[{collectionId:cid,offset:0,limit:25}]);assert.equal(history.total,2);const detail=await command('getApiCollectionHistory',[cid,history.items[0].id]);assert.ok(!JSON.stringify(detail).includes('native-private-cookie'));pass('persistent terminal history hides Cookie values in request and response details');
+    await click('[aria-label="集合请求历史"]');await wait(`document.querySelectorAll('table[aria-label="集合请求历史"] tbody tr').length===2`);await click('.collection-history-open');await wait(`!!document.querySelector('.collection-history-detail .cm-content')`);await click('[aria-label="关闭历史"]');pass('the history dialog pages metadata and opens its real protected detail');
+    for(const label of flags)await toggle(label,false);await saveConfig();const before=(await command('listApiCollectionHistory',[{collectionId:cid,offset:0,limit:25}])).total;
+    await evaluate(`window.__collectionClipboardReads=0;window.__collectionClipboardOriginal=navigator.clipboard.readText;Object.defineProperty(navigator.clipboard,'readText',{configurable:true,value:async()=>{window.__collectionClipboardReads++;return 'http://127.0.0.1/clipboard-fixture';}})`);
+    const disabled=await send(url+'/empty?empty=');assert.equal(disabled.url,'/empty?empty=');assert.equal(disabled.headers['request-id'],undefined);assert.equal(disabled.headers.cookie,undefined);assert.equal((await command('listApiCollectionHistory',[{collectionId:cid,offset:0,limit:25}])).total,before);assert.equal(await evaluate('window.__collectionClipboardReads'),0);pass('disabled history, Cookie, request ID, empty-value and URL-hint settings affect real behavior');
+    await command('clearApiCollectionCookies',[cid]);await send(url+'/set-cookie');await toggle('使用 Cookie',true);assert.equal((await send(url+'/off-no-write')).headers.cookie,undefined);pass('Cookie disabled suppresses both reads and Set-Cookie persistence');
+    await send(url+'/set-cookie');await toggle('自动保存',true);await toggle('URL 输入提示',true);await text('.collection-url-label input',url+'/safe-history');await click('[aria-label="发送请求"]');await wait(`document.querySelector('.collection-response-summary strong')?.textContent==='200'&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);await delay(150);await text('.collection-url-label input','http://127.0.0.1/clip');await wait(`document.querySelector('.collection-url-suggestions')?.textContent.includes('clipboard-fixture')`);assert.ok(await evaluate('window.__collectionClipboardReads')>0);await click('.collection-url-suggestions button');assert.equal(await evaluate(`document.querySelector('.collection-url-label input').value`),'http://127.0.0.1/clipboard-fixture');pass('enabled URL suggestions read once on focus and insert the selected clipboard URL');
+    const suggestions=await command('listApiCollectionUrlSuggestions',[cid,url+'/safe']);assert.ok(suggestions.some(item=>item.url===url+'/safe-history'));pass('URL suggestions include bounded safe request history');
+    await toggle('SSL 证书校验',true);await text('.collection-url-label input',secure+'/untrusted');await click('[aria-label="发送请求"]');await wait(`document.querySelector('.collection-http-response')?.textContent.includes('TLS')&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);pass('default certificate verification rejects the isolated untrusted/mismatched certificate');
+    await toggle('SSL 证书校验',false);await send(secure+'/allowed');pass('disabling SSL verification permits only this request to use the fixture certificate');
+    await toggle('SSL 证书校验',true);await text('.collection-url-label input',secure+'/strict-again');await click('[aria-label="发送请求"]');await wait(`document.querySelector('.collection-http-response')?.textContent.includes('TLS')&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);pass('re-enabling SSL verification rejects the same endpoint again');
+    const theme=await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().theme)()`);
+    try{for(const value of ['light','dark','system']){await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(value)}))()`);await configTab('设置');await delay(100);assert.ok(await evaluate(`{const panel=document.querySelector('.collection-http-settings'),box=panel.getBoundingClientRect();panel.scrollWidth<=box.width+1}`));const shot=await cdp('Page.captureScreenshot',{format:'png'});writeFileSync(join(folder,`settings-${value}.png`),Buffer.from(shot.data,'base64'));pass(`${value} request settings preserve layout and semantic surfaces`);}}
+    finally{await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(theme)}))()`);}
+    for(const label of flags)await toggle(label,false);await saveConfig();console.log(JSON.stringify({passed,failed:0,requestId,collectionId:cid,ports:[server.address().port,tls.address().port]}));
+  } finally {await evaluate(`if(window.__collectionClipboardOriginal)Object.defineProperty(navigator.clipboard,'readText',{configurable:true,value:window.__collectionClipboardOriginal})`).catch(()=>undefined);for(const connection of connections)connection.destroy();await Promise.all([server,tls].map(service=>new Promise(resolve=>service.close(resolve))));}
+}
+
 try {
   if (process.argv[2] !== "shutdown") await navigate();
   if (process.argv[2] === "cleanup") {
@@ -494,6 +531,8 @@ try {
     pass('owned development application accepts normal guarded shutdown');
   } else if (process.argv[2] === "http") {
     await httpRequests(process.argv[3]);
+  } else if (process.argv[2] === "settings" || process.argv[2] === "settings-restore") {
+    await settingsRequests(process.argv[3],process.argv[2] === "settings-restore");
   } else if (process.argv[2] === "body-restore") {
     const definition=await openRecord(process.argv[3]);assert.equal(definition.http.body.kind,'json');assert.equal(definition.http.body.text.json,'{"fixed":true}');assert.equal(definition.http.body.formData.length,2);assert.ok(definition.http.body.file);assert.ok(definition.http.defaultHeaders.filter(row=>['accept','userAgent','requestId','acceptEncoding','connection'].includes(row.kind)).every(row=>!row.enabled));await configTab('请求体');await wait(`document.querySelector('.collection-body-editor .cm-content')?.textContent.includes('fixed')`);pass('restart restores body drafts, protected file selection and optional default-header switches');console.log(JSON.stringify({passed,failed:0}));
   } else if (process.argv[2] === "body-upload") {
@@ -543,7 +582,7 @@ try {
     assert.equal((await command("getApiCollectionDefinition", [original.node.id])).url, "http://127.0.0.1:65534/keyboard-save-fixture");
     pass("Ctrl+S saves when focus is in the breadcrumb toolbar");
     await text(".collection-url-label input", original.url);
-    await click(".collection-breadcrumb button[title]");
+    await click(".collection-breadcrumb button[aria-label=保存接口配置]");
     await wait(`!document.querySelector('.collection-tab[data-selected=true] [aria-label=未保存]')`);
     const status = await evaluate(`document.getElementById('bottom-status-bar-right-slot').textContent`);
     assert.match(status, /已保存/);
@@ -592,8 +631,8 @@ try {
     await click(".collection-request-address [role=combobox]");
     await wait(`[...document.querySelectorAll('[role=option]')].some(element => element.textContent === 'POST')`);
     await evaluate(`[...document.querySelectorAll('[role=option]')].find(element => element.textContent === 'POST').click()`);
-    await click(".collection-breadcrumb button[title]");
-    await wait(`document.querySelector('.collection-breadcrumb button[title]').disabled && !document.querySelector('.collection-tab[data-selected=true] [aria-label=未保存]')`);
+    await click(".collection-breadcrumb button[aria-label=保存接口配置]");
+    await wait(`document.querySelector('.collection-breadcrumb button[aria-label=保存接口配置]').disabled && !document.querySelector('.collection-tab[data-selected=true] [aria-label=未保存]')`);
     const root = (await command("listApiCollectionNodes", [{ parentId: null, offset: 0, limit: 100 }])).items.find(item => item.name === rootName);
     const folder1 = (await command("listApiCollectionNodes", [{ parentId: root.id, offset: 0, limit: 50 }])).items[0];
     const folder2 = (await command("listApiCollectionNodes", [{ parentId: folder1.id, offset: 0, limit: 50 }])).items[0];

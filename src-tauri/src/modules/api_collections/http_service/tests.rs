@@ -11,6 +11,8 @@ use tokio::{
 
 #[path = "body_tests.rs"]
 mod body_tests;
+#[path = "settings_tests.rs"]
+mod settings_tests;
 
 struct Fixture {
     _dir: tempfile::TempDir,

@@ -182,3 +182,44 @@ pub async fn pick_api_collection_body_file(
         .pick_body_file(owner_id, node_id)
         .await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_api_collection_history(
+    state: State<'_, AppState>,
+    request: crate::modules::api_collections::history::ListCollectionHistoryRequest,
+) -> AppResult<crate::modules::api_collections::history::CollectionHistoryPage> {
+    state.api_collections.history_page(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn get_api_collection_history(
+    state: State<'_, AppState>,
+    collection_id: String,
+    id: String,
+) -> AppResult<crate::modules::api_collections::history::CollectionHistoryDetail> {
+    state
+        .api_collections
+        .history_detail(collection_id, id)
+        .await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn list_api_collection_url_suggestions(
+    state: State<'_, AppState>,
+    collection_id: String,
+    prefix: String,
+) -> AppResult<Vec<crate::modules::api_collections::history::CollectionUrlSuggestion>> {
+    state
+        .api_collections
+        .history_urls(collection_id, prefix)
+        .await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_api_collection_cookies(
+    state: State<'_, AppState>,
+    collection_id: String,
+) -> AppResult<()> {
+    state.api_collections.clear_cookies(collection_id).await
+}

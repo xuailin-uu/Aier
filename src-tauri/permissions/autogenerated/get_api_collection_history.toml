@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-api-collection-history"
+description = "Enables the get_api_collection_history command without any pre-configured scope."
+commands.allow = ["get_api_collection_history"]
+
+[[permission]]
+identifier = "deny-get-api-collection-history"
+description = "Denies the get_api_collection_history command without any pre-configured scope."
+commands.deny = ["get_api_collection_history"]

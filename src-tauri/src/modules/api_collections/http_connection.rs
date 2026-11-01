@@ -23,7 +23,11 @@ use tokio::{
 trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
 
-async fn connect(url: &reqwest::Url, context: &Arc<RunContext>) -> AppResult<Box<dyn Transport>> {
+async fn connect(
+    url: &reqwest::Url,
+    context: &Arc<RunContext>,
+    verify_ssl: bool,
+) -> AppResult<Box<dyn Transport>> {
     let host = url
         .host_str()
         .ok_or_else(|| error("invalid_url", "请求地址缺少主机"))?
@@ -61,15 +65,23 @@ async fn connect(url: &reqwest::Url, context: &Arc<RunContext>) -> AppResult<Box
             return Ok(Box::new(stream) as Box<dyn Transport>);
         }
         let config = context
-            .blocking(|| {
+            .blocking(move || {
                 let provider = Arc::new(rustls::crypto::ring::default_provider());
-                let verifier = rustls_platform_verifier::Verifier::new(provider.clone())
-                    .map_err(|_| error("tls_unavailable", "无法初始化系统证书校验"))?;
+                let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = if verify_ssl {
+                    Arc::new(
+                        rustls_platform_verifier::Verifier::new(provider.clone())
+                            .map_err(|_| error("tls_unavailable", "无法初始化系统证书校验"))?,
+                    )
+                } else {
+                    Arc::new(UnverifiedCertificate {
+                        provider: provider.clone(),
+                    })
+                };
                 let mut config = rustls::ClientConfig::builder_with_provider(provider)
                     .with_safe_default_protocol_versions()
                     .map_err(|_| error("tls_unavailable", "TLS 协议不可用"))?
                     .dangerous()
-                    .with_custom_certificate_verifier(Arc::new(verifier))
+                    .with_custom_certificate_verifier(verifier)
                     .with_no_client_auth();
                 config.alpn_protocols = vec![b"http/1.1".to_vec()];
                 Ok(config)
@@ -95,6 +107,8 @@ pub(super) async fn send(
     request: reqwest::Request,
     context: &Arc<RunContext>,
     decode: bool,
+    verify_ssl: bool,
+    redactor: Option<&aho_corasick::AhoCorasick>,
 ) -> AppResult<reqwest::Response> {
     let url = request.url().clone();
     let host = url
@@ -135,7 +149,29 @@ pub(super) async fn send(
         .parse()
         .map_err(|_| error("invalid_header", "无法生成 Host"))?;
     request.headers_mut().insert(HOST, host_value);
-    let io = connect(&url, context).await?;
+    if let Some(history) = context.history.lock().as_mut() {
+        history.payload.request_headers = request
+            .headers()
+            .iter()
+            .map(|(name, value)| super::history::StoredHistoryHeader {
+                name: name.as_str().to_owned(),
+                value: String::from_utf8_lossy(
+                    &super::http_transport::redact(
+                        value.as_bytes(),
+                        redactor,
+                        super::http_domain::MAX_HTTP_HEADER_BYTES,
+                    )
+                    .0,
+                )
+                .into_owned(),
+                secret: value.is_sensitive() || super::configuration::sensitive_key(name.as_str()),
+            })
+            .collect();
+    }
+    context
+        .network_started
+        .store(true, std::sync::atomic::Ordering::Release);
+    let io = connect(&url, context, verify_ssl).await?;
     let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
         .max_headers(128)
         .max_buf_size(64 * 1024)
@@ -201,4 +237,54 @@ pub(super) async fn send(
     Ok(reqwest::Response::from(hyper::Response::from_parts(
         parts, body,
     )))
+}
+
+/// Certificate validation can be disabled for this execution only. Handshake
+/// signatures still prove possession of the supplied certificate's key.
+#[derive(Debug)]
+struct UnverifiedCertificate {
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+impl rustls::client::danger::ServerCertVerifier for UnverifiedCertificate {
+    fn verify_server_cert(
+        &self,
+        _: &rustls::pki_types::CertificateDer<'_>,
+        _: &[rustls::pki_types::CertificateDer<'_>],
+        _: &rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
 }

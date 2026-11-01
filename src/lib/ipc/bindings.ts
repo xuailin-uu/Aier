@@ -26,6 +26,10 @@ export const commands = {
 	name: string,
 	size: number,
 } | null, AppErrorDto>(__TAURI_INVOKE("pick_api_collection_body_file", { ownerId, nodeId })),
+	listApiCollectionHistory: (request: ListCollectionHistoryRequest) => typedError<CollectionHistoryPage, AppErrorDto>(__TAURI_INVOKE("list_api_collection_history", { request })),
+	getApiCollectionHistory: (collectionId: string, id: string) => typedError<CollectionHistoryDetail, AppErrorDto>(__TAURI_INVOKE("get_api_collection_history", { collectionId, id })),
+	listApiCollectionUrlSuggestions: (collectionId: string, prefix: string) => typedError<CollectionUrlSuggestion[], AppErrorDto>(__TAURI_INVOKE("list_api_collection_url_suggestions", { collectionId, prefix })),
+	clearApiCollectionCookies: (collectionId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("clear_api_collection_cookies", { collectionId })),
 	stopApiCollectionRequest: (ownerId: string, nodeId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("stop_api_collection_request", { ownerId, nodeId })),
 	closeApiCollectionRequest: (ownerId: string, nodeId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("close_api_collection_request", { ownerId, nodeId })),
 	getApiCollectionResponse: (ownerId: string, executionId: string) => typedError<CollectionHttpResponse, AppErrorDto>(__TAURI_INVOKE("get_api_collection_response", { ownerId, executionId })),
@@ -1105,11 +1109,44 @@ export type CollectionDeletionPreview = {
 	count: number,
 };
 
+export type CollectionHistoryDetail = {
+	entry: CollectionHistoryEntry,
+	requestUrl: string,
+	requestHeaders: CollectionHttpHeader[],
+	requestBody: string,
+	requestTruncated: boolean,
+	responseHeaders: CollectionHttpHeader[],
+	responseBody: string,
+	responseEncoding: CollectionHttpBodyEncoding,
+	responseTruncated: boolean,
+	failure: string | null,
+};
+
+export type CollectionHistoryEntry = {
+	id: string,
+	nodeId: string | null,
+	name: string,
+	method: CollectionHttpMethod,
+	target: string,
+	state: CollectionHttpState,
+	status: number | null,
+	startedAt: string,
+	durationMs: number,
+	receivedBytes: number,
+};
+
+export type CollectionHistoryPage = {
+	items: CollectionHistoryEntry[],
+	total: number,
+	nextOffset: number | null,
+};
+
 export type CollectionHttpBodyEncoding = "text" | "hex";
 
 export type CollectionHttpConfiguration = {
 	body: CollectionRequestBody,
 	defaultHeaders: CollectionDefaultHeader[],
+	settings: CollectionRequestSettings,
 };
 
 export type CollectionHttpExecution = {
@@ -1126,6 +1163,7 @@ export type CollectionHttpExecution = {
 	truncated: boolean,
 	responseAvailable: boolean,
 	error: AppErrorDto | null,
+	warning: AppErrorDto | null,
 };
 
 export type CollectionHttpHeader = {
@@ -1198,11 +1236,23 @@ export type CollectionNodePath = {
 
 export type CollectionPlacement = "before" | "after" | "inside";
 
+export type CollectionProtocol = "auto" | "http11" | "http2" | "http3";
+
 export type CollectionRequestBody = {
 	kind: CollectionBodyKind,
 	text: CollectionBodyText,
 	formData: CollectionKeyValue[],
 	file: CollectionBodyFile | null,
+};
+
+export type CollectionRequestSettings = {
+	protocol: CollectionProtocol,
+	saveHistory: boolean,
+	useCookies: boolean,
+	requestId: boolean,
+	verifySsl: boolean,
+	omitEmptyEquals: boolean,
+	urlSuggestions: boolean,
 };
 
 export type CollectionScript = {
@@ -1217,6 +1267,11 @@ export type CollectionSearchPage = {
 };
 
 export type CollectionSecretPurpose = { type: "authorization"; kind: CollectionAuthType } | { type: "parameter"; rowId: string } | { type: "header"; rowId: string } | { type: "formData"; rowId: string };
+
+export type CollectionUrlSuggestion = {
+	url: string,
+	lastUsedAt: string,
+};
 
 export type CommandBlock = {
 	id: string,
@@ -2219,6 +2274,12 @@ export type ListAiGeneratedImagesRequest = {
 	createdAtBefore: string | null,
 	outputFormat: AiImageGenerationFormat | null,
 	quality: AiGeneratedImageQualityFilter | null,
+};
+
+export type ListCollectionHistoryRequest = {
+	collectionId: string,
+	offset: number,
+	limit: number,
 };
 
 export type ListCollectionNodesRequest = {

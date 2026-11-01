@@ -24,6 +24,7 @@ export function useCollectionHttp() {
       if (disposed) return;
       const previous = new Map(runs.current.map(run => [run.executionId, run]));
       for (const run of notice.executions) {
+        if (run.warning && !previous.get(run.executionId)?.warning) toast.warning(run.warning.message);
         if (run.state === "failed" && run.error && previous.get(run.executionId)?.state !== "failed") toast.error(run.error.message);
       }
       runs.current = notice.executions;
