@@ -12,11 +12,10 @@ const endpoint = "http://127.0.0.1:9222";
 const pages = await fetch(`${endpoint}/json/list`).then(response => response.json());
 const page = pages.find(item => item.type === "page" && item.url.startsWith("http://127.0.0.1:1420"));
 assert.ok(page, "native toolbox page is available");
-const socket = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((resolve, reject) => { socket.addEventListener("open", resolve, { once: true }); socket.addEventListener("error", reject, { once: true }); });
+let socket;
 let sequence = 0;
 const pending = new Map();
-socket.addEventListener("message", event => {
+function receiveCdp(event) {
   const message = JSON.parse(event.data);
   const request = pending.get(message.id);
   if (!request) return;
@@ -24,7 +23,17 @@ socket.addEventListener("message", event => {
   clearTimeout(request.timeout);
   if (message.error) request.reject(new Error(message.error.message));
   else request.resolve(message.result);
-});
+}
+async function connectCdp() {
+  if(socket?.readyState===1)return;
+  socket=new WebSocket(page.webSocketDebuggerUrl);socket.addEventListener('message',receiveCdp);
+  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Owned debugger connect timed out')),10000);socket.addEventListener('open',()=>{clearTimeout(timer);resolve();},{once:true});socket.addEventListener('error',error=>{clearTimeout(timer);reject(error);},{once:true});});
+}
+async function disconnectCdp() {
+  if(socket.readyState===3)return;
+  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Owned debugger disconnect timed out')),5000);socket.addEventListener('close',()=>{clearTimeout(timer);resolve();},{once:true});socket.close();});
+}
+await connectCdp();
 function cdp(method, params = {}) {
   return new Promise((resolve, reject) => {
     const id = ++sequence;
@@ -61,13 +70,13 @@ async function command(name, args) {
   return evaluate(`(async () => { const { commands } = await import('/src/lib/ipc/bindings.ts'); const result = await commands[${literal(name)}](...${literal(args)}); if (result.status !== 'ok') throw new Error(result.error.code + ': ' + result.error.message); return result.data; })()`);
 }
 async function navigate() {
-  await wait(`!!document.getElementById('root')?.childElementCount`);
+  await wait(`!!document.getElementById('root')?.childElementCount`,90_000);
   if(await evaluate(`!!document.querySelector('.api-collections')?.getBoundingClientRect().width&&!!document.querySelector('.collection-sidebar-tools button')`)){if(await evaluate(`!!document.querySelector('.collection-sidebar-tools input[type=search]')?.value`)){await text('.collection-sidebar-tools input[type=search]','');await wait(`document.querySelector('.collection-sidebar').dataset.search==='false'`);}return;}
   await evaluate(`(async () => { const {useWorkspaceTabsStore} = await import('/src/stores/workspace-tabs-store.ts'); useWorkspaceTabsStore.getState().openTab('/api'); })()`);
   await wait(`(()=>{const entry=[...document.querySelectorAll('button')].find(element=>element.textContent.trim()==='接口'&&!element.closest('.api-capture')&&element.getBoundingClientRect().width>0);if(!entry)return false;entry.click();return true;})()`);
   await wait(`!!document.querySelector('.capture-collection')`, 90_000);
   await click(".capture-collection");
-  await wait(`!!document.querySelector('.collection-sidebar-tools button')`);
+  await wait(`!!document.querySelector('.collection-sidebar-tools button')`,90_000);
   if (await evaluate(`!!document.querySelector('.collection-sidebar-tools input[type=search]')?.value`)) {
     await text('.collection-sidebar-tools input[type=search]','');
     await wait(`document.querySelector('.collection-sidebar').dataset.search==='false'`);
@@ -123,6 +132,8 @@ async function states(requestId) {
     for (const theme of ["light", "dark", "system"]) {
       await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(theme)}))()`);
       await delay(150);
+      await cdp('Input.dispatchKeyEvent', { type:'keyDown', key:'Tab', code:'Tab', windowsVirtualKeyCode:9 });
+      await cdp('Input.dispatchKeyEvent', { type:'keyUp', key:'Tab', code:'Tab', windowsVirtualKeyCode:9 });
       await evaluate(`document.querySelector('.collection-url-label input').focus()`);
       await wait(`{const e=document.querySelector('.collection-url-label input'),p=document.createElement('span');p.style.border='1px solid var(--ring)';e.parentElement.append(p);const expected=getComputedStyle(p).borderTopColor;p.remove();const s=getComputedStyle(e);e.matches(':focus-visible')&&s.borderTopColor===expected&&parseFloat(s.outlineWidth)===0&&s.boxShadow==='none';}`);
       pass(`${theme} input keeps the semantic single-border keyboard focus`);
@@ -140,13 +151,16 @@ async function states(requestId) {
       assert.equal(await evaluate(`getComputedStyle(document.querySelector(${literal(selected)})).backgroundColor`), selectedSurface);
       await point(selected, "mouseReleased");
       pass(`${theme} selected row takes precedence over hover and active`);
-      const normal = ".collection-sidebar .ant-tree-node-content-wrapper:not(.ant-tree-node-selected)";
+      await evaluate(`{const e=[...document.querySelectorAll('.collection-sidebar .ant-tree-node-content-wrapper:not(.ant-tree-node-selected)')].find(e=>{const r=e.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return hit&&e.contains(hit);});if(!e)throw new Error('no hit-testable unselected fixture row');e.setAttribute('data-fixture-hover','true');}`);
+      const normal = '.collection-sidebar [data-fixture-hover="true"]';
       await point(normal);
       await delay(200);
       assert.ok(await evaluate(`{const e=document.querySelector(${literal(normal)});const probe=document.createElement('span');probe.style.backgroundColor='var(--split-pane-item-hover)';e.append(probe);const expected=getComputedStyle(probe).backgroundColor;probe.remove();getComputedStyle(e).backgroundColor===expected;}`));
       pass(`${theme} unselected row uses the semantic hover surface`);
+      await evaluate(`document.querySelector('[data-fixture-hover]')?.removeAttribute('data-fixture-hover')`);
     }
   } finally {
+    await evaluate(`document.querySelectorAll('[data-fixture-hover]').forEach(e=>e.removeAttribute('data-fixture-hover'))`);
     await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(original)}))()`);
   }
 }
@@ -812,7 +826,7 @@ async function pythonEnvironment(requestId, restore = false) {
 
 const runtimeOrigin = process.argv[2] === 'shutdown' ? undefined : await evaluate('performance.timeOrigin');
 try {
-  if (['script','states'].includes(process.argv[2])) await evaluate(`(async()=>{const {useWorkspaceTabsStore:store}=await import('/src/stores/workspace-tabs-store.ts');window.__p9TabChanges=[];window.__p9Unsubscribe?.();window.__p9Clicks=[];window.__p9Click=e=>{window.__p9Clicks.push({name:e.target.closest('button')?.getAttribute('aria-label'),text:e.target.textContent.slice(0,50),x:e.clientX,y:e.clientY});if(window.__p9Clicks.length>8)window.__p9Clicks.shift();};document.addEventListener('pointerdown',window.__p9Click,true);window.__p9Unsubscribe=store.subscribe((next,previous)=>{if(next.tabPaths.length<previous.tabPaths.length){window.__p9TabChanges.push({paths:next.tabPaths,stack:new Error('tab removal').stack});if(window.__p9TabChanges.length>8)window.__p9TabChanges.shift();}});})()`);
+  if (['script','states','load'].includes(process.argv[2])) await evaluate(`(async()=>{const {useWorkspaceTabsStore:store}=await import('/src/stores/workspace-tabs-store.ts');window.__p9TabChanges=[];window.__p9Unsubscribe?.();window.__p9Clicks=[];window.__p9Click=e=>{window.__p9Clicks.push({name:e.target.closest('button')?.getAttribute('aria-label'),text:e.target.textContent.slice(0,50),x:e.clientX,y:e.clientY});if(window.__p9Clicks.length>8)window.__p9Clicks.shift();};document.addEventListener('pointerdown',window.__p9Click,true);document.addEventListener('click',window.__p9Click,true);window.__p9Unsubscribe=store.subscribe((next,previous)=>{if(next.tabPaths.length<previous.tabPaths.length){window.__p9TabChanges.push({paths:next.tabPaths,stack:new Error('tab removal').stack});if(window.__p9TabChanges.length>8)window.__p9TabChanges.shift();}});})()`);
   if (process.argv[2] !== "shutdown") await navigate();
   if (process.argv[2] === "cleanup") {
     const preview=await command('previewApiCollectionDeletion',[process.argv[3]]);
@@ -858,6 +872,8 @@ try {
     await wait(`!document.querySelector('.collection-body-file .button').disabled`);await choose('[aria-label="请求体类型"]','无');await evaluate(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);if(!await evaluate(`document.querySelector('.collection-breadcrumb button[aria-label=保存接口配置]').disabled`))await saveConfig();
     pass('the shared native picker still cancels body selection and returns ownership');
     console.log(JSON.stringify({passed,failed:0}));
+  } else if (process.argv[2] === "load") {
+    const {loadAcceptance}=await import('./verify-api-collections-load.mjs');await loadAcceptance({command,evaluate,wait,click,text,delay,pass,cdp,get socket(){return socket;},connectCdp,disconnectCdp,navigate},process.argv[3],process.argv[4],Number(process.argv[5]),Number(process.argv[6]));console.log(JSON.stringify({passed,failed:0}));
   } else if (["consistency","consistency-environment","editor-surfaces","hmr","delete-fixture"].includes(process.argv[2])) {
     const module=await import('./verify-api-collections-consistency.mjs');const helpers={command,evaluate,wait,click,text,openRecord,configTab,choose,contextCreate,contextAction,saveConfig,delay,cdp,pass,point};
     if(process.argv[2]==="consistency")await module.consistency(helpers,process.argv[3],process.argv[4],Number(process.argv[5]));
@@ -1013,12 +1029,12 @@ try {
     console.log(JSON.stringify({ passed, failed: 0, fixture: { rootId: root.id, rootName, requestId: request.id } }));
   }
 } catch (error) {
-  if (['script','states'].includes(process.argv[2])) {
+  if (['script','states','load'].includes(process.argv[2])) {
     try { console.log(JSON.stringify({diagnostic:await evaluate(`({origin:performance.timeOrigin,changes:window.__p9TabChanges??null,clicks:window.__p9Clicks??null,workspace:!!document.querySelector('.api-collections'),alerts:document.querySelectorAll('[role=alertdialog]').length})`),runtimeOrigin})); } catch { /* The native process may already have exited. */ }
   }
   throw error;
 } finally {
-  if (['script','states'].includes(process.argv[2])) await evaluate(`{window.__p9Unsubscribe?.();document.removeEventListener('pointerdown',window.__p9Click,true);delete window.__p9Click;delete window.__p9Clicks;delete window.__p9Unsubscribe;delete window.__p9TabChanges;}`).catch(()=>undefined);
+  if (['script','states','load'].includes(process.argv[2])) await evaluate(`{window.__p9Unsubscribe?.();document.removeEventListener('pointerdown',window.__p9Click,true);document.removeEventListener('click',window.__p9Click,true);delete window.__p9Click;delete window.__p9Clicks;delete window.__p9Unsubscribe;delete window.__p9TabChanges;}`).catch(()=>undefined);
   for (const value of pending.values()) { clearTimeout(value.timeout); value.reject(new Error("CDP session closed")); }
   pending.clear();
   socket.close();
