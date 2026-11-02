@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cancel-api-collection-python"
+description = "Enables the cancel_api_collection_python command without any pre-configured scope."
+commands.allow = ["cancel_api_collection_python"]
+
+[[permission]]
+identifier = "deny-cancel-api-collection-python"
+description = "Denies the cancel_api_collection_python command without any pre-configured scope."
+commands.deny = ["cancel_api_collection_python"]

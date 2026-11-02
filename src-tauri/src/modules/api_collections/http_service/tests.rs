@@ -44,8 +44,13 @@ impl Fixture {
             .map(|service| service.collection_fixture_blocking())
             .unwrap_or_else(|| Arc::new(Semaphore::new(4)));
         let repo = ApiCollectionRepository::new(&db, blocking.clone());
-        let mut service =
-            CollectionHttpService::new(repo.clone(), TaskRegistry::default(), blocking, capture);
+        let mut service = CollectionHttpService::new(
+            repo.clone(),
+            TaskRegistry::default(),
+            blocking,
+            capture,
+            None,
+        );
         let inner = Arc::get_mut(&mut service.inner).unwrap();
         inner.timeout = timeout;
         if !acknowledge {

@@ -1,7 +1,8 @@
 ﻿param(
   [Parameter(Mandatory=$true)][int]$ApplicationPid,
   [ValidateSet('select','cancel','inspect')][string]$Action = 'inspect',
-  [string]$SelectedPath = ''
+  [string]$SelectedPath = '',
+  [ValidateSet('选择请求体文件','导入 Python 脚本','导出 Python 脚本')][string]$DialogTitle = '选择请求体文件'
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -21,9 +22,9 @@ public static class CollectionFileDialogFixture {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wp, string lp, uint flags, uint timeout, out IntPtr result);
   [DllImport("user32.dll", SetLastError=true)] static extern bool PostMessage(IntPtr window, uint message, IntPtr wp, IntPtr lp);
-  public static IntPtr Find(int process) {
+  public static IntPtr Find(int process, string title) {
     IntPtr found=IntPtr.Zero;
-    EnumWindows((window,data)=>{uint owner;GetWindowThreadProcessId(window,out owner);if(owner==(uint)process && IsWindowVisible(window) && Class(window)=="#32770" && Title(window)=="选择请求体文件") {found=window;return false;}return true;},IntPtr.Zero);
+    EnumWindows((window,data)=>{uint owner;GetWindowThreadProcessId(window,out owner);if(owner==(uint)process && IsWindowVisible(window) && Class(window)=="#32770" && Title(window)==title) {found=window;return false;}return true;},IntPtr.Zero);
     return found;
   }
   public static string Class(IntPtr window) {var value=new StringBuilder(256);GetClassName(window,value,value.Capacity);return value.ToString();}
@@ -33,8 +34,9 @@ public static class CollectionFileDialogFixture {
   public static bool Visible(IntPtr window) {return IsWindowVisible(window);}
   public static void Select(IntPtr dialog, string path) {
     IntPtr input=IntPtr.Zero, button=IntPtr.Zero;
-    foreach(var child in Children(dialog)) {if(Id(child)==1148 && Class(child)=="Edit") input=child;if(Id(child)==1 && Class(child)=="Button")button=child;}
-    if(input==IntPtr.Zero) throw new Exception("Owned file-name Edit 1148 not found");
+    int fileNameId=Title(dialog)=="导出 Python 脚本" ? 1001 : 1148;
+    foreach(var child in Children(dialog)) {if(Id(child)==fileNameId && Class(child)=="Edit") input=child;if(Id(child)==1 && Class(child)=="Button")button=child;}
+    if(input==IntPtr.Zero) throw new Exception("Owned file-name Edit not found");
     IntPtr result;
     if(SendMessageTimeout(input,0x000c,IntPtr.Zero,path,2,2000,out result)==IntPtr.Zero) throw new Exception("File-name input timed out");
     if(button==IntPtr.Zero || !PostMessage(button,0x00f5,IntPtr.Zero,IntPtr.Zero)) throw new Exception("Owned open button failed");
@@ -45,7 +47,7 @@ public static class CollectionFileDialogFixture {
 $deadline = [DateTime]::UtcNow.AddSeconds(20)
 $dialog=[IntPtr]::Zero
 while ($dialog -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $deadline) {
-  $dialog=[CollectionFileDialogFixture]::Find($ApplicationPid)
+  $dialog=[CollectionFileDialogFixture]::Find($ApplicationPid,$DialogTitle)
   if ($dialog -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 100 }
 }
 if ($dialog -eq [IntPtr]::Zero) { throw 'Owned collection file dialog did not open' }

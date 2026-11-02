@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Tabs } from "radix-ui";
@@ -10,8 +10,9 @@ import { collectionData, collectionError, type CollectionPanelSection } from "./
 import { CollectionDefaultHeaders, CollectionHttpBody } from "./CollectionHttpBody";
 import { CollectionHttpSettings } from "./CollectionHttpSettings";
 import { CollectionKeyValueTable } from "./CollectionKeyValueTable";
+import { CollectionScriptPanel } from "./CollectionScriptPanel";
 
-const CodeEditor = lazy(async () => ({ default: (await import("../../components/editors/TextCodeEditor")).TextCodeEditor }));
+
 const authLabels: Record<CollectionAuthType, string> = { none: "无", inherit: "继承", basic: "Basic Auth", bearer: "Bearer Token", apiKey: "API Key" };
 type Props = { definition: CollectionDefinition; revision: number; owner?: string | undefined; onHttpChange: (http: CollectionHttpConfiguration) => void; canChange: (draft: CollectionDefinition) => boolean; section: CollectionPanelSection; onSection: (value: CollectionPanelSection) => void; onChange: (configuration: CollectionConfiguration) => void; onSave: () => void; onSecret: (purpose: CollectionSecretPurpose, title: string, onStored: (id: string) => void) => void };
 
@@ -34,7 +35,7 @@ export function CollectionConfigurationPanel({ definition, revision, owner, onHt
     <Tabs.Content value="headers">{definition.http && <CollectionDefaultHeaders http={definition.http} onChange={onHttpChange} />}<CollectionKeyValueTable kind="headers" rows={configuration.headers} onChange={headers => onChange({ ...configuration, headers })} onSecret={onSecret} /></Tabs.Content>
     {definition.http && <Tabs.Content value="body"><CollectionHttpBody definition={definition} owner={owner} onChange={onHttpChange} canChange={canChange} onSave={onSave} onSecret={onSecret} /></Tabs.Content>}
     {definition.http && <Tabs.Content value="settings"><CollectionHttpSettings http={definition.http} collectionId={definition.node.collectionId} onChange={onHttpChange} /></Tabs.Content>}
-    <Tabs.Content value="script"><div className="collection-script-toolbar"><label className="collection-check"><input type="checkbox" checked={configuration.script.enabled} onChange={event => onChange({ ...configuration, script: { ...configuration.script, enabled: event.target.checked } })} />启用</label><span>Python</span></div><div className="collection-script-editor"><Suspense fallback={<p className="collection-empty">正在加载编辑器…</p>}><CodeEditor key={definition.node.id} ariaLabel="Python 请求脚本" fileName="collection-request.py" initialValue={configuration.script.code} maxLength={262144} onChange={code => onChange({ ...configuration, script: { ...configuration.script, code } })} onSave={onSave} /></Suspense></div></Tabs.Content>
+    <Tabs.Content value="script"><CollectionScriptPanel key={definition.node.id} definition={definition} owner={owner} canChange={canChange} onSave={onSave} onChange={(code, enabled) => onChange({ ...configuration, script: { code, enabled } })} /></Tabs.Content>
     <Tabs.Content value="authorization"><div className="collection-authorization"><label className="field-label">授权类型<Select value={auth.kind} onValueChange={kind => { if (types.includes(kind as CollectionAuthType)) onChange({ ...configuration, authorization: { ...auth, kind: kind as CollectionAuthType, hasSecret: false, secretDraft: null } }); }}><SelectTrigger aria-label="授权类型"><SelectValue /></SelectTrigger><SelectContent>{types.map(kind => <SelectItem key={kind} value={kind}>{authLabels[kind]}</SelectItem>)}</SelectContent></Select></label>
       {auth.kind === "inherit" && <p>使用最近父级的显式授权；参数和请求头独立继承。</p>}
       {auth.kind === "basic" && <label className="field-label">用户名<input value={auth.username} maxLength={256} autoComplete="off" onChange={event => onChange({ ...configuration, authorization: { ...auth, username: event.target.value } })} /></label>}

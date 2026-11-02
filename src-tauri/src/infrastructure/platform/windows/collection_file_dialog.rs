@@ -18,9 +18,10 @@ use windows::{
             Shell::{
                 Common::COMDLG_FILTERSPEC, FDE_OVERWRITE_RESPONSE, FDE_SHAREVIOLATION_RESPONSE,
                 FDEOR_DEFAULT, FDESVR_DEFAULT, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST,
-                FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_NODEREFERENCELINKS, FOS_PATHMUSTEXIST,
-                FileOpenDialog, IFileDialog, IFileDialogEvents, IFileDialogEvents_Impl,
-                IFileOpenDialog, IShellItem, SIGDN_FILESYSPATH,
+                FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_NODEREFERENCELINKS, FOS_OVERWRITEPROMPT,
+                FOS_PATHMUSTEXIST, FileOpenDialog, FileSaveDialog, IFileDialog, IFileDialogEvents,
+                IFileDialogEvents_Impl, IFileOpenDialog, IFileSaveDialog, IShellItem,
+                SIGDN_FILESYSPATH,
             },
             WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW, WM_CLOSE},
         },
@@ -135,6 +136,21 @@ impl Drop for ClearWindow {
 /// Runs on one fresh, application-owned STA, with a reserved global blocking slot.
 /// The caller joins that thread before reporting cancellation or a selected file.
 pub(crate) fn pick(parent: isize, control: &CollectionFileDialog) -> AppResult<Option<PathBuf>> {
+    choose(parent, control, false, false)
+}
+pub(crate) fn script(
+    parent: isize,
+    control: &CollectionFileDialog,
+    export: bool,
+) -> AppResult<Option<PathBuf>> {
+    choose(parent, control, true, export)
+}
+fn choose(
+    parent: isize,
+    control: &CollectionFileDialog,
+    python: bool,
+    export: bool,
+) -> AppResult<Option<PathBuf>> {
     let _window = ClearWindow(control.clone());
     if control.is_cancelled() {
         return Ok(None);
@@ -145,9 +161,17 @@ pub(crate) fn pick(parent: isize, control: &CollectionFileDialog) -> AppResult<O
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok() }
         .map_err(|_| failed())?;
     let _apartment = Apartment;
-    let dialog: IFileOpenDialog =
-        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
-            .map_err(|_| failed())?;
+    let dialog: IFileDialog = if export {
+        let save: IFileSaveDialog =
+            unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|_| failed())?;
+        save.cast().map_err(|_| failed())?
+    } else {
+        let open: IFileOpenDialog =
+            unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|_| failed())?;
+        open.cast().map_err(|_| failed())?
+    };
     let events: IFileDialogEvents = DialogEvents {
         control: control.clone(),
     }
@@ -163,7 +187,11 @@ pub(crate) fn pick(parent: isize, control: &CollectionFileDialog) -> AppResult<O
             .SetOptions(
                 options
                     | FOS_FORCEFILESYSTEM
-                    | FOS_FILEMUSTEXIST
+                    | if export {
+                        FOS_OVERWRITEPROMPT
+                    } else {
+                        FOS_FILEMUSTEXIST
+                    }
                     | FOS_PATHMUSTEXIST
                     | FOS_NOCHANGEDIR
                     | FOS_DONTADDTORECENT
@@ -171,14 +199,32 @@ pub(crate) fn pick(parent: isize, control: &CollectionFileDialog) -> AppResult<O
             )
             .map_err(|_| failed())?;
         dialog
-            .SetTitle(w!("选择请求体文件"))
+            .SetTitle(if export {
+                w!("导出 Python 脚本")
+            } else if python {
+                w!("导入 Python 脚本")
+            } else {
+                w!("选择请求体文件")
+            })
             .map_err(|_| failed())?;
         dialog
             .SetFileTypes(&[COMDLG_FILTERSPEC {
-                pszName: w!("所有文件"),
-                pszSpec: w!("*.*"),
+                pszName: if python {
+                    w!("Python 脚本")
+                } else {
+                    w!("所有文件")
+                },
+                pszSpec: if python { w!("*.py") } else { w!("*.*") },
             }])
             .map_err(|_| failed())?;
+    }
+    if export {
+        unsafe {
+            dialog
+                .SetDefaultExtension(w!("py"))
+                .and_then(|()| dialog.SetFileName(w!("collection-request.py")))
+        }
+        .map_err(|_| failed())?;
     }
     if control.is_cancelled() {
         return Ok(None);

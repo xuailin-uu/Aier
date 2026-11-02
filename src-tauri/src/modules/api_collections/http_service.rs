@@ -34,6 +34,7 @@ use crate::{
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
 mod file_picker;
+mod python;
 #[cfg(test)]
 mod tests;
 
@@ -190,6 +191,7 @@ struct Subscriber {
 struct Inner {
     repository: ApiCollectionRepository,
     capture: Option<crate::modules::api_capture::CaptureService>,
+    python: Option<super::python::environment::PythonEnvironmentService>,
     tasks: TaskRegistry,
     blocking: Arc<Semaphore>,
     state: Mutex<HttpState>,
@@ -220,11 +222,13 @@ impl CollectionHttpService {
         tasks: TaskRegistry,
         blocking: Arc<Semaphore>,
         capture: Option<crate::modules::api_capture::CaptureService>,
+        python: Option<super::python::environment::PythonEnvironmentService>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 repository,
                 capture,
+                python,
                 tasks,
                 blocking,
                 state: Mutex::new(HttpState::default()),
@@ -337,10 +341,16 @@ impl CollectionHttpService {
         state.bytes = state.finished.iter().map(|run| run.bytes).sum();
         drop(state);
         self.cancel_picker_owner(owner);
+        if let Some(python) = &self.inner.python {
+            python.cancel_owner(owner);
+        }
         self.inner.repository.release_owner_files(owner);
         self.inner.changed.notify_one();
     }
     async fn wait_owner(&self, owner: &str) {
+        if let Some(python) = &self.inner.python {
+            python.wait_owner(owner).await;
+        }
         let done: Vec<_> = self
             .inner
             .state
@@ -400,6 +410,12 @@ impl CollectionHttpService {
                 Err(cause) => return Err(cause),
             };
             self.stop_nodes(&ids).await?;
+            let definition = self.inner.repository.get(&request.node_id).await?;
+            if definition.node.kind == super::domain::CollectionNodeKind::Collection
+                && let Some(python) = &self.inner.python
+            {
+                python.remove_deleted(&request.node_id).await?;
+            }
             Some(ids)
         } else {
             None
@@ -841,6 +857,9 @@ impl CollectionHttpService {
             picker.cancel.cancel();
             picker.control.cancel();
             done.push(picker.done.clone());
+        }
+        if let Some(python) = &self.inner.python {
+            python.stop_nodes(ids).await;
         }
         self.inner.changed.notify_one();
         tokio::time::timeout(

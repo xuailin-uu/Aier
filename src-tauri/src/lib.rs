@@ -47,15 +47,17 @@ use commands::api_capture::{
     start_api_capture, stop_api_capture, subscribe_api_capture, trust_capture_certificate,
 };
 use commands::api_collections::{
-    acknowledge_api_collection_requests, clear_api_collection_cookies,
-    close_api_collection_request, create_api_collection_node, disconnect_api_collection_requests,
-    get_api_collection_definition, get_api_collection_history, get_api_collection_paths,
-    get_api_collection_response, list_api_collection_history, list_api_collection_nodes,
-    list_api_collection_url_suggestions, mutate_api_collection_navigation,
-    pick_api_collection_body_file, preview_api_collection_configuration,
-    preview_api_collection_deletion, release_api_collection_secrets,
-    save_api_collection_definition, search_api_collection_nodes, stage_api_collection_secret,
-    start_api_collection_request, stop_api_collection_request, subscribe_api_collection_requests,
+    acknowledge_api_collection_requests, cancel_api_collection_python,
+    clear_api_collection_cookies, clear_api_collection_python, close_api_collection_request,
+    create_api_collection_node, disconnect_api_collection_requests, discover_api_collection_python,
+    edit_api_collection_script_file, get_api_collection_definition, get_api_collection_history,
+    get_api_collection_paths, get_api_collection_python, get_api_collection_response,
+    list_api_collection_history, list_api_collection_nodes, list_api_collection_url_suggestions,
+    mutate_api_collection_navigation, pick_api_collection_body_file, prepare_api_collection_python,
+    preview_api_collection_configuration, preview_api_collection_deletion,
+    release_api_collection_secrets, save_api_collection_definition, search_api_collection_nodes,
+    stage_api_collection_secret, start_api_collection_request, stop_api_collection_request,
+    subscribe_api_collection_requests,
 };
 use commands::app_lifecycle::{
     register_window_close_guard, release_window_close_guard, request_application_close,
@@ -192,6 +194,12 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
         ])
         .commands(collect_commands![
             mutate_api_captures,
+            discover_api_collection_python,
+            get_api_collection_python,
+            prepare_api_collection_python,
+            clear_api_collection_python,
+            cancel_api_collection_python,
+            edit_api_collection_script_file,
             create_api_collection_node,
             get_api_collection_definition,
             list_api_collection_nodes,

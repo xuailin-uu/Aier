@@ -1,5 +1,11 @@
 fn main() {
     const COMMANDS: &[&str] = &[
+        "discover_api_collection_python",
+        "get_api_collection_python",
+        "prepare_api_collection_python",
+        "clear_api_collection_python",
+        "cancel_api_collection_python",
+        "edit_api_collection_script_file",
         "create_api_collection_node",
         "get_api_collection_definition",
         "list_api_collection_nodes",

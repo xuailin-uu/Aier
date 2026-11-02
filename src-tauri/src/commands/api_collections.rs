@@ -223,3 +223,63 @@ pub async fn clear_api_collection_cookies(
 ) -> AppResult<()> {
     state.api_collections.clear_cookies(collection_id).await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn discover_api_collection_python(
+    state: State<'_, AppState>,
+    owner_id: String,
+    node_id: String,
+    refresh: bool,
+) -> AppResult<crate::modules::api_collections::python::CollectionPythonDiscovery> {
+    state
+        .collection_http
+        .discover_python(owner_id, node_id, refresh)
+        .await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn get_api_collection_python(
+    state: State<'_, AppState>,
+    owner_id: String,
+    node_id: String,
+) -> AppResult<Option<crate::modules::api_collections::python::CollectionPythonEnvironment>> {
+    state
+        .collection_http
+        .python_environment(owner_id, node_id)
+        .await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn prepare_api_collection_python(
+    state: State<'_, AppState>,
+    request: crate::modules::api_collections::python::PrepareCollectionPythonRequest,
+) -> AppResult<crate::modules::api_collections::python::CollectionPythonEnvironment> {
+    state.collection_http.prepare_python(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_api_collection_python(
+    state: State<'_, AppState>,
+    owner_id: String,
+    node_id: String,
+) -> AppResult<()> {
+    state.collection_http.clear_python(owner_id, node_id).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_api_collection_python(
+    state: State<'_, AppState>,
+    owner_id: String,
+    node_id: String,
+) -> AppResult<()> {
+    state.collection_http.cancel_python(owner_id, node_id).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_api_collection_script_file(
+    state: State<'_, AppState>,
+    request: crate::modules::api_collections::python::CollectionScriptFileRequest,
+) -> AppResult<Option<crate::modules::api_collections::python::CollectionScriptFileResult>> {
+    state.collection_http.script_file(request).await
+}

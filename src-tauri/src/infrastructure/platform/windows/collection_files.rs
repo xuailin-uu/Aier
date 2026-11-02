@@ -1,4 +1,4 @@
-//! Local upload handles. Callers hold one of the application's four blocking slots.
+//! Scoped local file handles. Callers hold one of the application's four blocking slots.
 use std::{
     fs::{File, OpenOptions},
     os::windows::{
@@ -45,7 +45,7 @@ fn scope_error() -> crate::error::AppErrorDto {
     )
 }
 
-fn validate_local(path: &Path) -> AppResult<PathBuf> {
+pub(crate) fn validate_local(path: &Path) -> AppResult<PathBuf> {
     let path = dunce::simplified(path);
     if !path.is_absolute() || path.as_os_str().len() > 32768 {
         return Err(scope_error());
@@ -90,6 +90,15 @@ fn validate_local(path: &Path) -> AppResult<PathBuf> {
 }
 
 fn opened(path: &Path) -> AppResult<(File, PathBuf, String, u32)> {
+    opened_with_limit(path, MAX_UPLOAD_BYTES)
+}
+/// Runtime executables share identity/reparse checks, with a separate metadata
+/// size ceiling; this never widens the 64 MiB HTTP upload allowance.
+pub(crate) fn open_program(path: &Path) -> AppResult<(File, PathBuf, String)> {
+    let (file, path, identity, _) = opened_with_limit(path, 256 * 1024 * 1024)?;
+    Ok((file, path, identity))
+}
+fn opened_with_limit(path: &Path, maximum: u64) -> AppResult<(File, PathBuf, String, u32)> {
     let selected = validate_local(path)?;
     let file = OpenOptions::new()
         .read(true)
@@ -101,8 +110,15 @@ fn opened(path: &Path) -> AppResult<(File, PathBuf, String, u32)> {
     if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return Err(scope_error());
     }
-    if metadata.len() > MAX_UPLOAD_BYTES {
-        return Err(error("file_limit", "文件请求体不能超过 64 MiB"));
+    if metadata.len() > maximum {
+        return Err(if maximum == MAX_UPLOAD_BYTES {
+            error("file_limit", "文件请求体不能超过 64 MiB")
+        } else {
+            error(
+                "python_executable_limit",
+                "解释器或 uv 文件超过 256 MiB 上限",
+            )
+        });
     }
     let handle = HANDLE(file.as_raw_handle());
     let mut info = BY_HANDLE_FILE_INFORMATION::default();

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-edit-api-collection-script-file"
+description = "Enables the edit_api_collection_script_file command without any pre-configured scope."
+commands.allow = ["edit_api_collection_script_file"]
+
+[[permission]]
+identifier = "deny-edit-api-collection-script-file"
+description = "Denies the edit_api_collection_script_file command without any pre-configured scope."
+commands.deny = ["edit_api_collection_script_file"]

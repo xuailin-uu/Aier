@@ -400,11 +400,11 @@ async function httpRequests(requestId) {
   }
 }
 
-async function nativeFileDialog(action,path='') {
+async function nativeFileDialog(action,path='',title='选择请求体文件') {
   const folder=process.argv[4], applicationPid=Number(process.argv[5]);
-  assert.ok(folder&&/api-collections-p(?:5|7)-/.test(folder)&&applicationPid>0);
+  assert.ok(folder&&/api-collections-p(?:5|7|9)-/.test(folder)&&applicationPid>0);
   await new Promise((resolve,reject)=>{
-    const child=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',join(folder,'file-dialog.ps1'),'-ApplicationPid',String(applicationPid),'-Action',action,...(path?['-SelectedPath',path]:[])],{windowsHide:true});
+    const child=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',join(folder,'file-dialog.ps1'),'-ApplicationPid',String(applicationPid),'-Action',action,'-DialogTitle',title,...(path?['-SelectedPath',path]:[])],{windowsHide:true});
     let output='';const timeout=setTimeout(()=>{child.kill();reject(new Error('Owned file-dialog fixture timed out'));},25000);
     child.stdout.on('data',chunk=>output+=chunk);child.stderr.on('data',chunk=>output+=chunk);
     child.on('error',error=>{clearTimeout(timeout);reject(error);});child.on('exit',code=>{clearTimeout(timeout);if(code===0)resolve();else reject(new Error(output));});
@@ -676,7 +676,85 @@ async function captureFollowing(requestId, folder) {
   }
 }
 
+async function scriptTools(requestId, folder) {
+  const definition = await openRecord(requestId);
+  assert.ok(definition.ancestors[0]?.name.startsWith('接口集合验收-'));
+  await configTab('脚本'); await wait(`!!document.querySelector('.collection-script-editor .cm-content')`);
+  const content = () => evaluate(`document.querySelector('.collection-script-editor .cm-content').textContent`);
+  for (const label of ['Python 环境','导入 Python 脚本','导出 Python 脚本','插入 Python 模板','清空 Python 脚本']) assert.ok(await evaluate(`!!document.querySelector('[aria-label=${literal(label)}]')`));
+  if(await content()) {await click('[aria-label="清空 Python 脚本"]');await wait(`!!document.querySelector('[role=alertdialog]')`);await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='清空').click()`);await wait(`document.querySelector('.collection-script-editor .cm-content')?.textContent===''`);}
+  if(await evaluate(`document.querySelector('[aria-label="启用 Python 脚本"]').checked`)){await click('[aria-label="启用 Python 脚本"]');await evaluate(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);}
+  assert.ok(await evaluate(`document.querySelector('[aria-label="导出 Python 脚本"]').disabled&&document.querySelector('[aria-label="清空 Python 脚本"]').disabled`)); pass('the shared Python editor exposes all tools and disables empty export/clear');
+  await click('[aria-label="插入 Python 模板"]'); await wait(`document.querySelector('.collection-script-editor .cm-content').textContent.includes('def before_request')`);
+  await wait(`[...document.querySelectorAll('.collection-script-editor .cm-content span')].some(e=>e.textContent==='def')&&!document.querySelector('.collection-script-editor .cm-content').textContent.includes('must-not-run')`);
+  assert.ok(await evaluate(`{const e=[...document.querySelectorAll('.collection-script-editor .cm-content span')].find(e=>e.textContent==='def');!!e&&getComputedStyle(e).color!==getComputedStyle(document.querySelector('.cm-content')).color;}`)); pass('the request template uses real Python syntax highlighting');
+  await click('[aria-label="启用 Python 脚本"]'); await saveConfig(); assert.equal((await command('getApiCollectionDefinition',[requestId])).configuration.script.enabled,true);
+  const marker = join(folder,'import-ran.txt'); const input = join(folder,'请求脚本.py');
+  const code = `from pathlib import Path\nPath(${JSON.stringify(marker)}).write_text('must-not-run')\n\ndef before_request(request):\n    return request\n`;
+  writeFileSync(input,Buffer.from('\ufeff'+code));
+  await click('[aria-label="导入 Python 脚本"]'); await nativeFileDialog('select',input,'导入 Python 脚本'); await wait(`!!document.querySelector('[role=alertdialog]')`);
+  await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='取消').click()`); await wait(`!document.querySelector('[role=alertdialog]')`); assert.ok(!(await content()).includes('must-not-run')); pass('import replacement can be cancelled while preserving the existing draft');
+  await click('[aria-label="导入 Python 脚本"]'); await nativeFileDialog('select',input,'导入 Python 脚本'); await wait(`!!document.querySelector('[role=alertdialog]')`);
+  await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='替换').click()`); await wait(`document.querySelector('.cm-content').textContent.includes('must-not-run')`); await saveConfig();
+  assert.equal((await command('getApiCollectionDefinition',[requestId])).configuration.script.code,code);
+  assert.ok(await evaluate(`document.querySelector('[aria-label="启用 Python 脚本"]').checked`));
+  assert.throws(()=>readFileSync(marker)); pass('UTF-8 BOM and a Unicode filename import exactly without executing enabled code');
+  const exported = join(folder,'exported.py'); await click('[aria-label="导出 Python 脚本"]'); await nativeFileDialog('select',exported,'导出 Python 脚本');
+  await wait(`!document.querySelector('[aria-label="导出 Python 脚本"]').disabled`); assert.equal(readFileSync(exported,'utf8'),code); pass('the native save dialog exports the exact script bytes');
+  const originalTheme = await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().theme)()`);
+  try { for (const theme of ['light','dark','system']) {
+    await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(theme)}))()`); await delay(160);
+    await click('[aria-label="清空 Python 脚本"]'); await wait(`!!document.querySelector('[role=alertdialog]')`);
+    assert.ok(await evaluate(`{const e=[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='清空'),p=document.createElement('span');p.style.background='var(--dialog-delete-background)';e.append(p);const ok=getComputedStyle(e).backgroundColor===getComputedStyle(p).backgroundColor;p.remove();ok;}`));
+    await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='取消').click()`); await wait(`!document.querySelector('[role=alertdialog]')`);
+    assert.ok((await content()).includes('must-not-run')); pass(`${theme} script clearing uses the shared destructive confirmation and cancellation keeps code`);
+  } } finally { await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(originalTheme)}))()`); }
+  await click('[aria-label="清空 Python 脚本"]'); await wait(`!!document.querySelector('[role=alertdialog]')`); await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='清空').click()`);
+  await wait(`document.querySelector('.cm-content').textContent===''`); assert.ok(await evaluate(`document.querySelector('[aria-label="启用 Python 脚本"]').checked`)); await click('[aria-label="启用 Python 脚本"]'); await saveConfig(); pass('clear and the enabled flag remain independent and save through generated IPC');
+  await click('[aria-label="导入 Python 脚本"]'); await nativeFileDialog('cancel','','导入 Python 脚本'); await wait(`!document.querySelector('[aria-label="导入 Python 脚本"]').disabled`); assert.equal(await content(),''); pass('native import cancellation leaves a clean empty draft');
+  const bad = join(folder,'invalid.py'); writeFileSync(bad,Buffer.from([255,254])); await click('[aria-label="导入 Python 脚本"]'); await nativeFileDialog('select',bad,'导入 Python 脚本'); await wait(`[...document.querySelectorAll('[data-sonner-toast]')].some(e=>e.textContent.includes('UTF-8'))`); assert.equal(await content(),''); pass('invalid UTF-8 is rejected without replacing the script');
+  const large = join(folder,'oversize.py'); writeFileSync(large,Buffer.alloc(262145,120)); await click('[aria-label="导入 Python 脚本"]'); await nativeFileDialog('select',large,'导入 Python 脚本'); await wait(`[...document.querySelectorAll('[data-sonner-toast]')].some(e=>e.textContent.includes('256 KiB'))`); assert.equal(await content(),''); pass('oversize imports are rejected before editor state changes');
+  for (const node of [definition.ancestors[0],definition.ancestors[1]]) {
+    await openRecord(node.id); await configTab('脚本'); await click('[aria-label="插入 Python 模板"]'); await wait(`document.querySelector('.cm-content')?.textContent.includes('before_request')`); await saveConfig();
+    assert.ok((await command('getApiCollectionDefinition',[node.id])).configuration.script.code.includes('before_request'));
+    await click('[aria-label="清空 Python 脚本"]'); await wait(`!!document.querySelector('[role=alertdialog]')`); await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='清空').click()`); await saveConfig();
+  }
+  pass('collection and folder configuration reuse the same script tools and persistence');
+  await openRecord(requestId); await configTab('脚本'); console.log(JSON.stringify({passed,failed:0}));
+}
+
+async function pythonEnvironment(requestId, restore = false) {
+  await openRecord(requestId); await configTab('脚本'); await click('[aria-label="Python 环境"]');
+  async function button(label) { await wait(`(()=>{const e=[...document.querySelectorAll('.collection-python-dialog button')].find(e=>e.textContent===${literal(label)});return !!e&&!e.disabled;})()`); await evaluate(`[...document.querySelectorAll('.collection-python-dialog button')].find(e=>e.textContent===${literal(label)}).click()`); }
+  if (restore) {
+    await wait(`document.querySelector('[aria-label="集合环境状态"]').textContent.includes('修订 2')`);
+    pass('restart restores the collection-owned ready environment and revision');
+    await button('清理环境'); await wait(`!!document.querySelector('[role=alertdialog]')`);
+    await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='清理').click()`);
+    await wait(`!document.querySelector('[role=alertdialog]')&&document.querySelector('[aria-label="集合环境状态"]').textContent.includes('尚未创建')`);
+    pass('confirmed clear removes the owned environment and refreshes its status');
+  }
+  await button('检测并测试'); await wait(`!!document.querySelector('[aria-label="Python 解释器"]')&&!document.querySelector('[aria-label="Python 解释器"]').disabled`);
+  assert.match(await evaluate(`document.querySelector('.collection-python-discovery').textContent`),/uv 0\.9\./); pass('native Python and uv discovery completes real isolated capability tests');
+  await button('创建并自检'); await wait(`document.querySelector('[aria-label="集合环境状态"]').textContent.includes('已就绪')&&!document.querySelector('.collection-python-tools button')?.disabled`); pass('uv creates a collection environment offline and self-tests its final location');
+  const before = await evaluate(`document.querySelector('[aria-label="集合环境状态"]').textContent`); await button('测试已有环境'); await wait(`![...document.querySelectorAll('.collection-python-dialog button')].find(e=>e.textContent==='测试已有环境')?.disabled`);
+  assert.equal(await evaluate(`document.querySelector('[aria-label="集合环境状态"]').textContent`),before); pass('testing an existing environment preserves its revision');
+  await button('重建环境'); await wait(`document.querySelector('[aria-label="集合环境状态"]').textContent.includes('修订 2')`); pass('rebuild validates the replacement and increments the owned revision');
+  await button('清理环境'); await wait(`!!document.querySelector('[role=alertdialog]')`); await evaluate(`[...document.querySelectorAll('[role=alertdialog] button')].find(e=>e.textContent==='取消').click()`); await wait(`!document.querySelector('[role=alertdialog]')`); assert.ok((await evaluate(`document.querySelector('[aria-label="集合环境状态"]').textContent`)).includes('已就绪')); pass('environment deletion can be cancelled');
+  const original = await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().theme)()`);
+  try { for(const theme of ['light','dark','system']) {
+    await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(theme)}))()`); await delay(150);
+    assert.ok(await evaluate(`{const e=document.querySelector('.collection-python-dialog');e.scrollWidth<=e.clientWidth+1;}`));
+    if(process.argv[4]) { const picture=await cdp('Page.captureScreenshot',{format:'png'});writeFileSync(join(process.argv[4],`python-${theme}.png`),Buffer.from(picture.data,'base64')); }
+    pass(`${theme} Python dialog fits its semantic layout`);
+  } } finally { await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(original)}))()`); }
+  await click('[aria-label="关闭 Python 环境"]'); await wait(`!document.querySelector('.collection-python-dialog')`);
+  console.log(JSON.stringify({passed,failed:0,persisted:true}));
+}
+
+const runtimeOrigin = process.argv[2] === 'shutdown' ? undefined : await evaluate('performance.timeOrigin');
 try {
+  if (process.argv[2] === 'script') await evaluate(`(async()=>{const {useWorkspaceTabsStore:store}=await import('/src/stores/workspace-tabs-store.ts');window.__p9TabChanges=[];window.__p9Unsubscribe?.();window.__p9Unsubscribe=store.subscribe((next,previous)=>{if(next.tabPaths.length<previous.tabPaths.length){window.__p9TabChanges.push({paths:next.tabPaths,stack:new Error('tab removal').stack});if(window.__p9TabChanges.length>8)window.__p9TabChanges.shift();}});})()`);
   if (process.argv[2] !== "shutdown") await navigate();
   if (process.argv[2] === "cleanup") {
     const preview=await command('previewApiCollectionDeletion',[process.argv[3]]);
@@ -698,6 +776,23 @@ try {
       while(Date.now()<deadline){exited=await new Promise((resolve,reject)=>{const probe=spawn('powershell.exe',['-NoProfile','-Command',`if(Get-Process -Id ${applicationPid} -ErrorAction SilentlyContinue){exit 1}else{exit 0}`],{windowsHide:true,stdio:'ignore'});const timer=setTimeout(()=>{probe.kill();reject(new Error('Owned process-exit probe timed out'));},2000);probe.on('error',error=>{clearTimeout(timer);reject(error);});probe.on('exit',code=>{clearTimeout(timer);resolve(code===0);});});if(exited)break;await delay(100);}
       assert.ok(exited,'the owned native process exits after its window closes');pass('the native application process actually exits after normal shutdown');
     }
+  } else if (process.argv[2] === "script") {
+    await scriptTools(process.argv[3],process.argv[4]);
+  } else if (process.argv[2] === "python-environment" || process.argv[2] === "python-restore") {
+    await pythonEnvironment(process.argv[3], process.argv[2] === "python-restore");
+  } else if (process.argv[2] === 'python-lifecycle') {
+    await openRecord(process.argv[3]);await configTab('脚本');await click('[aria-label="Python 环境"]');
+    await wait(`!![...document.querySelectorAll('.collection-python-dialog button')].find(e=>e.textContent==='检测并测试'&&!e.disabled)`);
+    await evaluate(`[...document.querySelectorAll('.collection-python-dialog button')].find(e=>e.textContent==='检测并测试').click()`);
+    await wait(`!!document.querySelector('.collection-python-tools [role=status]')`);
+    await click('[aria-label="关闭 Python 环境"]');await wait(`!document.querySelector('.collection-python-dialog')`);
+    pass('closing the Python dialog cancels a pending probe and waits for release');
+    await click('[aria-label="Python 环境"]');await wait(`document.querySelector('[aria-label="集合环境状态"]')?.textContent.includes('已就绪')`);await click('[aria-label="关闭 Python 环境"]');await wait(`!document.querySelector('.collection-python-dialog')`);
+    pass('the dialog can reopen after cancellation with its ready environment preserved');
+    await configTab('请求体');await choose('[aria-label="请求体类型"]','文件');await click('.collection-body-file .button');await nativeFileDialog('cancel');
+    await wait(`!document.querySelector('.collection-body-file .button').disabled`);await choose('[aria-label="请求体类型"]','无');await evaluate(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);if(!await evaluate(`document.querySelector('.collection-breadcrumb button[aria-label=保存接口配置]').disabled`))await saveConfig();
+    pass('the shared native picker still cancels body selection and returns ownership');
+    console.log(JSON.stringify({passed,failed:0}));
   } else if (process.argv[2] === "capture") {
     await captureFollowing(process.argv[3], process.argv[4]);
   } else if (process.argv[2] === "http") {
@@ -837,7 +932,13 @@ try {
     assert.equal(await evaluate(`!!document.querySelector('.api-collections #bottom-status-bar')`), false);
     console.log(JSON.stringify({ passed, failed: 0, fixture: { rootId: root.id, rootName, requestId: request.id } }));
   }
+} catch (error) {
+  if (process.argv[2] === 'script') {
+    try { console.log(JSON.stringify({diagnostic:await evaluate(`({origin:performance.timeOrigin,changes:window.__p9TabChanges??null,workspace:!!document.querySelector('.api-collections'),alerts:document.querySelectorAll('[role=alertdialog]').length})`),runtimeOrigin})); } catch { /* The native process may already have exited. */ }
+  }
+  throw error;
 } finally {
+  if (process.argv[2] === 'script') await evaluate(`{window.__p9Unsubscribe?.();delete window.__p9Unsubscribe;delete window.__p9TabChanges;}`).catch(()=>undefined);
   for (const value of pending.values()) { clearTimeout(value.timeout); value.reject(new Error("CDP session closed")); }
   pending.clear();
   socket.close();

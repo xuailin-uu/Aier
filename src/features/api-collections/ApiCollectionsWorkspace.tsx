@@ -78,7 +78,7 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
     releaseInFlight.current.add(id); setReleasing(id);
     try {
       const target = currentTabs.current.find(item => item.saved.node.id === id);
-      if (target?.saved.node.kind === "http") await httpRef.current.closeNode(id);
+      if (target) await httpRef.current.closeNode(id);
       await collectionData(commands.releaseApiCollectionSecrets([id]));
       if (!alive.current) return false;
       const index = currentTabs.current.findIndex(item => item.saved.node.id === id);

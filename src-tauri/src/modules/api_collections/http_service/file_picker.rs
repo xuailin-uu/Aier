@@ -1,5 +1,26 @@
 use super::*;
-use crate::modules::api_collections::{body::CollectionBodyFile, files::CollectionFileDialog};
+#[cfg(all(windows, feature = "desktop"))]
+use crate::modules::api_collections::python::CollectionScriptFileAction;
+use crate::modules::api_collections::{
+    body::CollectionBodyFile,
+    files::CollectionFileDialog,
+    python::{CollectionScriptFileRequest, CollectionScriptFileResult},
+};
+#[cfg(all(windows, feature = "desktop"))]
+enum Action {
+    Body,
+    Script(CollectionScriptFileAction, String),
+}
+#[cfg(all(windows, feature = "desktop"))]
+enum Selection {
+    Body(super::super::body::StoredBodyFile),
+    Script(CollectionScriptFileResult),
+}
+#[cfg(all(windows, feature = "desktop"))]
+enum Picked {
+    Body(CollectionBodyFile),
+    Script(CollectionScriptFileResult),
+}
 
 pub(super) struct Picker {
     pub owner: String,
@@ -43,6 +64,52 @@ impl CollectionHttpService {
         owner: String,
         node: String,
     ) -> AppResult<Option<CollectionBodyFile>> {
+        match self.choose_file(owner, node, Action::Body).await? {
+            Some(Picked::Body(file)) => Ok(Some(file)),
+            None => Ok(None),
+            _ => Err(error("file_dialog_failed", "文件选择结果无效")),
+        }
+    }
+    #[cfg(not(all(windows, feature = "desktop")))]
+    pub async fn script_file(
+        &self,
+        _request: CollectionScriptFileRequest,
+    ) -> AppResult<Option<CollectionScriptFileResult>> {
+        Err(error(
+            "file_unavailable",
+            "请在 Windows 桌面应用中导入或导出脚本",
+        ))
+    }
+    #[cfg(all(windows, feature = "desktop"))]
+    pub async fn script_file(
+        &self,
+        request: CollectionScriptFileRequest,
+    ) -> AppResult<Option<CollectionScriptFileResult>> {
+        super::super::python::script_files::validate_code(&request.code)?;
+        if matches!(request.action, CollectionScriptFileAction::Import) && !request.code.is_empty()
+        {
+            return Err(error("invalid_script_file", "导入脚本时不应传入正文"));
+        }
+        match self
+            .choose_file(
+                request.owner_id,
+                request.node_id,
+                Action::Script(request.action, request.code),
+            )
+            .await?
+        {
+            Some(Picked::Script(result)) => Ok(Some(result)),
+            None => Ok(None),
+            _ => Err(error("file_dialog_failed", "脚本文件操作结果无效")),
+        }
+    }
+    #[cfg(all(windows, feature = "desktop"))]
+    async fn choose_file(
+        &self,
+        owner: String,
+        node: String,
+        action: Action,
+    ) -> AppResult<Option<Picked>> {
         use tauri::Manager;
         validate_id(&owner)?;
         validate_id(&node)?;
@@ -54,7 +121,9 @@ impl CollectionHttpService {
                 .try_read_owned()
                 .map_err(|_| error("busy", "目录正在变更，请稍后重试"))?;
             let definition = self.inner.repository.get(&node).await?;
-            if definition.node.kind != super::super::domain::CollectionNodeKind::Http {
+            if matches!(action, Action::Body)
+                && definition.node.kind != super::super::domain::CollectionNodeKind::Http
+            {
                 return Err(error(
                     "invalid_operation",
                     "只有 HTTP 接口可以选择请求体文件",
@@ -115,12 +184,15 @@ impl CollectionHttpService {
                     .name("collection-file-dialog".into())
                     .spawn(move || {
                         let _io = native_control.io().bind_current_thread()?;
-                        crate::infrastructure::platform::windows::collection_file_dialog::pick(
-                            parent,
-                            &native_control,
-                        )?
-                        .map(|path| super::super::files::inspect_selected(&path))
-                        .transpose()
+                        match action {
+                            Action::Body => crate::infrastructure::platform::windows::collection_file_dialog::pick(parent, &native_control)?.map(|path| super::super::files::inspect_selected(&path).map(Selection::Body)).transpose(),
+                            Action::Script(action, code) => {
+                                let export = matches!(action, CollectionScriptFileAction::Export);
+                                let selected = crate::infrastructure::platform::windows::collection_file_dialog::script(parent, &native_control, export)?;
+                                if native_control.is_cancelled() { return Ok(None); }
+                                selected.map(|path| super::super::python::script_files::exchange(&path, action, &code, &native_control).map(Selection::Script)).transpose()
+                            }
+                        }
                     })
                     .map_err(|_| error("file_dialog_failed", "无法启动文件选择窗口"))?
                     .join()
@@ -139,7 +211,10 @@ impl CollectionHttpService {
              .and_then(|file| {
                 let state = service.inner.state.lock();
                 if cancel.is_cancelled() || state.owner.as_deref() != Some(&owner) { return Ok(None); }
-                file.map(|file| service.inner.repository.file_grants.stage(&owner, &node, file)).transpose()
+                file.map(|file| match file {
+                    Selection::Body(file) => service.inner.repository.file_grants.stage(&owner, &node, file).map(Picked::Body),
+                    Selection::Script(result) => Ok(Picked::Script(result)),
+                }).transpose()
             });
             service.inner.tasks.remove(&registration.id);
             *service.inner.picker.lock() = None;

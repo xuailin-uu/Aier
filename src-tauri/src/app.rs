@@ -53,6 +53,8 @@ where
 }
 
 pub struct AppState {
+    pub collection_python:
+        crate::modules::api_collections::python::environment::PythonEnvironmentService,
     pub collection_http: crate::modules::api_collections::http_service::CollectionHttpService,
     pub api_collections: crate::infrastructure::api_collection_repository::ApiCollectionRepository,
     pub api_capture: crate::modules::api_capture::CaptureService,
@@ -182,16 +184,24 @@ impl AppState {
                 &persistence,
                 blocking_slots.clone(),
             );
+        let collection_python =
+            crate::modules::api_collections::python::environment::PythonEnvironmentService::new(
+                app_data,
+                tasks.clone(),
+                blocking_slots.clone(),
+            );
         let collection_http =
             crate::modules::api_collections::http_service::CollectionHttpService::new(
                 api_collections.clone(),
                 tasks.clone(),
                 blocking_slots.clone(),
                 Some(api_capture.clone()),
+                Some(collection_python.clone()),
             );
         Ok(Self {
             api_collections,
             collection_http,
+            collection_python,
             api_capture,
             cloud_documents: crate::modules::cloud_documents::service::CloudDocumentService::new(
                 app_data,
@@ -246,6 +256,7 @@ impl AppState {
         }
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
         self.collection_http.shutdown();
+        self.collection_python.shutdown();
         self.api_collections.shutdown();
         self.api_capture.shutdown();
         self.managed_databases.shutdown();
@@ -269,6 +280,7 @@ impl AppState {
         let close_result = (!remaining.is_zero()).then(|| {
             block_on_with_timeout(remaining, async {
                 self.collection_http.wait_for_shutdown().await;
+                self.collection_python.wait_for_shutdown().await;
                 self.api_collections.wait_for_shutdown().await;
                 self.blocking_slots.close();
                 self.api_capture.wait_for_shutdown().await;

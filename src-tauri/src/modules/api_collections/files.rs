@@ -1,4 +1,4 @@
-#[cfg(any(windows, test))]
+#[cfg(any(all(windows, feature = "desktop"), test))]
 use super::domain::validate_id;
 use super::{
     body::{CollectionBodyFile, StoredBodyFile},
@@ -50,7 +50,7 @@ impl CollectionFileDialog {
             self.inner.thread.load(std::sync::atomic::Ordering::Acquire),
         );
     }
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(all(windows, any(test, feature = "desktop")))]
     pub(crate) fn is_cancelled(&self) -> bool {
         self.inner.io.is_cancelled()
     }

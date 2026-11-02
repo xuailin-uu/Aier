@@ -222,3 +222,56 @@ mod platform {
 }
 
 pub use platform::ProcessJob;
+
+/// Resume the initial thread only after a CREATE_SUSPENDED child has joined
+/// its private Job. This avoids an unprotected process-tree creation window.
+/// Call on the application's bounded blocking pool; never with an arbitrary PID.
+#[cfg(windows)]
+pub(crate) fn resume_suspended_child(process_id: u32) -> AppResult<()> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows::Win32::{
+        Foundation::HANDLE,
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                Thread32Next,
+            },
+            Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+        },
+    };
+    let failure = || AppErrorDto::new("process.resume_failed", "无法启动受控子进程");
+    // SAFETY: the returned snapshot is exclusively owned and closed once.
+    let snapshot =
+        unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }.map_err(|_| failure())?;
+    let _snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot.0) };
+    let mut entry = THREADENTRY32 {
+        dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let mut found = None;
+    // No retry loop: a freshly suspended process has a single initial thread.
+    // If instrumentation adds more, fail closed rather than resuming an unknown one.
+    let mut valid = unsafe { Thread32First(snapshot, &mut entry) }.is_ok();
+    let mut examined = 0;
+    while valid {
+        examined += 1;
+        if examined > 65_536 {
+            return Err(failure());
+        }
+        if entry.th32OwnerProcessID == process_id && found.replace(entry.th32ThreadID).is_some() {
+            return Err(failure());
+        }
+        // SAFETY: snapshot remains live and entry has the documented size.
+        valid = unsafe { Thread32Next(snapshot, &mut entry) }.is_ok();
+    }
+    let thread_id = found.ok_or_else(failure)?;
+    // SAFETY: the PID belongs to a held Child; no user code has run. Open only
+    // suspension rights and hold the returned thread handle through this call.
+    let thread =
+        unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, thread_id) }.map_err(|_| failure())?;
+    let _thread = unsafe { OwnedHandle::from_raw_handle(thread.0) };
+    if unsafe { ResumeThread(HANDLE(thread.0)) } == u32::MAX {
+        return Err(failure());
+    }
+    Ok(())
+}

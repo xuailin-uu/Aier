@@ -6,6 +6,23 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	mutateApiCaptures: (request: CaptureMutationRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("mutate_api_captures", { request })),
+	discoverApiCollectionPython: (ownerId: string, nodeId: string, refresh: boolean) => typedError<CollectionPythonDiscovery, AppErrorDto>(__TAURI_INVOKE("discover_api_collection_python", { ownerId, nodeId, refresh })),
+	getApiCollectionPython: (ownerId: string, nodeId: string) => typedError<{
+	collectionId: string,
+	candidateId: string | null,
+	pythonVersion: string,
+	uvVersion: string,
+	bytes: number,
+	ready: boolean,
+	revision: number,
+} | null, AppErrorDto>(__TAURI_INVOKE("get_api_collection_python", { ownerId, nodeId })),
+	prepareApiCollectionPython: (request: PrepareCollectionPythonRequest) => typedError<CollectionPythonEnvironment, AppErrorDto>(__TAURI_INVOKE("prepare_api_collection_python", { request })),
+	clearApiCollectionPython: (ownerId: string, nodeId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("clear_api_collection_python", { ownerId, nodeId })),
+	cancelApiCollectionPython: (ownerId: string, nodeId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_api_collection_python", { ownerId, nodeId })),
+	editApiCollectionScriptFile: (request: CollectionScriptFileRequest) => typedError<{
+	code: string | null,
+	exported: boolean,
+} | null, AppErrorDto>(__TAURI_INVOKE("edit_api_collection_script_file", { request })),
 	createApiCollectionNode: (request: CreateCollectionNodeRequest) => typedError<CollectionNode, AppErrorDto>(__TAURI_INVOKE("create_api_collection_node", { request })),
 	getApiCollectionDefinition: (nodeId: string) => typedError<CollectionDefinition, AppErrorDto>(__TAURI_INVOKE("get_api_collection_definition", { nodeId })),
 	listApiCollectionNodes: (request: ListCollectionNodesRequest) => typedError<CollectionNodePage, AppErrorDto>(__TAURI_INVOKE("list_api_collection_nodes", { request })),
@@ -1245,6 +1262,31 @@ export type CollectionPlacement = "before" | "after" | "inside";
 
 export type CollectionProtocol = "auto" | "http11" | "http2" | "http3";
 
+export type CollectionPythonCandidate = {
+	id: string,
+	path: string,
+	version: string | null,
+	architecture: string | null,
+	usable: boolean,
+	problem: AppErrorDto | null,
+};
+
+export type CollectionPythonDiscovery = {
+	candidates: CollectionPythonCandidate[],
+	uv: CollectionUvStatus,
+	cached: boolean,
+};
+
+export type CollectionPythonEnvironment = {
+	collectionId: string,
+	candidateId: string | null,
+	pythonVersion: string,
+	uvVersion: string,
+	bytes: number,
+	ready: boolean,
+	revision: number,
+};
+
 export type CollectionRequestBody = {
 	kind: CollectionBodyKind,
 	text: CollectionBodyText,
@@ -1268,6 +1310,20 @@ export type CollectionScript = {
 	code: string,
 };
 
+export type CollectionScriptFileAction = "import" | "export";
+
+export type CollectionScriptFileRequest = {
+	ownerId: string,
+	nodeId: string,
+	action: CollectionScriptFileAction,
+	code: string,
+};
+
+export type CollectionScriptFileResult = {
+	code: string | null,
+	exported: boolean,
+};
+
 export type CollectionSearchPage = {
 	items: CollectionNodePath[],
 	nextCursor: string | null,
@@ -1279,6 +1335,13 @@ export type CollectionSecretPurpose = { type: "authorization"; kind: CollectionA
 export type CollectionUrlSuggestion = {
 	url: string,
 	lastUsedAt: string,
+};
+
+export type CollectionUvStatus = {
+	path: string | null,
+	version: string | null,
+	usable: boolean,
+	problem: AppErrorDto | null,
 };
 
 export type CommandBlock = {
@@ -3048,6 +3111,13 @@ export type PortProcessSummary = {
 };
 
 export type PostgreSqlSslMode = "disable" | "prefer" | "require" | "verifyFull";
+
+export type PrepareCollectionPythonRequest = {
+	ownerId: string,
+	nodeId: string,
+	candidateId: string,
+	rebuild: boolean,
+};
 
 export type PrepareMcpPluginInstallRequest = {
 	ownerId: string,
