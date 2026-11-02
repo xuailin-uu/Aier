@@ -40,6 +40,20 @@ pub struct CollectionHistoryPage {
     pub total: u32,
     pub next_offset: Option<u32>,
 }
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionRequestHistoryEntry {
+    pub collection_id: String,
+    pub entry: CollectionHistoryEntry,
+    pub url: String,
+}
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionRequestHistoryPage {
+    pub items: Vec<CollectionRequestHistoryEntry>,
+    pub total: u32,
+    pub next_offset: Option<u32>,
+}
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CollectionHistoryDetail {

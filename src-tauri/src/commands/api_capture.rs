@@ -1,5 +1,44 @@
+use crate::modules::api_capture::history::*;
 use crate::{app::AppState, error::AppResult, modules::api_capture::domain::*};
 use tauri::{State, ipc::Channel};
+#[tauri::command]
+#[specta::specta]
+pub async fn list_capture_history(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<CaptureHistoryEntry>> {
+    state.api_capture.history.list().await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn get_capture_history(
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<CaptureHistorySession> {
+    state.api_capture.history.detail(id).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn mutate_capture_history(
+    state: State<'_, AppState>,
+    mutation: CaptureHistoryMutation,
+) -> AppResult<()> {
+    state.api_capture.history.mutate(mutation).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn get_capture_history_settings(
+    state: State<'_, AppState>,
+) -> AppResult<CaptureHistorySettings> {
+    state.api_capture.history.settings().await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn save_capture_history_settings(
+    state: State<'_, AppState>,
+    settings: CaptureHistorySettings,
+) -> AppResult<CaptureHistorySettings> {
+    state.api_capture.history.save_settings(settings).await
+}
 #[tauri::command]
 #[specta::specta]
 pub async fn subscribe_api_capture(

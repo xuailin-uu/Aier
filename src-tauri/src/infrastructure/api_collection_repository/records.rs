@@ -3,6 +3,68 @@ use crate::modules::api_collections::history::*;
 use serde::{Serialize, de::DeserializeOwned};
 
 impl ApiCollectionRepository {
+    pub async fn all_history_page(
+        &self,
+        offset: u32,
+        limit: u16,
+    ) -> AppResult<CollectionRequestHistoryPage> {
+        let _operation = self.admit()?;
+        if limit == 0 || limit > 50 || offset > MAX_HISTORY_ENTRIES {
+            return Err(error("invalid_page", "历史分页范围无效"));
+        }
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM api_collection_history")
+            .fetch_one(self.pool()?)
+            .await
+            .map_err(storage)?;
+        let rows = sqlx::query("SELECT id,collection_id,node_id,node_name,method,target,state,status,started_at,duration_ms,received_bytes,protected_payload FROM api_collection_history ORDER BY started_at DESC,id DESC LIMIT ? OFFSET ?")
+            .bind(i64::from(limit)).bind(i64::from(offset)).fetch_all(self.pool()?).await.map_err(storage)?;
+        let mut items = Vec::with_capacity(rows.len());
+        for row in rows {
+            let payload: StoredHistory = self
+                .unprotect_record(
+                    row.try_get("protected_payload").map_err(storage)?,
+                    MAX_HISTORY_RECORD_BYTES,
+                )
+                .await?;
+            if payload.schema_version != 1 {
+                return Err(error("invalid_data", "历史记录版本无效"));
+            }
+            items.push(CollectionRequestHistoryEntry {
+                collection_id: row.try_get("collection_id").map_err(storage)?,
+                entry: history_entry(&row)?,
+                url: payload.public_request_url,
+            });
+        }
+        let end = offset + items.len() as u32;
+        Ok(CollectionRequestHistoryPage {
+            items,
+            total: total as u32,
+            next_offset: (end < total as u32).then_some(end),
+        })
+    }
+    pub async fn delete_history(&self, ids: Vec<String>) -> AppResult<()> {
+        let _operation = self.admit()?;
+        if ids.is_empty() || ids.len() > 50 {
+            return Err(error("invalid_selection", "请选择 1–50 条历史记录"));
+        }
+        for id in &ids {
+            validate_id(id)?;
+        }
+        let _mutation = self
+            .mutations
+            .try_lock()
+            .map_err(|_| error("busy", "历史记录正在更新").retryable())?;
+        let mut tx = self.pool()?.begin().await.map_err(storage)?;
+        for id in ids {
+            sqlx::query("DELETE FROM api_collection_history WHERE id=?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
+        }
+        tx.commit().await.map_err(storage)?;
+        Ok(())
+    }
     pub(super) async fn protect_record<T: Serialize + Send + 'static>(
         &self,
         value: T,

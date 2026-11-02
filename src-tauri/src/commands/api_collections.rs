@@ -194,6 +194,23 @@ pub async fn list_api_collection_history(
 }
 #[tauri::command]
 #[specta::specta]
+pub async fn list_api_collection_request_history(
+    state: State<'_, AppState>,
+    offset: u32,
+    limit: u16,
+) -> AppResult<crate::modules::api_collections::history::CollectionRequestHistoryPage> {
+    state.api_collections.all_history_page(offset, limit).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_api_collection_history(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> AppResult<()> {
+    state.api_collections.delete_history(ids).await
+}
+#[tauri::command]
+#[specta::specta]
 pub async fn get_api_collection_history(
     state: State<'_, AppState>,
     collection_id: String,

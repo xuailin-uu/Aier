@@ -1,4 +1,8 @@
 :root {
+  --api-history-method-foreground: var(--decorative-amber);
+  --api-history-tab-height: var(--collection-tab-height);
+  --api-history-search-width: 26rem;
+  --capture-history-retention-width: 10rem;
   --collection-row-height: 28px;
   --collection-search-row-height: 44px;
   --collection-grid-row-height: 36px;

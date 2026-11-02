@@ -1,5 +1,6 @@
 pub mod ai_repository;
 pub mod api_collection_repository;
+pub mod capture_history_repository;
 pub mod cloud_document_files;
 pub mod cloud_document_repository;
 pub(crate) mod cloud_document_transfer;

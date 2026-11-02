@@ -282,8 +282,8 @@ impl AppState {
                 self.collection_http.wait_for_shutdown().await;
                 self.collection_python.wait_for_shutdown().await;
                 self.api_collections.wait_for_shutdown().await;
-                self.blocking_slots.close();
                 self.api_capture.wait_for_shutdown().await;
+                self.blocking_slots.close();
                 self.mcp_market.wait_for_shutdown().await;
                 self.mcp_plugins.wait_for_shutdown().await;
                 self.port_processes.wait_for_shutdown().await;

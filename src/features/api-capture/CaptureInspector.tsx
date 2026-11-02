@@ -65,16 +65,17 @@ function InspectorPanel({ record, response = false, actions }: { record: Capture
     </Tabs.Content>)}
   </Tabs.Root>;
 }
-export function CaptureInspector({ id, container, onClose, onFavorite }: { id: number | null; container: HTMLElement | null; onClose: () => void; onFavorite: (id: number, favorite: boolean) => void }) {
+export function CaptureInspector({ id, container, onClose, onFavorite, archivedRecord }: { archivedRecord?: CaptureRecord; id: number | null; container: HTMLElement | null; onClose: () => void; onFavorite: (id: number, favorite: boolean) => void }) {
   const outsidePointer = useRef(false);
   const previousFocus = useRef<HTMLElement | null>(null);
-  const detail = useQuery({ queryKey: ["api-capture", "detail", id], queryFn: () => captureData(commands.getApiCapture(id!)), enabled: id !== null, gcTime: 0, retry: false });
+  const detail = useQuery({ queryKey: ["api-capture", "detail", id], queryFn: () => captureData(commands.getApiCapture(id!)), enabled: id !== null && !archivedRecord, gcTime: 0, retry: false });
+  const record = archivedRecord ?? detail.data;
   return <Dialog.Root open={id !== null} onOpenChange={open => { if (!open) onClose(); }} modal={false}><Dialog.Portal container={container}><Dialog.Content className="capture-inspector split-pane-page" onEscapeKeyDown={event => { if (event.target instanceof Element && event.target.closest(".capture-panel-search")) event.preventDefault(); }} onOpenAutoFocus={() => { outsidePointer.current = false; previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }} onCloseAutoFocus={event => { event.preventDefault(); if (!outsidePointer.current && previousFocus.current?.isConnected) previousFocus.current.focus(); }} onInteractOutside={event => {
     if (event.detail.originalEvent.type === "pointerdown") outsidePointer.current = true;
     else event.preventDefault();
   }} aria-describedby="capture-detail-description">
     <Dialog.Title className="sr-only">捕获详情 #{id}</Dialog.Title><Dialog.Description id="capture-detail-description" className="sr-only">请求与响应数据，按 Escape 关闭，点击抽屉外区域收起。</Dialog.Description>
-    {detail.data ? <><InspectorPanel record={detail.data} actions={<><button type="button" className="icon-button capture-favorite" aria-label={detail.data.summary.favorite ? "取消收藏" : "收藏当前捕获"} aria-pressed={detail.data.summary.favorite} onClick={() => { if (detail.data) onFavorite(detail.data.summary.id, !detail.data.summary.favorite); }}><Star size={16} /></button><Dialog.Close className="icon-button" aria-label="关闭捕获详情"><X size={18} /></Dialog.Close></>} /><InspectorPanel record={detail.data} response /></> : <><div className="capture-inspector__loading-actions"><Dialog.Close className="icon-button" aria-label="关闭捕获详情"><X size={18} /></Dialog.Close></div><div className="capture-empty">{detail.error ? captureError(detail.error) : "正在加载捕获详情…"}</div></>}
+    {record ? <><InspectorPanel record={record} actions={<>{!archivedRecord && <button type="button" className="icon-button capture-favorite" aria-label={record.summary.favorite ? "取消收藏" : "收藏当前捕获"} aria-pressed={record.summary.favorite} onClick={() => { if (record) onFavorite(record.summary.id, !record.summary.favorite); }}><Star size={16} /></button>}<Dialog.Close className="icon-button" aria-label="关闭捕获详情"><X size={18} /></Dialog.Close></>} /><InspectorPanel record={record} response /></> : <><div className="capture-inspector__loading-actions"><Dialog.Close className="icon-button" aria-label="关闭捕获详情"><X size={18} /></Dialog.Close></div><div className="capture-empty">{detail.error ? captureError(detail.error) : "正在加载捕获详情…"}</div></>}
 
   </Dialog.Content></Dialog.Portal></Dialog.Root>;
 }

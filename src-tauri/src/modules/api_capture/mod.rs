@@ -3,6 +3,7 @@ mod certificate;
 pub(crate) mod collections;
 mod connection;
 pub mod domain;
+pub mod history;
 mod proxy;
 mod store;
 pub(crate) mod system_proxy;
@@ -58,6 +59,7 @@ struct Subscriber {
 }
 #[derive(Clone)]
 pub struct CaptureService {
+    pub history: crate::infrastructure::capture_history_repository::CaptureHistoryRepository,
     inner: Arc<Inner>,
     running: Arc<AsyncMutex<Option<Running>>>,
     subscriber: Arc<AsyncMutex<Option<Subscriber>>>,
@@ -75,6 +77,11 @@ fn error(code: &str, message: &str) -> AppErrorDto {
 impl CaptureService {
     pub fn new(path: &Path, tasks: TaskRegistry, blocking: Arc<Semaphore>) -> Self {
         Self {
+            history:
+                crate::infrastructure::capture_history_repository::CaptureHistoryRepository::new(
+                    path,
+                    blocking.clone(),
+                ),
             inner: Arc::new(Inner {
                 store: Mutex::new(CaptureStore::default()),
                 changed: Notify::new(),
@@ -344,6 +351,10 @@ impl CaptureService {
             cancel: cancel.clone(),
             system_proxy: request.system_proxy,
         };
+        let history = self.history.clone();
+        let history_started = chrono::Utc::now().to_rfc3339();
+        let history_name = format!("捕获 {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+        let history_id = uuid::Uuid::new_v4().to_string();
         let handle = tokio::spawn(async move {
             let outcome = std::panic::AssertUnwindSafe(proxy::run(
                 listener,
@@ -372,6 +383,32 @@ impl CaptureService {
             };
             let result = restored
                 .and_then(|()| outcome.map_err(|_| error("worker_failed", "捕获服务异常停止")));
+            let snapshot_inner = inner.clone();
+            let archived = history
+                .append_with(move || {
+                    let records = snapshot_inner
+                        .store
+                        .lock()
+                        .records
+                        .iter()
+                        .filter_map(|r| {
+                            let record = r.lock();
+                            (record.data.summary.started_at >= history_started)
+                                .then(|| record.snapshot())
+                        })
+                        .collect::<Vec<_>>();
+                    history::CaptureHistorySession {
+                        entry: history::CaptureHistoryEntry {
+                            id: history_id,
+                            name: history_name,
+                            started_at: history_started,
+                            count: records.len() as u32,
+                        },
+                        records,
+                    }
+                })
+                .await;
+            let result = result.and(archived);
             let mut store = inner.store.lock();
             store.status.running = false;
             store.status.system_proxy = false;
@@ -488,6 +525,7 @@ impl CaptureService {
     }
     pub fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);
+        self.history.shutdown();
         self.inner.shutdown.cancel();
     }
     pub async fn wait_for_shutdown(&self) {
@@ -500,5 +538,6 @@ impl CaptureService {
             let _ = s.task.await;
             self.tasks.remove(&s.task_id);
         }
+        self.history.wait().await;
     }
 }

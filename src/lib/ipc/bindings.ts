@@ -5,6 +5,13 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	listCaptureHistory: () => typedError<CaptureHistoryEntry[], AppErrorDto>(__TAURI_INVOKE("list_capture_history")),
+	getCaptureHistory: (id: string) => typedError<CaptureHistorySession, AppErrorDto>(__TAURI_INVOKE("get_capture_history", { id })),
+	mutateCaptureHistory: (mutation: CaptureHistoryMutation) => typedError<null, AppErrorDto>(__TAURI_INVOKE("mutate_capture_history", { mutation })),
+	getCaptureHistorySettings: () => typedError<CaptureHistorySettings, AppErrorDto>(__TAURI_INVOKE("get_capture_history_settings")),
+	saveCaptureHistorySettings: (settings: CaptureHistorySettings) => typedError<CaptureHistorySettings, AppErrorDto>(__TAURI_INVOKE("save_capture_history_settings", { settings })),
+	listApiCollectionRequestHistory: (offset: number, limit: number) => typedError<CollectionRequestHistoryPage, AppErrorDto>(__TAURI_INVOKE("list_api_collection_request_history", { offset, limit })),
+	deleteApiCollectionHistory: (ids: string[]) => typedError<null, AppErrorDto>(__TAURI_INVOKE("delete_api_collection_history", { ids })),
 	mutateApiCaptures: (request: CaptureMutationRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("mutate_api_captures", { request })),
 	discoverApiCollectionPython: (ownerId: string, nodeId: string, refresh: boolean) => typedError<CollectionPythonDiscovery, AppErrorDto>(__TAURI_INVOKE("discover_api_collection_python", { ownerId, nodeId, refresh })),
 	getApiCollectionPython: (ownerId: string, nodeId: string) => typedError<{
@@ -817,6 +824,24 @@ export type CaptureHeader = {
 
 export type CaptureHighlight = "none" | "red" | "orange" | "yellow" | "green" | "blue" | "purple";
 
+export type CaptureHistoryEntry = {
+	id: string,
+	name: string,
+	startedAt: string,
+	count: number,
+};
+
+export type CaptureHistoryMutation = { kind: "rename"; id: string; name: string } | { kind: "delete"; ids: string[] };
+
+export type CaptureHistorySession = {
+	entry: CaptureHistoryEntry,
+	records: CaptureRecord[],
+};
+
+export type CaptureHistorySettings = {
+	retentionDays: number,
+};
+
 export type CaptureListenRequest = {
 	ip: string,
 	port: number,
@@ -1306,6 +1331,18 @@ export type CollectionRequestBody = {
 	text: CollectionBodyText,
 	formData: CollectionKeyValue[],
 	file: CollectionBodyFile | null,
+};
+
+export type CollectionRequestHistoryEntry = {
+	collectionId: string,
+	entry: CollectionHistoryEntry,
+	url: string,
+};
+
+export type CollectionRequestHistoryPage = {
+	items: CollectionRequestHistoryEntry[],
+	total: number,
+	nextOffset: number | null,
 };
 
 export type CollectionRequestSettings = {

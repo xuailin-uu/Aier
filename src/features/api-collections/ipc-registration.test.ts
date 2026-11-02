@@ -6,7 +6,7 @@ describe("collection native IPC registration", () => {
     const bindings = readFileSync(new URL("../../lib/ipc/bindings.ts", import.meta.url), "utf8");
     const manifest = readFileSync(new URL("../../../src-tauri/build.rs", import.meta.url), "utf8");
     const permissions = readFileSync(new URL("../../../src-tauri/permissions/default.toml", import.meta.url), "utf8");
-    const invoked = [...bindings.matchAll(/__TAURI_INVOKE\("([a-z_]+)"/g)].map(match => match[1]!).filter(name => name.includes("api_collection_"));
+    const invoked = [...bindings.matchAll(/__TAURI_INVOKE\("([a-z_]+)"/g)].map(match => match[1]!).filter(name => name.includes("api_collection_") || /^(get|list|save|mutate)_capture_history/.test(name));
     const declared = new Set([...manifest.matchAll(/"([a-z_]+)"/g)].map(match => match[1]));
     expect(invoked.length).toBeGreaterThan(0);
     expect(invoked.filter(name => !declared.has(name))).toEqual([]);

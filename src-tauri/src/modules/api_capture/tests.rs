@@ -403,6 +403,63 @@ async fn disconnect_waits_for_port_release_and_start_is_exclusive() {
 }
 
 #[tokio::test]
+async fn stopping_and_disconnecting_archive_separate_sessions_without_duplicate_requests() {
+    let directory = tempfile::tempdir().unwrap();
+    let blocking = Arc::new(Semaphore::new(4));
+    let mut service =
+        CaptureService::new(directory.path(), TaskRegistry::default(), blocking.clone());
+    service.history =
+        crate::infrastructure::capture_history_repository::CaptureHistoryRepository::for_test(
+            directory.path(),
+            blocking.clone(),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    for index in 0..2 {
+        let owner = service.subscribe(Channel::new(|_| Ok(()))).await.unwrap();
+        service
+            .start(CaptureListenRequest {
+                ip: "127.0.0.1".into(),
+                port: address.port(),
+                system_proxy: false,
+            })
+            .await
+            .unwrap();
+        let record = serde_json::from_value(serde_json::json!({
+            "summary":{"collectionSource":null,"id":0,"method":"GET","url":format!("http://127.0.0.1/session/{index}"),"protocol":"HTTP/1.1","status":200,"state":"completed","serverAddress":"127.0.0.1:80","application":null,"durationMs":1,"size":2,"contentType":"text/plain","startedAt":chrono::Utc::now().to_rfc3339(),"favorite":false,"highlight":"none"},
+            "requestProtocol":"HTTP/1.1","requestHeaders":[],"responseHeaders":[],"requestBody":"","responseBody":"ok","requestTruncated":false,"responseTruncated":false,"requestBinary":false,"responseBinary":false,"error":null
+        })).unwrap();
+        service.inner.store.lock().insert(record);
+        if index == 0 {
+            service.stop().await.unwrap();
+        }
+        service.disconnect(&owner).await;
+        assert!(!service.status().running);
+        assert!(TcpListener::bind(address).await.is_ok());
+        assert_eq!(service.history.list().await.unwrap().len(), index + 1);
+    }
+    service.stop().await.unwrap();
+    let entries = service.history.list().await.unwrap();
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        assert_eq!(
+            service
+                .history
+                .detail(entry.id)
+                .await
+                .unwrap()
+                .records
+                .len(),
+            1
+        );
+    }
+    service.shutdown();
+    service.wait_for_shutdown().await;
+    assert_eq!(blocking.available_permits(), 4);
+}
+
+#[tokio::test]
 async fn websocket_upgrade_remains_a_bidirectional_stream() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream = listener.local_addr().unwrap();

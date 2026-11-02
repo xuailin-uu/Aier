@@ -57,6 +57,59 @@ fn record() -> (CollectionHistoryEntry, StoredHistory) {
     )
 }
 #[tokio::test]
+async fn global_request_history_lists_safe_urls_and_deletes_only_selected_ids() {
+    let (_dir, db, repo, root) = fixture().await;
+    let second_root = repo
+        .create(CreateCollectionNodeRequest {
+            id: uuid::Uuid::new_v4().to_string(),
+            parent_id: None,
+            kind: CollectionNodeKind::Collection,
+            name: "第二个集合".into(),
+        })
+        .await
+        .unwrap();
+    let (first, payload) = record();
+    let id = first.id.clone();
+    repo.append_history(&root.id, first, payload).await.unwrap();
+    let (second, payload) = record();
+    let other = second.id.clone();
+    repo.append_history(&second_root.id, second, payload)
+        .await
+        .unwrap();
+    let page = repo.all_history_page(0, 1).await.unwrap();
+    assert_eq!(page.total, 2);
+    assert_eq!(page.next_offset, Some(1));
+    assert!(page.items[0].url.contains("redacted"));
+    assert!(!page.items[0].url.contains("private"));
+    let page2 = repo.all_history_page(1, 1).await.unwrap();
+    assert_ne!(page.items[0].entry.id, page2.items[0].entry.id);
+    assert!(repo.all_history_page(0, 51).await.is_err());
+    assert!(
+        repo.all_history_page(MAX_HISTORY_ENTRIES + 1, 25)
+            .await
+            .is_err()
+    );
+    assert!(
+        repo.delete_history(vec![id.clone(), "bad".into()])
+            .await
+            .is_err()
+    );
+    assert_eq!(repo.all_history_page(0, 25).await.unwrap().total, 2);
+    repo.delete_history(vec![id.clone()]).await.unwrap();
+    assert!(repo.history_detail(root.id, id.clone()).await.is_err());
+    assert_eq!(
+        repo.history_detail(second_root.id, other)
+            .await
+            .unwrap()
+            .entry
+            .name,
+        "请求"
+    );
+    repo.delete_history(vec![id]).await.unwrap(); // repeat delete is idempotent
+    assert_eq!(repo.all_history_page(0, 25).await.unwrap().total, 1);
+    db.close().await;
+}
+#[tokio::test]
 async fn history_protects_details_scopes_pages_and_safe_hints() {
     let (_dir, db, repo, root) = fixture().await;
     let (entry, payload) = record();

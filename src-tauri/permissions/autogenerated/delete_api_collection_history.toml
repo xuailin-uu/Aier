@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-api-collection-history"
+description = "Enables the delete_api_collection_history command without any pre-configured scope."
+commands.allow = ["delete_api_collection_history"]
+
+[[permission]]
+identifier = "deny-delete-api-collection-history"
+description = "Denies the delete_api_collection_history command without any pre-configured scope."
+commands.deny = ["delete_api_collection_history"]

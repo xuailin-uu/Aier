@@ -28,14 +28,14 @@ pub struct CaptureNotice {
     pub sequence: u32,
     pub status: CaptureStatus,
 }
-#[derive(Clone, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CaptureHeader {
     pub name: String,
     pub value: String,
 }
-#[derive(Clone, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CaptureSummary {
     pub collection_source: Option<CollectionCaptureSource>,
     pub id: u32,
@@ -53,8 +53,8 @@ pub struct CaptureSummary {
     pub favorite: bool,
     pub highlight: CaptureHighlight,
 }
-#[derive(Clone, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CaptureRecord {
     pub summary: CaptureSummary,
     pub request_protocol: String,
@@ -116,8 +116,8 @@ pub struct CaptureReplayOptions {
 }
 
 /// Only the backend can attach a source, through the registered local socket.
-#[derive(Debug, Clone, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CollectionCaptureSource {
     pub execution_id: String,
     pub node_id: String,

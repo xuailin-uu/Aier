@@ -42,25 +42,28 @@ use commands::ai_chat::{
 };
 use commands::api_capture::{
     acknowledge_api_capture, clear_api_capture, disconnect_api_capture, export_api_capture_curl,
-    favorite_api_capture, get_api_capture, get_capture_certificate, list_api_captures,
-    mutate_api_captures, open_api_capture_browser, pause_api_capture, replay_api_captures,
-    start_api_capture, stop_api_capture, subscribe_api_capture, trust_capture_certificate,
+    favorite_api_capture, get_api_capture, get_capture_certificate, get_capture_history,
+    get_capture_history_settings, list_api_captures, list_capture_history, mutate_api_captures,
+    mutate_capture_history, open_api_capture_browser, pause_api_capture, replay_api_captures,
+    save_capture_history_settings, start_api_capture, stop_api_capture, subscribe_api_capture,
+    trust_capture_certificate,
 };
 use commands::api_collections::{
     acknowledge_api_collection_requests, cancel_api_collection_python,
     clear_api_collection_cookies, clear_api_collection_python, close_api_collection_request,
-    create_api_collection_node, disconnect_api_collection_requests,
+    create_api_collection_node, delete_api_collection_history, disconnect_api_collection_requests,
     disconnect_api_collection_websocket, discover_api_collection_python,
     edit_api_collection_script_file, get_api_collection_definition, get_api_collection_history,
     get_api_collection_paths, get_api_collection_python, get_api_collection_response,
     get_api_collection_ws_content, get_api_collection_ws_handshake, list_api_collection_history,
-    list_api_collection_nodes, list_api_collection_url_suggestions,
-    list_api_collection_ws_messages, mutate_api_collection_navigation,
-    pick_api_collection_body_file, pick_api_collection_ws_file, prepare_api_collection_python,
-    preview_api_collection_configuration, preview_api_collection_deletion,
-    release_api_collection_secrets, save_api_collection_definition, search_api_collection_nodes,
-    send_api_collection_websocket, stage_api_collection_secret, start_api_collection_request,
-    start_api_collection_websocket, stop_api_collection_request, subscribe_api_collection_requests,
+    list_api_collection_nodes, list_api_collection_request_history,
+    list_api_collection_url_suggestions, list_api_collection_ws_messages,
+    mutate_api_collection_navigation, pick_api_collection_body_file, pick_api_collection_ws_file,
+    prepare_api_collection_python, preview_api_collection_configuration,
+    preview_api_collection_deletion, release_api_collection_secrets,
+    save_api_collection_definition, search_api_collection_nodes, send_api_collection_websocket,
+    stage_api_collection_secret, start_api_collection_request, start_api_collection_websocket,
+    stop_api_collection_request, subscribe_api_collection_requests,
 };
 use commands::app_lifecycle::{
     register_window_close_guard, release_window_close_guard, request_application_close,
@@ -196,6 +199,13 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             CloudDocumentsAutoSynced
         ])
         .commands(collect_commands![
+            list_capture_history,
+            get_capture_history,
+            mutate_capture_history,
+            get_capture_history_settings,
+            save_capture_history_settings,
+            list_api_collection_request_history,
+            delete_api_collection_history,
             mutate_api_captures,
             discover_api_collection_python,
             get_api_collection_python,
