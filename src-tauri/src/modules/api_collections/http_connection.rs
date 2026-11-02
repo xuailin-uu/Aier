@@ -20,7 +20,7 @@ use tokio::{
     net::TcpStream,
 };
 
-trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
+pub(super) trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
 
 #[derive(Clone, Copy)]
@@ -61,7 +61,7 @@ pub(super) async fn resolve(
     }
     Ok((host, addresses))
 }
-async fn connect(
+pub(super) async fn connect(
     url: &reqwest::Url,
     context: &Arc<RunContext>,
     mut options: Options,

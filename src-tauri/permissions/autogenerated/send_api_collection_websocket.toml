@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-send-api-collection-websocket"
+description = "Enables the send_api_collection_websocket command without any pre-configured scope."
+commands.allow = ["send_api_collection_websocket"]
+
+[[permission]]
+identifier = "deny-send-api-collection-websocket"
+description = "Denies the send_api_collection_websocket command without any pre-configured scope."
+commands.deny = ["send_api_collection_websocket"]

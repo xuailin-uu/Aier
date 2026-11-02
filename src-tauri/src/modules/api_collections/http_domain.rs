@@ -69,6 +69,7 @@ pub struct CollectionHttpNotice {
     pub session_id: String,
     pub sequence: u32,
     pub executions: Vec<CollectionHttpExecution>,
+    pub websockets: Vec<super::websocket::CollectionWsSession>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

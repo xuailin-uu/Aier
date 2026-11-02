@@ -37,8 +37,10 @@ mod file_picker;
 mod python;
 #[cfg(test)]
 mod tests;
+mod websocket;
 
 pub(super) struct RunContext {
+    pub(super) websocket: bool,
     pub cancel: CancellationToken,
     pub cleanup: CancellationToken,
     pub started: Instant,
@@ -196,6 +198,8 @@ struct Inner {
     tasks: TaskRegistry,
     blocking: Arc<Semaphore>,
     state: Mutex<HttpState>,
+    websockets: Mutex<websocket::State>,
+    ws_slots: Arc<Semaphore>,
     subscriber: AsyncMutex<Option<Subscriber>>,
     changed: Notify,
     admission: Mutex<()>,
@@ -233,6 +237,8 @@ impl CollectionHttpService {
                 tasks,
                 blocking,
                 state: Mutex::new(HttpState::default()),
+                websockets: Mutex::default(),
+                ws_slots: Arc::new(Semaphore::new(super::websocket::MAX_WS_SESSIONS)),
                 subscriber: AsyncMutex::new(None),
                 changed: Notify::new(),
                 admission: Mutex::new(()),
@@ -293,7 +299,7 @@ impl CollectionHttpService {
             loop {
                 if cancelled.is_cancelled()||service.inner.closed.is_cancelled(){break;}
                 let Some(next)=sequence.checked_add(1)else{break;};sequence=next;
-                let notice=CollectionHttpNotice{session_id:owner.clone(),sequence,executions:service.inner.state.lock().metadata()};
+                let notice=CollectionHttpNotice{session_id:owner.clone(),sequence,executions:service.inner.state.lock().metadata(),websockets:service.inner.websockets.lock().metadata(&owner)};
                 if serde_json::to_vec(&notice).map_or(true,|bytes|bytes.len()>64*1024)||channel.send(notice).is_err(){break;}
                 let valid=tokio::select!{biased;_ = cancelled.cancelled()=>false,_ = service.inner.closed.cancelled()=>false,result=tokio::time::timeout(service.inner.ack_timeout,received.recv())=>matches!(result,Ok(Some(value))if value==sequence),};
                 if !valid{break;}
@@ -341,6 +347,7 @@ impl CollectionHttpService {
         state.finished.retain(|run| run.owner != owner);
         state.bytes = state.finished.iter().map(|run| run.bytes).sum();
         drop(state);
+        self.inner.websockets.lock().cancel_owner(owner);
         self.cancel_picker_owner(owner);
         if let Some(python) = &self.inner.python {
             python.cancel_owner(owner);
@@ -362,6 +369,7 @@ impl CollectionHttpService {
             .map(|run| run.done.clone())
             .collect();
         let mut done = done;
+        done.extend(self.inner.websockets.lock().owner_done(owner));
         if let Some(picker) = self
             .inner
             .picker
@@ -372,6 +380,7 @@ impl CollectionHttpService {
             done.push(picker.done.clone());
         }
         futures::future::join_all(done.iter().map(CancellationToken::cancelled)).await;
+        self.inner.websockets.lock().release_owner(owner);
     }
     pub async fn disconnect(&self, owner: &str) -> AppResult<()> {
         validate_id(owner)?;
@@ -603,9 +612,27 @@ impl CollectionHttpService {
             },
         );
         let service = self.clone();
+        let context = self.context(request.execution_id.clone(), cancel, false);
+        self.inner.jobs.spawn(async move {
+            service
+                .run(request, context, signature, registration.id, done, slot)
+                .await;
+        });
+        drop(state);
+        self.inner.changed.notify_one();
+        Ok(meta)
+    }
+
+    pub(super) fn context(
+        &self,
+        execution_id: String,
+        cancel: CancellationToken,
+        websocket: bool,
+    ) -> Arc<RunContext> {
         let setup_jobs = TaskTracker::new();
         let auxiliary = super::http_drivers::Drivers::new(setup_jobs.clone());
-        let context = Arc::new(RunContext {
+        Arc::new(RunContext {
+            websocket,
             cancel,
             cleanup: CancellationToken::new(),
             started: Instant::now(),
@@ -625,16 +652,8 @@ impl CollectionHttpService {
             network_started: std::sync::atomic::AtomicBool::new(false),
             warning: Mutex::new(None),
             service: self.clone(),
-            execution_id: request.execution_id.clone(),
-        });
-        self.inner.jobs.spawn(async move {
-            service
-                .run(request, context, signature, registration.id, done, slot)
-                .await;
-        });
-        drop(state);
-        self.inner.changed.notify_one();
-        Ok(meta)
+            execution_id,
+        })
     }
 
     async fn finish_history(
@@ -868,6 +887,7 @@ impl CollectionHttpService {
                 })
                 .collect::<Vec<_>>()
         };
+        done.extend(self.inner.websockets.lock().cancel_nodes(ids));
         if let Some(picker) = self
             .inner
             .picker
@@ -913,6 +933,7 @@ impl CollectionHttpService {
     pub fn release_nodes(&self, ids: &HashSet<String>) {
         self.inner.repository.release_file_grants(ids);
         self.inner.state.lock().clear_nodes(ids);
+        self.inner.websockets.lock().release_nodes(ids);
         self.inner.changed.notify_one();
     }
     pub fn response(&self, owner: &str, id: &str) -> AppResult<CollectionHttpResponse> {
@@ -936,6 +957,7 @@ impl CollectionHttpService {
         let _admission = self.inner.admission.lock();
         self.inner.closed.cancel();
         self.inner.slots.close();
+        self.inner.ws_slots.close();
         let owner = self.inner.state.lock().owner.clone();
         if let Some(owner) = owner {
             self.cancel_owner(&owner);
@@ -950,5 +972,6 @@ impl CollectionHttpService {
         self.inner.jobs.wait().await;
         self.inner.state.lock().finished.clear();
         self.inner.state.lock().bytes = 0;
+        *self.inner.websockets.lock() = websocket::State::default();
     }
 }

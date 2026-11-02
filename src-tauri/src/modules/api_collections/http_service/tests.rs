@@ -19,6 +19,7 @@ mod protocol_tests;
 mod script_tests;
 #[path = "settings_tests.rs"]
 mod settings_tests;
+mod websocket_tests;
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -166,6 +167,7 @@ impl Fixture {
         self.service.wait_for_shutdown().await;
         assert!(self.service.inner.state.lock().active.is_empty());
         assert_eq!(self.service.inner.slots.available_permits(), 4);
+        assert_eq!(self.service.inner.ws_slots.available_permits(), 4);
         if let Some(python) = &self.service.inner.python {
             python.shutdown();
             python.wait_for_shutdown().await;
@@ -207,6 +209,7 @@ async fn save(
     configuration: CollectionConfiguration,
 ) {
     repo.save(SaveCollectionDefinitionRequest {
+        websocket: None,
         http: None,
         node_id: node.id.clone(),
         expected_revision: node.revision,

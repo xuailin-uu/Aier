@@ -15,6 +15,7 @@ import { useCollectionHttp } from "./useCollectionHttp";
 import { CollectionUrlInput } from "./CollectionUrlInput";
 import { CollectionHistoryDialog } from "./CollectionHistoryDialog";
 import { CollectionHttpResponse } from "./CollectionHttpResponse";
+import { CollectionWebsocketEditor,collectionWsLabels } from "./CollectionWebsocketEditor";
 import { collectionHttpActive, collectionHttpLabels, collectionSize } from "./http-api";
 import "./collections.css";
 
@@ -91,6 +92,7 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
   };
   const tab = tabs.find(value => value.saved.node.id === selected);
   const execution = http.executions.find(run => run.nodeId === selected);
+  const socket=http.sockets.filter(value=>value.nodeId===selected).sort((a,b)=>b.startedAt.localeCompare(a.startedAt))[0];
   const running = !!execution && collectionHttpActive(execution.state);
   const follow = tab?.draft.http?.settings.followDebug ?? false;
   const protocol = tab?.draft.http?.settings.protocol;
@@ -113,7 +115,7 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
     const snapshot = target.draft;
     mutationInFlight.current = true; setBusy(true);
     try {
-      const saved = await collectionData(commands.saveApiCollectionDefinition({ nodeId: snapshot.node.id, expectedRevision: target.saved.node.revision, name: snapshot.node.name.trim(), method: snapshot.method, url: snapshot.url, configuration: snapshot.configuration, http: snapshot.http }));
+      const saved = await collectionData(commands.saveApiCollectionDefinition({ nodeId: snapshot.node.id, expectedRevision: target.saved.node.revision, name: snapshot.node.name.trim(), method: snapshot.method, url: snapshot.url, configuration: snapshot.configuration, http: snapshot.http,websocket: snapshot.websocket ?? null }));
       if (!alive.current) return false;
       setTabs(value => value.map(item => item.saved.node.id !== saved.node.id ? item : { ...item, saved, draft: item.draft === snapshot ? saved : { ...item.draft, node: { ...item.draft.node, revision: saved.node.revision } } }));
       await queryClient.invalidateQueries({ queryKey: collectionKeys.all });
@@ -194,10 +196,9 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
             {http.problem ? <button type="button" className="button button--primary" onClick={http.reconnect}>重新连接</button> : <button type="submit" className="button button--primary" disabled={busy || !!releasing || !!pendingRequest || !http.owner || execution?.state === "cancelling" || !running && follow && !!followReason} title={!running && follow ? followReason : undefined} aria-label={running ? "取消请求" : "发送请求"}>{running ? <Square size={15} /> : <Send size={15} />}{running ? "取消" : "发送"}</button>}
           </form>
           <ResizablePanelGroup className="collection-http-panels" orientation="horizontal"><ResizablePanel defaultSize="50%" minSize="28%"><div className="collection-http-request">{configurationPanel}</div></ResizablePanel><ResizableHandle /><ResizablePanel defaultSize="50%" minSize="28%">{active && http.owner && <CollectionHttpResponse key={selected} owner={http.owner} execution={execution} />}</ResizablePanel></ResizablePanelGroup>
-        </> : <>
+        </> : tab.draft.node.kind==="websocket" ? <CollectionWebsocketEditor definition={tab.draft} owner={http.owner} session={socket} section={tab.section??"message"} onSection={section=>setTabs(value=>value.map(item=>item.saved.node.id===selected?{...item,section}:item))} onChange={draft=>update(()=>draft)} canChange={draft=>collectionDraftsFit(currentTabs.current.map(item=>item.saved.node.id===selected?{...item,draft}:item))} onSave={()=>void save()} onConnect={()=>http.startSocket(tab)} onDisconnect={()=>socket?http.stopSocket(socket.sessionId):Promise.resolve()} followReason={followReason} problem={http.problem} onReconnect={http.reconnect} releasing={!!releasing||busy} onSecret={(purpose,title,onStored)=>setSecretEntry({nodeId:selected,purpose,title,onStored})} /> : <>
           <form className="collection-definition-form" onSubmit={event => { event.preventDefault(); void save(); }}>
             <label className="field-label">名称<input value={tab.draft.node.name} maxLength={128} onChange={event => update(value => ({ ...value, node: { ...value.node, name: event.target.value } }))} /></label>
-            {tab.draft.node.kind === "websocket" && <div className="collection-request-address"><label className="field-label collection-url-label">URL<input value={tab.draft.url} maxLength={8192} placeholder="wss://" onChange={event => update(value => ({ ...value, url: event.target.value }))} /></label></div>}
             <button type="submit" className="button button--primary" disabled={busy || !isCollectionDirty(tab)}><Save size={15} />{busy ? "保存中…" : "保存"}</button>
           </form>
           {configurationPanel}
@@ -205,7 +206,7 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
       </Tabs.Content> : <div className="collection-empty collection-workspace-empty"><FolderTree size={24} /><span>打开集合配置或创建接口</span></div>}
     </Tabs.Root>
     {leftSlot && http.activeCount > 0 && createPortal(<span>正在执行 {http.activeCount} 个请求</span>, leftSlot)}
-    {rightSlot && createPortal(<span>{execution ? `${collectionHttpLabels[execution.state]} · ${execution.durationMs} ms · ${collectionSize(execution.receivedBytes)}` : tab ? `${isCollectionDirty(tab) ? "未保存修改" : "已保存"} · ${tabs.length} 个标签` : ""}</span>, rightSlot)}
+    {rightSlot && createPortal(<span>{socket ? `${collectionWsLabels[socket.state]} · 发送 ${socket.sentMessages} · 接收 ${socket.receivedMessages}` : execution ? `${collectionHttpLabels[execution.state]} · ${execution.durationMs} ms · ${collectionSize(execution.receivedBytes)}` : tab ? `${isCollectionDirty(tab) ? "未保存修改" : "已保存"} · ${tabs.length} 个标签` : ""}</span>, rightSlot)}
     <CollectionSecretDialog entry={secretEntry} onClose={() => setSecretEntry(null)} onDirty={setSecretDirty} />
     <TextEntryDialog open={creating !== null} title={`新建${creating?.kind === "collection" ? "集合" : creating?.kind === "folder" ? "文件夹" : creating?.kind === "websocket" ? "WebSocket" : "HTTP"}`} label="名称" confirmLabel="创建" maxLength={128} pending={busy} onOpenChange={open => { if (!open) setCreating(null); }} onConfirm={name => void create(name)} />
     <TextEntryDialog open={renaming !== null} title="重命名" label="名称" initialValue={renaming?.name ?? ""} confirmLabel="保存" maxLength={128} pending={busy} onOpenChange={open => { if (!open) setRenaming(null); }} onConfirm={name => { if (renaming) void mutate(renaming, { type: "rename", name }); }} />

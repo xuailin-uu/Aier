@@ -10,7 +10,7 @@ it("acknowledges early notices using their actual owner and serializes teardown 
   const { connectCollectionHttp } = await import("./http-api");
   let release: (() => void) | undefined;
   mocks.subscribe.mockResolvedValueOnce({ status: "ok", data: "first" }).mockResolvedValueOnce({ status: "ok", data: "second" });
-  const notice: CollectionHttpNotice = { sessionId: "first", sequence: 1, executions: [] };
+  const notice: CollectionHttpNotice = { sessionId: "first", sequence: 1, executions: [], websockets: [] };
   const onNotice = vi.fn(); const onError = vi.fn();
   const first = connectCollectionHttp(onNotice, onError);
   mocks.channels[0]?.onmessage?.(notice);
@@ -35,4 +35,23 @@ it("allows another release attempt after the backend reports cleanup pending", a
   mocks.disconnect.mockResolvedValueOnce({ status: "error", error: { code: "collection.cleanup_pending", message: "still closing" } });
   await expect(connection.close()).rejects.toMatchObject({ code: "collection.cleanup_pending" });
   await connection.close(); expect(mocks.disconnect).toHaveBeenCalledTimes(2);
+});
+
+
+it("waits for in-flight starts before disconnecting and admits the next owner after cleanup", async () => {
+  const { connectCollectionHttp } = await import("./http-api");
+  mocks.subscribe.mockResolvedValueOnce({ status: "ok", data: "first" }).mockResolvedValueOnce({ status: "ok", data: "second" });
+  const first = connectCollectionHttp(vi.fn(), vi.fn());
+  await first.ready;
+  let finishStart!: () => void;
+  const barrier = new Promise<void>(resolve => { finishStart = resolve; });
+  const closing = first.close(barrier);
+  const second = connectCollectionHttp(vi.fn(), vi.fn());
+  await Promise.resolve(); await Promise.resolve();
+  expect(mocks.disconnect).not.toHaveBeenCalled();
+  expect(mocks.subscribe).toHaveBeenCalledTimes(1);
+  finishStart(); await closing;
+  expect(mocks.disconnect).toHaveBeenCalledWith("first");
+  expect(await second.ready).toBe("second");
+  await second.close();
 });

@@ -15,3 +15,8 @@ pub mod protocol;
 pub mod settings;
 
 pub mod python;
+
+pub mod websocket;
+
+mod websocket_codec;
+mod websocket_io;

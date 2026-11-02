@@ -1,3 +1,4 @@
+use crate::modules::api_collections::websocket::*;
 use tauri::State;
 
 use crate::modules::api_collections::configuration::*;
@@ -282,4 +283,72 @@ pub async fn edit_api_collection_script_file(
     request: crate::modules::api_collections::python::CollectionScriptFileRequest,
 ) -> AppResult<Option<crate::modules::api_collections::python::CollectionScriptFileResult>> {
     state.collection_http.script_file(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_api_collection_websocket(
+    state: State<'_, AppState>,
+    request: StartCollectionWsRequest,
+) -> AppResult<CollectionWsSession> {
+    state.collection_http.start_websocket(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn disconnect_api_collection_websocket(
+    state: State<'_, AppState>,
+    owner_id: String,
+    session_id: String,
+) -> AppResult<()> {
+    state
+        .collection_http
+        .disconnect_websocket(owner_id, session_id)
+        .await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn send_api_collection_websocket(
+    state: State<'_, AppState>,
+    request: SendCollectionWsRequest,
+) -> AppResult<CollectionWsSendReceipt> {
+    state.collection_http.send_websocket(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn list_api_collection_ws_messages(
+    state: State<'_, AppState>,
+    request: ListCollectionWsMessagesRequest,
+) -> AppResult<CollectionWsMessagePage> {
+    state.collection_http.websocket_messages(request)
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn get_api_collection_ws_content(
+    state: State<'_, AppState>,
+    request: GetCollectionWsContentRequest,
+) -> AppResult<CollectionWsMessageContent> {
+    state.collection_http.websocket_content(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn get_api_collection_ws_handshake(
+    state: State<'_, AppState>,
+    owner_id: String,
+    session_id: String,
+) -> AppResult<CollectionWsHandshake> {
+    state
+        .collection_http
+        .websocket_handshake(owner_id, session_id)
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn pick_api_collection_ws_file(
+    state: State<'_, AppState>,
+    owner_id: String,
+    node_id: String,
+) -> AppResult<Option<crate::modules::api_collections::body::CollectionBodyFile>> {
+    state
+        .collection_http
+        .pick_websocket_file(owner_id, node_id)
+        .await
 }

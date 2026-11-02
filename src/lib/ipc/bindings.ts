@@ -23,6 +23,17 @@ export const commands = {
 	code: string | null,
 	exported: boolean,
 } | null, AppErrorDto>(__TAURI_INVOKE("edit_api_collection_script_file", { request })),
+	startApiCollectionWebsocket: (request: StartCollectionWsRequest) => typedError<CollectionWsSession, AppErrorDto>(__TAURI_INVOKE("start_api_collection_websocket", { request })),
+	disconnectApiCollectionWebsocket: (ownerId: string, sessionId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("disconnect_api_collection_websocket", { ownerId, sessionId })),
+	sendApiCollectionWebsocket: (request: SendCollectionWsRequest) => typedError<CollectionWsSendReceipt, AppErrorDto>(__TAURI_INVOKE("send_api_collection_websocket", { request })),
+	listApiCollectionWsMessages: (request: ListCollectionWsMessagesRequest) => typedError<CollectionWsMessagePage, AppErrorDto>(__TAURI_INVOKE("list_api_collection_ws_messages", { request })),
+	getApiCollectionWsContent: (request: GetCollectionWsContentRequest) => typedError<CollectionWsMessageContent, AppErrorDto>(__TAURI_INVOKE("get_api_collection_ws_content", { request })),
+	getApiCollectionWsHandshake: (ownerId: string, sessionId: string) => typedError<CollectionWsHandshake, AppErrorDto>(__TAURI_INVOKE("get_api_collection_ws_handshake", { ownerId, sessionId })),
+	pickApiCollectionWsFile: (ownerId: string, nodeId: string) => typedError<{
+	id: string,
+	name: string,
+	size: number,
+} | null, AppErrorDto>(__TAURI_INVOKE("pick_api_collection_ws_file", { ownerId, nodeId })),
 	createApiCollectionNode: (request: CreateCollectionNodeRequest) => typedError<CollectionNode, AppErrorDto>(__TAURI_INVOKE("create_api_collection_node", { request })),
 	getApiCollectionDefinition: (nodeId: string) => typedError<CollectionDefinition, AppErrorDto>(__TAURI_INVOKE("get_api_collection_definition", { nodeId })),
 	listApiCollectionNodes: (request: ListCollectionNodesRequest) => typedError<CollectionNodePage, AppErrorDto>(__TAURI_INVOKE("list_api_collection_nodes", { request })),
@@ -1126,6 +1137,7 @@ export type CollectionDefinition = {
 	url: string,
 	configuration: CollectionConfiguration,
 	http: CollectionHttpConfiguration | null,
+	websocket?: CollectionWsConfiguration | null,
 };
 
 export type CollectionDeletionPreview = {
@@ -1201,6 +1213,7 @@ export type CollectionHttpNotice = {
 	sessionId: string,
 	sequence: number,
 	executions: CollectionHttpExecution[],
+	websockets: CollectionWsSession[],
 };
 
 export type CollectionHttpResponse = {
@@ -1343,6 +1356,91 @@ export type CollectionUvStatus = {
 	version: string | null,
 	usable: boolean,
 	problem: AppErrorDto | null,
+};
+
+export type CollectionWsConfiguration = {
+	followDebug: boolean,
+	message: CollectionWsMessageDraft,
+};
+
+export type CollectionWsContentFormat = "text" | "hex" | "base64";
+
+export type CollectionWsDirection = "sent" | "received";
+
+export type CollectionWsFormat = "text" | "json" | "xml" | "binaryBase64" | "binaryHex" | "binaryFile";
+
+export type CollectionWsFrame = "text" | "binary" | "ping" | "pong" | "close";
+
+export type CollectionWsHandshake = {
+	headers: CollectionHttpHeader[],
+	scriptOutput: string | null,
+};
+
+export type CollectionWsMessage = {
+	sequence: number,
+	direction: CollectionWsDirection,
+	frame: CollectionWsFrame,
+	timestamp: string,
+	bytes: number,
+	preview: string,
+	redacted: boolean,
+};
+
+export type CollectionWsMessageContent = {
+	message: CollectionWsMessage,
+	text: string | null,
+	hex: string | null,
+	base64: string | null,
+	truncated: boolean,
+};
+
+export type CollectionWsMessageDraft = {
+	format: CollectionWsFormat,
+	text: CollectionWsText,
+	file: CollectionBodyFile | null,
+};
+
+export type CollectionWsMessagePage = {
+	items: CollectionWsMessage[],
+	nextBefore: number | null,
+	retained: number,
+	dropped: number,
+};
+
+export type CollectionWsOutgoing = {
+	format: CollectionWsFormat,
+	content: string,
+	file: CollectionBodyFile | null,
+};
+
+export type CollectionWsSendReceipt = {
+	messageId: string,
+	accepted: boolean,
+};
+
+export type CollectionWsSession = {
+	sessionId: string,
+	nodeId: string,
+	state: CollectionWsState,
+	version: number,
+	startedAt: string,
+	durationMs: number,
+	sentMessages: number,
+	receivedMessages: number,
+	retainedMessages: number,
+	droppedMessages: number,
+	retainedBytes: number,
+	error: AppErrorDto | null,
+};
+
+export type CollectionWsState = "connecting" | "connected" | "closing" | "disconnected" | "failed";
+
+export type CollectionWsText = {
+	text: string,
+	json: string,
+	xml: string,
+	binaryBase64: string,
+	binaryHex: string,
 };
 
 export type CommandBlock = {
@@ -2150,6 +2248,13 @@ export type GenerationDefaults = {
 	presencePenalty: number | null,
 };
 
+export type GetCollectionWsContentRequest = {
+	ownerId: string,
+	sessionId: string,
+	sequence: number,
+	format: CollectionWsContentFormat,
+};
+
 export type ImportCloudDocumentRequest = {
 	parentId: string | null,
 	/**  Explicit opt-in for inspecting a damaged native snapshot as plain text. */
@@ -2357,6 +2462,13 @@ export type ListCollectionHistoryRequest = {
 export type ListCollectionNodesRequest = {
 	parentId: string | null,
 	offset: number,
+	limit: number,
+};
+
+export type ListCollectionWsMessagesRequest = {
+	ownerId: string,
+	sessionId: string,
+	beforeSequence: number | null,
 	limit: number,
 };
 
@@ -3511,6 +3623,7 @@ export type SaveCollectionDefinitionRequest = {
 	url: string,
 	configuration: CollectionConfiguration,
 	http?: CollectionHttpConfiguration | null,
+	websocket?: CollectionWsConfiguration | null,
 };
 
 export type SaveDatabaseConnectionRequest = {
@@ -3650,6 +3763,13 @@ export type SelectedPrivateKeyFile = {
 };
 
 export type SemanticParameter = "thinkingEnabled" | "thinkingBudgetTokens" | "reasoningEffort" | "webSearchEnabled" | "webExtractorEnabled" | "codeInterpreterEnabled";
+
+export type SendCollectionWsRequest = {
+	ownerId: string,
+	sessionId: string,
+	messageId: string,
+	message: CollectionWsOutgoing,
+};
 
 export type ServiceCategory = "web" | "database" | "other";
 
@@ -3827,6 +3947,16 @@ export type StartCollectionHttpRequest = {
 	url: string,
 	configuration: CollectionConfiguration,
 	http?: CollectionHttpConfiguration | null,
+};
+
+export type StartCollectionWsRequest = {
+	ownerId: string,
+	sessionId: string,
+	nodeId: string,
+	expectedRevision: number,
+	url: string,
+	configuration: CollectionConfiguration,
+	followDebug: boolean,
 };
 
 export type StartDatabaseExportRequest = {

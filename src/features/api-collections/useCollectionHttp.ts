@@ -1,18 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { commands, type CollectionHttpExecution } from "../../lib/ipc/bindings";
+import { commands, type CollectionHttpExecution, type CollectionWsSession } from "../../lib/ipc/bindings";
 import { collectionData, collectionError, type CollectionEditorTab } from "./api";
 import { collectionHttpActive, collectionHttpKey, connectCollectionHttp } from "./http-api";
 
 const emptyExecutions: CollectionHttpExecution[] = [];
+const wsKey=["collection-ws","sessions"] as const;
+const emptySockets:CollectionWsSession[]=[];
 export function useCollectionHttp() {
   const queryClient = useQueryClient();
   const metadata = useQuery<CollectionHttpExecution[]>({ queryKey: collectionHttpKey, queryFn: skipToken, initialData: [], gcTime: 0 });
+  const sockets=useQuery<CollectionWsSession[]>({queryKey:wsKey,queryFn:skipToken,initialData:[],gcTime:0});
+  const previousSockets=useRef<CollectionWsSession[]>([]);
   const [owner, setOwner] = useState("");
   const [generation, setGeneration] = useState(0);
   const [problem, setProblem] = useState(false);
   const lease = useRef<ReturnType<typeof connectCollectionHttp> | null>(null);
+  const starts=useRef(new Map<string,Promise<unknown>>());
+  function starting<T>(nodeId:string,run:()=>Promise<T>):Promise<T>{if(starts.current.has(nodeId))return Promise.reject(new Error("接口正在启动，请稍后重试。"));const pending=run();starts.current.set(nodeId,pending);void pending.finally(()=>{if(starts.current.get(nodeId)===pending)starts.current.delete(nodeId);}).catch(()=>undefined);return pending;}
   const runs = useRef<CollectionHttpExecution[]>([]);
   runs.current = metadata.data ?? emptyExecutions;
   useEffect(() => {
@@ -20,6 +26,7 @@ export function useCollectionHttp() {
     let reported = false;
     setOwner(""); setProblem(false);
     queryClient.setQueryData(collectionHttpKey, []);
+    queryClient.setQueryData(wsKey,[]);previousSockets.current=[];
     const connection = connectCollectionHttp(notice => {
       if (disposed) return;
       const previous = new Map(runs.current.map(run => [run.executionId, run]));
@@ -27,6 +34,9 @@ export function useCollectionHttp() {
         if (run.warning && !previous.get(run.executionId)?.warning) toast.warning(run.warning.message);
         if (run.state === "failed" && run.error && previous.get(run.executionId)?.state !== "failed") toast.error(run.error.message);
       }
+      const oldSockets=new Map(previousSockets.current.map(socket=>[socket.sessionId,socket]));
+      for(const socket of notice.websockets)if(socket.state==="failed"&&socket.error&&oldSockets.get(socket.sessionId)?.state!=="failed")toast.error(socket.error.message);
+      previousSockets.current=notice.websockets;queryClient.setQueryData(wsKey,notice.websockets);
       runs.current = notice.executions;
       queryClient.setQueryData(collectionHttpKey, notice.executions);
     }, error => {
@@ -39,8 +49,9 @@ export function useCollectionHttp() {
     return () => {
       disposed = true;
       if (lease.current === connection) lease.current = null;
-      void connection.close().catch(error => toast.error(collectionError(error)));
+      void connection.close(Promise.allSettled([...starts.current.values()])).catch(error => toast.error(collectionError(error)));
       queryClient.removeQueries({ queryKey: ["collection-http", "response"] });
+      queryClient.removeQueries({queryKey:["collection-ws"]});
     };
   }, [generation, queryClient]);
   async function currentOwner() {
@@ -49,10 +60,13 @@ export function useCollectionHttp() {
     return id;
   }
   return {
+    sockets:sockets.data??emptySockets,
+    startSocket:(tab:CollectionEditorTab)=>starting(tab.draft.node.id,async()=>{const ownerId=await currentOwner();const socket=await collectionData(commands.startApiCollectionWebsocket({ownerId,sessionId:crypto.randomUUID(),nodeId:tab.draft.node.id,expectedRevision:tab.saved.node.revision,url:tab.draft.url,configuration:tab.draft.configuration,followDebug:tab.draft.websocket?.followDebug??false}));previousSockets.current=[...previousSockets.current.filter(value=>value.nodeId!==socket.nodeId),socket];queryClient.setQueryData<CollectionWsSession[]>(wsKey,value=>{const previous=value?.find(value=>value.sessionId===socket.sessionId);if(previous&&previous.version>socket.version)return value;return [...(value??[]).filter(value=>value.nodeId!==socket.nodeId),socket];});return socket;}),
+    stopSocket:async(sessionId:string)=>collectionData(commands.disconnectApiCollectionWebsocket(await currentOwner(),sessionId)),
     owner, problem, executions: metadata.data ?? emptyExecutions,
-    activeCount: (metadata.data ?? emptyExecutions).filter(run => collectionHttpActive(run.state)).length,
+    activeCount: (metadata.data ?? emptyExecutions).filter(run => collectionHttpActive(run.state)).length+(sockets.data??emptySockets).filter(socket=>["connecting","connected","closing"].includes(socket.state)).length,
     reconnect: () => setGeneration(value => value + 1),
-    start: async (tab: CollectionEditorTab) => {
+    start: (tab: CollectionEditorTab) => starting(tab.draft.node.id,async () => {
       const ownerId = await currentOwner();
       const execution = await collectionData(commands.startApiCollectionRequest({ ownerId, executionId: crypto.randomUUID(), nodeId: tab.draft.node.id, expectedRevision: tab.saved.node.revision, method: tab.draft.method, url: tab.draft.url, configuration: tab.draft.configuration, http: tab.draft.http }));
       queryClient.setQueryData<CollectionHttpExecution[]>(collectionHttpKey, value => {
@@ -60,19 +74,21 @@ export function useCollectionHttp() {
         if (previous && previous.version > execution.version) return value;
         return [...(value ?? []).filter(run => run.nodeId !== execution.nodeId), execution];
       });
-    },
+    }),
     stop: async (nodeId: string) => collectionData(commands.stopApiCollectionRequest(await currentOwner(), nodeId)),
     closeNode: async (nodeId: string) => {
-      const ownerId = await lease.current?.ready;
+      const connection=lease.current;
+      await starts.current.get(nodeId)?.catch(()=>undefined);
+      const ownerId = await connection?.ready;
       if (ownerId) {
         try { await collectionData(commands.closeApiCollectionRequest(ownerId, nodeId)); }
         catch (error) {
           if (!error || typeof error !== "object" || !("code" in error) || error.code !== "collection.channel_closed") throw error;
-          await lease.current?.close();
-          setOwner(""); setProblem(true);
+          await connection?.close();
+          if(lease.current===connection){setOwner(""); setProblem(true);}
         }
       }
     },
-    disconnect: async () => { await lease.current?.close(); runs.current = []; queryClient.setQueryData(collectionHttpKey, []); setOwner(""); },
+    disconnect: async () => { await lease.current?.close(Promise.allSettled([...starts.current.values()])); runs.current = []; previousSockets.current=[];queryClient.setQueryData(collectionHttpKey, []);queryClient.setQueryData(wsKey,[]); setOwner(""); },
   };
 }

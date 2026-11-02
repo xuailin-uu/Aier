@@ -109,6 +109,8 @@ pub struct CollectionDefinition {
     pub url: String,
     pub configuration: CollectionConfiguration,
     pub http: Option<CollectionHttpConfiguration>,
+    #[serde(default)]
+    pub websocket: Option<super::websocket::CollectionWsConfiguration>,
 }
 
 #[derive(Debug, Clone, Deserialize, Type)]
@@ -122,6 +124,8 @@ pub struct SaveCollectionDefinitionRequest {
     pub configuration: CollectionConfiguration,
     #[serde(default)]
     pub http: Option<CollectionHttpConfiguration>,
+    #[serde(default)]
+    pub websocket: Option<super::websocket::CollectionWsConfiguration>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +137,8 @@ pub struct DefinitionPayload {
     pub configuration: Option<StoredConfiguration>,
     #[serde(default)]
     pub http: Option<StoredHttpConfiguration>,
+    #[serde(default)]
+    pub websocket: Option<super::websocket::StoredWsConfiguration>,
 }
 
 impl Default for DefinitionPayload {
@@ -142,6 +148,7 @@ impl Default for DefinitionPayload {
             url: String::new(),
             configuration: None,
             http: None,
+            websocket: None,
         }
     }
 }
@@ -161,6 +168,12 @@ pub fn validate_definition(kind: CollectionNodeKind, payload: &DefinitionPayload
             return Err(error("invalid_data", "非 HTTP 节点包含请求体配置"));
         }
         http.validate()?;
+    }
+    if let Some(ws) = &payload.websocket {
+        if kind != CollectionNodeKind::Websocket {
+            return Err(error("invalid_data", "非 WebSocket 节点包含消息配置"));
+        }
+        ws.validate()?;
     }
     Ok(())
 }

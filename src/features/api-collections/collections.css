@@ -163,3 +163,30 @@
 .api-collections .collection-script-clear:active:enabled { background: color-mix(in oklab, var(--delete-action-background) 80%, var(--delete-action-foreground)); }
 
 .collection-python-dialog .collection-spacer { flex: 1; }
+
+.api-collections .collection-tab-content[data-kind=websocket] { display: flex; flex-direction: column; overflow: hidden; }
+.api-collections .collection-tab-content[data-kind=websocket][hidden] { display: none; }
+.api-collections .collection-ws-method { padding-inline: var(--space-3); color: var(--foreground); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.api-collections .collection-ws-handshake-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
+.api-collections .collection-ws-request .collection-config-toolbar { padding-block: var(--space-2); flex-wrap: wrap; }
+.api-collections .collection-ws-editor .text-code-editor { height: 100%; border: 1px solid var(--border); }
+.api-collections .collection-ws-message-list { flex: 0 1 var(--collection-grid-max-height); min-height: calc(var(--collection-grid-row-height) * 3); overflow: auto; border-bottom: 1px solid var(--border); }
+.api-collections .collection-ws-message-list table { width: 100%; table-layout: fixed; }
+.api-collections .collection-ws-message-list tr { border-color: var(--border-subtle); }
+.api-collections .collection-ws-message-list thead { position: sticky; top: 0; z-index: 1; background: var(--split-pane-content-background); }
+.api-collections .collection-ws-message-list :is(td,th) { height: var(--collection-grid-row-height); padding: 0 var(--space-2); border-color: var(--border-subtle); font-size: var(--text-xs); }
+.api-collections .collection-ws-message-list :is(td,th):last-child { width: 45%; }
+.api-collections .collection-ws-message-row:hover { background: var(--split-pane-item-hover); }
+.api-collections .collection-ws-message-row[aria-selected=true], .api-collections .collection-ws-message-row[aria-selected=true]:is(:hover,:active) { background: var(--split-pane-item-selected); }
+.api-collections .collection-ws-open { border: 0; background: transparent; color: var(--foreground); cursor: pointer; padding: var(--space-1); font-size: var(--text-xs); }
+.api-collections .collection-ws-open:is(:hover,:active) { background: transparent; color: var(--primary); }
+.api-collections .collection-ws-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.api-collections .collection-ws-message-list .collection-grid-spacer td { height: 0; padding: 0; border: 0; }
+.api-collections .collection-ws-message-content { min-height: calc(var(--collection-grid-row-height) * 3); }
+.api-collections .collection-ws-problem { margin: 0; padding: var(--space-2) var(--space-3); font-size: var(--text-sm); color: var(--muted-foreground); }
+.collection-ws-handshake { width: min(var(--capture-settings-width), calc(100vw - var(--space-6))); }
+.collection-ws-handshake .collection-config-toolbar { display: flex; align-items: center; gap: var(--space-2); }
+.collection-ws-handshake .collection-spacer { flex: 1; }
+.collection-ws-handshake pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: var(--collection-grid-max-height); overflow: auto; font-size: var(--text-xs); }
+.collection-ws-handshake .collection-script-editor { height: var(--collection-script-editor-height); }
+.collection-ws-handshake .text-code-editor { height: 100%; }

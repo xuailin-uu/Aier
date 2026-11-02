@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-start-api-collection-websocket"
+description = "Enables the start_api_collection_websocket command without any pre-configured scope."
+commands.allow = ["start_api_collection_websocket"]
+
+[[permission]]
+identifier = "deny-start-api-collection-websocket"
+description = "Denies the start_api_collection_websocket command without any pre-configured scope."
+commands.deny = ["start_api_collection_websocket"]

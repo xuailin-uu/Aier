@@ -25,10 +25,11 @@ export function connectCollectionHttp(onNotice: (notice: CollectionHttpNotice) =
     return owner;
   });
   lifecycle = ready.then(() => undefined, error => { if (!disposed) onError(error); });
-  return { ready, close: () => {
+  return { ready, close: (barrier?: Promise<unknown>) => {
     if (closeAttempt) return closeAttempt;
     disposed = true;
     closeAttempt = lifecycle.catch(() => undefined).then(async () => {
+      await barrier;
       if (owner) await collectionData(commands.disconnectApiCollectionRequests(owner));
       channel.onmessage = () => undefined;
     }).catch(error => {

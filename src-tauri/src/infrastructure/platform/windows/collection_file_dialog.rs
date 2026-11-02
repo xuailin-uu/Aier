@@ -136,20 +136,27 @@ impl Drop for ClearWindow {
 /// Runs on one fresh, application-owned STA, with a reserved global blocking slot.
 /// The caller joins that thread before reporting cancellation or a selected file.
 pub(crate) fn pick(parent: isize, control: &CollectionFileDialog) -> AppResult<Option<PathBuf>> {
-    choose(parent, control, false, false)
+    choose(parent, control, false, false, false)
 }
 pub(crate) fn script(
     parent: isize,
     control: &CollectionFileDialog,
     export: bool,
 ) -> AppResult<Option<PathBuf>> {
-    choose(parent, control, true, export)
+    choose(parent, control, true, export, false)
+}
+pub(crate) fn pick_message(
+    parent: isize,
+    control: &CollectionFileDialog,
+) -> AppResult<Option<PathBuf>> {
+    choose(parent, control, false, false, true)
 }
 fn choose(
     parent: isize,
     control: &CollectionFileDialog,
     python: bool,
     export: bool,
+    message: bool,
 ) -> AppResult<Option<PathBuf>> {
     let _window = ClearWindow(control.clone());
     if control.is_cancelled() {
@@ -203,6 +210,8 @@ fn choose(
                 w!("导出 Python 脚本")
             } else if python {
                 w!("导入 Python 脚本")
+            } else if message {
+                w!("选择 WebSocket 二进制文件")
             } else {
                 w!("选择请求体文件")
             })

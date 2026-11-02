@@ -89,16 +89,18 @@ pub(super) async fn prepare(
     context: &Arc<RunContext>,
 ) -> AppResult<PreparedHttp> {
     let mut url = validate_target(&request.url, false)?;
-    let (configuration, mut http, node) = repo
-        .resolve_http_snapshot(
-            PreviewCollectionConfigurationRequest {
-                node_id: request.node_id.clone(),
-                expected_revision: request.expected_revision,
-                configuration: request.configuration.clone(),
-            },
-            request.http.clone(),
-        )
-        .await?;
+    let preview = PreviewCollectionConfigurationRequest {
+        node_id: request.node_id.clone(),
+        expected_revision: request.expected_revision,
+        configuration: request.configuration.clone(),
+    };
+    let (configuration, mut http, node) = if context.websocket {
+        repo.resolve_ws_snapshot(preview, request.http.clone())
+            .await?
+    } else {
+        repo.resolve_http_snapshot(preview, request.http.clone())
+            .await?
+    };
     let settings = http.settings.clone();
     super::protocol::validate_capture_protocol(settings.protocol, settings.follow_debug)?;
     if settings.protocol == super::protocol::CollectionProtocol::Http3 && url.scheme() != "https" {
@@ -231,6 +233,23 @@ pub(super) async fn prepare(
         &mut sensitive,
     )
     .await?;
+    if context.websocket {
+        if http.body.kind != super::body::CollectionBodyKind::None {
+            return Err(error(
+                "ws_handshake_body",
+                "WebSocket 握手脚本不能设置 HTTP 请求体",
+            ));
+        }
+        if headers
+            .keys()
+            .any(|name| super::websocket::managed_header(name.as_str()))
+        {
+            return Err(error(
+                "ws_managed_header",
+                "WebSocket 的连接、升级和握手标识由客户端生成",
+            ));
+        }
+    }
     if settings.protocol == super::protocol::CollectionProtocol::Http3 && url.scheme() != "https" {
         return Err(error("protocol_requires_https", "HTTP/3 需要 HTTPS 地址"));
     }

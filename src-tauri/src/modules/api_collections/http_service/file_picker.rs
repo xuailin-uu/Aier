@@ -9,6 +9,7 @@ use crate::modules::api_collections::{
 #[cfg(all(windows, feature = "desktop"))]
 enum Action {
     Body,
+    Websocket,
     Script(CollectionScriptFileAction, String),
 }
 #[cfg(all(windows, feature = "desktop"))]
@@ -65,6 +66,26 @@ impl CollectionHttpService {
         node: String,
     ) -> AppResult<Option<CollectionBodyFile>> {
         match self.choose_file(owner, node, Action::Body).await? {
+            Some(Picked::Body(file)) => Ok(Some(file)),
+            None => Ok(None),
+            _ => Err(error("file_dialog_failed", "文件选择结果无效")),
+        }
+    }
+    #[cfg(not(all(windows, feature = "desktop")))]
+    pub async fn pick_websocket_file(
+        &self,
+        _owner: String,
+        _node: String,
+    ) -> AppResult<Option<CollectionBodyFile>> {
+        Err(error("file_unavailable", "请在 Windows 桌面应用中选择文件"))
+    }
+    #[cfg(all(windows, feature = "desktop"))]
+    pub async fn pick_websocket_file(
+        &self,
+        owner: String,
+        node: String,
+    ) -> AppResult<Option<CollectionBodyFile>> {
+        match self.choose_file(owner, node, Action::Websocket).await? {
             Some(Picked::Body(file)) => Ok(Some(file)),
             None => Ok(None),
             _ => Err(error("file_dialog_failed", "文件选择结果无效")),
@@ -129,6 +150,14 @@ impl CollectionHttpService {
                     "只有 HTTP 接口可以选择请求体文件",
                 ));
             }
+            if matches!(action, Action::Websocket)
+                && definition.node.kind != super::super::domain::CollectionNodeKind::Websocket
+            {
+                return Err(error(
+                    "invalid_operation",
+                    "只有 WebSocket 接口可以选择消息文件",
+                ));
+            }
             let parent = self
                 .inner
                 .app
@@ -186,6 +215,7 @@ impl CollectionHttpService {
                         let _io = native_control.io().bind_current_thread()?;
                         match action {
                             Action::Body => crate::infrastructure::platform::windows::collection_file_dialog::pick(parent, &native_control)?.map(|path| super::super::files::inspect_selected(&path).map(Selection::Body)).transpose(),
+                            Action::Websocket=>crate::infrastructure::platform::windows::collection_file_dialog::pick_message(parent,&native_control)?.map(|path|{let selected=super::super::files::inspect_selected(&path)?;if selected.selection.size as usize>super::super::websocket::MAX_WS_MESSAGE_BYTES {return Err(error("ws_file_limit","WebSocket 文件消息最多 1 MiB"));}Ok(Selection::Body(selected))}).transpose(),
                             Action::Script(action, code) => {
                                 let export = matches!(action, CollectionScriptFileAction::Export);
                                 let selected = crate::infrastructure::platform::windows::collection_file_dialog::script(parent, &native_control, export)?;

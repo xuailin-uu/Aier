@@ -20,6 +20,38 @@ fn should_write_to_file(target: &str) -> bool {
     )
 }
 
+fn safe_diagnostic_target(target: &str) -> bool {
+    // Tungstenite traces serialized request bytes, bypassing HeaderValue's
+    // sensitive flag. This writer boundary also applies when RUST_LOG is trace.
+    !matches!(
+        target.split("::").next(),
+        Some("tungstenite" | "tokio_tungstenite")
+    )
+}
+
+// A bridged log event has the static target "log". Check its original target
+// before formatting; writer metadata alone cannot enforce this boundary.
+struct SafeDiagnosticLayer;
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for SafeDiagnosticLayer {
+    fn enabled(
+        &self,
+        metadata: &tracing::Metadata<'_>,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) -> bool {
+        safe_diagnostic_target(metadata.target())
+    }
+    fn event_enabled(
+        &self,
+        event: &tracing::Event<'_>,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) -> bool {
+        use tracing_log::NormalizeEvent;
+        event
+            .normalized_metadata()
+            .is_none_or(|metadata| safe_diagnostic_target(metadata.target()))
+    }
+}
+
 struct SizeRotatingLogWriter {
     directory: PathBuf,
     file_name: String,
@@ -179,7 +211,7 @@ impl Drop for LogRuntime {
 
 #[cfg(feature = "desktop")]
 pub fn initialize(log_directory: &Path) -> Option<LogRuntime> {
-    use tracing_subscriber::fmt::writer::MakeWriterExt as _;
+    use tracing_subscriber::{fmt::writer::MakeWriterExt as _, prelude::*};
 
     let file_writer = match SizeRotatingLogWriter::new(
         log_directory,
@@ -203,16 +235,23 @@ pub fn initialize(log_directory: &Path) -> Option<LogRuntime> {
     let dropped_lines = non_blocking.error_counter();
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    if let Err(error) = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(true)
-        .with_writer(
-            non_blocking
-                .with_filter(|metadata| should_write_to_file(metadata.target()))
-                .and(|| ImmediateStderr),
+    if let Err(error) = tracing_subscriber::registry()
+        .with(filter)
+        .with(SafeDiagnosticLayer)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_target(true)
+                .with_writer(
+                    non_blocking
+                        .with_filter(|metadata| should_write_to_file(metadata.target()))
+                        .and(
+                            (|| ImmediateStderr)
+                                .with_filter(|metadata| safe_diagnostic_target(metadata.target())),
+                        ),
+                )
+                .with_ansi(false)
+                .compact(),
         )
-        .with_ansi(false)
-        .compact()
         .try_init()
     {
         eprintln!("failed to initialize tracing subscriber: {error}");
@@ -235,14 +274,22 @@ pub fn initialize(log_directory: &Path) -> Option<LogRuntime> {
 
 #[cfg(feature = "desktop")]
 fn initialize_stderr_only() {
+    use tracing_subscriber::{fmt::writer::MakeWriterExt as _, prelude::*};
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(true)
-        .with_writer(|| ImmediateStderr)
-        .with_ansi(false)
-        .compact()
+    let _ = tracing_subscriber::registry()
+        .with(filter)
+        .with(SafeDiagnosticLayer)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_target(true)
+                .with_writer(
+                    (|| ImmediateStderr)
+                        .with_filter(|metadata| safe_diagnostic_target(metadata.target())),
+                )
+                .with_ansi(false)
+                .compact(),
+        )
         .try_init();
 }
 
@@ -290,6 +337,74 @@ mod tests {
             fs::read_to_string(directory.path().join("test.log.1")).expect("previous log");
         assert_eq!(current, "second-line\n");
         assert_eq!(previous, "first-line\n");
+    }
+
+    #[test]
+    fn websocket_bridged_logs_stay_blocked_under_explicit_nested_trace_directives() {
+        use tracing_subscriber::prelude::*;
+        let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        #[derive(Clone)]
+        struct Writer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buffer = output.clone();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new(
+                "trace,tungstenite::handshake::client=trace",
+            ))
+            .with(SafeDiagnosticLayer)
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(move || Writer(buffer.clone())),
+            );
+        tracing::subscriber::with_default(subscriber, || {
+            for target in [
+                "tungstenite::handshake::client",
+                "tokio_tungstenite::compat",
+            ] {
+                tracing_log::format_trace(
+                    &tracing_log::log::Record::builder()
+                        .args(format_args!("forbidden-fixture-content"))
+                        .level(tracing_log::log::Level::Trace)
+                        .target(target)
+                        .build(),
+                )
+                .unwrap();
+            }
+            tracing_log::format_trace(
+                &tracing_log::log::Record::builder()
+                    .args(format_args!("allowed-fixture-event"))
+                    .level(tracing_log::log::Level::Info)
+                    .target("app::logging")
+                    .build(),
+            )
+            .unwrap();
+            tracing::trace!(target: "tungstenite::protocol", "forbidden-native-trace");
+        });
+        let text = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("allowed-fixture-event"));
+        assert!(!text.contains("forbidden"));
+    }
+
+    #[test]
+    fn websocket_content_logs_are_blocked_at_both_output_boundaries() {
+        for target in [
+            "tungstenite",
+            "tungstenite::handshake::client",
+            "tokio_tungstenite::compat",
+        ] {
+            assert!(!safe_diagnostic_target(target));
+            assert!(!should_write_to_file(target));
+        }
+        assert!(safe_diagnostic_target("app::logging"));
     }
 
     #[test]

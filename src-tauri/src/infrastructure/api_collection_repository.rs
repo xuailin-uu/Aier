@@ -26,6 +26,7 @@ mod navigation;
 #[cfg(test)]
 mod record_tests;
 mod records;
+mod websocket;
 
 #[derive(Clone)]
 pub struct ApiCollectionRepository {
@@ -235,6 +236,8 @@ impl ApiCollectionRepository {
         Ok(CollectionDefinition {
             http: (node.kind == CollectionNodeKind::Http)
                 .then(|| payload.http.unwrap_or_default().view()),
+            websocket: (node.kind == CollectionNodeKind::Websocket)
+                .then(|| payload.websocket.unwrap_or_default().view()),
             configuration: payload
                 .configuration
                 .unwrap_or_else(|| {
@@ -391,7 +394,16 @@ impl ApiCollectionRepository {
             .http
             .as_ref()
             .and_then(|http| http.body.file.as_ref())
+            .or_else(|| {
+                request
+                    .websocket
+                    .as_ref()
+                    .and_then(|ws| ws.message.file.as_ref())
+            })
             .map(|file| file.id.clone());
+        let websocket = self
+            .materialize_websocket(&node, request.websocket, previous.websocket)
+            .await?;
         let http = self
             .materialize_http(&node, request.http, previous.http)
             .await?;
@@ -403,6 +415,7 @@ impl ApiCollectionRepository {
             url: request.url,
             configuration: Some(configuration),
             http,
+            websocket,
         };
         validate_definition(node.kind, &payload)?;
         if request.expected_revision == u32::MAX {
@@ -545,7 +558,8 @@ mod tests {
             .await
             .unwrap();
         let saved = repository
-            .save(SaveCollectionDefinitionRequest { http: None,
+            .save(SaveCollectionDefinitionRequest {
+            websocket: None, http: None,
             configuration: crate::modules::api_collections::configuration::CollectionConfiguration::defaults(CollectionNodeKind::Http),
                 node_id: http.id.clone(),
                 expected_revision: 1,
@@ -669,6 +683,7 @@ mod tests {
             .await
             .unwrap();
         let save = |revision| SaveCollectionDefinitionRequest {
+            websocket: None,
             http: None,
             configuration:
                 crate::modules::api_collections::configuration::CollectionConfiguration::defaults(

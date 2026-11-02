@@ -374,6 +374,7 @@ async fn body_validation_fails_before_network_and_drafts_survive_type_changes() 
         let saved = fixture
             .repo
             .save(SaveCollectionDefinitionRequest {
+                websocket: None,
                 node_id: request.node_id.clone(),
                 expected_revision: request.expected_revision,
                 name: format!("draft-{}", request.node_id),
@@ -560,6 +561,7 @@ async fn native_file_grants_are_scoped_saved_and_rechecked_with_a_bounded_stream
     let saved = fixture
         .repo
         .save(SaveCollectionDefinitionRequest {
+            websocket: None,
             node_id: request.node_id.clone(),
             expected_revision: request.expected_revision,
             name: "file".into(),

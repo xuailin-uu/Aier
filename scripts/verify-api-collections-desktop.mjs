@@ -402,7 +402,7 @@ async function httpRequests(requestId) {
 
 async function nativeFileDialog(action,path='',title='选择请求体文件') {
   const folder=process.argv[4], applicationPid=Number(process.argv[5]);
-  assert.ok(folder&&/api-collections-p(?:5|7|9)-/.test(folder)&&applicationPid>0);
+  assert.ok(folder&&/api-collections-p(?:5|7|9|11)-/.test(folder)&&applicationPid>0);
   await new Promise((resolve,reject)=>{
     const child=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',join(folder,'file-dialog.ps1'),'-ApplicationPid',String(applicationPid),'-Action',action,'-DialogTitle',title,...(path?['-SelectedPath',path]:[])],{windowsHide:true});
     let output='';const timeout=setTimeout(()=>{child.kill();reject(new Error('Owned file-dialog fixture timed out'));},25000);
@@ -819,6 +819,9 @@ try {
     assert.ok(preview.node.name.startsWith('接口集合验收-'),'only an explicitly selected fixture root can be cleaned');assert.equal(preview.node.kind,'collection');
     await command('mutateApiCollectionNavigation',[{mutationId:crypto.randomUUID(),nodeId:preview.node.id,expectedRevision:preview.node.revision,action:{type:'delete',expectedCount:preview.count},watchedIds:[]}]);
     console.log(JSON.stringify({deletedRoot:preview.node.id,count:preview.count}));
+  } else if (process.argv[2] === "save-current") {
+    if(await evaluate(`!!document.querySelector('.collection-tab[data-selected=true] [aria-label=未保存]')`))await saveConfig();
+    console.log(JSON.stringify({saved:true}));
   } else if (process.argv[2] === "inspect") {
     const roots=await command('listApiCollectionNodes',[{parentId:null,offset:0,limit:100}]);
     console.log(JSON.stringify({roots:roots.items,dirty:await evaluate(`document.querySelectorAll('.collection-tab [aria-label=未保存]').length`)}));
@@ -855,6 +858,13 @@ try {
     await wait(`!document.querySelector('.collection-body-file .button').disabled`);await choose('[aria-label="请求体类型"]','无');await evaluate(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);if(!await evaluate(`document.querySelector('.collection-breadcrumb button[aria-label=保存接口配置]').disabled`))await saveConfig();
     pass('the shared native picker still cancels body selection and returns ownership');
     console.log(JSON.stringify({passed,failed:0}));
+  } else if (process.argv[2] === "websocket") {
+    const {websocketAcceptance}=await import('./verify-api-collections-websocket.mjs');
+    await websocketAcceptance({command,evaluate,wait,click,text,openRecord,configTab,choose,saveConfig,contextCreate,addConfigRow,enterSecret,nativeFileDialog,cdp,pass,delay,point},process.argv[3],process.argv[4]);
+    console.log(JSON.stringify({passed,failed:0}));
+  } else if (process.argv[2] === "websocket-restore") {
+    const definition=await openRecord(process.argv[3]);assert.equal(definition.websocket.message.format,'binaryFile');assert.ok(definition.websocket.message.text.text.includes('中文'));assert.equal(definition.websocket.message.text.json,'{"汉字":1}');assert.equal(definition.websocket.message.file.name,'message.bin');
+    await wait(`document.querySelector('.collection-ws-file')?.textContent.includes('message.bin')`);assert.equal(await evaluate(`document.querySelector('.collection-ws-response strong').textContent`),'尚未连接');pass('native restart restores six-format drafts and file identity without starting a connection');console.log(JSON.stringify({passed,failed:0}));
   } else if (process.argv[2] === "capture") {
     await captureFollowing(process.argv[3], process.argv[4]);
   } else if (process.argv[2] === "http") {

@@ -326,6 +326,34 @@ impl ApiCollectionRepository {
         Ok((configuration, http.unwrap_or_default(), node))
     }
 
+    pub(crate) async fn resolve_ws_snapshot(
+        &self,
+        request: PreviewCollectionConfigurationRequest,
+        http: Option<crate::modules::api_collections::body::CollectionHttpConfiguration>,
+    ) -> AppResult<(
+        ResolvedCollectionConfiguration,
+        crate::modules::api_collections::body::StoredHttpConfiguration,
+        CollectionNode,
+    )> {
+        let (configuration, _, node) = self
+            .resolve_snapshot_inner(request, Some(CollectionNodeKind::Websocket), None)
+            .await?;
+        let mut handshake =
+            crate::modules::api_collections::body::StoredHttpConfiguration::default();
+        handshake.settings.protocol =
+            crate::modules::api_collections::protocol::CollectionProtocol::Http11;
+        handshake.settings.save_history = false;
+        handshake.settings.follow_debug = http.is_some_and(|value| value.settings.follow_debug);
+        for header in &mut handshake.default_headers {
+            if header.kind
+                == crate::modules::api_collections::body::CollectionDefaultHeaderKind::Connection
+            {
+                header.enabled = false;
+            }
+        }
+        Ok((configuration, handshake, node))
+    }
+
     async fn resolve_snapshot_inner(
         &self,
         request: PreviewCollectionConfigurationRequest,

@@ -2,7 +2,7 @@
   [Parameter(Mandatory=$true)][int]$ApplicationPid,
   [ValidateSet('select','cancel','inspect')][string]$Action = 'inspect',
   [string]$SelectedPath = '',
-  [ValidateSet('选择请求体文件','导入 Python 脚本','导出 Python 脚本')][string]$DialogTitle = '选择请求体文件'
+  [ValidateSet('选择请求体文件','选择 WebSocket 二进制文件','导入 Python 脚本','导出 Python 脚本')][string]$DialogTitle = '选择请求体文件'
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
