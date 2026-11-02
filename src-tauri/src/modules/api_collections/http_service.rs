@@ -34,6 +34,7 @@ use crate::{
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
 mod file_picker;
+mod navigation;
 mod python;
 #[cfg(test)]
 mod tests;
@@ -200,6 +201,7 @@ struct Inner {
     state: Mutex<HttpState>,
     websockets: Mutex<websocket::State>,
     ws_slots: Arc<Semaphore>,
+    navigation: Arc<Semaphore>,
     subscriber: AsyncMutex<Option<Subscriber>>,
     changed: Notify,
     admission: Mutex<()>,
@@ -239,6 +241,7 @@ impl CollectionHttpService {
                 state: Mutex::new(HttpState::default()),
                 websockets: Mutex::default(),
                 ws_slots: Arc::new(Semaphore::new(super::websocket::MAX_WS_SESSIONS)),
+                navigation: Arc::new(Semaphore::new(1)),
                 subscriber: AsyncMutex::new(None),
                 changed: Notify::new(),
                 admission: Mutex::new(()),
@@ -398,43 +401,6 @@ impl CollectionHttpService {
             *slot = None;
         }
         Ok(())
-    }
-    pub async fn mutate_navigation(
-        &self,
-        request: MutateCollectionNavigationRequest,
-    ) -> AppResult<CollectionNavigationResult> {
-        let _structure = if matches!(
-            request.action,
-            CollectionNavigationAction::Delete { .. } | CollectionNavigationAction::Move { .. }
-        ) {
-            Some(self.structure_change().await?)
-        } else {
-            None
-        };
-        let deleted = if matches!(request.action, CollectionNavigationAction::Delete { .. }) {
-            let ids = match self.inner.repository.descendant_ids(&request.node_id).await {
-                Ok(ids) => ids,
-                Err(cause) if cause.code == "collection.not_found" => {
-                    return self.inner.repository.mutate_navigation(request).await;
-                }
-                Err(cause) => return Err(cause),
-            };
-            self.stop_nodes(&ids).await?;
-            let definition = self.inner.repository.get(&request.node_id).await?;
-            if definition.node.kind == super::domain::CollectionNodeKind::Collection
-                && let Some(python) = &self.inner.python
-            {
-                python.remove_deleted(&request.node_id).await?;
-            }
-            Some(ids)
-        } else {
-            None
-        };
-        let result = self.inner.repository.mutate_navigation(request).await?;
-        if let Some(ids) = deleted {
-            self.release_nodes(&ids);
-        }
-        Ok(result)
     }
     pub async fn structure_change(&self) -> AppResult<OwnedRwLockWriteGuard<()>> {
         self.inner
@@ -958,6 +924,7 @@ impl CollectionHttpService {
         self.inner.closed.cancel();
         self.inner.slots.close();
         self.inner.ws_slots.close();
+        self.inner.navigation.close();
         let owner = self.inner.state.lock().owner.clone();
         if let Some(owner) = owner {
             self.cancel_owner(&owner);

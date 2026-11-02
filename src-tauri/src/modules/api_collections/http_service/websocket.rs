@@ -535,13 +535,16 @@ impl CollectionHttpService {
                     .file_io(move || {
                         use std::io::Read;
                         let mut file = super::super::files::open_selected(&selected)?;
-                        let mut bytes = Vec::new();
-                        file.by_ref()
-                            .take((MAX_WS_MESSAGE_BYTES + 1) as u64)
-                            .read_to_end(&mut bytes)
-                            .map_err(|_| error("file_read_failed", "无法读取消息文件"))?;
-                        if bytes.len() > MAX_WS_MESSAGE_BYTES {
-                            return Err(error("ws_message_limit", "消息文件超过 1 MiB"));
+                        let mut bytes = vec![0; selected.selection.size as usize];
+                        file.read_exact(&mut bytes)
+                            .map_err(|_| error("file_changed", "消息文件已变化，请重新选择"))?;
+                        let mut extra = [0; 1];
+                        if file
+                            .read(&mut extra)
+                            .map_err(|_| error("file_read_failed", "无法检查消息文件"))?
+                            != 0
+                        {
+                            return Err(error("file_changed", "消息文件已变化，请重新选择"));
                         }
                         Ok(bytes)
                     })
@@ -641,6 +644,12 @@ impl CollectionHttpService {
     ) -> AppResult<CollectionWsMessageContent> {
         self.ws_owner(&request.owner_id)?;
         validate_id(&request.session_id)?;
+        let permit = self
+            .inner
+            .blocking
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| error("busy", "消息读取繁忙，请稍后重试"))?;
         let (message, data, truncated) = {
             let state = self.inner.websockets.lock();
             let record = state
@@ -656,12 +665,6 @@ impl CollectionHttpService {
                 .ok_or_else(|| error("ws_message_unavailable", "消息已淘汰或会话已回收"))?;
             (record.meta.clone(), record.data.clone(), record.truncated)
         };
-        let permit = self
-            .inner
-            .blocking
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| error("busy", "消息读取繁忙，请稍后重试"))?;
         self.inner
             .jobs
             .spawn_blocking(move || {

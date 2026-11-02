@@ -342,6 +342,7 @@ pub(super) fn runtime_lease(root: &Path) -> AppResult<std::fs::File> {
         if let Some(suffix) = name
             .strip_prefix(".creating-")
             .or_else(|| name.strip_prefix(".retired-"))
+            .or_else(|| name.strip_prefix(".removed-"))
             && suffix.len() == 73
             && suffix.as_bytes()[36] == b'-'
             && validate_id(&suffix[..36]).is_ok()

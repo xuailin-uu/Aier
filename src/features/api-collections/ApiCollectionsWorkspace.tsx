@@ -2,11 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Dialog, Tabs } from "radix-ui";
-import { FolderTree, Radio, Save, Send, Square, X } from "lucide-react";
+import { FolderTree, Radio, RotateCcw, Save, Send, Square, X } from "lucide-react";
 import { toast } from "sonner";
 import { ConfirmDialog, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, TextEntryDialog, showSaveSuccessToast } from "../../components/ui";
 import { useProtectWorkspace } from "../../components/shell/WorkspaceProtection";
-import { commands, type CaptureStatus, type CollectionDeletionPreview, type CollectionHttpMethod, type CollectionNavigationAction, type CollectionNode, type CollectionNodeKind } from "../../lib/ipc/bindings";
+import { commands, type CaptureStatus, type CollectionDeletionPreview, type CollectionHttpMethod, type CollectionNavigationAction, type CollectionNode, type CollectionNodeKind, type MutateCollectionNavigationRequest } from "../../lib/ipc/bindings";
 import { CollectionSidebar } from "./CollectionSidebar";
 import { CollectionConfigurationPanel } from "./CollectionConfigurationPanel";
 import { CollectionSecretDialog, type CollectionSecretEntry } from "./CollectionSecretDialog";
@@ -35,6 +35,9 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
   const [creating, setCreating] = useState<{ id: string; parentId: string | null; kind: CollectionNodeKind } | null>(null);
   const [busy, setBusy] = useState(false);
   const mutationInFlight = useRef(false);
+  type PendingDeletion = { request: MutateCollectionNavigationRequest; node: CollectionNode };
+  const [pendingDeletion, setPendingDeletion] = useState<PendingDeletion | null>(null);
+  const pendingDeletionRef = useRef(pendingDeletion); pendingDeletionRef.current = pendingDeletion;
   const [closing, setClosing] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<CollectionNode | null>(null);
   const [deleting, setDeleting] = useState<CollectionDeletionPreview | null>(null);
@@ -52,10 +55,14 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
     if (active) tabList.current?.querySelector<HTMLElement>(`[data-node-id="${selected}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [active, selected]);
   useEffect(() => () => { const ids = currentTabs.current.map(tab => tab.saved.node.id); if (ids.length) void commands.releaseApiCollectionSecrets(ids).catch(() => undefined); }, []);
-  useProtectWorkspace("/api", () => secretDirtyRef.current || currentTabs.current.some(isCollectionDirty) || httpRef.current.activeCount > 0 || pendingRequestRef.current ? {
-    description: "接口集合有未保存的配置或进行中的请求", preserveOnNavigate: true,
+  useProtectWorkspace("/api", () => secretDirtyRef.current || currentTabs.current.some(isCollectionDirty) || httpRef.current.activeCount > 0 || pendingRequestRef.current || pendingDeletionRef.current ? {
+    description: "接口集合有未保存内容、活动请求或待完成的清理", preserveOnNavigate: true,
     discard: async () => {
       await httpRef.current.disconnect();
+      if (pendingDeletionRef.current) {
+        await collectionData(commands.mutateApiCollectionNavigation(pendingDeletionRef.current.request));
+        pendingDeletionRef.current = null; setPendingDeletion(null);
+      }
       await collectionData(commands.releaseApiCollectionSecrets(currentTabs.current.map(tab => tab.saved.node.id)));
       setSecretEntry(null); setSecretDirty(false); setTabs(value => value.map(tab => ({ ...tab, draft: tab.saved })));
     },
@@ -129,8 +136,11 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
   const mutate = async (node: CollectionNode, action: CollectionNavigationAction) => {
     if (mutationInFlight.current) return;
     mutationInFlight.current = true; setBusy(true);
+    const pending = pendingDeletionRef.current;
+    const request = action.type === "delete" && pending?.request.nodeId === node.id ? pending.request : { mutationId: crypto.randomUUID(), nodeId: node.id, expectedRevision: node.revision, action, watchedIds: currentTabs.current.map(item => item.saved.node.id) };
     try {
-      const result = await collectionData(commands.mutateApiCollectionNavigation({ mutationId: crypto.randomUUID(), nodeId: node.id, expectedRevision: node.revision, action, watchedIds: currentTabs.current.map(item => item.saved.node.id) }));
+      const result = await collectionData(commands.mutateApiCollectionNavigation(request));
+      if (action.type === "delete" && pendingDeletionRef.current?.request.nodeId === node.id) { pendingDeletionRef.current = null; setPendingDeletion(null); }
       if (!alive.current) return;
       const remaining = currentTabs.current.filter(item => !result.deletedTabs.includes(item.saved.node.id));
       setTabs(value => value.filter(item => !result.deletedTabs.includes(item.saved.node.id)));
@@ -143,13 +153,21 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
       await queryClient.invalidateQueries({ queryKey: collectionKeys.all });
       if (action.type === "copy" && result.node) await openNode(result.node);
       if (action.type === "rename" || action.type === "copy") showSaveSuccessToast(action.type === "copy" ? "接口已复制" : "名称已保存");
-    } catch (error) { toast.error(collectionError(error)); }
+    } catch (error) {
+      if (action.type === "delete" && error && typeof error === "object" && "code" in error) {
+        if (error.code === "collection.cleanup_pending") { const next = { request, node }; pendingDeletionRef.current = next; setPendingDeletion(next); }
+        else if (error.code === "collection.revision_conflict" && pendingDeletionRef.current?.request.nodeId === node.id) { pendingDeletionRef.current = null; setPendingDeletion(null); }
+      }
+      toast.error(collectionError(error));
+    }
     finally { mutationInFlight.current = false; if (alive.current) setBusy(false); }
   };
   const action = async (node: CollectionNode, value: "rename" | "delete" | "copy" | "copyUrl") => {
     if (value === "rename") { setRenaming(node); return; }
     if (value === "copy") { await mutate(node, { type: "copy", id: crypto.randomUUID() }); return; }
     if (value === "delete") {
+      const pending = pendingDeletionRef.current?.request;
+      if (pending?.nodeId === node.id && pending.action.type === "delete") { setDeleting({ node, count: pending.action.expectedCount }); return; }
       if (mutationInFlight.current) return;
       mutationInFlight.current = true; setBusy(true);
       try { const preview = await collectionData(commands.previewApiCollectionDeletion(node.id)); if (alive.current) setDeleting(preview); }
@@ -180,7 +198,7 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
   const leftSlot = active ? document.getElementById("bottom-status-bar-left-slot") : null;
   const rightSlot = active ? document.getElementById("bottom-status-bar-right-slot") : null;
   return <div className="api-collections" hidden={!active} onKeyDown={event => { if (active && !event.defaultPrevented && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); void save(); } }}>
-    {sidebarSlot && createPortal(<CollectionSidebar active={active} busy={busy || !!releasing} selected={selected || null} onOpen={node => void openNode(node)} onCreate={(parentId, kind) => setCreating({ id: crypto.randomUUID(), parentId, kind })} onAction={(node, value) => void action(node, value)} onMove={(node, target, placement) => void mutate(node, { type: "move", targetId: target.id, placement })} />, sidebarSlot)}
+    {sidebarSlot && createPortal(<CollectionSidebar active={active} busy={busy || !!releasing || !!pendingDeletion} selected={selected || null} onOpen={node => void openNode(node)} onCreate={(parentId, kind) => setCreating({ id: crypto.randomUUID(), parentId, kind })} onAction={(node, value) => void action(node, value)} onMove={(node, target, placement) => void mutate(node, { type: "move", targetId: target.id, placement })} />, sidebarSlot)}
     <Tabs.Root className="collection-tabs" value={selected} onValueChange={setSelected}>
       <Tabs.List ref={tabList} className="collection-tab-list" aria-label="集合工作标签页">{tabs.map(item => <div className="collection-tab" data-node-id={item.saved.node.id} data-selected={selected === item.saved.node.id} key={item.saved.node.id}>
         <Tabs.Trigger value={item.saved.node.id} aria-label={`${item.draft.node.kind === "http" ? item.draft.method : collectionNodeLabel(item.draft.node)} ${item.draft.node.name}${isCollectionDirty(item) ? "，未保存" : ""}`}><span>{item.draft.node.name}</span>{isCollectionDirty(item) && <span aria-label="未保存">•</span>}</Tabs.Trigger>
@@ -205,8 +223,8 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
         </>}
       </Tabs.Content> : <div className="collection-empty collection-workspace-empty"><FolderTree size={24} /><span>打开集合配置或创建接口</span></div>}
     </Tabs.Root>
-    {leftSlot && http.activeCount > 0 && createPortal(<span>正在执行 {http.activeCount} 个请求</span>, leftSlot)}
-    {rightSlot && createPortal(<span>{socket ? `${collectionWsLabels[socket.state]} · 发送 ${socket.sentMessages} · 接收 ${socket.receivedMessages}` : execution ? `${collectionHttpLabels[execution.state]} · ${execution.durationMs} ms · ${collectionSize(execution.receivedBytes)}` : tab ? `${isCollectionDirty(tab) ? "未保存修改" : "已保存"} · ${tabs.length} 个标签` : ""}</span>, rightSlot)}
+    {leftSlot && (http.activeCount > 0 || pendingDeletion) && createPortal(<span>{http.activeCount > 0 ? `正在执行 ${http.activeCount} 个请求` : ""}{pendingDeletion ? `${http.activeCount > 0 ? " · " : ""}删除操作待完成` : ""}</span>, leftSlot)}
+    {rightSlot && createPortal(<><span>{socket ? `${collectionWsLabels[socket.state]} · 发送 ${socket.sentMessages} · 接收 ${socket.receivedMessages}` : execution ? `${collectionHttpLabels[execution.state]} · ${execution.durationMs} ms · ${collectionSize(execution.receivedBytes)}` : tab ? `${isCollectionDirty(tab) ? "未保存修改" : "已保存"} · ${tabs.length} 个标签` : ""}</span>{pendingDeletion && <button type="button" className="bottom-status-bar__toggle collection-cleanup-retry" title="重试删除与资源清理" aria-label="重试集合清理" disabled={busy || !!releasing} onClick={() => void mutate(pendingDeletion.node, pendingDeletion.request.action)}><RotateCcw size={14} /></button>}</>, rightSlot)}
     <CollectionSecretDialog entry={secretEntry} onClose={() => setSecretEntry(null)} onDirty={setSecretDirty} />
     <TextEntryDialog open={creating !== null} title={`新建${creating?.kind === "collection" ? "集合" : creating?.kind === "folder" ? "文件夹" : creating?.kind === "websocket" ? "WebSocket" : "HTTP"}`} label="名称" confirmLabel="创建" maxLength={128} pending={busy} onOpenChange={open => { if (!open) setCreating(null); }} onConfirm={name => void create(name)} />
     <TextEntryDialog open={renaming !== null} title="重命名" label="名称" initialValue={renaming?.name ?? ""} confirmLabel="保存" maxLength={128} pending={busy} onOpenChange={open => { if (!open) setRenaming(null); }} onConfirm={name => { if (renaming) void mutate(renaming, { type: "rename", name }); }} />

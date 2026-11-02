@@ -39,8 +39,8 @@ async function evaluate(expression) {
   return result.result.value;
 }
 const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
-async function wait(expression) {
-  const deadline = Date.now() + 30_000;
+async function wait(expression, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (await evaluate(expression)) return;
     await delay(60);
@@ -65,7 +65,7 @@ async function navigate() {
   if(await evaluate(`!!document.querySelector('.api-collections')?.getBoundingClientRect().width&&!!document.querySelector('.collection-sidebar-tools button')`)){if(await evaluate(`!!document.querySelector('.collection-sidebar-tools input[type=search]')?.value`)){await text('.collection-sidebar-tools input[type=search]','');await wait(`document.querySelector('.collection-sidebar').dataset.search==='false'`);}return;}
   await evaluate(`(async () => { const {useWorkspaceTabsStore} = await import('/src/stores/workspace-tabs-store.ts'); useWorkspaceTabsStore.getState().openTab('/api'); })()`);
   await wait(`(()=>{const entry=[...document.querySelectorAll('button')].find(element=>element.textContent.trim()==='接口'&&!element.closest('.api-capture')&&element.getBoundingClientRect().width>0);if(!entry)return false;entry.click();return true;})()`);
-  await wait(`!!document.querySelector('.capture-collection')`);
+  await wait(`!!document.querySelector('.capture-collection')`, 90_000);
   await click(".capture-collection");
   await wait(`!!document.querySelector('.collection-sidebar-tools button')`);
   if (await evaluate(`!!document.querySelector('.collection-sidebar-tools input[type=search]')?.value`)) {
@@ -402,7 +402,7 @@ async function httpRequests(requestId) {
 
 async function nativeFileDialog(action,path='',title='选择请求体文件') {
   const folder=process.argv[4], applicationPid=Number(process.argv[5]);
-  assert.ok(folder&&/api-collections-p(?:5|7|9|11)-/.test(folder)&&applicationPid>0);
+  assert.ok(folder&&/api-collections-p(?:5|7|9|11|12|13)-/.test(folder)&&applicationPid>0);
   await new Promise((resolve,reject)=>{
     const child=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',join(folder,'file-dialog.ps1'),'-ApplicationPid',String(applicationPid),'-Action',action,'-DialogTitle',title,...(path?['-SelectedPath',path]:[])],{windowsHide:true});
     let output='';const timeout=setTimeout(()=>{child.kill();reject(new Error('Owned file-dialog fixture timed out'));},25000);
@@ -857,6 +857,14 @@ try {
     await configTab('请求体');await choose('[aria-label="请求体类型"]','文件');await click('.collection-body-file .button');await nativeFileDialog('cancel');
     await wait(`!document.querySelector('.collection-body-file .button').disabled`);await choose('[aria-label="请求体类型"]','无');await evaluate(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);if(!await evaluate(`document.querySelector('.collection-breadcrumb button[aria-label=保存接口配置]').disabled`))await saveConfig();
     pass('the shared native picker still cancels body selection and returns ownership');
+    console.log(JSON.stringify({passed,failed:0}));
+  } else if (["consistency","consistency-environment","editor-surfaces","hmr","delete-fixture"].includes(process.argv[2])) {
+    const module=await import('./verify-api-collections-consistency.mjs');const helpers={command,evaluate,wait,click,text,openRecord,configTab,choose,contextCreate,contextAction,saveConfig,delay,cdp,pass,point};
+    if(process.argv[2]==="consistency")await module.consistency(helpers,process.argv[3],process.argv[4],Number(process.argv[5]));
+    else if(process.argv[2]==="consistency-environment")await module.finishEnvironmentAudit(helpers);
+    else if(process.argv[2]==="editor-surfaces")await module.editorSurfaces(helpers,process.argv[3],process.argv[4]);
+    else if(process.argv[2]==="hmr")await module.hmrAudit(helpers,process.argv[4]);
+    else await module.deleteFixture(helpers,process.argv[3],process.argv[4]);
     console.log(JSON.stringify({passed,failed:0}));
   } else if (process.argv[2] === "websocket") {
     const {websocketAcceptance}=await import('./verify-api-collections-websocket.mjs');

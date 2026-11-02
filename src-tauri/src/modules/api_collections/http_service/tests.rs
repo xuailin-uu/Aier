@@ -13,6 +13,7 @@ use tokio::{
 mod body_tests;
 #[path = "capture_tests.rs"]
 mod capture_tests;
+mod navigation_tests;
 #[path = "protocol_tests.rs"]
 mod protocol_tests;
 #[cfg(windows)]

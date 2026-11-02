@@ -190,3 +190,6 @@
 .collection-ws-handshake pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: var(--collection-grid-max-height); overflow: auto; font-size: var(--text-xs); }
 .collection-ws-handshake .collection-script-editor { height: var(--collection-script-editor-height); }
 .collection-ws-handshake .text-code-editor { height: 100%; }
+
+.collection-cleanup-retry:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.collection-cleanup-retry:disabled:is(:hover,:active), .collection-cleanup-retry:disabled { background: transparent; color: var(--muted-foreground); opacity: var(--control-disabled-opacity); cursor: not-allowed; }
