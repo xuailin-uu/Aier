@@ -94,4 +94,5 @@ pub struct CollectionHttpResponse {
     pub encoding: CollectionHttpBodyEncoding,
     pub note: Option<String>,
     pub redacted: bool,
+    pub script_output: Option<String>,
 }

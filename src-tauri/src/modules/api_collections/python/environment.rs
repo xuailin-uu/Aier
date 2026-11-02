@@ -1,4 +1,5 @@
 use super::{process::Context, *};
+mod execution;
 mod probe;
 mod storage;
 mod venv;
@@ -71,6 +72,9 @@ struct Inner {
     closed: CancellationToken,
     serial: Arc<Semaphore>,
     active: Mutex<HashMap<String, Active>>,
+    running: Mutex<HashMap<String, execution::Running>>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    script_slots: Arc<Semaphore>,
     cache: Mutex<Option<Cache>>,
     #[cfg(all(windows, test))]
     test_paths: Mutex<Option<super::discovery::Paths>>,
@@ -105,6 +109,8 @@ impl PythonEnvironmentService {
                 closed: CancellationToken::new(),
                 serial: Arc::new(Semaphore::new(1)),
                 active: Mutex::new(HashMap::new()),
+                running: Mutex::new(HashMap::new()),
+                script_slots: Arc::new(Semaphore::new(2)),
                 cache: Mutex::new(None),
                 #[cfg(all(windows, test))]
                 test_paths: Mutex::new(None),
@@ -141,6 +147,11 @@ impl PythonEnvironmentService {
                 let permit = self.inner.serial.clone().try_acquire_owned().map_err(|_| {
                     error("python_busy", "已有 Python 环境操作，请等待完成").retryable()
                 })?;
+                if !self.inner.running.lock().is_empty() {
+                    return Err(
+                        error("python_busy", "脚本正在使用集合环境，请结束执行后操作").retryable(),
+                    );
+                }
                 let task = self
                     .inner
                     .tasks
@@ -218,6 +229,15 @@ impl PythonEnvironmentService {
         }
     }
     pub fn cancel_owner(&self, owner: &str) {
+        for run in self
+            .inner
+            .running
+            .lock()
+            .values()
+            .filter(|run| run.owner == owner)
+        {
+            run.cancel.cancel();
+        }
         for active in self
             .inner
             .active
@@ -229,6 +249,17 @@ impl PythonEnvironmentService {
         }
     }
     pub async fn wait_owner(&self, owner: &str) {
+        let running: Vec<_> = self
+            .inner
+            .running
+            .lock()
+            .values()
+            .filter(|run| run.owner == owner)
+            .map(|run| run.done.clone())
+            .collect();
+        for done in running {
+            done.cancelled().await;
+        }
         let done: Vec<_> = self
             .inner
             .active
@@ -242,6 +273,20 @@ impl PythonEnvironmentService {
         }
     }
     pub async fn stop_nodes(&self, ids: &HashSet<String>) {
+        let running: Vec<_> = self
+            .inner
+            .running
+            .lock()
+            .values()
+            .filter(|run| ids.contains(&run.node))
+            .map(|run| {
+                run.cancel.cancel();
+                run.done.clone()
+            })
+            .collect();
+        for done in running {
+            done.cancelled().await;
+        }
         let done: Vec<_> = self
             .inner
             .active
@@ -259,6 +304,9 @@ impl PythonEnvironmentService {
     }
     pub fn shutdown(&self) {
         self.inner.closed.cancel();
+        for run in self.inner.running.lock().values() {
+            run.cancel.cancel();
+        }
         for task in self.inner.active.lock().values() {
             task.cancel.cancel();
         }

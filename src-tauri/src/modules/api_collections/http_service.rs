@@ -55,6 +55,7 @@ pub(super) struct RunContext {
     #[cfg(test)]
     pub(super) test_roots: Vec<rustls::pki_types::CertificateDer<'static>>,
     pub(super) history: Mutex<Option<super::history::HistoryDraft>>,
+    pub(super) script_output: Mutex<Option<String>>,
     pub(super) network_started: std::sync::atomic::AtomicBool,
     pub(super) warning: Mutex<Option<crate::error::AppErrorDto>>,
     pub(super) service: CollectionHttpService,
@@ -620,6 +621,7 @@ impl CollectionHttpService {
             #[cfg(test)]
             test_roots: self.inner.test_roots.lock().clone(),
             history: Mutex::new(None),
+            script_output: Mutex::new(None),
             network_started: std::sync::atomic::AtomicBool::new(false),
             warning: Mutex::new(None),
             service: self.clone(),
@@ -780,6 +782,7 @@ impl CollectionHttpService {
                             encoding: response.encoding,
                             note: response.note,
                             redacted: response.redacted,
+                            script_output: context.script_output.lock().clone(),
                         })
                     }
                     Err(cause) => {
@@ -789,6 +792,23 @@ impl CollectionHttpService {
                     }
                 }
             };
+            let response = response.or_else(|| {
+                let output = context.script_output.lock().clone()?;
+                active.meta.response_available = true;
+                Some(CollectionHttpResponse {
+                    execution: active.meta.clone(),
+                    headers: Vec::new(),
+                    body: String::new(),
+                    encoding: CollectionHttpBodyEncoding::Text,
+                    note: active
+                        .meta
+                        .error
+                        .as_ref()
+                        .map(|cause| cause.message.clone()),
+                    redacted: true,
+                    script_output: Some(output),
+                })
+            });
             self.inner.tasks.set_state(
                 &registration,
                 match active.meta.state {
@@ -802,6 +822,7 @@ impl CollectionHttpService {
             {
                 let bytes = response.as_ref().map_or(0, |response| {
                     response.body.len()
+                        + response.script_output.as_ref().map_or(0, String::len)
                         + response
                             .headers
                             .iter()

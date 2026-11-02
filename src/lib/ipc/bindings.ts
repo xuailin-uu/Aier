@@ -1210,6 +1210,7 @@ export type CollectionHttpResponse = {
 	encoding: CollectionHttpBodyEncoding,
 	note: string | null,
 	redacted: boolean,
+	scriptOutput: string | null,
 };
 
 export type CollectionHttpState = "preparing" | "sending" | "receiving" | "cancelling" | "completed" | "failed" | "cancelled";

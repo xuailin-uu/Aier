@@ -723,6 +723,64 @@ async function scriptTools(requestId, folder) {
   await openRecord(requestId); await configTab('脚本'); console.log(JSON.stringify({passed,failed:0}));
 }
 
+async function setPythonScript(id,source,enabled=true) {
+    await openRecord(id);await configTab('脚本');await wait(`!!document.querySelector('.collection-script-editor .cm-content')`);
+    await evaluate(`document.querySelector('.collection-script-editor .cm-content').focus()`);
+    await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});if(source)await cdp('Input.insertText',{text:source});else{await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8});}await evaluate(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);
+    if(await evaluate(`document.querySelector('[aria-label="启用 Python 脚本"]').checked`)!==enabled)await click('[aria-label="启用 Python 脚本"]');
+    await evaluate(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))`);if(!await evaluate(`document.querySelector('.collection-breadcrumb button[aria-label=保存接口配置]').disabled`))await saveConfig();assert.equal((await command('getApiCollectionDefinition',[id])).configuration.script.code,source);
+  }
+
+async function pythonExecution(requestId, folder) {
+  const definition=await openRecord(requestId),[root,parent,nested]=definition.ancestors;
+  assert.ok(root.name.startsWith('接口集合验收-'));
+  const code=setPythonScript;
+  const wire=[],connections=new Set();const server=createServer((request,response)=>{assert.ok(wire.length<16);const chunks=[];request.on('data',chunk=>chunks.push(chunk));request.on('end',()=>{wire.push({url:request.url,headers:request.headers,body:Buffer.concat(chunks).toString('utf8')});response.setHeader('Connection','close');response.setHeader('Content-Type','application/json');response.end(JSON.stringify(wire.at(-1)));});});
+  server.on('connection',connection=>{assert.ok(connections.size<4);connections.add(connection);connection.on('close',()=>connections.delete(connection));});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const target=`http://127.0.0.1:${server.address().port}/native`;
+  try {
+    await code(root.id,"def before_request(request):\n    request['parameters'].append({'key':'chain','value':'root'})\n    return request\n");
+    await configTab('授权');await choose('[aria-label="授权类型"]','Bearer Token');await click('.collection-authorization .collection-secret-value');await enterSecret('native-runner-private');await saveConfig();
+    await code(parent.id,"def before_request(request):\n    next(p for p in request['parameters'] if p['key']=='chain')['value'] += '-folder'\n    return request\n");await code(nested.id,'');
+    const hook="import os\ndef before_request(request):\n    next(p for p in request['parameters'] if p['key']=='chain')['value'] += '-leaf'\n    request['url'] += '/executed?extra=中文'\n    request['headers'].append({'name':'X-Script','value':'native'})\n    request['body']={'kind':'json','text':'{\"script\":\"中文\"}','formData':[],'file':None}\n    print(request['headers'][0]['value'])\n    print('输出中文')\n    os.write(1,b'fd-native\\n')\n    return request\n";
+    await code(requestId,hook);await text('.collection-url-label input',target);await saveConfig();await click('[aria-label="发送请求"]');await wait(`document.querySelector('.collection-response-summary strong')?.textContent==='200'&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);
+    assert.equal(wire.length,1);assert.ok(wire[0].url.startsWith('/native/executed?'));const observed=new URL(target+wire[0].url);assert.equal(observed.searchParams.get('chain'),'root-folder-leaf');assert.equal(observed.searchParams.get('extra'),'中文');assert.equal(wire[0].headers['x-script'],'native');assert.equal(wire[0].headers.authorization,'Bearer native-runner-private');assert.equal(wire[0].body,'{"script":"中文"}');assert.equal(Number(wire[0].headers['content-length']),Buffer.byteLength(wire[0].body));pass('the native inherited Python chain changes real query, header and body bytes before derived headers');
+    await wait(`!![...document.querySelectorAll('.collection-http-response [role=tab]')].find(e=>e.textContent==='脚本输出')`);await evaluate(`[...document.querySelectorAll('.collection-http-response [role=tab]')].find(e=>e.textContent==='脚本输出').dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true,button:0}))`);await wait(`document.querySelector('.collection-response-content .cm-content')?.textContent.includes('fd-native')`);
+    assert.ok(await evaluate(`document.querySelector('.collection-response-content').textContent.includes('输出中文')&&!document.querySelector('.collection-response-content').textContent.includes('native-runner-private')`));pass('print, Unicode and raw stdout use the redacted bounded output viewer');
+    await click('[aria-label="Python 环境"]');await wait(`document.querySelector('[aria-label="集合环境状态"]')?.textContent.includes('修订 1')`);await click('[aria-label="关闭 Python 环境"]');pass('the first enabled request automatically creates and self-tests its collection venv');
+    const theme=await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().theme)()`);
+    try {for(const value of ['light','dark','system']){await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(value)}))()`);await delay(120);assert.ok(await evaluate(`{const e=document.querySelector('.collection-response-content');e.scrollWidth<=e.clientWidth+1;}`));pass(`${value} script output stays within its existing response panel`);}}finally{await evaluate(`(async()=>(await import('/src/stores/ui-store.ts')).useUiStore.getState().setTheme(${literal(theme)}))()`);}
+    const count=wire.length;
+    for(const [source,message] of [["def before_request(:",'语法错误'],["def before_request(request):\n    raise RuntimeError('never-log-this')",'运行异常'],["def before_request(request):\n    request['headers'].append({'name':'Host','value':'bad'})\n    return request",'脚本不能设置']]){
+      await code(requestId,source);await click('[aria-label="发送请求"]');await wait(`document.querySelector('.collection-response-summary strong')?.textContent==='请求失败'&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);await wait(`document.querySelector('.collection-http-response')?.textContent.includes(${literal(message)})`);assert.equal(wire.length,count);assert.equal((await command('getApiCollectionDefinition',[requestId])).configuration.script.code,source);pass(`native ${message} preserves the saved script and sends no network request`);
+    }
+    const marker=join(folder,'native-runner-loop.txt');writeFileSync(marker,'');await code(requestId,`import os\nfrom pathlib import Path\ndef before_request(request):\n    Path(${JSON.stringify(marker)}).write_text(str(os.getpid()))\n    while True: pass\n`);await click('[aria-label="发送请求"]');const until=Date.now()+10000;while(true){try{assert.ok(Number(readFileSync(marker,'utf8'))>0);break;}catch{assert.ok(Date.now()<until);await delay(40);}}
+    const runnerPid=Number(readFileSync(marker,'utf8'));
+    async function processCheck(exited) {await new Promise((resolve,reject)=>{
+      const script=exited?`if(Get-Process -Id ${runnerPid} -ErrorAction SilentlyContinue){exit 1}`:`$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${runnerPid}';if(!$p -or $p.CommandLine -like '*native-runner-private*' -or $p.CommandLine -like '*native-runner-loop.txt*'){exit 1}`;
+      const probe=spawn('powershell.exe',['-NoProfile','-Command',script],{windowsHide:true,stdio:'ignore'});const timer=setTimeout(()=>{probe.kill();reject(new Error('Owned runner PID query timed out'));},3000);probe.on('error',error=>{clearTimeout(timer);reject(error);});probe.on('exit',code=>{clearTimeout(timer);code===0?resolve():reject(new Error('Owned runner process boundary failed'));});
+    });}
+    await processCheck(false);pass('the real runner command line contains no request credential or user script');
+    await click('[aria-label="取消请求"]');await wait(`document.querySelector('.collection-response-summary strong')?.textContent==='已取消'&&!!document.querySelector('[aria-label="发送请求"]:not(:disabled)')`);await processCheck(true);assert.equal(wire.length,count);pass('native cancellation terminates a live infinite Python loop before network send');
+    await code(requestId,'',false);await code(nested.id,'',false);await code(parent.id,'',false);await code(root.id,'',false);await openRecord(requestId);console.log(JSON.stringify({passed,failed:0}));
+  } finally {for(const connection of connections)connection.destroy();await new Promise(resolve=>server.close(resolve));}
+}
+
+async function pythonExecutionClose(requestId,folder,closeTab) {
+  const marker=join(folder,closeTab?'native-tab-loop.txt':'native-exit-loop.txt');writeFileSync(marker,'');
+  const source=`import os,time\nfrom pathlib import Path\ndef before_request(request):\n    Path(${JSON.stringify(marker)}).write_text(str(os.getpid()))\n    try:\n        while True: time.sleep(0.02)\n    finally:\n        Path(${JSON.stringify(marker+'.done')}).write_text('released')\n`;
+  await setPythonScript(requestId,source);await click('[aria-label="发送请求"]');const deadline=Date.now()+10000;let pid;
+  while(!pid){try{pid=Number(readFileSync(marker,'utf8'));}catch{}if(!pid){assert.ok(Date.now()<deadline);await delay(40);}}
+  pass('a saved native request enters a real Python loop');
+  if(closeTab){
+    await click('.collection-tab[data-selected=true] button[aria-label^="关闭 "]');await wait(`!document.querySelector('.collection-tab[data-node-id="${requestId}"]')`);
+    await new Promise((resolve,reject)=>{const query=spawn('powershell.exe',['-NoProfile','-Command',`if(Get-Process -Id ${pid} -ErrorAction SilentlyContinue){exit 1}`],{windowsHide:true,stdio:'ignore'});const timer=setTimeout(()=>{query.kill();reject(new Error('Owned PID probe timed out'));},3000);query.on('error',error=>{clearTimeout(timer);reject(error);});query.on('exit',code=>{clearTimeout(timer);code===0?resolve():reject(new Error('Closed tab left its runner alive'));});});
+    assert.equal(readFileSync(marker+'.done','utf8'),'released');pass('closing a running request tab waits for cooperative exit and the real PID to disappear');
+    await setPythonScript(requestId,'',false);
+  }
+  console.log(JSON.stringify({passed,failed:0,liveRunnerPid:closeTab?null:pid}));
+}
+
 async function pythonEnvironment(requestId, restore = false) {
   await openRecord(requestId); await configTab('脚本'); await click('[aria-label="Python 环境"]');
   async function button(label) { await wait(`(()=>{const e=[...document.querySelectorAll('.collection-python-dialog button')].find(e=>e.textContent===${literal(label)});return !!e&&!e.disabled;})()`); await evaluate(`[...document.querySelectorAll('.collection-python-dialog button')].find(e=>e.textContent===${literal(label)}).click()`); }
@@ -754,7 +812,7 @@ async function pythonEnvironment(requestId, restore = false) {
 
 const runtimeOrigin = process.argv[2] === 'shutdown' ? undefined : await evaluate('performance.timeOrigin');
 try {
-  if (process.argv[2] === 'script') await evaluate(`(async()=>{const {useWorkspaceTabsStore:store}=await import('/src/stores/workspace-tabs-store.ts');window.__p9TabChanges=[];window.__p9Unsubscribe?.();window.__p9Unsubscribe=store.subscribe((next,previous)=>{if(next.tabPaths.length<previous.tabPaths.length){window.__p9TabChanges.push({paths:next.tabPaths,stack:new Error('tab removal').stack});if(window.__p9TabChanges.length>8)window.__p9TabChanges.shift();}});})()`);
+  if (['script','states'].includes(process.argv[2])) await evaluate(`(async()=>{const {useWorkspaceTabsStore:store}=await import('/src/stores/workspace-tabs-store.ts');window.__p9TabChanges=[];window.__p9Unsubscribe?.();window.__p9Clicks=[];window.__p9Click=e=>{window.__p9Clicks.push({name:e.target.closest('button')?.getAttribute('aria-label'),text:e.target.textContent.slice(0,50),x:e.clientX,y:e.clientY});if(window.__p9Clicks.length>8)window.__p9Clicks.shift();};document.addEventListener('pointerdown',window.__p9Click,true);window.__p9Unsubscribe=store.subscribe((next,previous)=>{if(next.tabPaths.length<previous.tabPaths.length){window.__p9TabChanges.push({paths:next.tabPaths,stack:new Error('tab removal').stack});if(window.__p9TabChanges.length>8)window.__p9TabChanges.shift();}});})()`);
   if (process.argv[2] !== "shutdown") await navigate();
   if (process.argv[2] === "cleanup") {
     const preview=await command('previewApiCollectionDeletion',[process.argv[3]]);
@@ -780,6 +838,10 @@ try {
     await scriptTools(process.argv[3],process.argv[4]);
   } else if (process.argv[2] === "python-environment" || process.argv[2] === "python-restore") {
     await pythonEnvironment(process.argv[3], process.argv[2] === "python-restore");
+  } else if (process.argv[2] === 'python-execution') {
+    await pythonExecution(process.argv[3],process.argv[4]);
+  } else if (process.argv[2] === 'python-close-tab' || process.argv[2] === 'python-start-exit') {
+    await pythonExecutionClose(process.argv[3],process.argv[4],process.argv[2] === 'python-close-tab');
   } else if (process.argv[2] === 'python-lifecycle') {
     await openRecord(process.argv[3]);await configTab('脚本');await click('[aria-label="Python 环境"]');
     await wait(`!![...document.querySelectorAll('.collection-python-dialog button')].find(e=>e.textContent==='检测并测试'&&!e.disabled)`);
@@ -933,12 +995,12 @@ try {
     console.log(JSON.stringify({ passed, failed: 0, fixture: { rootId: root.id, rootName, requestId: request.id } }));
   }
 } catch (error) {
-  if (process.argv[2] === 'script') {
-    try { console.log(JSON.stringify({diagnostic:await evaluate(`({origin:performance.timeOrigin,changes:window.__p9TabChanges??null,workspace:!!document.querySelector('.api-collections'),alerts:document.querySelectorAll('[role=alertdialog]').length})`),runtimeOrigin})); } catch { /* The native process may already have exited. */ }
+  if (['script','states'].includes(process.argv[2])) {
+    try { console.log(JSON.stringify({diagnostic:await evaluate(`({origin:performance.timeOrigin,changes:window.__p9TabChanges??null,clicks:window.__p9Clicks??null,workspace:!!document.querySelector('.api-collections'),alerts:document.querySelectorAll('[role=alertdialog]').length})`),runtimeOrigin})); } catch { /* The native process may already have exited. */ }
   }
   throw error;
 } finally {
-  if (process.argv[2] === 'script') await evaluate(`{window.__p9Unsubscribe?.();delete window.__p9Unsubscribe;delete window.__p9TabChanges;}`).catch(()=>undefined);
+  if (['script','states'].includes(process.argv[2])) await evaluate(`{window.__p9Unsubscribe?.();document.removeEventListener('pointerdown',window.__p9Click,true);delete window.__p9Click;delete window.__p9Clicks;delete window.__p9Unsubscribe;delete window.__p9TabChanges;}`).catch(()=>undefined);
   for (const value of pending.values()) { clearTimeout(value.timeout); value.reject(new Error("CDP session closed")); }
   pending.clear();
   socket.close();

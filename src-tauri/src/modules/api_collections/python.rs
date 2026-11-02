@@ -6,7 +6,8 @@ use specta::Type;
 #[cfg(windows)]
 mod discovery;
 pub mod environment;
-mod process;
+pub(crate) mod execution;
+pub(crate) mod process;
 pub(crate) mod script_files;
 #[cfg(test)]
 mod tests;

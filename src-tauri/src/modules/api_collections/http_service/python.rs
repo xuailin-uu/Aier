@@ -41,6 +41,18 @@ impl CollectionHttpService {
             reservation,
         })
     }
+    pub(in crate::modules::api_collections) async fn run_script_code(
+        &self,
+        request: &StartCollectionHttpRequest,
+        context: &Arc<RunContext>,
+        input: Vec<u8>,
+    ) -> AppResult<crate::modules::api_collections::python::process::Output> {
+        let mut owner = self
+            .python_owner(&request.owner_id, &request.node_id)
+            .await?;
+        owner.cancel = context.cancel.clone();
+        self.python()?.run_code(owner, input).await
+    }
     pub async fn discover_python(
         &self,
         owner: String,

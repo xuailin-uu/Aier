@@ -15,6 +15,8 @@ mod body_tests;
 mod capture_tests;
 #[path = "protocol_tests.rs"]
 mod protocol_tests;
+#[cfg(windows)]
+mod script_tests;
 #[path = "settings_tests.rs"]
 mod settings_tests;
 
@@ -36,6 +38,18 @@ impl Fixture {
         acknowledge: bool,
         capture: Option<crate::modules::api_capture::CaptureService>,
     ) -> Self {
+        Self::with_services(timeout, acknowledge, capture, false).await
+    }
+    #[cfg(windows)]
+    async fn with_python() -> Self {
+        Self::with_services(Duration::from_secs(30), true, None, true).await
+    }
+    async fn with_services(
+        timeout: Duration,
+        acknowledge: bool,
+        capture: Option<crate::modules::api_capture::CaptureService>,
+        python: bool,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db =
             Persistence::for_test(&dir.path().join("http.db"), Arc::new(TestDataProtector)).await;
@@ -44,13 +58,16 @@ impl Fixture {
             .map(|service| service.collection_fixture_blocking())
             .unwrap_or_else(|| Arc::new(Semaphore::new(4)));
         let repo = ApiCollectionRepository::new(&db, blocking.clone());
-        let mut service = CollectionHttpService::new(
-            repo.clone(),
-            TaskRegistry::default(),
-            blocking,
-            capture,
-            None,
-        );
+        let tasks = TaskRegistry::default();
+        let python = python.then(|| {
+            super::super::python::environment::PythonEnvironmentService::new(
+                dir.path(),
+                tasks.clone(),
+                blocking.clone(),
+            )
+        });
+        let mut service =
+            CollectionHttpService::new(repo.clone(), tasks, blocking, capture, python);
         let inner = Arc::get_mut(&mut service.inner).unwrap();
         inner.timeout = timeout;
         if !acknowledge {
@@ -116,7 +133,7 @@ impl Fixture {
             .get(id)
             .map(|run| run.done.clone());
         if let Some(done) = done {
-            tokio::time::timeout(Duration::from_secs(8), done.cancelled())
+            tokio::time::timeout(Duration::from_secs(20), done.cancelled())
                 .await
                 .unwrap();
         }
@@ -149,6 +166,10 @@ impl Fixture {
         self.service.wait_for_shutdown().await;
         assert!(self.service.inner.state.lock().active.is_empty());
         assert_eq!(self.service.inner.slots.available_permits(), 4);
+        if let Some(python) = &self.service.inner.python {
+            python.shutdown();
+            python.wait_for_shutdown().await;
+        }
         self.acknowledger.abort();
         let _ = self.acknowledger.await;
         self.db.close().await;
@@ -652,7 +673,7 @@ async fn preparation_rejects_invalid_or_unsafe_inputs_before_network() {
             .error
             .unwrap()
             .code,
-        "collection.script_runtime_unavailable"
+        "collection.python_unavailable"
     );
     assert!(server.requests.try_recv().is_err());
     fixture.close().await;

@@ -44,9 +44,10 @@ impl Context {
     }
 }
 
-#[cfg(any(windows, test))]
-pub(super) struct Output {
+#[allow(dead_code)]
+pub(crate) struct Output {
     pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
     pub success: bool,
 }
 
@@ -60,6 +61,48 @@ pub(super) async fn run(
     timeout: Duration,
     limit: usize,
     context: &Context,
+) -> AppResult<Output> {
+    execute(program, args, cwd, input, timeout, limit, context, false).await
+}
+
+#[cfg(windows)]
+pub(super) async fn run_script(
+    program: PathBuf,
+    cwd: PathBuf,
+    input: Vec<u8>,
+    context: &Context,
+) -> AppResult<Output> {
+    execute(
+        program,
+        vec![
+            "-I".into(),
+            "-X".into(),
+            "utf8".into(),
+            "-u".into(),
+            "-c".into(),
+            include_str!("runner.py").into(),
+        ],
+        cwd,
+        input,
+        Duration::from_secs(10),
+        256 * 1024,
+        context,
+        true,
+    )
+    .await
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+async fn execute(
+    program: PathBuf,
+    args: Vec<String>,
+    cwd: PathBuf,
+    input: Vec<u8>,
+    timeout: Duration,
+    limit: usize,
+    context: &Context,
+    cooperative: bool,
 ) -> AppResult<Output> {
     use crate::infrastructure::process_job::{ProcessJob, resume_suspended_child};
     use std::{
@@ -175,36 +218,65 @@ pub(super) async fn run(
             bytes.extend_from_slice(&chunk[..count]);
         }
     }
+    let exit_job = job.clone();
     let operation = async {
-        let write = async {
+        let writing = async {
             stdin
                 .write_all(&input)
                 .await
                 .map_err(|_| error("python_pipe_failed", "Python 输入管道已断开"))?;
-            drop(stdin);
+            if !cooperative {
+                stdin
+                    .shutdown()
+                    .await
+                    .map_err(|_| error("python_pipe_failed", "Python 输入管道已断开"))?;
+            }
             Ok::<_, crate::error::AppErrorDto>(())
         };
-        let wait = async {
-            child
-                .wait()
-                .await
-                .map_err(|_| error("python_wait_failed", "无法确认 Python 子进程退出"))
+        let reading = async {
+            tokio::try_join!(
+                read(stdout, used.clone(), limit),
+                read(stderr, used, limit),
+                writing
+            )
         };
-        let (stdout, _stderr, status, ()) = tokio::try_join!(
-            read(stdout, used.clone(), limit),
-            read(stderr, used, limit),
-            wait,
-            write
-        )?;
+        tokio::pin!(reading);
+        let waiting = child.wait();
+        tokio::pin!(waiting);
+        let ((stdout, stderr, ()), status) = tokio::select! {
+            result = &mut reading => (result?, waiting.await.map_err(|_| error("python_wait_failed", "无法确认 Python 子进程退出"))?),
+            status = &mut waiting => {
+                let status = status.map_err(|_| error("python_wait_failed", "无法确认 Python 子进程退出"))?;
+                // A script may leave descendants holding inherited pipes. Reap the
+                // whole Job as soon as its root exits, then drain the finite pipes.
+                if let Some(job) = exit_job { context.cleanup_blocking(move || job.terminate_and_wait(Duration::from_secs(1))).await?; }
+                (reading.await?, status)
+            }
+        };
         Ok(Output {
             stdout,
+            stderr,
             success: status.success(),
         })
     };
     let result = tokio::select! { biased;
         _ = context.cancel.cancelled() => Err(error("python_cancelled", "Python 操作已取消")),
-        result = tokio::time::timeout(timeout, operation) => result.unwrap_or_else(|_| Err(error("python_timeout", "Python 操作超时，请重新检测或重建环境"))),
+        result = tokio::time::timeout(timeout, operation) => result.unwrap_or_else(|_| Err(error("python_timeout", "Python 操作超时"))),
     };
+    if cooperative
+        && result
+            .as_ref()
+            .is_err_and(|cause| cause.code != "collection.python_output_limit")
+    {
+        // The fixed runner interrupts Python normally first. User code can catch
+        // that interruption, so the grace period is followed by a Job barrier.
+        let _ = tokio::time::timeout(Duration::from_millis(250), async {
+            stdin.write_all(b"{\"cancel\":true}\n").await?;
+            stdin.flush().await?;
+            child.wait().await.map(|_| ())
+        })
+        .await;
+    }
     if let Some(job) = job {
         context
             .cleanup_blocking(move || job.terminate_and_wait(Duration::from_secs(1)))

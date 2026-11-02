@@ -89,7 +89,7 @@ pub(super) async fn prepare(
     context: &Arc<RunContext>,
 ) -> AppResult<PreparedHttp> {
     let mut url = validate_target(&request.url, false)?;
-    let (configuration, http, node) = repo
+    let (configuration, mut http, node) = repo
         .resolve_http_snapshot(
             PreviewCollectionConfigurationRequest {
                 node_id: request.node_id.clone(),
@@ -106,12 +106,6 @@ pub(super) async fn prepare(
     }
     if context.cancel.is_cancelled() {
         return Err(cancelled());
-    }
-    if !configuration.scripts.is_empty() {
-        return Err(error(
-            "script_runtime_unavailable",
-            "已启用 Python 脚本，请等待脚本运行环境就绪后发送",
-        ));
     }
     let mut sensitive = HashSet::<String>::new();
     let url_pairs: Vec<_> = url
@@ -225,6 +219,20 @@ pub(super) async fn prepare(
             parameters.retain(|(key, _, _)| key != auth_key);
             parameters.push((auth.key_name.clone(), value, true));
         }
+    }
+    super::python::execution::apply(
+        request,
+        &configuration.scripts,
+        context,
+        &mut url,
+        &mut parameters,
+        &mut headers,
+        &mut http,
+        &mut sensitive,
+    )
+    .await?;
+    if settings.protocol == super::protocol::CollectionProtocol::Http3 && url.scheme() != "https" {
+        return Err(error("protocol_requires_https", "HTTP/3 需要 HTTPS 地址"));
     }
     if parameters.len() > MAX_EFFECTIVE_ROWS {
         return Err(error(
@@ -407,7 +415,7 @@ pub(super) async fn prepare(
     })
 }
 
-fn build_redactor(mut sensitive: HashSet<String>) -> AppResult<Option<AhoCorasick>> {
+pub(crate) fn build_redactor(mut sensitive: HashSet<String>) -> AppResult<Option<AhoCorasick>> {
     if sensitive.is_empty() {
         return Ok(None);
     }

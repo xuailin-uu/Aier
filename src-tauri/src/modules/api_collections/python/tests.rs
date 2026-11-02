@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn probe_rejects_wrong_version_and_missing_isolation_or_venv() {
     fn output(version: &str, isolated: bool, environment: bool) -> process::Output {
-        process::Output { stdout: serde_json::to_vec(&serde_json::json!({"schemaVersion":1,"executable":"C:\\Python\\python.exe","version":version,"architecture":"64","isolated":isolated,"environment":environment})).unwrap(), success:true }
+        process::Output { stderr: Vec::new(), stdout: serde_json::to_vec(&serde_json::json!({"schemaVersion":1,"executable":"C:\\Python\\python.exe","version":version,"architecture":"64","isolated":isolated,"environment":environment})).unwrap(), success:true }
     }
     assert!(process::validate_probe(&output("3.12.3", true, false), false).is_ok());
     assert!(process::validate_probe(&output("3.12.3", true, false), true).is_err());
@@ -18,6 +18,7 @@ fn probe_rejects_wrong_version_and_missing_isolation_or_venv() {
     assert!(
         process::validate_probe(
             &process::Output {
+                stderr: Vec::new(),
                 stdout: b"not json".to_vec(),
                 success: true
             },

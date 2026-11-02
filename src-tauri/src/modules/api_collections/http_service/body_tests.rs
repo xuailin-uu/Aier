@@ -144,19 +144,19 @@ async fn cancelling_a_backpressured_upload_waits_for_file_jobs_and_closes_the_so
     fixture.close().await;
 }
 
-struct Wire {
-    head: String,
-    body: Vec<u8>,
-    total: usize,
-    hash: [u8; 32],
+pub(super) struct Wire {
+    pub(super) head: String,
+    pub(super) body: Vec<u8>,
+    pub(super) total: usize,
+    pub(super) hash: [u8; 32],
 }
-struct BodyServer {
-    url: String,
+pub(super) struct BodyServer {
+    pub(super) url: String,
     wire: mpsc::Receiver<Wire>,
     task: JoinHandle<()>,
 }
 impl BodyServer {
-    async fn new(response: Vec<u8>, encoding: Option<&str>) -> Self {
+    pub(super) async fn new(response: Vec<u8>, encoding: Option<&str>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (sender, wire) = mpsc::channel(8);
@@ -228,13 +228,13 @@ impl BodyServer {
         });
         Self { url, wire, task }
     }
-    async fn next(&mut self) -> Wire {
+    pub(super) async fn next(&mut self) -> Wire {
         tokio::time::timeout(Duration::from_secs(5), self.wire.recv())
             .await
             .unwrap()
             .unwrap()
     }
-    async fn close(self) {
+    pub(super) async fn close(self) {
         self.task.abort();
         let _ = self.task.await;
     }
