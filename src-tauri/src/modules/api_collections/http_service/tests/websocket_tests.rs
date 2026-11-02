@@ -871,3 +871,49 @@ async fn websocket_lost_acknowledgements_cancel_and_join_active_transport() {
     fixture.close().await;
     server.close().await;
 }
+
+#[tokio::test]
+async fn simultaneous_http_and_websocket_starts_wait_for_consistent_snapshots() {
+    let fixture = Fixture::new(Duration::from_secs(30), true).await;
+    let mut echo = Echo::new(Mode::Echo).await;
+    let mut origin = Server::new().await;
+    let mut sockets = Vec::new();
+    let mut requests = Vec::new();
+    for _ in 0..4 {
+        sockets.push(fixture.ws_request(&echo.url).await);
+        requests.push(fixture.request(&format!("{}/stall", origin.url)).await);
+    }
+    let starts = futures::future::join_all(sockets.iter().cloned().map(|request| {
+        let service = fixture.service.clone();
+        async move { service.start_websocket(request).await }
+    }))
+    .await;
+    for started in starts {
+        started.unwrap();
+    }
+    for request in sockets {
+        let meta = fixture
+            .ws_wait(&request.session_id, |meta| {
+                meta.state == CollectionWsState::Connected || !meta.state.active()
+            })
+            .await;
+        assert_eq!(meta.state, CollectionWsState::Connected, "{:?}", meta.error);
+        echo.header().await;
+    }
+    let starts = futures::future::join_all(requests.iter().cloned().map(|request| {
+        let service = fixture.service.clone();
+        async move { service.start(request).await }
+    }))
+    .await;
+    for started in starts {
+        started.unwrap();
+    }
+    for _ in 0..4 {
+        origin.next().await;
+    }
+    assert_eq!(fixture.service.inner.slots.available_permits(), 0);
+    assert_eq!(fixture.service.inner.ws_slots.available_permits(), 0);
+    fixture.close().await;
+    origin.close().await;
+    echo.close().await;
+}

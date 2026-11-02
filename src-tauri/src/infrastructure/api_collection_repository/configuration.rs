@@ -366,9 +366,12 @@ impl ApiCollectionRepository {
     )> {
         let _operation = self.admit()?;
         validate_id(&request.node_id)?;
-        let _mutation = self
-            .mutations
-            .try_lock()
+        // Snapshot readers share the mutation barrier for a consistent ancestor
+        // chain. Their admission permit bounds waiters to eight; contention
+        // between readers must not reject valid concurrent HTTP/WS starts.
+        // Writers still use try_lock and never acquire a waiting write queue.
+        let _mutation = tokio::time::timeout(Duration::from_secs(1), self.mutations.lock())
+            .await
             .map_err(|_| error("busy", "配置正在更新，请稍后重试").retryable())?;
         let path = self.path(&request.node_id).await?;
         if required_kind.is_some_and(|kind| kind != path.node.kind) {

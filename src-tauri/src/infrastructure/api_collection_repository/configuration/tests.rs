@@ -327,3 +327,83 @@ async fn draft_count_limit_and_secret_header_validation_are_enforced() {
     );
     db.pool_handle().unwrap().close().await;
 }
+
+#[tokio::test]
+async fn snapshot_readers_have_bounded_waiting_and_leave_writer_admission_nonblocking() {
+    let (_dir, db, repo) = fixture().await;
+    let root = create(&repo, None, CollectionNodeKind::Collection, "snapshot-root").await;
+    let mut nodes = Vec::new();
+    for index in 0..8 {
+        nodes.push(
+            create(
+                &repo,
+                Some(&root),
+                if index < 4 {
+                    CollectionNodeKind::Http
+                } else {
+                    CollectionNodeKind::Websocket
+                },
+                &format!("node-{index}"),
+            )
+            .await,
+        );
+    }
+    let held = repo.mutations.lock().await;
+    let mut tasks = Vec::new();
+    for node in &nodes {
+        let reader = repo.clone();
+        let request = PreviewCollectionConfigurationRequest {
+            node_id: node.id.clone(),
+            expected_revision: node.revision,
+            configuration: CollectionConfiguration::defaults(node.kind),
+        };
+        tasks.push(tokio::spawn(async move {
+            reader.resolve_snapshot(request).await
+        }));
+    }
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while repo.operations.available_permits() != 0 {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let overflow = PreviewCollectionConfigurationRequest {
+        node_id: nodes[0].id.clone(),
+        expected_revision: nodes[0].revision,
+        configuration: CollectionConfiguration::defaults(nodes[0].kind),
+    };
+    assert_eq!(
+        repo.resolve_snapshot(overflow).await.err().unwrap().code,
+        "collection.busy"
+    );
+    let cancelled = tasks.pop().unwrap();
+    cancelled.abort();
+    assert!(cancelled.await.err().unwrap().is_cancelled());
+    assert_eq!(repo.operations.available_permits(), 1);
+    let write = SaveCollectionDefinitionRequest {
+        node_id: root.id.clone(),
+        expected_revision: root.revision,
+        name: root.name.clone(),
+        method: CollectionHttpMethod::Get,
+        url: String::new(),
+        configuration: CollectionConfiguration::defaults(root.kind),
+        http: None,
+        websocket: None,
+    };
+    assert_eq!(
+        tokio::time::timeout(Duration::from_millis(200), repo.save(write))
+            .await
+            .unwrap()
+            .err()
+            .unwrap()
+            .code,
+        "collection.busy"
+    );
+    drop(held);
+    for task in tasks {
+        task.await.unwrap().unwrap();
+    }
+    assert_eq!(repo.operations.available_permits(), 8);
+    repo.shutdown();
+    repo.wait_for_shutdown().await;
+    db.close().await;
+}
