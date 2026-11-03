@@ -267,3 +267,41 @@ Windows CMD → 既有 WSL Node 24.18.0／pnpm 11.14.0／同一 store 的 `pnpm 
 仅请求区总览显示 URL 行及其复制按钮；其他请求标签与响应标签均不显示 URL 行。总览移除搜索／复制工具栏，直接显示总览表格；其他标签保留原有搜索、复制和正文模式控件。复用现有组件与主题令牌，仅调整条件渲染，同步 DESIGN，无新增 CSS 或配色。
 
 Windows CMD → Ubuntu-22.04 内既有 pnpm 执行 `pnpm typecheck` 通过（0 错误），`git diff --check` 通过。已源码核对标签切换时清空搜索，以及 Light/Dark/System、hover、focus-visible、active、selected、disabled 沿用既有样式；本轮未重跑单测、浏览器交互或 Windows WebView2 实机视觉。未启动服务，无新增保留进程；改动未提交、未推送。
+
+### 接口环境变量（2026-11-02）
+
+- 配置页新增“环境变量”页签，复用参数键值表格、受保护值弹窗、虚拟列表与公共右键菜单。固定全局集合不能删除或重命名；支持创建、复制、重命名、激活／停用、颜色高亮、删除及显式保存。接口内切换配置分类、调试或集合时保留草稿；关闭工作区与窗口时与接口草稿共同参与离开保护。
+- 每个接口保存自己的环境选择；下拉框只列已激活集合，允许“不设环境”。选中时合并全局和所选集合，所选集合的同名变量优先；不设环境仅使用预设变量。普通变量写为 `[名称]`，预设写为 `[$名称]`。已停用或删除的所选集合在发送前返回 `collection.environment_inactive`，要求重新选择，不静默改用其他集合。
+- 可编辑文本复用公共 CodeMirror 编辑器，通过 `[`、Ctrl+Space 或右键“变量联想”补全；环境变量在预设之前，完整引用背景高亮，悬停说明显示示例与来源。敏感弹窗保留原生临时输入，通过同一变量列表插入引用，不把输入明文写入 React 草稿或 Query 缓存。无环境或不存在的普通引用保留原文，以兼容 JSON 数组及 Python 下标；未知 `$` 预设明确报错。
+- 提供 date、datetime、timestamp、timestampInSeconds、timestampISO、guid、randomBoolean、randomEmail、randomInt3、randomPhoneNumberCN 十项预设。日期使用本机时区，ISO 使用 UTC；随机整数含 0 与 1000 两端。单次请求内相同预设复用同一值，WS 每条新消息重新生成直接使用的预设。
+- 后端在最终 URL、参数、请求头、授权、文本／表单正文、脚本及 WS 消息进入现有发送链路前展开变量，随后重新校验大小、协议、头部字符与授权字段。敏感值沿用脱敏匹配器，并登记 URL 编码和 JSON 转义形式；WS 使用连接时冻结的环境快照，关闭连接后释放。
+- 版本 1 的集合元数据与变量整体以当前用户 DPAPI 保护，保存到应用数据目录 `api-environments.dpapi`。使用同目录临时文件、sync_all、原子替换与修订号冲突检查；失败保留原文件。没有新增 SQLite migration。敏感变量复用节点／字段绑定、30 分钟 TTL、最多 256 项的受保护草稿，不通过列表返回明文。
+
+| 新增资源 | 硬上限与所有者 |
+|---|---|
+| 环境集合与变量 | 最多 100 个集合，每集合最多 256 行；变量键 256 字节、值 8192 字节；整个版本化文件明文编码最多 2 MiB，保护后最多 3 MiB；ApiCollectionRepository 唯一拥有，无轮询或常驻缓存 |
+| 展开 | 每字段输出最多 2 MiB、每解析器累计最多 16 MiB、递归最多 16 层；最终字段继续受既有 URL、行、脚本、正文预算约束；CPU／文件／DPAPI 操作共用全应用 4 个 blocking slots 和现有任务跟踪、关闭屏障 |
+| WS 快照 | 每活动连接有效变量最多 2 MiB，4 个连接合计最多 8 MiB；终态前释放。含变量的待发送消息按至少 1 MiB 预留既有 2 MiB 队列预算，展开后仍受单消息 1 MiB 限制；重发按原始消息签名检查，避免随机预设破坏幂等 |
+| 脱敏 | 沿用既有 1200 个模式、128 KiB 模式文本和 8 MiB 匹配器上限；超限发送失败，不放宽既有预算 |
+| 前端 | 集合列表与参数表虚拟化；联想最多渲染 30 项，敏感输入的变量菜单虚拟化；编辑器、监听器与菜单在卸载时对称清理 |
+
+环境集合与接口节点禁止共用 UUID，双向创建均在同一写入屏障内检查，避免敏感草稿的归属发生别名冲突。敏感值正文与 URL 编码别名在每次登记前检查既有 1200 项／128 KiB 上限，拒绝超预算后继续分配；普通变量仍受展开总量约束。
+
+本轮验证使用独立 Windows 前端验证副本，统一使用 Windows Node 与 pnpm 11.14.0 及其 store。开发入口原有 WSL 依赖通过 Windows CMD 调用相同的 WSL Node 24.18.0／pnpm 11.14.0，以原 `/root/.local/share/pnpm/store/v11` 离线从锁文件同步；没有在两个系统之间复用 `node_modules`。
+
+| 执行环境与命令 | 最终结果 |
+|---|---|
+| Windows CMD：`pnpm install --frozen-lockfile`、`pnpm typecheck`、`pnpm build` | 通过，0 错误；保留依赖 CSS `:export` 与大型 chunk 告警 |
+| Windows CMD：`pnpm test src/features/api-collections` | 4 个文件，15 通过、0 失败 |
+| Windows 原生：`cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib api_collection -- --test-threads=2` | 完整回归 120 通过、0 失败 |
+| Windows 原生：同上分别筛选 `infrastructure::api_collection_repository`、`environment` | 归属校验后 Repository 回归 30 通过；最终环境与预算回归 30 通过；均 0 失败，与完整回归存在重叠 |
+| Windows 原生：同上筛选 `dpapi_round_trip`，单线程 | 当前用户 DPAPI 真实往返 1 通过、0 失败 |
+| WSL：同上筛选 `api_collection` | 完整回归 108 通过、0 失败 |
+| WSL：同上分别筛选 `infrastructure::api_collection_repository`、`environment` | 最终增量检查分别 30、26 通过，均 0 失败，与完整回归存在重叠 |
+| WSL：`cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --bin export-bindings -- --check` | Rust／TypeScript 契约一致 |
+| WSL：`cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`、`cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib` | 通过；Clippy 保留未修改的 cloud_document_repository.rs 第 300、319 行两条告警，不声明严格 `-D warnings` 通过 |
+| `git diff --check` | 通过 |
+
+Light／Dark／System、hover、focus-visible、active、selected、disabled、选中优先级及样式边界已作源码核对；尚未进行 Windows WebView2 实机视觉、交互、系统主题切换与性能基线验收，也未制作桌面发行包。回归使用隔离临时数据库、本机回环接口和测试证书，没有调用生产或外部 AI。验证进程均已退出，没有新增保留的开发服务、浏览器或监听端口。改动留在 develop，未提交、未推送；仓库无远端，无法核对 origin/develop。
+
+最终进程复核确认：本任务的 pnpm、Rust 测试、编译与检查进程均已结束。原有 Windows 桌面实例 `tools-desktop.exe`（PID 14988，17:09 启动）及其 Cargo 父进程（PID 28544，17:05 启动）保留，未停止共享实例。界面复核需要先关闭旧桌面窗口，再双击 `C:\Users\Administrator\Desktop\DeveloperToolbox-Dev.cmd`，以加载新增的后端 Command。

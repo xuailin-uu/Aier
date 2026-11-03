@@ -1,6 +1,7 @@
 pub mod body;
 pub mod configuration;
 pub mod domain;
+pub mod environment;
 pub(crate) mod files;
 pub mod history;
 mod http3;

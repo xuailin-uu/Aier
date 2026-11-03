@@ -197,3 +197,7 @@
 .capture-url-domain, .capture-inspector .capture-http-key { color: var(--capture-url-domain); }
 .capture-url-path, .capture-inspector .capture-http-path, .capture-inspector .capture-http-method { color: var(--capture-url-path); }
 .capture-inspector__tools > .icon-button { flex: 0 0 var(--control-height-sm); }
+
+.capture-settings[hidden] { display: none; }
+.capture-settings__environments { flex: 1; min-height: 0; }
+.capture-settings__environments[data-state=inactive] { display: none; }

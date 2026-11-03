@@ -48,11 +48,17 @@ impl CollectionHttpService {
     ) {
         let id = request.session_id.clone();
         let outcome=std::panic::AssertUnwindSafe(async {
-            let mut target=super::super::super::protocol::validate_target(&request.url,true)?;
+            let variables=self.inner.repository.variable_resolver(request.configuration.environment_id.as_deref()).await?;
+            let request_url=request.url.clone();
+            let (variables, mut target)=context.blocking(move || {
+                let mut variables=variables.freeze()?;
+                let target=super::super::super::protocol::validate_target(&variables.resolve(&request_url)?,true)?;
+                Ok((variables,target))
+            }).await?;
             let scheme=if target.scheme()=="wss"{"https"}else{"http"};target.set_scheme(scheme).map_err(|_|error("invalid_url","WebSocket 地址协议无效"))?;
             let mut http=super::super::super::body::CollectionHttpConfiguration::default();http.settings.follow_debug=request.follow_debug;
             let snapshot=StartCollectionHttpRequest{owner_id:request.owner_id.clone(),execution_id:id.clone(),node_id:request.node_id.clone(),expected_revision:request.expected_revision,method:CollectionHttpMethod::Get,url:target.to_string(),configuration:request.configuration,http:Some(http)};
-            let mut prepared=super::super::super::http_transport::prepare(&self.inner.repository,&snapshot,&context).await?;
+            let mut prepared=super::super::super::http_transport::prepare(&self.inner.repository,&snapshot,&context,Some(variables.clone())).await?;
             let redactor=prepared.redactor.take().map(Arc::new);
             let route=self.route(&prepared.url,&prepared.settings,&request.node_id,&id,false,redactor.clone()).await?;
             let capture_stopped=route.as_ref().map(|route|route.cancel.clone()).unwrap_or_default();*context.route.lock()=route;
@@ -78,7 +84,7 @@ impl CollectionHttpService {
                 let (bytes,_,_)=super::super::super::http_transport::redact(value.as_bytes(),redactor.as_deref(),8192);
                 CollectionHttpHeader{name:name.to_string(),value:if super::super::super::configuration::sensitive_key(name.as_str()){"<redacted>".into()}else{String::from_utf8_lossy(&bytes).into_owned()}}
             }).collect();
-            self.ws_update(&id,|session|{session.meta.state=CollectionWsState::Connected;session.handshake=Some(CollectionWsHandshake{headers,script_output:context.script_output.lock().clone()});});
+            self.ws_update(&id,|session|{session.meta.state=CollectionWsState::Connected;session.variables=Some(Arc::new(variables));session.handshake=Some(CollectionWsHandshake{headers,script_output:context.script_output.lock().clone()});});
             drop(snapshot);drop(prepared);
             let result=async {loop {
                 tokio::select!{biased;
@@ -113,6 +119,7 @@ impl CollectionHttpService {
         self.ws_update(&id, |session| {
             session.meta.state = CollectionWsState::Closing;
             session.sender.take();
+            session.variables.take();
         });
         receiver.close();
         drop(receiver);

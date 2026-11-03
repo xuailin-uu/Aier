@@ -42,9 +42,11 @@ import {
   highlightSpecialChars,
   keymap,
   lineNumbers,
+  placeholder as editorPlaceholder,
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import {
+  Braces,
   ClipboardPaste,
   Copy,
   Redo2,
@@ -74,6 +76,7 @@ export type TextEditorMetrics = {
 
 export type TextCodeEditorHandle = {
   focus: () => void;
+  refresh: () => void;
   openSearch: () => void;
   nextSearchResult: (backward?: boolean) => void;
   undo: () => void;
@@ -82,6 +85,10 @@ export type TextCodeEditorHandle = {
 
 type TextCodeEditorProps = {
   extensions?: Extension;
+  onCompletionRequest?: (view: EditorView) => void;
+  singleLine?: boolean;
+  placeholder?: string | undefined;
+  value?: string;
   externalSearch?: string;
   onSearchRequest?: () => void;
   readOnly?: boolean;
@@ -186,7 +193,7 @@ function editorMetrics(view: EditorView): TextEditorMetrics {
 
 export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorProps>(
   function TextCodeEditor(
-    { extensions, externalSearch, onSearchRequest, readOnly = false, appearance = "default", preserveLineEndings = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onHistoryChange, showHistoryInMenu = true, onSave, onExecute, maxLength, historyDepth, historyByteLimit, acceptChange, onLimitExceeded },
+    { extensions, onCompletionRequest, singleLine = false, placeholder, value, externalSearch, onSearchRequest, readOnly = false, appearance = "default", preserveLineEndings = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onHistoryChange, showHistoryInMenu = true, onSave, onExecute, maxLength, historyDepth, historyByteLimit, acceptChange, onLimitExceeded },
     forwardedRef,
   ) {
     const hostRef = useRef<HTMLDivElement>(null);
@@ -216,6 +223,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
 
     useImperativeHandle(forwardedRef, () => ({
       focus: () => viewRef.current?.focus(),
+      refresh: () => viewRef.current?.dispatch({}),
       undo: () => { if (viewRef.current) undo(viewRef.current); },
       redo: () => { if (viewRef.current) redo(viewRef.current); },
       openSearch: () => {
@@ -253,11 +261,12 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
       const state = EditorState.create({
         doc: initialValue,
         extensions: [
+          ...(placeholder ? [editorPlaceholder(placeholder)] : []),
           ...(lineEndings ? [lineEndings.extension] : []),
           EditorState.readOnly.of(readOnly),
           EditorView.editable.of(!readOnly),
-          lineNumbers(),
-          highlightActiveLineGutter(),
+          ...(singleLine ? [] : [lineNumbers(), highlightActiveLineGutter()]),
+          ...(singleLine ? [EditorState.transactionFilter.of(transaction => transaction.newDoc.lines > 1 ? [] : transaction)] : []),
           highlightSpecialChars(),
           historyCompartment.of(history({ minDepth: historyDepth ?? 100 })),
           EditorState.transactionExtender.of(transaction => {
@@ -284,7 +293,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
           fontSizeCompartment.of(editorFontSizeTheme(editorFontSize)),
           syntaxHighlighting(editorHighlightStyle),
           editorTheme,
-          EditorView.lineWrapping,
+          ...(singleLine ? [] : [EditorView.lineWrapping]),
           EditorView.contentAttributes.of({ "aria-label": ariaLabel, spellcheck: "false", ...(readOnly ? { tabindex: "0" } : {}) }),
           EditorView.domEventHandlers({
             wheel(event, view) {
@@ -314,13 +323,14 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
             { key: "Mod-Enter", run: () => { if (!onExecuteRef.current) return false; onExecuteRef.current(); return true; } },
             {
               key: "Mod-s",
-              preventDefault: true,
+              preventDefault: !singleLine,
               run: () => {
+                if (singleLine) return false;
                 onSaveRef.current();
                 return true;
               },
             },
-            ...defaultKeymap,
+            ...(singleLine ? defaultKeymap.filter(binding => !binding.key?.includes("Enter")) : defaultKeymap),
             ...searchKeymap,
             ...historyKeymap,
           ]),
@@ -357,7 +367,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
         onReadyChangeRef.current?.(false);
         if (viewRef.current === view) viewRef.current = null;
       };
-    }, [ariaLabel, fileName, maxLength, historyDepth, historyByteLimit, readOnly, preserveLineEndings, extensions]);
+    }, [ariaLabel, fileName, maxLength, historyDepth, historyByteLimit, readOnly, preserveLineEndings, singleLine, extensions]);
 
     useEffect(() => {
       const view = viewRef.current; const compartment = searchCompartment.current;
@@ -365,7 +375,13 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
       const query = externalSearch.slice(0, 256);
       view.dispatch({ selection: { anchor: 0 }, effects: [compartment.reconfigure(externalSearchHighlights(query)), setSearchQuery.of(new SearchQuery({ search: query, literal: true }))] });
       if (query) findNext(view);
-    }, [externalSearch, ariaLabel, fileName, maxLength, historyDepth, historyByteLimit, readOnly, preserveLineEndings, extensions]);
+    }, [externalSearch, ariaLabel, fileName, maxLength, historyDepth, historyByteLimit, readOnly, preserveLineEndings, singleLine, extensions]);
+
+    useEffect(() => {
+      const view = viewRef.current;
+      if (value === undefined || !view || value === view.state.doc.toString()) return;
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } });
+    }, [value]);
 
     const selectionText = () => {
       const view = viewRef.current;
@@ -428,9 +444,10 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
     return (
       <ContextMenu>
         <ContextMenuTrigger asChild>
-          <div className={appearance === "document" ? "text-code-editor text-code-editor--document" : "text-code-editor"} ref={hostRef} style={{ width: "100%", height: "100%" }} />
+          <div className={`${appearance === "document" ? "text-code-editor text-code-editor--document" : "text-code-editor"}${singleLine ? " text-code-editor--single-line" : ""}`} ref={hostRef} style={{ width: "100%", height: "100%" }} />
         </ContextMenuTrigger>
         <ContextMenuContent>
+          {onCompletionRequest && !readOnly && <><ContextMenuItem onSelect={() => { const view = viewRef.current; if (view) { view.focus(); onCompletionRequest(view); } }}><Braces size={14} />变量联想</ContextMenuItem><ContextMenuSeparator /></>}
           {showHistoryInMenu && <><ContextMenuItem disabled={!canUndo} onSelect={() => viewRef.current && undo(viewRef.current)}>
             <Undo2 size={14} /> 撤销
           </ContextMenuItem>

@@ -22,6 +22,7 @@ const MAX_OPERATIONS: usize = 8;
 mod body;
 mod configuration;
 mod cookies;
+mod environment;
 mod navigation;
 #[cfg(test)]
 mod record_tests;
@@ -31,6 +32,7 @@ mod websocket;
 #[derive(Clone)]
 pub struct ApiCollectionRepository {
     pool: Option<SqlitePool>,
+    environment_path: Option<std::path::PathBuf>,
     protector: Arc<dyn DataProtector>,
     blocking: Arc<Semaphore>,
     mutations: Arc<Mutex<()>>,
@@ -45,6 +47,7 @@ impl ApiCollectionRepository {
     pub fn new(persistence: &Persistence, blocking: Arc<Semaphore>) -> Self {
         Self {
             pool: persistence.pool_handle(),
+            environment_path: None,
             protector: persistence.data_protector(),
             blocking,
             mutations: Arc::new(Mutex::new(())),
@@ -270,6 +273,13 @@ impl ApiCollectionRepository {
             .mutations
             .try_lock()
             .map_err(|_| error("busy", "目录正在更新，请稍后重试").retryable())?;
+        // Both editors use node/row-bound secret drafts. Their UUID namespaces
+        // must remain disjoint, including caller-supplied IDs from the WebView.
+        match self.environment_node(&request.id).await {
+            Ok(_) => return Err(error("invalid_id", "接口标识与环境变量集合冲突")),
+            Err(cause) if cause.code == "collection.not_found" => {}
+            Err(cause) => return Err(cause),
+        }
         let duplicate = sqlx::query("SELECT n.id,n.collection_id,n.parent_id,n.kind,n.name,n.method,n.position,n.revision,(SELECT COUNT(*) FROM api_collection_nodes c WHERE c.parent_id=n.id) AS child_count FROM api_collection_nodes n WHERE n.id=?")
         .bind(&request.id)
         .fetch_optional(self.pool()?)

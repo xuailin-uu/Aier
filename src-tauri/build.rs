@@ -13,6 +13,8 @@ fn main() {
         "get_api_collection_ws_content",
         "get_api_collection_ws_handshake",
         "pick_api_collection_ws_file",
+        "list_api_collection_environments",
+        "mutate_api_collection_environment",
         "create_api_collection_node",
         "get_api_collection_definition",
         "list_api_collection_nodes",

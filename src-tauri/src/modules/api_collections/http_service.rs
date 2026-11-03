@@ -463,7 +463,7 @@ impl CollectionHttpService {
         if self.inner.closed.is_cancelled() {
             return Err(error("closing", "请求工作区正在关闭"));
         }
-        super::protocol::validate_target(&request.url, false)?;
+        super::environment::validate_template_target(&request.url, false)?;
         super::configuration::validate_configuration(
             super::domain::CollectionNodeKind::Http,
             &request.configuration,
@@ -705,7 +705,7 @@ impl CollectionHttpService {
     ) {
         let outcome = std::panic::AssertUnwindSafe(async {
             let prepared =
-                http_transport::prepare(&self.inner.repository, &request, &context).await?;
+                http_transport::prepare(&self.inner.repository, &request, &context, None).await?;
             http_transport::execute(&request, prepared, &context, &self.inner.repository).await
         })
         .catch_unwind()

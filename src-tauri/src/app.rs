@@ -183,7 +183,8 @@ impl AppState {
             crate::infrastructure::api_collection_repository::ApiCollectionRepository::new(
                 &persistence,
                 blocking_slots.clone(),
-            );
+            )
+            .with_environment_path(app_data);
         let collection_python =
             crate::modules::api_collections::python::environment::PythonEnvironmentService::new(
                 app_data,

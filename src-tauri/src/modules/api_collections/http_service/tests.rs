@@ -13,6 +13,7 @@ use tokio::{
 mod body_tests;
 #[path = "capture_tests.rs"]
 mod capture_tests;
+mod environment_tests;
 mod navigation_tests;
 #[path = "protocol_tests.rs"]
 mod protocol_tests;
@@ -59,7 +60,8 @@ impl Fixture {
             .as_ref()
             .map(|service| service.collection_fixture_blocking())
             .unwrap_or_else(|| Arc::new(Semaphore::new(4)));
-        let repo = ApiCollectionRepository::new(&db, blocking.clone());
+        let repo =
+            ApiCollectionRepository::new(&db, blocking.clone()).with_environment_path(dir.path());
         let tasks = TaskRegistry::default();
         let python = python.then(|| {
             super::super::python::environment::PythonEnvironmentService::new(

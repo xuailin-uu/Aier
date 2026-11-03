@@ -41,6 +41,7 @@ struct Queued {
     _charge: Charge,
 }
 pub(super) struct Session {
+    variables: Option<Arc<super::super::environment::VariableResolver>>,
     owner: String,
     signature: [u8; 32],
     started: Instant,
@@ -174,7 +175,7 @@ impl CollectionHttpService {
         validate_id(&request.session_id)?;
         validate_id(&request.node_id)?;
         self.ws_owner(&request.owner_id)?;
-        super::super::protocol::validate_target(&request.url, true)?;
+        super::super::environment::validate_template_target(&request.url, true)?;
         super::super::configuration::validate_configuration(
             super::super::domain::CollectionNodeKind::Websocket,
             &request.configuration,
@@ -277,6 +278,7 @@ impl CollectionHttpService {
         state.sessions.insert(
             request.session_id.clone(),
             Session {
+                variables: None,
                 owner: request.owner_id.clone(),
                 signature,
                 started: Instant::now(),
@@ -427,7 +429,11 @@ impl CollectionHttpService {
                 .as_ref()
                 .map_or(0, |file| file.size as usize)
         } else {
-            request.message.content.capacity()
+            if super::super::environment::has_reference(&request.message.content) {
+                MAX_WS_MESSAGE_BYTES.max(request.message.content.capacity())
+            } else {
+                request.message.content.capacity()
+            }
         };
         if bytes > MAX_WS_QUEUE_BYTES || file && bytes > MAX_WS_MESSAGE_BYTES {
             return Err(error("ws_message_limit", "单条消息解码后最多 1 MiB"));
@@ -471,7 +477,7 @@ impl CollectionHttpService {
         let jobs = context.setup_jobs.clone();
         jobs.spawn(async move {
             let _tracked = tracked;
-            let (signature, request) = context
+            let (signature, mut request) = context
                 .blocking(move || {
                     let mut hash = Sha256::new();
                     for value in [
@@ -551,8 +557,22 @@ impl CollectionHttpService {
                     .await?;
                 (CollectionWsFrame::Binary, bytes)
             } else {
+                let variables = service
+                    .inner
+                    .websockets
+                    .lock()
+                    .sessions
+                    .get(&request.session_id)
+                    .filter(|session| {
+                        session.owner == request.owner_id
+                            && session.meta.state == CollectionWsState::Connected
+                    })
+                    .and_then(|session| session.variables.clone())
+                    .ok_or_else(|| error("ws_not_connected", "会话已关闭"))?;
                 context
                     .blocking(move || {
+                        request.message.content =
+                            variables.fresh().resolve(&request.message.content)?;
                         super::super::websocket_codec::decode(
                             request.message.format,
                             request.message.content,

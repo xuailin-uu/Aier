@@ -23,6 +23,8 @@ permissions = [
   "allow-get-api-collection-ws-handshake",
   "allow-pick-api-collection-ws-file",
 
+  "allow-list-api-collection-environments",
+  "allow-mutate-api-collection-environment",
   "allow-create-api-collection-node",
   "allow-get-api-collection-definition",
   "allow-list-api-collection-nodes",

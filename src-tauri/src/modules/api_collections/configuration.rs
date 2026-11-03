@@ -64,6 +64,8 @@ pub struct CollectionScript {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CollectionConfiguration {
+    #[serde(default)]
+    pub environment_id: Option<String>,
     pub parameters: Vec<CollectionKeyValue>,
     pub headers: Vec<CollectionKeyValue>,
     pub authorization: CollectionAuthorization,
@@ -162,6 +164,8 @@ impl StoredAuthorization {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StoredConfiguration {
+    #[serde(default)]
+    pub environment_id: Option<String>,
     pub parameters: Vec<StoredKeyValue>,
     pub headers: Vec<StoredKeyValue>,
     pub authorization: StoredAuthorization,
@@ -171,6 +175,7 @@ pub struct StoredConfiguration {
 impl StoredConfiguration {
     pub fn defaults(kind: CollectionNodeKind) -> Self {
         Self {
+            environment_id: None,
             parameters: Vec::new(),
             headers: Vec::new(),
             authorization: StoredAuthorization {
@@ -189,6 +194,7 @@ impl StoredConfiguration {
     }
     pub fn view(&self) -> CollectionConfiguration {
         CollectionConfiguration {
+            environment_id: self.environment_id.clone(),
             parameters: self.parameters.iter().map(StoredKeyValue::view).collect(),
             headers: self.headers.iter().map(StoredKeyValue::view).collect(),
             authorization: self.authorization.view(),
@@ -222,6 +228,9 @@ pub fn validate_configuration(
     kind: CollectionNodeKind,
     configuration: &CollectionConfiguration,
 ) -> AppResult<()> {
+    if let Some(id) = &configuration.environment_id {
+        validate_id(id)?;
+    }
     if configuration.parameters.len() > MAX_CONFIG_ROWS
         || configuration.headers.len() > MAX_CONFIG_ROWS
     {
@@ -247,7 +256,7 @@ pub fn validate_configuration(
                     "键须为 1–256 字节且无控制字符，值最多 8192 字节",
                 ));
             }
-            if headers {
+            if headers && !super::environment::has_reference(&row.key) {
                 reqwest::header::HeaderName::from_bytes(row.key.as_bytes())
                     .map_err(|_| error("invalid_header", "请求头名称无效"))?;
                 reqwest::header::HeaderValue::from_str(&row.value)
@@ -285,6 +294,7 @@ pub fn validate_configuration(
     if auth.kind == CollectionAuthType::ApiKey
         && !auth.key_name.is_empty()
         && auth.location == CollectionApiKeyLocation::Header
+        && !super::environment::has_reference(&auth.key_name)
     {
         reqwest::header::HeaderName::from_bytes(auth.key_name.as_bytes())
             .map_err(|_| error("invalid_auth", "API Key 请求头名称无效"))?;
@@ -350,6 +360,7 @@ pub struct ResolvedCollectionRow {
 }
 #[derive(Clone)]
 pub struct ResolvedCollectionConfiguration {
+    pub environment_id: Option<String>,
     pub parameters: Vec<ResolvedCollectionRow>,
     pub headers: Vec<ResolvedCollectionRow>,
     pub authorization: StoredAuthorization,
@@ -361,6 +372,7 @@ pub struct ResolvedCollectionConfiguration {
 impl Default for ResolvedCollectionConfiguration {
     fn default() -> Self {
         Self {
+            environment_id: None,
             parameters: Vec::new(),
             headers: Vec::new(),
             authorization: StoredConfiguration::defaults(CollectionNodeKind::Collection)
@@ -378,6 +390,7 @@ impl ResolvedCollectionConfiguration {
         node: &CollectionNode,
         configuration: StoredConfiguration,
     ) -> AppResult<()> {
+        self.environment_id = configuration.environment_id.clone();
         let source = CollectionConfigSource::from(node);
         for (headers, rows, target) in [
             (false, configuration.parameters, &mut self.parameters),

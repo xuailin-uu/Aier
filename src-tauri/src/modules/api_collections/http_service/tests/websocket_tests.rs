@@ -917,3 +917,70 @@ async fn simultaneous_http_and_websocket_starts_wait_for_consistent_snapshots() 
     origin.close().await;
     echo.close().await;
 }
+
+#[tokio::test]
+async fn environment_websocket_freezes_variables_and_redacts_secret_message_echo() {
+    use crate::modules::api_collections::environment::*;
+    let fixture = Fixture::new(Duration::from_secs(30), true).await;
+    let mut server = Echo::new(Mode::Echo).await;
+    let mut secret = row("token", "");
+    secret.secret = true;
+    secret.has_secret = true;
+    secret.secret_draft = Some(
+        fixture
+            .repo
+            .stage_secret(StageCollectionSecretRequest {
+                node_id: GLOBAL_ENVIRONMENT.into(),
+                purpose: CollectionSecretPurpose::Parameter {
+                    row_id: secret.id.clone(),
+                },
+                value: "ws-environment-private".into(),
+            })
+            .await
+            .unwrap(),
+    );
+    fixture
+        .repo
+        .mutate_environment(MutateCollectionEnvironmentRequest {
+            expected_revision: 0,
+            action: CollectionEnvironmentAction::Save {
+                id: GLOBAL_ENVIRONMENT.into(),
+                variables: vec![row("socket", &server.url), secret],
+            },
+        })
+        .await
+        .unwrap();
+    let mut request = fixture.ws_request("[socket]").await;
+    request.configuration.environment_id = Some(GLOBAL_ENVIRONMENT.into());
+    fixture
+        .service
+        .start_websocket(request.clone())
+        .await
+        .unwrap();
+    fixture
+        .ws_wait(&request.session_id, |meta| {
+            meta.state == CollectionWsState::Connected
+        })
+        .await;
+    server.header().await;
+    fixture
+        .ws_send(&request.session_id, CollectionWsFormat::Text, "[token]")
+        .await;
+    let wire = server.next().await;
+    assert_eq!(
+        wire.hash,
+        <[u8; 32]>::from(Sha256::digest(b"ws-environment-private"))
+    );
+    fixture
+        .ws_wait(&request.session_id, |meta| meta.received_messages >= 1)
+        .await;
+    let messages = fixture.ws_page(&request.session_id);
+    assert!(
+        messages
+            .items
+            .iter()
+            .all(|item| !item.preview.contains("ws-environment-private"))
+    );
+    fixture.close().await;
+    server.close().await;
+}

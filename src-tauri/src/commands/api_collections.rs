@@ -369,3 +369,19 @@ pub async fn pick_api_collection_ws_file(
         .pick_websocket_file(owner_id, node_id)
         .await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_api_collection_environments(
+    state: State<'_, AppState>,
+) -> AppResult<crate::modules::api_collections::environment::CollectionEnvironmentCatalog> {
+    state.api_collections.list_environments().await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn mutate_api_collection_environment(
+    state: State<'_, AppState>,
+    request: crate::modules::api_collections::environment::MutateCollectionEnvironmentRequest,
+) -> AppResult<crate::modules::api_collections::environment::CollectionEnvironmentCatalog> {
+    state.api_collections.mutate_environment(request).await
+}

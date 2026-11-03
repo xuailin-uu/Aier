@@ -398,3 +398,9 @@
   --knowledge-cover-white: #ffffff;
 }
 [data-theme="dark"] { --knowledge-card-background: var(--card); }
+
+:root {
+  --collection-variable-background: color-mix(in oklab, var(--decorative-purple) 18%, var(--split-pane-content-background));
+  --collection-variable-foreground: var(--foreground);
+  --collection-variable-menu-width: 18rem;
+}

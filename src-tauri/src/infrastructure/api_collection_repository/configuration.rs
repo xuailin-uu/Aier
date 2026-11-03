@@ -83,7 +83,13 @@ impl ApiCollectionRepository {
         if request.value.len() > MAX_VALUE_BYTES || request.value.contains('\0') {
             return Err(error("secret_limit", "敏感值最多 8192 字节且不能含空字符"));
         }
-        let node = self.node(&request.node_id).await?;
+        let node = match self.node(&request.node_id).await {
+            Ok(node) => node,
+            Err(cause) if cause.code == "collection.not_found" => {
+                self.environment_node(&request.node_id).await?
+            }
+            Err(cause) => return Err(cause),
+        };
         if matches!(request.purpose, CollectionSecretPurpose::FormData { .. })
             && node.kind != CollectionNodeKind::Http
         {
@@ -291,6 +297,7 @@ impl ApiCollectionRepository {
             )
             .await?;
         Ok(StoredConfiguration {
+            environment_id: configuration.environment_id,
             parameters,
             headers,
             authorization: StoredAuthorization {

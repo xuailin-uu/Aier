@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-api-collection-environments"
+description = "Enables the list_api_collection_environments command without any pre-configured scope."
+commands.allow = ["list_api_collection_environments"]
+
+[[permission]]
+identifier = "deny-list-api-collection-environments"
+description = "Denies the list_api_collection_environments command without any pre-configured scope."
+commands.deny = ["list_api_collection_environments"]

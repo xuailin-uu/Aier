@@ -21,7 +21,7 @@ const message = (error: unknown) => error && typeof error === "object" && "messa
 function data<T>(result: {status:"ok";data:T}|{status:"error";error:unknown}): T { if (result.status === "error") throw result.error; return result.data; }
 
 export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
-  const entries = useRef(new Map<string, Entry>());
+  const entries = useRef(new Map<string, Map<symbol, Entry>>());
   const prompt = useRef<Pending | null>(null);
   const requesting = useRef(false);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -29,16 +29,19 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
   const [closeReady, setCloseReady] = useState(!isTauri());
   const register = useCallback((path: string, current: () => Protection | null) => {
     if (entries.current.size >= 12 && !entries.current.has(path)) throw new Error("页面离开保护已达到 12 项上限。");
-    const owner = Symbol(path); entries.current.set(path,{owner,current});
-    return () => { if (entries.current.get(path)?.owner === owner) entries.current.delete(path); };
+    const owner = Symbol(path);
+    const group = entries.current.get(path) ?? new Map<symbol, Entry>();
+    if (group.size >= 8) throw new Error("同一工作页面的离开保护最多 8 项。");
+    group.set(owner, { owner, current }); entries.current.set(path, group);
+    return () => { const group = entries.current.get(path); group?.delete(owner); if (group?.size === 0) entries.current.delete(path); };
   },[]);
   const paths = useCallback(() => [...entries.current.keys()],[]);
-  const wouldBlock = useCallback((targets: readonly string[], reason: ProtectionReason = "close") => targets.some((path) => { const protection = entries.current.get(path)?.current(); return !!protection && (reason !== "navigate" || !protection.preserveOnNavigate); }),[]);
+  const wouldBlock = useCallback((targets: readonly string[], reason: ProtectionReason = "close") => targets.some((path) => { return [...(entries.current.get(path)?.values() ?? [])].some(entry => { const protection = entry.current(); return !!protection && (reason !== "navigate" || !protection.preserveOnNavigate); }); }),[]);
   const request = useCallback(async (targets: readonly string[], action: () => void | Promise<void>, reason: ProtectionReason = "close") => {
     if (prompt.current || requesting.current) return false;
     requesting.current = true;
     try {
-      const currentProtections = () => [...new Set(targets)].map((path) => entries.current.get(path)?.current()).filter((value): value is Protection => !!value && (reason !== "navigate" || !value.preserveOnNavigate));
+      const currentProtections = () => [...new Set(targets)].flatMap((path) => [...(entries.current.get(path)?.values() ?? [])].map(entry => entry.current())).filter((value): value is Protection => !!value && (reason !== "navigate" || !value.preserveOnNavigate));
       // File-backed editors flush before navigation/close. Re-read the guards after
       // awaiting: edits made during saving must still keep the workspace open.
       for (const protection of currentProtections()) {
@@ -58,7 +61,7 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
   },[]);
   const finish = (allowed: boolean) => { const value = prompt.current; prompt.current = null; setPending(null); value?.resolve(allowed); };
   useEffect(() => {
-    const beforeUnload = (event: BeforeUnloadEvent) => { if ([...entries.current.values()].some((entry) => entry.current())) { event.preventDefault(); event.returnValue = ""; } };
+    const beforeUnload = (event: BeforeUnloadEvent) => { if ([...entries.current.values()].some(group => [...group.values()].some(entry => entry.current()))) { event.preventDefault(); event.returnValue = ""; } };
     window.addEventListener("beforeunload",beforeUnload);
     return () => { window.removeEventListener("beforeunload",beforeUnload); prompt.current?.resolve(false); prompt.current = null; };
   },[]);

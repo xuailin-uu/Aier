@@ -3,7 +3,7 @@ use specta::Type;
 
 use super::body::{CollectionHttpConfiguration, StoredHttpConfiguration};
 use super::configuration::{CollectionConfiguration, StoredConfiguration, validate_configuration};
-use super::protocol::{CollectionHttpMethod, validate_target};
+use super::protocol::CollectionHttpMethod;
 use crate::error::{AppErrorDto, AppResult};
 
 pub const MAX_COLLECTIONS: i64 = 100;
@@ -158,7 +158,10 @@ pub fn validate_definition(kind: CollectionNodeKind, payload: &DefinitionPayload
         return Err(error("invalid_definition", "集合和文件夹不支持请求地址"));
     }
     if !payload.url.is_empty() {
-        validate_target(&payload.url, kind == CollectionNodeKind::Websocket)?;
+        super::environment::validate_template_target(
+            &payload.url,
+            kind == CollectionNodeKind::Websocket,
+        )?;
     }
     if let Some(configuration) = &payload.configuration {
         validate_configuration(kind, &configuration.view())?;

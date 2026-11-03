@@ -87,20 +87,109 @@ pub(super) async fn prepare(
     repo: &ApiCollectionRepository,
     request: &StartCollectionHttpRequest,
     context: &Arc<RunContext>,
+    variables: Option<super::environment::VariableResolver>,
 ) -> AppResult<PreparedHttp> {
-    let mut url = validate_target(&request.url, false)?;
     let preview = PreviewCollectionConfigurationRequest {
         node_id: request.node_id.clone(),
         expected_revision: request.expected_revision,
         configuration: request.configuration.clone(),
     };
-    let (configuration, mut http, node) = if context.websocket {
+    let (mut configuration, mut http, node) = if context.websocket {
         repo.resolve_ws_snapshot(preview, request.http.clone())
             .await?
     } else {
         repo.resolve_http_snapshot(preview, request.http.clone())
             .await?
     };
+    let mut resolver = match variables {
+        Some(resolver) => resolver,
+        None => {
+            repo.variable_resolver(configuration.environment_id.as_deref())
+                .await?
+        }
+    };
+    let request_url = request.url.clone();
+    let (configuration, mut http, mut url, mut sensitive) = context
+        .blocking(move || {
+            resolver.seed_sensitive()?;
+            let url = validate_target(&resolver.resolve(&request_url)?, false)?;
+            for row in configuration
+                .parameters
+                .iter_mut()
+                .chain(&mut configuration.headers)
+            {
+                row.key = resolver.resolve(&row.key)?;
+                row.value = resolver.resolve(&row.value)?;
+                if row.key.len() > 256
+                    || row.key.chars().any(char::is_control)
+                    || row.value.len() > MAX_VALUE_BYTES
+                {
+                    return Err(error("invalid_row", "变量展开后的键或值超过限制"));
+                }
+            }
+            configuration.authorization.username =
+                resolver.resolve(&configuration.authorization.username)?;
+            configuration.authorization.key_name =
+                resolver.resolve(&configuration.authorization.key_name)?;
+            if let Some(secret) = &mut configuration.authorization.secret {
+                *secret = resolver.resolve(secret)?;
+            }
+            for (_, code) in &mut configuration.scripts {
+                *code = resolver.resolve(code)?;
+                if code.len() > MAX_SCRIPT_BYTES || code.contains('\0') {
+                    return Err(error(
+                        "script_limit",
+                        "变量展开后的脚本超过 256 KiB 或包含空字符",
+                    ));
+                }
+            }
+            let auth = &configuration.authorization;
+            if auth.username.len() > 256
+                || auth.username.contains(':')
+                || auth.username.chars().any(char::is_control)
+                || auth.key_name.len() > 256
+                || auth.key_name.chars().any(char::is_control)
+            {
+                return Err(error("invalid_auth", "变量展开后的授权配置无效"));
+            }
+            for value in [
+                &mut http.body.text.json,
+                &mut http.body.text.text,
+                &mut http.body.text.raw,
+                &mut http.body.text.xml,
+            ] {
+                *value = resolver.resolve(value)?;
+            }
+            for row in &mut http.body.form_data {
+                row.key = resolver.resolve(&row.key)?;
+                row.value = resolver.resolve(&row.value)?;
+            }
+            for header in &mut http.default_headers {
+                if let Some(value) = &mut header.value {
+                    *value = resolver.resolve(value)?;
+                }
+            }
+            // Any field containing protected environment values participates in existing redaction.
+            for row in configuration
+                .parameters
+                .iter_mut()
+                .chain(&mut configuration.headers)
+            {
+                row.secret |= resolver
+                    .sensitive
+                    .iter()
+                    .any(|secret| row.value.contains(secret));
+            }
+            for row in &mut http.body.form_data {
+                row.secret |= resolver
+                    .sensitive
+                    .iter()
+                    .any(|secret| row.value.contains(secret));
+            }
+            http.validate()?;
+            Ok((configuration, http, url, resolver.sensitive))
+        })
+        .await?;
     let settings = http.settings.clone();
     super::protocol::validate_capture_protocol(settings.protocol, settings.follow_debug)?;
     if settings.protocol == super::protocol::CollectionProtocol::Http3 && url.scheme() != "https" {
@@ -109,7 +198,6 @@ pub(super) async fn prepare(
     if context.cancel.is_cancelled() {
         return Err(cancelled());
     }
-    let mut sensitive = HashSet::<String>::new();
     let url_pairs: Vec<_> = url
         .query_pairs()
         .map(|(key, value)| (key.into_owned(), value.into_owned()))

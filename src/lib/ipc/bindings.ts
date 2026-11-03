@@ -41,6 +41,8 @@ export const commands = {
 	name: string,
 	size: number,
 } | null, AppErrorDto>(__TAURI_INVOKE("pick_api_collection_ws_file", { ownerId, nodeId })),
+	listApiCollectionEnvironments: () => typedError<CollectionEnvironmentCatalog, AppErrorDto>(__TAURI_INVOKE("list_api_collection_environments")),
+	mutateApiCollectionEnvironment: (request: MutateCollectionEnvironmentRequest) => typedError<CollectionEnvironmentCatalog, AppErrorDto>(__TAURI_INVOKE("mutate_api_collection_environment", { request })),
 	createApiCollectionNode: (request: CreateCollectionNodeRequest) => typedError<CollectionNode, AppErrorDto>(__TAURI_INVOKE("create_api_collection_node", { request })),
 	getApiCollectionDefinition: (nodeId: string) => typedError<CollectionDefinition, AppErrorDto>(__TAURI_INVOKE("get_api_collection_definition", { nodeId })),
 	listApiCollectionNodes: (request: ListCollectionNodesRequest) => typedError<CollectionNodePage, AppErrorDto>(__TAURI_INVOKE("list_api_collection_nodes", { request })),
@@ -1141,6 +1143,7 @@ export type CollectionConfigSource = {
 };
 
 export type CollectionConfiguration = {
+	environmentId?: string | null,
 	parameters: CollectionKeyValue[],
 	headers: CollectionKeyValue[],
 	authorization: CollectionAuthorization,
@@ -1168,6 +1171,22 @@ export type CollectionDefinition = {
 export type CollectionDeletionPreview = {
 	node: CollectionNode,
 	count: number,
+};
+
+export type CollectionEnvironment = {
+	id: string,
+	name: string,
+	active: boolean,
+	color: EnvironmentColor | null,
+	variables: CollectionKeyValue[],
+};
+
+export type CollectionEnvironmentAction = { type: "create"; id: string; name: string } | { type: "copy"; id: string; sourceId: string } | { type: "rename"; id: string; name: string } | { type: "activate"; id: string; active: boolean } | { type: "highlight"; id: string; color: EnvironmentColor | null } | { type: "delete"; id: string } | { type: "save"; id: string; variables: CollectionKeyValue[] };
+
+export type CollectionEnvironmentCatalog = {
+	revision: number,
+	sets: CollectionEnvironment[],
+	presets: CollectionPresetVariable[],
 };
 
 export type CollectionHistoryDetail = {
@@ -1298,6 +1317,12 @@ export type CollectionNodePath = {
 };
 
 export type CollectionPlacement = "before" | "after" | "inside";
+
+export type CollectionPresetVariable = {
+	name: string,
+	description: string,
+	example: string,
+};
 
 export type CollectionProtocol = "auto" | "http11" | "http2" | "http3";
 
@@ -2016,6 +2041,8 @@ export type EntryRefRequest = {
 export type EntryRefsRequest = {
 	entryRefs: string[],
 };
+
+export type EnvironmentColor = "red" | "orange" | "yellow" | "green" | "blue" | "purple";
 
 export type EnvironmentScope = "windowsUser" | "windowsSystem" | "wsl";
 
@@ -3044,6 +3071,11 @@ export type MoveKnowledgeDocumentsRequest = {
 	knowledgeBaseId: string,
 	documentIds: string[],
 	folder: string,
+};
+
+export type MutateCollectionEnvironmentRequest = {
+	expectedRevision: number,
+	action: CollectionEnvironmentAction,
 };
 
 export type MutateCollectionNavigationRequest = {

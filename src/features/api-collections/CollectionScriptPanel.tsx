@@ -7,7 +7,7 @@ import { commands, type CollectionDefinition, type CollectionScriptFileAction } 
 import { collectionData, collectionError } from "./api";
 import { CollectionPythonDialog } from "./CollectionPythonDialog";
 
-const CodeEditor = lazy(async () => ({ default: (await import("../../components/editors/TextCodeEditor")).TextCodeEditor }));
+const CodeEditor = lazy(async () => ({ default: (await import("./CollectionVariableEditor")).CollectionVariableEditor }));
 export const collectionPythonTemplate = `def before_request(request):
     # 请求前执行；顺序为集合、各级文件夹、当前接口。
     # 添加参数：request["parameters"].append({"key": "source", "value": "toolbox"})
