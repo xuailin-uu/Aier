@@ -86,6 +86,7 @@ export const commands = {
 	getCaptureCertificate: () => typedError<CaptureCertificateStatus, AppErrorDto>(__TAURI_INVOKE("get_capture_certificate")),
 	trustCaptureCertificate: (install: boolean, confirmed: boolean) => typedError<CaptureCertificateStatus, AppErrorDto>(__TAURI_INVOKE("trust_capture_certificate", { install, confirmed })),
 	registerWindowCloseGuard: () => typedError<string, AppErrorDto>(__TAURI_INVOKE("register_window_close_guard")),
+	recordFrontendPerformance: (samples: UiPerformanceSample[]) => typedError<null, AppErrorDto>(__TAURI_INVOKE("record_frontend_performance", { samples })),
 	releaseWindowCloseGuard: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("release_window_close_guard", { id })),
 	requestApplicationClose: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("request_application_close", { id })),
 	browseDatabaseTable: (request: BrowseDatabaseTableRequest, onEvent: Channel<DatabaseQueryFrame>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("browse_database_table", { request, onEvent })),
@@ -289,7 +290,7 @@ export const commands = {
 	formatEntryForTerminal: (request: FormatEntryForTerminalRequest) => typedError<FormattedTerminalPath, AppErrorDto>(__TAURI_INVOKE("format_entry_for_terminal", { request })),
 	listFileDrives: () => typedError<FileDrive[], AppErrorDto>(__TAURI_INVOKE("list_file_drives")),
 	openFileManagerScope: (request: OpenFileManagerScopeRequest) => typedError<DirectoryScope, AppErrorDto>(__TAURI_INVOKE("open_file_manager_scope", { request })),
-	getEverythingStatus: () => typedError<EverythingStatus, AppErrorDto>(__TAURI_INVOKE("get_everything_status")),
+	getEverythingStatus: (refresh: boolean | null) => typedError<EverythingStatus, AppErrorDto>(__TAURI_INVOKE("get_everything_status", { refresh })),
 	retryEverythingConnection: () => typedError<EverythingStatus, AppErrorDto>(__TAURI_INVOKE("retry_everything_connection")),
 	openEverythingDownloadPage: () => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_everything_download_page")),
 	searchEverythingFiles: (request: SearchEverythingFilesRequest) => typedError<FileSearchResponse, AppErrorDto>(__TAURI_INVOKE("search_everything_files", { request })),
@@ -4297,6 +4298,18 @@ export type TranslationSettings = {
 };
 
 export type TransportProtocol = "tcp" | "udp";
+
+export type UiPerformancePhase = "startupEntry" | "startupPresented" | "routeModule" | "routeCommit" | "routeReady" | "routeTimeout";
+
+export type UiPerformanceSample = {
+	phase: UiPerformancePhase,
+	route: string,
+	durationMs: number | null,
+	longTaskMs: number | null,
+	resourceCount: number,
+	transferBytes: number,
+	succeeded: boolean,
+};
 
 export type UnifiedWebSearchResult = {
 	provider: WebSearchProviderKind,

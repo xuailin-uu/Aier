@@ -178,6 +178,7 @@ export function SettingsPage() {
                             : "settings-navigation__item"
                         }
                         key={item.path}
+                        data-workspace-path={item.path}
                         type="text"
                         onClick={() => void protection.request([location.pathname], () => navigate(item.path), "navigate")}
                       >

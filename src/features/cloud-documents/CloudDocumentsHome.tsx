@@ -1,10 +1,11 @@
+import { listCloudDocuments } from "./list-request";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, MoreHorizontal, Filter } from "lucide-react";
-import { commands, type CloudDocumentKind, type CloudDocumentMeta, type CloudDocumentPage as CloudDocumentListPage } from "../../lib/ipc/bindings";
+import type { CloudDocumentKind, CloudDocumentMeta, CloudDocumentPage as CloudDocumentListPage } from "../../lib/ipc/bindings";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, Select, SelectTrigger, SelectValue, SelectContent, SelectItem, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent } from "../../components/ui";
-import { cloudData, cloudErrorMessage, CloudDocumentError } from "./ipc";
+import { cloudErrorMessage, CloudDocumentError } from "./ipc";
 import { CloudDocumentIcon, documentDisplayName, documentKindLabels, documentDate, documentSize } from "./presentation";
 
 type Props = { search: string; trash: boolean; busy: boolean; version: number; toolbar: ReactNode; onOpen: (meta: CloudDocumentMeta, ancestors?: string[]) => void; onSync: () => void; actions: (meta: CloudDocumentMeta, menu: "context" | "dropdown") => ReactNode };
@@ -13,7 +14,7 @@ export function CloudDocumentsHome({ search, trash, busy, version, toolbar, onOp
   const [offset, setOffset] = useState(0);
   const page = useQuery({
     queryKey: ["cloud-documents-home", search, trash, kind, offset, version],
-    queryFn: () => cloudData(commands.listCloudDocuments({ allDocuments: true, kind: kind === "all" ? null : kind, search, deleted: trash, offset, parentId: null, pinnedOnly: false, foldersOnly: false, expandedIds: null, revealId: null })),
+    queryFn: ({ signal }) => listCloudDocuments({ allDocuments: true, kind: kind === "all" ? null : kind, search, deleted: trash, offset, parentId: null, pinnedOnly: false, foldersOnly: false, expandedIds: null, revealId: null }, signal),
     retry: (attempt, error) => error instanceof CloudDocumentError && error.detail.code === "cloud_document.busy" && attempt < 3,
     retryDelay: 250, gcTime: 0, refetchOnWindowFocus: false,
   });

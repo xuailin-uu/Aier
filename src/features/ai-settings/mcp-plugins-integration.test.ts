@@ -6,6 +6,7 @@ const read = (relative: string) =>
   readFileSync(new URL(relative, import.meta.url), "utf8");
 
 const app = read("../../app/App.tsx");
+const pages = read("./pages.ts");
 const settings = read("../../routes/SettingsPage.tsx");
 const market = read("./McpMarketPage.tsx");
 const installPanel = read("./McpInstallDialog.tsx");
@@ -20,7 +21,7 @@ describe("MCP 插件安装与管理入口", () => {
     expect(marketIndex).toBeGreaterThan(-1);
     expect(pluginsIndex).toBeGreaterThan(marketIndex);
     expect(settings).toContain('path: "/settings/ai/plugins"');
-    expect(app).toContain("const McpPluginsPage = lazy");
+    expect(pages).toContain("const McpPluginsPage = lazy");
     expect(app).toContain('path="ai/plugins"');
   });
 

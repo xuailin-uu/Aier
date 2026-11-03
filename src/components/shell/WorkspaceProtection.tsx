@@ -3,7 +3,8 @@ import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { toast } from "sonner";
 import { commands } from "../../lib/ipc/bindings";
-import { ConfirmDialog } from "../ui";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { createWindowCloseGuardLifecycle } from "../../lib/window-close-guard";
 
 type ProtectionReason = "navigate" | "close";
 type Protection = { description: string; discard: () => void | Promise<void>; save?: () => Promise<void>; preserveOnNavigate?: boolean };
@@ -19,6 +20,15 @@ type Context = {
 const context = createContext<Context | null>(null);
 const message = (error: unknown) => error && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : "未能完成离开保护，请重试。";
 function data<T>(result: {status:"ok";data:T}|{status:"error";error:unknown}): T { if (result.status === "error") throw result.error; return result.data; }
+
+const attachWindowCloseGuard = createWindowCloseGuardLifecycle({
+  listen: (close) => getCurrentWindow().onCloseRequested(async (event) => {
+    event.preventDefault();
+    await close();
+  }),
+  register: async () => data(await commands.registerWindowCloseGuard()),
+  release: async (token) => { data(await commands.releaseWindowCloseGuard(token)); },
+});
 
 export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
   const entries = useRef(new Map<string, Map<symbol, Entry>>());
@@ -67,21 +77,12 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
   },[]);
   useEffect(() => {
     if (!isTauri()) return;
-    let disposed = false, unlisten: (() => void) | undefined, token: string | undefined, closing = false;
-    void (async () => {
-      unlisten = await getCurrentWindow().onCloseRequested(async (event) => {
-        event.preventDefault();
-        if (disposed || closing || !token) return;
-        closing = true;
-        try { await request(paths(),async () => { data(await commands.requestApplicationClose(token ?? "")); }); }
-        catch (error) { toast.error(message(error)); }
-        finally { closing = false; }
-      });
-      const id = data(await commands.registerWindowCloseGuard()); token = id;
-      if (disposed) { unlisten(); data(await commands.releaseWindowCloseGuard(id)); return; }
-      setCloseReady(true);
-    })().catch((error: unknown) => { if (!disposed) { setCloseReady(false); toast.error(message(error)); } unlisten?.(); });
-    return () => { disposed = true; unlisten?.(); if (token) void commands.releaseWindowCloseGuard(token).then(data).catch(() => undefined); };
+    setCloseReady(false);
+    return attachWindowCloseGuard(
+      async (token) => { await request(paths(), async () => { data(await commands.requestApplicationClose(token)); }); },
+      () => setCloseReady(true),
+      (error) => { toast.error(message(error)); },
+    );
   },[paths,request]);
   return <context.Provider value={{register,wouldBlock,request,paths,closeReady}}>
     {children}

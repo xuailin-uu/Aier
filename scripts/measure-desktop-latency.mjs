@@ -1,0 +1,109 @@
+import {spawn} from 'node:child_process';
+import {mkdirSync,writeFileSync,appendFileSync,statSync,createReadStream} from 'node:fs';
+import {join} from 'node:path';
+// Windows-only acceptance harness. Build the isolated fixture as documented in
+// docs/启动加载与退出保护修复验证.md; never run against the normal app identifier.
+if (process.platform !== 'win32') throw Error('Use the configured Windows Node executable');
+const label = process.argv[2]??'acceptance';
+if (!/^[a-z0-9-]{1,64}$/.test(label)) throw Error('Invalid measurement label');
+const webPort = 1421;
+const appName = 'startup-perf-after.exe';
+try { await fetch('http://127.0.0.1:19891/json/list', {signal:AbortSignal.timeout(500)}); throw Error('Debug port is occupied'); }
+catch (error) { if(error.message==='Debug port is occupied') throw error; }
+const executable=join(process.env.LOCALAPPDATA,'DeveloperToolbox',appName);
+if (statSync(executable).size > 256*1024*1024) throw Error('Fixture exceeds the 256 MiB inspection budget');
+const marker=Buffer.from('com.toolsdesktop.startup-perf-acceptance');
+let confirmed = false;
+let suffix = Buffer.alloc(0);
+for await (const chunk of createReadStream(executable,{highWaterMark:1024*1024})) {
+ const block=Buffer.concat([suffix,chunk]);
+ if (block.includes(marker)) { confirmed=true; break; }
+ suffix=block.subarray(Math.max(0,block.length-marker.length));
+}
+if(!confirmed) throw Error('Refusing to launch an executable without the isolated fixture identifier');
+const root=join(process.env.LOCALAPPDATA,'DeveloperToolbox','startup-perf-'+label+'-'+Date.now());
+mkdirSync(root, { recursive: true });
+const exe=join(process.env.LOCALAPPDATA,'DeveloperToolbox',appName);
+const processStart=performance.now();
+const child=spawn(exe,[],{env:{...process.env,WEBVIEW2_USER_DATA_FOLDER:join(root,'webview'),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=19891 '+(process.env.TOOLBOX_PERF_PROXY_ARGUMENTS??'')},stdio:['ignore','pipe','pipe']});
+const out = [];
+let outputBytes = 0;
+const capture=b=>{if(outputBytes+b.length<=4*1024*1024){out.push(b);outputBytes+=b.length;appendFileSync(join(root,'native-live.log'),b);}};
+child.stdout.on('data', capture);
+child.stderr.on('data', capture);
+let exited = false;
+let exitCode;
+child.on('exit',code=>{exited=true;exitCode=code;});
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+let ws;
+const pending = new Map();
+let seq = 0;
+const results={label,appPid:child.pid,root,measurements:[],errors:[]};
+async function cdp(method,params={}){return new Promise((resolve,reject)=>{const id=++seq;const timer=setTimeout(()=>{pending.delete(id);reject(Error(method+' timed out'));},30000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,method,params}));});}
+async function ev(expression){const r=await cdp('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description??r.exceptionDetails.text);return r.result.value;}
+async function wait(expression,timeout=120000){const end=Date.now()+timeout;while(Date.now()<end){if(exited)throw Error('app exited');if(await ev(expression))return;await sleep(25);}throw Error('wait '+expression);}
+try {
+ let page;const end=Date.now()+120000;
+ while(Date.now()<end&&!page){if(exited)throw Error("Owned application exited before debugging was ready: "+exitCode);try {page=(await(await fetch('http://127.0.0.1:19891/json/list',{signal:AbortSignal.timeout(1000)})).json()).find(x=>x.type==='page'&&x.url.startsWith('http://127.0.0.1:'+webPort));} catch{}if(!page)await sleep(50);}
+ if(!page)throw Error('owned CDP page not found');
+ ws=new WebSocket(page.webSocketDebuggerUrl);ws.addEventListener('message',e=>{const r=JSON.parse(e.data);const p=pending.get(r.id);if(!p){if(r.method==='Runtime.exceptionThrown')results.errors.push(r.params.exceptionDetails.exception?.description??r.params.exceptionDetails.text);if(r.method==='Network.loadingFailed')results.errors.push({network:r.params.errorText,blocked:r.params.blockedReason});return;}pending.delete(r.id);clearTimeout(p.timer);r.error?p.reject(Error(r.error.message)):p.resolve(r.result);});
+ await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true});});
+ await cdp('Runtime.enable');
+ await cdp('Network.enable');
+ if(!Buffer.concat(out).toString().includes('startup-perf-acceptance'))throw Error('isolated application identifier was not confirmed');
+
+ await wait(`!!document.querySelector('.app-shell')`,45000);
+ results.processToShellMs=Math.round(performance.now()-processStart);
+ results.initial=await ev(`({visibility:document.visibilityState,focus:document.hasFocus(),metrics:window.__toolboxUiPerformanceSamples?.(),navigation:performance.getEntriesByType('navigation').map(x=>({responseStart:x.responseStart,responseEnd:x.responseEnd,domInteractive:x.domInteractive,load:x.loadEventEnd})),paint:performance.getEntriesByType('paint').map(x=>({name:x.name,ms:x.startTime})),resources:performance.getEntriesByType('resource').reduce((o,x)=>({count:o.count+1,bytes:o.bytes+x.transferSize}),{count:0,bytes:0})})`);
+ console.log(JSON.stringify({stage:'startup',label,processToShellMs:results.processToShellMs,initial:results.initial}));
+ await ev(`document.querySelector('button[aria-label="展开功能区"]')?.click()`);await sleep(50);
+ for(const [path,expectedLabel] of (label.includes('startup-only')?[]:label.includes('ports-first')?[['/system/ports','端口与进程']]:[['/api','接口'],['/database','数据库'],['/ai/chat','AI 对话'],['/ai/knowledge','知识库'],['/ai/prompt','提示词'],['/files/drafts','云文档'],['/files/explorer','文件管理'],['/terminal/local','终端'],['/system/ports','端口与进程'],['/system/environment','环境变量'],['/system/network','网络']])){
+  const start=performance.now();
+  await ev(`(()=>{const a=document.querySelector('a[href="${path}"]');if(!a)throw Error('missing nav ${path}');window.__profileClick=performance.now();a.click();})()`);
+  try {await wait(`(()=>{const e=document.getElementById('workspace-content');return e&&e.getAttribute('aria-label')===${JSON.stringify(expectedLabel)}&&e.getBoundingClientRect().width>0&&!e.querySelector('.route-loading')&&e.children.length>0})()`,120000);
+   results.measurements.push(await ev(`({path:${JSON.stringify(path)},commitMs:Math.round(performance.now()-window.__profileClick),metrics:window.__toolboxUiPerformanceSamples?.().filter(s=>s.route===${JSON.stringify(path)}),className:document.getElementById('workspace-content')?.firstElementChild?.className,loading:[...document.querySelectorAll('#workspace-content .ant-skeleton-active,#workspace-content [role=status]')].slice(0,8).map(x=>x.getAttribute('role')??'skeleton')})`));
+   try {await wait(`window.__toolboxUiPerformanceSamples?.().some(s=>s.route===${JSON.stringify(path)}&&(s.phase==='routeReady'||s.phase==='routeTimeout'))`,17000);} catch{};results.measurements[results.measurements.length-1].finalMetrics=await ev(`window.__toolboxUiPerformanceSamples?.().filter(s=>s.route===${JSON.stringify(path)})`);
+   await wait(`!document.querySelector('#workspace-content .route-loading, #workspace-content .terminal-loading, #workspace-content .ant-skeleton-active, #workspace-content [aria-busy="true"]')`,17000);
+   Object.assign(results.measurements[results.measurements.length-1], await ev(`({visibleReadyMs:Math.round(performance.now()-window.__profileClick),finalClassName:document.getElementById('workspace-content')?.firstElementChild?.className})`));
+   console.log(JSON.stringify({stage:'route',label,...results.measurements[results.measurements.length-1]}));await sleep(50);
+  } catch(e){results.measurements.push({path,error:e.message,elapsedMs:performance.now()-start});break;}
+ }
+ results.accepted = results.processToShellMs <= 1000 && results.errors.length === 0
+  && results.initial.metrics.some(sample => sample.phase === 'startupPresented' && sample.succeeded && sample.durationMs <= 1000)
+  && results.measurements.every(measurement => measurement.visibleReadyMs <= 500 && measurement.finalMetrics?.some(sample => sample.phase === 'routeReady' && sample.succeeded && sample.durationMs <= 500));
+ console.log(JSON.stringify(results));
+} finally{
+ // Request the same native CloseRequested path as the window's close button.
+ // This exercises the frontend's existing guard instead of registering a new token.
+ if (!exited) {
+  const closeScript = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class ToolboxLatencyClose { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'; $owned=Get-Process -Id ${child.pid} -ErrorAction Stop; if($owned.ProcessName -ne 'startup-perf-after'){throw 'Unexpected process owner'}; [ToolboxLatencyClose]::PostMessage($owned.MainWindowHandle,16,[IntPtr]::Zero,[IntPtr]::Zero)`;
+  await new Promise(resolve => {
+   const close = spawn('powershell.exe', ['-NoProfile','-NonInteractive','-Command',closeScript], {stdio:'ignore',windowsHide:true});
+   const timeout = setTimeout(() => {close.kill();resolve();},5000);
+   close.once('error', () => {clearTimeout(timeout);resolve();});
+   close.once('exit', code => {clearTimeout(timeout);results.closeRequestExitCode=code;resolve();});
+  });
+ }
+ for(let i=0;i<100&&!exited;i++)await sleep(50);
+ results.closedNormally = exited;
+ // Everything's client is external to the app's shutdown owner. Close it only
+ // when this isolated fixture created the sole client; never touch its service
+ // or a client that existed before the measurement.
+ const cleanupScript = `$ErrorActionPreference='Stop'; Start-Sleep -Milliseconds 500; $clients=@(Get-CimInstance Win32_Process | Where-Object {$_.Name -eq 'Everything.exe'}); $owned=@($clients | Where-Object {$_.ParentProcessId -eq ${child.pid}}); if($owned.Count -eq 1 -and $clients.Count -eq 1){$original=$owned[0]; $helper=Start-Process -FilePath $original.ExecutablePath -ArgumentList '-exit' -PassThru; $null=$helper.WaitForExit(3000); $end=(Get-Date).AddSeconds(5); do {$remaining=Get-CimInstance Win32_Process -Filter ("ProcessId = "+$original.ProcessId); if(-not $remaining){break}; Start-Sleep -Milliseconds 100}while((Get-Date)-lt $end); if($remaining -and $remaining.Name -eq 'Everything.exe' -and $remaining.ParentProcessId -eq ${child.pid} -and $remaining.CreationDate -eq $original.CreationDate){$target=Get-Process -Id $remaining.ProcessId -ErrorAction Stop; $target.Kill(); $null=$target.WaitForExit(1000)}; if(-not $helper.HasExited){$helper.Kill();$null=$helper.WaitForExit(1000)}}`;
+ await new Promise(resolve => {
+  const cleanup = spawn('powershell.exe',['-NoProfile','-NonInteractive','-Command',cleanupScript],{stdio:'ignore',windowsHide:true});
+  const timeout=setTimeout(()=>{cleanup.kill();resolve();},12000);
+  cleanup.once('error',()=>{clearTimeout(timeout);resolve();});
+  cleanup.once('exit',code=>{clearTimeout(timeout);results.externalCleanupExitCode=code;resolve();});
+ });
+ if(ws?.readyState===1) ws.close();
+ for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('cleanup'));}pending.clear();
+ for(let i=0;i<60&&!exited;i++)await sleep(50);
+ if(!exited){child.kill();for(let i=0;i<20&&!exited;i++)await sleep(50);}
+ console.log(JSON.stringify({stage:'cleanup',appPid:child.pid,exited,exitCode,closedNormally:results.closedNormally,closeRequestExitCode:results.closeRequestExitCode}));
+ child.stdout.destroy(); child.stderr.destroy();
+ results.startupSnapshots = (Buffer.concat(out).toString().match(/stage="port_process_startup_snapshot"/g)??[]).length;
+ writeFileSync(join(root,'native.log'),Buffer.concat(out));writeFileSync(join(root,'results.json'),JSON.stringify(results,null,2));
+}
+
+if (!results.accepted || !results.closedNormally || results.startupSnapshots !== 1 || results.externalCleanupExitCode !== 0) process.exitCode = 1;

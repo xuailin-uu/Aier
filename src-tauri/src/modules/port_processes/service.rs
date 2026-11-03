@@ -24,6 +24,7 @@ use crate::error::{AppErrorDto, AppResult};
 use crate::infrastructure::platform::windows::port_processes as windows_platform;
 use crate::infrastructure::port_marker_repository::PortMarkerRepository;
 use crate::modules::terminal::TerminalService;
+use crate::tasks::{TaskRegistry, TaskState};
 
 const WINDOWS_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const EXTERNAL_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
@@ -69,6 +70,7 @@ struct PortProcessServiceInner {
     probes: ProbeCoordinator,
     cancellation: CancellationToken,
     shutting_down: AtomicBool,
+    startup_snapshot: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
 struct ServiceCache {
@@ -117,8 +119,44 @@ impl PortProcessService {
                 probes,
                 cancellation,
                 shutting_down: AtomicBool::new(false),
+                startup_snapshot: Mutex::new(None),
             }),
         })
+    }
+
+    /// One finite collection alongside native window startup, sharing the same
+    /// refresh lock/cache and collector budgets as a page request. Keep its join
+    /// handle until shutdown so cancellation never detaches native resources.
+    pub fn start_initial_snapshot(&self, tasks: TaskRegistry) {
+        let mut startup = self.inner.startup_snapshot.lock();
+        if startup.is_some() || self.inner.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+        let service = self.clone();
+        let registration = tasks.register("main", "port-processes-startup");
+        *startup = Some(tauri::async_runtime::spawn(async move {
+            let started = Instant::now();
+            tasks.set_state(&registration.id, TaskState::Running);
+            let result = service
+                .list(ListPortProcessesRequest {
+                    force_refresh: false,
+                })
+                .await;
+            let cancelled = service.inner.cancellation.is_cancelled()
+                || registration.cancellation.is_cancelled();
+            let state = if cancelled {
+                TaskState::Cancelled
+            } else if result.is_ok() {
+                TaskState::Completed
+            } else {
+                TaskState::Failed
+            };
+            tasks.set_state(&registration.id, state);
+            tracing::info!(target: "app::performance", stage = "port_process_startup_snapshot",
+                task_id = %registration.id, duration_ms = started.elapsed().as_millis() as u64,
+                succeeded = result.is_ok() && !cancelled, "initial port/process snapshot");
+            tasks.remove(&registration.id);
+        }));
     }
 
     pub async fn list(&self, request: ListPortProcessesRequest) -> AppResult<PortProcessSnapshot> {
@@ -319,6 +357,12 @@ impl PortProcessService {
     }
 
     pub async fn wait_for_shutdown(&self) {
+        let startup = self.inner.startup_snapshot.lock().take();
+        if let Some(startup) = startup
+            && let Err(error) = startup.await
+        {
+            tracing::warn!(%error, "initial port/process snapshot worker failed");
+        }
         self.inner.probes.wait_for_shutdown().await;
         loop {
             let notified = self.inner.external_idle.notified();
@@ -342,6 +386,7 @@ impl PortProcessService {
     }
 
     async fn refresh_if_needed(&self, force: bool) {
+        let started = Instant::now();
         let now = Instant::now();
         let (refresh_windows, refresh_wsl, refresh_docker) = {
             let cache = self.inner.cache.lock();
@@ -352,7 +397,13 @@ impl PortProcessService {
             )
         };
 
-        if refresh_windows {
+        // Sources are independent. Waiting for Windows before starting WSL and
+        // Docker adds their latency to every cold page load. Existing global
+        // blocking slots and external slots still bound all three collectors.
+        let windows_future = async {
+            if !refresh_windows {
+                return None;
+            }
             let permit = self.inner.blocking_slots.clone().acquire_owned().await;
             let inner = self.inner.clone();
             let result = match permit {
@@ -370,8 +421,8 @@ impl PortProcessService {
                 }),
                 Err(_) => Err(AppErrorDto::new("system.shutting_down", "应用正在退出")),
             };
-            self.apply_source_result(SystemSourceKind::Windows, result, None);
-        }
+            Some(result)
+        };
 
         let wsl_future = async {
             if refresh_wsl {
@@ -399,7 +450,10 @@ impl PortProcessService {
                 None
             }
         };
-        let (wsl, docker) = tokio::join!(wsl_future, docker_future);
+        let (windows, wsl, docker) = tokio::join!(windows_future, wsl_future, docker_future);
+        if let Some(result) = windows {
+            self.apply_source_result(SystemSourceKind::Windows, result, None);
+        }
         if let Some(result) = wsl {
             match result {
                 Ok((collection, message)) => {
@@ -416,6 +470,9 @@ impl PortProcessService {
                 Err(error) => self.apply_source_result(SystemSourceKind::Docker, Err(error), None),
             }
         }
+        tracing::info!(target: "app::performance", stage = "port_process_collection",
+            duration_ms = started.elapsed().as_millis() as u64,
+            refresh_windows, refresh_wsl, refresh_docker, "port/process collection");
     }
 
     fn apply_source_result(

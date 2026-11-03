@@ -72,9 +72,16 @@ pub async fn read_file_preview(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_everything_status(state: State<'_, AppState>) -> AppResult<EverythingStatus> {
+pub async fn get_everything_status(
+    state: State<'_, AppState>,
+    refresh: Option<bool>,
+) -> AppResult<EverythingStatus> {
     state.mark_frontend_ready();
-    state.everything.recheck().await
+    if refresh.unwrap_or(false) {
+        state.everything.recheck().await
+    } else {
+        Ok(state.everything.status().await)
+    }
 }
 
 #[tauri::command]

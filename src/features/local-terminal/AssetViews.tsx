@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import { closestCenter, DndContext, DragOverlay, KeyboardSensor, MeasuringStrategy, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors, type CollisionDetection, type DragEndEvent } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
-import { ConfigProvider, Tree } from "antd";
+import ConfigProvider from "antd/es/config-provider";
+import Tree from "antd/es/tree";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, ChevronRight, Copy, Eye, EyeOff, Folder, FolderOpen, FolderPlus, ChevronLeft, List, LocateFixed, Minimize2, Pencil, Plus, RefreshCw, Search, Server, SquareArrowOutUpRight, TerminalSquare, TextCursorInput, Trash2 } from "lucide-react";

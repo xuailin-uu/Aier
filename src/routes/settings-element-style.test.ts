@@ -44,6 +44,7 @@ const switchSource = readFileSync(
   "utf8",
 );
 const appSource = readFileSync(new URL("../app/App.tsx", import.meta.url), "utf8");
+const settingsRoutesSource = readFileSync(new URL("../features/ai-settings/pages.ts", import.meta.url), "utf8");
 const remoteModelsSource = readFileSync(
   new URL("../features/ai-settings/RemoteModelDialog.tsx", import.meta.url),
   "utf8",
@@ -101,7 +102,7 @@ describe("设置页 Element 组件与视觉规范", () => {
   it("联网搜索设置使用懒加载路由、固定供应商和 Radix 开关", () => {
     expect(settingsSource).toContain('label: "联网搜索"');
     expect(settingsSource).toContain('path: "/settings/ai/web-search"');
-    expect(appSource).toContain("const WebSearchSettingsPage = lazy");
+    expect(settingsRoutesSource).toContain("const WebSearchSettingsPage = lazy");
     expect(appSource).toContain('path="ai/web-search"');
     expect(webSearchFormSource).toContain('provider: "tavily"');
     expect(webSearchFormSource).toContain('provider: "serpApi"');
@@ -114,7 +115,7 @@ describe("设置页 Element 组件与视觉规范", () => {
   it("AI 通用设置使用懒加载路由并提供上下文压缩配置", () => {
     expect(settingsSource).toContain('label: "通用"');
     expect(settingsSource).toContain('path: "/settings/ai/general"');
-    expect(appSource).toContain("const AiGeneralSettingsPage = lazy");
+    expect(settingsRoutesSource).toContain("const AiGeneralSettingsPage = lazy");
     expect(appSource).toContain('path="ai/general"');
     expect(aiGeneralSource).toContain("ElementButton as Button");
     expect(aiGeneralSource).toContain("ElementCard as Card");
@@ -129,7 +130,7 @@ describe("设置页 Element 组件与视觉规范", () => {
   it("解析引擎设置使用懒加载路由并覆盖 MarkItDown 与 MinerU 双模式", () => {
     expect(settingsSource).toContain('label: "解析引擎"');
     expect(settingsSource).toContain('path: "/settings/ai/parser-engines"');
-    expect(appSource).toContain("const ParserEngineSettingsPage = lazy");
+    expect(settingsRoutesSource).toContain("const ParserEngineSettingsPage = lazy");
     expect(appSource).toContain('path="ai/parser-engines"');
     expect(parserEngineSource).toContain("commands.getParserEngineSettings");
     expect(parserEngineSource).toContain("commands.saveMarkitdownConfig");

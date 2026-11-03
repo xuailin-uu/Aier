@@ -69,7 +69,7 @@ import {
   type AiTransientChatMessage,
   type AiTransientChatStreamEvent,
 } from "../../lib/ipc/bindings";
-import { AiEntityIcon } from "../ai-settings";
+import { AiEntityIcon } from "../ai-settings/chat";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import {
   attachmentMediaKind,

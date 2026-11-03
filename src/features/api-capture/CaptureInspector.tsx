@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog, Tabs, ToggleGroup } from "radix-ui";
 import { Search, Star, X } from "lucide-react";
-import { Tree } from "antd";
+import Tree from "antd/es/tree";
 import { useQuery } from "@tanstack/react-query";
 import { CopyButton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
 import { TextCodeEditor, jsonTreeNodes, type TextCodeEditorHandle } from "../../components/editors";

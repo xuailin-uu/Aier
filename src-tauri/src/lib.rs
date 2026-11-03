@@ -67,7 +67,8 @@ use commands::api_collections::{
     stop_api_collection_request, subscribe_api_collection_requests,
 };
 use commands::app_lifecycle::{
-    register_window_close_guard, release_window_close_guard, request_application_close,
+    record_frontend_performance, register_window_close_guard, release_window_close_guard,
+    request_application_close,
 };
 use commands::cloud_documents::{
     batch_cloud_documents, change_cloud_document, choose_cloud_library, copy_cloud_document,
@@ -262,6 +263,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             get_capture_certificate,
             trust_capture_certificate,
             register_window_close_guard::<CommandMetadataRuntime>,
+            record_frontend_performance::<CommandMetadataRuntime>,
             release_window_close_guard::<CommandMetadataRuntime>,
             request_application_close::<CommandMetadataRuntime>,
             browse_database_table::<CommandMetadataRuntime>,
@@ -552,8 +554,12 @@ pub fn export_bindings(path: &Path) -> Result<(), String> {
 
 #[cfg(feature = "desktop")]
 pub fn run() -> tauri::Result<()> {
+    use modules::ui_performance::{native_stage, process_started_at};
+    let process_started = process_started_at();
     install_rustls_crypto_provider();
+    let bindings_started = std::time::Instant::now();
     let bindings = specta_builder::<tauri::Wry>();
+    let bindings_duration = bindings_started.elapsed();
     let event_bindings = bindings.clone();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -565,13 +571,21 @@ pub fn run() -> tauri::Result<()> {
             if let Some(log_runtime) = infrastructure::logging::initialize(&app_data.join("logs")) {
                 app.manage(log_runtime);
             }
+            tracing::info!(target: "app::performance", stage = "bindings", duration_ms = bindings_duration.as_millis() as u64, "native startup stage");
+            native_stage("before_persistence", process_started);
+            let persistence_started = std::time::Instant::now();
             let persistence = tauri::async_runtime::block_on(Persistence::initialize(
                 &app_data.join("tools-desktop.sqlite3"),
             ));
+            native_stage("persistence", persistence_started);
+            let state_started = std::time::Instant::now();
             let state = AppState::new(persistence, &app_data)?;
+            native_stage("services", state_started);
+            let proxy_started = std::time::Instant::now();
             if let Err(e) = tauri::async_runtime::block_on(state.api_capture.recover_proxy()) {
                 tracing::error!(code = %e.code, "Capture system proxy recovery failed");
             }
+            native_stage("proxy_recovery", proxy_started);
             state.collection_http.set_app_handle(app.handle().clone());
             state.everything.set_app_handle(app.handle().clone());
             state.quick_drafts.set_app_handle(app.handle().clone());
@@ -580,19 +594,26 @@ pub fn run() -> tauri::Result<()> {
             state
                 .knowledge_documents
                 .set_app_handle(app.handle().clone());
+            let recovery_started = std::time::Instant::now();
             tauri::async_runtime::block_on(state.ai_chat.recover_interrupted())?;
+            native_stage("chat_recovery", recovery_started);
             state
                 .terminal_connections
                 .set_dialog_app(app.handle().clone());
             state.mcp_plugins.set_app_handle(app.handle().clone());
             app.manage(state);
+            native_stage("setup_complete", process_started);
             Ok(())
         })
         .build(tauri::generate_context!())?;
 
     app.run(|handle, event| {
         if matches!(&event, tauri::RunEvent::Ready) {
+            native_stage("native_ready", process_started_at());
             let state = handle.state::<AppState>();
+            state
+                .port_processes
+                .start_initial_snapshot(state.tasks.clone());
             state.managed_databases.start_auto_connect("main".into());
             state.cloud_documents.start_auto_sync();
         }

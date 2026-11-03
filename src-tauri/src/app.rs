@@ -86,6 +86,7 @@ pub struct AppState {
     pub tasks: TaskRegistry,
     pub blocking_slots: Arc<Semaphore>,
     pub window_close_guard: crate::app_lifecycle::WindowCloseGuard,
+    pub ui_performance: crate::modules::ui_performance::UiPerformanceService,
     shutdown_started: AtomicBool,
     frontend_ready: AtomicBool,
 }
@@ -239,6 +240,7 @@ impl AppState {
             blocking_slots,
             knowledge_documents,
             window_close_guard: crate::app_lifecycle::WindowCloseGuard::default(),
+            ui_performance: crate::modules::ui_performance::UiPerformanceService::default(),
             shutdown_started: AtomicBool::new(false),
             frontend_ready: AtomicBool::new(false),
         })

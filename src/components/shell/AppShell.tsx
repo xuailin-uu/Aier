@@ -1,6 +1,4 @@
-import ConfigProvider from "antd/es/config-provider";
-import antDesignTheme from "antd/es/theme";
-import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode, useRef, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode, useRef, type MouseEvent } from "react";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Outlet, useLocation } from "react-router-dom";
 
@@ -10,6 +8,7 @@ import { PrimaryNavigation } from "./PrimaryNavigation";
 import { WorkspaceTabs } from "./WorkspaceTabs";
 import { WorkspaceProtectionProvider, useWorkspaceProtection } from "./WorkspaceProtection";
 import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
+import { beginUiNavigation } from "../../lib/ui-performance";
 
 type ResolvedTheme = Exclude<ThemePreference, "system">;
 
@@ -67,20 +66,12 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
   const [marketPreauthentication] = useState(createMcpMarketPreauthentication);
   useEffect(() => () => { void marketPreauthentication.cancel(); }, [marketPreauthentication]);
   const location = useLocation();
+  useLayoutEffect(() => { beginUiNavigation(location.pathname); }, [location.pathname]);
   const isSettingsRoute = location.pathname.startsWith("/settings");
   const navigationLayout = useUiStore((state) => state.navigationLayout);
   const sidebarCollapsed = useUiStore((state) => state.sidebarCollapsed);
   const setSidebarCollapsed = useUiStore((state) => state.setSidebarCollapsed);
-  const resolvedTheme = useApplyTheme();
-  const componentTheme = useMemo(
-    () => ({
-      algorithm:
-        resolvedTheme === "dark"
-          ? antDesignTheme.darkAlgorithm
-          : antDesignTheme.defaultAlgorithm,
-    }),
-    [resolvedTheme],
-  );
+  useApplyTheme();
 
   const bodyClassName = isSettingsRoute
     ? "app-body app-body--settings"
@@ -89,7 +80,6 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
       : "app-body";
 
   return (
-    <ConfigProvider theme={componentTheme}>
       <div className="app-shell" onClickCapture={protectLink}>
         <div className={bodyClassName}>
           {!isSettingsRoute && (
@@ -146,6 +136,5 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
           />
         </footer>
       </div>
-    </ConfigProvider>
   );
 }

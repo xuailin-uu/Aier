@@ -38,7 +38,7 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuTrigger,
-} from "../ui";
+} from "../ui/ContextMenu";
 import { beginLayoutDrag } from "../../lib/layout-drag";
 import { useWorkspaceProtection } from "./WorkspaceProtection";
 import {
@@ -500,6 +500,7 @@ function SortableWorkspaceTab({
         >
           <Tabs.Trigger
             className="workspace-tab__select"
+            data-workspace-path={path}
             value={path}
             title={item.label}
             aria-label={`${item.label}，点击切换，拖动排序`}

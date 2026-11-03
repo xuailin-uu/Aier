@@ -1,3 +1,4 @@
+import { listCloudDocuments } from "./list-request";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -147,7 +148,7 @@ export function CloudDocumentPage() {
   }, [search]);
   const list = useQuery({
     queryKey: ["cloud-documents", [...expanded].sort(), revealId, debouncedSearch, trash, offset, pinnedOnly],
-    queryFn: () => cloudData(commands.listCloudDocuments({ allDocuments: false, kind: null, pinnedOnly, parentId: null, search: debouncedSearch, deleted: trash, offset, expandedIds: [...expanded], revealId, foldersOnly: false })),
+    queryFn: ({ signal }) => listCloudDocuments({ allDocuments: false, kind: null, pinnedOnly, parentId: null, search: debouncedSearch, deleted: trash, offset, expandedIds: [...expanded], revealId, foldersOnly: false }, signal),
     retry: (attempt, error) => error instanceof CloudDocumentError && error.detail.code === "cloud_document.busy" && attempt < 3,
     retryDelay: 250,
     placeholderData: previous => previous,
@@ -156,7 +157,7 @@ export function CloudDocumentPage() {
   });
   const pinned = useQuery({
     queryKey: ["cloud-documents-pinned", homeVersion, pinnedOffset],
-    queryFn: () => cloudData(commands.listCloudDocuments({ allDocuments: false, kind: null, pinnedOnly: true, parentId: null, search: "", deleted: false, offset: pinnedOffset, expandedIds: null, revealId: null, foldersOnly: false })),
+    queryFn: ({ signal }) => listCloudDocuments({ allDocuments: false, kind: null, pinnedOnly: true, parentId: null, search: "", deleted: false, offset: pinnedOffset, expandedIds: null, revealId: null, foldersOnly: false }, signal),
     enabled: pinnedExpanded && !collapsed,
     retry: (attempt, error) => error instanceof CloudDocumentError && error.detail.code === "cloud_document.busy" && attempt < 3,
     retryDelay: 250, gcTime: 0, refetchOnWindowFocus: false,

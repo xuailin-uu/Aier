@@ -1,6 +1,6 @@
 import { lazy, Suspense, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Tree } from "antd";
+import Tree from "antd/es/tree";
 import { Tabs, ToggleGroup } from "radix-ui";
 import { CopyButton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
 import { jsonTreeNodes } from "../../components/editors";

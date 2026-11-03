@@ -50,7 +50,8 @@ import type {
   FileSearchResponse,
   FileSearchResult,
 } from "../../lib/ipc/bindings";
-import { commands, events } from "../../lib/ipc/bindings";
+import { commands } from "../../lib/ipc/bindings";
+import { everythingStatusQueryKey, observeEverythingStatus } from "./everything-status";
 import { DeleteEntryDialog, TextEntryDialog } from "./FileManagerDialogs";
 import { FileEntryPane } from "./FileEntryPane";
 import { FilePreviewPane } from "./FilePreviewPane";
@@ -132,24 +133,12 @@ export function FileManagerPage() {
   });
 
   const everythingQuery = useQuery({
-    queryKey: ["everything-status"],
-    queryFn: () => fileCommandData(commands.getEverythingStatus()),
+    queryKey: everythingStatusQueryKey,
+    queryFn: () => fileCommandData(commands.getEverythingStatus(false)),
     retry: false,
   });
 
-  useEffect(() => {
-    const listener = events.everythingStatusChanged.listen(() => {
-      void queryClient.invalidateQueries({ queryKey: ["everything-status"] });
-    });
-    const recheckOnFocus = () => {
-      void queryClient.invalidateQueries({ queryKey: ["everything-status"] });
-    };
-    window.addEventListener("focus", recheckOnFocus);
-    return () => {
-      window.removeEventListener("focus", recheckOnFocus);
-      void listener.then((unlisten) => unlisten());
-    };
-  }, [queryClient]);
+  useEffect(() => observeEverythingStatus(queryClient), [queryClient]);
   const scopeQuery = useQuery({
     queryKey: ["file-manager-scope", selectedDriveId],
     queryFn: () => fileCommandData(commands.openFileManagerScope({ driveId: selectedDriveId! })),

@@ -230,7 +230,12 @@ impl EverythingSearchService {
     /// used after the window regains focus so an externally stopped client is
     /// surfaced promptly, while the user retains control over a retry.
     pub async fn recheck(&self) -> AppResult<EverythingStatus> {
-        self.refresh(false).await
+        // Focus/status reads must not queue behind a 30-second initialization
+        // or an active search. The owner already emits the resulting snapshot.
+        match self.operation_lock.try_lock() {
+            Ok(operation) => self.refresh_locked(false, operation).await,
+            Err(_) => Ok(self.status().await),
+        }
     }
 
     pub async fn retry(&self) -> AppResult<EverythingStatus> {
@@ -324,7 +329,15 @@ impl EverythingSearchService {
     }
 
     async fn refresh(&self, allow_launch: bool) -> AppResult<EverythingStatus> {
-        let _operation = self.operation_lock.lock().await;
+        let operation = self.operation_lock.lock().await;
+        self.refresh_locked(allow_launch, operation).await
+    }
+
+    async fn refresh_locked(
+        &self,
+        allow_launch: bool,
+        _operation: tokio::sync::MutexGuard<'_, ()>,
+    ) -> AppResult<EverythingStatus> {
         self.set_status(status_with(
             EverythingAvailability::Checking,
             EverythingServiceState::Unknown,
@@ -733,6 +746,23 @@ fn is_reparse_or_symlink(metadata: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn focus_recheck_returns_snapshot_instead_of_queuing_behind_initialization() {
+        let directory = tempfile::tempdir().expect("test app data");
+        let service = EverythingSearchService::new(directory.path()).expect("service");
+        let expected = service.status().await;
+        let operation = service.operation_lock.lock().await;
+        let snapshot = tokio::time::timeout(Duration::from_millis(50), service.recheck())
+            .await
+            .expect("nonblocking status")
+            .expect("snapshot");
+        assert_eq!(snapshot, expected);
+        assert_eq!(service.sequence.load(Ordering::Acquire), 0);
+        drop(operation);
+        service.shutdown();
+        service.wait_for_shutdown().await;
+    }
 
     fn search_request(query: &str) -> SearchEverythingFilesRequest {
         SearchEverythingFilesRequest {

@@ -10,9 +10,9 @@ import { toast } from "sonner";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuSeparator, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuItem, ToggleGroup as HistoryToggleGroup, ToggleGroupItem, Popover, PopoverTrigger, PopoverContent, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
 import { commands, type CaptureStatus, type CaptureHighlight, type CaptureMutationRequest, type CaptureReplayOptions } from "../../lib/ipc/bindings";
 import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
-import { CaptureReplayDialog } from "./CaptureReplayDialog";
-import { CaptureInspector } from "./CaptureInspector";
-import { CaptureSettings } from "./CaptureSettings";
+const CaptureReplayDialog = lazy(() => import("./CaptureReplayDialog").then(module => ({ default: module.CaptureReplayDialog })));
+const CaptureInspector = lazy(() => import("./CaptureInspector").then(module => ({ default: module.CaptureInspector })));
+const CaptureSettings = lazy(() => import("./CaptureSettings").then(module => ({ default: module.CaptureSettings })));
 import { captureData, captureError, connectCapture } from "./api";
 import { copyCaptureRows, captureSelectionRange, matchingCaptureIds, type CaptureCopyKind, captureColumns as columns, captureColumnLayout, captureAddresses, filterCaptures, formatSize, initialFilters, stateLabels, displayCaptureUrl, serverIp, type CaptureFilters } from "./model";
 import "./capture.css";
@@ -237,7 +237,7 @@ export function ApiCapturePage() {
     <section className="capture-workspace" aria-label="接口工作区">
       {collectionsOpened && <Suspense fallback={<div className="capture-empty">正在加载集合…</div>}><ApiCollectionsWorkspace active={page === "collections" && visible} sidebarSlot={collectionSidebar} capture={status} /></Suspense>}
       {historyOpened && <Suspense fallback={page === "history" ? <div className="capture-empty">正在加载历史…</div> : null}><ApiHistoryWorkspace active={page === "history" && visible} kind={historyKind} onKindChange={setHistoryKind} sidebarSlot={historySidebar} /></Suspense>}
-      {settingsOpened && <CaptureSettings active={page === "settings"} />}
+      {settingsOpened && <Suspense fallback={<div className="capture-empty">正在加载配置…</div>}><CaptureSettings active={page === "settings"} /></Suspense>}
       {page !== "debug" ? null : <>
         <div className="capture-proxy-bar"><span className="capture-running-dot" data-running={status.running} title={status.running ? status.paused ? "捕获已暂停，代理仍在运行" : "捕获运行中" : "捕获未启动"} aria-hidden="true" /><span className="capture-proxy-label">代理</span>
           <Select value={ip} onValueChange={setIp} disabled={status.running || pending || !addresses.length}><SelectTrigger className="capture-address-select" aria-label="本机 IPv4 地址"><SelectValue placeholder={interfaces.isPending ? "读取 IPv4…" : "无可用 IPv4"} /></SelectTrigger><SelectContent>{addresses.map(address => <SelectItem key={address.ip} value={address.ip}>{address.ip} · {address.name}</SelectItem>)}</SelectContent></Select><span>:</span><input aria-label="代理端口" className="capture-proxy-port" inputMode="numeric" value={port} disabled={status.running || pending} onChange={e => setPort(e.target.value)} />
@@ -316,8 +316,8 @@ export function ApiCapturePage() {
           <ContextMenuSeparator />
           <ContextMenuItem variant="destructive" className="capture-context-delete" disabled={pending || !contextIds.length} onSelect={() => mutate({ kind: "delete" })}><Trash2 size={14} />删除</ContextMenuItem>
         </ContextMenuContent></ContextMenu>
-        {customReplayIds && <CaptureReplayDialog count={customReplayIds.length} enabled={status.running && !pending && !replaying} onClose={() => setCustomReplayIds(null)} onRestoreFocus={() => { const row = viewport.current?.querySelector<HTMLElement>(`[data-capture-id="${customReplayIds[0]}"]`); (row ?? viewport.current)?.focus({ preventScroll: true }); }} onConfirm={options => { const ids = customReplayIds; setCustomReplayIds(null); void replay(options, ids); }} />}
-        <CaptureInspector id={selected} container={container} onClose={() => setSelected(null)} onFavorite={favorite} /></div>
+        {customReplayIds && <Suspense fallback={null}><CaptureReplayDialog count={customReplayIds.length} enabled={status.running && !pending && !replaying} onClose={() => setCustomReplayIds(null)} onRestoreFocus={() => { const row = viewport.current?.querySelector<HTMLElement>(`[data-capture-id="${customReplayIds[0]}"]`); (row ?? viewport.current)?.focus({ preventScroll: true }); }} onConfirm={options => { const ids = customReplayIds; setCustomReplayIds(null); void replay(options, ids); }} /></Suspense>}
+        {selected !== null && <Suspense fallback={null}><CaptureInspector id={selected} container={container} onClose={() => setSelected(null)} onFavorite={favorite} /></Suspense>}</div>
       </>}
     </section>
     </ResizablePanel>

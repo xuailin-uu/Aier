@@ -2,72 +2,23 @@ import { lazy, Suspense, useEffect } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 
 import { AppShell } from "../components/shell";
-import { Toaster } from "../components/ui";
+import { Toaster } from "../components/ui/Sonner";
 import {
   workspaceEmptyPath,
   workspaceNavigationItems,
 } from "../lib/workspace-navigation";
 import {
-  AppearanceSettingsPage,
-  SettingsPage,
-} from "../routes";
+  AiProvidersPage, AiGeneralSettingsPage, McpMarketPage, McpPluginsPage,
+  AiModelsPage, WebSearchSettingsPage, TranslationSettingsPage,
+  VectorDatabaseSettingsPage, ParserEngineSettingsPage,
+} from "../features/ai-settings/pages";
+import { lazyThemedFeature } from "../components/shell/lazy-themed-feature";
+import { RoutePerformance } from "../components/shell/RoutePerformance";
 import { WorkspaceRouteView } from "./WorkspaceRouteView";
 
-const CloudSyncSettingsPage = lazy(() => import("../features/cloud-documents").then(module => ({ default: module.CloudSyncSettingsPage })));
-
-const AiProvidersPage = lazy(() =>
-  import("../features/ai-settings").then((module) => ({
-    default: module.AiProvidersPage,
-  })),
-);
-
-const AiGeneralSettingsPage = lazy(() =>
-  import("../features/ai-settings").then((module) => ({
-    default: module.AiGeneralSettingsPage,
-  })),
-);
-
-const McpMarketPage = lazy(() =>
-  import("../features/ai-settings").then((module) => ({
-    default: module.McpMarketPage,
-  })),
-);
-
-const McpPluginsPage = lazy(() =>
-  import("../features/ai-settings").then((module) => ({
-    default: module.McpPluginsPage,
-  })),
-);
-
-const AiModelsPage = lazy(() =>
-  import("../features/ai-settings").then((module) => ({
-    default: module.AiModelsPage,
-  })),
-);
-
-const WebSearchSettingsPage = lazy(() =>
-  import("../features/ai-settings").then((module) => ({
-    default: module.WebSearchSettingsPage,
-  })),
-);
-
-const TranslationSettingsPage = lazy(() =>
-  import("../features/ai-settings").then((module) => ({
-    default: module.TranslationSettingsPage,
-  })),
-);
-
-const VectorDatabaseSettingsPage = lazy(() =>
-  import("../features/ai-settings").then((module) => ({
-    default: module.VectorDatabaseSettingsPage,
-  })),
-);
-
-const ParserEngineSettingsPage = lazy(() =>
-  import("../features/ai-settings").then((module) => ({
-    default: module.ParserEngineSettingsPage,
-  })),
-);
+const SettingsPage = lazyThemedFeature(() => import("../routes/SettingsPage"), module => module.SettingsPage);
+const AppearanceSettingsPage = lazy(() => import("../routes/SettingsPage").then(module => ({ default: module.AppearanceSettingsPage })));
+const CloudSyncSettingsPage = lazy(() => import("../features/cloud-documents/settings").then(module => ({ default: module.CloudSyncSettingsPage })));
 
 function SettingsRouteFallback() {
   return <div className="route-loading">正在加载设置…</div>;
@@ -108,15 +59,15 @@ export function App() {
           <Route path="/system/processes" element={<Navigate to="/system/ports" replace />} />
           <Route path="/terminal/ssh" element={<Navigate to="/terminal/local" replace />} />
           <Route path="/terminal" element={<Navigate to="/terminal/local" replace />} />
-          <Route path="/settings" element={<SettingsPage />}>
+          <Route path="/settings" element={<Suspense fallback={<SettingsRouteFallback />}><SettingsPage /></Suspense>}>
             <Route index element={<Navigate to="appearance" replace />} />
-            <Route path="appearance" element={<AppearanceSettingsPage />} />
-            <Route path="sync" element={<Suspense fallback={<SettingsRouteFallback />}><CloudSyncSettingsPage /></Suspense>} />
+            <Route path="appearance" element={<RoutePerformance path="/settings/appearance"><AppearanceSettingsPage /></RoutePerformance>} />
+            <Route path="sync" element={<Suspense fallback={<SettingsRouteFallback />}><RoutePerformance path="/settings/sync"><CloudSyncSettingsPage /></RoutePerformance></Suspense>} />
             <Route
               path="ai/general"
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
-                  <AiGeneralSettingsPage />
+                  <RoutePerformance path="/settings/ai/general"><AiGeneralSettingsPage /></RoutePerformance>
                 </Suspense>
               }
             />
@@ -124,7 +75,7 @@ export function App() {
               path="ai/providers"
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
-                  <AiProvidersPage />
+                  <RoutePerformance path="/settings/ai/providers"><AiProvidersPage /></RoutePerformance>
                 </Suspense>
               }
             />
@@ -132,7 +83,7 @@ export function App() {
               path="ai/mcp-market"
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
-                  <McpMarketPage />
+                  <RoutePerformance path="/settings/ai/mcp-market"><McpMarketPage /></RoutePerformance>
                 </Suspense>
               }
             />
@@ -140,7 +91,7 @@ export function App() {
               path="ai/plugins"
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
-                  <McpPluginsPage />
+                  <RoutePerformance path="/settings/ai/plugins"><McpPluginsPage /></RoutePerformance>
                 </Suspense>
               }
             />
@@ -148,7 +99,7 @@ export function App() {
               path="ai/models"
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
-                  <AiModelsPage />
+                  <RoutePerformance path="/settings/ai/models"><AiModelsPage /></RoutePerformance>
                 </Suspense>
               }
             />
@@ -156,7 +107,7 @@ export function App() {
               path="ai/web-search"
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
-                  <WebSearchSettingsPage />
+                  <RoutePerformance path="/settings/ai/web-search"><WebSearchSettingsPage /></RoutePerformance>
                 </Suspense>
               }
             />
@@ -164,7 +115,7 @@ export function App() {
               path="ai/translation"
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
-                  <TranslationSettingsPage />
+                  <RoutePerformance path="/settings/ai/translation"><TranslationSettingsPage /></RoutePerformance>
                 </Suspense>
               }
             />
@@ -172,7 +123,7 @@ export function App() {
               path="ai/vector-databases"
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
-                  <VectorDatabaseSettingsPage />
+                  <RoutePerformance path="/settings/ai/vector-databases"><VectorDatabaseSettingsPage /></RoutePerformance>
                 </Suspense>
               }
             />
@@ -180,7 +131,7 @@ export function App() {
               path="ai/parser-engines"
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
-                  <ParserEngineSettingsPage />
+                  <RoutePerformance path="/settings/ai/parser-engines"><ParserEngineSettingsPage /></RoutePerformance>
                 </Suspense>
               }
             />

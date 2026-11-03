@@ -1,0 +1,6 @@
+{
+  "build": {
+    "devUrl": "http://127.0.0.1:1421",
+    "beforeDevCommand": { "script": "cmd.exe /d /c exit 0", "wait": true }
+  }
+}

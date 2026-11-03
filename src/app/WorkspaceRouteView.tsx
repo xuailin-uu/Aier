@@ -1,60 +1,28 @@
-import { lazy, memo, Suspense } from "react";
+import { memo, Suspense, type ReactNode } from "react";
 
+import { lazyThemedFeature } from "../components/shell/lazy-themed-feature";
+import { RoutePerformance } from "../components/shell/RoutePerformance";
 import { workspaceEmptyPath } from "../lib/workspace-navigation";
-import { loadPromptFeature } from "../lib/workspace-preload";
-import { WorkspaceEmptyPage } from "../routes";
+import { workspaceFeatureLoaders } from "../lib/workspace-preload";
+import { WorkspaceEmptyPage } from "../routes/WorkspaceEmptyPage";
 
-const ApiCapturePage = lazy(() => import("../features/api-capture").then(module => ({ default: module.ApiCapturePage })));
+const ApiCapturePage = lazyThemedFeature(workspaceFeatureLoaders["/api"], module => module.ApiCapturePage);
+const DatabasePage = lazyThemedFeature(workspaceFeatureLoaders["/database"], module => module.DatabasePage);
+const LocalTerminalPage = lazyThemedFeature(workspaceFeatureLoaders["/terminal/local"], module => module.LocalTerminalPage);
+const AiChatPage = lazyThemedFeature(workspaceFeatureLoaders["/ai/chat"], module => module.AiChatPage);
+const KnowledgeLibraryPage = lazyThemedFeature(workspaceFeatureLoaders["/ai/knowledge"], module => module.KnowledgeLibraryPage);
+const PromptLibraryPage = lazyThemedFeature(workspaceFeatureLoaders["/ai/prompt"], module => module.PromptLibraryPage);
+const FileManagerPage = lazyThemedFeature(workspaceFeatureLoaders["/files/explorer"], module => module.FileManagerPage);
+const QuickDraftPage = lazyThemedFeature(workspaceFeatureLoaders["/files/drafts"], module => module.CloudDocumentsEntry);
+const PortProcessesPage = lazyThemedFeature(workspaceFeatureLoaders["/system/ports"], module => module.PortProcessesPage);
+const NetworkPage = lazyThemedFeature(workspaceFeatureLoaders["/system/network"], module => module.NetworkPage);
+const EnvironmentVariablesPage = lazyThemedFeature(workspaceFeatureLoaders["/system/environment"], module => module.EnvironmentVariablesPage);
 
-const DatabasePage = lazy(() => import("../features/database").then((module) => ({ default: module.DatabasePage })));
-
-const LocalTerminalPage = lazy(() =>
-  import("../features/local-terminal").then((module) => ({
-    default: module.LocalTerminalPage,
-  })),
-);
-
-const AiChatPage = lazy(() =>
-  import("../features/ai-chat").then((module) => ({ default: module.AiChatPage })),
-);
-
-const KnowledgeLibraryPage = lazy(() =>
-  import("../features/knowledge").then((module) => ({ default: module.KnowledgeLibraryPage })),
-);
-
-const PromptLibraryPage = lazy(() =>
-  loadPromptFeature().then((module) => ({ default: module.PromptLibraryPage })),
-);
-
-const FileManagerPage = lazy(() =>
-  import("../features/file-manager").then((module) => ({
-    default: module.FileManagerPage,
-  })),
-);
-
-const QuickDraftPage = lazy(() =>
-  import("../features/cloud-documents").then((module) => ({
-    default: module.CloudDocumentsEntry,
-  })),
-);
-
-const PortProcessesPage = lazy(() =>
-  import("../features/port-processes").then((module) => ({
-    default: module.PortProcessesPage,
-  })),
-);
-
-const NetworkPage = lazy(() =>
-  import("../features/network").then((module) => ({
-    default: module.NetworkPage,
-  })),
-);
-
-const EnvironmentVariablesPage = lazy(() =>
-  import("../features/environment-variables").then((module) => ({
-    default: module.EnvironmentVariablesPage,
-  })),
-);
+function featureContent(path: string, content: ReactNode, loading: string) {
+  return <Suspense fallback={<div className="route-loading">{loading}</div>}>
+    <RoutePerformance path={path}>{content}</RoutePerformance>
+  </Suspense>;
+}
 
 type WorkspaceRouteViewProps = {
   path: string;
@@ -63,65 +31,29 @@ type WorkspaceRouteViewProps = {
 export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: WorkspaceRouteViewProps) {
   switch (path) {
     case "/api":
-      return <Suspense fallback={<div className="route-loading">正在加载接口…</div>}><ApiCapturePage /></Suspense>;
+      return featureContent(path, <ApiCapturePage />, "正在加载接口…");
     case "/database":
-      return <Suspense fallback={<div className="route-loading">正在加载数据库…</div>}><DatabasePage /></Suspense>;
+      return featureContent(path, <DatabasePage />, "正在加载数据库…");
     case "/ai/chat":
-      return (
-        <Suspense fallback={<div className="route-loading">正在加载 AI 对话…</div>}>
-          <AiChatPage />
-        </Suspense>
-      );
+      return featureContent(path, <AiChatPage />, "正在加载 AI 对话…");
     case "/ai/knowledge":
-      return (
-        <Suspense fallback={<div className="route-loading">正在加载知识库…</div>}>
-          <KnowledgeLibraryPage />
-        </Suspense>
-      );
+      return featureContent(path, <KnowledgeLibraryPage />, "正在加载知识库…");
     case "/ai/prompt":
-      return (
-        <Suspense fallback={<div className="route-loading">正在加载提示词…</div>}>
-          <PromptLibraryPage />
-        </Suspense>
-      );
+      return featureContent(path, <PromptLibraryPage />, "正在加载提示词…");
     case "/terminal/local":
-      return (
-        <Suspense fallback={<div className="route-loading">正在加载终端资产…</div>}>
-          <LocalTerminalPage />
-        </Suspense>
-      );
+      return featureContent(path, <LocalTerminalPage />, "正在加载终端资产…");
     case "/files/explorer":
-      return (
-        <Suspense fallback={<div className="route-loading">正在加载文件管理…</div>}>
-          <FileManagerPage />
-        </Suspense>
-      );
+      return featureContent(path, <FileManagerPage />, "正在加载文件管理…");
     case "/files/drafts":
-      return (
-        <Suspense fallback={<div className="route-loading">正在加载云文档…</div>}>
-          <QuickDraftPage />
-        </Suspense>
-      );
+      return featureContent(path, <QuickDraftPage />, "正在加载云文档…");
     case "/system/ports":
-      return (
-        <Suspense fallback={<div className="route-loading">正在加载端口与进程…</div>}>
-          <PortProcessesPage />
-        </Suspense>
-      );
+      return featureContent(path, <PortProcessesPage />, "正在加载端口与进程…");
     case "/system/network":
-      return (
-        <Suspense fallback={<div className="route-loading">正在加载网络工具…</div>}>
-          <NetworkPage />
-        </Suspense>
-      );
+      return featureContent(path, <NetworkPage />, "正在加载网络工具…");
     case "/system/environment":
-      return (
-        <Suspense fallback={<div className="route-loading">正在加载环境变量…</div>}>
-          <EnvironmentVariablesPage />
-        </Suspense>
-      );
+      return featureContent(path, <EnvironmentVariablesPage />, "正在加载环境变量…");
     case workspaceEmptyPath:
-      return <WorkspaceEmptyPage />;
+      return <RoutePerformance path={path}><WorkspaceEmptyPage /></RoutePerformance>;
     default:
       return null;
   }

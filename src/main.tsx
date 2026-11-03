@@ -7,6 +7,9 @@ import "@fontsource-variable/jetbrains-mono/wght.css";
 import { App } from "./app/App";
 import { workspaceEmptyPath } from "./lib/workspace-navigation";
 import { installReactPerformanceBudget } from "./lib/react-performance-budget";
+import { installUiPerformance } from "./lib/ui-performance";
+import { commands } from "./lib/ipc/bindings";
+import { scheduleStartupWarmup } from "./lib/startup-warmup";
 import "./styles/tokens.css";
 import "./styles/app.css";
 
@@ -24,6 +27,15 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+const releaseUiPerformance = installUiPerformance(queryClient, async (samples) => {
+  const result = await commands.recordFrontendPerformance(samples);
+  if (result.status === "error") throw result.error;
+});
+import.meta.hot?.dispose(releaseUiPerformance);
+const releaseStartupWarmup = scheduleStartupWarmup(queryClient);
+window.addEventListener("pagehide", releaseStartupWarmup, { once: true });
+import.meta.hot?.dispose(() => { window.removeEventListener("pagehide", releaseStartupWarmup); releaseStartupWarmup(); });
 
 if (!rootElement) {
   throw new Error("应用根节点不存在");

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEventHandler } from "react";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
-import { ConfigProvider, Tree, type TreeDataNode } from "antd";
+import ConfigProvider from "antd/es/config-provider";
+import Tree from "antd/es/tree";
+import type { TreeDataNode } from "antd";
 import { ChevronLeft, ChevronRight, Copy, Folder, FolderPlus, FolderTree, Link, Pencil, Plus, Radio, Search, Send, Settings2, Trash2 } from "lucide-react";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../../components/ui";
 import { commands, type CollectionNode, type CollectionNodeKind, type CollectionPlacement } from "../../lib/ipc/bindings";

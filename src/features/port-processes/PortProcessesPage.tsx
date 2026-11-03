@@ -59,6 +59,7 @@ import type {
 } from "../../lib/ipc/bindings";
 import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
 import { commandData, portProcessErrorMessage } from "./ipc";
+import { portProcessQueryKey as queryKey, portProcessQueryOptions } from "./preload";
 import {
   filterPortProcessRows,
   isPortProcessPageVisible,
@@ -70,7 +71,6 @@ import {
   type PortProcessCategoryFilter,
 } from "./model";
 
-const queryKey = ["port-processes"] as const;
 const rowHeight = 56;
 
 const categoryFilters: Array<{ id: PortProcessCategoryFilter; label: string }> = [
@@ -97,10 +97,8 @@ export function PortProcessesPage() {
   );
   const queryClient = useQueryClient();
   const query = useQuery({
-    queryKey,
-    queryFn: () => commandData(commands.listPortProcesses({ forceRefresh: false })),
+    ...portProcessQueryOptions(),
     enabled: pageVisible,
-    staleTime: 0,
     refetchInterval: pageVisible ? 2_000 : false,
     refetchIntervalInBackground: false,
   });

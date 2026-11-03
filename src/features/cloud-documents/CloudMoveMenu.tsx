@@ -1,9 +1,10 @@
+import { listCloudDocuments } from "./list-request";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Folder } from "lucide-react";
 import { ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "../../components/ui";
-import { commands, type CloudDocumentMeta } from "../../lib/ipc/bindings";
-import { cloudData, cloudErrorMessage, CloudDocumentError } from "./ipc";
+import type { CloudDocumentMeta } from "../../lib/ipc/bindings";
+import { cloudErrorMessage, CloudDocumentError } from "./ipc";
 
 type Props = { menu?: "context" | "dropdown"; excluded: ReadonlySet<string>; onMove: (parentId: string | null) => void; disabled: boolean };
 type TargetProps = Props & { parentId: string | null; depth: number };
@@ -38,7 +39,7 @@ function CloudMoveTargets({ parentId, depth, excluded, onMove, disabled, menu = 
   const [offset, setOffset] = useState(0);
   const query = useQuery({
     queryKey: ["cloud-move-targets", parentId, offset],
-    queryFn: () => cloudData(commands.listCloudDocuments({ allDocuments: false, kind: null, parentId, search: "", deleted: false, pinnedOnly: false, offset, expandedIds: null, revealId: null, foldersOnly: true })),
+    queryFn: ({ signal }) => listCloudDocuments({ allDocuments: false, kind: null, parentId, search: "", deleted: false, pinnedOnly: false, offset, expandedIds: null, revealId: null, foldersOnly: true }, signal),
     gcTime: 0, staleTime: 0, refetchOnWindowFocus: false,
     retry: (attempt, error) => error instanceof CloudDocumentError && error.detail.code === "cloud_document.busy" && attempt < 3, retryDelay: 250,
   });

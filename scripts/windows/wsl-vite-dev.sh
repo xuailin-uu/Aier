@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-exec /bin/bash -lc 'exec pnpm dev'
+exec /bin/bash -lc 'exec pnpm desktop:dev'

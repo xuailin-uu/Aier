@@ -160,12 +160,12 @@ export function KnowledgeLibraryPage() {
             <Button className="settings-action settings-action--primary" disabled={pending || query.isPending || query.isError || bases.length >= 256} onClick={() => setCreating(true)}><Plus size={15} aria-hidden="true" />新建知识库</Button>
           </header>
           <div className="knowledge-list" aria-busy={query.isPending}><ConfigProvider theme={knowledgeSkeletonTheme}><AnimatePresence mode="wait">
-            {query.isPending ? <motion.div key="loading" initial={{ opacity: 1 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}><KnowledgeCardSkeletons /></motion.div> : query.isError ? (
-              <motion.div key="error" className="knowledge-empty" role="alert" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}><p>{knowledgeErrorMessage(query.error)}</p><Button className="settings-action" onClick={() => void query.refetch()}>重试</Button></motion.div>
+            {query.isPending ? <motion.div key="loading" initial={false} exit={{ opacity: 0 }} transition={{ duration: 0 }}><KnowledgeCardSkeletons /></motion.div> : query.isError ? (
+              <motion.div key="error" className="knowledge-empty" role="alert" initial={false} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}><p>{knowledgeErrorMessage(query.error)}</p><Button className="settings-action" onClick={() => void query.refetch()}>重试</Button></motion.div>
             ) : visible.length === 0 ? (
-              <motion.div key="empty" className="knowledge-empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}><BookOpen size={32} aria-hidden="true" /><h2>{search || filter === "favorites" ? "没有符合条件的知识库" : "还没有知识库"}</h2><p>{search || filter === "favorites" ? "调整搜索条件，或切换到全部知识库。" : "新建知识库，设置名称、描述与封面。"}</p></motion.div>
+              <motion.div key="empty" className="knowledge-empty" initial={false} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}><BookOpen size={32} aria-hidden="true" /><h2>{search || filter === "favorites" ? "没有符合条件的知识库" : "还没有知识库"}</h2><p>{search || filter === "favorites" ? "调整搜索条件，或切换到全部知识库。" : "新建知识库，设置名称、描述与封面。"}</p></motion.div>
             ) : (
-              <motion.div key={`cards:${safePage}`} className="knowledge-grid" initial={{ opacity: reduceMotion ? 1 : 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}>
+              <motion.div key={`cards:${safePage}`} className="knowledge-grid" initial={false} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}>
                 {visible.map((base) => (
                   <Card className="knowledge-card" key={base.id} bodyStyle={{ padding: 0 }}>
                     <button className="knowledge-card-open" type="button" disabled={pending} aria-label={`打开知识库：${base.name}`} onClick={() => open(base)}>

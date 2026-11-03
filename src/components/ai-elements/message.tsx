@@ -1,7 +1,5 @@
-import CodeHighlighter, {
-  type CodeHighlighterProps,
-} from "@ant-design/x/es/code-highlighter";
-import Mermaid, { type MermaidProps } from "@ant-design/x/es/mermaid";
+import type { CodeHighlighterProps } from "@ant-design/x/es/code-highlighter";
+import type { MermaidProps } from "@ant-design/x/es/mermaid";
 import XMarkdown, {
   type ComponentProps as XMarkdownComponentProps,
   type XMarkdownProps,
@@ -11,6 +9,8 @@ import antDesignTheme from "antd/es/theme";
 import { clsx } from "clsx";
 import {
   memo,
+  lazy,
+  Suspense,
   useEffect,
   useMemo,
   useState,
@@ -20,6 +20,11 @@ import {
 
 import { isRenderableImageUrl } from "../markdown/markdown-image-url";
 import { promptStyleXMarkdownExtensions } from "../markdown/promptMarkdownStyle";
+
+// Empty conversations and ordinary text do not need either rendering engine.
+// Keep code readable while its optional highlighting/diagram module loads.
+const CodeHighlighter = lazy(() => import("@ant-design/x/es/code-highlighter"));
+const Mermaid = lazy(() => import("@ant-design/x/es/mermaid"));
 
 const latexOptions = {
   katexOptions: { output: "htmlAndMathml" },
@@ -159,9 +164,11 @@ function MarkdownCode({
   if (language === "mermaid") {
     if (streamStatus === "done") {
       return (
-        <Mermaid classNames={mermaidClassNames} config={mermaidConfig}>
-          {children}
-        </Mermaid>
+        <Suspense fallback={<code className={clsx(className, "ai-markdown-plain-code")}>{children}</code>}>
+          <Mermaid classNames={mermaidClassNames} config={mermaidConfig}>
+            {children}
+          </Mermaid>
+        </Suspense>
       );
     }
 
@@ -169,13 +176,15 @@ function MarkdownCode({
   }
 
   return (
-    <CodeHighlighter
-      classNames={codeHighlighterClassNames}
-      highlightProps={codeHighlightProps}
-      lang={language}
-    >
-      {children}
-    </CodeHighlighter>
+    <Suspense fallback={<code className={clsx(className, "ai-markdown-plain-code")}>{children}</code>}>
+      <CodeHighlighter
+        classNames={codeHighlighterClassNames}
+        highlightProps={codeHighlightProps}
+        lang={language}
+      >
+        {children}
+      </CodeHighlighter>
+    </Suspense>
   );
 }
 

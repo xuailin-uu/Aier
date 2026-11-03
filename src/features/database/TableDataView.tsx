@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { ConfigProvider, Pagination } from "antd";
+import ConfigProvider from "antd/es/config-provider";
+import Pagination from "antd/es/pagination";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlertCircle, ChevronLeft, ChevronRight, Columns3, Copy, ClipboardPaste, FileX2, ListFilter, LoaderCircle, Plus, RefreshCw, Save, Trash2, Undo2 } from "lucide-react";
 import { toast } from "sonner";

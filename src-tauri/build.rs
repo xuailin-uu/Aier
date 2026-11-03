@@ -62,6 +62,7 @@ fn main() {
         "get_capture_certificate",
         "trust_capture_certificate",
         "register_window_close_guard",
+        "record_frontend_performance",
         "release_window_close_guard",
         "request_application_close",
         "browse_database_table",

@@ -1,0 +1,78 @@
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { UiPerformanceSample } from "./ipc/bindings";
+
+let frames: Map<number, FrameRequestCallback>;
+let nextFrame: number;
+let cleanup: (() => void) | undefined;
+beforeEach(() => {
+  vi.resetModules(); vi.useFakeTimers(); frames = new Map(); nextFrame = 0;
+  vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("document", new EventTarget());
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.set(++nextFrame, callback); return nextFrame; });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+});
+afterEach(() => { cleanup?.(); cleanup = undefined; vi.useRealTimers(); vi.unstubAllGlobals(); });
+async function paint() {
+  for (let n = 0; n < 2; n++) {
+    await vi.advanceTimersByTimeAsync(16);
+    const pending = [...frames.values()]; frames.clear();
+    pending.forEach(callback => callback(performance.now()));
+  }
+}
+describe("UI performance diagnostics", () => {
+  it("removes queries/fragments and accepts only known application routes", async () => {
+    const m = await import("./ui-performance");
+    expect(m.performanceRoute("/api?token=private#secret")).toBe("/api");
+    expect(m.performanceRoute("/settings/ai/general")).toBe("/settings/ai/general");
+    expect(m.performanceRoute("https://private.invalid/api")).toBeNull();
+    expect(m.performanceRoute("/unknown/private")).toBeNull();
+  });
+  it("records startup after paint and does not treat route commit as data readiness", async () => {
+    const m = await import("./ui-performance"); const client = new QueryClient();
+    cleanup = m.installUiPerformance(client, async () => undefined);
+    m.commitUiRoute("/workspace/empty"); await paint();
+    expect(m.uiPerformanceSamples().some(s => s.phase === "startupPresented")).toBe(true);
+    m.beginUiNavigation("/database");
+    let finish!: (value: string) => void;
+    const observer = new QueryObserver(client, { queryKey: ["fixture"], queryFn: () => new Promise<string>(resolve => { finish = resolve; }), retry: false });
+    const unsubscribe = observer.subscribe(() => undefined);
+    m.commitUiRoute("/database"); await paint();
+    expect(m.uiPerformanceSamples().some(s => s.phase === "routeReady")).toBe(false);
+    finish("loaded"); await vi.advanceTimersByTimeAsync(0); await paint();
+    expect(m.uiPerformanceSamples().find(s => s.phase === "routeReady")).toMatchObject({ route: "/database", succeeded: true });
+    unsubscribe(); client.clear();
+  });
+  it("reports failed data loading instead of counting an error page as a successful navigation", async () => {
+    const m = await import("./ui-performance"); const client = new QueryClient();
+    cleanup = m.installUiPerformance(client, async () => undefined); m.beginUiNavigation("/api");
+    let fail!: (reason: Error) => void;
+    const observer = new QueryObserver(client, { queryKey: ["fixture-error"], queryFn: () => new Promise<never>((_, reject) => { fail = reject; }), retry: false });
+    const unsubscribe = observer.subscribe(() => undefined);
+    m.commitUiRoute("/api"); fail(new Error("fixture"));
+    await vi.advanceTimersByTimeAsync(0); await paint();
+    expect(m.uiPerformanceSamples().find(s => s.phase === "routeReady")).toMatchObject({ succeeded: false });
+    unsubscribe(); client.clear();
+  });
+  it("bounds retention and batches, permits one IPC in flight and cleans up timers/listeners", async () => {
+    const m = await import("./ui-performance"); const client = new QueryClient();
+    let finish!: () => void;
+    const sink = vi.fn((_batch: UiPerformanceSample[]) => new Promise<void>(resolve => { finish = resolve; }));
+    cleanup = m.installUiPerformance(client, sink);
+    for (let n = 0; n < 100; n++) await m.traceModuleLoad("/api", async () => n);
+    expect(m.uiPerformanceSamples()).toHaveLength(64);
+    expect(sink).toHaveBeenCalledOnce();
+    finish(); await vi.advanceTimersByTimeAsync(0);
+    expect(sink.mock.calls.length).toBe(2);
+    expect(sink.mock.calls[1]?.[0].length).toBeLessThanOrEqual(16);
+    cleanup(); finish(); await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0); expect(frames.size).toBe(0); client.clear();
+  });
+  it("records a bounded timeout if the target never commits", async () => {
+    const m = await import("./ui-performance"); const client = new QueryClient();
+    cleanup = m.installUiPerformance(client, async () => undefined); m.beginUiNavigation("/api");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(m.uiPerformanceSamples().find(s => s.phase === "routeTimeout")).toMatchObject({ route: "/api", durationMs: 15_000, succeeded: false });
+    client.clear();
+  });
+});

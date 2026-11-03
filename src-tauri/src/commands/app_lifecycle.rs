@@ -3,6 +3,16 @@ use tauri::{Manager, Runtime, State, WebviewWindow};
 
 #[tauri::command]
 #[specta::specta]
+pub fn record_frontend_performance<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    samples: Vec<crate::modules::ui_performance::UiPerformanceSample>,
+) -> AppResult<()> {
+    state.ui_performance.record(window.label(), &samples)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn register_window_close_guard<R: Runtime>(
     window: WebviewWindow<R>,
     state: State<'_, AppState>,

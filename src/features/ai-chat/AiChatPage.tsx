@@ -115,8 +115,8 @@ import {
   keepConversationAtBottomAfterSend,
   type ConversationScrollContext,
 } from "./conversation-scroll";
-import { AiEntityIcon, McpPicker } from "../ai-settings";
-import { PromptPicker } from "../prompts";
+import { AiEntityIcon, McpPicker } from "../ai-settings/chat";
+import { PromptPicker } from "../prompts/picker";
 import {
   eligibleTranslationProviders,
   translationProviderLabel,
