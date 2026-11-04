@@ -1,7 +1,4 @@
-.api-capture .capture-navigation:has(.capture-history-sidebar:not([hidden])) { display: flex; flex-direction: column; overflow: hidden; }
-.api-capture .capture-history-navigation { display: flex; align-items: center; gap: var(--space-1); }
-.api-capture .capture-history-navigation > .split-pane-list-item { flex: 1; min-width: 0; }
-.api-capture .capture-history-switch { flex-shrink: 0; gap: 0; padding: 0; background: transparent; }
+.api-capture .capture-history-switch { align-self: flex-start; flex-shrink: 0; gap: 0; padding: 0; background: transparent; }
 .api-capture .capture-history-switch button { min-height: var(--control-height-sm); padding: 0 var(--space-2); font-size: var(--text-xs); }
 .api-capture .capture-history-switch button:hover:not(:disabled), .api-capture .capture-history-switch button:active:not(:disabled) { background: var(--split-pane-item-hover); }
 .api-capture .capture-history-switch button:focus-visible { outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }

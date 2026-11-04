@@ -4,7 +4,7 @@ import { useLocation } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { isTauri } from "@tauri-apps/api/core";
-import { ToggleGroup } from "radix-ui";
+import { Collapsible, ToggleGroup } from "radix-ui";
 import { History, Activity, ChevronRight, Folder, Globe, Pause, Play, RefreshCw, Search, Settings2, Square, Star, Trash2, ChevronDown, Ellipsis, Copy, ExternalLink, RotateCw, Paintbrush, Circle, Check, ListChecks } from "lucide-react";
 import { toast } from "sonner";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuSeparator, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuItem, ToggleGroup as HistoryToggleGroup, ToggleGroupItem, Popover, PopoverTrigger, PopoverContent, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
@@ -37,6 +37,9 @@ export function ApiCapturePage() {
   const client = useQueryClient();
   const [settingsOpened, setSettingsOpened] = useState(false);
   const [page, setPage] = useState<"debug" | "settings" | "collections" | "history">("debug");
+  const [navigationBranch, setNavigationBranch] = useState<"collections" | null>(null);
+  const historyNavigation = page === "history";
+  const previousWorkspace = useRef<"debug" | "collections">("debug");
   const [historyOpened, setHistoryOpened] = useState(false);
   const [historyKind, setHistoryKind] = useState<"debug" | "api">("api");
   const [historySidebar, setHistorySidebar] = useState<HTMLDivElement | null>(null);
@@ -220,16 +223,42 @@ export function ApiCapturePage() {
   const statusText = status.error ?? (!isTauri() ? "仅桌面版可捕获" : !connected ? "捕获连接未就绪" : !status.running ? "捕获未启动" : status.paused ? "捕获已暂停 · 代理仍在转发" : "正在捕获");
   const leftSlot = visible && page === "debug" ? document.getElementById("bottom-status-bar-left-slot") : null;
   const rightSlot = visible && page === "debug" ? document.getElementById("bottom-status-bar-right-slot") : null;
+  function showPage(next: typeof page) {
+    setPage(next);
+    if (next === "debug" || next === "collections") {
+      previousWorkspace.current = next;
+    }
+    setNavigationBranch(next === "collections" ? next : null);
+    if (next !== "debug") setSelected(null);
+    if (next === "collections") setCollectionsOpened(true);
+    if (next === "history") setHistoryOpened(true);
+    if (next === "settings") setSettingsOpened(true);
+  }
   return <div className="api-capture split-pane-page">
     <ResizablePanelGroup orientation="horizontal" className="capture-layout">
     <ResizablePanel id="capture-sidebar" defaultSize="18rem" minSize="14rem" maxSize="45%" groupResizeBehavior="preserve-pixel-size">
-    <nav className="capture-navigation" aria-label="接口功能"><div className="capture-navigation__title">接口</div>
-      <button type="button" className="split-pane-list-item" aria-current={page === "debug" ? "page" : undefined} onClick={() => setPage("debug")}><Activity size={16} />调试</button>
-      <button type="button" className="split-pane-list-item capture-collection" aria-current={page === "collections" ? "page" : undefined} onClick={() => { setCollectionsOpened(true); setPage("collections"); setSelected(null); }}><Folder size={16} />集合<ChevronRight size={14} /></button>
-      <button type="button" className="split-pane-list-item" aria-current={page === "settings" ? "page" : undefined} onClick={() => { setSettingsOpened(true); setPage("settings"); setSelected(null); }}><Settings2 size={16} />配置</button>
-      <div className="capture-history-navigation"><button type="button" className="split-pane-list-item" aria-current={page === "history" ? "page" : undefined} onClick={() => { setHistoryOpened(true); setPage("history"); setSelected(null); }}><History size={16} />历史记录</button><HistoryToggleGroup className="capture-history-switch" type="single" value={historyKind} aria-label="历史记录类型" onValueChange={value => { if (value === "debug" || value === "api") { setHistoryKind(value); setHistoryOpened(true); setPage("history"); setSelected(null); } }}><ToggleGroupItem value="debug">调试</ToggleGroupItem><ToggleGroupItem value="api">接口</ToggleGroupItem></HistoryToggleGroup></div>
-      <div className="capture-history-sidebar" hidden={page !== "history"} ref={setHistorySidebar} />
-      <div className="capture-collection-sidebar" hidden={page !== "collections"} ref={setCollectionSidebar} />
+    <nav className="capture-navigation" aria-label="接口功能">
+      <div className="capture-navigation__header">
+        <div className="capture-navigation__title">接口</div>
+        <div className="capture-navigation__actions">
+          <button type="button" className="icon-button" aria-label="历史记录" title={historyNavigation ? "返回调试和集合" : "历史记录"} aria-pressed={historyNavigation} onClick={() => showPage(historyNavigation ? previousWorkspace.current : "history")}><History size={16} /></button>
+          <button type="button" className="icon-button" aria-label="配置" title="配置" aria-current={page === "settings" ? "page" : undefined} onClick={() => showPage("settings")}><Settings2 size={16} /></button>
+        </div>
+      </div>
+      <div className="capture-navigation__menus" hidden={historyNavigation}>
+        <button type="button" className="split-pane-list-item" aria-current={page === "debug" ? "page" : undefined} onClick={() => showPage("debug")}><Activity size={16} />调试</button>
+        <Collapsible.Root className="capture-navigation-group" open={navigationBranch === "collections"} onOpenChange={open => { if (open) showPage("collections"); else setNavigationBranch(null); }}>
+          <div className="split-pane-list-item capture-navigation-row" aria-current={page === "collections" ? "page" : undefined}>
+            <button type="button" className="capture-navigation-label capture-collection" aria-current={page === "collections" ? "page" : undefined} onClick={() => showPage("collections")}><Folder size={16} />集合</button>
+            <Collapsible.Trigger asChild><button type="button" className="icon-button split-pane-list-action capture-navigation-toggle" aria-label={navigationBranch === "collections" ? "收起集合" : "展开集合"} title={navigationBranch === "collections" ? "收起集合" : "展开集合"}><ChevronRight size={14} /></button></Collapsible.Trigger>
+          </div>
+          <Collapsible.Content forceMount className="capture-navigation-children"><div className="capture-collection-sidebar" ref={setCollectionSidebar} /></Collapsible.Content>
+        </Collapsible.Root>
+      </div>
+      <div className="capture-navigation__history" hidden={!historyNavigation}>
+        <HistoryToggleGroup className="capture-history-switch" type="single" value={historyKind} aria-label="历史记录类型" onValueChange={value => { if (value === "debug" || value === "api") { setHistoryKind(value); showPage("history"); } }}><ToggleGroupItem value="debug">调试</ToggleGroupItem><ToggleGroupItem value="api">接口</ToggleGroupItem></HistoryToggleGroup>
+        <div className="capture-history-sidebar" ref={setHistorySidebar} />
+      </div>
     </nav>
     </ResizablePanel>
     <ResizableHandle className="capture-resizer" aria-label="调整接口侧栏宽度" />

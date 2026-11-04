@@ -18,6 +18,8 @@
   --collection-editor-active-line-background: var(--split-pane-item-hover);
   /* API capture reuses the document split surfaces in both resolved themes. */
   --capture-navigation-width: var(--feature-list-width);
+  --capture-navigation-indent: var(--space-3);
+  --capture-navigation-action-size: var(--control-height-sm);
   --capture-settings-tab-height: 44px;
   --capture-replay-dialog-width: 32rem;
   --capture-replay-form-background: var(--muted);
