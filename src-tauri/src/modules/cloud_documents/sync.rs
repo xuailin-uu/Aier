@@ -15,7 +15,11 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 const MAX_REVISIONS: usize = 200;
-const MAX_REQUESTS: usize = 450;
+// Batches keep a 25% reserve; the account pacer spans all batches and jobs.
+const BATCH_REQUESTS: usize = 24;
+const BATCH_TRANSFER: usize = 48 * 1024 * 1024;
+const MAX_REQUESTS: usize = 1800;
+const MAX_BATCHES: usize = 256;
 const MAX_TRANSFER: usize = 64 * 1024 * 1024;
 // Native JSON strings may double when escaped inside the transport envelope;
 // plain text's worst-case escaping (6x 2 MiB) also fits within this bound.
@@ -23,6 +27,7 @@ const MAX_ENVELOPE: usize = MAX_SNAPSHOT_BYTES * 2 + 16 * 1024;
 const METADATA_FOLDER: &str = ".developer-toolbox";
 
 mod projection;
+mod validators;
 
 struct Completion {
     tasks: TaskRegistry,
@@ -213,7 +218,8 @@ impl CloudDocumentService {
         let service = self.clone();
         self.sync_job(move |cancel| async move {
             let (settings, password) = service.sync_credentials(Some(request)).await?;
-            let mut dav = Dav::new(settings, password, cancel, service.shutdown.clone())?;
+            let mut dav = Dav::new(settings, password, cancel, service.shutdown.clone())?
+                .paced(service.clone());
             let base = Url::parse("https://dav.jianguoyun.com/dav/")
                 .map_err(|_| cloud_error("invalid_sync_config", "服务器地址无效"))?;
             let (status, _) = dav
@@ -242,7 +248,8 @@ impl CloudDocumentService {
         let report = self
             .sync_job(move |cancel| async move {
                 let (settings, password) = service.sync_credentials(None).await?;
-                let dav = Dav::new(settings, password, cancel, service.shutdown.clone())?;
+                let dav = Dav::new(settings, password, cancel, service.shutdown.clone())?
+                    .paced(service.clone());
                 exchange_with_progress(&service, dav, progress).await
             })
             .await?;
@@ -280,6 +287,12 @@ struct Dav {
     requests: usize,
     transferred: usize,
     staged: usize,
+    batch_requests: usize,
+    batch: usize,
+    operation_deadline: Instant,
+    rate_owner: Option<CloudDocumentService>,
+    progress: Option<SyncProgressSink>,
+    percent: u32,
 }
 impl Dav {
     fn new(
@@ -314,13 +327,89 @@ impl Dav {
             requests: 0,
             transferred: 0,
             staged: 0,
+            batch_requests: 0,
+            batch: 1,
+            operation_deadline: Instant::now() + Duration::from_secs(2 * 60 * 60),
+            rate_owner: None,
+            progress: None,
+            percent: 0,
         })
+    }
+    fn paced(mut self, service: CloudDocumentService) -> Self {
+        self.rate_owner = Some(service);
+        self
+    }
+    fn rate_scope(&self) -> String {
+        format!(
+            "{:x}",
+            Sha256::digest(format!(
+                "{}:{}",
+                self.base.origin().ascii_serialization(),
+                self.account.to_lowercase()
+            ))
+        )
+    }
+    fn emit(&mut self, percent: u32, phase: &str) -> AppResult<()> {
+        self.percent = percent;
+        if let Some(sink) = &self.progress {
+            sink(CloudSyncProgress {
+                percent,
+                phase: phase.into(),
+            })?;
+        }
+        Ok(())
+    }
+    async fn pace(&self) -> AppResult<()> {
+        let Some(service) = &self.rate_owner else {
+            return Ok(());
+        };
+        let scope = self.rate_scope();
+        let delay = service
+            .sync_rate_action(self.cancel.clone(), move |root| {
+                crate::infrastructure::cloud_sync_rate_limit::reserve(
+                    root,
+                    &scope,
+                    chrono::Utc::now().timestamp_millis(),
+                )
+            })
+            .await?;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(delay)) => self.check(),
+            _ = self.cancel.cancelled() => Err(cloud_error("cancelled", "同步已取消，本地内容已保留")),
+            _ = self.shutdown.cancelled() => Err(cloud_error("shutting_down", "应用正在退出")),
+        }
+    }
+    fn next_batch(&mut self, body_bytes: usize, response_limit: usize) -> AppResult<()> {
+        if body_bytes.saturating_add(response_limit) > BATCH_TRANSFER {
+            return Err(cloud_error("sync_budget", "单个同步请求超过安全传输预算"));
+        }
+        if self.batch_requests >= BATCH_REQUESTS
+            || self
+                .transferred
+                .saturating_add(body_bytes)
+                .saturating_add(response_limit)
+                > BATCH_TRANSFER
+            || self.deadline.saturating_duration_since(Instant::now()) < Duration::from_secs(20)
+        {
+            if self.batch >= MAX_BATCHES {
+                return Err(cloud_error(
+                    "sync_budget",
+                    "本次同步批次达到安全上限，已完成文件保留，可稍后继续",
+                ));
+            }
+            self.batch += 1;
+            self.batch_requests = 0;
+            self.transferred = 0;
+            self.deadline = Instant::now() + Duration::from_secs(120);
+            self.emit(self.percent, &format!("继续同步第 {} 批", self.batch))?;
+        }
+        Ok(())
     }
     fn check(&self) -> AppResult<()> {
         if self.cancel.is_cancelled() || self.shutdown.is_cancelled() {
             return Err(cloud_error("cancelled", "同步已取消，已完成修订保留"));
         }
-        if Instant::now() >= self.deadline {
+        if Instant::now() >= self.operation_deadline {
             return Err(cloud_error(
                 "sync_timeout",
                 "同步已超时，已完成修订保留，请重试继续",
@@ -365,7 +454,9 @@ impl Dav {
             );
         }
         let (status, bytes, _) = self
-            .request_details(method, url, body, limit, headers)
+            // Plain reads verify immutable hashes or compare bytes themselves;
+            // only callers retaining a validator need the DAV fallback.
+            .request_raw(method, url, body, limit, headers)
             .await?;
         Ok((status, bytes))
     }
@@ -377,37 +468,161 @@ impl Dav {
         limit: usize,
         headers: reqwest::header::HeaderMap,
     ) -> AppResult<(StatusCode, Vec<u8>, Option<String>)> {
-        self.check()?;
-        self.requests += 1;
-        self.transferred += body.as_ref().map_or(0, Vec::len);
-        if self.requests > MAX_REQUESTS || self.transferred > MAX_TRANSFER {
+        let mut result = self
+            .request_raw(method.clone(), url.clone(), body, limit, headers.clone())
+            .await?;
+        if (method != Method::GET && method != Method::HEAD)
+            || result.0 != StatusCode::OK
+            || result.2.is_some()
+        {
+            return Ok(result);
+        }
+        let head = method == Method::HEAD;
+        let method = if head { Method::GET } else { method };
+        if head {
+            // Nutstore can omit ETag from both HEAD and DAV properties while
+            // providing a strong token on GET. Keep its token for the later
+            // conditional mutation, but preserve HEAD's empty-body contract.
+            result = self
+                .request_raw(Method::GET, url.clone(), None, limit, headers.clone())
+                .await?;
+            if result.0 != StatusCode::OK || result.2.is_some() {
+                return Ok((result.0, Vec::new(), result.2));
+            }
+        }
+        // Some DAV deployments expose getetag only through PROPFIND. A later
+        // property lookup alone cannot bind a validator to the bytes just read:
+        // re-read conditionally, and abort if either version or bytes changed.
+        let mut properties = reqwest::header::HeaderMap::new();
+        properties.insert("Depth", reqwest::header::HeaderValue::from_static("0"));
+        properties.insert(
+            reqwest::header::CONTENT_TYPE,
+            reqwest::header::HeaderValue::from_static("application/xml; charset=utf-8"),
+        );
+        let (status, xml, _) = self
+            .request_raw(
+                Method::from_bytes(b"PROPFIND")
+                    .map_err(|_| cloud_error("sync_protocol", "协议无效"))?,
+                url.clone(),
+                Some(br#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>"#.to_vec()),
+                64 * 1024,
+                properties,
+            )
+            .await?;
+        expected(status, &[207], "无法读取远端版本属性，未覆盖已有文件")?;
+        let Some(etag) = validators::property_etag(&xml, &url)? else {
+            // Keep the existing fail-closed guard for genuinely missing/weak
+            // validators. Never replace If-Match with an unconditional write.
+            if head {
+                result.1.clear();
+            }
+            return Ok(result);
+        };
+        let mut conditional = headers;
+        conditional.insert(
+            reqwest::header::IF_MATCH,
+            reqwest::header::HeaderValue::from_str(&etag)
+                .map_err(|_| cloud_error("sync_protocol", "远端版本标记无效"))?,
+        );
+        let checked = self
+            .request_raw(method, url, None, limit, conditional)
+            .await?;
+        if checked.0 != StatusCode::OK
+            || checked.1 != result.1
+            || checked.2.as_ref().is_some_and(|value| value != &etag)
+        {
             return Err(cloud_error(
-                "sync_budget",
-                "本次同步达到请求或 64 MiB 流量上限，请重试继续",
+                "sync_modified",
+                "读取版本校验期间远端已改变，请重新同步；本地内容已保留",
             ));
         }
+        Ok((
+            checked.0,
+            if head { Vec::new() } else { checked.1 },
+            Some(etag),
+        ))
+    }
+    async fn request_raw(
+        &mut self,
+        method: Method,
+        url: Url,
+        body: Option<Vec<u8>>,
+        limit: usize,
+        headers: reqwest::header::HeaderMap,
+    ) -> AppResult<(StatusCode, Vec<u8>, Option<String>)> {
+        self.check()?;
+        if self.requests >= MAX_REQUESTS {
+            return Err(cloud_error(
+                "sync_budget",
+                "本次同步达到安全请求总预算，已完成文件保留，可稍后继续",
+            ));
+        }
+        self.pace().await?;
+        self.next_batch(body.as_ref().map_or(0, Vec::len), limit)?;
+        self.requests += 1;
+        self.batch_requests += 1;
+        self.transferred += body.as_ref().map_or(0, Vec::len);
+        if self.transferred > MAX_TRANSFER {
+            return Err(cloud_error(
+                "sync_budget",
+                "本批同步传输超过安全预算，本地内容已保留",
+            ));
+        }
+        #[cfg(test)]
+        let diagnostic_method = method.as_str().to_owned();
         let request = self
             .client
             .request(method, url)
             .basic_auth(&self.account, Some(self.password.as_str()))
             .headers(headers)
             .body(body.unwrap_or_default());
+        let rate = self
+            .rate_owner
+            .clone()
+            .map(|service| (service, self.rate_scope()));
         let operation = async {
             let mut response = request
                 .send()
                 .await
                 .map_err(|_| cloud_error("sync_network", "无法连接坚果云，请检查网络后重试"))?;
             let status = response.status();
+            #[cfg(test)]
+            if std::env::var("TOOLBOX_CLOUD_READONLY_DIAGNOSTIC").as_deref() == Ok("1") {
+                let marker = response
+                    .headers()
+                    .get(reqwest::header::ETAG)
+                    .and_then(|value| value.to_str().ok());
+                let kind = match marker {
+                    None => "absent",
+                    Some(value) if value.starts_with("W/") => "weak",
+                    Some(value) if validators::strong_etag(value).is_some() => "strong",
+                    Some(_) => "unsupported",
+                };
+                eprintln!(
+                    "CLOUD_READONLY_HEADER method={} status={} etagKind={} etagLength={}",
+                    diagnostic_method,
+                    status.as_u16(),
+                    kind,
+                    marker.map_or(0, str::len)
+                );
+            }
+            if matches!(status.as_u16(), 429 | 503) {
+                let now = chrono::Utc::now().timestamp_millis();
+                let delay = crate::infrastructure::cloud_sync_rate_limit::retry_after(
+                    response
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|value| value.to_str().ok()),
+                    now,
+                    if status.as_u16() == 429 { 1800 } else { 60 },
+                );
+                return Ok((status, Vec::new(), None, Some((now, delay))));
+            }
             let etag = response
                 .headers()
                 .get(reqwest::header::ETAG)
                 .and_then(|value| value.to_str().ok())
-                .filter(|value| {
-                    // Nutstore also returns bare strong validators. Preserve
-                    // the exact server token for If-Match; reject weak ones.
-                    !value.is_empty() && value.len() <= 512 && !value.starts_with("W/")
-                })
-                .map(str::to_owned);
+                .and_then(validators::strong_etag);
             if response
                 .content_length()
                 .is_some_and(|length| length > limit as u64)
@@ -426,17 +641,44 @@ impl Dav {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            Ok((status, bytes, etag))
+            Ok((status, bytes, etag, None))
         };
         let cancel = self.cancel.clone();
         let shutdown = self.shutdown.clone();
-        let deadline = self.deadline;
-        tokio::select! {
+        let deadline = self.deadline.min(self.operation_deadline);
+        let result = tokio::select! {
             result = operation => result,
             () = cancel.cancelled() => Err(cloud_error("cancelled", "同步已取消")),
             () = shutdown.cancelled() => Err(cloud_error("shutting_down", "应用正在退出")),
             () = tokio::time::sleep_until(deadline) => Err(cloud_error("sync_timeout", "同步超时，本地内容已保留")),
+        };
+        // Keep blocking metadata writes outside the cancellable network future.
+        // The tracked parent awaits their terminal result before releasing ownership.
+        let (status, bytes, etag, cooldown) = result?;
+        if let Some((service, scope)) = rate {
+            service
+                .sync_rate_action(self.cancel.clone(), move |root| {
+                    if let Some((now, delay)) = cooldown {
+                        crate::infrastructure::cloud_sync_rate_limit::defer(
+                            root, &scope, now, delay,
+                        )
+                    } else {
+                        crate::infrastructure::cloud_sync_rate_limit::complete(
+                            root,
+                            &scope,
+                            chrono::Utc::now().timestamp_millis(),
+                        )
+                    }
+                })
+                .await?;
         }
+        if cooldown.is_some() {
+            return Err(cloud_error(
+                "sync_rate_limit",
+                "远端已限流或暂不可用，已记录冷却时间；本地内容已保留，稍后继续",
+            ));
+        }
+        Ok((status, bytes, etag))
     }
 }
 
@@ -498,7 +740,7 @@ fn listing(data: &[u8]) -> AppResult<Vec<RemoteRevision>> {
 
 pub type SyncProgressSink =
     std::sync::Arc<dyn Fn(CloudSyncProgress) -> AppResult<()> + Send + Sync>;
-// At most 200 remote + 200 local revisions and 5 phase updates per operation.
+// At most 200 remote + 200 local revisions, 256 batch and 5 phase updates.
 // No timer or producer queue; a disconnected consumer fails the next checkpoint.
 #[cfg(test)]
 async fn exchange(service: &CloudDocumentService, dav: Dav) -> AppResult<CloudSyncReport> {
@@ -509,16 +751,8 @@ async fn exchange_with_progress(
     mut dav: Dav,
     progress: Option<SyncProgressSink>,
 ) -> AppResult<CloudSyncReport> {
-    let emit = |percent, phase: &str| -> AppResult<()> {
-        if let Some(sink) = &progress {
-            sink(CloudSyncProgress {
-                percent,
-                phase: phase.into(),
-            })?;
-        }
-        Ok(())
-    };
-    emit(0, "检查同步目录")?;
+    dav.progress = progress;
+    dav.emit(0, "检查同步目录")?;
     let propfind =
         Method::from_bytes(b"PROPFIND").map_err(|_| cloud_error("sync_protocol", "协议无效"))?;
     let (status, mut bytes) = dav
@@ -626,7 +860,7 @@ async fn exchange_with_progress(
     let mut validated_legacy = HashMap::new();
     let remote_total = remote.len().max(1);
     while !remote.is_empty() {
-        emit(
+        dav.emit(
             5 + ((remote_total - remote.len()) * 40 / remote_total) as u32,
             "接收并校验远端修订",
         )?;
@@ -731,7 +965,7 @@ async fn exchange_with_progress(
     }
     let upload_total = catalog.len().max(1);
     for (upload_index, meta) in catalog.into_iter().enumerate() {
-        emit(
+        dav.emit(
             45 + (upload_index * 45 / upload_total) as u32,
             "上传并校验本地修订",
         )?;
@@ -801,9 +1035,9 @@ async fn exchange_with_progress(
             "同步期间有新的本地修改，请再次同步",
         ));
     }
-    emit(90, "发布文档目录")?;
+    dav.emit(90, "发布文档目录")?;
     projection
-        .publish(service, &mut dav, latest.clone())
+        .publish(service, &mut dav, latest.clone(), &verified)
         .await?;
     let root = service.app_data.clone();
     service
@@ -817,7 +1051,7 @@ async fn exchange_with_progress(
             )
         })
         .await?;
-    emit(100, "同步完成")?;
+    dav.emit(100, "同步完成")?;
     Ok(report)
 }
 

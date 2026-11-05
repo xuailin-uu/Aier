@@ -135,6 +135,10 @@ struct Server {
     stop: CancellationToken,
     task: tokio::task::JoinHandle<()>,
     fail_get: Arc<std::sync::atomic::AtomicBool>,
+    throttle: Arc<std::sync::atomic::AtomicBool>,
+    etag_mode: Arc<std::sync::atomic::AtomicU8>,
+    race_validation: Arc<std::sync::atomic::AtomicU8>,
+    fail_manifest_publish: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Server {
     async fn start() -> Self {
@@ -150,6 +154,17 @@ impl Server {
         let cancellation = stop.clone();
         let fail_get = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let fail = fail_get.clone();
+        let throttle = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let throttled = throttle.clone();
+        // 0: normal; 1: weak HTTP/strong DAV; 2: omitted HTTP/strong DAV;
+        // 3: omitted everywhere; 4: weak everywhere; 5: GET only, no DAV property.
+        let etag_mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let mode = etag_mode.clone();
+        // 1 changes the version and honors If-Match; 2 ignores the read guard.
+        let race_validation = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let race = race_validation.clone();
+        let fail_manifest_publish = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fail_manifest = fail_manifest_publish.clone();
         let task = tokio::spawn(async move {
             let mut files: HashMap<String, Vec<u8>> = HashMap::new();
             let mut folders = HashSet::<String>::new();
@@ -196,12 +211,38 @@ impl Server {
                             .map(|(_, value)| value.trim().to_owned())
                     })
                 };
+                let race_kind = if method == "GET"
+                    && field("If-Match").is_some()
+                    && race.load(Ordering::Acquire) != 3
+                {
+                    race.swap(0, Ordering::AcqRel)
+                } else if method == "PUT"
+                    && field("If-Match").is_some()
+                    && race
+                        .compare_exchange(3, 0, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                {
+                    3
+                } else {
+                    0
+                };
+                if race_kind != 0 {
+                    files.insert(path.into(), b"concurrent edit".to_vec());
+                }
                 let etag = files
                     .get(path)
                     .map(|bytes| format!("\"{:x}\"", Sha256::digest(bytes)));
-                let mismatch = field("If-Match").is_some_and(|value| Some(value) != etag);
+                let mismatch =
+                    race_kind != 2 && field("If-Match").is_some_and(|value| Some(value) != etag);
                 let (status, body) = match method {
-                    "PUT" | "DELETE" | "MOVE" if mismatch => (412, Vec::new()),
+                    _ if throttled.swap(false, Ordering::AcqRel) => (429, Vec::new()),
+                    "PUT" | "DELETE" | "MOVE" | "GET" | "HEAD" if mismatch => (412, Vec::new()),
+                    "PUT"
+                        if path.ends_with("/.developer-toolbox/files.json")
+                            && fail_manifest.swap(false, Ordering::AcqRel) =>
+                    {
+                        (503, Vec::new())
+                    }
                     "MKCOL" => {
                         let folder = format!("{}/", path.trim_end_matches('/'));
                         if files.contains_key(folder.trim_end_matches('/')) {
@@ -209,6 +250,18 @@ impl Server {
                         } else {
                             (if folders.insert(folder) { 201 } else { 405 }, Vec::new())
                         }
+                    }
+                    "PROPFIND" if files.contains_key(path) => {
+                        assert_eq!(field("Depth").as_deref(), Some("0"));
+                        let value = match mode.load(Ordering::Acquire) {
+                            3 | 5 => String::new(),
+                            4 => format!("W/{}", etag.as_deref().expect("etag")),
+                            _ => etag.clone().expect("etag"),
+                        };
+                        let body = format!(
+                            "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>{path}</d:href><d:propstat><d:prop><d:getetag>{value}</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"
+                        );
+                        (207, body.into_bytes())
                     }
                     "PROPFIND" if !folders.contains(path) => (404, Vec::new()),
                     "PROPFIND" => {
@@ -271,12 +324,22 @@ impl Server {
                     _ => (405, Vec::new()),
                 };
                 let etag = if matches!(method, "GET" | "HEAD") && status == 200 {
-                    etag.map(|value| format!("ETag: {value}\r\n"))
-                        .unwrap_or_default()
+                    etag.and_then(|value| match mode.load(Ordering::Acquire) {
+                        0 => Some(format!("ETag: {value}\r\n")),
+                        5 if method == "GET" => Some(format!("ETag: {value}\r\n")),
+                        1 | 4 => Some(format!("ETag: W/{value}\r\n")),
+                        _ => None,
+                    })
+                    .unwrap_or_default()
                 } else {
                     String::new()
                 };
-                socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\n{etag}Connection: close\r\n\r\n", body.len()).as_bytes()).await.expect("header");
+                let retry = if status == 429 {
+                    "Retry-After: 120\r\n"
+                } else {
+                    ""
+                };
+                socket.write_all(format!("HTTP/1.1 {status} Fixture\r\n{retry}Content-Length: {}\r\n{etag}Connection: close\r\n\r\n", body.len()).as_bytes()).await.expect("header");
                 socket.write_all(&body).await.expect("response");
             }
         });
@@ -285,6 +348,10 @@ impl Server {
             stop,
             task,
             fail_get,
+            throttle,
+            etag_mode,
+            race_validation,
+            fail_manifest_publish,
         }
     }
     fn dav(&self) -> Dav {
@@ -337,6 +404,359 @@ async fn save(
         })
         .await
         .expect("save")
+}
+
+#[tokio::test]
+async fn cloud_sync_dav_property_validators_support_create_update_download_and_rename() {
+    for mode in [1, 2, 5] {
+        let dir = tempfile::tempdir().expect("fixture");
+        let a = service(&dir.path().join("a"));
+        let b = service(&dir.path().join("b"));
+        let server = Server::start().await;
+        server.etag_mode.store(mode, Ordering::Release);
+        let document = create(&a, "兼容.txt", CloudDocumentKind::Text, None).await;
+        let document = save(&a, &document, "first").await;
+        exchange(&a, server.dav())
+            .await
+            .expect("create via guarded MOVE");
+        exchange(&b, server.dav())
+            .await
+            .expect("second device download");
+        assert_eq!(
+            b.read(document.meta.id.clone())
+                .await
+                .expect("read")
+                .content,
+            "first"
+        );
+        let document = save(&a, &document, "second").await;
+        exchange(&a, server.dav())
+            .await
+            .expect("guarded update and manifest");
+        exchange(&b, server.dav()).await.expect("receive update");
+        assert_eq!(
+            b.read(document.meta.id.clone())
+                .await
+                .expect("read")
+                .content,
+            "second"
+        );
+        a.change(ChangeCloudDocumentRequest {
+            id: document.meta.id.clone(),
+            expected_revision: document.meta.revision.clone(),
+            change: CloudDocumentChange::Rename("重命名.txt".into()),
+        })
+        .await
+        .expect("rename");
+        exchange(&a, server.dav())
+            .await
+            .expect("guarded old path deletion");
+        let mut dav = server.dav();
+        let old = dav.path_url(&["兼容.txt".into()], false).expect("old path");
+        assert_eq!(
+            dav.request(Method::GET, old, None, None, 65536)
+                .await
+                .expect("old deleted")
+                .0,
+            404
+        );
+        let new = dav
+            .path_url(&["重命名.txt".into()], false)
+            .expect("new path");
+        assert_eq!(
+            dav.request(Method::GET, new.clone(), None, None, 65536)
+                .await
+                .expect("renamed bytes")
+                .1,
+            b"second"
+        );
+        let (status, bytes, etag) = dav
+            .request_details(
+                Method::HEAD,
+                new,
+                None,
+                65536,
+                reqwest::header::HeaderMap::new(),
+            )
+            .await
+            .expect("HEAD validator for expired-stage cleanup");
+        assert_eq!(status, 200);
+        assert!(bytes.is_empty());
+        assert!(etag.is_some());
+        a.shutdown();
+        b.shutdown();
+        a.wait_for_shutdown().await;
+        b.wait_for_shutdown().await;
+        server.close().await;
+    }
+}
+
+#[tokio::test]
+async fn cloud_sync_dav_property_validation_rejects_concurrent_content_changes() {
+    for race_kind in [1, 2] {
+        let server = Server::start().await;
+        let mut dav = server.dav();
+        let url = dav.path_url(&["race.txt".into()], false).expect("path");
+        dav.request(
+            Method::PUT,
+            url.clone(),
+            Some(b"original".to_vec()),
+            None,
+            65536,
+        )
+        .await
+        .expect("fixture");
+        server.etag_mode.store(2, Ordering::Release);
+        let requests = dav.requests;
+        dav.request(Method::GET, url.clone(), None, None, 65536)
+            .await
+            .expect("plain read needs no validator lookup");
+        assert_eq!(dav.requests, requests + 1);
+        server.race_validation.store(race_kind, Ordering::Release);
+        let error = dav
+            .request_details(
+                Method::GET,
+                url.clone(),
+                None,
+                65536,
+                reqwest::header::HeaderMap::new(),
+            )
+            .await
+            .expect_err("must reject stale observation");
+        assert!(error.code.ends_with("sync_modified"));
+        assert_eq!(
+            dav.request(Method::GET, url, None, None, 65536)
+                .await
+                .expect("concurrent bytes preserved")
+                .1,
+            b"concurrent edit"
+        );
+        server.close().await;
+    }
+}
+
+#[tokio::test]
+async fn cloud_sync_without_strong_validators_still_preserves_existing_remote_content() {
+    for mode in [3, 4] {
+        let dir = tempfile::tempdir().expect("fixture");
+        let service = service(dir.path());
+        let server = Server::start().await;
+        server.etag_mode.store(mode, Ordering::Release);
+        let document = create(&service, "protected.txt", CloudDocumentKind::Text, None).await;
+        let document = save(&service, &document, "published").await;
+        exchange(&service, server.dav())
+            .await
+            .expect("initial publication");
+        save(&service, &document, "local change").await;
+        server.etag_mode.store(mode, Ordering::Release);
+        let error = exchange(&service, server.dav())
+            .await
+            .err()
+            .expect("no unconditional overwrite");
+        assert!(error.code.ends_with("sync_protocol"));
+        let mut dav = server.dav();
+        let url = dav
+            .path_url(&["protected.txt".into()], false)
+            .expect("path");
+        assert_eq!(
+            dav.request(Method::GET, url, None, None, 65536)
+                .await
+                .expect("remote retained")
+                .1,
+            b"published"
+        );
+        assert_eq!(
+            service
+                .read(document.meta.id)
+                .await
+                .expect("local retained")
+                .content,
+            "local change"
+        );
+        let target = dav
+            .path_url(&["not-published.txt".into()], false)
+            .expect("target");
+        projection::create_file(&mut dav, target.clone(), b"stage".to_vec())
+            .await
+            .expect("owned staging needs no validator to create a new target");
+        assert_eq!(
+            dav.request(Method::GET, target.clone(), None, None, 65536)
+                .await
+                .expect("created bytes")
+                .1,
+            b"stage"
+        );
+        let error =
+            projection::create_file(&mut dav, target.clone(), b"must not overwrite".to_vec())
+                .await
+                .expect_err("Overwrite:F must preserve an existing destination");
+        assert!(error.code.ends_with("sync_modified"));
+        assert_eq!(
+            dav.request(Method::GET, target, None, None, 65536)
+                .await
+                .expect("preserved")
+                .1,
+            b"stage"
+        );
+        assert_eq!(
+            dav.staged, 0,
+            "failed MOVE releases its owned staging resource"
+        );
+        service.shutdown();
+        service.wait_for_shutdown().await;
+        server.close().await;
+    }
+}
+
+#[tokio::test]
+async fn cloud_sync_partial_projection_retry_recovers_its_previous_revision() {
+    use crate::modules::quick_drafts::domain::QuickDraftEncoding;
+    for encoding in [QuickDraftEncoding::Utf8, QuickDraftEncoding::Utf8Bom] {
+        for raced in [false, true] {
+            let dir = tempfile::tempdir().expect("fixture");
+            let service = service(dir.path());
+            let server = Server::start().await;
+            create(
+                &service,
+                "already-tracked.txt",
+                CloudDocumentKind::Text,
+                None,
+            )
+            .await;
+            exchange(&service, server.dav())
+                .await
+                .expect("initial manifest");
+            let document = service
+                .run(None, move |files| {
+                    files.create_payload(
+                        CreateCloudDocumentRequest {
+                            parent_id: None,
+                            name: "interrupted.txt".into(),
+                            kind: CloudDocumentKind::Text,
+                        },
+                        Some(("".into(), encoding)),
+                    )
+                })
+                .await
+                .expect("create encoded document");
+            let document = save(&service, &document, "uploaded before manifest failure").await;
+            server.fail_manifest_publish.store(true, Ordering::Release);
+            assert!(exchange(&service, server.dav()).await.is_err());
+            save(&service, &document, "edited after interrupted sync").await;
+            if raced {
+                server.race_validation.store(3, Ordering::Release);
+            }
+            let resumed = exchange(&service, server.dav()).await;
+            if raced {
+                assert!(
+                    resumed
+                        .err()
+                        .expect("must retain write precondition")
+                        .code
+                        .ends_with("sync_modified")
+                );
+            } else {
+                resumed.expect("resume own partially published file");
+            }
+            let mut dav = server.dav();
+            let url = dav
+                .path_url(&["interrupted.txt".into()], false)
+                .expect("path");
+            assert_eq!(
+                dav.request(Method::GET, url, None, None, 65536)
+                    .await
+                    .expect("published")
+                    .1,
+                if raced {
+                    b"concurrent edit".to_vec()
+                } else {
+                    crate::modules::quick_drafts::service::encode_text(
+                        "edited after interrupted sync",
+                        encoding,
+                    )
+                }
+            );
+            service.shutdown();
+            service.wait_for_shutdown().await;
+            server.close().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn cloud_sync_does_not_adopt_an_unpublished_local_history_match() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let service = service(dir.path());
+    let server = Server::start().await;
+    let document = create(&service, "foreign.txt", CloudDocumentKind::Text, None).await;
+    let document = save(&service, &document, "matching local history only").await;
+    save(&service, &document, "local current content").await;
+    let mut dav = server.dav();
+    let target = dav.path_url(&["foreign.txt".into()], false).expect("path");
+    dav.request(
+        Method::PUT,
+        target.clone(),
+        Some(b"matching local history only".to_vec()),
+        None,
+        65536,
+    )
+    .await
+    .expect("external file");
+    let error = exchange(&service, server.dav())
+        .await
+        .err()
+        .expect("unverified history is not an ownership receipt");
+    assert!(error.code.ends_with("sync_path_conflict"));
+    assert_eq!(
+        dav.request(Method::GET, target, None, None, 65536)
+            .await
+            .expect("preserved")
+            .1,
+        b"matching local history only"
+    );
+    service.shutdown();
+    service.wait_for_shutdown().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn cloud_sync_does_not_adopt_another_documents_verified_history() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let service = service(dir.path());
+    let server = Server::start().await;
+    let first = create(&service, "tracked.txt", CloudDocumentKind::Text, None).await;
+    save(&service, &first, "another document's bytes").await;
+    exchange(&service, server.dav())
+        .await
+        .expect("verified other document");
+    let candidate = create(&service, "foreign.txt", CloudDocumentKind::Text, None).await;
+    save(&service, &candidate, "local content").await;
+    let mut dav = server.dav();
+    let target = dav.path_url(&["foreign.txt".into()], false).expect("path");
+    dav.request(
+        Method::PUT,
+        target.clone(),
+        Some(b"another document's bytes".to_vec()),
+        None,
+        65536,
+    )
+    .await
+    .expect("external file");
+    let error = exchange(&service, server.dav())
+        .await
+        .err()
+        .expect("different document must remain protected");
+    assert!(error.code.ends_with("sync_path_conflict"));
+    assert_eq!(
+        dav.request(Method::GET, target, None, None, 65536)
+            .await
+            .expect("preserved")
+            .1,
+        b"another document's bytes"
+    );
+    service.shutdown();
+    service.wait_for_shutdown().await;
+    server.close().await;
 }
 
 #[tokio::test]
@@ -660,119 +1080,122 @@ const MAX_MANIFEST_TEST: usize = 512 * 1024;
 
 #[tokio::test]
 async fn cloud_sync_atomic_create_preserves_raced_files_and_recovers_only_expired_staging() {
-    let directory = tempfile::tempdir().expect("fixture");
-    let service = service(directory.path());
-    let server = Server::start().await;
-    let mut dav = server.dav();
-    let metadata = dav
-        .path_url(&[METADATA_FOLDER.into()], true)
-        .expect("metadata");
-    dav.request(
-        Method::from_bytes(b"MKCOL").expect("method"),
-        metadata.clone(),
-        None,
-        None,
-        65536,
-    )
-    .await
-    .expect("mkdir");
-    let target = dav.path_url(&["race.csv".into()], false).expect("path");
-    dav.request(
-        Method::PUT,
-        target.clone(),
-        Some(b"another writer".to_vec()),
-        None,
-        65536,
-    )
-    .await
-    .expect("raced creation");
-    assert!(
-        projection::create_file(&mut dav, target.clone(), b"must not replace".to_vec())
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        dav.request(Method::GET, target, None, None, 65536)
-            .await
-            .expect("preserved")
-            .1,
-        b"another writer"
-    );
-    let now = chrono::Utc::now().timestamp();
-    let stale = dav
-        .path_url(
-            &[
-                METADATA_FOLDER.into(),
-                format!("stage-{}-{}.tmp", now - 301, uuid::Uuid::new_v4()),
-            ],
-            false,
-        )
-        .expect("old staging");
-    let young = dav
-        .path_url(
-            &[
-                METADATA_FOLDER.into(),
-                format!("stage-{now}-{}.tmp", uuid::Uuid::new_v4()),
-            ],
-            false,
-        )
-        .expect("active staging");
-    for url in [&stale, &young] {
+    for mode in [2, 3, 5] {
+        let directory = tempfile::tempdir().expect("fixture");
+        let service = service(directory.path());
+        let server = Server::start().await;
+        server.etag_mode.store(mode, Ordering::Release);
+        let mut dav = server.dav();
+        let metadata = dav
+            .path_url(&[METADATA_FOLDER.into()], true)
+            .expect("metadata");
         dav.request(
-            Method::PUT,
-            url.clone(),
-            Some(b"staged body".to_vec()),
+            Method::from_bytes(b"MKCOL").expect("method"),
+            metadata.clone(),
+            None,
             None,
             65536,
         )
         .await
-        .expect("stage fixture");
-    }
-    let (_, listing) = dav
-        .request(
-            Method::from_bytes(b"PROPFIND").expect("method"),
-            metadata,
+        .expect("mkdir");
+        let target = dav.path_url(&["race.csv".into()], false).expect("path");
+        dav.request(
+            Method::PUT,
+            target.clone(),
+            Some(b"another writer".to_vec()),
             None,
-            Some("1"),
-            MAX_MANIFEST_TEST,
+            65536,
         )
         .await
-        .expect("list staging");
-    projection::recover_stages(&service, &mut dav, listing)
-        .await
-        .expect("recover");
-    assert_eq!(dav.staged, 1);
-    assert_eq!(
-        dav.request(Method::GET, stale, None, None, 65536)
+        .expect("raced creation");
+        assert!(
+            projection::create_file(&mut dav, target.clone(), b"must not replace".to_vec())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            dav.request(Method::GET, target, None, None, 65536)
+                .await
+                .expect("preserved")
+                .1,
+            b"another writer"
+        );
+        let now = chrono::Utc::now().timestamp();
+        let stale = dav
+            .path_url(
+                &[
+                    METADATA_FOLDER.into(),
+                    format!("stage-{}-{}.tmp", now - 301, uuid::Uuid::new_v4()),
+                ],
+                false,
+            )
+            .expect("old staging");
+        let young = dav
+            .path_url(
+                &[
+                    METADATA_FOLDER.into(),
+                    format!("stage-{now}-{}.tmp", uuid::Uuid::new_v4()),
+                ],
+                false,
+            )
+            .expect("active staging");
+        for url in [&stale, &young] {
+            dav.request(
+                Method::PUT,
+                url.clone(),
+                Some(b"staged body".to_vec()),
+                None,
+                65536,
+            )
             .await
-            .expect("expired")
-            .0,
-        404
-    );
-    assert_eq!(
-        dav.request(Method::GET, young, None, None, 65536)
+            .expect("stage fixture");
+        }
+        let (_, listing) = dav
+            .request(
+                Method::from_bytes(b"PROPFIND").expect("method"),
+                metadata,
+                None,
+                Some("1"),
+                MAX_MANIFEST_TEST,
+            )
             .await
-            .expect("active")
-            .1,
-        b"staged body"
-    );
-    dav.staged = 16;
-    let target = dav.path_url(&["budget.csv".into()], false).expect("path");
-    assert!(
-        projection::create_file(&mut dav, target.clone(), b"budget".to_vec())
+            .expect("list staging");
+        projection::recover_stages(&service, &mut dav, listing)
             .await
-            .is_err()
-    );
-    assert_eq!(
-        dav.request(Method::GET, target, None, None, 65536)
-            .await
-            .expect("no unbounded stages")
-            .0,
-        404
-    );
-    service.shutdown();
-    service.wait_for_shutdown().await;
-    server.close().await;
+            .expect("recover");
+        assert_eq!(dav.staged, 1);
+        assert_eq!(
+            dav.request(Method::GET, stale, None, None, 65536)
+                .await
+                .expect("expired")
+                .0,
+            404
+        );
+        assert_eq!(
+            dav.request(Method::GET, young, None, None, 65536)
+                .await
+                .expect("active")
+                .1,
+            b"staged body"
+        );
+        dav.staged = 16;
+        let target = dav.path_url(&["budget.csv".into()], false).expect("path");
+        assert!(
+            projection::create_file(&mut dav, target.clone(), b"budget".to_vec())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            dav.request(Method::GET, target, None, None, 65536)
+                .await
+                .expect("no unbounded stages")
+                .0,
+            404
+        );
+        service.shutdown();
+        service.wait_for_shutdown().await;
+        server.close().await;
+    }
 }
 
 #[tokio::test]
@@ -956,8 +1379,290 @@ async fn cloud_sync_receives_external_file_edits_and_cleans_old_names_without_ov
     server.close().await;
 }
 
-/// Explicitly invoked live test, never part of the default suite. Only the owned
-/// UUID subcollection is changed; account/password are neither printed nor stored.
+/// Explicitly authorized read-only inspection; never runs in the default suite.
+/// Uses the existing client/pacer and DPAPI; prints no tokens, paths or bodies.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires explicit permission for read-only access to the configured account"]
+async fn cloud_sync_readonly_live_diagnostic() {
+    assert_eq!(
+        std::env::var("TOOLBOX_CLOUD_READONLY_DIAGNOSTIC").as_deref(),
+        Ok("1")
+    );
+    let root = std::path::PathBuf::from(std::env::var_os("APPDATA").expect("APPDATA"))
+        .join("com.toolsdesktop.app");
+    assert!(
+        root.join("cloud-sync.json").is_file(),
+        "existing application configuration required"
+    );
+    let credential_root = root.clone();
+    let (settings, password) = tokio::task::spawn_blocking(move || {
+        crate::infrastructure::cloud_sync_settings::credentials(
+            &credential_root,
+            None,
+            &crate::infrastructure::protection::UserDataProtector,
+        )
+    })
+    .await
+    .expect("credential worker")
+    .expect("existing protected credentials");
+    let owner = CloudDocumentService::new(
+        &root,
+        Arc::new(tokio::sync::Semaphore::new(4)),
+        TaskRegistry::default(),
+    );
+    let mut dav = Dav::new(
+        settings,
+        password,
+        CancellationToken::new(),
+        CancellationToken::new(),
+    )
+    .expect("configured client")
+    .paced(owner.clone());
+    dav.operation_deadline = Instant::now() + Duration::from_secs(90);
+    let metadata = dav
+        .path_url(&[METADATA_FOLDER.into()], true)
+        .expect("metadata path");
+    let (status, bytes) = dav
+        .request(
+            Method::from_bytes(b"PROPFIND").expect("method"),
+            metadata.clone(),
+            None,
+            Some("1"),
+            2 * 1024 * 1024,
+        )
+        .await
+        .expect("read-only metadata listing");
+    assert_eq!(status, 207, "metadata status");
+    let mut reader = quick_xml::Reader::from_reader(bytes.as_slice());
+    let mut stage = None;
+    let mut expired_stages = 0;
+    let mut revision = None;
+    loop {
+        match reader.read_event().expect("listing XML") {
+            quick_xml::events::Event::Start(event) if event.local_name().as_ref() == b"href" => {
+                let text = reader.read_text(event.name()).expect("href");
+                let text = text.decode().expect("encoding");
+                let text = quick_xml::escape::unescape(&text).expect("XML encoding");
+                let name = text.rsplit('/').next().unwrap_or_default();
+                let expired = name
+                    .strip_prefix("stage-")
+                    .and_then(|name| name.split_once('-'))
+                    .and_then(|(timestamp, _)| timestamp.parse::<i64>().ok())
+                    .is_some_and(|timestamp| {
+                        chrono::Utc::now().timestamp().saturating_sub(timestamp) >= 300
+                    });
+                if expired {
+                    expired_stages += 1;
+                }
+                if name.starts_with("stage-")
+                    && name.ends_with(".tmp")
+                    && (stage.is_none() || expired_stages == 1 && expired)
+                {
+                    if let Ok(url) = dav.path_url(&[METADATA_FOLDER.into(), name.to_owned()], false)
+                    {
+                        stage = Some(url);
+                    }
+                }
+                if RemoteRevision::parse(name).is_ok() && revision.is_none() {
+                    revision = Some(dav.file_url(name).expect("revision path"));
+                }
+            }
+            quick_xml::events::Event::DocType(_) => panic!("DTD rejected"),
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    eprintln!("CLOUD_READONLY_LIST expiredStages={expired_stages}");
+    let manifest = dav
+        .path_url(&[METADATA_FOLDER.into(), "files.json".into()], false)
+        .expect("manifest path");
+    let mut resources = std::collections::VecDeque::from([
+        ("manifest", Some(manifest)),
+        ("staging", stage),
+        ("revision", revision),
+    ]);
+    while let Some((label, url)) = resources.pop_front() {
+        if dav.requests > 11 {
+            break;
+        }
+        let Some(url) = url else {
+            eprintln!("CLOUD_READONLY_RESOURCE kind={label} exists=false");
+            continue;
+        };
+        eprintln!("CLOUD_READONLY_RESOURCE kind={label}");
+        let (status, _, etag) = dav
+            .request_raw(
+                Method::HEAD,
+                url.clone(),
+                None,
+                MAX_ENVELOPE,
+                reqwest::header::HeaderMap::new(),
+            )
+            .await
+            .expect("read-only HEAD");
+        eprintln!(
+            "CLOUD_READONLY_HEAD kind={label} status={} usableValidator={}",
+            status.as_u16(),
+            etag.is_some()
+        );
+        let (status, bytes, _) = dav
+            .request_details(
+                Method::GET,
+                url.clone(),
+                None,
+                MAX_ENVELOPE,
+                reqwest::header::HeaderMap::new(),
+            )
+            .await
+            .expect("read-only version inspection");
+        eprintln!(
+            "CLOUD_READONLY_RESOURCE kind={label} status={}",
+            status.as_u16()
+        );
+        if label == "manifest" && status == StatusCode::OK {
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&bytes).expect("existing manifest");
+            if let Some(entry) = manifest
+                .get("entries")
+                .and_then(|entries| entries.as_array())
+                .and_then(|entries| {
+                    entries.iter().find(|entry| {
+                        entry
+                            .get("meta")
+                            .and_then(|meta| meta.get("kind"))
+                            .and_then(|kind| kind.as_str())
+                            != Some("folder")
+                    })
+                })
+                && let Some(path) = entry.get("path").and_then(|path| path.as_array())
+                && path.len() <= MAX_DEPTH
+                && let Some(path) = path
+                    .iter()
+                    .map(|part| part.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+                && let Ok(url) = dav.path_url(&path, false)
+            {
+                resources.push_back(("published", Some(url)));
+            }
+        }
+        if status == StatusCode::OK {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert("Depth", reqwest::header::HeaderValue::from_static("0"));
+            headers.insert(
+                "Content-Type",
+                reqwest::header::HeaderValue::from_static("application/xml; charset=utf-8"),
+            );
+            let (status, properties, _) = dav.request_raw(
+                Method::from_bytes(b"PROPFIND").expect("method"), url, Some(br#"<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/><d:supportedlock/></d:prop></d:propfind>"#.to_vec()), 64 * 1024, headers,
+            ).await.expect("read-only properties");
+            let mut properties_reader = quick_xml::Reader::from_reader(properties.as_slice());
+            let mut marker_kind = "absent";
+            let mut exclusive = false;
+            let mut write = false;
+            loop {
+                match properties_reader.read_event().expect("properties XML") {
+                    quick_xml::events::Event::Start(event)
+                        if event.local_name().as_ref() == b"getetag" =>
+                    {
+                        let text = properties_reader.read_text(event.name()).expect("property");
+                        let text = text.decode().expect("encoding");
+                        let text = quick_xml::escape::unescape(&text).expect("entity");
+                        marker_kind = if text.starts_with("W/") {
+                            "weak"
+                        } else if validators::strong_etag(&text).is_some() {
+                            "strong"
+                        } else {
+                            "unsupported"
+                        };
+                    }
+                    quick_xml::events::Event::Empty(event)
+                    | quick_xml::events::Event::Start(event) => {
+                        exclusive |= event.local_name().as_ref() == b"exclusive";
+                        write |= event.local_name().as_ref() == b"write";
+                    }
+                    quick_xml::events::Event::DocType(_) => panic!("DTD rejected"),
+                    quick_xml::events::Event::Eof => break,
+                    _ => {}
+                }
+            }
+            eprintln!(
+                "CLOUD_READONLY_PROPERTY kind={label} status={} etagKind={marker_kind} exclusiveWriteLockAdvertised={}",
+                status.as_u16(),
+                exclusive && write
+            );
+        }
+    }
+    assert!(dav.requests <= 16);
+    eprintln!("CLOUD_READONLY_DONE requests={}", dav.requests);
+    owner.shutdown();
+    owner.wait_for_shutdown().await;
+}
+
+/// The separate write fixture is never invoked by the read-only diagnostic.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires explicit permission for read-only access to the configured account"]
+async fn cloud_sync_readonly_path_conflict_diagnostic() {
+    assert_eq!(
+        std::env::var("TOOLBOX_CLOUD_READONLY_DIAGNOSTIC").as_deref(),
+        Ok("1")
+    );
+    let root = std::path::PathBuf::from(std::env::var_os("APPDATA").expect("APPDATA"))
+        .join("com.toolsdesktop.app");
+    let credential_root = root.clone();
+    let (settings, password) = tokio::task::spawn_blocking(move || {
+        crate::infrastructure::cloud_sync_settings::credentials(
+            &credential_root,
+            None,
+            &crate::infrastructure::protection::UserDataProtector,
+        )
+    })
+    .await
+    .expect("credential worker")
+    .expect("existing protected credentials");
+    let location = root.join("cloud-library.json");
+    let library = if location.is_file() {
+        let file = std::fs::File::open(location).expect("library location");
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        file.take(16385)
+            .read_to_end(&mut bytes)
+            .expect("read location");
+        assert!(bytes.len() <= 16384);
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("location JSON");
+        std::path::PathBuf::from(
+            value
+                .get("root")
+                .and_then(|root| root.as_str())
+                .expect("selected library"),
+        )
+    } else {
+        root.join("cloud-documents")
+    };
+    let owner = CloudDocumentService::new(
+        &root,
+        Arc::new(tokio::sync::Semaphore::new(4)),
+        TaskRegistry::default(),
+    );
+    let mut dav = Dav::new(
+        settings,
+        password,
+        CancellationToken::new(),
+        CancellationToken::new(),
+    )
+    .expect("client")
+    .paced(owner.clone());
+    dav.operation_deadline = Instant::now() + Duration::from_secs(90);
+    projection::inspect_path_conflicts(&mut dav, &library)
+        .await
+        .expect("read-only conflict inspection");
+    assert!(dav.requests <= 8);
+    owner.shutdown();
+    owner.wait_for_shutdown().await;
+}
+
+/// The separate write fixture is never invoked by the read-only diagnostic.
 #[tokio::test]
 #[ignore]
 async fn cloud_sync_live_nutstore_two_devices() {
@@ -1253,4 +1958,106 @@ async fn cloud_home_activity_filters_and_progress_are_real_and_persistent() {
     );
     service.shutdown();
     service.wait_for_shutdown().await;
+}
+
+#[tokio::test]
+async fn cloud_sync_continues_across_request_and_transfer_batches() {
+    let server = Server::start().await;
+    let mut dav = server.dav();
+    let url = dav.base.clone();
+    dav.batch_requests = BATCH_REQUESTS;
+    dav.request(Method::GET, url.clone(), None, None, 65536)
+        .await
+        .expect("next request batch");
+    assert_eq!(dav.batch, 2);
+    assert_eq!(dav.batch_requests, 1);
+    dav.transferred = BATCH_TRANSFER - 65535;
+    dav.request(Method::GET, url, None, None, 65536)
+        .await
+        .expect("next byte batch");
+    assert_eq!(dav.batch, 3);
+    assert_eq!(dav.requests, 2);
+    assert!(dav.transferred < BATCH_TRANSFER);
+    server.close().await;
+}
+
+#[tokio::test]
+async fn cloud_sync_rate_wait_is_cancelled_before_network_send() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let service = service(dir.path());
+    let server = Server::start().await;
+    let mut dav = server.dav().paced(service.clone());
+    let scope = dav.rate_scope();
+    crate::infrastructure::cloud_sync_rate_limit::reserve(
+        dir.path(),
+        &scope,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .expect("previous request");
+    let cancel = dav.cancel.clone();
+    let cancellation = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        cancel.cancel();
+    });
+    let url = dav.base.clone();
+    assert_eq!(
+        dav.request(Method::GET, url, None, None, 65536)
+            .await
+            .expect_err("cancel wait")
+            .code,
+        "cloud_document.cancelled"
+    );
+    assert_eq!(dav.requests, 0);
+    assert!(
+        !dir.path().join("cloud-documents").exists(),
+        "pacing must not open the document library"
+    );
+    cancellation.await.expect("cancelled");
+    service.shutdown();
+    service.wait_for_shutdown().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn cloud_sync_remote_retry_after_blocks_following_jobs_without_sending() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let service = service(dir.path());
+    let server = Server::start().await;
+    server.throttle.store(true, Ordering::Release);
+    let mut dav = server.dav().paced(service.clone());
+    let url = dav.base.clone();
+    assert_eq!(
+        dav.request(Method::GET, url, None, None, 65536)
+            .await
+            .expect_err("remote throttle")
+            .code,
+        "cloud_document.sync_rate_limit"
+    );
+    let state: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(dir.path().join("cloud-sync-rate-limit.json")).expect("persistent cooldown"),
+    )
+    .expect("json");
+    assert!(
+        state["cooldownUntilMs"].as_i64().expect("time")
+            >= chrono::Utc::now().timestamp_millis() + 119_000
+    );
+    let mut next = server.dav().paced(service.clone());
+    let url = next.base.clone();
+    assert_eq!(
+        next.request(Method::GET, url, None, None, 65536)
+            .await
+            .expect_err("next job cools")
+            .code,
+        "cloud_document.sync_rate_limit"
+    );
+    assert_eq!(next.requests, 0);
+    assert_eq!(
+        expected(StatusCode::INSUFFICIENT_STORAGE, &[200], "quota")
+            .expect_err("monthly quota")
+            .code,
+        "cloud_document.sync_quota"
+    );
+    service.shutdown();
+    service.wait_for_shutdown().await;
+    server.close().await;
 }

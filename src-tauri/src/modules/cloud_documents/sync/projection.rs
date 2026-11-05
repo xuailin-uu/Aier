@@ -41,8 +41,12 @@ fn manifest_url(dav: &Dav) -> AppResult<Url> {
     dav.path_url(&[METADATA_FOLDER.into(), MANIFEST.into()], false)
 }
 fn guard(etag: Option<&str>) -> AppResult<HeaderMap> {
-    let etag =
-        etag.ok_or_else(|| cloud_error("sync_protocol", "远端没有提供版本校验，未覆盖已有文件"))?;
+    let etag = etag.ok_or_else(|| {
+        cloud_error(
+            "sync_protocol",
+            "远端未提供可用的强版本标记（ETag/DAV:getetag），未覆盖已有文件；本地内容已保留",
+        )
+    })?;
     let mut headers = HeaderMap::new();
     headers.insert(
         IF_MATCH,
@@ -50,6 +54,12 @@ fn guard(etag: Option<&str>) -> AppResult<HeaderMap> {
             .map_err(|_| cloud_error("sync_protocol", "远端版本标记无效"))?,
     );
     Ok(headers)
+}
+fn stage_guard(etag: Option<&str>) -> AppResult<HeaderMap> {
+    // A UUID staging resource has one application owner and is never reused.
+    // Its source validator is optional; Overwrite:F protects the destination.
+    // Do not use this for mutable published files, manifests or legacy paths.
+    etag.map_or_else(|| Ok(HeaderMap::new()), |etag| guard(Some(etag)))
 }
 fn ensure_written(status: StatusCode) -> AppResult<()> {
     if status == StatusCode::PRECONDITION_FAILED {
@@ -84,8 +94,17 @@ fn checked_envelope(data: &[u8], item: &RemoteRevision) -> AppResult<CloudDocume
 // Nutstore ignores If-None-Match on PUT. Stage under an unguessable name and
 // publish with MOVE/Overwrite:F, which also protects a file created after GET.
 // Failed/cancelled staging is bounded and recovered on the next sync after the
-// maximum lifetime of an active sync, without racing another device's staging.
+// maximum lifetime of a PUT/verify/MOVE group (under 120s), without racing
+// another device's staging. A whole paced sync may span many such batches.
 pub(super) async fn create_file(dav: &mut Dav, target: Url, body: Vec<u8>) -> AppResult<()> {
+    let deadline = dav.operation_deadline;
+    dav.operation_deadline = deadline.min(Instant::now() + Duration::from_secs(120));
+    let result = create_file_inner(dav, target, body).await;
+    dav.operation_deadline = deadline;
+    result
+}
+
+async fn create_file_inner(dav: &mut Dav, target: Url, body: Vec<u8>) -> AppResult<()> {
     if dav.staged >= MAX_STAGED {
         return Err(cloud_error(
             "sync_budget",
@@ -110,7 +129,7 @@ pub(super) async fn create_file(dav: &mut Dav, target: Url, body: Vec<u8>) -> Ap
         .await?;
     expected(status, &[201], "无法暂存远端文档")?;
     let (status, saved, etag) = dav
-        .request_details(
+        .request_raw(
             Method::GET,
             source.clone(),
             None,
@@ -125,7 +144,7 @@ pub(super) async fn create_file(dav: &mut Dav, target: Url, body: Vec<u8>) -> Ap
             "暂存文件校验失败，未发布到文件目录",
         ));
     }
-    let mut headers = guard(etag.as_deref())?;
+    let mut headers = stage_guard(etag.as_deref())?;
     headers.insert(
         "Destination",
         HeaderValue::from_str(target.as_str())
@@ -151,7 +170,7 @@ pub(super) async fn create_file(dav: &mut Dav, target: Url, body: Vec<u8>) -> Ap
             source,
             None,
             64 * 1024,
-            guard(etag.as_deref())?,
+            stage_guard(etag.as_deref())?,
         )
         .await;
     if cleanup.is_ok_and(|(status, _, _)| matches!(status.as_u16(), 200 | 204 | 404)) {
@@ -307,7 +326,7 @@ pub(super) async fn recover_stages(
                 url,
                 None,
                 64 * 1024,
-                guard(etag.as_deref())?,
+                stage_guard(etag.as_deref())?,
             )
             .await?;
         if status == StatusCode::NOT_FOUND {
@@ -510,8 +529,12 @@ impl Projection {
         service: &CloudDocumentService,
         dav: &mut Dav,
         catalog: Vec<CloudDocumentMeta>,
+        verified: &HashSet<String>,
     ) -> AppResult<()> {
         let entries = service.run(None, move |_| project(&catalog)).await?;
+        // Recovery never scans arbitrary local history or downloads extra
+        // revisions: only records already verified by this bounded sync qualify.
+        let mut history_budget = MAX_TRANSFER;
         for mut entry in entries.clone() {
             dav.check()?;
             let url = dav.path_url(&entry.path, entry.meta.kind == CloudDocumentKind::Folder)?;
@@ -557,10 +580,50 @@ impl Projection {
                 continue;
             }
             if let Some(value) = observed {
-                let owned = self
-                    .entries
-                    .iter()
-                    .any(|old| old.path == entry.path && old.hash == value.hash);
+                let mut owned = self.entries.iter().any(|old| {
+                    old.meta.id == entry.meta.id && old.path == entry.path && old.hash == value.hash
+                });
+                if !owned {
+                    let revisions = verified
+                        .iter()
+                        .filter_map(|name| RemoteRevision::parse(name).ok())
+                        .filter(|item| item.id == entry.meta.id && !item.folder)
+                        .collect::<Vec<_>>();
+                    let current = entry.meta.clone();
+                    let observed_hash = value.hash.clone();
+                    let remaining = history_budget;
+                    let (matches, scanned) = service.run(None, move |files| {
+                        if files.meta(&current.id)? != current {
+                            return Err(cloud_error("sync_modified", "文档已改变，请重新同步"));
+                        }
+                        let mut scanned = 0usize;
+                        for item in revisions {
+                            files.check()?;
+                            let Ok(meta) = files.read_revision_meta(&item.id, &item.revision) else { continue; };
+                            if meta.deleted || meta.name != current.name || meta.kind != current.kind
+                                || meta.parent_id != current.parent_id || RemoteRevision::from_meta(&meta) != item {
+                                continue;
+                            }
+                            // UTF-8 and binary transfer hashes equal their stored
+                            // hashes; inspect metadata before reading old payloads.
+                            if (meta.kind == CloudDocumentKind::Binary || meta.encoding == crate::modules::quick_drafts::domain::QuickDraftEncoding::Utf8)
+                                && meta.content_hash != observed_hash { continue; }
+                            let size = meta.content_bytes as usize;
+                            if size > remaining.saturating_sub(scanned) {
+                                return Err(cloud_error("sync_budget", "历史修订核对超过安全读取预算，本地和远端文件已保留"));
+                            }
+                            scanned += size;
+                            let document = files.read_revision(&item.id, &item.revision)?;
+                            let bytes = transfer_content_bytes(&document)?;
+                            if bytes.len() <= content_limit(current.kind) && digest(&bytes) == observed_hash {
+                                return Ok((true, scanned));
+                            }
+                        }
+                        Ok((false, scanned))
+                    }).await?;
+                    history_budget = history_budget.saturating_sub(scanned);
+                    owned = matches;
+                }
                 if !owned {
                     return Err(cloud_error(
                         "sync_path_conflict",
@@ -753,6 +816,110 @@ fn project(catalog: &[CloudDocumentMeta]) -> AppResult<Vec<Entry>> {
     validate_entries(&entries)?;
     entries.sort_by(|a, b| a.path.len().cmp(&b.path.len()).then(a.path.cmp(&b.path)));
     Ok(entries)
+}
+
+/// No receive/publish calls: inspect bytes and provenance without changing heads.
+#[cfg(all(test, windows))]
+pub(super) async fn inspect_path_conflicts(dav: &mut Dav, root: &std::path::Path) -> AppResult<()> {
+    use crate::infrastructure::cloud_document_files::CloudDocumentFiles;
+    let (status, listing_bytes) = dav
+        .request(
+            Method::from_bytes(b"PROPFIND")
+                .map_err(|_| cloud_error("sync_protocol", "协议无效"))?,
+            dav.path_url(&[METADATA_FOLDER.into()], true)?,
+            None,
+            Some("1"),
+            2 * 1024 * 1024,
+        )
+        .await?;
+    expected(status, &[207], "无法只读检查同步目录")?;
+    let revisions = listing(&listing_bytes)?;
+    let names = revisions
+        .iter()
+        .map(|item| item.name.clone())
+        .collect::<HashSet<_>>();
+    let projection = Projection::load(dav).await?;
+    let manifest = if projection.original.is_empty() {
+        Vec::new()
+    } else {
+        let manifest: Manifest = serde_json::from_slice(&projection.original)
+            .map_err(|_| cloud_error("invalid_sync_data", "文件同步清单无效"))?;
+        validate_entries(&manifest.entries)?;
+        manifest.entries
+    };
+    let files = CloudDocumentFiles::open_read_only(root)?;
+    let catalog = files.catalog()?;
+    if catalog.len() > MAX_REVISIONS {
+        return Err(cloud_error("sync_budget", "只读检查超过文档预算"));
+    }
+    let entries = project(&catalog)?;
+    let candidates = entries
+        .into_iter()
+        .filter(|entry| {
+            entry.meta.kind != CloudDocumentKind::Folder
+                && !manifest.iter().any(|old| old.path == entry.path)
+        })
+        .collect::<Vec<_>>();
+    eprintln!(
+        "CLOUD_READONLY_CONFLICT localEntries={} manifestEntries={} unrecordedPaths={} remoteRevisions={}",
+        catalog.len(),
+        manifest.len(),
+        candidates.len(),
+        revisions.len()
+    );
+    let mut scanned_bytes = 0usize;
+    for (index, entry) in candidates.into_iter().take(6).enumerate() {
+        let files = CloudDocumentFiles::open_read_only(root)?;
+        let document = files.read(&entry.meta.id)?;
+        let current_hash = digest(&transfer_content_bytes(&document)?);
+        let mut history = Vec::new();
+        for item in revisions
+            .iter()
+            .filter(|item| item.id == entry.meta.id && !item.folder)
+        {
+            let Ok(document) = files.read_revision(&item.id, &item.revision) else {
+                continue;
+            };
+            if RemoteRevision::from_meta(&document.meta) != *item
+                || document.meta.name != entry.meta.name
+                || document.meta.kind != entry.meta.kind
+                || document.meta.parent_id != entry.meta.parent_id
+            {
+                continue;
+            }
+            let bytes = transfer_content_bytes(&document)?;
+            scanned_bytes += bytes.len();
+            if scanned_bytes > 32 * 1024 * 1024 {
+                return Err(cloud_error("sync_budget", "只读修订检查超过字节预算"));
+            }
+            history.push((digest(&bytes), names.contains(&item.name)));
+        }
+        let (status, bytes, _) = dav
+            .request_details(
+                Method::GET,
+                dav.path_url(&entry.path, false)?,
+                None,
+                MAX_SNAPSHOT_BYTES,
+                HeaderMap::new(),
+            )
+            .await?;
+        let remote_hash = digest(&bytes);
+        eprintln!(
+            "CLOUD_READONLY_CONFLICT candidate={} status={} matchesCurrent={} matchesSameDocumentHistory={} matchingHistoryCount={}",
+            index + 1,
+            status.as_u16(),
+            remote_hash == current_hash,
+            history
+                .iter()
+                .any(|(hash, exists)| hash == &remote_hash && *exists),
+            history
+                .iter()
+                .filter(|(hash, _)| hash == &remote_hash)
+                .count()
+        );
+    }
+    eprintln!("CLOUD_READONLY_CONFLICT_DONE requests={}", dav.requests);
+    Ok(())
 }
 
 pub(super) async fn migrate_legacy(

@@ -9,7 +9,8 @@ use crate::modules::cloud_documents::domain::*;
 use crate::modules::quick_drafts::{domain::QuickDraftEncoding, service::decode_text};
 
 const MAX_UPLOAD_ENTRIES: usize = 1_000;
-const MAX_UPLOAD_BYTES: u64 = 64 * 1024 * 1024;
+const UPLOAD_BATCH_BYTES: u64 = 48 * 1024 * 1024;
+const UPLOAD_BATCH_ENTRIES: usize = 100;
 
 struct Entry {
     path: PathBuf,
@@ -53,10 +54,10 @@ fn plan(
     let directory = metadata.is_dir();
     let bytes = if directory { 0 } else { metadata.len() };
     *total = total.saturating_add(bytes);
-    if *total > MAX_UPLOAD_BYTES {
+    if *total > MAX_LIBRARY_BYTES {
         return Err(cloud_error(
             "upload_limit",
-            "每次上传总大小不能超过 64 MiB，请分批上传",
+            "所选文件超过文档库 1 GiB 安全预算，请减少文件后重试",
         ));
     }
     let display_name = parent
@@ -173,7 +174,7 @@ fn upload_file(
 }
 
 pub(crate) fn upload_paths(
-    files: &CloudDocumentFiles,
+    files: &mut CloudDocumentFiles,
     paths: Vec<PathBuf>,
     request: UploadCloudDocumentsRequest,
     progress: impl Fn(CloudUploadProgress) -> AppResult<()>,
@@ -207,8 +208,18 @@ pub(crate) fn upload_paths(
     progress(report.clone())?;
     let mut parents = HashMap::new();
     let mut items = Vec::with_capacity(entries.len());
+    let (mut batch_bytes, mut batch_entries) = (0u64, 0usize);
     for (index, entry) in entries.into_iter().enumerate() {
         files.check()?;
+        if batch_entries >= UPLOAD_BATCH_ENTRIES
+            || batch_bytes.saturating_add(entry.bytes) > UPLOAD_BATCH_BYTES
+        {
+            files.set_upload_deadline();
+            batch_bytes = 0;
+            batch_entries = 0;
+        }
+        batch_bytes = batch_bytes.saturating_add(entry.bytes);
+        batch_entries += 1;
         let parent = match entry.parent {
             Some(parent) => parents.get(&parent).cloned().ok_or_else(|| {
                 cloud_error("upload_parent_failed", "父文件夹上传失败，未上传此项目")
@@ -285,7 +296,7 @@ mod tests {
 
     #[test]
     fn folder_upload_preserves_root_nested_empty_directories_and_arbitrary_file_bytes() {
-        let (dir, files) = setup();
+        let (dir, mut files) = setup();
         let source = dir.path().join("资料 #%");
         std::fs::create_dir_all(source.join("子目录/空目录")).expect("directories");
         let raw = (0..=255).collect::<Vec<u8>>();
@@ -293,7 +304,7 @@ mod tests {
         let text = b"\xef\xbb\xbfhello\r\nworld\n";
         std::fs::write(source.join("readme.custom"), text).expect("text");
         let events = RefCell::new(Vec::new());
-        let report = upload_paths(&files, vec![source.clone()], request(true), |event| {
+        let report = upload_paths(&mut files, vec![source.clone()], request(true), |event| {
             events.borrow_mut().push(event);
             Ok(())
         })
@@ -379,7 +390,7 @@ mod tests {
 
     #[test]
     fn multiple_files_report_collisions_without_overwriting_successes_or_existing_data() {
-        let (dir, files) = setup();
+        let (dir, mut files) = setup();
         files
             .create(CreateCloudDocumentRequest {
                 parent_id: None,
@@ -391,8 +402,8 @@ mod tests {
         let other = dir.path().join("new.unknown");
         std::fs::write(&same, b"MZ").expect("same");
         std::fs::write(&other, [0, 255, 1]).expect("other");
-        let report =
-            upload_paths(&files, vec![same, other], request(false), |_| Ok(())).expect("partial");
+        let report = upload_paths(&mut files, vec![same, other], request(false), |_| Ok(()))
+            .expect("partial");
         assert_eq!(
             (
                 report.progress.uploaded,
@@ -411,7 +422,7 @@ mod tests {
 
     #[test]
     fn failed_parent_never_moves_children_to_root() {
-        let (dir, files) = setup();
+        let (dir, mut files) = setup();
         let source = dir.path().join("duplicate");
         std::fs::create_dir(&source).expect("directory");
         std::fs::write(source.join("child.txt"), "text").expect("child");
@@ -423,7 +434,7 @@ mod tests {
             })
             .expect("existing");
         let report =
-            upload_paths(&files, vec![source], request(true), |_| Ok(())).expect("partial");
+            upload_paths(&mut files, vec![source], request(true), |_| Ok(())).expect("partial");
         assert_eq!((report.progress.uploaded, report.progress.failed), (0, 2));
         assert_eq!(
             report.items[1].error.as_ref().expect("child failure").code,
@@ -434,14 +445,14 @@ mod tests {
 
     #[test]
     fn oversized_file_fails_individually_and_total_budget_rejects_before_publishing() {
-        let (dir, files) = setup();
+        let (dir, mut files) = setup();
         let source = dir.path().join("large.bin");
         std::fs::File::create(&source)
             .expect("sparse")
             .set_len(MAX_SNAPSHOT_BYTES as u64 + 1)
             .expect("size");
         let report =
-            upload_paths(&files, vec![source], request(false), |_| Ok(())).expect("report");
+            upload_paths(&mut files, vec![source], request(false), |_| Ok(())).expect("report");
         assert_eq!(report.progress.failed, 1);
         assert!(files.catalog().expect("empty").is_empty());
         let source = dir.path().join("total");
@@ -452,66 +463,63 @@ mod tests {
                 .set_len(MAX_SNAPSHOT_BYTES as u64)
                 .expect("size");
         }
-        assert_eq!(
-            upload_paths(&files, vec![source], request(true), |_| Ok(()))
-                .expect_err("budget")
-                .code,
-            "cloud_document.upload_limit"
-        );
-        assert!(files.catalog().expect("still empty").is_empty());
+        let report = upload_paths(&mut files, vec![source], request(true), |_| Ok(()))
+            .expect("automatic batches");
+        assert_eq!(report.progress.failed, 0);
+        assert_eq!(report.progress.uploaded, 8);
+        assert!(report.progress.total_bytes > 64 * 1024 * 1024);
+        assert_eq!(files.catalog().expect("all batches").len(), 8);
     }
 
     #[test]
     fn entry_budget_and_library_self_upload_reject_before_publishing() {
-        let (dir, files) = setup();
+        let (dir, mut files) = setup();
         let source = dir.path().join("wide");
         std::fs::create_dir(&source).expect("directory");
         for index in 0..MAX_UPLOAD_ENTRIES {
             std::fs::write(source.join(format!("{index}.txt")), "").expect("empty file");
         }
         assert_eq!(
-            upload_paths(&files, vec![source], request(true), |_| Ok(()))
+            upload_paths(&mut files, vec![source], request(true), |_| Ok(()))
                 .expect_err("entry budget")
                 .code,
             "cloud_document.upload_limit"
         );
-        assert!(
-            upload_paths(
-                &files,
-                vec![files.root().to_owned()],
-                request(true),
-                |_| Ok(())
-            )
-            .is_err()
-        );
+        let library_root = files.root().to_owned();
+        assert!(upload_paths(&mut files, vec![library_root], request(true), |_| Ok(())).is_err());
         assert!(files.catalog().expect("empty").is_empty());
     }
 
     #[cfg(unix)]
     #[test]
     fn symlink_inside_folder_rejects_entire_plan_without_following_it() {
-        let (dir, files) = setup();
+        let (dir, mut files) = setup();
         let source = dir.path().join("links");
         std::fs::create_dir(&source).expect("directory");
         std::os::unix::fs::symlink(files.root(), source.join("escape")).expect("symlink");
-        assert!(upload_paths(&files, vec![source], request(true), |_| Ok(())).is_err());
+        assert!(upload_paths(&mut files, vec![source], request(true), |_| Ok(())).is_err());
         assert!(files.catalog().expect("empty").is_empty());
     }
 
     #[test]
     fn consumer_disconnect_stops_after_last_committed_item() {
-        let (dir, files) = setup();
+        let (dir, mut files) = setup();
         let first = dir.path().join("first.txt");
         let second = dir.path().join("second.txt");
         std::fs::write(&first, "first").expect("first");
         std::fs::write(&second, "second").expect("second");
-        let result = upload_paths(&files, vec![first, second], request(false), |progress| {
-            if progress.completed > 0 {
-                Err(cloud_error("upload_disconnected", "fixture"))
-            } else {
-                Ok(())
-            }
-        });
+        let result = upload_paths(
+            &mut files,
+            vec![first, second],
+            request(false),
+            |progress| {
+                if progress.completed > 0 {
+                    Err(cloud_error("upload_disconnected", "fixture"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
         assert_eq!(
             result.expect_err("disconnect").code,
             "cloud_document.upload_disconnected"

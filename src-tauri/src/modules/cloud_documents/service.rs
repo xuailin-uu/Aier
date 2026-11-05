@@ -81,10 +81,40 @@ impl CloudDocumentService {
         *self.dialog_app.lock() = Some(app);
     }
 
+    // A paced request only updates local scheduling metadata. Do not open or
+    // lock the document library and race the user's autosave on every request.
+    pub(super) async fn sync_rate_action<T, F>(
+        &self,
+        cancellation: CancellationToken,
+        action: F,
+    ) -> AppResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Path) -> AppResult<T> + Send + 'static,
+    {
+        let permit = tokio::select! {
+            _ = self.shutdown.cancelled() => return Err(cloud_error("shutting_down", "应用正在退出")),
+            _ = cancellation.cancelled() => return Err(cloud_error("cancelled", "同步已取消")),
+            permit = self.blocking_slots.clone().acquire_owned() => permit.map_err(|_| cloud_error("shutting_down", "文件操作正在退出"))?,
+        };
+        let root = self.app_data.clone();
+        // The enclosing tracked sync task retains and awaits this worker even
+        // if its IPC consumer disappears. The permit releases after the write.
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            if cancellation.is_cancelled() {
+                return Err(cloud_error("cancelled", "同步已取消"));
+            }
+            action(&root)
+        })
+        .await
+        .map_err(|_| cloud_error("sync_worker_failed", "同步限流记录写入未完成"))?
+    }
+
     pub(super) async fn run<T, F>(&self, selected: Option<PathBuf>, operation: F) -> AppResult<T>
     where
         T: Send + 'static,
-        F: FnOnce(&CloudDocumentFiles) -> AppResult<T> + Send + 'static,
+        F: FnOnce(&mut CloudDocumentFiles) -> AppResult<T> + Send + 'static,
     {
         self.run_with_upload_budget(selected, false, operation)
             .await
@@ -98,7 +128,7 @@ impl CloudDocumentService {
     ) -> AppResult<T>
     where
         T: Send + 'static,
-        F: FnOnce(&CloudDocumentFiles) -> AppResult<T> + Send + 'static,
+        F: FnOnce(&mut CloudDocumentFiles) -> AppResult<T> + Send + 'static,
     {
         if selected.is_some() && self.sync_gate.available_permits() == 0 {
             return Err(cloud_error("sync_busy", "同步期间不能切换文档库"));
@@ -169,7 +199,7 @@ impl CloudDocumentService {
                 if upload {
                     files.set_upload_deadline();
                 }
-                let result = operation(&files)?;
+                let result = operation(&mut files)?;
                 if selected.is_some() {
                     atomic_json(
                         &config,

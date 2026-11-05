@@ -28,6 +28,38 @@ pub struct CloudDocumentFiles {
 }
 
 impl CloudDocumentFiles {
+    /// Diagnostic readers must neither create a library nor repair directories.
+    #[cfg(test)]
+    pub(crate) fn open_read_only(root: &Path) -> AppResult<Self> {
+        ensure_safe_path(root)?;
+        let root = dunce::canonicalize(root).map_err(io_error)?;
+        let library_path = root.join("library.json");
+        ensure_safe_path(&library_path)?;
+        let library: CloudLibrary = read_json(&library_path)?;
+        if library.schema_version != SCHEMA_VERSION {
+            return Err(cloud_error("unsupported_version", "文档库版本不受支持"));
+        }
+        validate_id(&library.id)?;
+        for directory in ["documents", "folders", "assets", "tombstones", "operations"] {
+            let path = root.join(directory);
+            ensure_safe_path(&path)?;
+            if !path.is_dir() {
+                return Err(cloud_error(
+                    "invalid_manifest",
+                    "只读检查发现文档库目录缺失",
+                ));
+            }
+        }
+        Ok(Self {
+            root,
+            library,
+            cancellation: CancellationToken::new(),
+            deadline: Instant::now() + Duration::from_secs(10),
+            interrupt_before_publish: false,
+            fail_copy_root: false,
+        })
+    }
+
     /// Called only with an app-owned location or a path returned by the native picker.
     pub fn open(root: &Path, cancellation: CancellationToken) -> AppResult<Self> {
         ensure_safe_path(root)?;
@@ -174,18 +206,13 @@ impl CloudDocumentFiles {
     }
 
     pub(crate) fn read_revision(&self, id: &str, revision: &str) -> AppResult<CloudDocument> {
-        validate_id(id)?;
-        validate_id(revision)?;
+        let meta = self.read_revision_meta(id, revision)?;
         let dir = self
             .root
             .join("documents")
             .join(id)
             .join("revisions")
             .join(revision);
-        let meta = self.read_meta_path(&dir.join("revision.json"), id)?;
-        if meta.revision != revision {
-            return Err(cloud_error("invalid_manifest", "修订标识无效"));
-        }
         let bytes = read_bounded(&dir.join(payload_name(meta.kind)), content_limit(meta.kind))?;
         if bytes.len() != meta.content_bytes as usize || hash(&bytes) != meta.content_hash {
             return Err(cloud_error(
@@ -205,6 +232,26 @@ impl CloudDocumentFiles {
             content,
             waiting_for_sync: false,
         })
+    }
+
+    pub(crate) fn read_revision_meta(
+        &self,
+        id: &str,
+        revision: &str,
+    ) -> AppResult<CloudDocumentMeta> {
+        validate_id(id)?;
+        validate_id(revision)?;
+        let dir = self
+            .root
+            .join("documents")
+            .join(id)
+            .join("revisions")
+            .join(revision);
+        let meta = self.read_meta_path(&dir.join("revision.json"), id)?;
+        if meta.revision != revision {
+            return Err(cloud_error("invalid_manifest", "修订标识无效"));
+        }
+        Ok(meta)
     }
 
     pub fn create(&self, request: CreateCloudDocumentRequest) -> AppResult<CloudDocument> {
