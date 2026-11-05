@@ -1,9 +1,10 @@
 # Local-only ignored fixture; never changes the system proxy or certificate trust.
 param([Parameter(Mandatory = $true)][ValidateSet('before', 'after')][string]$Label)
 $ErrorActionPreference = 'Stop'
-$root = Join-Path $env:LOCALAPPDATA 'DeveloperToolbox\cargo-target\debug\deps'
+. (Join-Path $PSScriptRoot 'build-environment.ps1')
+$root = Join-Path $env:CARGO_TARGET_DIR 'debug\deps'
 $binary = Get-ChildItem $root -Filter 'tools_desktop_lib-*.exe' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-$prefix = Join-Path $env:LOCALAPPDATA ("Temp\capture-latency-" + $Label)
+$prefix = Join-Path $env:TEMP ('capture-latency-' + $Label)
 $binaryHash = (Get-FileHash $binary.FullName -Algorithm SHA256).Hash
 $process = Start-Process -FilePath $binary.FullName -ArgumentList @('capture_latency_profile','--ignored','--nocapture','--test-threads=1') -RedirectStandardOutput ($prefix + '.stdout.log') -RedirectStandardError ($prefix + '.stderr.log') -PassThru -WindowStyle Hidden
 $samples = [System.Collections.Generic.List[object]]::new()

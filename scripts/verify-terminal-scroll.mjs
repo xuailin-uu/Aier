@@ -2,8 +2,8 @@
 // An optional first argument selects an existing Chromium executable.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm } from "node:fs/promises";
+import { createBuildTempDir } from "./build-storage.mjs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createServer } from "vite";
@@ -15,7 +15,7 @@ const playwrightEntry = (process.env.PATH ?? "")
   .find((candidate) => existsSync(candidate));
 if (!playwrightEntry) throw new Error("Run through the pinned pnpm dlx command documented above.");
 const { chromium } = await import(pathToFileURL(playwrightEntry).href);
-const cacheDir = await mkdtemp(join(tmpdir(), "terminal-scroll-vite-"));
+const cacheDir = await createBuildTempDir("terminal-scroll-vite-");
 const harness = `
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';

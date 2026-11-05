@@ -1,9 +1,10 @@
 $ErrorActionPreference = "Stop"
 
+. (Join-Path $PSScriptRoot 'build-environment.ps1')
+
 $projectRoot = "\\wsl.localhost\Ubuntu-22.04\home\xuailin\projects\tools_dektop"
 $linuxProjectRoot = "/home/xuailin/projects/tools_dektop"
 $tauriCommand = Join-Path $env:LOCALAPPDATA "pnpm\bin\tauri.CMD"
-$cargoTarget = Join-Path $env:LOCALAPPDATA "DeveloperToolbox\cargo-target"
 $viteUrl = "http://127.0.0.1:1421"
 
 . (Join-Path $PSScriptRoot 'webview-proxy.ps1')
@@ -13,7 +14,6 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $webviewProxy.Arguments
 Write-Host (@{target='app::performance';stage='webview_proxy';mode=$webviewProxy.Mode} | ConvertTo-Json -Compress)
 
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:LOCALAPPDATA\pnpm\bin;$env:PATH"
-$env:CARGO_TARGET_DIR = $cargoTarget
 $env:TAURI_FRONTEND_PATH = $projectRoot
 $env:TAURI_APP_PATH = Join-Path $projectRoot "src-tauri"
 

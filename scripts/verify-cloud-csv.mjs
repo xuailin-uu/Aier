@@ -1,8 +1,8 @@
 // Isolated CSV/Univer regression probe, using the existing pinned Playwright runner.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm } from "node:fs/promises";
+import { createBuildTempDir } from "./build-storage.mjs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createServer } from "vite";
@@ -11,7 +11,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const entry = (process.env.PATH ?? "").split(delimiter).map(directory => join(directory, "..", "playwright", "index.mjs")).find(existsSync);
 if (!entry) throw new Error("Use the pinned pnpm Playwright runner");
 const { chromium } = await import(pathToFileURL(entry).href);
-const cacheDir = await mkdtemp(join(tmpdir(), "cloud-csv-probe-"));
+const cacheDir = await createBuildTempDir("cloud-csv-probe-");
 const harness = `
 import React from 'react'; import {createRoot} from 'react-dom/client';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';

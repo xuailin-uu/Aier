@@ -1,17 +1,21 @@
 $ErrorActionPreference = "Stop"
 
+. (Join-Path $PSScriptRoot 'build-environment.ps1')
+
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 if ($projectRoot.StartsWith("\\")) {
   throw "Release builds require a checkout on the Windows filesystem and Windows pnpm dependencies."
 }
+if ([IO.Path]::GetPathRoot($projectRoot) -ine 'D:\') {
+  throw 'Windows release builds require a checkout on D:; C: build outputs are prohibited.'
+}
 $cargoCommand = Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe"
 $pnpmCommand = (Get-Command pnpm.cmd -ErrorAction Stop).Source
-$cargoTarget = Join-Path $env:LOCALAPPDATA "DeveloperToolbox\cargo-target"
-$desktopPath = [Environment]::GetFolderPath("Desktop")
-$desktopExecutable = Join-Path $desktopPath "DeveloperToolbox.exe"
+$cargoTarget = $env:CARGO_TARGET_DIR
+$releasePath = Join-Path $env:TOOLBOX_BUILD_ROOT 'release'
+$desktopExecutable = Join-Path $releasePath 'DeveloperToolbox.exe'
 
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:LOCALAPPDATA\pnpm\bin;$env:PATH"
-$env:CARGO_TARGET_DIR = $cargoTarget
 
 if (-not (Test-Path $cargoCommand)) {
   throw "Windows Cargo is missing. Run the Windows environment setup first."
@@ -34,12 +38,13 @@ if (-not (Test-Path $builtExecutable)) {
   throw "Expected executable was not found at $builtExecutable."
 }
 
+New-Item -ItemType Directory -Path $releasePath -Force | Out-Null
 Copy-Item -Path $builtExecutable -Destination $desktopExecutable -Force
 $agentRuntime = Join-Path $projectRoot "src-tauri\binaries\tools-desktop-agent"
 if (-not (Test-Path (Join-Path $agentRuntime "tools-desktop-agent.exe"))) {
   throw "The bundled Agent runtime was not produced."
 }
-$desktopAgentRuntime = Join-Path $desktopPath "tools-desktop-agent"
+$desktopAgentRuntime = Join-Path $releasePath "tools-desktop-agent"
 New-Item -ItemType Directory -Path $desktopAgentRuntime -Force | Out-Null
 Copy-Item -Path (Join-Path $agentRuntime "*") -Destination $desktopAgentRuntime -Recurse -Force
-Write-Host "Updated desktop executable: $desktopExecutable"
+Write-Host "Updated release executable: $desktopExecutable"

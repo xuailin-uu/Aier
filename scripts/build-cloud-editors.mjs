@@ -1,10 +1,10 @@
 // Verify lazy adapters even before a production route imports them.
 import { build } from "vite";
-import { mkdtemp, readdir, stat, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdir, stat, rm } from "node:fs/promises";
+import { createBuildTempDir } from "./build-storage.mjs";
 import { join } from "node:path";
 
-const outDir = await mkdtemp(join(tmpdir(), "cloud-editor-build-"));
+const outDir = await createBuildTempDir("cloud-editor-build-");
 try {
   await build({
     build: {

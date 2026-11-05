@@ -1,8 +1,8 @@
 // pnpm --package=playwright@1.62.1 dlx -c 'node scripts/verify-cloud-library.mjs [chromium executable]'
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { createBuildTempDir } from "./build-storage.mjs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createServer } from "vite";
@@ -10,7 +10,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const entry = (process.env.PATH ?? "").split(delimiter).map((directory) => join(directory, "..", "playwright", "index.mjs")).find(existsSync);
 if (!entry) throw new Error("Use the pinned pnpm dlx runner");
 const { chromium } = await import(pathToFileURL(entry).href);
-const cacheDir = await mkdtemp(join(tmpdir(), "cloud-library-probe-"));
+const cacheDir = await createBuildTempDir("cloud-library-probe-");
 const harness = `
 import React from 'react'; import {createRoot} from 'react-dom/client';
 import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
