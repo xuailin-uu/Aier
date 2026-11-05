@@ -54,6 +54,11 @@ function record(phase: UiPerformancePhase, route: string, durationMs: number, su
   samples.push(sample);
   if (queue.length === MAX_SAMPLES) queue.shift();
   queue.push(sample);
+  // Acceptance probes observe the actual paint callback in this WebView rather
+  // than adding their debugging transport/polling latency to page readiness.
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("toolbox-ui-performance-sample", { detail: { ...sample } }));
+  }
   void flush();
 }
 

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode, useRef, type MouseEvent } from "react";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Outlet, useLocation } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { useUiStore, type ThemePreference } from "../../stores/ui-store";
 import { createMcpMarketPreauthentication } from "../../features/ai-settings/preload";
@@ -9,6 +10,7 @@ import { WorkspaceTabs } from "./WorkspaceTabs";
 import { WorkspaceProtectionProvider, useWorkspaceProtection } from "./WorkspaceProtection";
 import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
 import { beginUiNavigation } from "../../lib/ui-performance";
+import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
 
 type ResolvedTheme = Exclude<ThemePreference, "system">;
 
@@ -52,14 +54,20 @@ export function AppShell(props: AppShellProps) {
 }
 function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
   const protection = useWorkspaceProtection();
+  const queryClient = useQueryClient();
   const approvedAnchor = useRef(false);
   function protectLink(event: MouseEvent<HTMLDivElement>) {
-    if (approvedAnchor.current || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href^="/"]') : null;
     const path = anchor?.getAttribute("href"); if (!anchor || !path) return;
     const splitPath = useWorkspaceTabsStore.getState().split?.path;
     const hidden = protection.paths().filter((guarded) => guarded !== path && (path.startsWith("/settings") || splitPath !== guarded));
-    if (!protection.wouldBlock(hidden, "navigate")) return;
+    if (approvedAnchor.current || !protection.wouldBlock(hidden, "navigate")) {
+      // Port data can otherwise start after the lazy page commits. Reuse the
+      // bounded prefetch on a direct click; other routes retain their loaders.
+      if (path === "/system/ports") void preloadWorkspaceRoute(path, queryClient);
+      return;
+    }
     event.preventDefault(); event.stopPropagation();
     void protection.request(hidden,() => { approvedAnchor.current = true; try { anchor.click(); } finally { approvedAnchor.current = false; } }, "navigate");
   }

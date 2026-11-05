@@ -21,6 +21,24 @@ async function paint() {
   }
 }
 describe("UI performance diagnostics", () => {
+  it("notifies paint observers synchronously without exposing mutable retained samples", async () => {
+    const m = await import("./ui-performance"); const client = new QueryClient();
+    cleanup = m.installUiPerformance(client, async () => undefined);
+    const observed: UiPerformanceSample[] = [];
+    const controller = new AbortController();
+    window.addEventListener("toolbox-ui-performance-sample", event => {
+      const sample = (event as CustomEvent<UiPerformanceSample>).detail;
+      observed.push({ ...sample });
+      sample.succeeded = false;
+    }, { signal: controller.signal });
+    try {
+      m.commitUiRoute("/workspace/empty");
+      expect(observed).toHaveLength(0);
+      await paint();
+      expect(observed).toEqual([expect.objectContaining({ phase: "startupPresented", succeeded: true })]);
+      expect(m.uiPerformanceSamples().at(-1)?.succeeded).toBe(true);
+    } finally { controller.abort(); client.clear(); }
+  });
   it("removes queries/fragments and accepts only known application routes", async () => {
     const m = await import("./ui-performance");
     expect(m.performanceRoute("/api?token=private#secret")).toBe("/api");

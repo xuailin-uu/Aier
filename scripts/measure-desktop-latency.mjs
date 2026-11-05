@@ -1,16 +1,21 @@
 import {spawn} from 'node:child_process';
 import {mkdirSync,writeFileSync,appendFileSync,statSync,createReadStream} from 'node:fs';
 import {join} from 'node:path';
+import {windowsBuildRoot} from './build-storage.mjs';
 // Windows-only acceptance harness. Build the isolated fixture as documented in
 // docs/启动加载与退出保护修复验证.md; never run against the normal app identifier.
 if (process.platform !== 'win32') throw Error('Use the configured Windows Node executable');
+const temporaryRoot = join(windowsBuildRoot, 'temp');
+mkdirSync(temporaryRoot, { recursive: true });
+process.env.TEMP = temporaryRoot;
+process.env.TMP = temporaryRoot;
 const label = process.argv[2]??'acceptance';
 if (!/^[a-z0-9-]{1,64}$/.test(label)) throw Error('Invalid measurement label');
 const webPort = 1421;
 const appName = 'startup-perf-after.exe';
 try { await fetch('http://127.0.0.1:19891/json/list', {signal:AbortSignal.timeout(500)}); throw Error('Debug port is occupied'); }
 catch (error) { if(error.message==='Debug port is occupied') throw error; }
-const executable=join(process.env.LOCALAPPDATA,'DeveloperToolbox',appName);
+const executable=join(windowsBuildRoot,appName);
 if (statSync(executable).size > 256*1024*1024) throw Error('Fixture exceeds the 256 MiB inspection budget');
 const marker=Buffer.from('com.toolsdesktop.startup-perf-acceptance');
 let confirmed = false;
@@ -21,9 +26,9 @@ for await (const chunk of createReadStream(executable,{highWaterMark:1024*1024})
  suffix=block.subarray(Math.max(0,block.length-marker.length));
 }
 if(!confirmed) throw Error('Refusing to launch an executable without the isolated fixture identifier');
-const root=join(process.env.LOCALAPPDATA,'DeveloperToolbox','startup-perf-'+label+'-'+Date.now());
+const root=join(windowsBuildRoot,'startup-perf-'+label+'-'+Date.now());
 mkdirSync(root, { recursive: true });
-const exe=join(process.env.LOCALAPPDATA,'DeveloperToolbox',appName);
+const exe=executable;
 const processStart=performance.now();
 const child=spawn(exe,[],{env:{...process.env,WEBVIEW2_USER_DATA_FOLDER:join(root,'webview'),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=19891 '+(process.env.TOOLBOX_PERF_PROXY_ARGUMENTS??'')},stdio:['ignore','pipe','pipe']});
 const out = [];
@@ -54,17 +59,35 @@ try {
 
  await wait(`!!document.querySelector('.app-shell')`,45000);
  results.processToShellMs=Math.round(performance.now()-processStart);
+ // Record shell visibility first; waiting for the paint sample must not shift its timestamp.
+ await wait(`window.__toolboxUiPerformanceSamples?.().some(sample => sample.phase === 'startupPresented')`,17000);
  results.initial=await ev(`({visibility:document.visibilityState,focus:document.hasFocus(),metrics:window.__toolboxUiPerformanceSamples?.(),navigation:performance.getEntriesByType('navigation').map(x=>({responseStart:x.responseStart,responseEnd:x.responseEnd,domInteractive:x.domInteractive,load:x.loadEventEnd})),paint:performance.getEntriesByType('paint').map(x=>({name:x.name,ms:x.startTime})),resources:performance.getEntriesByType('resource').reduce((o,x)=>({count:o.count+1,bytes:o.bytes+x.transferSize}),{count:0,bytes:0})})`);
  console.log(JSON.stringify({stage:'startup',label,processToShellMs:results.processToShellMs,initial:results.initial}));
  await ev(`document.querySelector('button[aria-label="展开功能区"]')?.click()`);await sleep(50);
  for(const [path,expectedLabel] of (label.includes('startup-only')?[]:label.includes('ports-first')?[['/system/ports','端口与进程']]:[['/api','接口'],['/database','数据库'],['/ai/chat','AI 对话'],['/ai/knowledge','知识库'],['/ai/prompt','提示词'],['/files/drafts','云文档'],['/files/explorer','文件管理'],['/terminal/local','终端'],['/system/ports','端口与进程'],['/system/environment','环境变量'],['/system/network','网络']])){
   const start=performance.now();
-  await ev(`(()=>{const a=document.querySelector('a[href="${path}"]');if(!a)throw Error('missing nav ${path}');window.__profileClick=performance.now();a.click();})()`);
+  await ev(`(()=>{
+   const a=document.querySelector('a[href="${path}"]');if(!a)throw Error('missing nav ${path}');
+   window.__profileProbeCleanup?.();window.__profileVisibleMs=null;
+   let ready=false,frame;const observer=new MutationObserver(()=>{if(ready){if(frame)cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>{frame=requestAnimationFrame(check);});}});
+   const cleanup=()=>{observer.disconnect();window.removeEventListener('toolbox-ui-performance-sample',sample);clearTimeout(timeout);if(frame)cancelAnimationFrame(frame);delete window.__profileProbeCleanup;};
+   const check=()=>{
+    const e=document.getElementById('workspace-content');
+    if(ready&&e&&e.getAttribute('aria-label')===${JSON.stringify(expectedLabel)}&&e.getBoundingClientRect().width>0&&e.children.length>0&&!e.querySelector('.route-loading,.terminal-loading,.ant-skeleton-active,[aria-busy="true"]')){
+     window.__profileVisibleMs=performance.now()-window.__profileClick;cleanup();
+    }
+   };
+   const sample=event=>{if(event.detail.route!==${JSON.stringify(path)})return;if(event.detail.phase==='routeReady'){ready=true;check();}else if(event.detail.phase==='routeTimeout')cleanup();};
+   const timeout=setTimeout(cleanup,17000);window.__profileProbeCleanup=cleanup;
+   window.addEventListener('toolbox-ui-performance-sample',sample);observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['class','aria-busy','aria-label','hidden']});
+   window.__profileClick=performance.now();a.click();
+  })()`);
   try {await wait(`(()=>{const e=document.getElementById('workspace-content');return e&&e.getAttribute('aria-label')===${JSON.stringify(expectedLabel)}&&e.getBoundingClientRect().width>0&&!e.querySelector('.route-loading')&&e.children.length>0})()`,120000);
    results.measurements.push(await ev(`({path:${JSON.stringify(path)},commitMs:Math.round(performance.now()-window.__profileClick),metrics:window.__toolboxUiPerformanceSamples?.().filter(s=>s.route===${JSON.stringify(path)}),className:document.getElementById('workspace-content')?.firstElementChild?.className,loading:[...document.querySelectorAll('#workspace-content .ant-skeleton-active,#workspace-content [role=status]')].slice(0,8).map(x=>x.getAttribute('role')??'skeleton')})`));
    try {await wait(`window.__toolboxUiPerformanceSamples?.().some(s=>s.route===${JSON.stringify(path)}&&(s.phase==='routeReady'||s.phase==='routeTimeout'))`,17000);} catch{};results.measurements[results.measurements.length-1].finalMetrics=await ev(`window.__toolboxUiPerformanceSamples?.().filter(s=>s.route===${JSON.stringify(path)})`);
    await wait(`!document.querySelector('#workspace-content .route-loading, #workspace-content .terminal-loading, #workspace-content .ant-skeleton-active, #workspace-content [aria-busy="true"]')`,17000);
-   Object.assign(results.measurements[results.measurements.length-1], await ev(`({visibleReadyMs:Math.round(performance.now()-window.__profileClick),finalClassName:document.getElementById('workspace-content')?.firstElementChild?.className})`));
+   await wait(`Number.isFinite(window.__profileVisibleMs)`,17000);
+   Object.assign(results.measurements[results.measurements.length-1], await ev(`({visibleReadyMs:window.__profileVisibleMs,debuggerObservedReadyMs:performance.now()-window.__profileClick,finalClassName:document.getElementById('workspace-content')?.firstElementChild?.className})`));
    console.log(JSON.stringify({stage:'route',label,...results.measurements[results.measurements.length-1]}));await sleep(50);
   } catch(e){results.measurements.push({path,error:e.message,elapsedMs:performance.now()-start});break;}
  }
@@ -73,6 +96,7 @@ try {
   && results.measurements.every(measurement => measurement.visibleReadyMs <= 500 && measurement.finalMetrics?.some(sample => sample.phase === 'routeReady' && sample.succeeded && sample.durationMs <= 500));
  console.log(JSON.stringify(results));
 } finally{
+ if(ws?.readyState===1&&!exited){try{await ev(`window.__profileProbeCleanup?.()`);}catch{}}
  // Request the same native CloseRequested path as the window's close button.
  // This exercises the frontend's existing guard instead of registering a new token.
  if (!exited) {
