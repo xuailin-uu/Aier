@@ -110,3 +110,16 @@
 }
 
 .text-code-editor .cm-external-search-match { background: var(--selection); color: inherit; }
+
+/* CodeMirror injects theme gradients at runtime; own every button state here. */
+.text-code-editor .cm-search .cm-button {
+  color: var(--foreground);
+  background: var(--editor-search-button-background);
+  background-image: none;
+  border-color: var(--border);
+  box-shadow: none;
+}
+.text-code-editor .cm-search .cm-button:hover:enabled { background: var(--editor-search-button-hover); }
+.text-code-editor .cm-search .cm-button:active:enabled { background: var(--editor-search-button-active); }
+.text-code-editor .cm-search .cm-button:focus-visible { background: var(--editor-search-button-hover); outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }
+.text-code-editor .cm-search .cm-button:disabled { background: var(--editor-search-button-background); opacity: var(--control-disabled-opacity); cursor: default; }

@@ -16,12 +16,12 @@ import type {
 } from "../../lib/ipc/bindings";
 import { commands } from "../../lib/ipc/bindings";
 import { FileManagerIcon } from "./FileManagerIcon";
+import { FileContentPreview } from "../../components/editors";
 import { FileTextEditor } from "./FileTextEditor";
 import { fileCommandData, fileErrorMessage } from "./ipc";
 import {
   formatFileSize,
   formatModifiedAt,
-  sandboxedHtmlDocument,
 } from "./model";
 
 export function FilePreviewPane({
@@ -121,24 +121,8 @@ function PreviewBody({
   switch (preview.kind) {
     case "text":
       return <FileTextEditor entry={entry} onSaved={onEntrySaved} />;
-    case "webpage":
-      return (
-        <iframe
-          className="file-preview-webpage"
-          srcDoc={sandboxedHtmlDocument(preview.text ?? "")}
-          sandbox=""
-          referrerPolicy="no-referrer"
-          title={`${entry.name} 网页预览`}
-        />
-      );
-    case "image":
-      return <img className="file-preview-image" src={preview.dataUrl ?? ""} alt={entry.name} />;
-    case "pdf":
-      return <iframe className="file-preview-pdf" src={preview.dataUrl ?? ""} title={`${entry.name} PDF 预览`} />;
-    case "audio":
-      return <audio className="file-preview-media" src={preview.dataUrl ?? ""} controls preload="metadata" />;
-    case "video":
-      return <video className="file-preview-video" src={preview.dataUrl ?? ""} controls preload="metadata" />;
+    case "webpage": case "image": case "pdf": case "audio": case "video":
+      return <FileContentPreview kind={preview.kind} name={entry.name} text={preview.text ?? ""} dataUrl={preview.dataUrl ?? ""} className={`file-preview-${preview.kind === "audio" ? "media" : preview.kind}`} />;
     case "directory":
     case "unsupported":
       return (

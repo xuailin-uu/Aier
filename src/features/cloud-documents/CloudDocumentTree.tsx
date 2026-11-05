@@ -7,9 +7,11 @@ import { CloudDocumentIcon, documentDisplayName } from "./presentation";
 import { selectionState, type TreeSelection } from "./tree-selection";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, ContextMenu, ContextMenuContent, ContextMenuTrigger, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../../components/ui";
 import type { CloudDocumentMeta, CloudDocumentPage } from "../../lib/ipc/bindings";
+import { CLOUD_LIST_ROW_GAP, CLOUD_LIST_ROW_HEIGHT, useCloudListViewport, type useCloudDocumentList } from "./use-cloud-document-list";
 
 type Props = {
   page: CloudDocumentPage;
+  query: ReturnType<typeof useCloudDocumentList>;
   batch: boolean;
   selection: TreeSelection;
   onSelect: (meta: CloudDocumentMeta) => void;
@@ -26,22 +28,27 @@ type Props = {
   folderActions: (meta: CloudDocumentMeta) => ReactNode;
 };
 
-/** Only the current metadata page is retained; offscreen rows have no editor instances. */
-export function CloudDocumentTree({ page, expanded, flat, activeId, busy, revealId, onToggle, onTogglePin, onOpen, onReveal, actions, folderActions, batch, selection, onSelect }: Props) {
+/** Metadata has a native-catalog bound; offscreen rows have no editor instances. */
+export function CloudDocumentTree({ page, query, expanded, flat, activeId, busy, revealId, onToggle, onTogglePin, onOpen, onReveal, actions, folderActions, batch, selection, onSelect }: Props) {
   const scroll = useRef<HTMLDivElement>(null);
   const rootDrop = useDroppable({ id: "cloud-root-tree", data: { parentId: null }, disabled: busy });
   const [focused, setFocused] = useState<string | null>(null);
   const rows = page.entries;
   const focusIndex = Math.max(0, rows.findIndex(meta => meta.id === focused));
   const virtual = useVirtualizer({
-    count: rows.length, getScrollElement: () => scroll.current, estimateSize: () => 36, overscan: 6,
+    count: rows.length, getScrollElement: () => scroll.current, estimateSize: () => CLOUD_LIST_ROW_HEIGHT, gap: CLOUD_LIST_ROW_GAP, overscan: 6,
     getItemKey: index => rows[index]!.id,
     rangeExtractor: range => [...new Set([...defaultRangeExtractor(range), focusIndex])].sort((a, b) => a - b),
   });
+  useCloudListViewport(query, scroll, virtual.getVirtualItems().at(-1)?.index, CLOUD_LIST_ROW_HEIGHT + CLOUD_LIST_ROW_GAP);
+  const revealed = useRef<string | null>(null);
+  useLayoutEffect(() => { revealed.current = null; }, [query.scopeKey]);
   useLayoutEffect(() => {
+    if (!revealId) { revealed.current = null; return; }
+    if (query.isPlaceholderData || revealed.current === revealId) return;
     const index = rows.findIndex(meta => meta.id === revealId);
-    if (index >= 0) { setFocused(revealId); virtual.scrollToIndex(index); }
-  }, [revealId, rows, virtual]);
+    if (index >= 0) { revealed.current = revealId; setFocused(revealId); virtual.scrollToIndex(index); }
+  }, [revealId, rows, virtual, query.isPlaceholderData, query.scopeKey]);
   const focus = (index: number) => {
     const next = Math.max(0, Math.min(rows.length - 1, index));
     setFocused(rows[next]?.id ?? null); virtual.scrollToIndex(next);
@@ -102,10 +109,10 @@ function CloudTreeRow({ meta, depth, ancestors, path, style, focused, onFocus, o
         {meta.kind === "folder" && !flat && hasChildren ? (expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />) : <span className="cloud-documents__tree-indent" aria-hidden="true" />}<CloudDocumentIcon kind={meta.kind} name={meta.name} folderColor={meta.folderColor} />
         <span className="cloud-documents__row-label">{documentDisplayName(meta)}</span>
       </SidebarMenuButton>
-    </ContextMenuTrigger><ContextMenuContent>{actions}</ContextMenuContent></ContextMenu>
+    </ContextMenuTrigger><ContextMenuContent className="cloud-documents__scroll-surface">{actions}</ContextMenuContent></ContextMenu>
     {meta.pinned && <button className="cloud-documents__pin-button" aria-label={`取消置顶 ${meta.name}`} title="取消置顶" disabled={busy} onClick={onTogglePin}><Pin size={13} /></button>}
     <div className="cloud-documents__row-actions">{folderActions}
-      <DropdownMenu><DropdownMenuTrigger asChild><button className="icon-button" aria-label={`${meta.name} 更多`} title="更多" disabled={busy}><MoreHorizontal size={16} /></button></DropdownMenuTrigger><DropdownMenuContent align="end">{moreActions}</DropdownMenuContent></DropdownMenu>
+      <DropdownMenu><DropdownMenuTrigger asChild><button className="icon-button" aria-label={`${meta.name} 更多`} title="更多" disabled={busy}><MoreHorizontal size={16} /></button></DropdownMenuTrigger><DropdownMenuContent className="cloud-documents__scroll-surface" align="end">{moreActions}</DropdownMenuContent></DropdownMenu>
     </div>
   </SidebarMenuItem>;
 }

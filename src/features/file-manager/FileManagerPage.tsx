@@ -12,7 +12,6 @@ import { Channel } from "@tauri-apps/api/core";
 import {
   ChevronLeft,
   ChevronDown,
-  ChevronRight,
   CircleAlert,
   Filter,
   FolderSearch2,
@@ -27,6 +26,8 @@ import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 
 import {
+  PathBreadcrumbs,
+  PathBreadcrumb,
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
@@ -647,10 +648,9 @@ export function FileManagerPage() {
         <button className="icon-button" type="button" aria-label="上一级目录" disabled={!leftQuery.data?.parent} onClick={goToParent}>
           <ChevronLeft size={16} />
         </button>
-        <nav className="file-path-breadcrumbs" aria-label="当前目录路径">
+        <PathBreadcrumbs className="file-path-breadcrumbs" aria-label="当前目录路径">
           {pathBreadcrumbs(leftLocation?.displayPath ?? selectedDrive?.label ?? "").map((breadcrumb, index, breadcrumbs) => (
-            <span className="file-path-breadcrumb" key={breadcrumb.path}>
-              {index > 0 && <ChevronRight size={13} aria-hidden="true" />}
+            <PathBreadcrumb className="file-path-breadcrumb" key={breadcrumb.path} separator={index > 0}>
               {index === 0 && selectedDriveId ? (
                 <Select
                   value={selectedDriveId}
@@ -684,9 +684,9 @@ export function FileManagerPage() {
                   onClick={() => void navigateToPath(breadcrumb.path)}
                 >{breadcrumb.label}</button>
               )}
-            </span>
+            </PathBreadcrumb>
           ))}
-        </nav>
+        </PathBreadcrumbs>
       </section>
 
       {!searchDraft.trim() && scopeQuery.isError ? (

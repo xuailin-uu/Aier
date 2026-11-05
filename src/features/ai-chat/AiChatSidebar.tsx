@@ -813,7 +813,7 @@ export function AiChatSidebar({
               closeSearch();
             }}
           >
-            <Search size={14} aria-hidden="true" />
+            <Search size={16} aria-hidden="true" />
             <input ref={searchInputRef} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索会话" aria-label="搜索会话标题、分组、模型和消息正文" tabIndex={searchOpen ? undefined : -1} />
             <button type="button" onClick={closeSearch} aria-label="关闭会话搜索" title="关闭会话搜索" tabIndex={searchOpen ? undefined : -1}><X size={13} /></button>
             {backendSearch.isFetching && <LoaderCircle className="is-spinning" size={13} aria-label="正在搜索消息正文" />}

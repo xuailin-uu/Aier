@@ -1,9 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
-import { CloudDocumentIcon, documentDisplayName, documentSize, documentDate } from "./presentation";
+import { CloudDocumentIcon, documentDisplayName, documentSize, documentDate, documentFileType } from "./presentation";
 
 describe("cloud document presentation", () => {
+  it.each(["report.CSV", "book.xlsx", "legacy.XLS", "macro.xlsm", "binary.xlsb", "open.ods", "table.tsv"])("classifies %s as a spreadsheet independently of storage kind", name => {
+    expect(documentFileType({ kind: "binary", name })).toBe("sheet");
+    expect(documentFileType({ kind: "text", name })).toBe("sheet");
+  });
+  it.each(["photo.PNG", "photo.jpeg", "photo.webp", "drawing.svg", "photo.avif", "photo.heic"])("classifies %s as an image", name => {
+    expect(documentFileType({ kind: "binary", name })).toBe("image");
+  });
+  it("reserves the text-file label for TXT and preserves folder identity", () => {
+    expect(documentFileType({ kind: "text", name: "note.TXT" })).toBe("text");
+    expect(documentFileType({ kind: "text", name: "app.json" })).toBe("other");
+    expect(documentFileType({ kind: "text", name: "index.HTML" })).toBe("webpage");
+    expect(documentFileType({ kind: "folder", name: "folder.csv" })).toBe("folder");
+  });
   it.each(["note.md", "note.univer.json", "note.drawnix", "note.drwanix", "note.MD", "note.univer-docs.json", "note.univer-slides.json"])("hides supported extension in %s", name => {
     expect(documentDisplayName({ name, kind: "text" })).toBe("note");
   });

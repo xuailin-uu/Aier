@@ -1,7 +1,10 @@
 .api-collections.collection-environments { height: 100%; }
-.collection-environments .environment-sidebar { width: var(--feature-list-width); flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); background: var(--split-pane-sidebar-background); }
-.collection-environments .collection-sidebar-tools { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); }
-.collection-environments .search-field { min-width: 0; flex: 1; }
+.collection-environments .environment-layout { flex: 1; min-width: 0; min-height: 0; }
+.collection-environments .environment-sidebar { height: 100%; display: flex; flex-direction: column; min-height: 0; background: var(--split-pane-sidebar-background); }
+.collection-environments .environment-sidebar[data-collapsed=true] .collection-sidebar-tools { display: flex; justify-content: center; padding-inline: 0; }
+.collection-environments .collection-sidebar-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1); padding: var(--space-2); }
+.collection-environments .collection-sidebar-tools > .icon-button:last-child { grid-column: 2; grid-row: 1; }
+.collection-environments .search-field { grid-column: 1 / -1; grid-row: 2; min-width: 0; width: 100%; background: var(--split-pane-content-background); }
 .collection-environments .search-field input { min-width: 0; width: 100%; }
 .collection-environments .environment-list { flex: 1; min-height: 0; overflow: auto; padding-inline: var(--space-2); }
 .collection-environments .environment-list-item { display: flex; align-items: center; gap: var(--space-2); width: 100%; padding-inline: var(--space-2); border: 0; border-left: var(--space-1) solid var(--environment-highlight, transparent); border-radius: var(--radius-sm); text-align: left; color: var(--foreground); background: transparent; font-size: var(--text-sm); cursor: pointer; }
@@ -9,11 +12,13 @@
 .collection-environments .environment-list-item:hover:enabled { background: var(--split-pane-item-hover); }
 .collection-environments .environment-list-item:active:enabled { background: var(--split-pane-button-hover); }
 .collection-environments .environment-list-item[data-selected=true], .collection-environments .environment-list-item[data-selected=true]:is(:hover,:active) { background: var(--split-pane-item-selected); }
-.collection-environments .environment-detail { flex: 1; min-width: 0; overflow: auto; padding: var(--space-4); }
+.collection-environments .environment-list[hidden] { display: none; }
+.collection-environments .environment-detail { height: 100%; min-width: 0; overflow: auto; padding: var(--space-4); }
+.collection-environments .environment-detail .collection-grid-scroll table { min-width: var(--collection-environment-table-min-width); }
 .collection-environments .environment-detail fieldset { border: 0; min-width: 0; margin: 0; padding: 0; }
 .collection-environments .environment-detail-tools { display: flex; gap: var(--space-2); align-items: center; min-height: var(--control-height); font-size: var(--text-sm); }
 .collection-environments .environment-detail-tools .el-button > span { display: inline-flex; align-items: center; gap: var(--space-2); }
-.collection-environments .environment-detail-tools .el-button { height: var(--control-height-sm); border: 0; border-radius: var(--radius-sm); padding-inline: var(--space-3); background: var(--settings-primary); color: var(--settings-primary-foreground); }
+.collection-environments .environment-detail-tools .el-button { height: var(--control-height-sm); border: 0; border-radius: var(--radius-sm); padding-inline: var(--space-3); background: var(--settings-primary); color: var(--settings-primary-foreground); font-size: var(--api-ui-font-size); }
 .collection-environments .environment-detail-tools .el-button:hover:enabled { background: var(--settings-primary-hover); }
 .collection-environments .environment-detail-tools .el-button:active:enabled { filter: brightness(.9); }
 .environment-color-dot { width: var(--space-3); height: var(--space-3); border-radius: var(--radius-full); background: var(--environment-highlight, var(--muted)); }
@@ -31,11 +36,11 @@
 .api-collections .collection-grid-value > .collection-variable-input { flex: 1; }
 .api-collections .collection-grid-scroll .collection-variable-input { height: calc(var(--collection-grid-row-height) - 2px); border-color: transparent; border-radius: 0; background: transparent; }
 .api-collections .collection-grid-scroll .collection-variable-input:focus-within { border-color: var(--ring); }
-.text-code-editor--single-line .cm-editor { height: 100%; background: transparent; font-size: var(--text-sm); }
-.text-code-editor--single-line .cm-scroller { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; align-items: center; }
-.text-code-editor--single-line .cm-content { padding: 0; }
-.text-code-editor--single-line .cm-line { padding-inline: var(--space-2); }
-.text-code-editor--single-line .cm-activeLine { background: transparent; }
+.collection-variable-input .text-code-editor--single-line .cm-editor { height: 100%; background: transparent; font-size: var(--text-sm); }
+.collection-variable-input .text-code-editor--single-line .cm-scroller { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; align-items: center; }
+.collection-variable-input .text-code-editor--single-line .cm-content { display: flex; flex-direction: column; justify-content: center; padding: 0; }
+.collection-variable-input .text-code-editor--single-line .cm-line { padding-inline: var(--space-2); }
+.collection-variable-input .text-code-editor--single-line .cm-activeLine { background: transparent; }
 .collection-variable-details { display: grid; gap: var(--space-2); padding: var(--space-3); font-size: var(--text-sm); color: var(--menu-foreground); overflow-wrap: anywhere; max-height: var(--collection-grid-max-height); overflow: auto; }
 .collection-variable-details code { white-space: pre-wrap; color: var(--menu-foreground); }
 .collection-variable-details p { margin: 0; color: var(--menu-muted-foreground); }

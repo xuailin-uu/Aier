@@ -1,5 +1,5 @@
-.api-capture .capture-history-switch { align-self: flex-start; flex-shrink: 0; gap: 0; padding: 0; background: transparent; }
-.api-capture .capture-history-switch button { min-height: var(--control-height-sm); padding: 0 var(--space-2); font-size: var(--text-xs); }
+.api-capture .capture-history-switch { align-self: flex-start; flex-shrink: 0; gap: var(--space-1); padding: 0; background: transparent; }
+.api-capture .capture-history-switch button { height: var(--control-height-sm); min-height: var(--control-height-sm); padding: 0 var(--space-2); font-size: var(--api-ui-font-size); font-weight: var(--weight-medium); border-radius: var(--radius-sm); }
 .api-capture .capture-history-switch button:hover:not(:disabled), .api-capture .capture-history-switch button:active:not(:disabled) { background: var(--split-pane-item-hover); }
 .api-capture .capture-history-switch button:focus-visible { outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }
 .api-capture .capture-history-switch button[data-state=on], .api-capture .capture-history-switch button[data-state=on]:hover { background: var(--split-pane-item-selected); color: var(--foreground); }
@@ -7,8 +7,11 @@
 .api-capture .capture-history-sidebar[hidden] { display: none; }
 .api-history-sidebar { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; padding-top: var(--space-2); }
 .api-history-tools { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-1) 0; min-height: var(--control-height-sm); font-size: var(--text-xs); }
-.api-history-tools .button { display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--control-height-sm); padding: var(--space-1) var(--space-2); font-size: var(--text-xs); }
+.api-history-tools .button { display: inline-flex; align-items: center; gap: var(--space-1); height: var(--control-height-sm); min-height: var(--control-height-sm); padding: var(--space-1) var(--space-2); font-size: var(--api-ui-font-size); }
 .api-history-tools .icon-button { width: var(--control-height-sm); height: var(--control-height-sm); }
+.api-history-tools .button--secondary { background: transparent; }
+.api-history-tools .button--secondary:hover:enabled { background: var(--split-pane-button-hover); }
+.api-history-tools .button[aria-pressed=true], .api-history-tools .button[aria-pressed=true]:is(:hover, :active):enabled { background: var(--split-pane-item-selected); }
 .api-history-spacer { flex: 1; }
 .api-history-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
 .api-history-virtual { position: relative; width: 100%; }
@@ -45,7 +48,7 @@
 .capture-history-settings .capture-settings__hint { color: var(--muted-foreground); font-size: var(--text-sm); }
 
 .capture-history-settings .field-label { margin-top: 0; min-width: 0; }
-.capture-history-settings .field-label input:focus-visible { outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }
+.capture-history-settings .field-label input:focus-visible { border-color: var(--ring); outline: 0; box-shadow: none; }
 
 .api-history-workspace .collection-tab-list { min-height: var(--api-history-tab-height); }
 .api-history-workspace .collection-tab > [role=tab] { height: var(--api-history-tab-height); align-items: center; }
@@ -57,7 +60,7 @@
 .api-history-workspace .collection-history-http .collection-request-address { display: flex; flex-wrap: nowrap; }
 .api-history-workspace .api-history-url { flex: 1; min-width: 0; }
 .api-history-workspace .api-history-url input { width: 100%; height: var(--control-height); padding: 0 var(--space-2); border: 1px solid var(--input); border-radius: var(--radius-sm); background: var(--split-pane-content-background); color: var(--foreground); font: inherit; }
-.api-history-workspace .api-history-url input:focus-visible { outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }
+.api-history-workspace .api-history-url input:focus-visible { border-color: var(--ring); outline: 0; box-shadow: none; }
 .api-history-workspace .collection-history-http-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
 .api-history-workspace .collection-history-http-pane .collection-config-tabbar { padding-inline: var(--space-2); flex-shrink: 0; }
 .api-history-workspace .api-history-search { width: min(100%, var(--api-history-search-width)); min-width: 0; }

@@ -3097,6 +3097,11 @@ a:focus-visible {
   font: inherit;
 }
 
+.search-field input::placeholder {
+  color: var(--input-placeholder-foreground);
+  opacity: 1;
+}
+
 .settings-filters > [data-slot="select-trigger"] {
   min-width: 9rem;
   background: var(--card);
@@ -5121,6 +5126,8 @@ a:focus-visible {
 .ai-chat-sidebar__search-row > .ai-chat-sidebar__search-trigger,.ai-chat-sidebar__search-row > .ai-chat-search { grid-area:1/1; width:100%; transition:opacity var(--duration-normal) var(--ease-standard),visibility 0s linear var(--duration-normal); }
 .ai-chat-sidebar__search-trigger { opacity:1; visibility:visible; transition-delay:0s,0s; }
 .ai-chat-search { margin:0; background:var(--background); opacity:0; visibility:hidden; pointer-events:none; }
+.ai-chat-sidebar .ai-chat-search { font-size:var(--ai-chat-search-font-size); }
+.ai-chat-sidebar .ai-chat-search > svg { flex:0 0 auto; width:var(--ai-chat-search-icon-size); height:var(--ai-chat-search-icon-size); }
 .ai-chat-sidebar__search-row.is-open .ai-chat-sidebar__search-trigger { opacity:0; visibility:hidden; pointer-events:none; transition-delay:0s,var(--duration-normal); }
 .ai-chat-sidebar__search-row.is-open .ai-chat-search { opacity:1; visibility:visible; pointer-events:auto; transition-delay:0s,0s; }
 .ai-chat-search > button { display:grid; flex:0 0 auto; place-items:center; padding:0; border:0; color:var(--muted-foreground); background:transparent; cursor:pointer; }

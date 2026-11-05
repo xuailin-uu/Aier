@@ -100,13 +100,13 @@ export function ApiHistoryWorkspace({ kind, sidebarSlot, active, onKindChange }:
   return <div className="api-history-workspace api-collections" hidden={!active}>
     {sidebarSlot && createPortal(sidebar, sidebarSlot)}
     <Tabs.Root className="collection-tabs" value={workspace.selected} onValueChange={selectTab}>
-      <Tabs.List className="collection-tab-list" aria-label="历史工作标签页">{workspace.tabs.map(tab => <div className="collection-tab" data-selected={workspace.selected === tab.key} key={tab.key}>
+      <Tabs.List className="collection-tab-list" hidden={!workspace.tabs.length} aria-label="历史工作标签页">{workspace.tabs.map(tab => <div className="collection-tab" data-selected={workspace.selected === tab.key} key={tab.key}>
         <Tabs.Trigger value={tab.key} title={tab.kind === "debug" ? title(tab) : tab.value.url} aria-label={`${tab.kind === "debug" ? "调试" : "接口"}历史 ${title(tab)}`}>{tab.kind === "debug" ? <Activity size={14} /> : <Globe size={14} />}<span>{title(tab)}</span></Tabs.Trigger>
         <button type="button" className="icon-button" aria-label={`关闭历史 ${title(tab)}`} onClick={() => dispatch({ type: "close", keys: [tab.key] })}><X size={13} /></button>
       </div>)}</Tabs.List>
       {selected ? <Tabs.Content className="api-history-content" value={selected.key} key={selected.key} aria-label={selected.kind === "debug" ? "调试历史工作区" : "接口历史工作区"}>
         {active && (selected.kind === "debug" ? <CaptureSessionDetail id={selected.value.id} /> : <Suspense fallback={<div className="capture-empty">正在加载历史接口…</div>}><CollectionHistoryDetail collectionId={selected.value.collectionId} id={selected.value.entry.id} layout="workspace" /></Suspense>)}
-      </Tabs.Content> : <div className="capture-empty">选择一条历史记录，在标签页中查看调试或接口数据</div>}
+      </Tabs.Content> : <div className="capture-empty">{kind === "debug" ? <Activity size={24} aria-hidden="true" /> : <Globe size={24} aria-hidden="true" />}<strong>尚未选择历史记录</strong><p>选择一条历史记录，在标签页中查看调试或接口数据</p></div>}
     </Tabs.Root>
     <TextEntryDialog open={!!renaming} title="重命名调试历史" label="名称" initialValue={renaming?.name ?? ""} maxLength={120} confirmLabel="保存" pending={pending} onOpenChange={open => { if (!open) setRenaming(null); }} onConfirm={name => void rename(name)} />
     <ConfirmDialog open={!!deleting.length} title="删除历史记录" description={`确定删除 ${deleting.length} 条历史记录？删除后无法恢复。`} confirmLabel="删除" confirmVariant="destructive" pending={pending} onOpenChange={open => { if (!open) setDeleting([]); }} onConfirm={remove} />
@@ -122,7 +122,7 @@ function CaptureSessionDetail({ id }: { id: string }) {
   const selectedRecord = records.find(record => record.summary.id === selected);
   const rows = useMemo(() => filterCaptures(session.data?.records.map(record => record.summary) ?? [], { ...initialFilters, search }), [session.data, search]);
   const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current, estimateSize: () => 32, overscan: 10, getItemKey: index => rows[index]!.id });
-  return <><div className="api-history-detail-heading"><label className="search-field api-history-search"><Search size={14} /><input type="search" aria-label="搜索历史捕获请求" placeholder="搜索 URL、方法、状态码或应用…" value={search} onChange={event => setSearch(event.target.value)} /></label><span>{rows.length} / {records.length} 条请求</span></div>
+  return <><div className="api-history-detail-heading"><label className="search-field api-history-search"><Search size={16} aria-hidden="true" /><input type="search" aria-label="搜索历史捕获请求" placeholder="搜索 URL、方法、状态码或应用…" value={search} onChange={event => setSearch(event.target.value)} /></label><span>{rows.length} / {records.length} 条请求</span></div>
     {session.error ? <div className="capture-empty" role="alert">{captureError(session.error)}</div> : <div className="capture-results" ref={setContainer}><div className="capture-table-scroll" ref={scroll}>
       <Table className="capture-table api-history-capture-table" aria-label="历史调试请求列表" aria-rowcount={rows.length + 1}><colgroup><col style={{ width: 26 }} />{captureColumns.map(column => <col key={column.key} style={{ width: column.width }} />)}</colgroup><TableHeader><TableRow><TableHead aria-label="状态" />{captureColumns.map(column => <TableHead key={column.key}>{column.label}</TableHead>)}</TableRow></TableHeader><TableBody>
         {!!virtual.getVirtualItems().length && <TableRow aria-hidden="true"><TableCell colSpan={captureColumns.length + 1} style={{ height: virtual.getVirtualItems()[0]!.start, padding: 0, border: 0 }} /></TableRow>}

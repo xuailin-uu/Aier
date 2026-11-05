@@ -1,12 +1,30 @@
 import { read, write, utils, SSF, type CellObject, type WorkBook, type WorkSheet } from "xlsx";
 import type { ICellData, IWorkbookData, IStyleData } from "@univerjs/presets";
 import type { CloudSpreadsheetFormat } from "../../lib/ipc/bindings";
+import { isSpreadsheetName } from "./spreadsheet-formats";
 
 export const spreadsheetLimits = { bytes: 10 * 1024 * 1024, sheets: 10, rows: 10_000, columns: 100, cells: 100_000 } as const;
 const errors: Record<number, string> = { 0: "#NULL!", 7: "#DIV/0!", 15: "#VALUE!", 23: "#REF!", 29: "#NAME?", 36: "#NUM!", 42: "#N/A", 43: "#GETTING_DATA" };
 const errorCodes = Object.fromEntries(Object.entries(errors).map(([key, value]) => [value, Number(key)]));
 function checkSize(bytes: Uint8Array) {
   if (bytes.length > spreadsheetLimits.bytes) throw new Error("表格文件不能超过 10 MiB");
+}
+function checkZipBudget(bytes: Uint8Array) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let end = bytes.length - 22;
+  while (end >= Math.max(0, bytes.length - 65_557) && view.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0 || end < bytes.length - 65_557 || end + 22 + view.getUint16(end + 20, true) !== bytes.length) throw new Error("表格压缩目录无效");
+  const count = view.getUint16(end + 10, true), size = view.getUint32(end + 12, true);
+  let position = view.getUint32(end + 16, true), unpacked = 0;
+  const start = position;
+  if (view.getUint16(end + 4, true) || view.getUint16(end + 6, true) || count > 2048 || position + size > end) throw new Error("表格压缩目录超过限制");
+  for (let index = 0; index < count; index++) {
+    if (position + 46 > end || view.getUint32(position, true) !== 0x02014b50) throw new Error("表格压缩目录无效");
+    unpacked += view.getUint32(position + 24, true);
+    position += 46 + view.getUint16(position + 28, true) + view.getUint16(position + 30, true) + view.getUint16(position + 32, true);
+    if (unpacked > 32 * 1024 * 1024 || position > end) throw new Error("表格解压内容不能超过 32 MiB");
+  }
+  if (position !== start + size) throw new Error("表格压缩目录无效");
 }
 function checkRange(row: number, column: number) {
   if (!Number.isInteger(row) || !Number.isInteger(column) || row < 0 || column < 0 || row >= spreadsheetLimits.rows || column >= spreadsheetLimits.columns) {
@@ -23,15 +41,18 @@ function serialize(workbook: IWorkbookData) {
 export function importSpreadsheet(bytes: Uint8Array, name: string): string {
   checkSize(bytes);
   const extension = name.split(".").pop()?.toLowerCase();
-  if (!bytes.length || !["xls", "xlsx", "csv"].includes(extension ?? "")) throw new Error("请选择 XLS、XLSX 或 CSV 文件");
-  if (extension === "xlsx" && (bytes[0] !== 0x50 || bytes[1] !== 0x4b)) throw new Error("XLSX 文件格式无效");
+  if (!bytes.length || !isSpreadsheetName(name)) throw new Error("请选择支持的表格文件");
+  if (["xlsx", "xlsm", "xlsb", "ods"].includes(extension ?? "")) {
+    if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error("表格文件格式无效");
+    checkZipBudget(bytes);
+  }
   if (extension === "xls" && ![0xd0, 0x09].includes(bytes[0]!)) throw new Error("XLS 文件格式无效");
-  const csv = extension === "csv";
+  const csv = extension === "csv" || extension === "tsv";
   const csvText = csv ? new TextDecoder(bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8", { fatal: true }).decode(bytes) : null;
   const source = read(csvText ?? bytes, { type: csv ? "string" : "array", raw: csv, cellFormula: true, cellNF: true, cellStyles: true, cellDates: false, xlfn: true, sheetStubs: true });
   if (!source.SheetNames.length || source.SheetNames.length > spreadsheetLimits.sheets) throw new Error("每个工作簿必须包含 1 至 10 张工作表");
   const workbook: IWorkbookData = {
-    id: crypto.randomUUID(), name: name.replace(/\.(xlsx?|csv)$/i, ""), appVersion: "1.2.0",
+    id: crypto.randomUUID(), name: name.replace(/\.[^.]+$/i, ""), appVersion: "1.2.0",
     locale: "zhCN" as IWorkbookData["locale"], styles: {}, sheetOrder: [], sheets: {},
     dateSystem: (source.Workbook?.WBProps?.date1904 ? "date1904" : "date1900") as NonNullable<IWorkbookData["dateSystem"]>,
   };

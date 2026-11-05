@@ -1,4 +1,34 @@
 :root {
+  --editor-search-button-background: var(--split-pane-content-background);
+  --editor-search-button-hover: var(--split-pane-button-hover);
+  --editor-search-button-active: var(--split-pane-item-selected);
+  --cloud-batch-control-gap: var(--cloud-list-inner-gap);
+  --ai-chat-search-font-size: var(--text-sm);
+  --ai-chat-search-icon-size: var(--space-4);
+  --cloud-search-font-size: var(--text-sm);
+  --cloud-search-icon-size: var(--space-4);
+  --cloud-list-row-height: 36px;
+  --cloud-list-row-gap: 2px;
+  --ui-scrollbar-size: 8px;
+  --ui-scrollbar-content-gap: 2px;
+  --ui-scrollbar-track: transparent;
+  --ui-scrollbar-thumb: color-mix(in oklab, var(--muted-foreground) 22%, transparent);
+  --ui-scrollbar-thumb-hover: color-mix(in oklab, var(--muted-foreground) 42%, transparent);
+  --ui-scrollbar-thumb-active: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
+  --cloud-scrollbar-thumb: var(--ui-scrollbar-thumb);
+  --cloud-scrollbar-thumb-hover: var(--ui-scrollbar-thumb-hover);
+  --cloud-home-table-min-width: 56rem;
+  --cloud-home-meta-column-width: 6rem;
+  --cloud-home-date-column-width: 10rem;
+  --cloud-home-actions-column-width: 3rem;
+  --cloud-search-clear-size: 24px;
+  --cloud-breadcrumb-control-height: var(--control-height-sm);
+  --api-ui-font-size: var(--text-sm);
+  --api-navigation-font-size: var(--text-base);
+  --api-search-font-size: var(--text-sm);
+  --api-search-icon-size: var(--space-4);
+  --api-action-icon-size: var(--space-4);
+  --api-empty-icon-size: var(--space-6);
   --api-history-method-foreground: var(--decorative-amber);
   --api-history-tab-height: var(--collection-tab-height);
   --api-history-search-width: 26rem;
@@ -15,6 +45,8 @@
   --collection-body-selector-width: 10rem;
   --collection-body-editor-height: 22rem;
   --collection-send-min-width: 5rem;
+  --collection-config-tab-gap: var(--space-3);
+  --collection-environment-table-min-width: 24rem;
   --collection-editor-active-line-background: var(--split-pane-item-hover);
   /* API capture reuses the document split surfaces in both resolved themes. */
   --capture-navigation-width: var(--feature-list-width);
@@ -71,6 +103,7 @@
   --secondary-foreground: var(--foreground);
   --muted: oklch(0.965 0.005 248);
   --muted-foreground: oklch(0.531 0.017 251);
+  --input-placeholder-foreground: var(--muted-foreground);
   --accent: oklch(0.954 0.028 228);
   --accent-foreground: oklch(0.451 0.164 258);
   --database-row-selected: #cbe5f8;

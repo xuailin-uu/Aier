@@ -5,7 +5,7 @@ import ConfigProvider from "antd/es/config-provider";
 import Tree from "antd/es/tree";
 import type { TreeDataNode } from "antd";
 import { ChevronLeft, ChevronRight, Copy, Folder, FolderPlus, FolderTree, Link, Pencil, Plus, Radio, Search, Send, Settings2, Trash2 } from "lucide-react";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../../components/ui";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../components/ui";
 import { commands, type CollectionNode, type CollectionNodeKind, type CollectionPlacement } from "../../lib/ipc/bindings";
 import { collectionData, collectionError, collectionKeys, listCollectionPage } from "./api";
 
@@ -67,6 +67,7 @@ export function CollectionSidebar({ active, busy, selected, onOpen, onCreate, on
     return <ContextMenu><ContextMenuTrigger asChild><span className="collection-tree-title" data-node-id={node.id}>
       {node.kind === "collection" ? <FolderTree size={15} /> : node.kind === "folder" ? <Folder size={15} /> : <span className="collection-method" data-method={node.kind === "websocket" ? "WS" : node.method}>{node.kind === "websocket" ? "WS" : node.method}</span>}
       <span className="collection-tree-name" title={entry.path ? `${entry.path} / ${node.name}` : node.name}>{node.name}{entry.path && <small className="collection-search-path">{entry.path}</small>}</span>
+      {container && <DropdownMenu modal={false}><DropdownMenuTrigger asChild><button type="button" className="icon-button split-pane-list-action" aria-label={`在 ${node.name} 中新建`} title="新建接口或文件夹" disabled={busy} onClick={event => event.stopPropagation()}><Plus size={14} /></button></DropdownMenuTrigger><DropdownMenuContent align="start" onClick={event => event.stopPropagation()}><DropdownMenuItem disabled={busy} onSelect={() => onCreate(node.id, "http")}><Send size={14} />新建 HTTP</DropdownMenuItem><DropdownMenuItem disabled={busy} onSelect={() => onCreate(node.id, "websocket")}><Radio size={14} />新建 WebSocket</DropdownMenuItem><DropdownMenuItem disabled={busy} onSelect={() => onCreate(node.id, "folder")}><FolderPlus size={14} />新建文件夹</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}
       {node.kind === "collection" && <button type="button" className="icon-button split-pane-list-action" aria-label={`配置 ${node.name}`} title="集合配置" onClick={event => { event.stopPropagation(); onOpen(node); }}><Settings2 size={14} /></button>}
     </span></ContextMenuTrigger><ContextMenuContent onClick={event => event.stopPropagation()}>
       {container ? <>
@@ -94,7 +95,7 @@ export function CollectionSidebar({ active, busy, selected, onOpen, onCreate, on
 
   };
   return <div className="collection-sidebar" data-search={!!query}>
-    <div className="collection-sidebar-tools"><label className="search-field"><Search size={14} aria-hidden="true" /><input type="search" value={search} maxLength={256} aria-label="搜索集合名称或 URL" placeholder="搜索名称或 URL" onChange={event => { if (!search && event.target.value) treeScroll.current = viewport.current?.querySelector(".ant-tree-list-holder")?.scrollTop ?? 0; setSearch(event.target.value); }} onKeyDown={event => { if (event.key === "Escape") setSearch(""); }} /></label><button type="button" className="icon-button" title="新建集合" aria-label="新建集合" disabled={!isTauri() || busy} onClick={() => onCreate(null, "collection")}><Plus size={16} /></button></div>
+    <div className="collection-sidebar-tools"><label className="search-field"><Search size={16} aria-hidden="true" /><input type="search" value={search} maxLength={256} aria-label="搜索集合名称或 URL" placeholder="搜索名称或 URL" onChange={event => { if (!search && event.target.value) treeScroll.current = viewport.current?.querySelector(".ant-tree-list-holder")?.scrollTop ?? 0; setSearch(event.target.value); }} onKeyDown={event => { if (event.key === "Escape") setSearch(""); }} /></label><button type="button" className="icon-button" title="新建集合" aria-label="新建集合" disabled={!isTauri() || busy} onClick={() => onCreate(null, "collection")}><Plus size={16} /></button></div>
     <div ref={viewport} onKeyDownCapture={handleTreeKeyDown} className="collection-tree-viewport" title="可拖拽移动；Alt+↑/↓ 调整同级顺序，Alt+←/→ 移出/移入目录" onDragStartCapture={event => {
       const element = event.target;
       if (!(element instanceof Element)) return;

@@ -110,7 +110,7 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
             disabled={!editorReady}
             onClick={() => editorRef.current?.openSearch()}
           >
-            <Search size={15} />
+            <Search size={16} />
           </button>
           <button className="icon-button" type="button" title="保存（Ctrl+S）" aria-label="保存" disabled={status !== "dirty" && status !== "error"} onClick={() => void save()}>
             {status === "saving" ? <LoaderCircle className="is-spinning" size={16} /> : <Save size={16} />}

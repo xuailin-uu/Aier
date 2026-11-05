@@ -3,9 +3,9 @@ import { useEffect, useRef } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Tabs } from "radix-ui";
-import { LockKeyhole, ScanEye } from "lucide-react";
+import { Check, ChevronDown, LockKeyhole, ScanEye } from "lucide-react";
 import { toast } from "sonner";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
 import { commands, type CollectionAuthType, type CollectionConfiguration, type CollectionDefinition, type CollectionHttpConfiguration, type CollectionSecretPurpose, type EffectiveCollectionRow } from "../../lib/ipc/bindings";
 import { collectionData, collectionError, type CollectionPanelSection } from "./api";
 import { CollectionDefaultHeaders, CollectionHttpBody } from "./CollectionHttpBody";
@@ -27,11 +27,21 @@ function EffectiveRows({ rows, title }: { rows: EffectiveCollectionRow[]; title:
 export function CollectionConfigurationPanel({ definition, revision, owner, onHttpChange, canChange, section, onSection, onChange, onSave, onSecret }: Props) {
   const configuration = definition.configuration;
   const auth = configuration.authorization;
+  const tabList = useRef<HTMLDivElement>(null);
+  const sections: { value: CollectionPanelSection; label: string }[] = [
+    { value: "parameters", label: `参数 (${configuration.parameters.filter(row => row.enabled).length})` },
+    { value: "headers", label: `请求头 (${configuration.headers.filter(row => row.enabled).length + (definition.http?.defaultHeaders.filter(row => row.enabled).length ?? 0)})` },
+    ...(definition.http ? [{ value: "body" as const, label: "请求体" }] : []),
+    { value: "script", label: `脚本${configuration.script.enabled ? " · 已启用" : ""}` },
+    { value: "authorization", label: `授权${auth.kind !== "none" ? ` · ${authLabels[auth.kind]}` : ""}` },
+    ...(definition.http ? [{ value: "settings" as const, label: "设置" }] : []),
+  ];
+  useEffect(() => { tabList.current?.querySelector<HTMLElement>('[role="tab"][data-state="active"]')?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [section]);
   const types: CollectionAuthType[] = definition.node.kind === "collection" ? ["none", "basic", "bearer", "apiKey"] : ["inherit", "none", "basic", "bearer", "apiKey"];
   const preview = useMutation({ mutationFn: () => collectionData(commands.previewApiCollectionConfiguration({ nodeId: definition.node.id, expectedRevision: revision, configuration })), gcTime: 0, onError: error => toast.error(collectionError(error)) });
   const resetPreview = preview.reset;
   useEffect(() => resetPreview(), [configuration, revision, definition.ancestors, resetPreview]);
-  return <div className="collection-configuration"><Tabs.Root value={section} onValueChange={value => onSection(value as CollectionPanelSection)}><div className="collection-config-tabbar"><Tabs.List aria-label="接口配置"><Tabs.Trigger value="parameters">参数 ({configuration.parameters.filter(row => row.enabled).length})</Tabs.Trigger><Tabs.Trigger value="headers">请求头 ({configuration.headers.filter(row => row.enabled).length + (definition.http?.defaultHeaders.filter(row => row.enabled).length ?? 0)})</Tabs.Trigger>{definition.http && <Tabs.Trigger value="body">请求体</Tabs.Trigger>}<Tabs.Trigger value="script">脚本{configuration.script.enabled ? " · 已启用" : ""}</Tabs.Trigger><Tabs.Trigger value="authorization">授权{auth.kind !== "none" ? ` · ${authLabels[auth.kind]}` : ""}</Tabs.Trigger>{definition.http && <Tabs.Trigger value="settings">设置</Tabs.Trigger>}</Tabs.List><button type="button" className="icon-button" aria-label="查看有效配置" title="查看继承后的有效配置" disabled={preview.isPending} onClick={() => preview.mutate()}><ScanEye size={16} /></button></div>
+  return <div className="collection-configuration"><Tabs.Root value={section} onValueChange={value => onSection(value as CollectionPanelSection)}><div className="collection-config-tabbar"><Tabs.List ref={tabList} aria-label="接口配置">{sections.map(item => <Tabs.Trigger key={item.value} value={item.value}>{item.label}</Tabs.Trigger>)}</Tabs.List><DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="icon-button" aria-label="选择配置页签" title="全部配置页签"><ChevronDown size={16} /></button></DropdownMenuTrigger><DropdownMenuContent align="end">{sections.map(item => <DropdownMenuItem key={item.value} onSelect={() => onSection(item.value)}>{item.label}{section === item.value && <Check size={14} className="ml-auto" />}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu><button type="button" className="icon-button" aria-label="查看有效配置" title="查看继承后的有效配置" disabled={preview.isPending} onClick={() => preview.mutate()}><ScanEye size={16} /></button></div>
     <Tabs.Content value="parameters"><CollectionKeyValueTable kind="parameters" rows={configuration.parameters} onChange={parameters => onChange({ ...configuration, parameters })} onSecret={onSecret} /></Tabs.Content>
     <Tabs.Content value="headers">{definition.http && <CollectionDefaultHeaders http={definition.http} onChange={onHttpChange} />}<CollectionKeyValueTable kind="headers" rows={configuration.headers} onChange={headers => onChange({ ...configuration, headers })} onSecret={onSecret} /></Tabs.Content>
     {definition.http && <Tabs.Content value="body"><CollectionHttpBody definition={definition} owner={owner} onChange={onHttpChange} canChange={canChange} onSave={onSave} onSecret={onSecret} /></Tabs.Content>}

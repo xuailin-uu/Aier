@@ -7,6 +7,7 @@ export * from "./Element";
 export * from "./ElementPagination";
 export * from "./NavigationMenu";
 export * from "./Popover";
+export * from "./PathBreadcrumbs";
 export * from "./Resizable";
 export * from "./Select";
 export * from "./Sidebar";

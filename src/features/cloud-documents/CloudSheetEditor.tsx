@@ -4,7 +4,7 @@ import { UniverEditor, type UniverEditorHandle } from "./editors/UniverEditor";
 import type { SnapshotEditorProps } from "./snapshot-editor";
 import { useDocumentDarkMode } from "./use-document-theme";
 
-export function CloudSheetEditor({ content, readOnly, disabled, onDirty, onPending, onSave, onError, onStatus, ref }: SnapshotEditorProps) {
+export function CloudSheetEditor({ content, readOnly, disabled, onDirty, onPending, onSave, onError, onStatus, ref, interactiveReadOnly = false }: SnapshotEditorProps & { interactiveReadOnly?: boolean }) {
   const initial = useRef(content);
   const snapshot = useMemo(() => JSON.parse(initial.current) as IWorkbookData, []);
   const buffer = useRef(content);
@@ -31,7 +31,7 @@ export function CloudSheetEditor({ content, readOnly, disabled, onDirty, onPendi
     },
     hasPendingChanges: () => version.current !== savedVersion.current || (editor.current?.hasPendingChanges() ?? false),
   }), [onStatus]);
-  return <div className="cloud-documents__native-editor" inert={disabled || readOnly}>
+  return <div className="cloud-documents__native-editor" inert={disabled || (readOnly && !interactiveReadOnly)}>
     <UniverEditor ref={editor} initialSnapshot={snapshot} dark={dark} readOnly={readOnly}
       onReady={value => { ready.current = value; if (value && owner.current) onStatus(`${snapshot.sheetOrder.length} 张工作表`); }}
       onPending={() => { if (owner.current && !readOnly) onPending?.(); }}

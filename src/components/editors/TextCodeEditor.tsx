@@ -139,6 +139,7 @@ const editorTheme = EditorView.theme({
     lineHeight: "1.55",
   },
   ".cm-content": { caretColor: "var(--terminal-cursor)" },
+  ".cm-placeholder": { color: "var(--input-placeholder-foreground)", opacity: "1" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--terminal-cursor)" },
   ".cm-gutters": {
     color: "var(--muted-foreground)",

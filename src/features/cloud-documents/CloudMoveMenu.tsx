@@ -1,7 +1,7 @@
 import { listCloudDocuments } from "./list-request";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Folder } from "lucide-react";
+import { Folder, LoaderCircle } from "lucide-react";
 import { ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "../../components/ui";
 import type { CloudDocumentMeta } from "../../lib/ipc/bindings";
 import { cloudErrorMessage, CloudDocumentError } from "./ipc";
@@ -44,9 +44,9 @@ function CloudMoveTargets({ parentId, depth, excluded, onMove, disabled, menu = 
     retry: (attempt, error) => error instanceof CloudDocumentError && error.detail.code === "cloud_document.busy" && attempt < 3, retryDelay: 250,
   });
   if (parentId !== null && query.data?.entries.length === 0) return null;
-  return <Content className="max-h-[70vh] max-w-[32rem] overflow-y-auto">
+  return <Content className="cloud-documents__scroll-surface max-h-[70vh] max-w-[32rem] overflow-y-auto">
       {parentId === null && <Item disabled={disabled} onSelect={() => onMove(null)}>根目录</Item>}
-      {query.isPending && <Item disabled>正在读取目录…</Item>}
+      {query.isPending && <Item disabled><span role="status" aria-label="正在读取目录"><LoaderCircle className="cloud-documents__loading-icon is-spinning" size={16} aria-hidden="true" /></span></Item>}
       {query.isError && <Item onSelect={event => { event.preventDefault(); void query.refetch(); }}>{cloudErrorMessage(query.error)} · 重试</Item>}
       {query.data?.entries.map(meta => <CloudMoveFolder key={meta.id} meta={meta} path={query.data.paths[meta.id] ?? meta.name} depth={depth} excluded={excluded} onMove={onMove} disabled={disabled} menu={menu} />)}
       {offset > 0 && <Item onSelect={event => { event.preventDefault(); setOffset(offset - 40); }}>上一页目录</Item>}
