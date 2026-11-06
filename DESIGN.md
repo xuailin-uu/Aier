@@ -311,6 +311,32 @@
 - 普通变量超过20项、PATH超过100项使用 TanStack Virtual，48px行高、6行overscan；普通变量默认展示全部来源，提前按视口渲染，避免行内菜单与复制按钮的挂载成本拖慢页面进入。两页行内CopyButton使用静态图标反馈，不为每行创建动画实例；保留复制成功/失败图标、颜色和无障碍播报，其他场景默认动效保持。菜单或编辑打开时保留对应行。刷新保留已有列表，首次失败有重试入口；来源不可用与截断不能显示成空列表成功。当前来源、显示数量、未保存与保存状态进入全局状态栏，仅当前路由输出。
 - 所有样式限定在 `.environment-variables-page` 与 `.environment-scroll-surface`，复用 `--split-pane-*` 中性表面、hover/selected与共享滚动条。选中优先于悬停，普通行内操作背景透明；复制成功/失败只改变语义前景。Light/Dark/System共用令牌映射，保留hover、focus-visible、active、selected、disabled，减少动态效果时停止装饰性转圈。编辑弹窗沿用全局按钮与离开保护。
 
+### 网络流量与适配器
+
+- 实时流量时间范围复用公共 ToggleGroup：三项等宽，选中块使用 `--network-range-selected` 与 `--network-range-selected-shadow` 增强层次，轨道使用 `--network-range-track`；选中块在180ms内水平滑动，选中状态优先于hover，保留方向键与focus-visible。Light使用卡片表面，Dark使用较亮中性边框表面和对应阴影，System跟随根主题；减少动态效果时立即切换。
+- 下载速度与下载量的标签、图标使用 `--decorative-blue`，上传速度与上传量使用 `--decorative-cyan`，活跃连接标签使用 `--success`；数值保持主文本色。适配器实时／累计流量的上下箭头复用相同下载／上传颜色，数据文字保持不变。
+- 适配器Select按名称自适应，受标题剩余空间约束；长名称单行截断并提供完整title，弹层保留键盘选择与选中标记。正在使用的网卡用 `--network-adapter-active`（success）绿色涟漪点标识，辅助技术仍可读“正在使用”；减少动态效果时静止。描述直接显示设备名称，不追加“以太网”等类型前缀。
+- 适配器详情行共用 `--network-adapter-row-height`（40px）。IPv6展开使用24px图标按钮与aria-expanded，多地址展开后每地址独占等高行；长地址截断并保留完整title。链接速度按接收／传输顺序显示 `1000/1000 (Mbps)`，缺失值明确为“未知”。
+
+### 网络测速
+
+- 标题栏的新增站点图标按钮与重新测速按钮共用 `--network-speed-toolbar-control-height`（映射 `--control-height`），舒适模式36px、紧凑模式32px；新增按钮保持等宽等高，按钮垂直居中，三主题与交互状态不改变尺寸。卡片内的单站测速图标仍使用原有小号尺寸。
+- 网络测速按站点展示紧凑单元：官方站点图标、名称、最近 8 次真实请求的圆点（由旧到新）、最新延迟与单站测试入口；不显示下载带宽。响应式网格最小列宽 `--network-speed-column-min-width`（13.6rem，相对原值缩小20%），行高 `--network-speed-row-height`（58px），不要求横向滚动。
+- 每卡复用公共 ContextMenu，提供移除、重新测试、编辑；默认站点与自定义站点均可编辑和移除，移除二次确认，测试期间禁用修改与重复测试。新增站点使用带title和可访问名称的加号图标按钮，直接打开原新增弹窗，不再显示下拉菜单。配置保存完整站点列表，兼容旧自定义站点格式，重启后不恢复已移除站点；全部移除后显示空状态并保留新增入口。
+- 默认 8 个国内站点依次为 DeepSeek、抖音、哔哩哔哩、京东、腾讯QQ、微信、飞书、小红书，官方 favicon 随应用打包。进入可见页面后自动测试全部站点，各站独立连续请求 8 次；重新测速重置本批 8 个位置，单站完成一轮立即显示最新毫秒值，无需等待其他站点。保留自定义站点管理，卡片不再展示选择复选框。
+- 每个卡片始终有 8 个圆点位置。待测／进行中用空心 `--network-speed-pending`（映射 `--border`），已完成按真实结果着色；通道请求失败用灰点并在提示中明确说明。悬停时圆点本身放大，不新增蓝色外框；键盘聚焦保留中性焦点轮廓，减少动态效果时停止缩放。结果复用 Radix Tooltip，只显示“优 · 28ms · HTTP 206”等质量、耗时、HTTP状态或具体失败原因，不显示时间与测量口径长说明；未测试位置不能冒充完成结果。页面隐藏或卸载后停止后续轮次，重新进入等待旧在途请求结束后再开始新批，StrictMode 不重复运行。不增加定时轮询。
+- 图例为“优 / 良 / 慢 / 超时”，阈值分别为 ≤100ms、101–300ms、>300ms、4 秒超时；连接失败同样用灰点，最新值及提示明确显示失败原因。测量为请求发起至响应头到达的耗时，含 DNS、连接及 TLS，不宣称为 ICMP 延迟。
+- 圆点颜色令牌 `--network-speed-excellent/good/slow/unavailable`：Light 为 `#13862b / #65cd79 / #f6bf38 / #acb9bd`，Dark 为 `#43c763 / #7dd68e / #f6c654 / #77868c`。圆点大小 `--network-speed-dot-size`（8px）、间距 `--network-speed-dot-gap`（3px）。延迟文字“良”使用 `--network-speed-good-foreground`（Light `#267f39`、Dark `#7dd68e`），慢使用 `--network-speed-slow-foreground`（Light `#9a6100`、Dark 映射慢速圆点色），失败复用 `--muted-foreground`，保持文字对比。
+- System 跟随根主题。站点表面、hover、按钮 active、disabled、圆点及按钮 focus-visible 复用现有语义令牌，保留按钮可访问名称；Tooltip Portal 限定在 `.network-speed-tooltip` 边界。不增加页面状态栏或轮询。
+
+### 代理检测
+
+- 外网延迟与流量页共用 `NetworkTestCards` 和连续8次测试生命周期：HTTP响应头计时、轻量favicon探测、4秒单次超时、逐站更新、八个圆点、相同阈值和精简Tooltip。站点全部测试、单站重测、右键移除／编辑和空状态沿用同一组件；默认外网站点也允许编辑／移除，v1配置升级后保留原有自定义站点和空列表。外网HTTP与出口元数据共用原有4个网络槽，不增加Win32 Ping线程。
+- 代理摘要四个图标取消背景。公网IP、风险、网络类型、地理位置分别使用 `--network-proxy-ip-icon/risk-icon/type-icon/location-icon`，映射既有blue／高对比amber／cyan与主文字混色／purple语义色；已提供风险分时风险图标仍可使用success/warning/destructive语义。值保持原文字颜色，三主题只替换语义令牌。
+- 新增检测、重新测试、公网出口重新检测与全局刷新使用有title和可访问名称的静态图标按钮；代理与测速工具栏按钮共用 `--network-speed-toolbar-control-height`，disabled、hover、active与focus-visible不改变尺寸。外网重新测试图标按钮保留主要操作蓝底白图标及主操作hover语义，其他普通图标按钮保持中性。全局刷新只反映主动操作的忙碌状态，不再随每秒流量轮询旋转、变灰或闪动。
+- 出口来源复用公共Select：自动多源补全、IPPure、Cloudflare、ipwho.is。选择器最大宽度使用 `--network-egress-source-width`（15rem），长文本在容器内截断。手动来源只请求选定服务并用RIPE NCC补充匹配路由前缀／ASN；自动模式合并同一出口的补充信息。不同服务观察到不同IP时分开展示，不拼接不同出口的风险、位置或归属。保留原有全部字段并增加ISP、网络域名、洲／邮编、路由前缀、Cloudflare节点、HTTP／TLS与WARP；明确展示评分和分类来源。
+- 网络数据读取期间保持代理页和外网测试入口可操作，以真实“正在检测”状态表达外部任务。未提供风险分或网络分类时展示具体原因；IPv6明确“未评分”，不得用ASN／ISP、系统代理开关、连接成功或缺失值伪造住宅属性、安全结论或0分。
+
 ### 3.5 接口捕获工作台
 
 - 接口沿用云文档的中性分栏与文字层级，并限定在接口组件边界内：侧栏标题为 `--api-ui-font-size`（13px）/600，一级导航为 `--api-navigation-font-size`（14px）/500；目录、搜索、页签、紧凑工具与数据表格为 13px，计数及辅助信息为 12px，36px 的主要文字操作为 14px。搜索使用 `--api-search-font-size`（13px）及 `--api-search-icon-size`（16px），图标禁止收缩；侧栏搜索表面为分栏内容背景。普通工具栏图标使用 `--api-action-icon-size`（16px），紧凑文字按钮与图标按钮统一 32px。输入、Select 和搜索仅切换原有 1px 边框，不叠加焦点环；按钮与列表保留键盘焦点。普通图标按钮的 hover/active 不覆盖删除及脚本清空语义。空工作区使用 `--api-empty-icon-size`（24px）图标、标题、说明纵向排列，没有工作标签时不显示空标签栏。单行变量编辑器样式仅作用于 `.collection-variable-input`，不改变其他功能文字。

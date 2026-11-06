@@ -2,8 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   adapterAddresses,
+  appendSpeedResult,
+  speedQuality,
+  speedResultLabel,
   appendTrafficPoint,
   formatBitsPerSecond,
+  formatLinkSpeed,
+  speedSampleDescription,
   formatBytes,
   riskScoreLabel,
   trafficPath,
@@ -54,6 +59,10 @@ describe("network model", () => {
   it("formats byte and link-speed units", () => {
     expect(formatBytes(1_048_576)).toBe("1.00 MiB");
     expect(formatBitsPerSecond(1_000_000_000)).toBe("1.00 Gbps");
+    expect(formatLinkSpeed(1_000_000_000, 1_000_000_000)).toBe("1000/1000 (Mbps)");
+    expect(formatLinkSpeed(2_500_000_000, 100_000_000)).toBe("2500/100 (Mbps)");
+    expect(formatLinkSpeed(null, 0)).toBe("未知/未知 (Mbps)");
+    expect(formatLinkSpeed(1_234_567, Number.NaN)).toBe("1.23/未知 (Mbps)");
   });
 
   it("formats sampled timestamps and rejects invalid input", () => {
@@ -93,5 +102,38 @@ describe("network model", () => {
     expect(riskScoreLabel(12)).toBe("低风险");
     expect(riskScoreLabel(65)).toBe("较高风险");
     expect(riskScoreLabel(null)).toBe("暂无数据");
+  });
+});
+
+function speedResult(latencyMs: number | null, success = true, timedOut = false) {
+  return { siteId: "site", testedAt: "2026-11-06T00:00:00Z", success, latencyMs, timedOut, message: null };
+}
+
+describe("lightweight HTTP latency", () => {
+  it("keeps quality, latency, HTTP status and failures in compact tooltips", () => {
+    expect(speedSampleDescription({ ...speedResult(28), message: "HTTP 206 · 请求至响应头（含 DNS、连接与 TLS）" })).toBe("优 · 28ms · HTTP 206");
+    expect(speedSampleDescription({ ...speedResult(null, false), message: "连接失败" })).toBe("失败 · 连接失败");
+    expect(speedSampleDescription(speedResult(null, false, true))).toBe("超时");
+  });
+  it.each([
+    [0, "excellent"], [100, "excellent"], [101, "good"],
+    [300, "good"], [301, "slow"], [3999, "slow"],
+  ] as const)("classifies the %ims boundary as %s", (latency, quality) => {
+    expect(speedQuality(speedResult(latency))).toBe(quality);
+  });
+
+  it("distinguishes timeout and connection failure from a measured response", () => {
+    expect(speedResultLabel(undefined)).toBe("待测试");
+    expect(speedResultLabel(speedResult(0))).toBe("0ms");
+    expect(speedResultLabel(speedResult(null, false, true))).toBe("超时");
+    expect(speedResultLabel(speedResult(null, false))).toBe("失败");
+    expect(speedQuality(speedResult(null, false))).toBe("unavailable");
+  });
+
+  it("retains only the latest eight real samples, including failures", () => {
+    const history = Array.from({ length: 10 }, (_, index) => speedResult(index));
+    const result = speedResult(null, false, true);
+    expect(appendSpeedResult(history, result)).toEqual([...history.slice(-7), result]);
+    expect(appendSpeedResult([], result)).toEqual([result]);
   });
 });

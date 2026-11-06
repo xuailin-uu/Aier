@@ -3,9 +3,10 @@ use specta::Type;
 
 use crate::error::{AppErrorDto, AppResult};
 
-pub(crate) const MAX_SPEED_TEST_SITES: usize = 16;
+pub(crate) const BUILT_IN_SPEED_TEST_SITES: usize = 8;
+// Preserve all 14 custom slots from the previous two-default / 16-total format.
+pub(crate) const MAX_SPEED_TEST_SITES: usize = BUILT_IN_SPEED_TEST_SITES + 14;
 pub(crate) const MAX_LATENCY_TEST_SITES: usize = 16;
-pub(crate) const MAX_CONCURRENT_SPEED_TESTS: usize = 4;
 pub(crate) const MAX_SITE_NAME_CHARS: usize = 40;
 pub(crate) const MAX_SITE_URL_CHARS: usize = 512;
 pub(crate) const MAX_ICON_URL_CHARS: usize = 512;
@@ -82,7 +83,24 @@ pub struct NetworkDetailsSnapshot {
     pub proxy: NetworkProxySnapshot,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum NetworkEgressSource {
+    #[default]
+    Automatic,
+    IpPure,
+    Cloudflare,
+    Ipwhois,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetNetworkDetailsRequest {
+    #[serde(default)]
+    pub source: NetworkEgressSource,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkEgressSnapshot {
     pub address: String,
@@ -98,12 +116,35 @@ pub struct NetworkEgressSnapshot {
     pub risk_score: Option<u8>,
     pub is_residential: Option<bool>,
     pub is_broadcast: Option<bool>,
+    pub network_type: Option<String>,
+    pub network_type_source: Option<String>,
+    pub risk_source: Option<String>,
+    pub risk_message: Option<String>,
+    pub isp: Option<String>,
+    pub connection_domain: Option<String>,
+    pub continent: Option<String>,
+    pub postal_code: Option<String>,
+    pub prefix: Option<String>,
+    pub edge_location: Option<String>,
+    pub http_protocol: Option<String>,
+    pub tls_version: Option<String>,
+    pub warp: Option<String>,
+    pub observations: Vec<NetworkEgressObservation>,
+    pub messages: Vec<String>,
     pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct NetworkEgressObservation {
+    pub source: String,
+    pub address: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct NetworkLatencyResult {
+    pub timed_out: bool,
     pub id: String,
     pub name: String,
     pub tested_at: String,
@@ -156,7 +197,7 @@ pub struct SpeedTestSite {
     pub id: String,
     pub name: String,
     pub url: String,
-    /// Official HTTPS SVG served by the target organization's own domain or CDN.
+    /// Icon URL; built-in sites use bundled official favicons.
     #[serde(default)]
     pub icon_url: Option<String>,
     /// Legacy path retained only to read existing custom site configurations.
@@ -186,7 +227,6 @@ pub struct DeleteSpeedTestSiteRequest {
 #[serde(rename_all = "camelCase")]
 pub struct RunSpeedTestsRequest {
     pub site_ids: Vec<String>,
-    pub concurrency: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -196,8 +236,7 @@ pub struct SpeedTestResult {
     pub tested_at: String,
     pub success: bool,
     pub latency_ms: Option<u64>,
-    pub download_mbps: Option<f64>,
-    pub bytes_received: u64,
+    pub timed_out: bool,
     pub message: Option<String>,
 }
 
@@ -250,7 +289,24 @@ pub(crate) fn validated_site_input(
         .with_field("url"));
     }
 
-    let icon_url = validated_icon_url(request.icon_url)?;
+    let icon_url = match request.icon_url {
+        Some(value)
+            if matches!(
+                value.trim(),
+                "/network-sites/deepseek.ico"
+                    | "/network-sites/douyin.ico"
+                    | "/network-sites/bilibili.ico"
+                    | "/network-sites/jd.ico"
+                    | "/network-sites/qq.ico"
+                    | "/network-sites/wechat.png"
+                    | "/network-sites/feishu.ico"
+                    | "/network-sites/xiaohongshu.ico"
+            ) =>
+        {
+            Some(value.trim().to_string())
+        }
+        value => validated_icon_url(value)?,
+    };
     let svg_path = request.svg_path.trim().to_string();
     if !valid_svg_path(&svg_path) {
         return Err(AppErrorDto::new(

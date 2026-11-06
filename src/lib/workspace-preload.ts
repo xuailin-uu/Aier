@@ -46,6 +46,9 @@ export async function preloadWorkspaceRoute(path: string, queryClient: QueryClie
     } else if (path === "/system/ports") {
       const [module] = await Promise.all([workspaceFeatureLoaders["/system/ports"](), loadFeatureTheme()]);
       await module.preloadPortProcesses(queryClient);
+    } else if (path === "/system/network") {
+      const [module] = await Promise.all([workspaceFeatureLoaders["/system/network"](), loadFeatureTheme()]);
+      await module.preloadNetworkMonitor(queryClient);
     } else if (Object.hasOwn(workspaceFeatureLoaders, path)) {
       await Promise.all([workspaceFeatureLoaders[path as keyof typeof workspaceFeatureLoaders](), loadFeatureTheme()]);
     }

@@ -16,9 +16,12 @@ function blockedImport() {
 describe("workspace navigation intent", () => {
   it("warms code for the requested feature without mounting the page", async () => {
     const page = vi.fn(() => createElement("div"));
-    const loader = vi.spyOn(workspaceFeatureLoaders, "/system/network").mockResolvedValue({ NetworkPage: page });
-    await preloadWorkspaceRoute("/system/network", new QueryClient());
+    const preloadNetworkMonitor = vi.fn(async (_client: QueryClient): Promise<[void, void]> => [undefined, undefined]);
+    const loader = vi.spyOn(workspaceFeatureLoaders, "/system/network").mockResolvedValue({ NetworkPage: page, preloadNetworkMonitor });
+    const client = new QueryClient();
+    await preloadWorkspaceRoute("/system/network", client);
     expect(loader).toHaveBeenCalledOnce();
+    expect(preloadNetworkMonitor).toHaveBeenCalledExactlyOnceWith(client);
     expect(page).not.toHaveBeenCalled();
   });
 

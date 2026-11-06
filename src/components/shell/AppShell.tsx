@@ -63,9 +63,9 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
     const splitPath = useWorkspaceTabsStore.getState().split?.path;
     const hidden = protection.paths().filter((guarded) => guarded !== path && (path.startsWith("/settings") || splitPath !== guarded));
     if (approvedAnchor.current || !protection.wouldBlock(hidden, "navigate")) {
-      // Port data can otherwise start after the lazy page commits. Reuse the
-      // bounded prefetch on a direct click; other routes retain their loaders.
-      if (path === "/system/ports") void preloadWorkspaceRoute(path, queryClient);
+      // Start local snapshot reads while the lazy page is loading. The shared
+      // preloader coalesces intent and keeps at most two routes in flight.
+      if (path === "/system/ports" || path === "/system/network") void preloadWorkspaceRoute(path, queryClient);
       return;
     }
     event.preventDefault(); event.stopPropagation();

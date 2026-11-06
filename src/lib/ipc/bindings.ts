@@ -391,7 +391,7 @@ export const commands = {
 	stopProcess: (request: StopProcessRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("stop_process", { request })),
 	openLocalService: (request: OpenLocalServiceRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("open_local_service", { request })),
 	getNetworkSnapshot: () => typedError<NetworkTrafficSnapshot, AppErrorDto>(__TAURI_INVOKE("get_network_snapshot")),
-	getNetworkDetails: () => typedError<NetworkDetailsSnapshot, AppErrorDto>(__TAURI_INVOKE("get_network_details")),
+	getNetworkDetails: (request: GetNetworkDetailsRequest) => typedError<NetworkDetailsSnapshot, AppErrorDto>(__TAURI_INVOKE("get_network_details", { request })),
 	listNetworkSpeedSites: () => typedError<SpeedTestSite[], AppErrorDto>(__TAURI_INVOKE("list_network_speed_sites")),
 	saveNetworkSpeedSite: (request: SaveSpeedTestSiteRequest) => typedError<SpeedTestSite[], AppErrorDto>(__TAURI_INVOKE("save_network_speed_site", { request })),
 	deleteNetworkSpeedSite: (request: DeleteSpeedTestSiteRequest) => typedError<SpeedTestSite[], AppErrorDto>(__TAURI_INVOKE("delete_network_speed_site", { request })),
@@ -2320,6 +2320,10 @@ export type GetCollectionWsContentRequest = {
 	format: CollectionWsContentFormat,
 };
 
+export type GetNetworkDetailsRequest = {
+	source?: NetworkEgressSource,
+};
+
 export type ImportCloudDocumentRequest = {
 	parentId: string | null,
 	/**  Explicit opt-in for inspecting a damaged native snapshot as plain text. */
@@ -3125,6 +3129,11 @@ export type NetworkDetailsSnapshot = {
 	proxy: NetworkProxySnapshot,
 };
 
+export type NetworkEgressObservation = {
+	source: string,
+	address: string,
+};
+
 export type NetworkEgressSnapshot = {
 	address: string,
 	asn: number | null,
@@ -3139,10 +3148,28 @@ export type NetworkEgressSnapshot = {
 	riskScore: number | null,
 	isResidential: boolean | null,
 	isBroadcast: boolean | null,
+	networkType: string | null,
+	networkTypeSource: string | null,
+	riskSource: string | null,
+	riskMessage: string | null,
+	isp: string | null,
+	connectionDomain: string | null,
+	continent: string | null,
+	postalCode: string | null,
+	prefix: string | null,
+	edgeLocation: string | null,
+	httpProtocol: string | null,
+	tlsVersion: string | null,
+	warp: string | null,
+	observations: NetworkEgressObservation[],
+	messages: string[],
 	source: string,
 };
 
+export type NetworkEgressSource = "automatic" | "ipPure" | "cloudflare" | "ipwhois";
+
 export type NetworkLatencyResult = {
+	timedOut: boolean,
 	id: string,
 	name: string,
 	testedAt: string,
@@ -3667,7 +3694,6 @@ export type RunNetworkLatencyTestsRequest = {
 
 export type RunSpeedTestsRequest = {
 	siteIds: string[],
-	concurrency: number,
 };
 
 export type SaveCloudDocumentRequest = {
@@ -3925,8 +3951,7 @@ export type SpeedTestResult = {
 	testedAt: string,
 	success: boolean,
 	latencyMs: number | null,
-	downloadMbps: number | null,
-	bytesReceived: number,
+	timedOut: boolean,
 	message: string | null,
 };
 
@@ -3934,7 +3959,7 @@ export type SpeedTestSite = {
 	id: string,
 	name: string,
 	url: string,
-	/**  Official HTTPS SVG served by the target organization's own domain or CDN. */
+	/**  Icon URL; built-in sites use bundled official favicons. */
 	iconUrl?: string | null,
 	/**  Legacy path retained only to read existing custom site configurations. */
 	svgPath?: string,

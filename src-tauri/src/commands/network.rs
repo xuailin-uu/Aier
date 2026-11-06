@@ -4,8 +4,8 @@ use crate::app::AppState;
 use crate::contracts::EmptyResponse;
 use crate::error::AppResult;
 use crate::modules::network::domain::{
-    DeleteNetworkLatencySiteRequest, DeleteSpeedTestSiteRequest, NetworkDetailsSnapshot,
-    NetworkLatencyResult, NetworkLatencySite, NetworkTrafficSnapshot,
+    DeleteNetworkLatencySiteRequest, DeleteSpeedTestSiteRequest, GetNetworkDetailsRequest,
+    NetworkDetailsSnapshot, NetworkLatencyResult, NetworkLatencySite, NetworkTrafficSnapshot,
     RunNetworkLatencyTestsRequest, RunSpeedTestsRequest, SaveNetworkLatencySiteRequest,
     SaveSpeedTestSiteRequest, SavedWifiProfile, ShowWifiPasswordRequest, SpeedTestResult,
     SpeedTestSite,
@@ -19,8 +19,11 @@ pub async fn get_network_snapshot(state: State<'_, AppState>) -> AppResult<Netwo
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_network_details(state: State<'_, AppState>) -> AppResult<NetworkDetailsSnapshot> {
-    state.network.details().await
+pub async fn get_network_details(
+    state: State<'_, AppState>,
+    request: GetNetworkDetailsRequest,
+) -> AppResult<NetworkDetailsSnapshot> {
+    state.network.details(request.source).await
 }
 
 #[tauri::command]

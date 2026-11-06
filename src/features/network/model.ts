@@ -107,6 +107,13 @@ export function formatBitsPerSecond(bitsPerSecond: number | null): string {
   return `${value.toFixed(value >= 100 || exponent === 0 ? 0 : value >= 10 ? 1 : 2)} ${units[exponent]}`;
 }
 
+export function formatLinkSpeed(receive: number | null, transmit: number | null): string {
+  const mbps = (value: number | null) => value !== null && Number.isFinite(value) && value > 0
+    ? String(Math.round(value / 1_000_000 * 100) / 100)
+    : "未知";
+  return `${mbps(receive)}/${mbps(transmit)} (Mbps)`;
+}
+
 export function adapterAddresses(adapter: NetworkAdapterSnapshot): {
   ipv4: string[];
   ipv6: string[];
@@ -158,11 +165,37 @@ export function adapterStatusLabel(status: NetworkAdapterStatus): string {
   }
 }
 
+export const speedHistoryLimit = 8;
+export const speedQualityLabels = {
+  excellent: "优",
+  good: "良",
+  slow: "慢",
+  unavailable: "超时",
+} as const;
+
+export function speedQuality(result: SpeedTestResult): keyof typeof speedQualityLabels {
+  if (!result.success || result.latencyMs === null) return "unavailable";
+  if (result.latencyMs <= 100) return "excellent";
+  if (result.latencyMs <= 300) return "good";
+  return "slow";
+}
+
+export function appendSpeedResult(
+  history: readonly SpeedTestResult[],
+  result: SpeedTestResult,
+): SpeedTestResult[] {
+  return [...history.slice(-(speedHistoryLimit - 1)), result];
+}
+
 export function speedResultLabel(result: SpeedTestResult | undefined): string {
-  if (!result) return "尚未测试";
-  if (!result.success) return result.message ?? "测试失败";
-  const latency = result.latencyMs === null ? "—" : `${result.latencyMs} ms`;
-  const bandwidth =
-    result.downloadMbps === null ? "仅延迟" : `${result.downloadMbps.toFixed(2)} Mbps`;
-  return `${latency} · ${bandwidth}`;
+  if (!result) return "待测试";
+  if (result.timedOut) return "超时";
+  if (!result.success || result.latencyMs === null) return "失败";
+  return `${result.latencyMs}ms`;
+}
+
+export function speedSampleDescription(result: SpeedTestResult): string {
+  const quality = result.success ? speedQualityLabels[speedQuality(result)] : "";
+  const message = result.message?.replace(/(?: · )?请求至响应头（含 DNS、连接与 TLS）$/, "");
+  return [quality, speedResultLabel(result), message].filter(Boolean).join(" · ");
 }

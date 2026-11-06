@@ -161,6 +161,29 @@
   --environment-user-tag-foreground: #075985;
   --environment-system-tag-background: #dcfce7;
   --environment-system-tag-foreground: #166534;
+
+  --network-speed-excellent: #13862b;
+  --network-speed-good: #65cd79;
+  --network-speed-good-foreground: #267f39;
+  --network-speed-slow: #f6bf38;
+  --network-speed-slow-foreground: #9a6100;
+  --network-speed-unavailable: #acb9bd;
+  --network-speed-row-height: 3.625rem;
+  --network-speed-toolbar-control-height: var(--control-height);
+  --network-speed-column-min-width: 13.6rem;
+  --network-speed-pending: var(--border);
+  --network-speed-dot-size: 0.5rem;
+  --network-speed-dot-gap: 3px;
+  --network-range-track: var(--muted);
+  --network-range-selected: var(--card);
+  --network-range-selected-shadow: 0 2px 5px oklch(0.08 0.01 264 / 0.2);
+  --network-adapter-row-height: 2.5rem;
+  --network-adapter-active: var(--success);
+  --network-egress-source-width: 15rem;
+  --network-proxy-ip-icon: var(--decorative-blue);
+  --network-proxy-risk-icon: var(--network-speed-slow-foreground);
+  --network-proxy-type-icon: color-mix(in oklab, var(--decorative-cyan) 80%, var(--foreground));
+  --network-proxy-location-icon: var(--decorative-purple);
   --success: oklch(0.524 0.14 148);
   --success-foreground: oklch(0.99 0 0);
   --warning: oklch(0.75 0.14 80);
@@ -356,6 +379,15 @@
   --environment-user-tag-foreground: #bae6fd;
   --environment-system-tag-background: #163e2b;
   --environment-system-tag-foreground: #bbf7d0;
+
+  --network-speed-excellent: #43c763;
+  --network-speed-good: #7dd68e;
+  --network-speed-good-foreground: #7dd68e;
+  --network-speed-slow: #f6c654;
+  --network-speed-slow-foreground: var(--network-speed-slow);
+  --network-speed-unavailable: #77868c;
+  --network-range-selected: var(--border);
+  --network-range-selected-shadow: 0 2px 5px oklch(0.08 0.01 264 / 0.45);
   --success: oklch(0.622 0.166 146);
   --success-foreground: oklch(0.16 0.03 146);
   --warning: oklch(0.72 0.14 80);
