@@ -14,8 +14,29 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\src\styles\tokens.css') -
 $executable = Join-Path $output 'BuildStorageManager.exe'
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) { throw 'Windows .NET Framework C# compiler is unavailable.' }
-& $compiler /nologo /target:winexe /codepage:65001 /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Core.dll /reference:System.Web.Extensions.dll "/out:$executable" (Join-Path $PSScriptRoot 'BuildStorageManager.cs')
-if ($LASTEXITCODE -ne 0) { throw 'Build storage GUI compilation failed.' }
+$staged = Join-Path $output 'BuildStorageManager.next.exe'
+$info = New-Object Diagnostics.ProcessStartInfo
+$info.FileName = $compiler
+$info.Arguments = '/nologo /target:winexe /codepage:65001 /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Core.dll /reference:System.Web.Extensions.dll "/out:{0}" "{1}"' -f $staged, (Join-Path $PSScriptRoot 'BuildStorageManager.cs')
+$info.UseShellExecute = $false
+$info.CreateNoWindow = $true
+$info.RedirectStandardOutput = $true
+$info.RedirectStandardError = $true
+$process = [Diagnostics.Process]::Start($info)
+try {
+  $stdout = $process.StandardOutput.ReadToEndAsync()
+  $stderr = $process.StandardError.ReadToEndAsync()
+  if (-not $process.WaitForExit(30000)) {
+    $process.Kill()
+    $null = $process.WaitForExit(3000)
+    throw 'Build storage GUI compilation timed out.'
+  }
+  if ($process.ExitCode -ne 0) { throw ('Build storage GUI compilation failed: ' + $stdout.Result + $stderr.Result) }
+} finally { $process.Dispose() }
+# Publish only a successfully compiled image; retain the last deployed binary.
+if (Test-Path -LiteralPath $executable) {
+  [IO.File]::Replace($staged, $executable, (Join-Path $output 'BuildStorageManager.previous.exe'))
+} else { [IO.File]::Move($staged, $executable) }
 $shell = New-Object -ComObject WScript.Shell
 try {
   $shortcutPath = Join-Path ([Environment]::GetFolderPath('Desktop')) '构建存储管理.lnk'

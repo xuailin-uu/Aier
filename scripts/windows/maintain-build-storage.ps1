@@ -1,4 +1,4 @@
-﻿param([ValidateSet('Inspect', 'Maintain', 'Clean', 'RequestCompact')][string]$Mode = 'Inspect')
+﻿param([ValidateSet('Inspect', 'Maintain', 'Clean', 'RequestCompact', 'ForceStopAndClean')][string]$Mode = 'Inspect', [switch]$Confirmed)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'build-storage-policy.ps1')
@@ -39,18 +39,14 @@ function Test-StorageWslRunning {
 
 function Get-StorageWorkload {
   $busy = Test-StorageBuildBusy $p.Target
-  $codex = $false
-  foreach ($process in @(Get-CimInstance Win32_Process -ErrorAction Stop)) {
-    if ($process.Name -match 'codex' -or ($process.CommandLine -and $process.CommandLine -match '(?i)[\\/ ]codex(?:[.\\/ ]|$)')) { $codex = $true }
-  }
   $running = Test-StorageWslRunning
-  if ($running) {
-    $helper = if (Test-Path -LiteralPath (Join-Path $p.Root 'wsl-build-storage.py')) { '/mnt/d/DeveloperToolbox/storage-guard/wsl-build-storage.py' } else { '/home/xuailin/projects/tools_dektop/scripts/wsl-build-storage.py' }
-    $status = Invoke-StorageProcess "$env:SystemRoot\System32\wsl.exe" ('-d Ubuntu-22.04 -u root --exec /usr/bin/python3 ' + $helper + ' --status') $false 30 | ConvertFrom-Json
-    $codex = $codex -or [bool]$status.codexActive
-    $busy = $busy -or [bool]$status.buildBusy
-  }
-  return [pscustomobject]@{ CodexActive = $codex; BuildBusy = $busy; WslRunning = $running }
+  # Inspect never launches a distribution, and does not inspect Codex processes.
+  return [pscustomobject]@{ BuildBusy = $busy; WslRunning = $running }
+}
+
+function Test-AnyStorageWslRunning {
+  $running = Invoke-StorageProcess "$env:SystemRoot\System32\wsl.exe" '--list --running --quiet' $true 30
+  return -not [string]::IsNullOrWhiteSpace($running.Replace([string][char]0, '').Trim())
 }
 
 function Get-StorageVolume {
@@ -134,8 +130,17 @@ function Get-StorageSnapshot {
   $free = [long](Get-Volume -DriveLetter D).SizeRemaining
   $statePath = Join-Path $p.Root 'state.json'
   $state = if (Test-Path -LiteralPath $statePath) { Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json } else { $null }
+  $manualPath = Join-Path $p.Root 'last-manual-operation.json'
+  $manual = if (Test-Path -LiteralPath $manualPath) { Get-Content -LiteralPath $manualPath -Raw | ConvertFrom-Json } else { $null }
+  if ($manual -and $manual.Status -eq 'Running') {
+    $owner = Get-Process -Id $manual.Pid -ErrorAction SilentlyContinue
+    if (-not $owner -or $owner.StartTime.ToUniversalTime() -gt [DateTime]::Parse($manual.UpdatedUtc).ToUniversalTime()) {
+      $manual.Status = 'Failed'; $manual.Stage = 'Failed'
+      $manual.Result = 'ManualOperationInterrupted'
+    }
+  }
   $pending = $null -ne $state -and [bool]$state.PendingCompact
-  try { $workload = Get-StorageWorkload } catch { $workload = [pscustomobject]@{ CodexActive=$true; BuildBusy=$true; WslRunning=$true } }
+  try { $workload = Get-StorageWorkload } catch { $workload = [pscustomobject]@{ BuildBusy=$true; WslRunning=$true } }
   [pscustomobject]@{
     Timestamp = [DateTime]::UtcNow.ToString('o')
     Active = $active
@@ -150,78 +155,113 @@ function Get-StorageSnapshot {
     Installed = Test-Path -LiteralPath (Join-Path $p.Root 'installed.json')
     LastResult = if ($state) { $state.LastResult } else { 'NotInstalled' }
     LastCompactReleasedBytes = if ($state) { $state.LastCompactReleasedBytes } else { 0 }
+    ManualOperation = $manual
     Decision = Get-BuildStorageDecision $buildBytes $free $wslBytes $pending
   }
 }
 
 function Clear-StorageCache {
   param([bool]$Force)
-  $volume = Get-StorageVolume
+  $active = Test-Path -LiteralPath (Join-Path $p.Root 'active.json')
+  if ($active) { $volume = Get-StorageVolume }
+  else { Assert-StoragePlainPath $p.Target }
   if (Test-StorageBuildBusy $p.Target) { return 'BuildBusy' }
   foreach ($name in @('debug','release')) {
     $profile = Join-Path $p.Target $name
     if (-not (Test-Path -LiteralPath $profile)) { continue }
+    if ((Get-Item -LiteralPath $profile -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Cleanup profile is a reparse point.' }
     $lockPath = Join-Path $profile '.cargo-lock'
+    if ((Test-Path -LiteralPath $lockPath) -and ((Get-Item -LiteralPath $lockPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Cargo lock is a reparse point.' }
     $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
     try {
       $lock.Lock(0, [long]::MaxValue)
       if (Test-StorageBuildBusy $p.Target) { return 'BuildBusy' }
       $candidates = @(Get-ChildItem -LiteralPath $profile -Force | Where-Object Name -ne '.cargo-lock' | Sort-Object @{Expression={ if ($_.Name -eq 'incremental') { 0 } else { 1 } }}, LastWriteTimeUtc)
       foreach ($item in $candidates) {
-        $current = Get-StorageVolume
-        if (-not $Force -and ($current.Size - $current.SizeRemaining) -le $p.ReclaimTo) { break }
+        if (-not $Force) {
+          $used = if ($active) { $current = Get-StorageVolume; $current.Size - $current.SizeRemaining } else { Get-StorageTreeBytes $p.Target }
+          if ($used -le $p.ReclaimTo) { break }
+        }
         Remove-StorageTree $item.FullName $p.Target
       }
     } finally { $lock.Dispose() }
   }
   # Reclaim the outer dynamic VHD as well as space inside its NTFS filesystem.
-  $volume | Optimize-Volume -ReTrim
-  Dismount-VHD -Path $p.Vhd
-  try { Optimize-VHD -Path $p.Vhd -Mode Quick } finally { Mount-StorageCache }
+  if ($active) {
+    $volume | Optimize-Volume -ReTrim
+    Dismount-VHD -Path $p.Vhd
+    try { Optimize-VHD -Path $p.Vhd -Mode Quick } finally { Mount-StorageCache }
+  }
   return 'Cleaned'
+}
+
+function Get-StorageWslDiskPath {
+  $registrations = @(Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object DistributionName -eq $p.Distro)
+  if ($registrations.Count -ne 1 -or $registrations[0].BasePath.TrimEnd('\') -ine $p.WslRoot) { throw 'WSL registration path does not match the fixed allowlist.' }
+  $path = Join-Path $p.WslRoot 'ext4.vhdx'
+  Assert-StoragePlainPath $path
+  if ((Get-Item -LiteralPath $path).Attributes -band ([IO.FileAttributes]::SparseFile -bor [IO.FileAttributes]::Compressed -bor [IO.FileAttributes]::Encrypted)) { throw 'Unsupported WSL disk attributes; no unsafe conversion will be attempted.' }
+  return $path
+}
+
+function Write-StorageManualOperation {
+  param([string]$Status, [string]$Stage, [string]$Result = '', [long]$ReleasedBytes = 0)
+  Write-StorageJson (Join-Path $p.Root 'last-manual-operation.json') @{
+    Status=$Status; Stage=$Stage; Result=$Result; ReleasedBytes=$ReleasedBytes
+    UpdatedUtc=[DateTime]::UtcNow.ToString('o'); Pid=$PID
+  }
+}
+
+function Invoke-StorageForceStopAndClean {
+  param([bool]$HasConfirmation, $State)
+  if (-not $HasConfirmation) { throw 'Explicit saved-work confirmation is required before WSL shutdown.' }
+  # All code and helpers run on Windows/D:, so stopping WSL cannot kill this owner.
+  Write-StorageManualOperation 'Running' 'Preflight'
+  try {
+    $vhdPath = Get-StorageWslDiskPath
+    if (Test-StorageBuildBusy $p.Target) {
+      Write-StorageManualOperation 'Deferred' 'Preflight' 'DeferredBuildBusy'
+      return 'DeferredBuildBusy'
+    }
+    Write-StorageManualOperation 'Running' 'StoppingWsl'
+    $null = Invoke-StorageProcess "$env:SystemRoot\System32\wsl.exe" '--shutdown' $true 60
+    if (Test-AnyStorageWslRunning) { throw 'WSL is still running; cleanup refused.' }
+    # Read-only attachment prevents WSL from restarting into the disk being compacted.
+    Mount-VHD -Path $vhdPath -ReadOnly -NoDriveLetter
+    try {
+      if (Test-AnyStorageWslRunning) { throw 'WSL restarted; cleanup refused.' }
+      Write-StorageManualOperation 'Running' 'CleaningWindowsCache'
+      $cleanResult = Clear-StorageCache $true
+      if ($cleanResult -eq 'BuildBusy') { throw 'A Windows build started; cleanup deferred.' }
+      Write-StorageManualOperation 'Running' 'CompactingWsl'
+      $before = (Get-Item -LiteralPath $vhdPath).Length
+      Optimize-VHD -Path $vhdPath -Mode Full
+    } finally { Dismount-VHD -Path $vhdPath }
+    $State.LastCompactReleasedBytes = [Math]::Max([long]0, [long]($before - (Get-Item -LiteralPath $vhdPath).Length))
+    $State.PendingCompact = $false
+    Write-StorageManualOperation 'Completed' 'Finished' 'ForcedWslStoppedAndCleaned' $State.LastCompactReleasedBytes
+    return 'ForcedWslStoppedAndCleaned'
+  } catch {
+    Write-StorageManualOperation 'Failed' 'Failed' $_.Exception.Message
+    throw
+  }
 }
 
 function Request-StorageWslCompact {
   param([bool]$Manual, $State)
-  $workload = Get-StorageWorkload
-  if ($workload.CodexActive) { return 'DeferredCodexActive' }
-  if ($workload.BuildBusy) { return 'DeferredBuildBusy' }
+  if (Test-StorageBuildBusy $p.Target) { return 'DeferredBuildBusy' }
   if (-not $Manual -and [DateTime]::UtcNow -lt [DateTime]::Parse($State.NextPromptUtc).ToUniversalTime()) { return 'AwaitingPermission' }
-  # Per-operation permission expires with this dialog; no saved blanket consent.
   if (-not (Confirm-StorageWslCompact)) {
     $State.NextPromptUtc = [DateTime]::UtcNow.AddHours(24).ToString('o')
     return 'PermissionDeclined'
   }
-  # The user may have started Codex or a build while the dialog was open.
-  $workload = Get-StorageWorkload
-  if ($workload.CodexActive) { return 'DeferredCodexActive' }
-  if ($workload.BuildBusy) { return 'DeferredBuildBusy' }
-  $registrations = @(Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object DistributionName -eq $p.Distro)
-  if ($registrations.Count -ne 1 -or $registrations[0].BasePath.TrimEnd('\') -ine $p.WslRoot) { throw 'WSL registration path does not match the fixed allowlist.' }
-  $vhdPath = Join-Path $p.WslRoot 'ext4.vhdx'
-  Assert-StoragePlainPath $vhdPath
-  if ((Get-Item -LiteralPath $vhdPath).Attributes -band ([IO.FileAttributes]::SparseFile -bor [IO.FileAttributes]::Compressed -bor [IO.FileAttributes]::Encrypted)) { throw 'Unsupported WSL disk attributes; no unsafe conversion will be attempted.' }
-  if ($workload.WslRunning) {
-    $result = Invoke-StorageProcess "$env:SystemRoot\System32\wsl.exe" '-d Ubuntu-22.04 -u root --exec /usr/bin/python3 /mnt/d/DeveloperToolbox/storage-guard/wsl-build-storage.py --apply' $false 180 | ConvertFrom-Json
-    if ($result.status -eq 'busy') { return 'DeferredBuildBusy' }
-    $workload = Get-StorageWorkload
-    if ($workload.CodexActive -or $workload.BuildBusy) { return 'DeferredDevelopmentActive' }
-    $null = Invoke-StorageProcess "$env:SystemRoot\System32\wsl.exe" '--terminate Ubuntu-22.04' $true 30
-  }
-  if (Test-StorageWslRunning) { throw 'WSL did not stop; compaction refused.' }
-  $before = (Get-Item -LiteralPath $vhdPath).Length
-  # Read-only attachment is an OS-level barrier against a simultaneous WSL start.
-  Mount-VHD -Path $vhdPath -ReadOnly -NoDriveLetter
-  try { Optimize-VHD -Path $vhdPath -Mode Full } finally { Dismount-VHD -Path $vhdPath }
-  $State.PendingCompact = $false
-  $State.LastCompactReleasedBytes = $before - (Get-Item -LiteralPath $vhdPath).Length
-  return 'WslCompacted'
+  return Invoke-StorageForceStopAndClean $true $State
 }
 
 function Confirm-StorageWslCompact {
   $shell = New-Object -ComObject WScript.Shell
   try {
-    return 1 -eq $shell.Popup("是否现在停止 Ubuntu-22.04 并压缩磁盘？`nWSL 中的终端、服务和开发会话都会断开。`n仅本次授权；取消或 60 秒未响应会保留 WSL 运行。", 60, '构建存储管理 — WSL 停止与压缩授权', 0x131)
+    return 1 -eq $shell.Popup("已保存全部工作，并强制关闭所有 WSL 发行版后清理？`nWSL 中的终端、服务、Codex 和构建会立即中断。`n随后清理 Windows 编译产物并压缩 Ubuntu-22.04 磁盘。`n仅本次授权；取消或 60 秒未响应均不执行。", 60, '构建存储管理 — WSL 停止与压缩授权', 0x131)
   } finally { [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) | Out-Null }
 }
 
@@ -233,7 +273,10 @@ $mutex = New-Object Threading.Mutex($false, 'Local\DeveloperToolbox-BuildStorage
 $owned = $false
 try {
   try { $owned = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned = $true }
-  if (-not $owned) { exit 0 }
+  if (-not $owned) {
+    if ($Mode -eq 'ForceStopAndClean') { throw 'Another storage operation is running; WSL was not stopped.' }
+    exit 0
+  }
   $statePath = Join-Path $p.Root 'state.json'
   $state = if (Test-Path -LiteralPath $statePath) { Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json } else {
     [pscustomobject]@{ PendingCompact=$false; NextPromptUtc=[DateTime]::MinValue.ToString('o'); LastResult='Ready'; LastCompactReleasedBytes=0; LastRunUtc='' }
@@ -241,19 +284,22 @@ try {
   $maintenancePath = Join-Path $p.Root 'maintenance.json'
   Write-StorageJson $maintenancePath @{ Pid=$PID; StartedUtc=[DateTime]::UtcNow.ToString('o') }
   try {
+    if ($Mode -eq 'ForceStopAndClean') {
+      $state.LastResult = Invoke-StorageForceStopAndClean ([bool]$Confirmed) $state
+      return
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $p.Root 'active.json')) -and (Test-Path -LiteralPath $p.Vhd)) {
+      # Interrupted migration: keep the image and original cache. Manual cleanup
+      # bypasses migration entirely and still works on the original plain target.
+      $state.LastResult = 'CacheMigrationPending'
+      return
+    }
     Initialize-StorageCache
     if (-not (Test-Path -LiteralPath (Join-Path $p.Root 'active.json'))) { $state.LastResult='DeferredBuildBusy'; return }
     $snapshot = Get-StorageSnapshot
     if ($snapshot.Decision.CompactWsl -or $Mode -eq 'RequestCompact') { $state.PendingCompact = $true }
     if ($snapshot.Decision.Reclaim -or $Mode -eq 'Clean') {
       $state.LastResult = Clear-StorageCache ($Mode -eq 'Clean' -or $snapshot.DFreeBytes -lt $p.MinimumFree -or $snapshot.WslBytes -gt $p.WslLimit)
-    }
-    if ($snapshot.Decision.CompactWsl) {
-      $workload = Get-StorageWorkload
-      if ($workload.WslRunning -and -not $workload.BuildBusy) {
-        # Free compile caches and trim without stopping a developer's WSL session.
-        $null = Invoke-StorageProcess "$env:SystemRoot\System32\wsl.exe" '-d Ubuntu-22.04 -u root --exec /usr/bin/python3 /mnt/d/DeveloperToolbox/storage-guard/wsl-build-storage.py --apply' $false 180
-      }
     }
     if ($state.PendingCompact) { $state.LastResult = Request-StorageWslCompact ($Mode -eq 'RequestCompact') $state }
   } catch { $state.LastResult = 'Failed: ' + $_.Exception.Message; throw }
