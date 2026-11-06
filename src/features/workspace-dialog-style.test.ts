@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const environmentVariables = readFileSync(new URL("./environment-variables/EnvironmentVariablesPage.tsx", import.meta.url), "utf8");
+const environmentVariableDialogs = readFileSync(new URL("./environment-variables/EnvironmentVariableDialogs.tsx", import.meta.url), "utf8");
+const confirmDialog = readFileSync(new URL("../components/ui/ConfirmDialog.tsx", import.meta.url), "utf8");
 const fileManagerDialogs = readFileSync(new URL("./file-manager/FileManagerDialogs.tsx", import.meta.url), "utf8");
 const textEntryDialog = readFileSync(new URL("../components/ui/TextEntryDialog.tsx", import.meta.url), "utf8");
 const networkPage = readFileSync(new URL("./network/NetworkPage.tsx", import.meta.url), "utf8");
@@ -21,7 +23,8 @@ describe("前台功能区弹窗操作按钮", () => {
     expect(appStyles).toContain(".dialog-content .dialog-actions > .button,");
     expect(appStyles).toContain(".dialog-content .dialog-actions > .settings-action.el-button");
     expect(appStyles).not.toContain(":is(.terminal-dialog, .ai-chat-dialog, .workspace-dialog)");
-    expect(environmentVariables.match(/workspace-dialog/g)).toHaveLength(3);
+    expect(environmentVariables).toContain('contentClassName="workspace-dialog"');
+    expect(environmentVariableDialogs).toContain('environment-scroll-surface workspace-dialog');
     expect(fileManagerDialogs.match(/workspace-dialog/g)).toHaveLength(1);
     expect(textEntryDialog).toContain('workspace-dialog text-entry-dialog');
     expect(networkPage.match(/workspace-dialog/g)).toHaveLength(5);
@@ -34,7 +37,10 @@ describe("前台功能区弹窗操作按钮", () => {
   });
 
   it("使用确认、取消和破坏性语义且不影响菜单", () => {
-    expect(environmentVariables).toContain('className="button button--destructive environment-delete-confirm"');
+    expect(environmentVariables).toContain('<ConfirmDialog open={deleting !== null}');
+    expect(environmentVariables).toContain('confirmLabel="确认删除"');
+    expect(confirmDialog).toContain('confirmVariant = "destructive"');
+    expect(confirmDialog).toContain('className={`button button--${confirmVariant}`}');
     expect(networkPage).toContain('className="button button--primary" disabled={revealing}');
     expect(networkPage).not.toContain('className="button button--warning"');
     expect(appStyles).not.toMatch(/workspace-dialog[^\n]*menu/i);
