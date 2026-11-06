@@ -26,6 +26,8 @@ $values = [ordered]@{
   TOOLBOX_BUILD_ROOT = $buildRoot
   CARGO_TARGET_DIR = Join-Path $buildRoot 'cargo-target'
   CARGO_INCREMENTAL = '0'
+  # Keep the user-selected concurrency limit for native builds.
+  CARGO_BUILD_JOBS = '12'
   TEMP = Join-Path $buildRoot 'temp'
   TMP = Join-Path $buildRoot 'temp'
   NPM_CONFIG_STORE_DIR = 'D:\.pnpm-store'

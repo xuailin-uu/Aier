@@ -131,6 +131,11 @@ brotli = "=9.1.1"
 [profile.dev]
 incremental = true
 
+# Full type/variable debug metadata for this large crate exhausted Windows commit
+# memory. Keep filename/line backtraces without rebuilding dependency profiles.
+[profile.dev.package.tools-desktop]
+debug = "line-tables-only"
+
 [profile.release]
 codegen-units = 1
 lto = true
