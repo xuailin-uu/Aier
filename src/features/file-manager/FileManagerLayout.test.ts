@@ -24,7 +24,7 @@ const fileManagerStyles = readFileSync(new URL("./file-manager.css", import.meta
 
 describe("file manager layout integration", () => {
   it("renders search results inside the left current-directory pane", () => {
-    const columnsStart = fileManagerSource.indexOf('<section className="file-manager-columns">');
+    const columnsStart = fileManagerSource.indexOf('className="file-manager-columns"');
     const searchPaneStart = fileManagerSource.indexOf(
       '<section className="file-entry-pane file-entry-pane--search"',
       columnsStart,

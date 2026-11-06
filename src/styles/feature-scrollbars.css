@@ -1,41 +1,41 @@
 /* Include editor descendants and explicitly marked Portal content, without
    changing their scrolling owners, virtualizers or framework scrollbar DOM. */
-:is(.environment-variables-page, .environment-scroll-surface),
-:is(.environment-variables-page, .environment-scroll-surface) * {
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface),
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface) * {
   scrollbar-width: thin;
   scrollbar-color: var(--ui-scrollbar-thumb) var(--ui-scrollbar-track);
 }
-:is(.environment-variables-page, .environment-scroll-surface):is(:hover, :focus-within),
-:is(.environment-variables-page, .environment-scroll-surface) :is(:hover, :focus-within) {
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface):is(:hover, :focus-within),
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface) :is(:hover, :focus-within) {
   scrollbar-color: var(--ui-scrollbar-thumb-hover) var(--ui-scrollbar-track);
 }
 
 /* Non-auto standard properties override WebKit pseudo-elements in WebView2.
    Reset them here so our track, thumb and arrow rules actually take effect. */
 @supports selector(::-webkit-scrollbar) {
-  :is(.environment-variables-page, .environment-scroll-surface),
-  :is(.environment-variables-page, .environment-scroll-surface) *,
-  :is(.environment-variables-page, .environment-scroll-surface):is(:hover, :focus-within),
-  :is(.environment-variables-page, .environment-scroll-surface) :is(:hover, :focus-within) {
+  :is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface),
+  :is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface) *,
+  :is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface):is(:hover, :focus-within),
+  :is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface) :is(:hover, :focus-within) {
     scrollbar-width: auto;
     scrollbar-color: auto;
   }
 }
-:is(.environment-variables-page, .environment-scroll-surface)::-webkit-scrollbar,
-:is(.environment-variables-page, .environment-scroll-surface) *::-webkit-scrollbar {
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface)::-webkit-scrollbar,
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface) *::-webkit-scrollbar {
   width: calc(var(--ui-scrollbar-size) + var(--ui-scrollbar-content-gap));
   height: calc(var(--ui-scrollbar-size) + var(--ui-scrollbar-content-gap));
   background: var(--ui-scrollbar-track);
 }
-:is(.environment-variables-page, .environment-scroll-surface)::-webkit-scrollbar-track,
-:is(.environment-variables-page, .environment-scroll-surface) *::-webkit-scrollbar-track,
-:is(.environment-variables-page, .environment-scroll-surface)::-webkit-scrollbar-corner,
-:is(.environment-variables-page, .environment-scroll-surface) *::-webkit-scrollbar-corner {
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface)::-webkit-scrollbar-track,
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface) *::-webkit-scrollbar-track,
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface)::-webkit-scrollbar-corner,
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface) *::-webkit-scrollbar-corner {
   background: var(--ui-scrollbar-track);
   box-shadow: none;
 }
-:is(.environment-variables-page, .environment-scroll-surface)::-webkit-scrollbar-thumb,
-:is(.environment-variables-page, .environment-scroll-surface) *::-webkit-scrollbar-thumb {
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface)::-webkit-scrollbar-thumb,
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface) *::-webkit-scrollbar-thumb {
   /* Physical edges also work where scrollbar orientation selectors do not. */
   border: 0;
   border-top: var(--ui-scrollbar-content-gap) solid transparent;
@@ -45,16 +45,16 @@
   background-clip: padding-box;
   box-shadow: none;
 }
-:is(.environment-variables-page, .environment-scroll-surface):is(:hover, :focus-within)::-webkit-scrollbar-thumb,
-:is(.environment-variables-page, .environment-scroll-surface) :is(:hover, :focus-within)::-webkit-scrollbar-thumb {
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface):is(:hover, :focus-within)::-webkit-scrollbar-thumb,
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface) :is(:hover, :focus-within)::-webkit-scrollbar-thumb {
   background-color: var(--ui-scrollbar-thumb-hover);
 }
-:is(.environment-variables-page, .environment-scroll-surface)::-webkit-scrollbar-thumb:active,
-:is(.environment-variables-page, .environment-scroll-surface) *::-webkit-scrollbar-thumb:active {
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface)::-webkit-scrollbar-thumb:active,
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface) *::-webkit-scrollbar-thumb:active {
   background-color: var(--ui-scrollbar-thumb-active);
 }
-:is(.environment-variables-page, .environment-scroll-surface)::-webkit-scrollbar-button,
-:is(.environment-variables-page, .environment-scroll-surface) *::-webkit-scrollbar-button {
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface)::-webkit-scrollbar-button,
+:is(.cloud-documents, .cloud-documents__scroll-surface, .file-manager-page, .file-manager-scroll-surface, .environment-variables-page, .environment-scroll-surface) *::-webkit-scrollbar-button {
   display: none;
   width: 0;
   height: 0;

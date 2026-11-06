@@ -1,7 +1,8 @@
-import { useRef, type ReactNode } from "react";
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ClipboardPaste,
+  CircleAlert,
   Copy,
   ExternalLink,
   FolderPlus,
@@ -40,9 +41,10 @@ type FileEntryPaneProps = {
   view: EffectiveFileView;
   sort: FileSortOption;
   loading: boolean;
+  error: string | null;
   selectedRef: string | null;
   clipboardAvailable: boolean;
-  onSelect: (entry: DirectoryEntry) => void;
+  onSelect: (entry: DirectoryEntry) => void | boolean;
   onOpen: (entry: DirectoryEntry) => void;
   onCopy: (entry: DirectoryEntry) => void;
   onCut: (entry: DirectoryEntry) => void;
@@ -62,6 +64,7 @@ export function FileEntryPane({
   view,
   sort,
   loading,
+  error,
   selectedRef,
   clipboardAvailable,
   onSelect,
@@ -78,6 +81,8 @@ export function FileEntryPane({
   currentDirectoryRef,
 }: FileEntryPaneProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const focusFrame = useRef<number | null>(null);
+  useEffect(() => () => { if (focusFrame.current !== null) cancelAnimationFrame(focusFrame.current); }, []);
   const virtualizer = useVirtualizer({
     count: entries.length,
     getScrollElement: () => scrollRef.current,
@@ -86,12 +91,34 @@ export function FileEntryPane({
     getItemKey: (index) => entries[index]?.entryRef ?? index,
   });
 
+  const navigateByKeyboard = (event: KeyboardEvent<HTMLDivElement>) => {
+    const target = (event.target as HTMLElement).closest<HTMLElement>("[data-file-index]");
+    if (!target || event.altKey || event.ctrlKey || event.metaKey) return;
+    const index = Number(target.dataset.fileIndex);
+    const entry = entries[index];
+    if (!entry) return;
+    if (event.key === "Enter") { event.preventDefault(); onOpen(entry); return; }
+    const nextIndex = event.key === "ArrowDown" ? Math.min(entries.length - 1, index + 1)
+      : event.key === "ArrowUp" ? Math.max(0, index - 1)
+      : event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1 : null;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    if (view === "list") virtualizer.scrollToIndex(nextIndex);
+    if (focusFrame.current !== null) cancelAnimationFrame(focusFrame.current);
+    focusFrame.current = requestAnimationFrame(() => {
+      focusFrame.current = null;
+      const next = scrollRef.current?.querySelector<HTMLElement>(`[data-file-index="${nextIndex}"]`);
+      next?.focus({ preventScroll: view === "list" });
+      if (view === "grid") next?.scrollIntoView({ block: "nearest" });
+    });
+  };
+
   return (
     <section className="file-entry-pane" aria-label={title}>
       <header className="file-entry-pane__header">
         <strong>{title}</strong>
         <div className="file-entry-pane__header-actions">
-          <span>{entries.length} 项</span>
+          <span>{loading ? "读取中" : error ? "读取失败" : `${entries.length} 项`}</span>
           <Select
             value={sort}
             onValueChange={(value) => onSortChange(value as FileSortOption)}
@@ -99,7 +126,7 @@ export function FileEntryPane({
             <SelectTrigger size="sm" className="file-entry-sort" aria-label={`${title}排序方式`}>
               <SelectValue />
             </SelectTrigger>
-            <SelectContent align="end">
+            <SelectContent align="end" className="file-manager-scroll-surface">
               <SelectItem value="nameAsc">名称 · A 到 Z</SelectItem>
               <SelectItem value="nameDesc">名称 · Z 到 A</SelectItem>
               <SelectItem value="modifiedDesc">修改时间 · 从新到旧</SelectItem>
@@ -112,14 +139,19 @@ export function FileEntryPane({
       </header>
       <ContextMenu>
         <ContextMenuTrigger asChild>
-          <div className="file-entry-pane__body" ref={scrollRef}>
+          <div className="file-entry-pane__body" ref={scrollRef} onKeyDown={navigateByKeyboard}>
             {loading ? (
               <div className="file-entry-state" role="status">正在加载目录…</div>
+            ) : error ? (
+              <div className="file-entry-state file-entry-state--error" role="alert">
+                <CircleAlert size={24} aria-hidden="true" /><strong>无法读取目录</strong><span>{error}</span>
+                <button className="button button--secondary" type="button" onClick={onRefresh}>重试</button>
+              </div>
             ) : entries.length === 0 ? (
-              <div className="file-entry-state">此目录为空</div>
+              <div className="file-entry-state"><FolderPlus size={24} aria-hidden="true" /><strong>此目录为空</strong><button className="button button--primary" type="button" disabled={!currentDirectoryRef} onClick={onCreateFolder}>新建文件夹</button></div>
             ) : view === "grid" ? (
-              <div className="file-entry-grid">
-                {entries.map((entry) => (
+              <div className="file-entry-grid" role="listbox" aria-label={`${title}文件`}>
+                {entries.map((entry, index) => (
                   <EntryContextMenu
                     entry={entry}
                     clipboardAvailable={clipboardAvailable}
@@ -135,6 +167,9 @@ export function FileEntryPane({
                     <button
                       className="file-grid-item"
                       data-selected={selectedRef === entry.entryRef || undefined}
+                      role="option"
+                      aria-selected={selectedRef === entry.entryRef}
+                      data-file-index={index}
                       type="button"
                       title={entry.displayPath}
                       onClick={() => onSelect(entry)}
@@ -147,7 +182,7 @@ export function FileEntryPane({
                 ))}
               </div>
             ) : (
-              <div className="file-entry-list" style={{ height: virtualizer.getTotalSize() }}>
+              <div className="file-entry-list" role="listbox" aria-label={`${title}文件`} style={{ height: virtualizer.getTotalSize() }}>
                 {virtualizer.getVirtualItems().map((item) => {
                   const entry = entries[item.index];
                   if (!entry) return null;
@@ -172,6 +207,11 @@ export function FileEntryPane({
                           className="file-list-item"
                           data-directory={entry.isDirectory || undefined}
                           data-selected={selectedRef === entry.entryRef || undefined}
+                          role="option"
+                          aria-selected={selectedRef === entry.entryRef}
+                          data-file-index={item.index}
+                          aria-posinset={item.index + 1}
+                          aria-setsize={entries.length}
                           type="button"
                           title={entry.displayPath}
                           onClick={() => onSelect(entry)}
@@ -193,11 +233,11 @@ export function FileEntryPane({
             )}
           </div>
         </ContextMenuTrigger>
-        <ContextMenuContent>
-          <ContextMenuItem disabled={!clipboardAvailable} onSelect={() => onPaste(currentDirectoryRef)}>
+        <ContextMenuContent className="file-manager-scroll-surface">
+          <ContextMenuItem disabled={!clipboardAvailable || !currentDirectoryRef || loading} onSelect={() => onPaste(currentDirectoryRef)}>
             <ClipboardPaste size={14} /> 粘贴
           </ContextMenuItem>
-          <ContextMenuItem onSelect={onCreateFolder}>
+          <ContextMenuItem disabled={!currentDirectoryRef || loading} onSelect={onCreateFolder}>
             <FolderPlus size={14} /> 新建文件夹
           </ContextMenuItem>
           <ContextMenuSeparator />
@@ -225,7 +265,7 @@ function EntryContextMenu({
   entry: DirectoryEntry;
   clipboardAvailable: boolean;
   children: ReactNode;
-  onSelect: (entry: DirectoryEntry) => void;
+  onSelect: (entry: DirectoryEntry) => void | boolean;
   onCopy: (entry: DirectoryEntry) => void;
   onCut: (entry: DirectoryEntry) => void;
   onPaste: (directoryRef: string) => void;
@@ -235,10 +275,13 @@ function EntryContextMenu({
 }) {
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild onContextMenu={() => onSelect(entry)}>
+      <ContextMenuTrigger asChild onContextMenu={event => {
+        // Do not open a second focus-trapping surface over a discard dialog.
+        if (onSelect(entry) === false) event.preventDefault();
+      }}>
         {children}
       </ContextMenuTrigger>
-      <ContextMenuContent>
+      <ContextMenuContent className="file-manager-scroll-surface">
         <ContextMenuItem onSelect={() => onCopy(entry)}><Copy size={14} /> 复制</ContextMenuItem>
         <ContextMenuItem onSelect={() => onCut(entry)}><Scissors size={14} /> 剪切</ContextMenuItem>
         <ContextMenuItem

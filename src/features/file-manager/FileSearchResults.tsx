@@ -14,6 +14,8 @@ type FileSearchResultsProps = {
   error: string | null;
   onSelect: (result: FileSearchResult) => void;
   onLoadMore: () => void;
+  onRetry: () => void;
+  onClear: () => void;
 };
 
 export function FileSearchResults({
@@ -22,6 +24,8 @@ export function FileSearchResults({
   error,
   onSelect,
   onLoadMore,
+  onRetry,
+  onClear,
 }: FileSearchResultsProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const results = response?.items ?? [];
@@ -35,14 +39,15 @@ export function FileSearchResults({
 
   return (
     <section className="file-search-results" aria-label="文件搜索结果">
-      {loading ? (
+      {loading && results.length === 0 ? (
         <div className="file-search-state" role="status">
           <LoaderCircle className="is-spinning" size={18} /> 正在由 Everything 检索…
         </div>
-      ) : error ? (
+      ) : error && results.length === 0 ? (
         <div className="file-search-state file-search-state--error" role="alert">
           <FileSearch size={20} />
           <span>{error}</span>
+          <button className="button button--secondary" type="button" onClick={onRetry}>重试搜索</button>
         </div>
       ) : !response ? (
         <div className="file-search-state" role="status">
@@ -50,7 +55,7 @@ export function FileSearchResults({
         </div>
       ) : results.length === 0 ? (
         <div className="file-search-state">
-          <FileSearch size={20} /> Everything 中没有匹配项目
+          <FileSearch size={24} aria-hidden="true" /><strong>没有匹配项目</strong><span>调整关键词或过滤条件后重试。</span><button className="button button--secondary" type="button" onClick={onClear}>清空搜索</button>
         </div>
       ) : (
         <>
@@ -69,6 +74,7 @@ export function FileSearchResults({
                     key={result.displayPath}
                     style={{ transform: `translateY(${item.start}px)` }}
                     type="button"
+                    title={result.displayPath}
                     onClick={() => onSelect(result)}
                   >
                     <FileManagerIcon entry={result} />
@@ -82,6 +88,7 @@ export function FileSearchResults({
               })}
             </div>
           </div>
+          {error && <div className="file-search-append-error" role="alert"><span>{error}，已加载的结果仍保留。</span><button className="button button--secondary" type="button" disabled={loading} onClick={onRetry}>重试</button></div>}
           {response?.hasMore && (
             <button
               className="file-search-load-more"

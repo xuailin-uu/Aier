@@ -18,6 +18,7 @@ import type {
 } from "../../lib/ipc/bindings";
 import { commands } from "../../lib/ipc/bindings";
 import { fileCommandData, fileErrorMessage } from "./ipc";
+import { useProtectWorkspace } from "../../components/shell/WorkspaceProtection";
 
 type EditorStatus = "saved" | "dirty" | "saving" | "error";
 
@@ -33,7 +34,8 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
   const encodingRef = useRef<TextFileEncoding | null>(null);
   const revisionRef = useRef<string | null>(null);
   const activeEntryRef = useRef(entry.entryRef);
-  const savingRef = useRef(false);
+  const saveTaskRef = useRef<Promise<void> | null>(null);
+  const [discardGeneration, setDiscardGeneration] = useState(0);
   const [status, setStatus] = useState<EditorStatus>("saved");
   const [editorReady, setEditorReady] = useState(false);
   const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
@@ -46,7 +48,23 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
     queryFn: () => fileCommandData(commands.readTextFile({ entryRef: entry.entryRef })),
     retry: false,
     gcTime: 0,
+    staleTime: Infinity,
+    // A focus/reconnect refetch must never replace a manually edited buffer.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
+
+  useProtectWorkspace("/files/explorer", () => saveTaskRef.current || contentRef.current !== savedContentRef.current ? {
+    description: `${entry.name} 有未保存修改，继续操作会丢弃这些修改。`,
+    preserveOnNavigate: true,
+    // Wait for an explicit save already in progress; local files are not auto-saved.
+    save: () => saveTaskRef.current ?? Promise.resolve(),
+    discard: () => {
+      contentRef.current = savedContentRef.current;
+      setStatus("saved");
+      setDiscardGeneration(value => value + 1);
+    },
+  } : null);
 
   useEffect(() => {
     const data = textQuery.data;
@@ -62,32 +80,35 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
     const encoding = encodingRef.current;
     const revision = revisionRef.current;
     const content = contentRef.current;
-    if (!encoding || !revision || savingRef.current || content === savedContentRef.current) return;
+    if (saveTaskRef.current) return saveTaskRef.current;
+    if (!encoding || !revision || content === savedContentRef.current) return;
     const savingEntryRef = entry.entryRef;
-    savingRef.current = true;
     setStatus("saving");
-    try {
-      const response = await fileCommandData(commands.saveTextFile({
-        entryRef: entry.entryRef,
-        content,
-        encoding,
-        expectedRevision: revision,
-      }));
-      savingRef.current = false;
-      onSaved(savingEntryRef, response);
-      showSaveSuccessToast(`已保存 ${entry.name}`);
-      if (activeEntryRef.current !== savingEntryRef) return;
-      revisionRef.current = response.revision;
-      savedContentRef.current = content;
-      setStatus(contentRef.current === content ? "saved" : "dirty");
-    } catch (error) {
-      savingRef.current = false;
-      if (activeEntryRef.current === savingEntryRef) setStatus("error");
-      toast.error(fileErrorMessage(error), { className: severeToastClassName });
-    }
+    const task = (async () => {
+      try {
+        const response = await fileCommandData(commands.saveTextFile({
+          entryRef: entry.entryRef,
+          content,
+          encoding,
+          expectedRevision: revision,
+        }));
+        onSaved(savingEntryRef, response);
+        showSaveSuccessToast(`已保存 ${entry.name}`);
+        if (activeEntryRef.current !== savingEntryRef) return;
+        revisionRef.current = response.revision;
+        savedContentRef.current = content;
+        setStatus(contentRef.current === content ? "saved" : "dirty");
+      } catch (error) {
+        if (activeEntryRef.current === savingEntryRef) setStatus("error");
+        toast.error(fileErrorMessage(error), { className: severeToastClassName });
+      }
+    })();
+    saveTaskRef.current = task;
+    try { await task; }
+    finally { saveTaskRef.current = null; }
   }, [entry.entryRef, entry.name, onSaved]);
 
-  const statusLabel = status === "dirty"
+  const statusLabel = !textQuery.data ? (textQuery.isError ? "读取失败" : "正在读取…") : status === "dirty"
     ? "有未保存更改"
     : status === "saving"
       ? "正在保存…"
@@ -112,7 +133,7 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
           >
             <Search size={16} />
           </button>
-          <button className="icon-button" type="button" title="保存（Ctrl+S）" aria-label="保存" disabled={status !== "dirty" && status !== "error"} onClick={() => void save()}>
+          <button className="icon-button" type="button" title="保存（Ctrl+S）" aria-label="保存" disabled={!editorReady || (status !== "dirty" && status !== "error")} onClick={() => void save()}>
             {status === "saving" ? <LoaderCircle className="is-spinning" size={16} /> : <Save size={16} />}
           </button>
         </div>
@@ -125,13 +146,13 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
               preserveLineEndings
               showHistoryInMenu={false}
               ref={editorRef}
-              key={`${entry.entryRef}:${textQuery.data.revision}`}
+              key={`${entry.entryRef}:${textQuery.data.revision}:${discardGeneration}`}
               ariaLabel={`${entry.name} 文件编辑器`}
               fileName={entry.name}
-              initialValue={textQuery.data.content}
+              initialValue={discardGeneration > 0 ? savedContentRef.current : textQuery.data.content}
               onChange={(content) => {
                 contentRef.current = content;
-                if (!savingRef.current) {
+                if (!saveTaskRef.current) {
                   setStatus(content === savedContentRef.current ? "saved" : "dirty");
                 }
               }}
@@ -149,7 +170,9 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
         )}
         {textQuery.isError && (
           <div className="file-preview-placeholder file-preview-placeholder--error" role="alert">
+            <strong>无法读取文本</strong>
             <span>{fileErrorMessage(textQuery.error)}</span>
+            <button className="button button--secondary" type="button" disabled={textQuery.isFetching} onClick={() => void textQuery.refetch()}>重新读取</button>
           </div>
         )}
       </div>

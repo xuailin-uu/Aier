@@ -41,7 +41,14 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+  ToggleGroup,
+  ToggleGroupItem,
+  showSaveSuccessToast,
 } from "../../components/ui";
+import { useWorkspaceProtection } from "../../components/shell/WorkspaceProtection";
 import type {
   DirectoryEntry,
   DirectoryListing,
@@ -89,9 +96,18 @@ const FILE_TYPE_OPTIONS: ReadonlyArray<{ value: EverythingFileType; label: strin
 
 export function FileManagerPage() {
   const location = useLocation();
+  const pageRef = useRef<HTMLElement>(null);
+  const { request: requestProtectedAction, wouldBlock } = useWorkspaceProtection();
+  const protect = useCallback((action: () => void | Promise<void>) => {
+    void requestProtectedAction(["/files/explorer"], action);
+  }, [requestProtectedAction]);
+  const mutationPendingRef = useRef(false);
+  const [mutationPending, setMutationPending] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const initializedDriveRef = useRef<string | null>(null);
   const pendingSearchNavigationRef = useRef<FileSearchResult | null>(null);
+  const navigationSequenceRef = useRef(0);
+  useEffect(() => () => { navigationSequenceRef.current += 1; }, []);
   const [selectedDriveId, setSelectedDriveId] = useState<string | null>(null);
   const [leftLocation, setLeftLocation] = useState<DirectoryLocation | null>(null);
   const [middleLocation, setMiddleLocation] = useState<DirectoryLocation | null>(null);
@@ -159,20 +175,28 @@ export function FileManagerPage() {
     result: FileSearchResult,
     scope: DirectoryScope,
   ) => {
+    const sequence = ++navigationSequenceRef.current;
     try {
       const location = await fileCommandData(commands.resolveDirectoryPath({
         directoryRef: scope.initialRef,
         path: result.isDirectory ? result.displayPath : result.parentPath,
       }));
-      setLeftLocation(location);
-      setMiddleLocation(null);
-      setSelectedEntry(null);
-      setSelectedRefs({ left: null, middle: null });
-      setActivePane("left");
+      if (sequence !== navigationSequenceRef.current) return;
+      protect(() => {
+        setLeftLocation(location);
+        setMiddleLocation(null);
+        setSelectedEntry(null);
+        setSelectedRefs({ left: null, middle: null });
+        setActivePane("left");
+        searchRequestSequenceRef.current += 1;
+        setSearchDraft("");
+        setSearchResponse(null);
+        setSearchError(null);
+      });
     } catch (error) {
       toast.error(fileErrorMessage(error));
     }
-  }, []);
+  }, [protect]);
 
   useEffect(() => {
     const scope = scopeQuery.data;
@@ -248,17 +272,17 @@ export function FileManagerPage() {
         "file-manager-everything-status",
       )}
       {createPortal(
-        <div className="file-view-switch" aria-label="显示方式">
-          <button type="button" data-active={viewPreference === "auto" || undefined} title="自动" onClick={() => setViewPreference("auto")}>
+        <ToggleGroup type="single" value={viewPreference} onValueChange={value => { if (value === "auto" || value === "grid" || value === "list") setViewPreference(value); }} className="file-view-switch" aria-label="显示方式">
+          <ToggleGroupItem value="auto" title="自动" aria-label="自动显示">
             <SquareStack size={14} /><span>自动</span>
-          </button>
-          <button type="button" data-active={viewPreference === "grid" || undefined} title="大图标" onClick={() => setViewPreference("grid")}>
+          </ToggleGroupItem>
+          <ToggleGroupItem value="grid" title="大图标（超过 200 项时使用虚拟列表）" aria-label="大图标">
             <Grid2X2 size={14} /><span>大图标</span>
-          </button>
-          <button type="button" data-active={viewPreference === "list" || undefined} title="列表" onClick={() => setViewPreference("list")}>
+          </ToggleGroupItem>
+          <ToggleGroupItem value="list" title="列表" aria-label="列表">
             <List size={14} /><span>列表</span>
-          </button>
-        </div>,
+          </ToggleGroupItem>
+        </ToggleGroup>,
         statusBarTargets.right,
         "file-manager-view-switch",
       )}
@@ -270,56 +294,74 @@ export function FileManagerPage() {
   }, [leftQuery.refetch, middleLocation, middleQuery.refetch]);
 
   const selectEntry = useCallback((entry: DirectoryEntry, pane: ActivePane) => {
-    setActivePane(pane);
-    setSelectedEntry(entry);
-    setSelectedRefs((current) => pane === "left"
-      ? { left: entry.entryRef, middle: null }
-      : { ...current, middle: entry.entryRef });
-    if (pane === "left") {
-      setMiddleLocation(entry.isDirectory
-        ? { directoryRef: entry.entryRef, displayPath: entry.displayPath }
-        : null);
-    }
-  }, []);
+    if (entry.entryRef === selectedEntry?.entryRef) { setActivePane(pane); return true; }
+    const blocked = wouldBlock(["/files/explorer"]);
+    protect(() => {
+      navigationSequenceRef.current += 1;
+      setActivePane(pane);
+      setSelectedEntry(entry);
+      setSelectedRefs((current) => pane === "left"
+        ? { left: entry.entryRef, middle: null }
+        : { ...current, middle: entry.entryRef });
+      if (pane === "left") {
+        setMiddleLocation(entry.isDirectory
+          ? { directoryRef: entry.entryRef, displayPath: entry.displayPath }
+          : null);
+      }
+    });
+    return !blocked;
+  }, [protect, selectedEntry?.entryRef, wouldBlock]);
 
   const openEntry = useCallback((entry: DirectoryEntry, pane: ActivePane) => {
-    setActivePane(pane);
-    setSelectedEntry(entry);
-    if (!entry.isDirectory) return;
-    setLeftLocation({ directoryRef: entry.entryRef, displayPath: entry.displayPath });
-    setMiddleLocation(null);
-    setSelectedRefs({ left: null, middle: null });
-    setActivePane("left");
-  }, []);
+    if (!entry.isDirectory) { selectEntry(entry, pane); return; }
+    protect(() => {
+      navigationSequenceRef.current += 1;
+      setActivePane(pane);
+      setSelectedEntry(entry);
+      setLeftLocation({ directoryRef: entry.entryRef, displayPath: entry.displayPath });
+      setMiddleLocation(null);
+      setSelectedRefs({ left: null, middle: null });
+      setActivePane("left");
+    });
+  }, [protect, selectEntry]);
 
   const goToParent = () => {
     const parent = leftQuery.data?.parent;
     if (!parent) return;
-    searchRequestSequenceRef.current += 1;
-    setSearchDraft("");
-    setSearchResponse(null);
-    setSearchError(null);
-    setLeftLocation(parent);
-    setMiddleLocation(null);
-    setSelectedEntry(null);
-    setSelectedRefs({ left: null, middle: null });
+    protect(() => {
+      navigationSequenceRef.current += 1;
+      searchRequestSequenceRef.current += 1;
+      setSearchDraft("");
+      setSearchResponse(null);
+      setSearchError(null);
+      setLeftLocation(parent);
+      setMiddleLocation(null);
+      setSelectedEntry(null);
+      setSelectedRefs({ left: null, middle: null });
+    });
   };
 
   const navigateToPath = async (path: string) => {
     if (!leftLocation) return;
+    const sequence = ++navigationSequenceRef.current;
     try {
       const location = await fileCommandData(commands.resolveDirectoryPath({
         directoryRef: leftLocation.directoryRef,
         path,
       }));
-      setLeftLocation(location);
-      setMiddleLocation(null);
-      setSelectedEntry(null);
-      setSelectedRefs({ left: null, middle: null });
-      searchRequestSequenceRef.current += 1;
-      setSearchDraft("");
-      setSearchResponse(null);
-      setSearchError(null);
+      if (sequence !== navigationSequenceRef.current) return;
+      // Resolve first, then check the live buffer. Edits made while path
+      // resolution is in flight still need explicit discard confirmation.
+      protect(() => {
+        setLeftLocation(location);
+        setMiddleLocation(null);
+        setSelectedEntry(null);
+        setSelectedRefs({ left: null, middle: null });
+        searchRequestSequenceRef.current += 1;
+        setSearchDraft("");
+        setSearchResponse(null);
+        setSearchError(null);
+      });
     } catch (error) {
       toast.error(fileErrorMessage(error));
     }
@@ -364,7 +406,9 @@ export function FileManagerPage() {
   }, []);
 
   const confirmRename = async (newName: string) => {
-    if (!renameEntry) return;
+    if (!renameEntry || mutationPendingRef.current) return;
+    mutationPendingRef.current = true;
+    setMutationPending(true);
     try {
       const updated = await fileCommandData(commands.renameEntry({
         entryRef: renameEntry.entryRef,
@@ -380,13 +424,19 @@ export function FileManagerPage() {
         middle: current.middle === renameEntry.entryRef ? updated.entryRef : current.middle,
       }));
       await refreshDirectories();
+      showSaveSuccessToast("已重命名");
     } catch (error) {
       toast.error(fileErrorMessage(error));
+    } finally {
+      mutationPendingRef.current = false;
+      setMutationPending(false);
     }
   };
 
   const confirmDelete = async () => {
-    if (!deleteEntry) return;
+    if (!deleteEntry || mutationPendingRef.current) return;
+    mutationPendingRef.current = true;
+    setMutationPending(true);
     try {
       await fileCommandData(commands.trashEntries({ entryRefs: [deleteEntry.entryRef] }));
       if (middleLocation?.directoryRef === deleteEntry.entryRef) setMiddleLocation(null);
@@ -400,17 +450,26 @@ export function FileManagerPage() {
       toast.success("已移到回收站");
     } catch (error) {
       toast.error(fileErrorMessage(error));
+    } finally {
+      mutationPendingRef.current = false;
+      setMutationPending(false);
     }
   };
 
   const confirmCreateFolder = async (name: string) => {
-    if (!createParentRef) return;
+    if (!createParentRef || mutationPendingRef.current) return;
+    mutationPendingRef.current = true;
+    setMutationPending(true);
     try {
       await fileCommandData(commands.createDirectory({ parentRef: createParentRef, name }));
       setCreateParentRef(null);
       await refreshDirectories();
+      showSaveSuccessToast("已创建文件夹");
     } catch (error) {
       toast.error(fileErrorMessage(error));
+    } finally {
+      mutationPendingRef.current = false;
+      setMutationPending(false);
     }
   };
 
@@ -452,7 +511,7 @@ export function FileManagerPage() {
         : response);
     } catch (error) {
       if (!acceptsEverythingResponse(requestSequence, searchRequestSequenceRef.current)) return;
-      setSearchResponse(null);
+      if (!append) setSearchResponse(null);
       setSearchError(fileErrorMessage(error));
     } finally {
       if (acceptsEverythingResponse(requestSequence, searchRequestSequenceRef.current)) {
@@ -482,22 +541,29 @@ export function FileManagerPage() {
   }, [everythingReady, searchDraft, searchFileType, searchMatchCase, searchRegex, searchScope, submitSearch]);
 
   const chooseSearchResult = (result: FileSearchResult) => {
-    searchRequestSequenceRef.current += 1;
-    setSearchDraft("");
-    setSearchResponse(null);
-    setSearchError(null);
     if (result.driveId === selectedDriveId && scopeQuery.data) {
       void navigateToSearchResult(result, scopeQuery.data);
-    } else {
+      return;
+    }
+    protect(() => {
+      navigationSequenceRef.current += 1;
+      searchRequestSequenceRef.current += 1;
+      setSearchDraft("");
+      setSearchResponse(null);
+      setSearchError(null);
+      setSelectedEntry(null);
       pendingSearchNavigationRef.current = result;
       initializedDriveRef.current = null;
       setSelectedDriveId(result.driveId);
-    }
+    });
   };
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
+      // Cached workspace pages stay mounted. Only the focused, visible pane owns
+      // these shortcuts; editor and portalled dialog/menu keystrokes stay local.
+      if (event.defaultPrevented || !target || !pageRef.current?.contains(target) || target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], .cm-editor')) return;
       if (target?.matches("input, textarea, select") || target?.isContentEditable) return;
       if (event.ctrlKey && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -507,10 +573,10 @@ export function FileManagerPage() {
       if (!selectedEntry) return;
       if (event.key === "F2") {
         event.preventDefault();
-        setRenameEntry(selectedEntry);
+        protect(() => setRenameEntry(selectedEntry));
       } else if (event.key === "Delete") {
         event.preventDefault();
-        setDeleteEntry(selectedEntry);
+        protect(() => setDeleteEntry(selectedEntry));
       } else if (event.ctrlKey && event.key.toLowerCase() === "c") {
         event.preventDefault();
         copyEntry(selectedEntry);
@@ -524,7 +590,7 @@ export function FileManagerPage() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeDirectoryRef, pasteInto, selectedEntry]);
+  }, [activeDirectoryRef, pasteInto, protect, selectedEntry]);
 
   if (drivesQuery.isPending) {
     return <>{statusBarPortals}<div className="file-manager-state">正在加载本机磁盘…</div></>;
@@ -533,10 +599,11 @@ export function FileManagerPage() {
     return (
       <>
         {statusBarPortals}
-        <div className="file-manager-state file-manager-state--error">
+        <div className="file-manager-state file-manager-state--error" role="alert">
           <FolderSearch2 size={30} />
           <strong>无法读取本机磁盘</strong>
           <span>{drivesQuery.isError ? fileErrorMessage(drivesQuery.error) : "未发现可用盘符"}</span>
+          <button className="button button--secondary" type="button" disabled={drivesQuery.isFetching} onClick={() => void drivesQuery.refetch()}>重新读取磁盘</button>
         </div>
       </>
     );
@@ -545,10 +612,10 @@ export function FileManagerPage() {
   return (
     <>
       {statusBarPortals}
-      <main className="file-manager-page">
+      <main className="file-manager-page split-pane-page" ref={pageRef}>
       <section className="file-manager-search" aria-label="快速文件检索">
         <form className="file-manager-search__form" onSubmit={submitSearch}>
-          <Search size={17} aria-hidden="true" />
+          <Search size={16} aria-hidden="true" />
           <input
             ref={searchInputRef}
             value={searchDraft}
@@ -585,7 +652,7 @@ export function FileManagerPage() {
             <SelectTrigger size="sm" className="file-search-drive-select" aria-label="搜索盘符">
               <SelectValue>{searchScope === "all" ? "全部盘符" : drivesQuery.data.find((drive) => drive.id === searchScope)?.label}</SelectValue>
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="file-manager-scroll-surface">
               <SelectItem value="all">全部盘符</SelectItem>
               {drivesQuery.data.map((drive) => (
                 <SelectItem value={drive.id} key={drive.id}>{drive.label}</SelectItem>
@@ -608,7 +675,7 @@ export function FileManagerPage() {
                 <ChevronDown size={13} aria-hidden="true" />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent className="file-search-filter-menu" align="end" sideOffset={6}>
+            <DropdownMenuContent className="file-search-filter-menu file-manager-scroll-surface" align="end" sideOffset={6}>
               <DropdownMenuCheckboxItem
                 checked={searchRegex}
                 onCheckedChange={(checked) => {
@@ -645,7 +712,7 @@ export function FileManagerPage() {
       </section>
 
       <section className="file-manager-toolbar" aria-label="文件浏览工具栏">
-        <button className="icon-button" type="button" aria-label="上一级目录" disabled={!leftQuery.data?.parent} onClick={goToParent}>
+        <button className="icon-button" type="button" aria-label="上一级目录" title="上一级目录" disabled={!leftQuery.data?.parent} onClick={goToParent}>
           <ChevronLeft size={16} />
         </button>
         <PathBreadcrumbs className="file-path-breadcrumbs" aria-label="当前目录路径">
@@ -656,11 +723,14 @@ export function FileManagerPage() {
                   value={selectedDriveId}
                   onValueChange={(driveId) => {
                     if (driveId === selectedDriveId) return;
-                    initializedDriveRef.current = null;
-                    setSelectedDriveId(driveId);
-                    setMiddleLocation(null);
-                    setSelectedEntry(null);
-                    setSelectedRefs({ left: null, middle: null });
+                    protect(() => {
+                      navigationSequenceRef.current += 1;
+                      initializedDriveRef.current = null;
+                      setSelectedDriveId(driveId);
+                      setMiddleLocation(null);
+                      setSelectedEntry(null);
+                      setSelectedRefs({ left: null, middle: null });
+                    });
                   }}
                 >
                   <SelectTrigger
@@ -671,7 +741,7 @@ export function FileManagerPage() {
                   >
                     <SelectValue>{breadcrumb.label}</SelectValue>
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent className="file-manager-scroll-surface">
                     {drivesQuery.data.map((drive) => (
                       <SelectItem value={drive.id} key={drive.id}>{drive.label}</SelectItem>
                     ))}
@@ -690,94 +760,106 @@ export function FileManagerPage() {
       </section>
 
       {!searchDraft.trim() && scopeQuery.isError ? (
-        <div className="file-manager-state file-manager-state--error">{fileErrorMessage(scopeQuery.error)}</div>
+        <div className="file-manager-state file-manager-state--error" role="alert"><strong>无法打开磁盘</strong><span>{fileErrorMessage(scopeQuery.error)}</span><button className="button button--secondary" type="button" disabled={scopeQuery.isFetching} onClick={() => void scopeQuery.refetch()}>重试</button></div>
       ) : (
-        <section className="file-manager-columns">
-          {searchDraft.trim() ? (
-            <section className="file-entry-pane file-entry-pane--search" aria-label="当前目录文件检索结果">
-              <header className="file-entry-pane__header">
-                <div>
-                  <strong>当前目录</strong>
-                  <span title={searchDraft.trim()}>文件检索 · {searchDraft.trim()}</span>
-                </div>
-              </header>
-              <FileSearchResults
-                response={searchResponse}
-                loading={searchLoading}
-                error={searchError}
-                onSelect={chooseSearchResult}
-                onLoadMore={() => {
-                  if (!searchResponse || !canLoadMoreEverything(searchResponse, searchLoading)) return;
-                  void submitSearch(undefined, nextEverythingOffset(searchResponse), true);
-                }}
+        <ResizablePanelGroup orientation="horizontal" className="file-manager-columns">
+          <ResizablePanel id="file-manager-current" defaultSize="30%" minSize="20%" maxSize="45%">
+            {searchDraft.trim() ? (
+              <section className="file-entry-pane file-entry-pane--search" aria-label="当前目录文件检索结果">
+                <header className="file-entry-pane__header">
+                  <div>
+                    <strong>搜索结果</strong>
+                    <span title={searchDraft.trim()}>文件检索 · {searchDraft.trim()}</span>
+                  </div>
+                </header>
+                <FileSearchResults
+                  response={searchResponse}
+                  loading={searchLoading}
+                  error={searchError}
+                  onRetry={() => void submitSearch(undefined, searchResponse?.items.length ? nextEverythingOffset(searchResponse) : 0, Boolean(searchResponse?.items.length))}
+                  onClear={() => { setSearchDraft(""); setSearchError(null); setSearchResponse(null); searchInputRef.current?.focus(); }}
+                  onSelect={chooseSearchResult}
+                  onLoadMore={() => {
+                    if (!searchResponse || !canLoadMoreEverything(searchResponse, searchLoading)) return;
+                    void submitSearch(undefined, nextEverythingOffset(searchResponse), true);
+                  }}
+                />
+              </section>
+            ) : (
+              <FileEntryPane
+                title="当前目录"
+                entries={leftEntries}
+                view={resolveFileView(viewPreference, leftEntries.length)}
+                sort={leftSort}
+                loading={scopeQuery.isPending || leftQuery.isPending}
+                error={leftQuery.isError ? fileErrorMessage(leftQuery.error) : null}
+                selectedRef={selectedRefs.left}
+                clipboardAvailable={Boolean(clipboard)}
+                currentDirectoryRef={leftLocation?.directoryRef ?? ""}
+                onSelect={(entry) => selectEntry(entry, "left")}
+                onOpen={(entry) => openEntry(entry, "left")}
+                onCopy={copyEntry}
+                onCut={cutEntry}
+                onPaste={(ref) => void pasteInto(ref)}
+                onRename={entry => protect(() => setRenameEntry(entry))}
+                onDelete={entry => protect(() => setDeleteEntry(entry))}
+                onReveal={(entry) => void revealEntry(entry)}
+                onCreateFolder={() => leftLocation && setCreateParentRef(leftLocation.directoryRef)}
+                onRefresh={() => void leftQuery.refetch()}
+                onSortChange={setLeftSort}
               />
-            </section>
-          ) : (
-            <FileEntryPane
-              title="当前目录"
-              entries={leftEntries}
-              view={resolveFileView(viewPreference, leftEntries.length)}
-              sort={leftSort}
-              loading={scopeQuery.isPending || leftQuery.isPending}
-              selectedRef={selectedRefs.left}
-              clipboardAvailable={Boolean(clipboard)}
-              currentDirectoryRef={leftLocation?.directoryRef ?? ""}
-              onSelect={(entry) => selectEntry(entry, "left")}
-              onOpen={(entry) => openEntry(entry, "left")}
-              onCopy={copyEntry}
-              onCut={cutEntry}
-              onPaste={(ref) => void pasteInto(ref)}
-              onRename={setRenameEntry}
-              onDelete={setDeleteEntry}
-              onReveal={(entry) => void revealEntry(entry)}
-              onCreateFolder={() => leftLocation && setCreateParentRef(leftLocation.directoryRef)}
-              onRefresh={() => void leftQuery.refetch()}
-              onSortChange={setLeftSort}
+            )}
+          </ResizablePanel>
+          <ResizableHandle aria-label="调整当前目录宽度" />
+          <ResizablePanel id="file-manager-next" defaultSize="30%" minSize="20%" maxSize="45%">
+            {middleLocation ? (
+              <FileEntryPane
+                title="下一级目录"
+                entries={middleEntries}
+                view={resolveFileView(viewPreference, middleEntries.length)}
+                sort={middleSort}
+                loading={middleQuery.isPending}
+                error={middleQuery.isError ? fileErrorMessage(middleQuery.error) : null}
+                selectedRef={selectedRefs.middle}
+                clipboardAvailable={Boolean(clipboard)}
+                currentDirectoryRef={middleLocation.directoryRef}
+                onSelect={(entry) => selectEntry(entry, "middle")}
+                onOpen={(entry) => openEntry(entry, "middle")}
+                onCopy={copyEntry}
+                onCut={cutEntry}
+                onPaste={(ref) => void pasteInto(ref)}
+                onRename={entry => protect(() => setRenameEntry(entry))}
+                onDelete={entry => protect(() => setDeleteEntry(entry))}
+                onReveal={(entry) => void revealEntry(entry)}
+                onCreateFolder={() => setCreateParentRef(middleLocation.directoryRef)}
+                onRefresh={() => void middleQuery.refetch()}
+                onSortChange={setMiddleSort}
+              />
+            ) : (
+              <section className="file-entry-pane file-entry-pane--waiting">
+                <FolderSearch2 size={24} aria-hidden="true" />
+                <strong>选择一个文件夹</strong>
+                <span>左侧单击文件夹后，这里显示下一级目录。</span>
+              </section>
+            )}
+          </ResizablePanel>
+          <ResizableHandle aria-label="调整文件预览宽度" />
+          <ResizablePanel id="file-manager-preview" defaultSize="40%" minSize="30%">
+            <FilePreviewPane
+              entry={selectedEntry}
+              onEntrySaved={(entryRef, response) => {
+                setSelectedEntry((current) => current?.entryRef === entryRef
+                  ? {
+                      ...current,
+                      modifiedAt: response.modifiedAt,
+                      sizeBytes: response.sizeBytes,
+                    }
+                  : current);
+                void refreshDirectories();
+              }}
             />
-          )}
-          {middleLocation ? (
-            <FileEntryPane
-              title="下一级目录"
-              entries={middleEntries}
-              view={resolveFileView(viewPreference, middleEntries.length)}
-              sort={middleSort}
-              loading={middleQuery.isPending}
-              selectedRef={selectedRefs.middle}
-              clipboardAvailable={Boolean(clipboard)}
-              currentDirectoryRef={middleLocation.directoryRef}
-              onSelect={(entry) => selectEntry(entry, "middle")}
-              onOpen={(entry) => openEntry(entry, "middle")}
-              onCopy={copyEntry}
-              onCut={cutEntry}
-              onPaste={(ref) => void pasteInto(ref)}
-              onRename={setRenameEntry}
-              onDelete={setDeleteEntry}
-              onReveal={(entry) => void revealEntry(entry)}
-              onCreateFolder={() => setCreateParentRef(middleLocation.directoryRef)}
-              onRefresh={() => void middleQuery.refetch()}
-              onSortChange={setMiddleSort}
-            />
-          ) : (
-            <section className="file-entry-pane file-entry-pane--waiting">
-              <FolderSearch2 size={28} />
-              <strong>选择一个文件夹</strong>
-              <span>左侧单击文件夹后，这里显示下一级目录。</span>
-            </section>
-          )}
-          <FilePreviewPane
-            entry={selectedEntry}
-            onEntrySaved={(entryRef, response) => {
-              setSelectedEntry((current) => current?.entryRef === entryRef
-                ? {
-                    ...current,
-                    modifiedAt: response.modifiedAt,
-                    sizeBytes: response.sizeBytes,
-                  }
-                : current);
-              void refreshDirectories();
-            }}
-          />
-        </section>
+          </ResizablePanel>
+        </ResizablePanelGroup>
       )}
 
       <TextEntryDialog
@@ -785,6 +867,7 @@ export function FileManagerPage() {
         title="重命名"
         label="新名称"
         initialValue={renameEntry?.name ?? ""}
+        pending={mutationPending}
         onOpenChange={(open) => { if (!open) setRenameEntry(null); }}
         onConfirm={(value) => void confirmRename(value)}
       />
@@ -793,14 +876,16 @@ export function FileManagerPage() {
         title="新建文件夹"
         label="文件夹名称"
         confirmLabel="创建"
+        pending={mutationPending}
         onOpenChange={(open) => { if (!open) setCreateParentRef(null); }}
         onConfirm={(value) => void confirmCreateFolder(value)}
       />
       <DeleteEntryDialog
         open={Boolean(deleteEntry)}
         entryName={deleteEntry?.name ?? ""}
+        pending={mutationPending}
         onOpenChange={(open) => { if (!open) setDeleteEntry(null); }}
-        onConfirm={() => void confirmDelete()}
+        onConfirm={confirmDelete}
       />
       </main>
     </>
