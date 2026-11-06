@@ -21,7 +21,7 @@ describe("environment variables page integration", () => {
     expect(pageSource).toContain('className="environment-toolbar-filter-row"');
     expect(pageSource).toContain("用户变量");
     expect(pageSource).toContain("系统变量");
-    expect(pageSource).toContain("Path 管理");
+    expect(pageSource).toContain("PATH 管理");
     expect(stylesSource).toMatch(
       /\.environment-variables-toolbar\s*\{[\s\S]*?display:\s*grid;/,
     );

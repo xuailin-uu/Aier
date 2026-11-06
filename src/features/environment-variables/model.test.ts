@@ -50,6 +50,11 @@ describe("environment variable model", () => {
     expect(filterEnvironmentRows(rows, "D:\\SDK", "windowsSystem")).toEqual([]);
   });
 
+  it("shows both Windows sources by default without including WSL", () => {
+    expect(filterEnvironmentRows(rows, "", "all")).toEqual([rows[0], rows[2]]);
+    expect(filterEnvironmentRows(rows, "temp", "all")).toEqual([rows[2]]);
+  });
+
   it("splits and reorders Path without changing entry text", () => {
     const entries = splitPathEntries(rows[0]!.value, "windowsUser");
     expect(entries).toEqual(["C:\\Tools", "D:\\SDK"]);

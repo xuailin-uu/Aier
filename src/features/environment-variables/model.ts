@@ -8,14 +8,17 @@ export type WindowsEnvironmentScope = Extract<
   "windowsUser" | "windowsSystem"
 >;
 
+export type EnvironmentScopeFilter = WindowsEnvironmentScope | "all";
+
 export function filterEnvironmentRows(
   rows: readonly EnvironmentVariableRow[],
   query: string,
-  scope: WindowsEnvironmentScope,
+  scope: EnvironmentScopeFilter,
 ): EnvironmentVariableRow[] {
   const normalized = query.trim().toLocaleLowerCase();
   return rows.filter((row) => {
-    if (row.scope !== scope) return false;
+    if (row.scope !== "windowsUser" && row.scope !== "windowsSystem") return false;
+    if (scope !== "all" && row.scope !== scope) return false;
     if (!normalized) return true;
     return [row.name, row.value]
       .some((value) => value.toLocaleLowerCase().includes(normalized));

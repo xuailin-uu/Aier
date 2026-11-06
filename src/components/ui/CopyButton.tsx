@@ -18,6 +18,7 @@ type CopyButtonProps = Omit<ComponentPropsWithoutRef<"button">, "children"> & {
   doneLabel?: string;
   errorLabel?: string;
   resetDelay?: number;
+  animated?: boolean;
   onCopySuccess?: (text: string) => void;
   onCopyError?: (error: Error) => void;
 };
@@ -33,6 +34,7 @@ export function CopyButton({
   doneLabel = "已复制",
   errorLabel = "重试",
   resetDelay = 1_500,
+  animated = true,
   onCopySuccess,
   onCopyError,
   className,
@@ -79,6 +81,7 @@ export function CopyButton({
     }
   }, [onCopyError, onCopySuccess, scheduleReset, text]);
 
+  const icon = state === "done" ? <Check size={14} /> : state === "error" ? <CircleX size={14} /> : <Copy size={14} />;
   const label = state === "done" ? doneLabel : state === "error" ? errorLabel : idleLabel;
 
   return (
@@ -94,7 +97,7 @@ export function CopyButton({
       }}
     >
       <span className="copy-button__icon" aria-hidden="true">
-        <AnimatePresence mode="popLayout" initial={false}>
+        {animated ? <AnimatePresence mode="popLayout" initial={false}>
           <motion.span
             key={state}
             initial={iconMotion.hidden}
@@ -102,9 +105,9 @@ export function CopyButton({
             exit={iconMotion.hidden}
             transition={{ type: "spring", duration: 0.3, bounce: 0 }}
           >
-            {state === "done" ? <Check size={14} /> : state === "error" ? <CircleX size={14} /> : <Copy size={14} />}
+            {icon}
           </motion.span>
-        </AnimatePresence>
+        </AnimatePresence> : icon}
       </span>
       <span className="copy-button__label" aria-live="polite">{label}</span>
     </button>

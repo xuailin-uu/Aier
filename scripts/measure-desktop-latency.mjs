@@ -44,6 +44,7 @@ const root=join(windowsBuildRoot,'startup-perf-'+label+'-'+Date.now());
 mkdirSync(root, { recursive: true });
 const exe=executable;
 const processStart=performance.now();
+const processStartEpochMs=Date.now();
 const child=spawn(exe,[],{env:{...process.env,WEBVIEW2_USER_DATA_FOLDER:join(root,'webview'),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=19891 '+(process.env.TOOLBOX_PERF_PROXY_ARGUMENTS??'')},stdio:['ignore','pipe','pipe']});
 const out = [];
 let outputBytes = 0;
@@ -81,8 +82,12 @@ try {
  results.processToShellMs=Math.round(performance.now()-processStart);
  // Record shell visibility first; waiting for the paint sample must not shift its timestamp.
  await wait(`window.__toolboxUiPerformanceSamples?.().some(sample => sample.phase === 'startupPresented')`,17000);
- results.initial=await ev(`({visibility:document.visibilityState,focus:document.hasFocus(),metrics:window.__toolboxUiPerformanceSamples?.(),navigation:performance.getEntriesByType('navigation').map(x=>({responseStart:x.responseStart,responseEnd:x.responseEnd,domInteractive:x.domInteractive,load:x.loadEventEnd})),paint:performance.getEntriesByType('paint').map(x=>({name:x.name,ms:x.startTime})),resources:performance.getEntriesByType('resource').reduce((o,x)=>({count:o.count+1,bytes:o.bytes+x.transferSize}),{count:0,bytes:0})})`);
- console.log(JSON.stringify({stage:'startup',label,processToShellMs:results.processToShellMs,initial:results.initial}));
+ results.initial=await ev(`({timeOrigin:performance.timeOrigin,visibility:document.visibilityState,focus:document.hasFocus(),metrics:window.__toolboxUiPerformanceSamples?.(),navigation:performance.getEntriesByType('navigation').map(x=>({responseStart:x.responseStart,responseEnd:x.responseEnd,domInteractive:x.domInteractive,load:x.loadEventEnd})),paint:performance.getEntriesByType('paint').map(x=>({name:x.name,ms:x.startTime})),resources:performance.getEntriesByType('resource').reduce((o,x)=>({count:o.count+1,bytes:o.bytes+x.transferSize}),{count:0,bytes:0})})`);
+ const presented=results.initial.metrics.find(sample=>sample.phase==='startupPresented'&&sample.succeeded);
+ results.processStartEpochMs=processStartEpochMs;
+ results.processToPresentedMs=results.initial.timeOrigin+presented.durationMs-processStartEpochMs;
+ if(!Number.isFinite(results.processToPresentedMs)||results.processToPresentedMs<0)throw Error('Invalid cross-process presentation timestamp');
+ console.log(JSON.stringify({stage:'startup',label,debuggerObservedShellMs:results.processToShellMs,processToPresentedMs:results.processToPresentedMs,initial:results.initial}));
  await ev(`document.querySelector('button[aria-label="展开功能区"]')?.click()`);await sleep(50);
  for(const [path,expectedLabel] of (label.includes('startup-only')?[]:label.includes('ports-first')?[['/system/ports','端口与进程']]:label.includes('environment-first')?[['/system/environment','环境变量']]:[['/api','接口'],['/database','数据库'],['/ai/chat','AI 对话'],['/ai/knowledge','知识库'],['/ai/prompt','提示词'],['/files/drafts','云文档'],['/files/explorer','文件管理'],['/terminal/local','终端'],['/system/ports','端口与进程'],['/system/environment','环境变量'],['/system/network','网络']])){
   const start=performance.now();
@@ -93,7 +98,7 @@ try {
    const cleanup=()=>{observer.disconnect();window.removeEventListener('toolbox-ui-performance-sample',sample);clearTimeout(timeout);if(frame)cancelAnimationFrame(frame);delete window.__profileProbeCleanup;};
    const check=()=>{
     const e=document.getElementById('workspace-content');
-    if(ready&&e&&e.getAttribute('aria-label')===${JSON.stringify(expectedLabel)}&&e.getBoundingClientRect().width>0&&e.children.length>0&&!e.querySelector('.route-loading,.terminal-loading,.ant-skeleton-active,[aria-busy="true"]')){
+    if(ready&&e&&e.getAttribute('aria-label')===${JSON.stringify(expectedLabel)}&&e.getBoundingClientRect().width>0&&e.children.length>0&&!e.querySelector('.route-loading,.terminal-loading,.ant-skeleton-active,[aria-busy="true"]')&&(${JSON.stringify(path)}!=='/system/environment'||e.querySelectorAll('.environment-table [data-row-id]').length>0)){
      window.__profileVisibleMs=performance.now()-window.__profileClick;cleanup();
     }
    };
@@ -108,10 +113,30 @@ try {
    await wait(`!document.querySelector('#workspace-content .route-loading, #workspace-content .terminal-loading, #workspace-content .ant-skeleton-active, #workspace-content [aria-busy="true"]')`,17000);
    await wait(`Number.isFinite(window.__profileVisibleMs)`,17000);
    Object.assign(results.measurements[results.measurements.length-1], await ev(`({visibleReadyMs:window.__profileVisibleMs,debuggerObservedReadyMs:performance.now()-window.__profileClick,finalClassName:document.getElementById('workspace-content')?.firstElementChild?.className})`));
+   if (path === '/system/environment' && await ev(`!!document.querySelector('.environment-tabs [role=tab]')`)) {
+    const tabReadyMs = await ev(`new Promise((resolve,reject)=>{
+     const tab=[...document.querySelectorAll('.environment-tabs [role=tab]')].find(e=>e.textContent==='PATH 管理');
+     if(!tab){reject(Error('PATH tab is missing'));return;}
+     const started=performance.now();tab.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));tab.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));tab.click();
+     let frame,readyFrames=0;
+     const timer=setTimeout(()=>{if(frame)cancelAnimationFrame(frame);reject(Error('PATH content exceeded 500ms'));},500);
+     const check=()=>{
+      const panel=document.querySelector('.environment-tab-panel[data-state=active]');
+      const table=panel?.querySelector('.environment-path-table');
+      const ready=table&&table.getBoundingClientRect().width>0&&Number(table.getAttribute('aria-rowcount'))>1&&table.querySelectorAll('tbody tr[aria-rowindex]').length>0&&!panel.querySelector('[aria-busy=true]');
+      readyFrames=ready?readyFrames+1:0;
+      if(readyFrames>=2){clearTimeout(timer);resolve(performance.now()-started);return;}
+      frame=requestAnimationFrame(check);
+     };
+     frame=requestAnimationFrame(check);
+    })`);
+    results.measurements[results.measurements.length-1].pathTabReadyMs=tabReadyMs;
+    if(tabReadyMs>500)results.errors.push({pathTabBudget:tabReadyMs});
+   }
    console.log(JSON.stringify({stage:'route',label,...results.measurements[results.measurements.length-1]}));await sleep(50);
   } catch(e){results.measurements.push({path,error:e.message,elapsedMs:performance.now()-start});break;}
  }
- results.accepted = results.processToShellMs <= 1000 && results.errors.length === 0
+ results.accepted = results.processToPresentedMs <= 1000 && results.errors.length === 0
   && results.initial.metrics.some(sample => sample.phase === 'startupPresented' && sample.succeeded && sample.durationMs <= 1000)
   && results.measurements.every(measurement => measurement.visibleReadyMs <= 500 && measurement.finalMetrics?.some(sample => sample.phase === 'routeReady' && sample.succeeded && sample.durationMs <= 500));
  console.log(JSON.stringify(results));
@@ -120,18 +145,15 @@ try {
  throw error;
 } finally{
  if(ws?.readyState===1&&!exited){try{await ev(`window.__profileProbeCleanup?.()`);}catch{}}
- // Request the same native CloseRequested path as the window's close button.
- // This exercises the frontend's existing guard instead of registering a new token.
- if (!exited) {
-  const closeScript = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class ToolboxLatencyClose { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'; $owned=Get-Process -Id ${child.pid} -ErrorAction Stop; if($owned.ProcessName -ne '${appProcessName}'){throw 'Unexpected process owner'}; [ToolboxLatencyClose]::PostMessage($owned.MainWindowHandle,16,[IntPtr]::Zero,[IntPtr]::Zero)`;
-  await new Promise(resolve => {
-   const close = spawn('powershell.exe', ['-NoProfile','-NonInteractive','-Command',closeScript], {stdio:'ignore',windowsHide:true});
-   const timeout = setTimeout(() => {close.kill();resolve();},5000);
-   close.once('error', () => {clearTimeout(timeout);resolve();});
-   close.once('exit', code => {clearTimeout(timeout);results.closeRequestExitCode=code;resolve();});
-  });
+ // Deliver the same WM_CLOSE synchronously to the verified owned window.
+ // This retains the installed native/frontend CloseRequested guard.
+ if(!exited){
+  const closeScript=`Add-Type -TypeDefinition 'using System; using System.Text; using System.Runtime.InteropServices; public static class ToolboxLatencyClose { public delegate bool Callback(IntPtr h,IntPtr p); [DllImport("user32.dll")] public static extern bool EnumWindows(Callback callback,IntPtr p); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h); [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h,StringBuilder s,int max); [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,StringBuilder s,int max); [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr h,uint m,IntPtr w,IntPtr l,uint flags,uint timeout,out IntPtr result); public static IntPtr Find(uint pid) { IntPtr found=IntPtr.Zero; EnumWindows(delegate(IntPtr h,IntPtr p) {uint owner;GetWindowThreadProcessId(h,out owner);if(owner!=pid||!IsWindowVisible(h))return true;var cls=new StringBuilder(256);var title=new StringBuilder(256);GetClassName(h,cls,256);GetWindowText(h,title,256);Console.WriteLine("owned-window="+h+" class="+cls);if(cls.ToString()=="Tauri Window")found=h;return true;},IntPtr.Zero);return found;} }'; $owned=Get-Process -Id ${child.pid} -ErrorAction Stop; if($owned.ProcessName -ne '${appProcessName}'){throw 'Unexpected owner'}; $handle=[ToolboxLatencyClose]::Find(${child.pid}); if($handle -eq [IntPtr]::Zero){throw 'Owned Tauri main window was not found'}; [IntPtr]$messageResult=[IntPtr]::Zero; $sent=[ToolboxLatencyClose]::SendMessageTimeout($handle,16,[IntPtr]::Zero,[IntPtr]::Zero,2,2000,[ref]$messageResult); Write-Output ("selected="+$handle+" sent="+$sent); if($sent -eq [IntPtr]::Zero -and (Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue)){throw 'WM_CLOSE delivery failed'}`;
+  await new Promise(resolve=>{const closer=spawn('powershell.exe',['-NoProfile','-NonInteractive','-Command',closeScript],{stdio:['ignore','pipe','pipe'],windowsHide:true});let text='';closer.stdout.on('data',b=>text+=b);closer.stderr.on('data',b=>text+=b);const timer=setTimeout(()=>{closer.kill();resolve();},5000);closer.on('exit',code=>{clearTimeout(timer);results.closeRequestExitCode=code;results.closeRequestOutput=text;resolve();});});
  }
  for(let i=0;i<100&&!exited;i++)await sleep(50);
+ if(!exited&&ws?.readyState===1){results.closeDiagnostics=await ev(`({dialogCount:document.querySelectorAll('[role=dialog],[role=alertdialog]').length,pathSaveDisabled:document.querySelector('[aria-label="保存 PATH"]')?.disabled,visibility:document.visibilityState,busyCount:document.querySelectorAll('#workspace-content [aria-busy=true]').length})`).catch(()=>null);}
+
  results.closedNormally = exited;
  // Everything's client is external to the app's shutdown owner. Close it only
  // when this isolated fixture created the sole client; never touch its service
@@ -153,4 +175,4 @@ try {
  writeFileSync(join(root,'native.log'),Buffer.concat(out));writeFileSync(join(root,'results.json'),JSON.stringify(results,null,2));
 }
 
-if (!results.accepted || !results.closedNormally || results.startupSnapshots !== 1 || results.externalCleanupExitCode !== 0) process.exitCode = 1;
+if (!results.accepted || !results.closedNormally || results.closeRequestExitCode !== 0 || results.startupSnapshots !== 1 || results.externalCleanupExitCode !== 0) process.exitCode = 1;

@@ -4,7 +4,7 @@
 > 适用范围：Tauri 桌面应用全部 React UI  
 > 平台：Windows-first  
 > 主题：Light / Dark / System  
-> 最后更新：2026-11-05
+> 最后更新：2026-11-06
 
 ## 0. 样式设计前置检查（强制）
 
@@ -290,12 +290,15 @@
 
 #### 环境变量
 
-- 保留普通变量的表格和独立 Path 管理；正文、表头、搜索与工具栏使用 `--split-pane-content-background`，列表 hover/selected 与普通按钮分别复用分栏令牌。菜单打开的行保留选中表面，选中优先于悬停，行内“更多”按钮在 hover/active/open 时保持透明，仅改变图标前景并保留焦点环。
-- 标题工具栏复用 `--feature-header-height` 与32px控件；只保留新建为蓝色主操作，系统设置和撤销最近修改收纳于公共 DropdownMenu。搜索复用 `.search-field`，13px文字、16px图标、24px清空按钮，清空后焦点回到输入框。范围切换复用 ToggleGroup，弹窗来源和 Windows 类型复用 Select，不使用原生下拉框。
-- 表格使用公共 Table，操作通过整行 ContextMenu 或“更多”DropdownMenu触发，两者共用操作定义；仅目录值显示打开目录，不可编辑变量禁用编辑和删除。普通列表直接展示，超过100项复用 TanStack Virtual，48px行高和6行overscan，菜单打开时保留其所属行。尺寸统一使用 `--environment-search-width`（32rem）、`--environment-table-min-width`（32rem）、`--environment-table-row-height`（3rem）、`--environment-index-column-width`（3rem）、`--environment-name-column-width`（10–18rem，按内容容器宽度伸缩）和 `--environment-actions-column-width`（32px控件加两侧12px留白）。内容区小于42rem时搜索与范围控件换行，窄表通过横向滚动保证值列可读。
-- 刷新期间保留现有列表；后台刷新失败保留上次结果并提供重试，首次读取失败显示独立错误状态。当前范围、显示数量与真实刷新/保存状态进入全局状态栏，仅当前路由输出，右侧无有效状态时留空。
-- 编辑弹窗每次打开初始化一次草稿，后台刷新与父组件重渲染不得重置输入；复用全局未保存保护，取消、Escape、点击遮罩及关闭工作区需确认放弃脏草稿。保存期间冻结编辑和关闭，工作区关闭等待在途写入，禁止关闭时自动写系统环境变量；失败保留输入，成功使用全局保存Toast。Path条目使用稳定键，移动/删除不转移到错误输入；删除控件使用全局 `--delete-action-*`，弹窗底部按钮继续使用全局语义规则。
-- 页面、Path列表、弹窗和Portal菜单通过 `.environment-variables-page`／`.environment-scroll-surface` 接入共享滚动条，保持透明轨道、无箭头和2px净距；Light/Dark/System 共用语义映射，减少动态效果时停止装饰性转圈。
+- 使用水平 Radix Tabs 展示“环境变量 / PATH 管理”。两页均参照云文档内容表面，搜索、来源 Select 与右侧图标操作在同一工具栏对齐；小于36rem时搜索独占一行。来源默认“全部”，可选用户变量或系统变量。工具栏控件统一32px，图标16px；搜索宽度 `--environment-search-width` 为22rem。
+- 环境变量与PATH两页的所有图标按钮统一取消蓝色背景，新建变量、添加目录与保存PATH复用中性普通图标按钮，default透明、hover/open使用分栏按钮悬停表面、active使用中性选中表面，保留焦点环和disabled反馈；文字确认按钮沿用全局弹窗规范。所有图标按钮均有可访问名称与悬停说明。系统设置、撤销最近修改仍收纳于公共 DropdownMenu。搜索复用 `.search-field`，13px文字、16px图标、24px清空按钮，清空后回到输入框。
+- 普通变量表格复用公共 Table，包含序号、变量、值、来源、操作列，不显示创建日期列。操作列常显打开目录、复制与更多图标；复制格式为 `变量=值`，脱敏变量禁用复制，非目录值禁用打开。双击可编辑行或聚焦行后按 Enter 打开原编辑弹窗，按钮双击不得误触编辑；右键和更多菜单共用操作定义。
+- PATH 在页内展示顺序、目录、来源和操作。行首 GripVertical 拖拽手柄调整同一来源内的顺序，支持空格/方向键键盘排序，不显示上移/下移按钮；用户与系统 PATH 不交叉排序。双击行或聚焦行后按 Enter 切换输入框，Enter/失焦保留草稿，Escape 还原本次编辑。操作列常显打开文件夹、复制和 ListMinus 移除图标；移除只更新 PATH 草稿，显式保存后生效。目录打开由后端继续校验，仅对可识别的绝对路径启用。
+- 两页来源列均复用现有 `.badge`，保留用户变量/系统变量文字。用户变量使用浅蓝标签，系统变量使用浅绿标签；语义令牌 `--environment-user-tag-background/foreground` 的Light为 `#e0f2fe/#075985`、Dark为 `#173a50/#bae6fd`，`--environment-system-tag-background/foreground` 的Light为 `#dcfce7/#166534`、Dark为 `#163e2b/#bbf7d0`。System跟随根主题，标签颜色不随行hover/selected改变。
+- PATH 管理器仅在首次切换到PATH页签时挂载，避免隐藏表格和拖拽状态增加普通变量页进入开销；首次访问后持续保留实例。PATH 草稿在筛选、Tab切换和后台刷新时保留；来源独立持有原值并作乐观锁校验。保存按来源串行写入，部分成功时已成功来源更新为干净状态，失败来源保留草稿以便修正重试。关闭工作区与应用复用全局未保存保护，不自动写入系统环境变量。保存期间冻结修改与Tab切换，成功复用统一保存Toast；失败保留输入并显示具体错误。
+- 表格尺寸共用 `--environment-table-min-width`（45rem）、`--environment-table-row-height`（3rem）、`--environment-index-column-width`（3rem）、`--environment-name-column-width`（10–15rem）、`--environment-source-column-width`（6rem）、`--environment-scope-width`（8rem）和 `--environment-actions-column-width`（3个32px图标、两处4px间距及两侧12px留白）。PATH手柄宽度为 `--environment-path-handle-width`（48px）；窄表横向滚动，不挤压目录和值。
+- 普通变量超过20项、PATH超过100项使用 TanStack Virtual，48px行高、6行overscan；普通变量默认展示全部来源，提前按视口渲染，避免行内菜单与复制按钮的挂载成本拖慢页面进入。两页行内CopyButton使用静态图标反馈，不为每行创建动画实例；保留复制成功/失败图标、颜色和无障碍播报，其他场景默认动效保持。菜单或编辑打开时保留对应行。刷新保留已有列表，首次失败有重试入口；来源不可用与截断不能显示成空列表成功。当前来源、显示数量、未保存与保存状态进入全局状态栏，仅当前路由输出。
+- 所有样式限定在 `.environment-variables-page` 与 `.environment-scroll-surface`，复用 `--split-pane-*` 中性表面、hover/selected与共享滚动条。选中优先于悬停，普通行内操作背景透明；复制成功/失败只改变语义前景。Light/Dark/System共用令牌映射，保留hover、focus-visible、active、selected、disabled，减少动态效果时停止装饰性转圈。编辑弹窗沿用全局按钮与离开保护。
 
 ### 3.5 接口捕获工作台
 
