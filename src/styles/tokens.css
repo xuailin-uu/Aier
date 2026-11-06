@@ -1,4 +1,11 @@
 :root {
+  --feature-header-height: calc(var(--control-height-sm) + var(--space-3));
+  --environment-search-width: 32rem;
+  --environment-table-min-width: 32rem;
+  --environment-table-row-height: 3rem;
+  --environment-index-column-width: 3rem;
+  --environment-name-column-width: clamp(10rem, 28cqi, 18rem);
+  --environment-actions-column-width: calc(var(--control-height-sm) + var(--space-3) * 2);
   --editor-search-button-background: var(--split-pane-content-background);
   --editor-search-button-hover: var(--split-pane-button-hover);
   --editor-search-button-active: var(--split-pane-item-selected);

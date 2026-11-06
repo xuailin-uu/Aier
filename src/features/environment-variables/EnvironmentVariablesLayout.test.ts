@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const pageSource = readFileSync(new URL("./EnvironmentVariablesPage.tsx", import.meta.url), "utf8");
+const tableSource = readFileSync(new URL("./EnvironmentVariablesTable.tsx", import.meta.url), "utf8");
 const stylesSource = readFileSync(new URL("./environment-variables.css", import.meta.url), "utf8");
 const serviceSource = readFileSync(
   new URL("../../../src-tauri/src/modules/environment_variables/service.rs", import.meta.url),
@@ -26,11 +27,13 @@ describe("environment variables page integration", () => {
     );
   });
 
-  it("keeps the variable column label-free and table actions icon-only", () => {
-    expect(pageSource).not.toContain('className="environment-source-badge"');
-    expect(pageSource).toContain('aria-label={`编辑 ${row.name}`}');
-    expect(pageSource).toContain('aria-label={`删除 ${row.name}`}');
-    expect(pageSource).not.toContain('<Pencil size={14} aria-hidden="true" />编辑');
-    expect(pageSource).not.toContain('<Trash2 size={14} aria-hidden="true" />删除');
+  it("keeps the variable column label-free and moves row actions into shared menus", () => {
+    expect(tableSource).not.toContain('className="environment-source-badge"');
+    expect(tableSource).toContain('aria-label={`${row.name} 的更多操作`}');
+    expect(tableSource).toContain('<ContextMenuTrigger asChild>');
+    expect(tableSource).toContain('<DropdownMenuTrigger asChild>');
+    expect(tableSource).not.toContain('className="environment-action');
+    expect(tableSource).toContain('<VariableMenuItems kind="context" {...menuProps} />');
+    expect(tableSource).toContain('<VariableMenuItems kind="dropdown" {...menuProps} />');
   });
 });

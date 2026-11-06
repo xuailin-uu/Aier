@@ -1,5 +1,5 @@
 import {spawn} from 'node:child_process';
-import {mkdirSync,writeFileSync,appendFileSync,statSync,createReadStream} from 'node:fs';
+import {mkdirSync,writeFileSync,appendFileSync,statSync,createReadStream,realpathSync} from 'node:fs';
 import {join} from 'node:path';
 import {windowsBuildRoot} from './build-storage.mjs';
 // Windows-only acceptance harness. Build the isolated fixture as documented in
@@ -11,21 +11,35 @@ process.env.TEMP = temporaryRoot;
 process.env.TMP = temporaryRoot;
 const label = process.argv[2]??'acceptance';
 if (!/^[a-z0-9-]{1,64}$/.test(label)) throw Error('Invalid measurement label');
-const webPort = 1421;
-const appName = 'startup-perf-after.exe';
+// An occupied shared preview must not be stopped for acceptance work. Keep the
+// alternate endpoint and executable explicit and restricted to isolated fixtures.
+const webPort = Number(process.env.TOOLBOX_PERF_WEB_PORT ?? 1421);
+if (![1421, 1439].includes(webPort)) throw Error('Unsupported isolated preview port');
+const appName = process.env.TOOLBOX_PERF_APP_NAME ?? 'startup-perf-after.exe';
+if (!['startup-perf-after.exe', 'environment-perf-after.exe'].includes(appName)) throw Error('Unsupported isolated fixture executable');
+const appProcessName = appName.slice(0, -4);
+const appIdentifier=appName==='environment-perf-after.exe'?'com.toolsdesktop.startup-perf-acceptance.environment':'com.toolsdesktop.startup-perf-acceptance';
+// The alternate fixture is compiled with this fixed data root. Do not redirect
+// KnownFolder through a junction: private cloud paths correctly reject reparses.
+const fixtureDataRoot=appName==='environment-perf-after.exe'?join(windowsBuildRoot,'environment-perf-data'):null;
+if(fixtureDataRoot&&realpathSync.native(fixtureDataRoot).toLowerCase()!==fixtureDataRoot.toLowerCase())throw Error('Environment fixture data must physically reside on D:');
 try { await fetch('http://127.0.0.1:19891/json/list', {signal:AbortSignal.timeout(500)}); throw Error('Debug port is occupied'); }
 catch (error) { if(error.message==='Debug port is occupied') throw error; }
 const executable=join(windowsBuildRoot,appName);
 if (statSync(executable).size > 256*1024*1024) throw Error('Fixture exceeds the 256 MiB inspection budget');
-const marker=Buffer.from('com.toolsdesktop.startup-perf-acceptance');
+const marker=Buffer.from(appIdentifier);
+const dataMarker=fixtureDataRoot?Buffer.from(fixtureDataRoot):null;
 let confirmed = false;
+let confirmedData = !dataMarker;
 let suffix = Buffer.alloc(0);
 for await (const chunk of createReadStream(executable,{highWaterMark:1024*1024})) {
  const block=Buffer.concat([suffix,chunk]);
- if (block.includes(marker)) { confirmed=true; break; }
- suffix=block.subarray(Math.max(0,block.length-marker.length));
+ if (block.includes(marker)) confirmed=true;
+ if(dataMarker&&block.includes(dataMarker))confirmedData=true;
+ if(confirmed&&confirmedData)break;
+ suffix=block.subarray(Math.max(0,block.length-Math.max(marker.length,dataMarker?.length??0)));
 }
-if(!confirmed) throw Error('Refusing to launch an executable without the isolated fixture identifier');
+if(!confirmed||!confirmedData) throw Error('Refusing to launch an executable without the isolated fixture identifier and data-root markers');
 const root=join(windowsBuildRoot,'startup-perf-'+label+'-'+Date.now());
 mkdirSync(root, { recursive: true });
 const exe=executable;
@@ -55,7 +69,13 @@ try {
  await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true});});
  await cdp('Runtime.enable');
  await cdp('Network.enable');
- if(!Buffer.concat(out).toString().includes('startup-perf-acceptance'))throw Error('isolated application identifier was not confirmed');
+ // CDP and the child's stdout are independent pipes. The logging header may
+ // arrive just after the debugger connects; wait boundedly without resetting
+ // the process-start clock or interacting with an unconfirmed application.
+ const identityDeadline=performance.now()+5000;
+ const identityConfirmed=()=>{const log=Buffer.concat(out).toString();return log.includes(appIdentifier)&&(!fixtureDataRoot||log.includes(fixtureDataRoot));};
+ while(!exited&&!identityConfirmed()&&performance.now()<identityDeadline)await sleep(10);
+ if(!identityConfirmed())throw Error('isolated application identifier and data root were not confirmed');
 
  await wait(`!!document.querySelector('.app-shell')`,45000);
  results.processToShellMs=Math.round(performance.now()-processStart);
@@ -64,7 +84,7 @@ try {
  results.initial=await ev(`({visibility:document.visibilityState,focus:document.hasFocus(),metrics:window.__toolboxUiPerformanceSamples?.(),navigation:performance.getEntriesByType('navigation').map(x=>({responseStart:x.responseStart,responseEnd:x.responseEnd,domInteractive:x.domInteractive,load:x.loadEventEnd})),paint:performance.getEntriesByType('paint').map(x=>({name:x.name,ms:x.startTime})),resources:performance.getEntriesByType('resource').reduce((o,x)=>({count:o.count+1,bytes:o.bytes+x.transferSize}),{count:0,bytes:0})})`);
  console.log(JSON.stringify({stage:'startup',label,processToShellMs:results.processToShellMs,initial:results.initial}));
  await ev(`document.querySelector('button[aria-label="展开功能区"]')?.click()`);await sleep(50);
- for(const [path,expectedLabel] of (label.includes('startup-only')?[]:label.includes('ports-first')?[['/system/ports','端口与进程']]:[['/api','接口'],['/database','数据库'],['/ai/chat','AI 对话'],['/ai/knowledge','知识库'],['/ai/prompt','提示词'],['/files/drafts','云文档'],['/files/explorer','文件管理'],['/terminal/local','终端'],['/system/ports','端口与进程'],['/system/environment','环境变量'],['/system/network','网络']])){
+ for(const [path,expectedLabel] of (label.includes('startup-only')?[]:label.includes('ports-first')?[['/system/ports','端口与进程']]:label.includes('environment-first')?[['/system/environment','环境变量']]:[['/api','接口'],['/database','数据库'],['/ai/chat','AI 对话'],['/ai/knowledge','知识库'],['/ai/prompt','提示词'],['/files/drafts','云文档'],['/files/explorer','文件管理'],['/terminal/local','终端'],['/system/ports','端口与进程'],['/system/environment','环境变量'],['/system/network','网络']])){
   const start=performance.now();
   await ev(`(()=>{
    const a=document.querySelector('a[href="${path}"]');if(!a)throw Error('missing nav ${path}');
@@ -95,12 +115,15 @@ try {
   && results.initial.metrics.some(sample => sample.phase === 'startupPresented' && sample.succeeded && sample.durationMs <= 1000)
   && results.measurements.every(measurement => measurement.visibleReadyMs <= 500 && measurement.finalMetrics?.some(sample => sample.phase === 'routeReady' && sample.succeeded && sample.durationMs <= 500));
  console.log(JSON.stringify(results));
+} catch(error){
+ results.errors.push({probe:error instanceof Error?error.message:String(error)});
+ throw error;
 } finally{
  if(ws?.readyState===1&&!exited){try{await ev(`window.__profileProbeCleanup?.()`);}catch{}}
  // Request the same native CloseRequested path as the window's close button.
  // This exercises the frontend's existing guard instead of registering a new token.
  if (!exited) {
-  const closeScript = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class ToolboxLatencyClose { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'; $owned=Get-Process -Id ${child.pid} -ErrorAction Stop; if($owned.ProcessName -ne 'startup-perf-after'){throw 'Unexpected process owner'}; [ToolboxLatencyClose]::PostMessage($owned.MainWindowHandle,16,[IntPtr]::Zero,[IntPtr]::Zero)`;
+  const closeScript = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class ToolboxLatencyClose { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'; $owned=Get-Process -Id ${child.pid} -ErrorAction Stop; if($owned.ProcessName -ne '${appProcessName}'){throw 'Unexpected process owner'}; [ToolboxLatencyClose]::PostMessage($owned.MainWindowHandle,16,[IntPtr]::Zero,[IntPtr]::Zero)`;
   await new Promise(resolve => {
    const close = spawn('powershell.exe', ['-NoProfile','-NonInteractive','-Command',closeScript], {stdio:'ignore',windowsHide:true});
    const timeout = setTimeout(() => {close.kill();resolve();},5000);

@@ -288,6 +288,15 @@
 - 云文档普通文本编辑器与文件管理右侧文本预览编辑器共用 `TextCodeEditor` 的 `document` 外观及配置：内容画布使用 `--split-pane-content-background`，正文光标所在行使用 `--document-editor-active-line-background`（Light `#f6f8fa`、Dark `--accent`），行号槽仍透出 `--muted` 背景；当前行号文字使用 `--document-editor-active-line-number-foreground`（Light 黑色、Dark `--foreground`），离开后恢复弱化色。正文始终按文件扩展名保留语法颜色。
 - 两处文档编辑器都保留原始换行符，右键菜单末尾为“删除”，撤销和重做放在编辑区右上角并随历史状态启用或禁用。文件管理的保存继续遵守其后端 4 MB 字节限制及文件修订冲突校验，不使用云文档的 2 MiB 字符输入上限。其他复用文本编辑器仍可保留右键菜单中的历史操作入口。
 
+#### 环境变量
+
+- 保留普通变量的表格和独立 Path 管理；正文、表头、搜索与工具栏使用 `--split-pane-content-background`，列表 hover/selected 与普通按钮分别复用分栏令牌。菜单打开的行保留选中表面，选中优先于悬停，行内“更多”按钮在 hover/active/open 时保持透明，仅改变图标前景并保留焦点环。
+- 标题工具栏复用 `--feature-header-height` 与32px控件；只保留新建为蓝色主操作，系统设置和撤销最近修改收纳于公共 DropdownMenu。搜索复用 `.search-field`，13px文字、16px图标、24px清空按钮，清空后焦点回到输入框。范围切换复用 ToggleGroup，弹窗来源和 Windows 类型复用 Select，不使用原生下拉框。
+- 表格使用公共 Table，操作通过整行 ContextMenu 或“更多”DropdownMenu触发，两者共用操作定义；仅目录值显示打开目录，不可编辑变量禁用编辑和删除。普通列表直接展示，超过100项复用 TanStack Virtual，48px行高和6行overscan，菜单打开时保留其所属行。尺寸统一使用 `--environment-search-width`（32rem）、`--environment-table-min-width`（32rem）、`--environment-table-row-height`（3rem）、`--environment-index-column-width`（3rem）、`--environment-name-column-width`（10–18rem，按内容容器宽度伸缩）和 `--environment-actions-column-width`（32px控件加两侧12px留白）。内容区小于42rem时搜索与范围控件换行，窄表通过横向滚动保证值列可读。
+- 刷新期间保留现有列表；后台刷新失败保留上次结果并提供重试，首次读取失败显示独立错误状态。当前范围、显示数量与真实刷新/保存状态进入全局状态栏，仅当前路由输出，右侧无有效状态时留空。
+- 编辑弹窗每次打开初始化一次草稿，后台刷新与父组件重渲染不得重置输入；复用全局未保存保护，取消、Escape、点击遮罩及关闭工作区需确认放弃脏草稿。保存期间冻结编辑和关闭，工作区关闭等待在途写入，禁止关闭时自动写系统环境变量；失败保留输入，成功使用全局保存Toast。Path条目使用稳定键，移动/删除不转移到错误输入；删除控件使用全局 `--delete-action-*`，弹窗底部按钮继续使用全局语义规则。
+- 页面、Path列表、弹窗和Portal菜单通过 `.environment-variables-page`／`.environment-scroll-surface` 接入共享滚动条，保持透明轨道、无箭头和2px净距；Light/Dark/System 共用语义映射，减少动态效果时停止装饰性转圈。
+
 ### 3.5 接口捕获工作台
 
 - 接口沿用云文档的中性分栏与文字层级，并限定在接口组件边界内：侧栏标题为 `--api-ui-font-size`（13px）/600，一级导航为 `--api-navigation-font-size`（14px）/500；目录、搜索、页签、紧凑工具与数据表格为 13px，计数及辅助信息为 12px，36px 的主要文字操作为 14px。搜索使用 `--api-search-font-size`（13px）及 `--api-search-icon-size`（16px），图标禁止收缩；侧栏搜索表面为分栏内容背景。普通工具栏图标使用 `--api-action-icon-size`（16px），紧凑文字按钮与图标按钮统一 32px。输入、Select 和搜索仅切换原有 1px 边框，不叠加焦点环；按钮与列表保留键盘焦点。普通图标按钮的 hover/active 不覆盖删除及脚本清空语义。空工作区使用 `--api-empty-icon-size`（24px）图标、标题、说明纵向排列，没有工作标签时不显示空标签栏。单行变量编辑器样式仅作用于 `.collection-variable-input`，不改变其他功能文字。
