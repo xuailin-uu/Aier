@@ -1,4 +1,26 @@
 :root {
+  --titlebar-control-height: calc((var(--control-height) + var(--space-2)) * 2 / 3);
+  --titlebar-height: calc(var(--titlebar-navigation-height) + var(--titlebar-navigation-top-gap) * 2);
+  --titlebar-font-size: var(--text-sm);
+  --titlebar-navigation-width-font-size: calc(var(--text-base) + 1px);
+  --titlebar-icon-size: var(--space-4);
+  --titlebar-icon-stroke-width: 1.5;
+  --titlebar-tool-width: var(--space-6);
+  --titlebar-navigation-padding: var(--space-2);
+  --titlebar-navigation-gap: 6px;
+  --titlebar-navigation-top-gap: var(--titlebar-navigation-gap);
+  --titlebar-navigation-height: calc(var(--titlebar-control-height) - var(--space-1));
+  --titlebar-navigation-radius: var(--radius-sm);
+  --titlebar-control-width: 2.875rem;
+  --titlebar-drag-min-width: var(--space-8);
+  --workspace-chrome-background: var(--background);
+  --titlebar-background: var(--workspace-chrome-background);
+  --titlebar-foreground: var(--foreground);
+  --titlebar-control-hover: var(--split-pane-item-hover);
+  --titlebar-control-active: var(--split-pane-item-selected);
+  --titlebar-focus-ring: var(--border-strong);
+  --titlebar-close-hover: var(--dialog-delete-background);
+  --titlebar-close-foreground: var(--dialog-action-foreground);
   --feature-sidebar-search-height: var(--control-height);
   --feature-sidebar-search-font-size: var(--text-sm);
   --feature-sidebar-search-icon-size: var(--space-4);

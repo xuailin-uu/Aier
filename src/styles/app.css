@@ -197,7 +197,115 @@ a:focus-visible {
 
 .app-body--horizontal {
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.app-shell--top-navigation {
+  grid-template-rows: var(--titlebar-height) minmax(0, 1fr) var(--statusbar-height);
+}
+
+.app-titlebar {
+  --accent: var(--titlebar-control-active);
+  --accent-foreground: var(--titlebar-foreground);
+  --ring: var(--titlebar-focus-ring);
+
+  display: flex;
+  min-width: 0;
+  align-items: stretch;
+  color: var(--titlebar-foreground);
+  background: var(--titlebar-background);
+  user-select: none;
+}
+
+.app-titlebar__drag-region,
+.horizontal-navigation__drag-region {
+  min-width: var(--titlebar-drag-min-width);
+  align-self: stretch;
+  flex: 1;
+}
+
+.app-titlebar__controls {
+  display: flex;
+  height: var(--titlebar-control-height);
+  flex: 0 0 auto;
+  align-self: center;
+  align-items: stretch;
+}
+
+.app-titlebar .app-titlebar__button {
+  width: var(--titlebar-control-width);
+  height: 100%;
+  border-radius: 0;
+  color: var(--titlebar-foreground);
+  background: transparent;
+}
+
+.app-titlebar .app-titlebar__button:hover:not(:disabled) {
+  background: var(--titlebar-control-hover);
+}
+
+.app-titlebar .app-titlebar__button:active:not(:disabled) {
+  background: var(--titlebar-control-active);
+}
+
+.app-titlebar .app-titlebar__button:disabled {
+  color: var(--titlebar-foreground);
+  background: transparent;
+}
+
+.app-titlebar .app-titlebar__button--close:is(:hover, :active):not(:disabled) {
+  color: var(--titlebar-close-foreground);
+  background: var(--titlebar-close-hover);
+}
+
+/* These controls share one appearance within the compact window titlebar. */
+.app-titlebar :is(.horizontal-navigation__settings, .sidebar-theme-switcher__option) {
+  width: var(--titlebar-tool-width);
+  height: 100%;
+  border-radius: 0;
+  color: var(--titlebar-foreground);
+  background: transparent;
+}
+
+.app-titlebar :is(.horizontal-navigation__settings, .sidebar-theme-switcher__option):hover:not(:disabled) {
+  color: var(--titlebar-foreground);
+  background: var(--titlebar-control-hover);
+}
+
+.app-titlebar :is(.horizontal-navigation__settings, .sidebar-theme-switcher__option):is(:active, [aria-checked="true"]):not(:disabled) {
+  color: var(--titlebar-foreground);
+  background: var(--titlebar-control-active);
+}
+
+.app-titlebar :is(.horizontal-navigation__settings, .sidebar-theme-switcher__option):disabled {
+  color: var(--titlebar-foreground);
+  background: transparent;
+  opacity: var(--control-disabled-opacity);
+}
+
+.app-titlebar :is(.horizontal-navigation__settings, .sidebar-theme-switcher__option, .app-titlebar__button) > svg {
+  width: var(--titlebar-icon-size);
+  height: var(--titlebar-icon-size);
+  color: inherit;
+  stroke-width: var(--titlebar-icon-stroke-width);
+}
+
+.app-titlebar :is(button, a):focus-visible {
+  outline-offset: var(--focus-ring-inset-offset);
+}
+
+.app-titlebar .sidebar-theme-switcher {
+  width: calc(var(--titlebar-tool-width) * 3);
+  height: 100%;
+  border-radius: 0;
+  color: var(--titlebar-foreground);
+  background: transparent;
+  box-shadow: none;
+  animation: none;
+}
+
+.app-titlebar .sidebar-theme-switcher__indicator {
+  display: none;
 }
 
 .workspace-shell {
@@ -235,14 +343,14 @@ a:focus-visible {
 .horizontal-navigation {
   display: flex;
   min-width: 0;
-  min-height: calc(var(--control-height) + var(--space-2));
+  min-height: 0;
+  flex: 1;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: var(--space-1) var(--space-2);
-  border-bottom: 1px solid var(--border);
-  color: var(--sidebar-foreground);
-  background: var(--sidebar);
+  padding: 0 var(--space-2);
+  color: var(--titlebar-foreground);
+  background: var(--titlebar-background);
 }
 
 .horizontal-navigation__root,
@@ -250,56 +358,57 @@ a:focus-visible {
 .horizontal-navigation__tools {
   display: flex;
   min-width: 0;
+  height: 100%;
   align-items: center;
 }
 
 .horizontal-navigation__root {
   position: relative;
-  flex: 1;
+  flex: 0 0 auto;
 }
 
 .horizontal-navigation--loading {
   justify-content: flex-start;
   color: var(--sidebar-muted);
-  font-size: var(--text-sm);
+  font-size: var(--titlebar-font-size);
+  line-height: 1;
 }
 
 .horizontal-navigation__main {
   justify-content: flex-start;
-  gap: var(--space-1);
+  gap: var(--titlebar-navigation-gap);
   margin: 0;
-  padding: 0;
+  padding: var(--titlebar-navigation-top-gap) 0;
   list-style: none;
 }
 
 .horizontal-navigation__main > li {
   position: relative;
+  display: flex;
+  height: 100%;
   flex: 0 0 auto;
+  align-items: center;
 }
 
 .horizontal-navigation__tools {
+  height: var(--titlebar-control-height);
   flex: 0 0 auto;
   gap: var(--space-1);
-}
-
-.horizontal-navigation__tools .horizontal-navigation__settings:hover,
-.horizontal-navigation__tools .horizontal-navigation__settings.is-active {
-  color: var(--sidebar-active-foreground);
-  background: var(--sidebar-active);
 }
 
 .horizontal-navigation__item {
   display: inline-flex;
-  height: var(--control-height);
+  height: var(--titlebar-navigation-height);
   flex: 0 0 auto;
   align-items: center;
   gap: var(--space-1);
-  padding: 0 var(--space-3);
+  padding: 0 var(--titlebar-navigation-padding);
   border: 0;
-  border-radius: var(--radius-sm);
-  color: var(--sidebar-foreground);
+  border-radius: var(--titlebar-navigation-radius);
+  color: var(--titlebar-foreground);
   background: transparent;
-  font-size: var(--text-sm);
+  font-size: var(--titlebar-font-size);
+  line-height: 1;
   font-weight: var(--weight-medium);
   text-decoration: none;
   white-space: nowrap;
@@ -310,32 +419,37 @@ a:focus-visible {
 }
 
 .horizontal-navigation__item-content {
-  display: inline-grid;
-  grid-template-columns: 1rem max-content;
-  align-items: center;
-  gap: var(--space-2);
+  display: grid;
+  place-items: center;
   line-height: 1;
   white-space: nowrap;
 }
 
-.horizontal-navigation__item-content > svg {
-  width: 1rem;
-  height: 1rem;
-  align-self: center;
-  justify-self: center;
+/* Preserve the previous button width while rendering a smaller label. */
+.horizontal-navigation__item-content::before {
+  grid-area: 1 / 1;
+  font-size: var(--titlebar-navigation-width-font-size);
+  visibility: hidden;
+  content: attr(data-label);
 }
 
 .horizontal-navigation__item-content > span {
-  align-self: center;
-  line-height: 1;
+  grid-area: 1 / 1;
 }
 
-.horizontal-navigation__item:hover,
-.horizontal-navigation__item.is-active,
-.horizontal-navigation__item.has-active-child,
-.horizontal-navigation__item[data-state="open"] {
-  color: var(--sidebar-active-foreground);
-  background: var(--sidebar-active);
+.horizontal-navigation__item:is(:hover, :focus-visible, [data-state="open"]):not(:disabled) {
+  color: var(--titlebar-foreground);
+  background: var(--titlebar-control-hover);
+}
+
+.horizontal-navigation__item:active:not(:disabled) {
+  color: var(--titlebar-foreground);
+  background: var(--titlebar-control-active);
+}
+
+.horizontal-navigation__item:disabled {
+  opacity: var(--control-disabled-opacity);
+  cursor: not-allowed;
 }
 
 .horizontal-navigation-menu {
@@ -378,11 +492,6 @@ a:focus-visible {
   line-height: 1;
 }
 
-.horizontal-navigation-menu__item.is-active {
-  color: var(--menu-foreground);
-  background: var(--accent);
-}
-
 .horizontal-navigation-menu__item:is(:hover, :focus) {
   color: var(--menu-item-hover-foreground);
   background: var(--menu-item-hover-background);
@@ -419,6 +528,17 @@ a:focus-visible {
   border-bottom: 1px solid var(--border);
   background: var(--background);
   user-select: none;
+}
+
+.app-shell--top-navigation .workspace-tabs {
+  --accent: var(--titlebar-control-active);
+  --accent-foreground: var(--titlebar-foreground);
+  --muted: var(--titlebar-control-hover);
+  --card: var(--workspace-chrome-background);
+  --primary: var(--titlebar-foreground);
+  --ring: var(--titlebar-focus-ring);
+
+  background: var(--workspace-chrome-background);
 }
 
 .workspace-tabs__list {

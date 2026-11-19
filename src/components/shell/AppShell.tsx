@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode, useRef, type MouseEvent } from "react";
-import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Copy, Minus, PanelLeftClose, PanelLeftOpen, Square, X } from "lucide-react";
 import { Outlet, useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -11,6 +11,7 @@ import { WorkspaceProtectionProvider, useWorkspaceProtection } from "./Workspace
 import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
 import { beginUiNavigation } from "../../lib/ui-performance";
 import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
+import { useWindowTitlebar } from "./use-window-titlebar";
 
 type ResolvedTheme = Exclude<ThemePreference, "system">;
 
@@ -79,6 +80,9 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
   const navigationLayout = useUiStore((state) => state.navigationLayout);
   const sidebarCollapsed = useUiStore((state) => state.sidebarCollapsed);
   const setSidebarCollapsed = useUiStore((state) => state.setSidebarCollapsed);
+  const horizontalNavigation = !isSettingsRoute && navigationLayout === "horizontal";
+  const titlebar = useWindowTitlebar(horizontalNavigation && protection.closeReady);
+  const showTitlebar = horizontalNavigation || titlebar.integrated;
   useApplyTheme();
 
   const bodyClassName = isSettingsRoute
@@ -88,9 +92,52 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
       : "app-body";
 
   return (
-      <div className="app-shell" onClickCapture={protectLink}>
+      <div className={showTitlebar ? "app-shell app-shell--top-navigation" : "app-shell"} onClickCapture={protectLink}>
+        {showTitlebar && (
+          <header className="app-titlebar" data-tauri-drag-region={titlebar.integrated || undefined}>
+            {horizontalNavigation ? (
+              <PrimaryNavigation layout="horizontal" onOpenSettings={() => { void marketPreauthentication.start(); }} />
+            ) : (
+              <div className="app-titlebar__drag-region" data-tauri-drag-region />
+            )}
+            {titlebar.integrated && (
+              <div className="app-titlebar__controls" role="group" aria-label="窗口控制">
+                <button
+                  className="icon-button app-titlebar__button"
+                  type="button"
+                  aria-label="最小化窗口"
+                  title="最小化"
+                  disabled={titlebar.pending !== null}
+                  onClick={() => { void titlebar.act("minimize"); }}
+                >
+                  <Minus size={14} aria-hidden="true" />
+                </button>
+                <button
+                  className="icon-button app-titlebar__button"
+                  type="button"
+                  aria-label={titlebar.maximized ? "还原窗口" : "最大化窗口"}
+                  title={titlebar.maximized ? "还原" : "最大化"}
+                  disabled={titlebar.pending !== null}
+                  onClick={() => { void titlebar.act("maximize"); }}
+                >
+                  {titlebar.maximized ? <Copy size={14} aria-hidden="true" /> : <Square size={14} aria-hidden="true" />}
+                </button>
+                <button
+                  className="icon-button app-titlebar__button app-titlebar__button--close"
+                  type="button"
+                  aria-label="关闭窗口"
+                  title="关闭"
+                  disabled={titlebar.pending !== null || !protection.closeReady}
+                  onClick={() => { void titlebar.act("close"); }}
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+          </header>
+        )}
         <div className={bodyClassName}>
-          {!isSettingsRoute && (
+          {!isSettingsRoute && navigationLayout === "vertical" && (
             <PrimaryNavigation
               layout={navigationLayout}
               onOpenSettings={() => { void marketPreauthentication.start(); }}

@@ -52,8 +52,9 @@ export function NavigationMenuItem({
 export function NavigationMenuTrigger({
   className,
   children,
+  showIndicator = true,
   ...props
-}: ComponentProps<typeof NavigationMenuPrimitive.Trigger>) {
+}: ComponentProps<typeof NavigationMenuPrimitive.Trigger> & { showIndicator?: boolean }) {
   return (
     <NavigationMenuPrimitive.Trigger
       className={cn(
@@ -64,10 +65,10 @@ export function NavigationMenuTrigger({
       {...props}
     >
       {children}
-      <ChevronDown
+      {showIndicator && <ChevronDown
         className="relative top-px ml-1 size-3 transition duration-300 group-data-[state=open]:rotate-180"
         aria-hidden="true"
-      />
+      />}
     </NavigationMenuPrimitive.Trigger>
   );
 }

@@ -3,5 +3,14 @@
   "identifier": "main-window",
   "description": "Trusted main webview with typed local terminal, scoped file management, and AI tools.",
   "webviews": ["main"],
-  "permissions": ["default"]
+  "permissions": [
+    "default",
+    "core:window:allow-set-decorations",
+    "core:window:allow-is-maximized",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-start-dragging",
+    "core:window:allow-close"
+  ]
 }
