@@ -2,10 +2,10 @@ import { forwardRef, lazy, Suspense, useEffect, useImperativeHandle, useRef, use
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Channel } from "@tauri-apps/api/core";
 import { Tabs } from "radix-ui";
-import { FileCode2, LoaderCircle, Play, Square, Table2, X } from "lucide-react";
+import { ChevronDown, FileCode2, LoaderCircle, Play, WandSparkles, Redo2, Search, Square, Table2, TerminalSquare, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup, ConfirmDialog, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
-import type { TextEditorMetrics } from "../../components/editors/TextCodeEditor";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup, ConfirmDialog, CopyButton, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
+import type { TextCodeEditorHandle, TextEditorMetrics } from "../../components/editors/TextCodeEditor";
 import { commands, type DatabaseConnectionView, type DatabaseQueryFrame, type DatabaseSessionView, type DatabaseTransactionStatus, type DatabaseTransactionAction } from "../../lib/ipc/bindings";
 import { databaseData, databaseError, databaseErrorCode } from "./api";
 import { closeQueryHandle, isClosedQuerySession, queryRejectedBeforeExecution, releaseQuerySession, saveOutcomeIsUncertain } from "./query-lifecycle";
@@ -17,23 +17,48 @@ import { showSaveSuccessToast } from "../../components/ui/Sonner";
 import { QueryResultsView } from "./QueryResultsView";
 import { TableDesignDialog, type TableDesignCategory, type TableDesignState } from "./TableDesignDialog";
 
+import { formatSql } from "./format-sql";
+import { DatabaseCommandLine } from "./DatabaseCommandLine";
+
 const SqlEditor = lazy(() => import("../../components/editors/TextCodeEditor").then((module) => ({ default: module.TextCodeEditor })));
 type Tab = { id: string; title: string; connectionId: string; database: string | null; schema: string | null; sql: string; table: string | null; offset: number; pageSize: number; view?: boolean; objectStatement?: boolean };
+type CommandLineTab = { id: string; title: string; connectionId: string; database: string | null; commandLine: true };
 type DesignTab = { id: string; title: string; connectionId: string; database: string; schema: string | null; table: string; category: TableDesignCategory; engine: DatabaseConnectionView["config"]["engine"] };
 type Handle = { sessionId: string | null; taskId: string | null; generation: number; stopping: boolean; cancelRequested: boolean; opened: Promise<DatabaseSessionView> | null; submitted: Promise<string> | null; streamRejected: boolean; finish: () => void };
-export type QueryWorkspaceHandle = { open: (database?: string, table?: string, schema?: string, connectionIdOverride?: string, view?: boolean) => void; executeStatement: (connectionId: string, database: string, sql: string) => Promise<void>; openDesign: (connectionId: string, database: string, table: string, schema?: string, category?: TableDesignCategory) => void };
+export type QueryWorkspaceHandle = { showOverview: () => void; openCommandLine: (connectionId: string, database: string | null) => void; open: (database?: string, table?: string, schema?: string, connectionIdOverride?: string, view?: boolean) => void; executeStatement: (connectionId: string, database: string, sql: string) => Promise<void>; openDesign: (connectionId: string, database: string, table: string, schema?: string, category?: TableDesignCategory) => void };
 type TableOperation = { type: "browse" } | { type: "save" } | { type: "preview"; identity: TableRowIdentity; column: string };
-type Props = { emptyContent: ReactNode; connections: DatabaseConnectionView[]; selectedConnectionId: string | null; active: boolean; onStatus: (left: string, right: string) => void; onTableChanged: (connectionId: string) => void };
+type Props = { onOverviewChange: (overview: boolean) => void; emptyContent: ReactNode; connections: DatabaseConnectionView[]; selectedConnectionId: string | null; active: boolean; onStatus: (left: string, right: string) => void; onTableChanged: (connectionId: string) => void };
 
 function releaseSession(id: string) {
   return databaseData(commands.closeDatabaseSession(id));
 }
 
-export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function QueryWorkspace({ emptyContent, connections, selectedConnectionId, active, onStatus, onTableChanged }, ref) {
+export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function QueryWorkspace({ onOverviewChange, emptyContent, connections, selectedConnectionId, active, onStatus, onTableChanged }, ref) {
   const client = useQueryClient();
   const statusKey = (id: string) => ["database-session-status", id] as const;
   const [confirmation, setConfirmation] = useState<{ title: string; description: string; label: string; destructive?: boolean; action: () => Promise<void> } | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [commandLineTabs, setCommandLineTabs] = useState<CommandLineTab[]>([]);
+  const commandLineTabsRef = useRef(commandLineTabs); commandLineTabsRef.current = commandLineTabs;
+  const editor = useRef<TextCodeEditorHandle>(null);
+  const formatter = useRef<AbortController | null>(null);
+  const [formatting, setFormatting] = useState(false);
+  const tabsHeader = useRef<HTMLDivElement>(null);
+  const [tabGeometry, setTabGeometry] = useState({ width: 0, minWidth: 0, moreWidth: 0, gap: 0 });
+  useEffect(() => {
+    const header = tabsHeader.current;
+    if (!header) return;
+    const measure = () => {
+      const css = getComputedStyle(header);
+      setTabGeometry({ width: header.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight),
+        minWidth: parseFloat(css.getPropertyValue("--database-tab-min-width")),
+        moreWidth: parseFloat(css.getPropertyValue("--database-tabs-more-width")), gap: parseFloat(css.columnGap) });
+    };
+    const observer = new ResizeObserver(measure); observer.observe(header); measure();
+    return () => observer.disconnect();
+  }, []);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [editorHistory, setEditorHistory] = useState({ undo: false, redo: false });
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [designTabs, setDesignTabs] = useState<DesignTab[]>([]);
   const designTabsRef = useRef(designTabs); designTabsRef.current = designTabs;
@@ -52,6 +77,7 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
   const mounted = useRef(false);
   const nextTitle = useRef(1);
   const tab = tabs.find((value) => value.id === selected) ?? null;
+  const commandLineTab = commandLineTabs.find((value) => value.id === selected);
   const designTab = designTabs.find((value) => value.id === selected);
   const connection = connections.find((value) => value.id === tab?.connectionId);
   const data = tab ? results.current.entries.get(tab.id) : undefined;
@@ -106,6 +132,14 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
     const item: Tab = { id: crypto.randomUUID(), title: table ?? `查询 ${nextTitle.current++}`, connectionId, database: database ?? null, schema: schema ?? null, table: table ?? null, view, offset: 0, pageSize: 200, sql: target ? `SELECT * FROM ${target} LIMIT 200;` : "SELECT 1;" };
     commitTabs([...tabsRef.current, item]); setSelected(item.id); setMetrics(null);
   }
+  function openCommandLine(connectionId: string, database: string | null) {
+    const connection = connections.find((value) => value.id === connectionId);
+    if (!connection) return;
+    if (commandLineTabsRef.current.length >= 8) { toast.warning("数据库命令行最多同时打开 8 个标签，请先关闭已有标签。"); return; }
+    const item: CommandLineTab = { id: crypto.randomUUID(), title: `${connection.config.name} · 命令行${database ? ` · ${database}` : ""}`, connectionId, database, commandLine: true };
+    const next = [...commandLineTabsRef.current, item]; commandLineTabsRef.current = next; setCommandLineTabs(next);
+    setSelected(item.id); setMetrics(null);
+  }
   function openDesign(connectionId: string, database: string, table: string, schema?: string, category: TableDesignCategory = "columns") {
     const existing = designTabsRef.current.find((item) => item.connectionId === connectionId && item.database === database && item.table === table && item.schema === (schema ?? null));
     if (existing) {
@@ -124,7 +158,21 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
     await run(item.id, undefined, true);
     if (results.current.entries.get(item.id)?.summary?.outcome !== "completed") throw new Error("对象操作未完成，请检查查询结果后再操作。");
   }
-  useImperativeHandle(ref, () => ({ open, openDesign, executeStatement }));
+  useImperativeHandle(ref, () => ({ open, openDesign, openCommandLine, executeStatement, showOverview: () => { setSelected(null); setMetrics(null); } }));
+  useEffect(() => { onOverviewChange(selected === null); }, [selected, onOverviewChange]);
+  useEffect(() => () => { formatter.current?.abort(); }, [selected]);
+  async function beautifySql() {
+    if (!tab || !connection || !editor.current || formatter.current) return;
+    const snapshot = { id: tab.id, sql: tab.sql, connectionId: tab.connectionId, editor: editor.current };
+    const controller = new AbortController(); formatter.current = controller; setFormatting(true);
+    try {
+      const sql = await formatSql({ sql: snapshot.sql, engine: connection.config.engine }, controller.signal);
+      if (!mounted.current || selectedRef.current !== snapshot.id || editor.current !== snapshot.editor) return;
+      const current = tabsRef.current.find((item) => item.id === snapshot.id);
+      if (current?.connectionId !== snapshot.connectionId || !snapshot.editor.replaceDocument(sql, snapshot.sql)) toast.info("SQL 已变化，请重新美化");
+    } catch (error) { if (mounted.current && !controller.signal.aborted) toast.warning(error instanceof Error ? error.message : "SQL 美化失败，请重试"); }
+    finally { if (formatter.current === controller) { formatter.current = null; if (mounted.current) setFormatting(false); } }
+  }
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -137,8 +185,8 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
   }, []);
   useEffect(() => {
     const state = connection?.state === "connected" ? "已连接" : connection?.state === "connecting" ? "连接中" : "未连接";
-    onStatus(designTab ? `${connections.find((value) => value.id === designTab.connectionId)?.config.name ?? "连接已移除"} · ${designTab.database}.${designTab.table} · 设计表` : tab ? `${connection?.config.name ?? "连接已移除"} · ${state} · ${transactionLabel}${data?.message ? ` · ${data.message}` : ""}` : "", metrics && tab ? `行 ${metrics.row}，列 ${metrics.column} · 选中 ${metrics.selectionLength} · UTF-8` : "");
-  }, [version, data?.message, metrics, tab?.id, connection?.config.name, connection?.state, transactionLabel, designTab, connections, onStatus]);
+    onStatus(commandLineTab ? `${commandLineTab.title} · 终端` : designTab ? `${connections.find((value) => value.id === designTab.connectionId)?.config.name ?? "连接已移除"} · ${designTab.database}.${designTab.table} · 设计表` : tab ? `${connection?.config.name ?? "连接已移除"} · ${state} · ${transactionLabel}${data?.message ? ` · ${data.message}` : ""}` : "", metrics && tab ? `行 ${metrics.row}，列 ${metrics.column} · 选中 ${metrics.selectionLength} · UTF-8` : "");
+  }, [version, data?.message, metrics, tab?.id, connection?.config.name, connection?.state, transactionLabel, designTab, commandLineTab, connections, onStatus]);
 
   function patchTab(id: string, patch: Partial<Tab>) { commitTabs(tabsRef.current.map((item) => item.id === id ? { ...item, ...patch } : item)); }
   async function changeTarget(patch: Partial<Tab>) {
@@ -147,7 +195,7 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
     if (handle) await releaseQuerySession(handle, releaseSession);
     handles.current.delete(tab.id); results.current.remove(tab.id); client.setQueryData(statusKey(tab.id), {mode:"autoCommit",state:"closed"} satisfies DatabaseTransactionStatus); patchTab(tab.id, patch); repaint();
   }
-  async function run(id: string, action?: DatabaseTransactionAction, allowImplicitCommit = false, expectedSql?: string, operation?: TableOperation) {
+  async function run(id: string, action?: DatabaseTransactionAction, allowImplicitCommit = false, expectedSql?: string, operation?: TableOperation, selectedSql?: string) {
     const item = tabsRef.current.find((value) => value.id === id);
     if (item && expectedSql !== undefined && item.sql !== expectedSql) { toast.warning("SQL 已变化，请重新运行并确认。"); return; }
     if (!item || results.current.entries.get(id)?.busy || handles.current.get(id)?.stopping) return;
@@ -158,7 +206,9 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
     }
     if (!action && operation?.type !== "browse" && previousStatus?.mode === "manual" && !handles.current.get(id)?.sessionId) { toast.warning("手动事务会话已结束，请先重建会话；原事务不会恢复。"); return; }
     if (!connections.some((value) => value.id === item.connectionId && value.state === "connected")) { toast.warning("请先连接所选数据库服务器。"); return; }
-    if (new TextEncoder().encode(item.sql).length > 1024 * 1024) { toast.warning("SQL 不能超过 1 MiB。"); return; }
+    const sql = selectedSql ?? item.sql;
+    if (!action && !operation && !sql.trim()) return;
+    if (new TextEncoder().encode(sql).length > 1024 * 1024) { toast.warning("SQL 不能超过 1 MiB。"); return; }
     const generation = (handles.current.get(id)?.generation ?? 0) + 1;
     let finish = () => {};
     const finished = new Promise<void>((resolve) => { finish = resolve; });
@@ -230,7 +280,7 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
           client.setQueryData(statusKey(id), frame.payload.transaction);
           if (frame.payload.outcome === "cancelled") { const entry = results.current.entries.get(id); if (entry) entry.message = "查询已停止，会话已释放。"; }
           if (frame.payload.sessionClosed) { handle.sessionId = null; handle.opened = null; }
-          if (frame.payload.error?.code === "database.implicit_commit_confirmation") setConfirmation({title: "确认执行 DDL", description: `连接 ${connection?.config.name ?? item.connectionId}，数据库 ${item.database ?? "未选择"}。DDL 可能隐式提交当前事务；已提交操作、DDL 和非事务表写入无法回滚。是否执行当前 SQL？`, label: "确认执行", action: () => run(id, undefined, true, item.sql)});
+          if (frame.payload.error?.code === "database.implicit_commit_confirmation") setConfirmation({title: "确认执行 DDL", description: `连接 ${connection?.config.name ?? item.connectionId}，数据库 ${item.database ?? "未选择"}。DDL 可能隐式提交当前事务；已提交操作、DDL 和非事务表写入无法回滚。是否执行${selectedSql === undefined ? "当前" : "所选"} SQL？`, label: "确认执行", action: () => run(id, undefined, true, item.sql, undefined, selectedSql)});
           else if (frame.payload.error && frame.payload.outcome !== "cancelled") toast.warning(databaseError(frame.payload.error));
           if (operation?.type === "save") {
             if (frame.payload.tableSave) {
@@ -251,7 +301,7 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
         : operation?.type === "save" ? databaseData(commands.saveDatabaseTable({ ...target, schemaHash: drafts.current.schemaHash(id) ?? "", changes: drafts.current.changes(id) }, channel))
         : operation?.type === "preview" ? databaseData(commands.previewDatabaseCell({ ...target, schemaHash: definition?.schemaHash ?? "", originalKey: operation.identity.originalKey, originalHash: operation.identity.originalHash, column: operation.column }, channel))
         : action ? databaseData(commands.controlDatabaseTransaction({ ...base, action }, channel))
-        : databaseData(commands.startDatabaseQuery({ ...base, sql: item.sql, timeoutSeconds: 30, allowImplicitCommit }, channel));
+        : databaseData(commands.startDatabaseQuery({ ...base, sql, timeoutSeconds: 30, allowImplicitCommit }, channel));
       const task = await handle.submitted;
       if (!valid()) { await releaseSession(session.id); return; }
       // Terminal may arrive before the command response. Never revive its task.
@@ -307,9 +357,15 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
     designStates.current.delete(id);
     const remaining = designTabsRef.current.filter((item) => item.id !== id);
     designTabsRef.current = remaining; setDesignTabs(remaining);
-    if (selectedRef.current === id) { setSelected(remaining.at(-1)?.id ?? tabsRef.current.at(-1)?.id ?? null); setMetrics(null); }
+    if (selectedRef.current === id) { setSelected(remaining.at(-1)?.id ?? tabsRef.current.at(-1)?.id ?? commandLineTabsRef.current.at(-1)?.id ?? null); setMetrics(null); }
   }
   function requestClose(id: string) {
+    if (commandLineTabsRef.current.some((item) => item.id === id)) {
+      const remaining = commandLineTabsRef.current.filter((item) => item.id !== id);
+      commandLineTabsRef.current = remaining; setCommandLineTabs(remaining);
+      if (selectedRef.current === id) { setSelected(remaining.at(-1)?.id ?? tabsRef.current.at(-1)?.id ?? designTabsRef.current.at(-1)?.id ?? null); setMetrics(null); }
+      return;
+    }
     if (designTabsRef.current.some((item) => item.id === id)) {
       const state = designStates.current.get(id);
       if (state?.busy) { toast.warning("表设计操作正在进行，请等待完成后再关闭。"); return; }
@@ -332,7 +388,7 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
       }
       handle?.finish(); drafts.current.clear(id); handles.current.delete(id); results.current.remove(id); client.removeQueries({queryKey: statusKey(id)});
       const remaining = tabsRef.current.filter((value) => value.id !== id); commitTabs(remaining);
-      if (selectedRef.current === id) { setSelected(remaining.at(-1)?.id ?? designTabsRef.current.at(-1)?.id ?? null); setMetrics(null); }
+      if (selectedRef.current === id) { setSelected(remaining.at(-1)?.id ?? designTabsRef.current.at(-1)?.id ?? commandLineTabsRef.current.at(-1)?.id ?? null); setMetrics(null); }
       repaint();
     } catch (error) { toast.error(databaseError(error)); }
     finally { if (handle && handles.current.get(id) === handle) { handle.stopping = false; handle.cancelRequested = false; repaint(); } }
@@ -358,26 +414,54 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
       if (summary?.tableSave && !summary.sessionClosed) await run(id, undefined, false, undefined, { type: "browse" });
     } });
   }
+  const allTabs = [...tabs, ...designTabs, ...commandLineTabs];
+  const fit = Math.max(1, Math.floor((tabGeometry.width + 1) / (tabGeometry.minWidth + 1)));
+  const capacity = allTabs.length <= fit ? fit : Math.max(1, Math.floor((tabGeometry.width - tabGeometry.moreWidth - tabGeometry.gap + 1) / (tabGeometry.minWidth + 1)));
+  const visibleTabs = allTabs.slice(0, capacity);
+  const selectedItem = allTabs.find((item) => item.id === selected);
+  if (selectedItem && !visibleTabs.some((item) => item.id === selectedItem.id)) visibleTabs[visibleTabs.length - 1] = selectedItem;
+  const visibleIds = new Set(visibleTabs.map((item) => item.id));
+  const hiddenTabs = allTabs.filter((item) => !visibleIds.has(item.id));
+  const tabIcon = (item: typeof allTabs[number]) => results.current.entries.get(item.id)?.busy || designStates.current.get(item.id)?.busy ? <LoaderCircle className="is-spinning" size={15} aria-label="正在加载" /> : "commandLine" in item ? <TerminalSquare size={15} /> : "category" in item || item.table ? <Table2 size={15} /> : <FileCode2 size={15} />;
+  const tabLabel = (item: typeof allTabs[number]) => `${item.title}${drafts.current.isDirty(item.id) || designStates.current.get(item.id)?.dirty ? " *" : ""}${results.current.entries.get(item.id)?.busy || designStates.current.get(item.id)?.busy ? " · 执行中" : ""}`;
   return <div className="database-query-workspace">
     <Tabs.Root value={selected ?? ""} onValueChange={(id) => { setSelected(id); setMetrics(null); }} className="database-query-tabs">
-      <div className="database-query-tabs__header terminal-tabs"><Tabs.List aria-label="数据库标签" className="database-query-tabs__list terminal-tabs__list">{[...tabs, ...designTabs].map((item) => <div className={`database-query-tabs__item terminal-tab${selected === item.id ? " is-active" : ""}`} key={item.id}><Tabs.Trigger value={item.id} className="terminal-tab__select" title={item.title}>{results.current.entries.get(item.id)?.busy || designStates.current.get(item.id)?.busy ? <LoaderCircle className="is-spinning" size={15} aria-label="正在加载" /> : "category" in item || item.table ? <Table2 size={15} /> : <FileCode2 size={15} />}<span>{item.title}{drafts.current.isDirty(item.id) || designStates.current.get(item.id)?.dirty ? " *" : ""}{results.current.entries.get(item.id)?.busy || designStates.current.get(item.id)?.busy ? " · 执行中" : ""}</span></Tabs.Trigger><button type="button" className="terminal-tab__close" aria-label={`关闭 ${item.title}`} onClick={() => { requestClose(item.id); }}><X size={13} /></button></div>)}</Tabs.List></div>
-      {!tabs.length && !designTabs.length && emptyContent}
-      {tab && <Tabs.Content value={tab.id} className="database-query-tabs__panel">
+      <div ref={tabsHeader} className="database-query-tabs__header terminal-tabs" hidden={!allTabs.length}>
+        <Tabs.List aria-label="数据库标签" className="database-query-tabs__list terminal-tabs__list">{visibleTabs.map((item) => <div className={`database-query-tabs__item terminal-tab${selected === item.id ? " is-active" : ""}`} key={item.id}>
+          <Tabs.Trigger value={item.id} className="terminal-tab__select" title={item.title}>{tabIcon(item)}<span>{tabLabel(item)}</span></Tabs.Trigger>
+          <button type="button" className="terminal-tab__close" aria-label={`关闭 ${item.title}`} onClick={() => requestClose(item.id)}><X size={13} /></button>
+        </div>)}</Tabs.List>
+        {!!hiddenTabs.length && <DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="icon-button database-query-tabs__more" aria-label="更多数据库标签" title="更多标签">更多<ChevronDown size={14} /></button></DropdownMenuTrigger><DropdownMenuContent className="database-object-menu database-query-tabs__overflow-menu" align="end" aria-label="更多数据库标签">{hiddenTabs.map((item) => <DropdownMenuItem key={item.id} onSelect={() => { setSelected(item.id); setMetrics(null); }}>{tabIcon(item)}<span title={item.title}>{tabLabel(item)}</span></DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>}
+      </div>
+      {selected === null && emptyContent}
+      {tab && <Tabs.Content value={tab.id} className={`database-query-tabs__panel${tab.table ? " database-query-tabs__data-panel" : ""}`}>
         {!tab.table && <div className="database-page__toolbar database-query-toolbar">
+          <div className="database-query-toolbar__actions">
           <Select value={tab.connectionId} disabled={pending || transactionActive || !!tab.table} onValueChange={(connectionId) => { void changeTarget({ connectionId, database: null, schema: null }).catch((error: unknown) => toast.error(databaseError(error))); }}><SelectTrigger aria-label="查询连接"><SelectValue /></SelectTrigger><SelectContent className="database-select-menu">{connections.map((value) => <SelectItem key={value.id} value={value.id}>{value.config.name}{value.state === "connected" ? "" : " · 未连接"}</SelectItem>)}</SelectContent></Select>
           <Select value={tab.database === null ? "none" : `db:${tab.database}`} disabled={pending || transactionActive || !!tab.table || connection?.state !== "connected"} onValueChange={(value) => { void changeTarget({ database: value === "none" ? null : value.slice(3), schema: null }).catch((error: unknown) => toast.error(databaseError(error))); }}><SelectTrigger aria-label="查询数据库"><SelectValue /></SelectTrigger><SelectContent className="database-select-menu"><SelectItem value="none">不选择数据库</SelectItem>{[...new Set([...(databases.data ?? []), ...(tab.database ? [tab.database] : [])])].map((value) => <SelectItem key={value} value={`db:${value}`}>{value}</SelectItem>)}</SelectContent></Select>
           {!tab.table && <button className="button button--primary" disabled={pending || connection?.state !== "connected"} onClick={() => { void run(tab.id); }}><Play size={14} />运行</button>}<button className="button button--secondary" disabled={!pending || currentHandle?.stopping} onClick={() => { void stop(tab.id); }}><Square size={14} />{currentHandle?.stopping ? "释放中…" : "停止"}</button>
 
           {transactionActive && <><button className="button button--primary" disabled={pending} onClick={() => { void controlTransaction(tab.id, "commit"); }}>提交</button><button className="button button--secondary" disabled={pending} onClick={() => { void controlTransaction(tab.id, "rollback"); }}>回滚</button></>}
-          {currentHandle && <button className="button button--secondary" disabled={currentHandle.stopping} onClick={() => requestClose(tab.id)}>关闭会话</button>}
           <button type="button" className="button button--primary" aria-label="新建查询" onClick={() => open()}>新建查询</button>
+          </div>
+          <div className="database-query-toolbar__editor" role="group" aria-label="SQL 编辑器操作">
+            <button type="button" className="icon-button" title="撤销" aria-label="撤销 SQL 编辑" disabled={!editorHistory.undo} onClick={() => editor.current?.undo()}><Undo2 size={16} /></button>
+            <button type="button" className="icon-button" title="重做" aria-label="重做 SQL 编辑" disabled={!editorHistory.redo} onClick={() => editor.current?.redo()}><Redo2 size={16} /></button>
+            <button type="button" className="icon-button" title="SQL 美化" aria-label="SQL 美化" aria-busy={formatting} disabled={formatting || !tab.sql.trim()} onClick={() => { void beautifySql(); }}>{formatting ? <LoaderCircle className="is-spinning" size={16} /> : <WandSparkles size={16} />}</button>
+            <button type="button" className="icon-button" title={searchOpen ? "关闭搜索" : "搜索 SQL"} aria-label={searchOpen ? "关闭搜索" : "搜索 SQL"} aria-expanded={searchOpen} onClick={() => editor.current?.openSearch()}>{searchOpen ? <X size={16} /> : <Search size={16} />}</button>
+            <CopyButton text={tab.sql} className="icon-button database-query-editor__copy" aria-label="复制 SQL" title="复制 SQL" idleLabel="复制 SQL" doneLabel="SQL 已复制" onCopyError={() => toast.error("无法复制 SQL")} />
+          </div>
 
         </div>}
-        {tab.table ? <TableDataView key={tab.id} id={tab.id} result={data} drafts={drafts.current} offset={tab.offset} pageSize={tab.pageSize ?? 200} canNewQuery={!tab.view} onNewQuery={() => open(tab.database ?? undefined, undefined, tab.schema ?? undefined, tab.connectionId)} active={active} onAutoRefresh={async () => { const status = client.getQueryData<DatabaseTransactionStatus>(statusKey(tab.id)); if (status?.state === "active" || status?.mode === "manual") return true; if (!cellEditing.current && !drafts.current.isDirty(tab.id) && !results.current.entries.get(tab.id)?.busy && !handles.current.get(tab.id)?.stopping) await run(tab.id, undefined, false, undefined, { type: "browse" }); return results.current.entries.get(tab.id)?.summary?.outcome === "completed"; }} onCommit={transactionActive ? () => { void controlTransaction(tab.id, "commit"); } : undefined} onRollback={transactionActive ? () => { void controlTransaction(tab.id, "rollback"); } : undefined} disabled={!!pending || connection?.state !== "connected" || !protection.closeReady} onChange={repaint} onRefresh={(offset, pageSize) => refreshTable(tab.id, offset, pageSize)} onSave={() => saveTable(tab.id)} onCancel={() => setConfirmation({ title: "放弃未保存修改", description: "放弃当前表的全部未保存修改？已写入事务的变更仍需通过事务回滚撤销。", label: "放弃修改", destructive: true, action: async () => { drafts.current.clear(tab.id); repaint(); } })} onEditing={(editing) => { cellEditing.current = editing; }} onPreview={async (identity, column) => {
+        {tab.table ? <TableDataView key={tab.id} id={tab.id} result={data} drafts={drafts.current} offset={tab.offset} pageSize={tab.pageSize ?? 200} canNewQuery={true} onNewQuery={() => open(tab.database ?? undefined, undefined, tab.schema ?? undefined, tab.connectionId)} active={active} onAutoRefresh={async () => { const status = client.getQueryData<DatabaseTransactionStatus>(statusKey(tab.id)); if (status?.state === "active" || status?.mode === "manual") return true; if (!cellEditing.current && !drafts.current.isDirty(tab.id) && !results.current.entries.get(tab.id)?.busy && !handles.current.get(tab.id)?.stopping) await run(tab.id, undefined, false, undefined, { type: "browse" }); return results.current.entries.get(tab.id)?.summary?.outcome === "completed"; }} onCommit={transactionActive ? () => { void controlTransaction(tab.id, "commit"); } : undefined} onRollback={transactionActive ? () => { void controlTransaction(tab.id, "rollback"); } : undefined} disabled={!!pending || connection?.state !== "connected" || !protection.closeReady} onChange={repaint} onRefresh={(offset, pageSize) => refreshTable(tab.id, offset, pageSize)} onSave={() => saveTable(tab.id)} onCancel={() => setConfirmation({ title: "放弃未保存修改", description: "放弃当前表的全部未保存修改？已写入事务的变更仍需通过事务回滚撤销。", label: "放弃修改", destructive: true, action: async () => { drafts.current.clear(tab.id); repaint(); } })} onEditing={(editing) => { cellEditing.current = editing; }} onPreview={async (identity, column) => {
           await run(tab.id, undefined, false, undefined, { type: "preview", identity, column });
           return results.current.entries.get(tab.id)?.preview ?? null;
-        }} onClearPreview={() => { results.current.clearPreview(tab.id); }} /> : <ResizablePanelGroup orientation="vertical"><ResizablePanel className="database-query-pane" style={{ overflow: "hidden" }} defaultSize="40%" minSize="100px"><Suspense fallback={<span className="database-loading-overlay" role="status" aria-label="正在加载 SQL 编辑器"><LoaderCircle className="is-spinning" size={18} /></span>}><SqlEditor maxLength={1024 * 1024} historyDepth={8} onLimitExceeded={() => toast.warning("内容过长，请缩小 SQL。")} key={tab.id} ariaLabel="SQL 编辑器" fileName="query.sql" initialValue={tab.sql} onChange={(sql) => patchTab(tab.id, { sql })} onSave={() => undefined} onExecute={() => { void run(tab.id); }} onMetricsChange={setMetrics} /></Suspense></ResizablePanel><ResizableHandle /><ResizablePanel className="database-query-pane" style={{ overflow: "hidden" }} defaultSize="60%" minSize="125px"><QueryResultsView key={`${tab.id}:${data?.generation ?? 0}`} result={data} /></ResizablePanel></ResizablePanelGroup>}
+        }} onClearPreview={() => { results.current.clearPreview(tab.id); }} /> : <ResizablePanelGroup orientation="vertical"><ResizablePanel className="database-query-pane" style={{ overflow: "hidden" }} defaultSize="50%" minSize="100px"><Suspense fallback={<span className="database-loading-overlay" role="status" aria-label="正在加载 SQL 编辑器"><LoaderCircle className="is-spinning" size={18} /></span>}><SqlEditor ref={editor} onSearchOpenChange={setSearchOpen} appearance="document" showHistoryInMenu={false} onHistoryChange={(undo, redo) => setEditorHistory({ undo, redo })} maxLength={1024 * 1024} historyDepth={8} onLimitExceeded={() => toast.warning("内容过长，请缩小 SQL。")} key={tab.id} ariaLabel="SQL 编辑器" fileName="query.sql" initialValue={tab.sql} onChange={(sql) => patchTab(tab.id, { sql })} onSave={() => undefined} onExecute={() => { void run(tab.id); }} onExecuteSelection={(sql) => { void run(tab.id, undefined, false, undefined, undefined, sql); }} onMetricsChange={setMetrics} /></Suspense></ResizablePanel><ResizableHandle /><ResizablePanel className="database-query-pane" style={{ overflow: "hidden" }} defaultSize="50%" minSize="100px"><QueryResultsView key={`${tab.id}:${data?.generation ?? 0}`} result={data} /></ResizablePanel></ResizablePanelGroup>}
       </Tabs.Content>}
+      {commandLineTabs.map((item) => {
+        const target = connections.find((value) => value.id === item.connectionId);
+        return <Tabs.Content key={item.id} value={item.id} forceMount hidden={selected !== item.id} className="database-query-tabs__panel database-query-tabs__terminal-panel">{target ? <DatabaseCommandLine connection={target} database={item.database} active={active && selected === item.id} /> : <p className="database-muted">连接已移除，请关闭此标签。</p>}</Tabs.Content>;
+      })}
       {designTabs.map((item) => <Tabs.Content key={item.id} value={item.id} forceMount hidden={selected !== item.id} className="database-query-tabs__panel database-query-tabs__design-panel">
         <TableDesignDialog presentation="tab" connectionId={item.connectionId} engine={item.engine} database={item.database} schema={item.schema} action="design" table={item.table} category={item.category}
           onCategoryChange={(category) => { const next = designTabsRef.current.map((tab) => tab.id === item.id ? { ...tab, category } : tab); designTabsRef.current = next; setDesignTabs(next); }}

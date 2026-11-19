@@ -240,3 +240,6 @@
 .cloud-documents__tree-row:has(> .cloud-documents__checkbox) .cloud-documents__tree-indent { display: none; }
 
 .cloud-documents .cloud-documents__tree-row > .cloud-documents__row { gap: var(--cloud-list-inner-gap); }
+
+.cloud-documents .cloud-documents__row .cloud-document-icon { width: var(--feature-sidebar-tree-icon-size); height: var(--feature-sidebar-tree-icon-size); }
+.cloud-documents [data-slot="table"] tbody > tr:not([aria-hidden="true"]) { border-bottom: var(--table-row-divider-width) solid var(--border-subtle); }

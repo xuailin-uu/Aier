@@ -78,6 +78,7 @@
     "remark-directive": "3.0.1",
     "rxjs": "7.8.2",
     "sonner": "^2.0.8",
+    "sql-formatter": "15.9.0",
     "tailwind-merge": "3.6.0",
     "tocbot": "4.36.8",
     "turndown": "7.2.4",

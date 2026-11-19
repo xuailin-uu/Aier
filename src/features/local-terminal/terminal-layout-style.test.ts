@@ -52,7 +52,10 @@ describe("本地终端分割线与滚动条样式", () => {
     );
     expect(terminalRuntimeSource).toContain("export const TERMINAL_SCROLLBAR_WIDTH = 6;");
     expect(terminalRuntimeSource).toContain(
-      "scrollbar: { width: TERMINAL_SCROLLBAR_WIDTH },",
+      "this.scrollbarWidth = options.scrollbarWidth ?? TERMINAL_SCROLLBAR_WIDTH;",
+    );
+    expect(terminalRuntimeSource).toContain(
+      "scrollbar: { width: this.scrollbarWidth },",
     );
     expect(
       cssRule(

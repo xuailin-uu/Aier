@@ -3093,6 +3093,14 @@ a:focus-visible {
   background: var(--card);
 }
 
+/* Cloud documents and database navigation share geometry, independent of page overrides. */
+.search-field.feature-sidebar-search { height: var(--feature-sidebar-search-height); font-size: var(--feature-sidebar-search-font-size); }
+.search-field.feature-sidebar-search > svg { width: var(--feature-sidebar-search-icon-size); height: var(--feature-sidebar-search-icon-size); flex: 0 0 auto; }
+.search-field.feature-sidebar-search > .feature-sidebar-search__clear { width: var(--feature-sidebar-search-clear-size); height: var(--feature-sidebar-search-clear-size); min-height: 0; flex: 0 0 auto; }
+.search-field.feature-sidebar-search input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+.feature-sidebar-menu { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--foreground); text-align: left; font: inherit; font-size: var(--feature-sidebar-menu-font-size); cursor: pointer; }
+.feature-sidebar-menu > svg { width: var(--feature-sidebar-menu-icon-size); height: var(--feature-sidebar-menu-icon-size); flex: 0 0 auto; }
+
 .search-field:focus-within {
   border-color: var(--ring);
   outline: 0;
@@ -7841,8 +7849,8 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   margin-top: var(--space-4);
 }
 
-.dialog-content .dialog-actions > .button,
-.dialog-content .dialog-actions > .settings-action.el-button {
+.dialog-content .dialog-actions .button,
+.dialog-content .dialog-actions .settings-action.el-button {
   min-width: 80px;
   height: 32px;
   padding: 4px 11px;

@@ -1,4 +1,33 @@
 :root {
+  --feature-sidebar-search-height: var(--control-height);
+  --feature-sidebar-search-font-size: var(--text-sm);
+  --feature-sidebar-search-icon-size: var(--space-4);
+  --feature-sidebar-search-clear-size: var(--space-6);
+  --feature-sidebar-menu-font-size: var(--text-base);
+  --feature-sidebar-menu-icon-size: 1.1875rem;
+  --feature-sidebar-tree-indent: var(--space-4);
+  --feature-sidebar-tree-icon-size: 1.125rem;
+  --table-row-divider-width: 1px;
+
+  --database-control-height: var(--control-height-sm);
+  --database-toolbar-control-height: calc(var(--control-height-sm) - var(--space-1));
+  --database-tree-row-height: var(--cloud-list-row-height);
+  --database-tree-indent: var(--feature-sidebar-tree-indent);
+  --database-favorites-max-height: 35%;
+  --database-tree-scrollbar-width: calc(var(--ui-scrollbar-size) + var(--ui-scrollbar-content-gap));
+  --database-data-section-gap: var(--space-2);
+  --database-search-width: 14rem;
+  --database-color-check-foreground: #000000;
+  --database-connections-row-height: 3.25rem;
+  --database-connections-name-width: 10rem;
+  --database-connections-note-width: calc(var(--cloud-home-meta-column-width) * 3);
+  --database-connections-table-min-width: 63rem;
+  --database-tab-min-width: 144px;
+  --database-tab-max-width: 224px;
+  --database-tabs-more-width: 80px;
+  --database-table-color-tint: 18%;
+  --database-table-color-hover-tint: 26%;
+
   --menu-color-swatch-size: var(--space-3);
   --menu-color-default: var(--decorative-amber);
   --capture-highlight-cyan: var(--decorative-cyan);
@@ -24,8 +53,8 @@
   --cloud-batch-control-gap: var(--cloud-list-inner-gap);
   --ai-chat-search-font-size: var(--text-sm);
   --ai-chat-search-icon-size: var(--space-4);
-  --cloud-search-font-size: var(--text-sm);
-  --cloud-search-icon-size: var(--space-4);
+  --cloud-search-font-size: var(--feature-sidebar-search-font-size);
+  --cloud-search-icon-size: var(--feature-sidebar-search-icon-size);
   --cloud-list-row-height: 36px;
   --cloud-list-row-gap: 2px;
   --ui-scrollbar-size: 8px;
@@ -40,7 +69,7 @@
   --cloud-home-meta-column-width: 6rem;
   --cloud-home-date-column-width: 10rem;
   --cloud-home-actions-column-width: 3rem;
-  --cloud-search-clear-size: 24px;
+  --cloud-search-clear-size: var(--feature-sidebar-search-clear-size);
   --cloud-breadcrumb-control-height: var(--control-height-sm);
   --api-ui-font-size: var(--text-sm);
   --api-navigation-font-size: var(--text-base);

@@ -18,7 +18,7 @@ const tokens = readFileSync(new URL("../../styles/tokens.css", import.meta.url),
 
 describe("通用弹窗操作按钮", () => {
   it("使用统一的弹窗操作按钮尺寸", () => {
-    expect(appStyles).toMatch(/\.dialog-content \.dialog-actions > \.button,\s*\.dialog-content \.dialog-actions > \.settings-action\.el-button \{[^}]*min-width: 80px;[^}]*height: 32px;[^}]*padding: 4px 11px;[^}]*border-radius: 6px;[^}]*font-size: 14px;[^}]*line-height: 22px;/s);
+    expect(appStyles).toMatch(/\.dialog-content \.dialog-actions \.button,\s*\.dialog-content \.dialog-actions \.settings-action\.el-button \{[^}]*min-width: 80px;[^}]*height: 32px;[^}]*padding: 4px 11px;[^}]*border-radius: 6px;[^}]*font-size: 14px;[^}]*line-height: 22px;/s);
   });
 
   it("在所有弹窗操作区应用确认、取消和删除配色", () => {

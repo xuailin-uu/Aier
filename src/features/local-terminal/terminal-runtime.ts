@@ -41,6 +41,7 @@ type RuntimeCallbacks = {
 };
 
 type RuntimeOptions = RuntimeCallbacks & {
+  scrollbarWidth?: number;
   host: HTMLDivElement;
   theme: ITheme;
   visible: boolean;
@@ -52,6 +53,7 @@ export class TerminalRuntime {
   readonly terminal: Terminal;
 
   private readonly callbacks: RuntimeCallbacks;
+  private readonly scrollbarWidth: number;
   private readonly acknowledger: TerminalOutputAcknowledger;
   private readonly resizeDebouncer: TerminalResizeDebouncer;
   private readonly webglRenderer: TerminalWebglRenderer;
@@ -63,6 +65,7 @@ export class TerminalRuntime {
 
   constructor(options: RuntimeOptions) {
     this.callbacks = options;
+    this.scrollbarWidth = options.scrollbarWidth ?? TERMINAL_SCROLLBAR_WIDTH;
     this.visible = options.visible;
     this.terminal = new Terminal({
       allowProposedApi: true,
@@ -78,7 +81,7 @@ export class TerminalRuntime {
       scrollSensitivity: 1,
       scrollOnEraseInDisplay: true,
       scrollback: TERMINAL_SCROLLBACK_LINES,
-      scrollbar: { width: TERMINAL_SCROLLBAR_WIDTH },
+      scrollbar: { width: this.scrollbarWidth },
       theme: options.theme,
       windowOptions: {
         getCellSizePixels: true,
@@ -233,7 +236,7 @@ export class TerminalRuntime {
     const verticalPadding = cssPixels(style.paddingTop) + cssPixels(style.paddingBottom);
     const availableWidth = Math.max(
       0,
-      width - horizontalPadding - TERMINAL_SCROLLBAR_WIDTH,
+      width - horizontalPadding - this.scrollbarWidth,
     );
     const availableHeight = Math.max(0, height - verticalPadding);
     const measured = {

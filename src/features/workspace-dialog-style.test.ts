@@ -20,8 +20,8 @@ const appStyles = readFileSync(new URL("../styles/app.css", import.meta.url), "u
 
 describe("前台功能区弹窗操作按钮", () => {
   it("为功能内容页面的弹窗限定统一按钮样式作用域", () => {
-    expect(appStyles).toContain(".dialog-content .dialog-actions > .button,");
-    expect(appStyles).toContain(".dialog-content .dialog-actions > .settings-action.el-button");
+    expect(appStyles).toContain(".dialog-content .dialog-actions .button,");
+    expect(appStyles).toContain(".dialog-content .dialog-actions .settings-action.el-button");
     expect(appStyles).not.toContain(":is(.terminal-dialog, .ai-chat-dialog, .workspace-dialog)");
     expect(environmentVariables).toContain('contentClassName="workspace-dialog"');
     expect(environmentVariableDialogs).toContain('environment-scroll-surface workspace-dialog');

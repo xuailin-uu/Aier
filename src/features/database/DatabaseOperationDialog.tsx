@@ -144,7 +144,7 @@ export function DatabaseOperationDialog({ connectionId, action, database, onClos
   return <Dialog.Root open onOpenChange={(open) => { if (!open && pending === null) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="dialog-overlay" />
-      <Dialog.Content className="dialog-content database-operation-dialog" aria-describedby="database-operation-description">
+      <Dialog.Content className="dialog-content database-scroll-surface database-operation-dialog" aria-describedby="database-operation-description">
         <div className="dialog-heading"><Dialog.Title>{title}</Dialog.Title><Dialog.Close className="icon-button" aria-label="关闭数据库操作窗口" disabled={pending !== null}><X size={16} /></Dialog.Close></div>
         {(pending === "options" || pending === "preview") && <span className="database-loading-overlay" role="status" aria-label="正在加载操作选项"><LoaderCircle className="is-spinning" size={18} /></span>}
         <Dialog.Description id="database-operation-description">{description}</Dialog.Description>

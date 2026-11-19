@@ -325,7 +325,7 @@ export function MongoWorkbench({ initialCollection, readOnly, onObjectsChanged, 
     <Dialog.Root open={createDatabaseOpen} onOpenChange={(open) => { if (!pending) onCreateDatabaseOpenChange(open); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content database-operation-dialog">
+        <Dialog.Content className="dialog-content database-scroll-surface database-operation-dialog">
           <div className="dialog-heading"><Dialog.Title>新建数据库</Dialog.Title><Dialog.Close className="icon-button" aria-label="关闭新建数据库窗口" disabled={pending}><X size={16} /></Dialog.Close></div>
           <Dialog.Description>MongoDB 通过创建初始集合来建立数据库。</Dialog.Description>
           <form onSubmit={(event) => { void createDatabase(event); }}>

@@ -152,7 +152,7 @@ export function DatabaseFileTaskDialog({ operation, onClose, onFinished }: Props
   return <Dialog.Root open onOpenChange={(open) => { if (!open && !isActive) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="dialog-overlay" />
-      <Dialog.Content className="dialog-content database-file-task-dialog" aria-describedby="database-file-task-description">
+      <Dialog.Content className="dialog-content database-scroll-surface database-file-task-dialog" aria-describedby="database-file-task-description">
         <div className="dialog-heading">
           <Dialog.Title>{title}</Dialog.Title>
           <Dialog.Close className="icon-button" aria-label="关闭文件操作窗口" disabled={isActive}><X size={16} /></Dialog.Close>

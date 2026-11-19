@@ -17,6 +17,11 @@ export function objectSql(engine: DatabaseEngine, target: ObjectTarget, drop = f
     return `DROP ${target.kind === "views" ? "VIEW" : target.kind === "indexes" ? "INDEX" : "FUNCTION"} ${qualified};`;
   }
   if (target.kind === "views") return `CREATE VIEW ${qualified} AS\nSELECT 1 AS value;`;
-  if (target.kind === "indexes") return `CREATE INDEX ${qualified}\nON "table_name" ("column_name");`;
+  if (target.kind === "indexes") {
+    const index = engine === "sqlite" ? qualified : quote(name);
+    const table = quote(target.details[1] ?? "table_name");
+    const on = engine === "sqlite" ? table : `${quote(target.schema ?? target.database)}.${table}`;
+    return `CREATE INDEX ${index}\nON ${on} (${quote("column_name")});`;
+  }
   return engine === "postgresql" ? `CREATE FUNCTION ${qualified}()\nRETURNS integer\nLANGUAGE sql\nAS $$\n  SELECT 1;\n$$;` : `CREATE FUNCTION ${qualified}()\nRETURNS INT\nDETERMINISTIC\nRETURN 1;`;
 }

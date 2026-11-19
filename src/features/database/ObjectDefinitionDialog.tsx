@@ -52,7 +52,7 @@ export function ObjectDefinitionDialog({ target, engine, preview, execute, onClo
   }
   return <><Dialog.Root open onOpenChange={(open) => { if (!open) close(); }}><Dialog.Portal>
     <Dialog.Overlay className="dialog-overlay" />
-    <Dialog.Content className="dialog-content database-definition-dialog" onEscapeKeyDown={(event) => { if (pending) event.preventDefault(); }} onInteractOutside={(event) => { if (pending) event.preventDefault(); }}>
+    <Dialog.Content className="dialog-content database-scroll-surface database-definition-dialog" onEscapeKeyDown={(event) => { if (pending) event.preventDefault(); }} onInteractOutside={(event) => { if (pending) event.preventDefault(); }}>
       <div className="dialog-heading"><Dialog.Title>{preview ? `${label}定义预览` : `新建${label}`}</Dialog.Title><button className="icon-button" aria-label="关闭对象定义" disabled={pending} onClick={close}><X size={16} /></button></div>
       <Dialog.Description>{target.database}{target.schema ? ` / ${target.schema}` : ""}{target.name ? ` / ${target.name}` : ""}{!preview && target.kind === "functions" && engine === "mySql" ? " · 使用 RETURN 表达式，可包在 BEGIN / END 中" : ""}</Dialog.Description>
       {mongo && !preview && <div className="database-operation-dialog__fields"><label className="field-label">{label}名称<input autoFocus maxLength={120} value={name} disabled={pending} onChange={(event) => setName(event.target.value)} /></label>{target.kind === "views" && <label className="field-label">来源集合<input maxLength={120} value={viewOn} disabled={pending} onChange={(event) => setViewOn(event.target.value)} /></label>}</div>}

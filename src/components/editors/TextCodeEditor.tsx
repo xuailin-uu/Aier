@@ -12,6 +12,7 @@ import {
   defaultKeymap,
   history,
   historyKeymap,
+  isolateHistory,
   redo,
   redoDepth,
   undo,
@@ -50,6 +51,7 @@ import {
   ClipboardPaste,
   Copy,
   Redo2,
+  Play,
   Search,
   X,
   Scissors,
@@ -83,6 +85,7 @@ export type TextCodeEditorHandle = {
   nextSearchResult: (backward?: boolean) => void;
   undo: () => void;
   redo: () => void;
+  replaceDocument: (value: string, expectedValue: string) => boolean;
 };
 
 type TextCodeEditorProps = {
@@ -107,6 +110,7 @@ type TextCodeEditorProps = {
   showHistoryInMenu?: boolean;
   onSave: () => void;
   onExecute?: () => void;
+  onExecuteSelection?: (sql: string) => void;
   maxLength?: number;
   historyDepth?: number;
   historyByteLimit?: number;
@@ -197,7 +201,7 @@ function editorMetrics(view: EditorView): TextEditorMetrics {
 
 export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorProps>(
   function TextCodeEditor(
-    { extensions, onCompletionRequest, singleLine = false, placeholder, value, externalSearch, onSearchRequest, onSearchOpenChange, readOnly = false, appearance = "default", preserveLineEndings = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onHistoryChange, showHistoryInMenu = true, onSave, onExecute, maxLength, historyDepth, historyByteLimit, acceptChange, onLimitExceeded },
+    { extensions, onCompletionRequest, singleLine = false, placeholder, value, externalSearch, onSearchRequest, onSearchOpenChange, readOnly = false, appearance = "default", preserveLineEndings = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onHistoryChange, showHistoryInMenu = true, onSave, onExecute, onExecuteSelection, maxLength, historyDepth, historyByteLimit, acceptChange, onLimitExceeded },
     forwardedRef,
   ) {
     const hostRef = useRef<HTMLDivElement>(null);
@@ -233,6 +237,13 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
       refresh: () => viewRef.current?.dispatch({}),
       undo: () => { if (viewRef.current) undo(viewRef.current); },
       redo: () => { if (viewRef.current) redo(viewRef.current); },
+      replaceDocument: (value, expectedValue) => {
+        const view = viewRef.current;
+        if (!view || view.state.readOnly || view.state.doc.toString() !== expectedValue) return false;
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value }, annotations: isolateHistory.of("full") });
+        view.focus();
+        return view.state.doc.toString() === value;
+      },
       openSearch: () => {
         if (searchRequestRef.current) { searchRequestRef.current(); return; }
         const view = viewRef.current;
@@ -457,6 +468,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent>
+          {onExecuteSelection && hasSelection && <><ContextMenuItem onSelect={() => { const text = selectionText(); if (text.trim()) onExecuteSelection(text); }}><Play size={14} />运行此命令</ContextMenuItem><ContextMenuSeparator /></>}
           {onCompletionRequest && !readOnly && <><ContextMenuItem onSelect={() => { const view = viewRef.current; if (view) { view.focus(); onCompletionRequest(view); } }}><Braces size={14} />变量联想</ContextMenuItem><ContextMenuSeparator /></>}
           {showHistoryInMenu && <><ContextMenuItem disabled={!canUndo} onSelect={() => viewRef.current && undo(viewRef.current)}>
             <Undo2 size={14} /> 撤销

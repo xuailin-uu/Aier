@@ -300,7 +300,7 @@ describe("设置页 Element 组件与视觉规范", () => {
 
   it("设置弹窗底部按钮遵循全局确认、取消和删除语义", () => {
     expect(appStyles).toMatch(
-      /\.dialog-content \.dialog-actions > \.settings-action\.el-button \{[^}]*min-width:\s*80px;[^}]*height:\s*32px;[^}]*padding:\s*4px 11px;[^}]*border-radius:\s*6px;[^}]*font-size:\s*14px;[^}]*line-height:\s*22px;/s,
+      /\.dialog-content \.dialog-actions \.settings-action\.el-button \{[^}]*min-width:\s*80px;[^}]*height:\s*32px;[^}]*padding:\s*4px 11px;[^}]*border-radius:\s*6px;[^}]*font-size:\s*14px;[^}]*line-height:\s*22px;/s,
     );
     expect(appStyles).toMatch(
       /\.dialog-content \.dialog-actions \.settings-action\.settings-action--primary\.el-button \{[^}]*border-color:\s*transparent;[^}]*color:\s*var\(--dialog-action-foreground\);[^}]*background:\s*var\(--primary\);/s,

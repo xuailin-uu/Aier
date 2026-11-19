@@ -15,4 +15,9 @@ describe("database object SQL targeting", () => {
     expect(objectSql("postgresql", overloaded, true)).toBe('DROP FUNCTION "custom"."f"(integer);');
     expect(() => objectSql("postgresql", { ...overloaded, details: [] }, true)).toThrow("参数签名");
   });
+  it.each(["mySql", "postgresql", "sqlite"] as const)("creates an index on the chosen table with %s identifier rules", (engine) => {
+    const sql = objectSql(engine, { ...target, kind: "indexes", name: "by_name", schema: engine === "postgresql" ? "public" : null, details: ["", 'people"records'] });
+    expect(sql).toBe(engine === "mySql" ? 'CREATE INDEX `by_name`\nON `db`.`people"records` (`column_name`);' : engine === "postgresql" ? 'CREATE INDEX "by_name"\nON "public"."people""records" ("column_name");' : 'CREATE INDEX "by_name"\nON "people""records" ("column_name");');
+  });
+
 });

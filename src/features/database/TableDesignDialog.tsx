@@ -1,3 +1,4 @@
+import { CopyButton } from "../../components/ui";
 import { useDatabaseNotice } from "./use-database-notice";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -5,7 +6,7 @@ import { Dialog, Tabs } from "radix-ui";
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Eye, GripVertical, LoaderCircle, Plus, Save, Undo2, Trash2, X } from "lucide-react";
+import { Eye, GripVertical, LoaderCircle, Minus, Plus, Save, Undo2, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, Table, TableHeader, TableBody, TableRow, TableHead, TableCell, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, showSaveSuccessToast } from "../../components/ui";
@@ -117,6 +118,8 @@ export function TableDesignDialog({ connectionId, engine, schema, database, acti
   const [baseline, setBaseline] = useState(() => JSON.stringify(initialDesign(engine)));
   const [columnKeys, setColumnKeys] = useState<string[]>(() => initialDesign(engine).columns.map(() => crypto.randomUUID()));
   const [selectedColumnId, setSelectedColumnId] = useState<string | null>(null);
+  const [selectedIndexPosition, setSelectedIndexPosition] = useState<number | null>(null);
+  const [selectedKeyPosition, setSelectedKeyPosition] = useState<number | null>(null);
   const savedDesign = useRef(initialDesign(engine));
   const [sqlPreviewOpen, setSqlPreviewOpen] = useState(false);
   const [preview, setPreview] = useState<DatabaseTableOperationPreview | null>(null);
@@ -131,6 +134,8 @@ export function TableDesignDialog({ connectionId, engine, schema, database, acti
   const dirty = editable && (JSON.stringify(design) !== baseline || action === "create" && tableName !== "");
   const selectedColumnIndex = selectedColumnId === null ? -1 : columnKeys.indexOf(selectedColumnId);
   const selectedColumn = design.columns[selectedColumnIndex];
+  const selectedIndex = selectedIndexPosition === null ? undefined : design.indexes[selectedIndexPosition];
+  const selectedKey = selectedKeyPosition === null ? undefined : design.foreignKeys[selectedKeyPosition];
   const characterOptions = useQuery({
     queryKey: ["database-character-options", connectionId, design.characterSet],
     queryFn: () => databaseData(commands.loadDatabaseOperationOptions({ connectionId, database: null, characterSet: design.characterSet })),
@@ -169,7 +174,7 @@ export function TableDesignDialog({ connectionId, engine, schema, database, acti
         setDesign(cloneDesign(loaded.design));
         setBaseline(JSON.stringify(loaded.design));
         savedDesign.current = cloneDesign(loaded.design);
-        setColumnKeys(loaded.design.columns.map(() => crypto.randomUUID())); setSelectedColumnId(null);
+        setColumnKeys(loaded.design.columns.map(() => crypto.randomUUID())); setSelectedColumnId(null); setSelectedIndexPosition(null); setSelectedKeyPosition(null);
         if (action === "copy") {
           const name = await nextCopyTableName(connectionId, database, schema, table ?? "", engine, () => mounted.current && request === generation.current);
           if (!name || !mounted.current || request !== generation.current) return;
@@ -262,7 +267,7 @@ export function TableDesignDialog({ connectionId, engine, schema, database, acti
         setPreview(null); setSchemaHash("");
         try {
           const loaded = await loadSchema();
-          if (mounted.current) { setSchemaHash(loaded.schemaHash); setDesign(cloneDesign(loaded.design)); setBaseline(JSON.stringify(loaded.design)); savedDesign.current = cloneDesign(loaded.design); setColumnKeys(loaded.design.columns.map(() => crypto.randomUUID())); setSelectedColumnId(null); }
+          if (mounted.current) { setSchemaHash(loaded.schemaHash); setDesign(cloneDesign(loaded.design)); setBaseline(JSON.stringify(loaded.design)); savedDesign.current = cloneDesign(loaded.design); setColumnKeys(loaded.design.columns.map(() => crypto.randomUUID())); setSelectedColumnId(null); setSelectedIndexPosition(null); setSelectedKeyPosition(null); }
         } catch (cause) {
           if (mounted.current) setError(`操作已执行，但未能读取最新表结构：${databaseError(cause)}。请重试读取表结构。`);
         }
@@ -290,10 +295,31 @@ export function TableDesignDialog({ connectionId, engine, schema, database, acti
     changeDesign((current) => ({ ...current, columns: current.columns.filter((_, index) => index !== position).map((column) => ({ ...column, primaryKeyOrder: order != null && column.primaryKeyOrder != null && column.primaryKeyOrder > order ? column.primaryKeyOrder - 1 : column.primaryKeyOrder })) }));
   }
 
+  function addIndex() {
+    if (pending !== null || design.indexes.length >= 64) return;
+    setSelectedIndexPosition(design.indexes.length);
+    changeDesign((current) => ({ ...current, indexes: [...current.indexes, newIndex()] }));
+  }
+  function addForeignKey() {
+    if (pending !== null || design.foreignKeys.length >= 64 || !postgres && !sqlite && design.engine !== "InnoDB") return;
+    setSelectedKeyPosition(design.foreignKeys.length);
+    changeDesign((current) => ({ ...current, foreignKeys: [...current.foreignKeys, newForeignKey(database, schema)] }));
+  }
+  function deleteIndex(position: number) {
+    if (pending !== null || !design.indexes[position]) return;
+    changeDesign((current) => ({ ...current, indexes: current.indexes.filter((_, index) => index !== position) }));
+    setSelectedIndexPosition((current) => current === position ? null : current !== null && current > position ? current - 1 : current);
+  }
+  function deleteForeignKey(position: number) {
+    if (pending !== null || !design.foreignKeys[position]) return;
+    changeDesign((current) => ({ ...current, foreignKeys: current.foreignKeys.filter((_, index) => index !== position) }));
+    setSelectedKeyPosition((current) => current === position ? null : current !== null && current > position ? current - 1 : current);
+  }
+
   function rollbackDesign() {
     setDesign(cloneDesign(savedDesign.current));
     if (action === "create") setTableName("");
-    setColumnKeys(savedDesign.current.columns.map(() => crypto.randomUUID())); setSelectedColumnId(null);
+    setColumnKeys(savedDesign.current.columns.map(() => crypto.randomUUID())); setSelectedColumnId(null); setSelectedIndexPosition(null); setSelectedKeyPosition(null);
     setPreview(null); setSqlPreviewOpen(false); setError("");
   }
 
@@ -309,12 +335,12 @@ export function TableDesignDialog({ connectionId, engine, schema, database, acti
   const ready = pending === null && (action === "create" ? !!tableName.trim() : !!schemaHash);
   const sqlPreviewDialog = <Dialog.Root open={sqlPreviewOpen} onOpenChange={setSqlPreviewOpen}>
     <Dialog.Portal><Dialog.Overlay className="dialog-overlay" />
-      <Dialog.Content className="dialog-content database-sql-preview-dialog" aria-describedby={undefined}>
+      <Dialog.Content className="dialog-content database-scroll-surface database-sql-preview-dialog" aria-describedby={undefined}>
         <div className="dialog-heading"><Dialog.Title>SQL 预览</Dialog.Title><Dialog.Close className="icon-button" aria-label="关闭 SQL 预览"><X size={16} /></Dialog.Close></div>
 
 
         {preview && preview.sql.length > 0 && <pre tabIndex={0}><code>{preview.sql.join(";\n\n") + ";"}</code></pre>}
-        <div className="dialog-actions"><Dialog.Close className="button button--secondary">关闭</Dialog.Close></div>
+        <div className="dialog-actions"><CopyButton className="button button--secondary" text={preview?.sql.length ? preview.sql.join(";\n\n") + ";" : ""} disabled={!preview?.sql.length} idleLabel="复制" doneLabel="已复制" onCopyError={() => toast.error("无法复制 SQL，请重试")} /><Dialog.Close className="button button--secondary">关闭</Dialog.Close></div>
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>;
@@ -332,8 +358,11 @@ export function TableDesignDialog({ connectionId, engine, schema, database, acti
           </Tabs.List>
           <div className="database-table-designer__toolbar" role="group" aria-label="表设计操作">
             {category === "columns" && <button type="button" className="toolbar-button" aria-label="新增字段" title="新增字段" disabled={pending !== null || design.columns.length >= 256} onClick={() => insertColumn(design.columns.length)}><Plus size={15} aria-hidden="true" /></button>}
-            {category === "indexes" && <button type="button" className="toolbar-button" aria-label="新增索引" title="新增索引" disabled={pending !== null || design.indexes.length >= 64} onClick={() => changeDesign((current) => ({ ...current, indexes: [...current.indexes, newIndex()] }))}><Plus size={15} aria-hidden="true" /></button>}
-            {category === "foreignKeys" && <button type="button" className="toolbar-button" aria-label="新增外键" title="新增外键" disabled={pending !== null || design.foreignKeys.length >= 64 || !postgres && !sqlite && design.engine !== "InnoDB"} onClick={() => changeDesign((current) => ({ ...current, foreignKeys: [...current.foreignKeys, newForeignKey(database, schema)] }))}><Plus size={15} aria-hidden="true" /></button>}
+            {category === "columns" && selectedColumn && <button type="button" className="toolbar-button" aria-label="删除字段" title="删除选中字段" disabled={pending !== null} onClick={() => deleteColumn(selectedColumnIndex)}><Minus size={15} aria-hidden="true" /></button>}
+            {category === "indexes" && <button type="button" className="toolbar-button" aria-label="新增索引" title="新增索引" disabled={pending !== null || design.indexes.length >= 64} onClick={addIndex}><Plus size={15} aria-hidden="true" /></button>}
+            {category === "foreignKeys" && <button type="button" className="toolbar-button" aria-label="新增外键" title="新增外键" disabled={pending !== null || design.foreignKeys.length >= 64 || !postgres && !sqlite && design.engine !== "InnoDB"} onClick={addForeignKey}><Plus size={15} aria-hidden="true" /></button>}
+            {category === "indexes" && selectedIndex && selectedIndexPosition !== null && <button type="button" className="toolbar-button" aria-label="删除索引" title="删除选中索引" disabled={pending !== null} onClick={() => deleteIndex(selectedIndexPosition)}><Minus size={15} aria-hidden="true" /></button>}
+            {category === "foreignKeys" && selectedKey && selectedKeyPosition !== null && <button type="button" className="toolbar-button" aria-label="删除外键" title="删除选中外键" disabled={pending !== null} onClick={() => deleteForeignKey(selectedKeyPosition)}><Minus size={15} aria-hidden="true" /></button>}
             <button type="button" className="toolbar-button" aria-label="SQL 预览" title="SQL 预览" disabled={!ready || characterOptions.isFetching} onClick={() => { void previewOperation(); }}>{pending === "preview" ? <LoaderCircle size={15} className="is-spinning" aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}</button>
             <button type="button" className="toolbar-button" aria-label="回滚" title="撤销全部未保存的设计修改" disabled={pending !== null || !dirty} onClick={rollbackDesign}><Undo2 size={15} aria-hidden="true" /></button>
             <button type="button" className="toolbar-button" aria-label={pending === "execute" ? "保存中…" : "保存"} title={pending === "execute" ? "保存中…" : "保存"} disabled={!ready || !dirty || characterOptions.isFetching || !postgres && !sqlite && !design.collation} onClick={() => { void execute(true); }}>{pending === "execute" ? <LoaderCircle size={15} className="is-spinning" aria-hidden="true" /> : <Save size={15} aria-hidden="true" />}</button>
@@ -366,14 +395,14 @@ export function TableDesignDialog({ connectionId, engine, schema, database, acti
           </Tabs.Content>
           <Tabs.Content value="indexes" className="database-table-designer__category">
           <section className="database-table-design-dialog__section" aria-label="索引定义">
-            <div className="database-table-designer__table-scroll"><Table className="database-table-designer__table" aria-label="索引定义"><TableHeader><TableRow><TableHead scope="col">名称</TableHead><TableHead scope="col">类型</TableHead><TableHead scope="col">字段（逗号分隔）</TableHead>{!sqlite && <TableHead scope="col">注释</TableHead>}<TableHead scope="col">访问方法</TableHead></TableRow></TableHeader><TableBody>
-            {design.indexes.map((index, indexPosition) => <ContextMenu key={indexPosition}><ContextMenuTrigger asChild><TableRow tabIndex={0}>
+            <div className="database-table-designer__table-scroll"><Table className="database-table-designer__table" aria-label="索引定义"><TableHeader><TableRow><TableHead scope="col">名称</TableHead><TableHead scope="col">类型</TableHead><TableHead scope="col">字段</TableHead>{!sqlite && <TableHead scope="col">注释</TableHead>}<TableHead scope="col">访问方法</TableHead></TableRow></TableHeader><TableBody>
+            {design.indexes.map((index, indexPosition) => <ContextMenu key={indexPosition}><ContextMenuTrigger asChild><TableRow className="database-table-designer__selectable-row" tabIndex={0} data-state={selectedIndexPosition === indexPosition ? "selected" : undefined} aria-selected={selectedIndexPosition === indexPosition} aria-label={`索引 ${index.name}`} onClick={() => setSelectedIndexPosition(indexPosition)} onFocus={() => setSelectedIndexPosition(indexPosition)} onContextMenu={() => setSelectedIndexPosition(indexPosition)}>
               <TableCell><label className="field-label"><span className="database-table-designer__cell-label">名称</span><input maxLength={64} value={index.name} onChange={(event) => changeDesign((current) => ({ ...current, indexes: current.indexes.map((item, itemIndex) => itemIndex === indexPosition ? { ...item, name: event.target.value } : item) }))} /></label></TableCell>
               <TableCell><label className="field-label"><span className="database-table-designer__cell-label">类型</span><Select value={index.kind} onValueChange={(kind) => changeDesign((current) => ({ ...current, indexes: current.indexes.map((item, itemIndex) => itemIndex === indexPosition ? { ...item, kind: kind as DatabaseTableIndexDesign["kind"], method: kind === "spatial" ? "RTREE" : "BTREE" } : item) }))}><SelectTrigger aria-label="索引类型"><SelectValue /></SelectTrigger><SelectContent className="database-select-menu"><SelectItem value="normal">普通</SelectItem><SelectItem value="unique">唯一</SelectItem>{!postgres && !sqlite && <><SelectItem value="fullText">全文</SelectItem><SelectItem value="spatial">空间</SelectItem></>}</SelectContent></Select></label></TableCell>
               <TableCell><label className="field-label"><span className="database-table-designer__cell-label">字段（逗号分隔）</span><input value={index.columns.map((column) => column.column).join(", ")} onChange={(event) => changeDesign((current) => ({ ...current, indexes: current.indexes.map((item, itemIndex) => itemIndex === indexPosition ? { ...item, columns: splitNames(event.target.value).map((column) => ({ column, prefixLength: null })) } : item) }))} /></label></TableCell>
               {!sqlite && <TableCell><label className="field-label"><span className="database-table-designer__cell-label">注释</span><input maxLength={1024} value={index.comment} onChange={(event) => changeDesign((current) => ({ ...current, indexes: current.indexes.map((item, itemIndex) => itemIndex === indexPosition ? { ...item, comment: event.target.value } : item) }))} /></label></TableCell>}
               <TableCell>{index.kind === "normal" || index.kind === "unique" ? (sqlite ? <label className="field-label"><span className="database-table-designer__cell-label">访问方法</span><input value="BTREE" readOnly disabled /></label> : <label className="field-label"><span className="database-table-designer__cell-label">访问方法</span><Select value={index.method} onValueChange={(method) => changeDesign((current) => ({ ...current, indexes: current.indexes.map((item, itemIndex) => itemIndex === indexPosition ? { ...item, method } : item) }))}><SelectTrigger aria-label="索引访问方法"><SelectValue /></SelectTrigger><SelectContent className="database-select-menu"><SelectItem value="BTREE">BTREE</SelectItem><SelectItem value="HASH">HASH</SelectItem></SelectContent></Select></label>) : "—"}</TableCell>
-            </TableRow></ContextMenuTrigger><ContextMenuContent className="database-object-menu"><ContextMenuItem variant="destructive" disabled={pending !== null} onSelect={() => changeDesign((current) => ({ ...current, indexes: current.indexes.filter((_, itemIndex) => itemIndex !== indexPosition) }))}><Trash2 size={14} />删除索引</ContextMenuItem></ContextMenuContent></ContextMenu>)}
+            </TableRow></ContextMenuTrigger><ContextMenuContent className="database-object-menu"><ContextMenuItem variant="destructive" disabled={pending !== null} onSelect={() => deleteIndex(indexPosition)}><Trash2 size={14} />删除索引</ContextMenuItem></ContextMenuContent></ContextMenu>)}
             {!design.indexes.length && <TableRow><TableCell colSpan={sqlite ? 4 : 5} className="database-table-designer__empty">暂无索引，可点击“新增索引”。</TableCell></TableRow>}
             </TableBody></Table></div>
           </section>
@@ -381,8 +410,8 @@ export function TableDesignDialog({ connectionId, engine, schema, database, acti
           <Tabs.Content value="foreignKeys" className="database-table-designer__category">
           <section className="database-table-design-dialog__section" aria-label="外键定义">
             {!postgres && !sqlite && design.engine !== "InnoDB" && <p className="database-muted">当前引擎不支持外键，切换到 InnoDB 后可编辑。</p>}
-            <div className="database-table-designer__table-scroll"><Table className="database-table-designer__table" aria-label="外键定义"><TableHeader><TableRow><TableHead scope="col">名称</TableHead><TableHead scope="col">本表字段（逗号分隔）</TableHead>{!sqlite && <TableHead scope="col">{postgres ? "引用 Schema" : "引用数据库"}</TableHead>}<TableHead scope="col">引用表</TableHead><TableHead scope="col">引用字段（逗号分隔）</TableHead><TableHead scope="col">删除时</TableHead><TableHead scope="col">更新时</TableHead></TableRow></TableHeader><TableBody>
-            {design.foreignKeys.map((key, keyPosition) => <ContextMenu key={keyPosition}><ContextMenuTrigger asChild><TableRow tabIndex={0}>
+            <div className="database-table-designer__table-scroll"><Table className="database-table-designer__table" aria-label="外键定义"><TableHeader><TableRow><TableHead scope="col">名称</TableHead><TableHead scope="col">本表字段</TableHead>{!sqlite && <TableHead scope="col">{postgres ? "引用 Schema" : "引用数据库"}</TableHead>}<TableHead scope="col">引用表</TableHead><TableHead scope="col">引用字段</TableHead><TableHead scope="col">删除时</TableHead><TableHead scope="col">更新时</TableHead></TableRow></TableHeader><TableBody>
+            {design.foreignKeys.map((key, keyPosition) => <ContextMenu key={keyPosition}><ContextMenuTrigger asChild><TableRow className="database-table-designer__selectable-row" tabIndex={0} data-state={selectedKeyPosition === keyPosition ? "selected" : undefined} aria-selected={selectedKeyPosition === keyPosition} aria-label={`外键 ${key.name}`} onClick={() => setSelectedKeyPosition(keyPosition)} onFocus={() => setSelectedKeyPosition(keyPosition)} onContextMenu={() => setSelectedKeyPosition(keyPosition)}>
               <TableCell><label className="field-label"><span className="database-table-designer__cell-label">名称</span><input maxLength={64} value={key.name} onChange={(event) => changeDesign((current) => ({ ...current, foreignKeys: current.foreignKeys.map((item, itemIndex) => itemIndex === keyPosition ? { ...item, name: event.target.value } : item) }))} /></label></TableCell>
               <TableCell><label className="field-label"><span className="database-table-designer__cell-label">本表字段（逗号分隔）</span><input value={key.columns.join(", ")} onChange={(event) => changeDesign((current) => ({ ...current, foreignKeys: current.foreignKeys.map((item, itemIndex) => itemIndex === keyPosition ? { ...item, columns: splitNames(event.target.value) } : item) }))} /></label></TableCell>
               {postgres ? <TableCell><label className="field-label"><span className="database-table-designer__cell-label">引用 Schema</span><input maxLength={64} value={key.referencedSchema ?? schema ?? ""} onChange={(event) => changeDesign((current) => ({ ...current, foreignKeys: current.foreignKeys.map((item, itemIndex) => itemIndex === keyPosition ? { ...item, referencedSchema: event.target.value } : item) }))} /></label></TableCell> : !sqlite && <TableCell><label className="field-label"><span className="database-table-designer__cell-label">引用数据库</span><input maxLength={64} value={key.referencedDatabase} onChange={(event) => changeDesign((current) => ({ ...current, foreignKeys: current.foreignKeys.map((item, itemIndex) => itemIndex === keyPosition ? { ...item, referencedDatabase: event.target.value } : item) }))} /></label></TableCell>}
@@ -390,7 +419,7 @@ export function TableDesignDialog({ connectionId, engine, schema, database, acti
               <TableCell><label className="field-label"><span className="database-table-designer__cell-label">引用字段（逗号分隔）</span><input value={key.referencedColumns.join(", ")} onChange={(event) => changeDesign((current) => ({ ...current, foreignKeys: current.foreignKeys.map((item, itemIndex) => itemIndex === keyPosition ? { ...item, referencedColumns: splitNames(event.target.value) } : item) }))} /></label></TableCell>
               <TableCell><label className="field-label"><span className="database-table-designer__cell-label">删除时</span><Select value={key.onDelete} onValueChange={(value) => changeDesign((current) => ({ ...current, foreignKeys: current.foreignKeys.map((item, itemIndex) => itemIndex === keyPosition ? { ...item, onDelete: value as DatabaseForeignKeyAction } : item) }))}><SelectTrigger aria-label="删除时动作"><SelectValue /></SelectTrigger><SelectContent className="database-select-menu">{keyActions.map((value) => <SelectItem key={value} value={value}>{value.replace("_", " ")}</SelectItem>)}</SelectContent></Select></label></TableCell>
               <TableCell><label className="field-label"><span className="database-table-designer__cell-label">更新时</span><Select value={key.onUpdate} onValueChange={(value) => changeDesign((current) => ({ ...current, foreignKeys: current.foreignKeys.map((item, itemIndex) => itemIndex === keyPosition ? { ...item, onUpdate: value as DatabaseForeignKeyAction } : item) }))}><SelectTrigger aria-label="更新时动作"><SelectValue /></SelectTrigger><SelectContent className="database-select-menu">{keyActions.map((value) => <SelectItem key={value} value={value}>{value.replace("_", " ")}</SelectItem>)}</SelectContent></Select></label></TableCell>
-            </TableRow></ContextMenuTrigger><ContextMenuContent className="database-object-menu"><ContextMenuItem variant="destructive" disabled={pending !== null} onSelect={() => changeDesign((current) => ({ ...current, foreignKeys: current.foreignKeys.filter((_, itemIndex) => itemIndex !== keyPosition) }))}><Trash2 size={14} />删除外键</ContextMenuItem></ContextMenuContent></ContextMenu>)}
+            </TableRow></ContextMenuTrigger><ContextMenuContent className="database-object-menu"><ContextMenuItem variant="destructive" disabled={pending !== null} onSelect={() => deleteForeignKey(keyPosition)}><Trash2 size={14} />删除外键</ContextMenuItem></ContextMenuContent></ContextMenu>)}
             {!design.foreignKeys.length && <TableRow><TableCell colSpan={sqlite ? 6 : 7} className="database-table-designer__empty">暂无外键，可点击“新增外键”。</TableCell></TableRow>}
             </TableBody></Table></div>
           </section>
@@ -419,7 +448,7 @@ export function TableDesignDialog({ connectionId, engine, schema, database, acti
   return <Dialog.Root open onOpenChange={(open) => { if (!open && pending === null) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="dialog-overlay" />
-      <Dialog.Content className={`dialog-content database-table-design-dialog${editable ? "" : " database-table-operation-dialog"}`} aria-describedby={undefined}>
+      <Dialog.Content className={`dialog-content database-scroll-surface database-table-design-dialog${editable ? "" : " database-table-operation-dialog"}`} aria-describedby={undefined}>
         <div className="dialog-heading"><Dialog.Title>{title}</Dialog.Title><Dialog.Close className="icon-button" aria-label="关闭表结构窗口" disabled={pending !== null}><X size={16} /></Dialog.Close></div>
         {content}
       </Dialog.Content>
@@ -439,7 +468,7 @@ function SortableColumn({ id, column, engine, index, selected, disabled, canInse
   function update<K extends keyof DatabaseTableColumnDesign>(key: K, value: DatabaseTableColumnDesign[K]) {
     onChange({ ...column, [key]: value });
   }
-  return <ContextMenu><ContextMenuTrigger asChild><TableRow className="database-table-designer__column-row" ref={setNodeRef} style={style} tabIndex={0} data-state={selected ? "selected" : undefined} onClick={onSelect} onFocus={onSelect} onContextMenu={onSelect} aria-label={`字段 ${column.name}`}>
+  return <ContextMenu><ContextMenuTrigger asChild><TableRow className="database-table-designer__column-row" ref={setNodeRef} style={style} tabIndex={0} data-state={selected ? "selected" : undefined} aria-selected={selected} onClick={onSelect} onFocus={onSelect} onContextMenu={onSelect} aria-label={`字段 ${column.name}`}>
     <TableCell><button className="database-table-design-dialog__drag" type="button" aria-label={`拖动字段 ${column.name}`} disabled={generated} {...attributes} {...listeners}><GripVertical size={15} /></button></TableCell>
     <TableCell>{index + 1}</TableCell>
     <TableCell><label className="field-label"><span className="database-table-designer__cell-label">字段名称</span><input disabled={generated} maxLength={64} value={column.name} onChange={(event) => update("name", event.target.value)} /></label></TableCell>
@@ -473,7 +502,7 @@ function ColumnAdvancedOptions({ column, engine, onChange }: { column: DatabaseT
   return <section className="database-table-designer__field-options" aria-label={`字段 ${column.name} 的高级配置`}>
     <strong>{column.name || "未命名字段"} · 高级配置</strong>
     <div className="database-table-designer__field-options-grid">
-      <label className="field-label">默认值<Select disabled={generated} value={defaultValue === "__preserve" ? "__none" : defaultValue.startsWith("__") ? defaultValue : "__literal"} onValueChange={(value) => { if (value === "__literal") update("default", { type: "literal", value: column.default.type === "literal" ? column.default.value : "" }); else updateDefault(value); }}><SelectTrigger aria-label={`${column.name} 默认值类型`}><SelectValue /></SelectTrigger><SelectContent className="database-select-menu"><SelectItem value="__none">无默认值</SelectItem><SelectItem value="__null">NULL</SelectItem><SelectItem value="__literal">文字值</SelectItem>{["datetime", "timestamp"].includes(column.dataType) && <SelectItem value="__current_timestamp">CURRENT_TIMESTAMP</SelectItem>}</SelectContent></Select></label>
+      <label className="field-label database-table-designer__default-value">默认值<Select disabled={generated} value={defaultValue === "__preserve" ? "__none" : defaultValue.startsWith("__") ? defaultValue : "__literal"} onValueChange={(value) => { if (value === "__literal") update("default", { type: "literal", value: column.default.type === "literal" ? column.default.value : "" }); else updateDefault(value); }}><SelectTrigger aria-label={`${column.name} 默认值类型`}><SelectValue /></SelectTrigger><SelectContent className="database-select-menu"><SelectItem value="__none">无默认值</SelectItem><SelectItem value="__null">NULL</SelectItem><SelectItem value="__literal">文字值</SelectItem>{["datetime", "timestamp"].includes(column.dataType) && <SelectItem value="__current_timestamp">CURRENT_TIMESTAMP</SelectItem>}</SelectContent></Select></label>
       {column.default.type === "literal" && <label className="field-label">默认文字<input disabled={generated} maxLength={1024} value={column.default.value} onChange={(event) => update("default", { type: "literal", value: event.target.value })} /></label>}
       <label className="database-table-design-dialog__check"><input disabled={generated || sqlite && column.dataType !== "integer"} type="checkbox" checked={column.autoIncrement} onChange={(event) => update("autoIncrement", event.target.checked)} />{postgres ? "IDENTITY" : sqlite ? "AUTOINCREMENT" : "自增"}</label>
       {!postgres && !sqlite && <label className="database-table-design-dialog__check"><input disabled={generated} type="checkbox" checked={column.unsigned} onChange={(event) => update("unsigned", event.target.checked)} />UNSIGNED</label>}

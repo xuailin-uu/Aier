@@ -76,7 +76,7 @@ export function CloudDocumentTree({ page, query, expanded, flat, activeId, busy,
         const meta = rows[item.index]!;
         const depth = flat ? 1 : (page.ancestors[meta.id]?.length ?? 0) + 1;
         return <CloudTreeRow key={meta.id} meta={meta} depth={depth} ancestors={page.ancestors[meta.id] ?? []} path={page.paths[meta.id] ?? meta.name}
-          style={{ transform: `translateY(${item.start}px)`, paddingInlineStart: (depth - 1) * 16, minWidth: (depth - 1) * 16 + 220 }}
+          style={{ transform: `translateY(${item.start}px)`, paddingInlineStart: `calc(var(--feature-sidebar-tree-indent) * ${depth - 1})`, minWidth: `calc(var(--feature-sidebar-tree-indent) * ${depth - 1} + 220px)` }}
           focused={focusIndex === item.index} onFocus={() => setFocused(meta.id)} onClick={() => { setFocused(meta.id); scroll.current?.focus(); if (meta.kind === "folder" && !flat) onToggle(meta); else onOpen(meta); }}
           expanded={expanded.has(meta.id)} hasChildren={page.foldersWithChildren.includes(meta.id)} active={activeId === meta.id} flat={flat} busy={busy} batch={batch} selection={selection} onSelect={() => onSelect(meta)} onTogglePin={() => onTogglePin(meta)}
           actions={actions(meta, "context")} moreActions={actions(meta, "dropdown")} folderActions={meta.kind === "folder" ? folderActions(meta) : null} />;

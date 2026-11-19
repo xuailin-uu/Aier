@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import ConfigProvider from "antd/es/config-provider";
 import Pagination from "antd/es/pagination";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AlertCircle, ChevronLeft, ChevronRight, Columns3, Copy, ClipboardPaste, FileX2, ListFilter, LoaderCircle, Plus, RefreshCw, Save, Trash2, Undo2 } from "lucide-react";
+import { AlertCircle, ChevronLeft, ChevronRight, Columns3, Copy, ClipboardPaste, FileX2, ListFilter, LoaderCircle, Minus, Plus, Play, Search, X, RefreshCw, Save, Trash2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { Popover, PopoverAnchor, PopoverContent, ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
 import type { DatabaseEditValue, DatabaseTableColumn, DatabaseValue } from "../../lib/ipc/bindings";
@@ -26,6 +26,10 @@ const editText = (value: DatabaseEditValue) => value.type === "scalar" ? value.v
 // Composes the shared Table/Popover/Select primitives; rows and draft cells stay
 // under the existing page budgets, and only visible rows mount in the DOM.
 export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id, result, drafts, offset, pageSize, disabled, canNewQuery, onNewQuery, onChange, onRefresh, onSave, onCancel, onEditing, onPreview, onClearPreview }: Props) {
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
   const [refreshSeconds, setRefreshSeconds] = useState("0");
   const definition = result?.table;
   const set = result?.sets[0];
@@ -66,9 +70,14 @@ export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id,
     const position = anchor < 0 ? rows.length : anchor + (added.placement?.side === "below" ? 1 : 0);
     rows.splice(position, 0, { key: added.id, added, row: undefined, identity: added.id });
   }
-  const rowCount = rows.length;
+  const searchTerm = search.trim().toLocaleLowerCase();
+  const displayedRows = searchTerm ? rows.filter((row) => definition?.columns.some((column, index) => {
+    const draft = row.identity ? drafts.row(id, typeof row.identity === "string" ? row.identity : row.identity.id)?.values.get(column.name) : undefined;
+    return (draft ? editText(draft) : row.row?.[index] ? databaseValueText(row.row[index]) : "").toLocaleLowerCase().includes(searchTerm);
+  })) : rows;
+  const rowCount = displayedRows.length;
   const checked = rows.filter((row) => checkedRows.has(row.key));
-  const allChecked = rows.length > 0 && checked.length === rows.length;
+  const allChecked = displayedRows.length > 0 && displayedRows.every((row) => checkedRows.has(row.key));
   function checkRow(key: string, checked: boolean) {
     setCheckedRows((current) => { const next = new Set(current); if (checked) next.add(key); else next.delete(key); return next; });
   }
@@ -85,7 +94,7 @@ export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id,
     revealAppendedRow.current = false;
     scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [rowCount]);
-  const virtual = useVirtualizer({ count: rowCount, getItemKey: (index) => rows[index]?.key ?? index, getScrollElement: () => scroll.current, estimateSize: () => 32, overscan: 6 });
+  const virtual = useVirtualizer({ count: rowCount, getItemKey: (index) => displayedRows[index]?.key ?? index, getScrollElement: () => scroll.current, estimateSize: () => 32, overscan: 6 });
   const items = virtual.getVirtualItems();
   const top = items[0]?.start ?? 0;
   const bottom = items.length ? virtual.getTotalSize() - (items.at(-1)?.end ?? 0) : 0;
@@ -162,6 +171,7 @@ export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id,
   function insertRow(placement?: TableRowPlacement) {
     if (!definition || !editable) return;
     change(() => {
+      setSearch("");
       const key = drafts.insert(id, definition, placement);
       setSelectedRow(key);
       if (!placement) revealAppendedRow.current = true;
@@ -195,42 +205,47 @@ export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id,
   const notice = uncertain ? "上次提交结果未确认，请刷新核对，勿重复保存。" : definition && !definition.editable ? `只读：${definition.readOnlyReason ?? "此表不支持编辑"}` : null;
   return <div className="database-results database-table-data" aria-busy={result?.busy ?? false}>
     <div className="database-table-data__toolbar" role="toolbar" aria-label="表数据操作">
+      {canNewQuery && <button type="button" className="toolbar-button database-table-data__new-query" aria-label="新建查询" title="新建查询" onClick={onNewQuery}><Play size={16} />新建查询</button>}
+      <span className="database-table-data__toolbar-spacer" />
+      <div className="database-table-data__search" data-open={searchOpen}>
+        {searchOpen && <label className="search-field"><Search size={16} aria-hidden="true" /><input ref={searchInput} autoFocus aria-label="搜索当前已加载页" placeholder="搜索当前已加载页" maxLength={256} value={search} onChange={(event) => { setSearch(event.target.value); if (scroll.current) scroll.current.scrollTop = 0; }} onKeyDown={(event) => { if (event.key === "Escape") { setSearch(""); setSearchOpen(false); searchButton.current?.focus(); } }} />{search && <button type="button" className="icon-button" aria-label="清空表数据搜索" title="清空搜索" onClick={() => { setSearch(""); searchInput.current?.focus(); }}><X size={14} /></button>}</label>}
+        <button ref={searchButton} type="button" className="toolbar-button" aria-label="搜索表数据" title="搜索当前已加载页" aria-expanded={searchOpen} onClick={() => { setSearchOpen(!searchOpen); if (searchOpen) setSearch(""); }}><Search size={16} /></button>
+      </div>
       <button type="button" className="toolbar-button" aria-label="新增行" title="新增行" disabled={!editable} onClick={() => insertRow()}><Plus size={15} /></button>
-      <button type="button" className="toolbar-button database-page__delete" aria-label="删除选中行" title={`删除选中行（${checked.length}）`} disabled={!editable || !checked.length || checked.some((row) => !row.identity)} onClick={deleteChecked}><Trash2 size={15} /></button>
-      {checked.length > 0 && <span className="database-muted" role="status">已选 {checked.length} 行</span>}
+      <button type="button" className="toolbar-button" aria-label="删除选中行" title={`删除选中行（${checked.length}）`} disabled={!editable || !checked.length || checked.some((row) => !row.identity)} onClick={deleteChecked}><Minus size={15} /></button>
       <button type="button" className="toolbar-button" aria-label="保存" title="保存" disabled={!editable || !dirty && !cell?.modified} onMouseDown={(event) => { if (cell?.mode === "inline") event.preventDefault(); }} onClick={() => { if (cell?.mode === "inline" && !applyCell()) return; onSave(); }}><Save size={15} /></button>
       <button type="button" className="toolbar-button" aria-label="取消修改" title="取消修改" disabled={disabled || !dirty && !cell?.modified} onClick={() => { closeCell(); onCancel(); }}><Undo2 size={15} /></button>
-      <button type="button" className="toolbar-button database-table-data__refresh" aria-label="刷新" title="刷新" aria-busy={result?.busy ?? false} aria-disabled={disabled || result?.busy || undefined} onClick={() => { if (!disabled && !result?.busy) onRefresh(); }}><RefreshCw className={result?.busy ? "is-spinning" : undefined} size={15} /></button>
       <DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="toolbar-button" aria-label="列" title="列" disabled={!definition}><Columns3 size={15} /></button></DropdownMenuTrigger><DropdownMenuContent aria-label="显示列" className="database-object-menu">{definition?.columns.map((column) => <DropdownMenuCheckboxItem key={column.name} checked={!hidden.has(column.name)} disabled={columns.length === 1 && !hidden.has(column.name)} onSelect={(event) => event.preventDefault()} onCheckedChange={(checked) => setHidden((previous) => { const next = new Set(previous); if (checked) next.delete(column.name); else next.add(column.name); return next; })}>{column.name}</DropdownMenuCheckboxItem>)}</DropdownMenuContent></DropdownMenu>
+      <button type="button" className="toolbar-button database-table-data__refresh" aria-label="刷新" title="刷新" aria-busy={result?.busy ?? false} aria-disabled={disabled || result?.busy || undefined} onClick={() => { if (!disabled && !result?.busy) onRefresh(); }}><RefreshCw className={result?.busy ? "is-spinning" : undefined} size={15} /></button>
       {notice && <span className="database-table-data__notice" role="status" title={notice} aria-label={notice}><AlertCircle size={16} /></span>}
       {onCommit && <button type="button" className="button button--primary" disabled={disabled} onClick={onCommit}>提交</button>}
       {onRollback && <button type="button" className="button button--secondary" disabled={disabled} onClick={onRollback}>回滚</button>}
       <Select value={refreshSeconds} onValueChange={setRefreshSeconds}><SelectTrigger size="sm" aria-label="自动刷新间隔"><SelectValue /></SelectTrigger><SelectContent className="database-select-menu"><SelectItem value="0">自动刷新：关闭</SelectItem>{[5, 10, 30, 60].map((seconds) => <SelectItem key={seconds} value={String(seconds)}>每 {seconds} 秒刷新</SelectItem>)}</SelectContent></Select>
-      {canNewQuery && <button type="button" className="toolbar-button database-table-data__new-query" aria-label="新建查询" title="新建查询" disabled={!canNewQuery} onClick={onNewQuery}>新建查询</button>}
     </div>
-    <div ref={scroll} className="database-results__scroll" data-empty={rowCount === 0 || undefined}><Table style={{ width: columns.length ? tableWidth : "100%", tableLayout: "fixed" }}><colgroup><col style={{ width: 40 }} />{columns.map((column) => <col key={column.name} style={{ width: width(column.name) }} />)}</colgroup><TableHeader><TableRow><TableHead className="database-table-data__check"><input type="checkbox" aria-label="选择当前页全部数据行" checked={allChecked} disabled={disabled || !rowCount} ref={(element) => { if (element) element.indeterminate = checked.length > 0 && !allChecked; }} onChange={(event) => setCheckedRows(event.target.checked ? new Set(rows.map((row) => row.key)) : new Set())} /></TableHead>{columns.map((column) => <TableHead className="database-table-data__column" key={column.name}><div className="database-table-data__column-size" data-column={column.name} ref={(element) => { if (element) columnHeaders.current.set(column.name, element); else columnHeaders.current.delete(column.name); }} style={{ width: width(column.name) }} tabIndex={0} aria-label={`${column.name} 列宽`} title="拖动右下角或使用左右方向键调整列宽" onKeyDown={(event) => {
+    <div ref={scroll} className="database-results__scroll" data-empty={rowCount === 0 || undefined}><Table style={{ width: columns.length ? tableWidth : "100%", tableLayout: "fixed" }}><colgroup><col style={{ width: 40 }} />{columns.map((column) => <col key={column.name} style={{ width: width(column.name) }} />)}</colgroup><TableHeader><TableRow><TableHead className="database-table-data__check"><input type="checkbox" aria-label="选择当前筛选全部数据行" checked={allChecked} disabled={disabled || !rowCount} ref={(element) => { if (element) element.indeterminate = checked.length > 0 && !allChecked; }} onChange={(event) => setCheckedRows((current) => { const next = new Set(current); for (const row of displayedRows) { if (event.target.checked) next.add(row.key); else next.delete(row.key); } return next; })} /></TableHead>{columns.map((column) => <TableHead className="database-table-data__column" key={column.name}><div className="database-table-data__column-size" data-column={column.name} ref={(element) => { if (element) columnHeaders.current.set(column.name, element); else columnHeaders.current.delete(column.name); }} style={{ width: width(column.name) }} tabIndex={0} aria-label={`${column.name} 列宽`} title="拖动右下角或使用左右方向键调整列宽" onKeyDown={(event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       event.preventDefault(); const delta = (event.key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? 40 : 10);
       setColumnWidths((previous) => ({ ...previous, [column.name]: Math.max(80, Math.min(1200, (previous[column.name] ?? 200) + delta)) }));
     }}><div>{column.name}<small>{column.nativeType}{column.generated ? " · 生成列" : ""}</small></div></div></TableHead>)}</TableRow></TableHeader><TableBody>
       {top > 0 && <TableRow aria-hidden="true"><TableCell colSpan={Math.max(1, columns.length + 1)} style={{ height: top, padding: 0 }} /></TableRow>}
       {items.map(({ index }) => {
-        const entry = rows[index];
+        const entry = displayedRows[index];
         if (!entry) return null;
+        const sourceIndex = rows.indexOf(entry);
         const { identity, row, key } = entry;
         const draft = identity ? drafts.row(id, typeof identity === "string" ? identity : identity.id) : undefined;
         return <ContextMenu key={key}><ContextMenuTrigger asChild><TableRow data-state={checkedRows.has(key) || selectedRow === key ? "selected" : undefined} data-deleted={draft?.deleted || undefined} data-changed={!!draft || undefined} onClick={() => setSelectedRow(key)} onContextMenu={() => setSelectedRow(key)}>
-          <TableCell className="database-table-data__check" onClick={(event) => event.stopPropagation()} onContextMenu={() => setContextCell(null)}><input type="checkbox" aria-label={`选择第 ${offset + index + 1} 行`} checked={checkedRows.has(key)} disabled={disabled} onChange={(event) => checkRow(key, event.target.checked)} /></TableCell>
+          <TableCell className="database-table-data__check" onClick={(event) => event.stopPropagation()} onContextMenu={() => setContextCell(null)}><input type="checkbox" aria-label={`选择第 ${offset + sourceIndex + 1} 行`} checked={checkedRows.has(key)} disabled={disabled} onChange={(event) => checkRow(key, event.target.checked)} /></TableCell>
           {columns.map((column) => {
             const columnIndex = definition?.columns.indexOf(column) ?? -1;
             const original = row?.[columnIndex];
             const value = draft?.values.get(column.name);
             const text = value ? editText(value) : original ? databaseValueText(original) : "";
             const active = cell?.mode === "inline" && cell.rowKey === key && cell.column.name === column.name;
-            return <TableCell key={column.name} onContextMenu={() => setContextCell({ identity, column, original, rowKey: key })} onDoubleClick={(event) => { if (!disabled && !draft?.deleted) void openCell(identity, column, original, key, "floating", event.currentTarget); }}>{active ? <input autoFocus data-null={cell.kind === "null" || cell.kind === "scalar" && /^(json|jsonb)$/i.test(column.dataType) && cell.value.trim() === "null" || undefined} className="database-table-data__input" aria-label={`第 ${offset + index + 1} 行 ${column.name}，单元格编辑`} readOnly={!cell.writable || cell.loading} maxLength={256 * 1024} onFocus={(event) => { if (cell.kind !== "scalar") event.currentTarget.select(); }} value={cell.kind === "scalar" ? cell.value : cell.kind === "null" ? "NULL" : ""}
+            return <TableCell key={column.name} onContextMenu={() => setContextCell({ identity, column, original, rowKey: key })} onDoubleClick={(event) => { if (!disabled && !draft?.deleted) void openCell(identity, column, original, key, "floating", event.currentTarget); }}>{active ? <input autoFocus data-null={cell.kind === "null" || cell.kind === "scalar" && /^(json|jsonb)$/i.test(column.dataType) && cell.value.trim() === "null" || undefined} className="database-table-data__input" aria-label={`第 ${offset + sourceIndex + 1} 行 ${column.name}，单元格编辑`} readOnly={!cell.writable || cell.loading} maxLength={256 * 1024} onFocus={(event) => { if (cell.kind !== "scalar") event.currentTarget.select(); }} value={cell.kind === "scalar" ? cell.value : cell.kind === "null" ? "NULL" : ""}
               onChange={(event) => { setCell({ ...cell, modified: true, kind: "scalar", value: event.target.value }); onEditing(true); }}
               onBlur={() => { if (promoting.current) { promoting.current = false; return; } if (!cell.loading) { if (cell.writable) applyCell(); else closeCell(); } }}
-              onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); closeCell(); } else if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); if (cell.writable && !cell.loading) applyCell(); } else if (event.key === "F2") { event.preventDefault(); void openCell(identity, column, original, key, "floating", event.currentTarget); } }} /> : <button className="database-results__cell" data-null={(value ? value.type === "null" || value.type === "scalar" && /^(json|jsonb)$/i.test(column.dataType) && value.value.trim() === "null" : isNullDatabaseValue(original)) || undefined} data-changed={!!value || undefined} disabled={disabled || draft?.deleted} aria-label={`第 ${offset + index + 1} 行 ${column.name}，单击编辑，双击浮动编辑或预览`}
+              onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); closeCell(); } else if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); if (cell.writable && !cell.loading) applyCell(); } else if (event.key === "F2") { event.preventDefault(); void openCell(identity, column, original, key, "floating", event.currentTarget); } }} /> : <button className="database-results__cell" data-null={(value ? value.type === "null" || value.type === "scalar" && /^(json|jsonb)$/i.test(column.dataType) && value.value.trim() === "null" : isNullDatabaseValue(original)) || undefined} data-changed={!!value || undefined} disabled={disabled || draft?.deleted} aria-label={`第 ${offset + sourceIndex + 1} 行 ${column.name}，单击编辑，双击浮动编辑或预览`}
               onClick={(event) => { void openCell(identity, column, original, key, "inline", event.currentTarget); }}
               onKeyDown={(event) => { if (event.key === "Enter" || event.key === "F2") { event.preventDefault(); void openCell(identity, column, original, key, event.key === "F2" ? "floating" : "inline", event.currentTarget); } }}>{text.slice(0, 300)}{text.length > 300 ? "…" : ""}</button>}</TableCell>;
           })}
@@ -248,13 +263,15 @@ export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id,
         </ContextMenuContent></ContextMenu>;
       })}
       {bottom > 0 && <TableRow aria-hidden="true"><TableCell colSpan={Math.max(1, columns.length + 1)} style={{ height: bottom, padding: 0 }} /></TableRow>}
-      {rowCount === 0 && <TableRow><TableCell colSpan={Math.max(1, columns.length + 1)}>{result?.busy ? <span className="database-table-data__loading" role="status"><LoaderCircle className="is-spinning" size={18} aria-hidden="true" />正在打开表…</span> : <div className="database-table-data__empty" role="status"><FileX2 size={40} strokeWidth={1.5} aria-hidden="true" /><strong>暂无数据</strong><span>当前数据表没有数据行</span></div>}</TableCell></TableRow>}
+      {rowCount === 0 && <TableRow><TableCell colSpan={Math.max(1, columns.length + 1)}>{result?.busy ? <span className="database-table-data__loading" role="status"><LoaderCircle className="is-spinning" size={18} aria-hidden="true" />正在打开表…</span> : <div className="database-table-data__empty" role="status"><FileX2 size={40} strokeWidth={1.5} aria-hidden="true" /><strong>{searchTerm ? "没有匹配的数据" : "暂无数据"}</strong><span>{searchTerm ? "仅搜索当前已加载页，请调整关键词或翻页后搜索" : "当前数据表没有数据行"}</span></div>}</TableCell></TableRow>}
     </TableBody></Table></div>
     <div className="database-table-data__paging">
+      <span className="database-table-data__selection" role="status">{checked.length > 0 ? `已选 ${checked.length} 行` : ""}{searchOpen ? `${checked.length ? " · " : ""}当前已加载页：${rowCount} / ${rows.length} 行` : ""}</span>
+      <span className="database-muted">每页行数</span>
       <Select value={String(pageSize)} disabled={disabled || !definition} onValueChange={(value) => onRefresh(0, Number(value))}><SelectTrigger size="sm" aria-label="每页行数" title="每页行数"><SelectValue /></SelectTrigger><SelectContent className="database-select-menu">{[20, 50, 100, 200].map((size) => <SelectItem key={size} value={String(size)}>{size}</SelectItem>)}</SelectContent></Select>
       <ConfigProvider theme={{ token: { colorText: "var(--foreground)", colorTextDisabled: "var(--muted-foreground)", colorBgContainer: "var(--background)", colorBgTextHover: "var(--muted)", colorBorder: "var(--border)", controlHeightSM: 28 }, components: { Pagination: { itemSizeSM: 28, itemActiveBg: "var(--primary)", itemBg: "var(--background)" } } }}><Pagination size="small" current={currentPage} pageSize={pageSize} total={knownRows} disabled={disabled || !definition} showSizeChanger={false} showTitle={false} showLessItems showTotal={(total) => `共 ${total} 行 · ${Math.max(1, Math.ceil(total / pageSize))} 页`} onChange={(page) => onRefresh((page - 1) * pageSize)} itemRender={(_, type, original) => type === "prev" ? <ChevronLeft size={15} aria-label="上一页" /> : type === "next" ? <ChevronRight size={15} aria-label="下一页" /> : original} /></ConfigProvider>
     </div>
-    <Popover open={cell?.mode === "floating"} onOpenChange={(open) => { if (!open) closeCell(); }}><PopoverAnchor virtualRef={cellAnchor} /><PopoverContent className="dialog-content database-value-dialog database-cell-popover" side="bottom" align="start" collisionPadding={12} sticky="always" aria-labelledby={`${id}-cell-title`} aria-describedby={`${id}-cell-description`} onCloseAutoFocus={(event) => event.preventDefault()}><h3 id={`${id}-cell-title`} className="dialog-title">{cell?.writable ? "编辑单元格" : "只读值预览"} · {cell?.column.name}</h3><p id={`${id}-cell-description`} className="dialog-description">{cell?.loading ? "正在加载完整值…" : cell?.note}</p>
+    <Popover open={cell?.mode === "floating"} onOpenChange={(open) => { if (!open) closeCell(); }}><PopoverAnchor virtualRef={cellAnchor} /><PopoverContent className="dialog-content database-scroll-surface database-value-dialog database-cell-popover" side="bottom" align="start" collisionPadding={12} sticky="always" aria-labelledby={`${id}-cell-title`} aria-describedby={`${id}-cell-description`} onCloseAutoFocus={(event) => event.preventDefault()}><h3 id={`${id}-cell-title`} className="dialog-title">{cell?.writable ? "编辑单元格" : "只读值预览"} · {cell?.column.name}</h3><p id={`${id}-cell-description`} className="dialog-description">{cell?.loading ? "正在加载完整值…" : cell?.note}</p>
       {cell?.writable && <Select value={cell.kind} onValueChange={(kind) => { if (kind === "scalar" || kind === "null" || kind === "default") { setCell({ ...cell, modified: true, kind }); onEditing(true); } }}><SelectTrigger aria-label="单元格值类型"><SelectValue /></SelectTrigger><SelectContent className="database-select-menu"><SelectItem value="scalar">值（允许空字符串）</SelectItem>{cell.column.nullable && <SelectItem value="null">NULL</SelectItem>}{cell.column.hasDefault || typeof cell.identity === "string" ? <SelectItem value="default">DEFAULT / 省略新增字段</SelectItem> : null}</SelectContent></Select>}
       <textarea aria-label="单元格内容" readOnly={!cell?.writable || cell.kind !== "scalar" || cell.loading} maxLength={cell?.writable ? 256 * 1024 : undefined} value={cell?.kind === "null" ? "NULL" : cell?.kind === "default" ? "" : cell?.value ?? ""} onChange={(event) => { if (cell) { setCell({ ...cell, modified: true, value: event.target.value }); onEditing(true); } }} />
       <div className="dialog-actions"><button className="button button--secondary" disabled={cell?.loading} onClick={closeCell}>{cell?.writable ? "取消" : "关闭"}</button>{cell?.writable && <button className="button button--primary" disabled={cell.loading || disabled} onClick={applyCell}>应用修改</button>}</div>

@@ -9,11 +9,12 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Channel } from "@tauri-apps/api/core";
-import { ClipboardPaste, Copy, Eraser, History, RotateCw, SquarePlus } from "lucide-react";
+import { ArrowDown, ArrowUp, ClipboardPaste, Copy, Eraser, History, RotateCw, Search, SquarePlus, X } from "lucide-react";
 import { HoverCard } from "radix-ui";
 import { toast } from "sonner";
 
 import {
+  Popover, PopoverTrigger, PopoverContent,
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
@@ -37,6 +38,7 @@ import {
   DEFAULT_TERMINAL_FONT_SIZE,
   TerminalRuntime,
 } from "./terminal-runtime";
+import { findTerminalText } from "./terminal-search";
 import { shellLabel } from "./workspace-model";
 
 type TerminalPaneProps = {
@@ -123,6 +125,9 @@ export const TerminalPane = memo(function TerminalPane({
   const [capabilities, setCapabilities] = useState(FALLBACK_CAPABILITIES);
   const [pasteValue, setPasteValue] = useState("");
   const [pasteOpen, setPasteOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [searchMessage, setSearchMessage] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
   const [starting, setStarting] = useState(true);
@@ -283,8 +288,10 @@ export const TerminalPane = memo(function TerminalPane({
     let cancelled = false;
     let startPromise: Promise<void> | null = null;
     expectedSequenceRef.current = 0;
+    const surfaceStyle = window.getComputedStyle(host);
     const runtime = new TerminalRuntime({
       host,
+      ...(databaseConnectionId ? { scrollbarWidth: Number.parseFloat(surfaceStyle.getPropertyValue("--ui-scrollbar-size")) + Number.parseFloat(surfaceStyle.getPropertyValue("--ui-scrollbar-content-gap")) } : {}),
       theme: terminalTheme(),
       visible,
       onData: (value) => {
@@ -488,6 +495,15 @@ export const TerminalPane = memo(function TerminalPane({
     }
   };
 
+  function searchOutput(backward = false) {
+    const terminal = runtimeRef.current?.terminal;
+    if (!terminal || !search) return;
+    const selection = terminal.getSelectionPosition();
+    const from = selection ? backward ? { row: selection.start.y, column: selection.start.x } : { row: selection.end.y, column: selection.end.x } : { row: terminal.buffer.active.viewportY, column: 0 };
+    const match = findTerminalText(terminal.buffer.active, terminal.cols, search, from, backward);
+    setSearchMessage(match ? "" : "没有匹配的终端输出");
+    if (match) { terminal.select(match.column, match.row, match.length); terminal.scrollToLine(match.row); }
+  }
   return (
     <section
       className={paneClasses}
@@ -497,6 +513,12 @@ export const TerminalPane = memo(function TerminalPane({
       onDrop={onDrop}
     >
       <div className="terminal-pane__surface">
+        {active && databaseConnectionId && <div className="database-terminal-tools">
+          {searchOpen && <form className="database-terminal-tools__search" onSubmit={(event) => { event.preventDefault(); searchOutput(); }}><label className="search-field"><Search size={16} aria-hidden="true" /><input autoFocus aria-label="搜索终端输出" placeholder="搜索终端输出" maxLength={256} value={search} onChange={(event) => { setSearch(event.target.value); setSearchMessage(""); }} onKeyDown={(event) => { if (event.key === "Escape") { setSearchOpen(false); runtimeRef.current?.focus(); } }} /></label><button type="button" className="icon-button" title="上一个匹配" aria-label="上一个终端匹配" disabled={!search} onClick={() => searchOutput(true)}><ArrowUp size={16} /></button><button type="submit" className="icon-button" title="下一个匹配" aria-label="下一个终端匹配" disabled={!search}><ArrowDown size={16} /></button><span role="status">{searchMessage}</span></form>}
+          <button type="button" className="icon-button" title={searchOpen ? "关闭搜索" : "搜索终端输出"} aria-label={searchOpen ? "关闭终端搜索" : "搜索终端输出"} aria-expanded={searchOpen} onClick={() => { setSearchOpen(!searchOpen); if (searchOpen) runtimeRef.current?.focus(); }}>{searchOpen ? <X size={16} /> : <Search size={16} />}</button>
+          <Popover><PopoverTrigger asChild><button type="button" className="icon-button" title="历史记录" aria-label="数据库命令历史"><History size={16} /></button></PopoverTrigger><PopoverContent align="end" className="database-terminal-history database-scroll-surface"><strong>历史记录</strong><p>使用数据库客户端自身的命令历史。</p><div><button type="button" className="button button--secondary" disabled={!connected} onClick={() => { insertText("\x1b[A"); runtimeRef.current?.focus(); }}><ArrowUp size={16} />上一条</button><button type="button" className="button button--secondary" disabled={!connected} onClick={() => { insertText("\x1b[B"); runtimeRef.current?.focus(); }}><ArrowDown size={16} />下一条</button></div></PopoverContent></Popover>
+        </div>}
+
         {active && !databaseConnectionId && (
           <div className="terminal-pane__history-float">
             <HoverCard.Root
