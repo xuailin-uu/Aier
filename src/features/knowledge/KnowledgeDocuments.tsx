@@ -1,4 +1,5 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
+import { useDeferredValue, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Progress from "antd/es/progress";
 import { createPortal } from "react-dom";
@@ -30,12 +31,7 @@ function FilterSelect({ label, value, values, onChange }: { label: string; value
 export function KnowledgeDocuments({ id, onPendingChange }: { id: string; onPendingChange: (value: boolean) => void }) {
   const location = useLocation();
   const active = location.pathname === "/ai/knowledge";
-  const [statusTargets, setStatusTargets] = useState<{ left: HTMLElement; right: HTMLElement } | null>(null);
-  useEffect(() => {
-    const left = document.getElementById("bottom-status-bar-left-slot");
-    const right = document.getElementById("bottom-status-bar-right-slot");
-    setStatusTargets(active && left && right ? { left, right } : null);
-  }, [active]);
+  const statusTargets = useStatusBarTargets("/ai/knowledge");
   const client = useQueryClient();
   const key = ["knowledge", "documents", id] as const;
   const query = useQuery({ queryKey: key, gcTime: 0, enabled: active, queryFn: () => commandData(commands.listKnowledgeDocuments({ knowledgeBaseId: id })), refetchInterval: (query) => active && query.state.data?.some((doc) => doc.status === "waiting" || doc.status === "processing") ? 2000 : false });

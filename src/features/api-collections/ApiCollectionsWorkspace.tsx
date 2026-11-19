@@ -1,3 +1,4 @@
+import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { useCollectionEnvironments } from "./environment-api";
 import { CollectionEnvironmentScope, CollectionEnvironmentSelector } from "./CollectionEnvironmentSelector";
 import { CollectionVariableInput } from "./CollectionVariableEditor";
@@ -200,8 +201,9 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
     finally { mutationInFlight.current = false; setBusy(false); }
   };
   const configurationPanel = tab && <CollectionConfigurationPanel definition={tab.draft} revision={tab.saved.node.revision} owner={http.owner} onHttpChange={http => update(value => ({ ...value, http }))} canChange={draft => collectionDraftsFit(currentTabs.current.map(item => item.saved.node.id === selected ? { ...item, draft } : item))} section={tab.section ?? "parameters"} onSection={section => setTabs(value => value.map(item => item.saved.node.id === selected ? { ...item, section } : item))} onChange={configuration => update(value => ({ ...value, configuration }))} onSave={() => void save()} onSecret={(purpose, title, onStored) => setSecretEntry({ nodeId: selected, purpose, title, onStored })} />;
-  const leftSlot = active ? document.getElementById("bottom-status-bar-left-slot") : null;
-  const rightSlot = active ? document.getElementById("bottom-status-bar-right-slot") : null;
+  const statusTargets = useStatusBarTargets("/api", active);
+  const leftSlot = statusTargets?.left;
+  const rightSlot = statusTargets?.right;
   return <CollectionEnvironmentScope catalog={environments.data} selected={tab?.draft.configuration.environmentId ?? null}><div className="api-collections" hidden={!active} onKeyDown={event => { if (active && !event.defaultPrevented && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); void save(); } }}>
     {sidebarSlot && createPortal(<CollectionSidebar active={active} busy={busy || !!releasing || !!pendingDeletion} selected={selected || null} onOpen={node => void openNode(node)} onCreate={(parentId, kind) => setCreating({ id: crypto.randomUUID(), parentId, kind })} onAction={(node, value) => void action(node, value)} onMove={(node, target, placement) => void mutate(node, { type: "move", targetId: target.id, placement })} />, sidebarSlot)}
     <Tabs.Root className="collection-tabs" value={selected} onValueChange={setSelected}>

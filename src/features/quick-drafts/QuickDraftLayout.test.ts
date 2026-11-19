@@ -130,8 +130,7 @@ describe("quick draft integration", () => {
   });
 
   it("publishes recovery and editor metrics to both global status slots", () => {
-    expect(pageSource).toContain('getElementById("bottom-status-bar-left-slot")');
-    expect(pageSource).toContain('getElementById("bottom-status-bar-right-slot")');
+    expect(pageSource).toContain('useStatusBarTargets("/files/drafts")');
     expect(pageSource).toContain("quickDraftLineEndingLabel");
     expect(pageSource).toContain("quickDraftEncodingLabel");
   });

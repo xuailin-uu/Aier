@@ -1,6 +1,6 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
+import { useDeferredValue, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useLocation } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, LoaderCircle, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, X } from "lucide-react";
 import { toast } from "sonner";
@@ -21,18 +21,8 @@ import "./environment-variables.css";
 
 const queryKey = ["environment-variables"] as const;
 const workspacePath = "/system/environment";
-type StatusBarTargets = { left: HTMLElement; right: HTMLElement } | null;
-
-function resolveStatusBarTargets(path: string): StatusBarTargets {
-  if (path !== workspacePath) return null;
-  const left = document.getElementById("bottom-status-bar-left-slot");
-  const right = document.getElementById("bottom-status-bar-right-slot");
-  return left && right ? { left, right } : null;
-}
-
 export function EnvironmentVariablesPage() {
   const queryClient = useQueryClient();
-  const location = useLocation();
   const query = useQuery({ queryKey, queryFn: () => environmentCommandData(commands.listEnvironmentVariables()) });
   const searchInput = useRef<HTMLInputElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -46,7 +36,7 @@ export function EnvironmentVariablesPage() {
   const [pathStatus, setPathStatus] = useState("");
   const [deleting, setDeleting] = useState<EnvironmentVariableRow | null>(null);
   const [busy, setBusy] = useState(false);
-  const [statusTargets, setStatusTargets] = useState<StatusBarTargets>(() => resolveStatusBarTargets(location.pathname));
+  const statusTargets = useStatusBarTargets(workspacePath);
   const snapshot = query.data;
   const variableRows = useMemo(() => filterEnvironmentRows(snapshot?.rows ?? [], deferredSearch, scope).filter(row => !row.isPath), [deferredSearch, scope, snapshot?.rows]);
   const totalRows = useMemo(() => snapshot?.rows.filter(row => (scope === "all" || row.scope === scope) && !row.isPath).length ?? 0, [scope, snapshot?.rows]);
@@ -55,12 +45,6 @@ export function EnvironmentVariablesPage() {
   const restoreFocus = () => (returnFocus.current?.isConnected ? returnFocus.current : searchInput.current)?.focus();
   const updateSnapshot = (next: EnvironmentVariableSnapshot) => queryClient.setQueryData(queryKey, next);
 
-  useEffect(() => {
-    const next = resolveStatusBarTargets(location.pathname);
-    // AppShell slots normally already exist on navigation. Preserve their
-    // identity instead of repainting the page after its initial commit.
-    setStatusTargets(current => current?.left === next?.left && current?.right === next?.right ? current : next);
-  }, [location.pathname]);
   useProtectWorkspace(workspacePath, () => mutation.current ? {
     description: "环境变量修改正在保存", preserveOnNavigate: true,
     save: async () => { await mutation.current; }, discard: () => {},

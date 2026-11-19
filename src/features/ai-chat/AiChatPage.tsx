@@ -1,3 +1,4 @@
+import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { Channel } from "@tauri-apps/api/core";
 import Skeleton from "antd/es/skeleton";
 import {
@@ -43,7 +44,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 
@@ -452,11 +453,7 @@ function isCancellationError(error: unknown): boolean {
 }
 
 export function AiChatPage() {
-  const location = useLocation();
-  const [statusTarget, setStatusTarget] = useState<HTMLElement | null>(null);
-  useEffect(() => {
-    setStatusTarget(location.pathname === "/ai/chat" ? document.getElementById("bottom-status-bar-left-slot") : null);
-  }, [location.pathname]);
+  const statusTarget = useStatusBarTargets("/ai/chat")?.left ?? null;
   const queryClient = useQueryClient();
   const [groups, setGroups] = useState<AiChatGroup[]>([]);
   const [sessions, setSessions] = useState<AiChatConversation[]>([]);

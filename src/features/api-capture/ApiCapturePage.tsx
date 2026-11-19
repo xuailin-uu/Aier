@@ -1,3 +1,4 @@
+import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
@@ -223,8 +224,9 @@ export function ApiCapturePage() {
     void operate(async () => { const next = await captureData(commands.startApiCapture({ ip: ip.trim(), port: value, systemProxy })); client.setQueryData(["api-capture", "status"], next); });
   }
   const statusText = status.error ?? (!isTauri() ? "仅桌面版可捕获" : !connected ? "捕获连接未就绪" : !status.running ? "捕获未启动" : status.paused ? "捕获已暂停 · 代理仍在转发" : "正在捕获");
-  const leftSlot = visible && page === "debug" ? document.getElementById("bottom-status-bar-left-slot") : null;
-  const rightSlot = visible && page === "debug" ? document.getElementById("bottom-status-bar-right-slot") : null;
+  const statusTargets = useStatusBarTargets("/api", page === "debug");
+  const leftSlot = statusTargets?.left;
+  const rightSlot = statusTargets?.right;
   function showPage(next: typeof page) {
     setPage(next);
     if (next === "debug" || next === "collections") {

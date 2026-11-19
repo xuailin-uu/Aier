@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { createPortal } from "react-dom";
 import {
   Clock,
@@ -164,12 +164,9 @@ function SshMetricsContent({ metrics }: { metrics: SshSessionMetrics }) {
 }
 
 export function SshSessionStatus({ sessionId }: { sessionId: string }) {
-  const [target, setTarget] = useState<HTMLElement | null>(null);
+  const target = useStatusBarTargets("/terminal/local")?.right ?? null;
   const queryClient = useQueryClient();
   const queryKey = ["ssh-session-metrics", sessionId] as const;
-  useEffect(() => {
-    setTarget(document.getElementById("bottom-status-bar-right-slot"));
-  }, []);
   const metricsQuery = useQuery({
     queryKey,
     queryFn: async () => {
@@ -181,7 +178,7 @@ export function SshSessionStatus({ sessionId }: { sessionId: string }) {
     retry: false,
     staleTime: ACTIVE_REFRESH_INTERVAL_MS - 500,
     gcTime: Infinity,
-    refetchInterval: ACTIVE_REFRESH_INTERVAL_MS,
+    refetchInterval: target ? ACTIVE_REFRESH_INTERVAL_MS : false,
     refetchIntervalInBackground: false,
     refetchOnMount: false,
     refetchOnWindowFocus: false,

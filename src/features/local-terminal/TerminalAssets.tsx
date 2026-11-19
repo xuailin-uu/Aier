@@ -1,6 +1,6 @@
+import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useLocation } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -30,7 +30,6 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenAsset,
   onOpenAsset: (asset: TerminalAsset) => string | null; children: (list: ReactNode) => ReactNode;
 }) {
   const queryClient = useQueryClient();
-  const location = useLocation();
   const query = useQuery({ queryKey, queryFn: () => commandData(commands.listTerminalAssets()), retry: false });
   const assets = query.data?.assets ?? emptyAssets;
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -38,7 +37,7 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenAsset,
   const [editor, setEditor] = useState<AssetEditorRequest | null>(null);
   const [deleting, setDeleting] = useState<TerminalAsset | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [targets, setTargets] = useState<{ left: HTMLElement; right: HTMLElement } | null>(null);
+  const targets = useStatusBarTargets("/terminal/local", listVisible);
   const busyRef = useRef(false);
   const editorRevisionRef = useRef<number | undefined>(undefined);
   const editorAssetsRef = useRef("");
@@ -50,12 +49,6 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenAsset,
     editorRevisionRef.current = data.revision;
     queryClient.setQueryData(queryKey, data);
   };
-  useEffect(() => {
-    if (location.pathname !== "/terminal/local" || !listVisible) { setTargets(null); return; }
-    const left = document.getElementById("bottom-status-bar-left-slot");
-    const right = document.getElementById("bottom-status-bar-right-slot");
-    setTargets(left && right ? { left, right } : null);
-  }, [listVisible, location.pathname]);
   useEffect(() => {
     if (!query.data) return;
     if (selectedId && !assets.some((asset) => asset.id === selectedId)) setSelectedId(null);

@@ -1,3 +1,4 @@
+import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -116,11 +117,9 @@ export function CloudDocumentPage() {
   const [textHistory, setTextHistory] = useState({ canUndo: false, canRedo: false });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(false);
-  const [statusTargets, setStatusTargets] = useState<{ left: HTMLElement; right: HTMLElement } | null>(null);
+  const statusTargets = useStatusBarTargets("/files/drafts");
   useEffect(() => {
     mounted.current = true;
-    const left = document.getElementById("bottom-status-bar-left-slot"), right = document.getElementById("bottom-status-bar-right-slot");
-    if (left && right) setStatusTargets({ left, right });
     return () => { mounted.current = false; if (timer.current) clearTimeout(timer.current); };
   }, []);
   useEffect(() => {

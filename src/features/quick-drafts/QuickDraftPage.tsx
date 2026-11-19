@@ -1,3 +1,4 @@
+import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import {
   lazy,
   Suspense,
@@ -68,7 +69,6 @@ const WangMarkdownEditor = lazy(() => import("./WangMarkdownEditor").then((modul
 
 type AutosaveState = "idle" | "pending" | "saving" | "saved" | "error";
 type DraftExtension = "txt" | "md";
-type StatusBarTargets = { left: HTMLElement; right: HTMLElement } | null;
 
 const defaultMetrics: TextEditorMetrics = {
   column: 1,
@@ -99,7 +99,7 @@ export function QuickDraftPage({ registerFlush }: { registerFlush?: (flush: (() 
   const [nameDraft, setNameDraft] = useState("");
   const [autosaveState, setAutosaveState] = useState<AutosaveState>("idle");
   const [metrics, setMetrics] = useState(defaultMetrics);
-  const [statusBarTargets, setStatusBarTargets] = useState<StatusBarTargets>(null);
+  const statusBarTargets = useStatusBarTargets("/files/drafts");
   const [deleteTarget, setDeleteTarget] = useState<QuickDraft | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<"create" | "save" | "delete" | null>(null);
@@ -171,15 +171,6 @@ export function QuickDraftPage({ registerFlush }: { registerFlush?: (flush: (() 
     return () => window.cancelAnimationFrame(frame);
   }, [activeDraft?.id, renamingId]);
 
-  useEffect(() => {
-    if (location.pathname !== "/files/drafts") {
-      setStatusBarTargets(null);
-      return;
-    }
-    const left = document.getElementById("bottom-status-bar-left-slot");
-    const right = document.getElementById("bottom-status-bar-right-slot");
-    setStatusBarTargets(left && right ? { left, right } : null);
-  }, [location.pathname]);
 
   const persistDraft = useCallback(async (draft: QuickDraft | null) => {
     if (!draft) return null;

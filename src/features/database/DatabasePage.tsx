@@ -1,9 +1,10 @@
+import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { ConnectionOverview } from "./ConnectionOverview";
 import { DatabaseCommandLine } from "./DatabaseCommandLine";
 import { useDatabaseNotice } from "./use-database-notice";
 import { LoaderCircle } from "lucide-react";
 import { filterConnectionDatabases } from "./database-filter";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
@@ -57,11 +58,11 @@ export function DatabasePage() {
   const workspace = useRef<QueryWorkspaceHandle>(null);
   const [queryStatus, setQueryStatus] = useState({ left: "", right: "" });
   const updateQueryStatus = useCallback((left: string, right: string) => { setQueryStatus((current) => current.left === left && current.right === right ? current : { left, right }); }, []);
-  const [rightSlot, setRightSlot] = useState<HTMLElement | null>(null);
-  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const statusTargets = useStatusBarTargets("/database");
+  const slot = statusTargets?.left;
+  const rightSlot = statusTargets?.right;
   const databases = useQuery({ queryKey: ["connection-databases", selectedId], queryFn: () => databaseData(commands.listConnectionDatabases(selectedId ?? "")), enabled: visible && selected?.state === "connected", staleTime: 60_000, gcTime: 60_000, retry: false });
   const visibleDatabases = selected ? filterConnectionDatabases(selected.config, databases.data ?? []) : [];
-  useEffect(() => { setSlot(document.getElementById("bottom-status-bar-left-slot")); setRightSlot(document.getElementById("bottom-status-bar-right-slot")); }, []);
   async function refresh() { await client.invalidateQueries({ queryKey: ["database-connections"] }); }
   async function run(action: () => Promise<unknown>) {
     setPending(true);

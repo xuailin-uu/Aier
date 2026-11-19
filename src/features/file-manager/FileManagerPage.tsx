@@ -1,3 +1,4 @@
+import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import {
   useCallback,
   useEffect,
@@ -22,7 +23,6 @@ import {
   SquareStack,
   X,
 } from "lucide-react";
-import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 
 import {
@@ -82,7 +82,6 @@ type DirectoryLocation = { directoryRef: string; displayPath: string };
 type ClipboardState = { entry: DirectoryEntry; mode: "copy" | "cut" } | null;
 type ActivePane = "left" | "middle";
 type PaneSelections = Record<ActivePane, string | null>;
-type StatusBarTargets = { left: HTMLElement; right: HTMLElement } | null;
 
 const FILE_TYPE_OPTIONS: ReadonlyArray<{ value: EverythingFileType; label: string }> = [
   { value: "document", label: "文档" },
@@ -95,7 +94,6 @@ const FILE_TYPE_OPTIONS: ReadonlyArray<{ value: EverythingFileType; label: strin
 ];
 
 export function FileManagerPage() {
-  const location = useLocation();
   const pageRef = useRef<HTMLElement>(null);
   const { request: requestProtectedAction, wouldBlock } = useWorkspaceProtection();
   const protect = useCallback((action: () => void | Promise<void>) => {
@@ -129,19 +127,10 @@ export function FileManagerPage() {
   const [searchResponse, setSearchResponse] = useState<FileSearchResponse | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [statusBarTargets, setStatusBarTargets] = useState<StatusBarTargets>(null);
+  const statusBarTargets = useStatusBarTargets("/files/explorer");
   const searchRequestSequenceRef = useRef(0);
   const queryClient = useQueryClient();
 
-  useEffect(() => {
-    if (location.pathname !== "/files/explorer") {
-      setStatusBarTargets(null);
-      return;
-    }
-    const left = document.getElementById("bottom-status-bar-left-slot");
-    const right = document.getElementById("bottom-status-bar-right-slot");
-    setStatusBarTargets(left && right ? { left, right } : null);
-  }, [location.pathname]);
 
   const drivesQuery = useQuery({
     queryKey: ["file-manager-drives"],
