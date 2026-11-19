@@ -1,4 +1,8 @@
+packages:
+  - agent-runtime
+
 allowBuilds:
+  esbuild: false
   es5-ext: false
   protobufjs: false
 minimumReleaseAgeExclude:

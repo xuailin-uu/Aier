@@ -18,7 +18,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "pnpm agent:bundle && tauri build --config src-tauri/tauri.agent.conf.json",
+    "tauri:build": "pnpm build && pnpm agent:bundle && tauri build --config src-tauri/tauri.agent.conf.json",
     "agent:setup": "cmd /d /c scripts\\windows\\agent-runtime.cmd setup",
     "agent:bundle": "cmd /d /c scripts\\windows\\agent-runtime.cmd bundle"
   },

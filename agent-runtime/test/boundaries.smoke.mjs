@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { config, provider, runSidecar, sse, toolDef } from "./fixture.mjs";
+
+const mcp = "mcp__fixture__probe";
+const clock = (id, timezone) => ({ id, name: "current_datetime", args: timezone ? { timezone } : {} });
+const ask = (id, value) => ({ id, name: mcp, args: { value } });
+async function fixture(t, respond) {
+  const server = await provider(respond);
+  t.after(() => server.close());
+  return server;
+}
+const steps = frames => frames.filter(f => f.type === "tool").map(f => f.call);
+const errorIn = frames => frames.find(f => f.type === "error")?.code;
+
+test("an interrupted stream cannot complete a partial reply", async t => {
+  const server = await fixture(t, () => ({
+    data: sse("chatCompletions", {text: "部分"}).data.split("\n\n")[0] + "\n\n",
+  }));
+  const { frames, text } = await runSidecar(config(server.url));
+  assert.equal(text, "部分");
+  assert.equal(errorIn(frames), "ai.agent_incomplete_response");
+  assert.ok(!frames.some(f => f.type === "done"));
+});
+test("visible output is capped before forwarding an oversized delta", async t => {
+  const server = await fixture(t, () => sse("chatCompletions", {text: "x".repeat(2 * 1024 * 1024 + 1)}));
+  const { frames, text } = await runSidecar(config(server.url));
+  assert.equal(errorIn(frames), "ai.response_too_large");
+  assert.equal(text, "");
+});
+
+for (const format of ["chatCompletions", "responses", "anthropicMessages"]) test(format + " partial result and truncation", async t => {
+  const server = await fixture(t, () => sse(format, { text: "部分", truncated: true }));
+  const result = await runSidecar(config(server.url, { format }));
+  assert.equal(result.text, "部分");
+  assert.equal(errorIn(result.frames), "ai.agent_incomplete_response");
+  assert.ok(!result.frames.some(f => f.type === "done"));
+});
+for (const [status, expected] of [[401, "authentication_failed"], [403, "authentication_failed"], [429, "rate_limited"],
+  [500, "provider_unavailable"], [400, "request_rejected"]]) test("HTTP " + status + " is sanitized without retries", async t => {
+  const server = await fixture(t, () => ({ status, data: JSON.stringify({ error: { message: "provider-secret-marker" } }) }));
+  const { frames } = await runSidecar(config(server.url));
+  assert.equal(errorIn(frames), "ai." + expected);
+  assert.equal(server.requests.length, 1);
+  assert.ok(frames.some(f => f.type === "diagnostic" && f.http_status === status && f.outcome === "failed"));
+  assert.doesNotMatch(JSON.stringify(frames), /test-secret|provider-secret-marker/);
+});
+test("redirect cannot forward test credentials", async t => {
+  const target = await fixture(t, () => sse("chatCompletions", { text: "unexpected" }));
+  const server = await fixture(t, () => ({ status: 307, data: "{}", headers: { location: target.url } }));
+  const { frames } = await runSidecar(config(server.url));
+  assert.ok(errorIn(frames));
+  assert.equal(target.requests.length, 0);
+  assert.equal(server.requests.length, 1);
+});
+test("empty response is a distinct failure", async t => {
+  const server = await fixture(t, () => sse("chatCompletions"));
+  assert.equal(errorIn((await runSidecar(config(server.url))).frames), "ai.agent_empty_response");
+});
+for (const name of ["task", "read_file", "write_todos", "execute", "mcp__unselected"]) test("deny " + name, async t => {
+  const server = await fixture(t, () => sse("chatCompletions", { calls: [{ id: "denied", name, args: {} }] }));
+  const { frames } = await runSidecar(config(server.url));
+  assert.equal(errorIn(frames), "ai.agent_tool_not_allowed");
+  assert.ok(!frames.some(f => f.type === "mcpRequest" || f.type === "tool"));
+});
+test("time zones and serial calls in a single model step", async t => {
+  const zones = [undefined, "UTC", "America/New_York", "Invalid/Timezone"];
+  const server = await fixture(t, (_r, n) => sse("chatCompletions", n === 1 ?
+    { calls: zones.map((z, i) => clock("clock-" + i, z)) } : { text: "完毕" }));
+  const { frames } = await runSidecar(config(server.url));
+  assert.equal(frames.at(-1).type, "done");
+  const calls = steps(frames);
+  assert.deepEqual(calls.map(c => c.status), zones.flatMap(() => ["running", "completed"]));
+  for (let i = 0; i < zones.length; i++) {
+    const v = JSON.parse(calls[i * 2 + 1].output);
+    if (i === 3) assert.equal(v.error, "invalid_timezone");
+    else {
+      assert.equal(v.timezone, zones[i] ?? "Asia/Shanghai");
+      assert.equal(Math.floor(Date.parse(v.iso8601) / 1000), v.unixSeconds);
+      assert.match(v.weekday, /day$/);
+    }
+  }
+});
+test("pause at next boundary and resume without replay", async t => {
+  const server = await fixture(t, (_r, n) => sse("chatCompletions", n === 1 ? { calls: [ask("one", 1)] } : { text: "done" }));
+  let effects = 0, pauses = 0;
+  const { frames } = await runSidecar(config(server.url, { mcpTools: [toolDef(mcp)] }), {
+    initial: [{ paused: true }, { paused: true }],
+    async frame(f, { write }) {
+      if (f.type === "state" && f.paused) {
+        assert.equal(server.requests.length, pauses++);
+        write({ paused: false }); write({ paused: false });
+      } else if (f.type === "mcpRequest") {
+        effects++; write({ paused: true }); write({ mcpResult: { id: f.id, output: "ok", isError: false } });
+      }
+    } });
+  assert.equal(frames.at(-1).type, "done"); assert.equal(effects, 1); assert.equal(pauses, 2);
+});
+test("EOF while paused cancels the run", async t => {
+  const server = await fixture(t, () => sse("chatCompletions", { text: "unexpected" }));
+  const { frames } = await runSidecar(config(server.url), { initial: [{ paused: true }],
+    frame(f, { cancel }) { if (f.type === "state" && f.paused) cancel(); } });
+  assert.equal(server.requests.length, 0); assert.ok(!frames.some(f => ["done","error"].includes(f.type)));
+});
+for (const mode of ["cancel", "wrong-id", "malformed-result"]) test(mode + " with pending MCP call", async t => {
+  const server = await fixture(t, () => sse("chatCompletions", { calls: [ask("call", 1)] }));
+  const { frames } = await runSidecar(config(server.url, { mcpTools: [toolDef(mcp)] }), {
+    frame(f, { write, cancel }) {
+      if (f.type !== "mcpRequest") return;
+      if (mode === "cancel") cancel();
+      else write({ mcpResult: { id: mode === "wrong-id" ? "other" : f.id, output: mode === "wrong-id" ? "" : 1, isError: false } });
+    } });
+  assert.equal(server.requests.length, 1);
+  assert.ok(!frames.some(f => f.type === "done"));
+  if (mode !== "cancel") assert.equal(errorIn(frames), "ai.agent_protocol_error");
+});
+test("correct a tool-level error with changed arguments", async t => {
+  const server = await fixture(t, (r, n) => sse("chatCompletions", n === 1 ? { calls: [ask("big", 100)] } :
+    n === 2 && JSON.stringify(r.body.messages).includes("Narrow the query") ? { calls: [ask("small", 1)] } : { text: "done" }));
+  const seen = [];
+  const { frames } = await runSidecar(config(server.url, { mcpTools: [toolDef(mcp)] }), { frame(f, { write }) {
+    if (f.type !== "mcpRequest") return;
+    seen.push(f.arguments.value);
+    write({ mcpResult: { id: f.id, output: seen.length === 1 ? "mcp_plugin.tool_result_too_large: 10 MiB" : "42", isError: seen.length === 1 } });
+  } });
+  assert.deepEqual(seen, [100, 1]); assert.deepEqual(steps(frames).map(c => c.status), ["running","failed","running","completed"]);
+  assert.equal(frames.at(-1).type, "done");
+});
+test("10 MiB escaped MCP result remains in history and only model input is shortened", async t => {
+  const size = 10 * 1024 * 1024;
+  const server = await fixture(t, (_r, n) => sse("chatCompletions", n === 1 ? { calls: [ask("one", 1)] } : { text: "done" }));
+  const { frames } = await runSidecar(config(server.url, { mcpTools: [toolDef(mcp)] }), { frame(f, { write }) {
+    if (f.type === "mcpRequest") write({ mcpResult: { id: f.id, output: "\x01".repeat(size), isError: false } });
+  } });
+  assert.equal(frames.at(-1).type, "done");
+  assert.equal(steps(frames).at(-1).output.length, size);
+  const input = server.requests[1].body.messages.at(-1);
+  assert.equal(input.tool_call_id, "one"); assert.match(input.content, /Narrow the query/);
+});
+test("oversized MCP arguments are refused before dispatch", async t => {
+  const server = await fixture(t, () => sse("chatCompletions", { calls: [ask("big", "x".repeat(16384))] }));
+  const { frames } = await runSidecar(config(server.url, { mcpTools: [toolDef(mcp)] }));
+  assert.equal(errorIn(frames), "ai.agent_tool_arguments_invalid"); assert.ok(!frames.some(f => f.type === "mcpRequest"));
+});
+test("trim whole old turns, reject an oversized current turn", async t => {
+  const server = await fixture(t, () => sse("chatCompletions", { text: "ok" }));
+  const huge = "x".repeat(9000);
+  const small = { role: "user", content: "next" };
+  const old = { role: "user", content: huge };
+  const args = { contextLimit: 2048, messages: [old, { role: "assistant", content: "old answer" }, small] };
+  assert.equal((await runSidecar(config(server.url, args))).frames.at(-1).type, "done");
+  assert.ok(!JSON.stringify(server.requests[0].body).includes("old answer"));
+  assert.equal(errorIn((await runSidecar(config(server.url, { ...args, messages: [old] }))).frames), "ai.context_length_exceeded");
+  assert.equal(server.requests.length, 1);
+});
+for (const [label, defs, expected] of [["duplicate", [toolDef(mcp),toolDef(mcp)],"ai.agent_protocol_error"],
+  ["out of namespace", [toolDef("execute")],"ai.agent_protocol_error"],
+  ["registration budget",Array.from({length:32}, (_,i) => toolDef("mcp__t" + i)),"ai.agent_tool_limit"]]) test(label, async () => {
+  const { frames } = await runSidecar(config("http://127.0.0.1:1", { mcpTools: defs }));
+  assert.equal(errorIn(frames), expected);
+});
+test("model and tool budgets also bound corrective retries", async t => {
+  for (const count of [1, 3]) {
+    const server = await fixture(t, (_r, n) => sse("chatCompletions", {
+      calls: Array.from({length:count}, (_,i) => ask("c" + n + "-" + i, i)) }));
+    const { frames } = await runSidecar(config(server.url, { mcpTools: [toolDef(mcp)] }), { frame(f,{write}) {
+      if (f.type === "mcpRequest") write({mcpResult:{id:f.id,output:"failed",isError:true}});
+    } });
+    assert.equal(errorIn(frames), count === 1 ? "ai.agent_step_limit" : "ai.agent_tool_limit");
+    assert.ok(steps(frames).length <= 64); assert.ok(server.requests.length <= 16);
+  }
+});

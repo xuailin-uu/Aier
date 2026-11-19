@@ -79,3 +79,8 @@ reqwest/rustls stack with `tokio-rustls` (MIT OR Apache-2.0), and
 certificate generation. Versions and transitive dependencies are recorded in
 `src-tauri/Cargo.lock`. The inspector reuses the project's Radix, shadcn Table,
 CodeMirror and Ant Design Tree components.
+
+
+## TypeScript Deep Agents desktop runtime
+
+Agent mode distributes the Windows x64 executable from Node.js 24.18.0 and a JavaScript bundle built with Deep Agents 1.17.0, LangChain.js, LangGraph.js, and their runtime dependencies. The distribution includes the Node and dependency license texts in `tools-desktop-agent-ts/THIRD-PARTY-LICENSES.txt` and linked source notices in `runtime.mjs.LEGAL.txt`. The package versions and integrity hashes are recorded in the root pnpm lockfile. [Node.js license](https://github.com/nodejs/node/blob/v24.18.0/LICENSE) · [Deep Agents release](https://github.com/langchain-ai/deepagentsjs/releases/tag/deepagents%401.17.0)

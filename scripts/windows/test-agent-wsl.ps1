@@ -33,9 +33,13 @@ foreach ($scenario in @("startup_eof", "paused_eof", "relay_killed")) {
         messages=@(@{role="user"; content="test"})} | ConvertTo-Json -Depth 5 -Compress
       $process.StandardInput.Write($config + "`n" + '{"paused":true}' + "`n")
       $process.StandardInput.Flush()
-      $line = $process.StandardOutput.ReadLineAsync()
-      if (-not $line.Wait(15000)) { throw "Pause acknowledgement timed out." }
-      $state = $line.Result | ConvertFrom-Json
+      $deadline = [DateTime]::UtcNow.AddSeconds(15)
+      do {
+        $line = $process.StandardOutput.ReadLineAsync()
+        $remaining = [int]($deadline - [DateTime]::UtcNow).TotalMilliseconds
+        if ($remaining -le 0 -or -not $line.Wait($remaining) -or -not $line.Result) { throw "Pause acknowledgement timed out or stream ended." }
+        $state = $line.Result | ConvertFrom-Json
+      } while ($state.type -eq 'diagnostic')
       if ($state.type -ne "state" -or -not $state.paused) { throw "Agent did not pause before HTTP." }
     }
     if ($scenario -eq "relay_killed") { $process.Kill() }

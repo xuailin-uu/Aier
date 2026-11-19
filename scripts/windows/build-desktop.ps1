@@ -10,12 +10,14 @@ if ([IO.Path]::GetPathRoot($projectRoot) -ine 'D:\') {
   throw 'Windows release builds require a checkout on D:; C: build outputs are prohibited.'
 }
 $cargoCommand = Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe"
-$pnpmCommand = (Get-Command pnpm.cmd -ErrorAction Stop).Source
+. (Join-Path $PSScriptRoot 'agent-toolchain.ps1')
+$toolchain = Get-AgentToolchain ((Get-Content (Join-Path $projectRoot '.node-version') -Raw).Trim())
+$pnpmCommand = Join-Path $toolchain 'pnpm.cmd'
 $cargoTarget = $env:CARGO_TARGET_DIR
 $releasePath = Join-Path $env:TOOLBOX_BUILD_ROOT 'release'
 $desktopExecutable = Join-Path $releasePath 'DeveloperToolbox.exe'
 
-$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:LOCALAPPDATA\pnpm\bin;$env:PATH"
+$env:PATH = "$toolchain;$env:USERPROFILE\.cargo\bin;$env:LOCALAPPDATA\pnpm\bin;$env:PATH"
 
 if (-not (Test-Path $cargoCommand)) {
   throw "Windows Cargo is missing. Run the Windows environment setup first."
@@ -40,11 +42,11 @@ if (-not (Test-Path $builtExecutable)) {
 
 New-Item -ItemType Directory -Path $releasePath -Force | Out-Null
 Copy-Item -Path $builtExecutable -Destination $desktopExecutable -Force
-$agentRuntime = Join-Path $projectRoot "src-tauri\binaries\tools-desktop-agent"
-if (-not (Test-Path (Join-Path $agentRuntime "tools-desktop-agent.exe"))) {
+$agentRuntime = Join-Path $projectRoot "src-tauri\binaries\tools-desktop-agent-ts"
+if (-not (Test-Path (Join-Path $agentRuntime "runtime.mjs"))) {
   throw "The bundled Agent runtime was not produced."
 }
-$desktopAgentRuntime = Join-Path $releasePath "tools-desktop-agent"
+$desktopAgentRuntime = Join-Path $releasePath "tools-desktop-agent-ts"
 New-Item -ItemType Directory -Path $desktopAgentRuntime -Force | Out-Null
 Copy-Item -Path (Join-Path $agentRuntime "*") -Destination $desktopAgentRuntime -Recurse -Force
 Write-Host "Updated release executable: $desktopExecutable"

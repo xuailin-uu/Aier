@@ -2,7 +2,7 @@
 
 ## 范围与行为
 
-Agent 模式使用 `deepagents==0.7.13` 的 `create_deep_agent`，通过私有 stdin/stdout 协议连接 Rust。普通模式继续使用原来的 Rust HTTP 流，不创建 Python 进程。
+Agent 模式每轮在独立的 Node.js 24.18.0 进程中运行 TypeScript 版 `deepagents@1.17.0` 的 `createDeepAgent`，通过私有 stdin/stdout 协议连接 Rust。普通对话直接使用 Rust HTTP 流。
 
 模式是当前会话内可切换的设置。点击普通或 Agent 只更新该会话的模式，不创建或跳转会话；会话 ID、消息历史、摘要、模型和参数选择、输入草稿及附件保持不变。运行、启动或暂停中的任务结束后才能切换；后续轮次使用切换后的执行通路。历史工具结果作为有明确数据边界的文本进入后续轮次，两种模式都能继续理解已有历史，模型切换不会产生孤立的 tool-role 消息。模式隔离指执行器与可用工具隔离，不隔离同一会话的历史。
 
@@ -31,9 +31,9 @@ Agent 命令菜单提供 `/mcp`：输入后向上展开已启用服务面板，�
 
 ## 工具接口与预算
 
-`agent-runtime/runtime.py` 中的 `ToolRegistry` 接受 LangChain `StructuredTool`，`RegisteredToolsMiddleware` 统一执行工具白名单、参数 schema、步骤预算、串行调度、超时及错误脱敏。内置 `current_datetime(timezone)` 默认使用 `Asia/Shanghai`，接受 IANA 时区并返回 ISO 8601、星期和 Unix 秒。安装 `tzdata` 确保 Windows 的时区查询可用。
+[`tools.ts`](../agent-runtime/src/tools.ts) 按当轮配置注册时间工具和 MCP 工具。[`agent.ts`](../agent-runtime/src/agent.ts) 在每次模型请求和工具执行前检查白名单，并串行执行模型从同一步返回的工具调用。内置 `current_datetime(timezone)` 默认使用 `Asia/Shanghai`，通过随 Node 分发的 ICU 处理 IANA 时区、夏令时、ISO 8601 偏移、英文星期和 Unix 秒。
 
-所选 MCP 服务通过 Rust 持有的连接执行：发送前重新校验已安装和启用状态，读取真实工具 Schema，注册带服务命名空间的 `StructuredTool`；Python 经私有管道请求 Rust 执行 `tools/call`，结果回送模型并进入现有工具记录。服务凭据不进入模型配置。服务选择不再受管理操作的 2 个并发槽限制，合计仍最多 31 个 MCP 工具。每个服务至少提供 1 个工具，因此每轮最多容纳 31 个服务。全应用持久 Agent 连接另设 31 个硬槽，整轮一次性预留，避免多个任务部分占用后互等；每个服务仍只有一个连接所有者，连接一直保留到本轮结束。初始化临时占用原有的 2 个管理/启动槽，收到 Schema 后释放；每个启动步骤最多 30 秒，整轮初始化最多 60 秒，取消或失败等待已创建连接回收后返回。应用退出同时等待管理槽和 Agent 连接槽归还。每次工具参数最多 16 KiB、结果最多 10 MiB（按序列化 UTF-8 字节计，含脱敏后检查）、执行超时 8 秒。结果超限作为工具错误回送模型，要求缩小查询或分页重试，不直接终止任务，也不自动原样重放有副作用的操作。结果超过模型剩余上下文时，保留工具记录，仅将模型输入中的大结果替换为缩小查询的重试提示。重试仍计入单轮 32 次工具调用、16 次模型调用和 10 分钟总时限。HTTP/SSE 传输封包上限 64 MiB，为 JSON 转义与封包预留空间，解码后的工具结果仍受 10 MiB 限制。Schema 禁止外部引用，限制深度、节点及总量。连接保留至轮次结束，禁用服务、取消、断开和退出复用已有取消与资源回收路径；超时调用不自动重放。
+所选 MCP 服务通过 Rust 持有的连接执行：发送前重新校验已安装和启用状态，读取真实工具 Schema，注册带服务命名空间的工具。TypeScript 经私有管道请求 Rust 执行 `tools/call`，结果回送模型并进入现有工具记录。服务凭据不进入模型配置。服务选择不再受管理操作的 2 个并发槽限制，合计仍最多 31 个 MCP 工具。每个服务至少提供 1 个工具，因此每轮最多容纳 31 个服务。全应用持久 Agent 连接另设 31 个硬槽，整轮一次性预留，避免多个任务部分占用后互等；每个服务仍只有一个连接所有者，连接一直保留到本轮结束。初始化临时占用原有的 2 个管理/启动槽，收到 Schema 后释放；每个启动步骤最多 30 秒，整轮初始化最多 60 秒，取消或失败等待已创建连接回收后返回。应用退出同时等待管理槽和 Agent 连接槽归还。每次工具参数最多 16 KiB、结果最多 10 MiB（按序列化 UTF-8 字节计，含脱敏后检查）、执行超时 8 秒。结果超限作为工具错误回送模型，要求缩小查询或分页重试，不直接终止任务，也不自动原样重放有副作用的操作。结果超过模型剩余上下文时，保留工具记录，仅将模型输入中的大结果替换为缩小查询的重试提示。重试仍计入单轮 32 次工具调用、16 次模型调用和 10 分钟总时限。HTTP/SSE 传输封包上限 64 MiB，为 JSON 转义与封包预留空间，解码后的工具结果仍受 10 MiB 限制。Schema 禁止外部引用，限制深度、节点及总量。连接保留至轮次结束，禁用服务、取消、断开和退出复用已有取消与资源回收路径；超时调用不自动重放。
 
 Deep Agents 自带的文件、Shell、规划和子 Agent 工具不会暴露给模型，工具执行端也拒绝未注册名称。没有本地 HTTP 监听器、任意路径或 Shell IPC 权限；运行时路径固定，凭据只通过父进程管道传递，不放在 argv、环境变量、前端或普通数据库中。运行时关闭 LangSmith tracing，异常正文不进入协议。
 
@@ -45,17 +45,17 @@ Deep Agents 自带的文件、Shell、规划和子 Agent 工具不会暴露给�
 | 工具 | 注册最多 32，单轮执行最多 32，执行并发 1，单次最多 10 秒 |
 | 模型/图步骤 | 最多 16 次模型调用、64 次图递归步骤 |
 | 流 | 输入/控制帧 64 MiB；输出协议累计 64 MiB、单帧 64 MiB（容纳结果 JSON 转义）；可见文本 2 MiB；工具参数 16 KiB、结果 10 MiB |
-| 时间 | Python 执行阶段 10 分钟，包括暂停；未暂停的协议输出空闲最多 90 秒；SDK 请求等待最多 60 秒 |
+| 时间 | 运行时执行阶段 10 分钟，包含暂停。未暂停的协议输出空闲最多 90 秒；SDK 请求等待最多 60 秒 |
 | 退出 | 请求终止后最多等待 2 秒回收子进程；取消接口等待 Agent 终态最多 4 秒，外层同步最多 5 秒 |
-| 阻塞工作 | Windows Job 配置共用应用的 4 个 blocking 槽；Python 默认 executor 最多 2 个线程，另有一个管道控制线程 |
+| 阻塞工作 | Windows Job 配置共用应用的 4 个 blocking 槽。libuv 和 V8 的线程池分别设为 2，另有 Node 自身线程 |
 
-上表的 Windows Job 预算适用于原生 Windows Python 和发行运行时。WSL 开发入口每任务拥有 1 个 Windows `wsl.exe` 转发进程和 1 个 Linux Python 进程；Windows Job 不能限制 Linux 进程，因此 Linux 侧设置 512 MiB 地址空间硬上限，并增加 1 个基于 `poll` 的管道断开监视线程（没有轮询循环）。监视器在第三方依赖加载前启动，父管道断开时直接退出；Rust 关闭 stdin 后先等待转发进程退出，再进入有界强制清理。Linux 地址空间限制与 Windows committed memory 的度量不同，均不代表已测实际内存占用。
+Windows 开发和发行都使用同一套 Job 约束。每轮只有一个原生 Windows 进程，V8 old space 配置为 224 MiB，整个进程还受 Job 的 512 MiB committed memory 限额约束。Rust 在配置 Job 后写入首帧，子进程只继承系统根目录及代理、证书所需的环境变量。
 
 ## Agent 失败诊断日志
 
 Agent 链路通过 `ai_agent::diagnostics` 写入现有 `%APPDATA%\com.toolsdesktop.app\logs\web-search-performance.log`，并输出至开发终端。沿用全局日志预算：每文件 10 MiB、共保留 5 个文件、1024 行有界异步队列；队列满时允许丢弃，日志不可用不改变任务结果。默认 `info` 级别记录步骤，主动设置更高的 `RUST_LOG` 级别会过滤步骤日志。
 
-桌面生成任务以 tracing span 关联 `task_id`、`conversation_id` 和 `message_id`；最终失败另外记录错误 `request_id`、稳定错误码与可重试标记。记录并发槽等待、模型配置解析、MCP 连接、运行时启动/PID、模型和工具步骤序号与耗时、MCP 工具别名与调用序号、运行时结束、进程退出码以及 MCP 连接回收。模型失败附带白名单异常类型和 HTTP 状态，不写异常正文、请求头、URL、密钥、提示词、工具参数或结果。Python 诊断帧仅供 Rust 日志消费，不进入聊天消息或前端契约，每轮最多 128 帧且计入既有协议大小预算。
+桌面生成任务以 tracing span 关联 `task_id`、`conversation_id` 和 `message_id`；最终失败另外记录错误 `request_id`、稳定错误码与可重试标记。记录并发槽等待、模型配置解析、MCP 连接、运行时启动/PID、模型和工具步骤序号与耗时、MCP 工具别名与调用序号、运行时结束、进程退出码以及 MCP 连接回收。模型失败附带白名单异常类型和 HTTP 状态，不写异常正文、请求头、URL、密钥、提示词、工具参数或结果。子进程诊断帧仅供 Rust 日志消费，不进入聊天消息或前端契约，每轮最多 128 帧且计入既有协议大小预算。
 
 排查时按 `task_id` 关联最后一个失败步骤：`model` 的 HTTP 状态用于区分鉴权、限流和服务异常；MCP 的 `error_code` 用于区分调用超时等代理错误，`is_error=true` 且无错误码表示工具返回了错误结果；`protocol_idle` 与 `runtime_total` 分别表示 90 秒协议空闲与 10 分钟总时限。协议提前结束记录 EOF、单帧/累计字节数，随后结合退出码判断进程异常；启动前的导入失败仍可能只有 EOF/退出信息，日志不会保存原始 stderr。未知异常按 `unknown` 分类，不能仅凭通用错误码断言供应商或具体工具的根因。
 
@@ -74,46 +74,15 @@ git diff --check
 
 ## 安装与打包
 
-**现有桌面 `DeveloperToolbox-Dev.cmd` 入口**：前端和 Agent Python 使用 WSL，Tauri 后端是 Windows 进程。`tauri-dev.cmd` / `tauri-dev.ps1` 在启动前自动执行 WSL `uv sync --project agent-runtime --locked`，使用 `agent-runtime/.venv`；Windows 后端根据编译时仓库的 WSL UNC 路径确定发行版和 Linux 路径，通过 `wsl.exe` 启动该解释器。此入口只要求 WSL 已安装 uv，不要求 Windows uv 或 `.venv-windows`。改动后需退出旧开发窗口并重新打开桌面脚本，因为该入口使用 `--no-watch`。
+桌面开发沿用 `C:\Users\Administrator\Desktop\DeveloperToolbox-Dev.cmd`。启动脚本从 WSL 源码向 D 盘准备 Windows 构建所需的输入，在独立目录用锁定的 Windows Node 与 pnpm 构建。后续按源码和锁文件指纹复用已准备的产物。前端沿用现有 WSL 依赖。原生 Windows 源码目录可通过已有的 `agent:setup` 准备资源。
 
-需要单独检查依赖时，在 Windows CMD 执行：
-
-```cmd
-wsl.exe -d Ubuntu-22.04 --cd /home/xuailin/projects/tools_dektop --exec /bin/bash -lc "uv sync --project agent-runtime --locked"
-```
-
-**仓库位于 Windows 文件系统的原生开发入口**：先安装 Windows uv，然后在项目根目录的 Windows CMD 中执行：
-
-```cmd
-pnpm agent:setup
-pnpm tauri:dev
-```
-
-Windows 虚拟环境固定为 `agent-runtime\.venv-windows`，WSL 验证使用 `.venv`；两者不能复用解释器。所有依赖由 `agent-runtime/uv.lock` 锁定。发行构建必须按 AGENTS.md 在 Windows 文件系统、同一套 Windows Node/pnpm 中完成：
-
-```cmd
-pnpm install --frozen-lockfile
-pnpm tauri:build
-```
-
-`agent:bundle` 使用 PyInstaller **onedir**，随后通过 `tauri.agent.conf.json` 将整个运行时目录放到应用资源目录。禁止换成 onefile，因为其解包子进程不符合单进程 Job 预算。`scripts/windows/build-desktop.ps1` 已改为同一 Windows 环境构建，并连同运行时目录一起复制；发行交付必须保留相邻的 `tools-desktop-agent` 目录。
+发行构建由 `agent:bundle` 生成独立目录。Tauri 资源映射与桌面发行脚本均保留主程序旁的 `tools-desktop-agent-ts/`。其中包含经过 SHA-256 校验的 `node.exe`、`runtime.mjs` 和两份许可证文件。安装后的 Agent 直接运行该目录中的 Node。Python 实现和 `uv.lock` 保留用于复现对照，生产运行时固定使用 TS。
 
 ## 可重复验证
 
-WSL 中仅验证前端代码与运行时，不生成 Windows 发行产物：
+运行时的 `build`、`typecheck`、`test` 入口在 `@tools-desktop/agent-runtime` 工作区包中。黑盒测试执行编译产物，并以本地 HTTP 模拟三种供应商协议。Windows 的 Rust 联测另外覆盖任务、数据库、Channel、Job 和实际 MCP stdio 子进程。详细命令、通过数量、原始性能样本及未验收项见[本轮验证记录](./AI-Agent模式-TypeScript-Deep-Agents验证.md)。
 
-```bash
-uv sync --project agent-runtime --locked
-uv run --project agent-runtime --locked python -m unittest discover -s agent-runtime -p 'test_*.py' -v
-cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib
-cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features binding-export --lib agent_runtime -- --ignored --nocapture --test-threads=1
-pnpm bindings:check
-pnpm typecheck
-pnpm test
-pnpm build
-cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --no-default-features --features binding-export --lib -- -D warnings
-```
+## 历史 Python 版本验证（2026-09-07）
 
 以下命令会使用 `.env` 中的 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `MODEL` 调用真实 Chat Completions 测试模型，必须获得授权后执行；输出只有用例结果，不输出凭据和聊天内容：
 
@@ -145,7 +114,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --featur
 
 验证没有启动桌面应用或常驻开发服务。结束时没有保留本任务的运行时、测试服务器或构建进程。改动保留在本地 `develop`，未提交、未推送；仓库没有配置远端。
 
-## WSL 开发入口修复验证
+## 历史 Python / WSL 开发入口修复验证
 
 - WSL 锁定依赖同步通过，不安装 Windows Python 环境。
 - 路径映射单测 1 项、运行时单测 15 项、Rust 运行时联测 2 项通过。
@@ -205,8 +174,8 @@ git diff --check
 
 ## 参考资料
 
-- [Deep Agents 启动与定制](https://docs.langchain.com/oss/python/deepagents/customization)
-- [Deep Agents 流式输出](https://docs.langchain.com/oss/python/deepagents/streaming)
+- [Deep Agents 启动与定制](https://docs.langchain.com/oss/javascript/deepagents/customization)
+- [Deep Agents 流式输出](https://docs.langchain.com/oss/javascript/deepagents/streaming)
 - [AI Elements 工具调用展示](https://elements.ai-sdk.dev/components/tool)
 - [Tauri 附加资源与目录映射](https://v2.tauri.app/develop/resources/)
 

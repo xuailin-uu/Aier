@@ -360,7 +360,11 @@ async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHa
                 .expect("messages")
                 .last()
                 .is_some_and(|message| message["role"] == "tool");
-            let tool = body.get("tools").is_some() && !has_tool_result;
+            let plain = body["messages"]
+                .as_array()
+                .and_then(|messages| messages.last())
+                .is_some_and(|last| last["content"].as_str() == Some("plain benchmark fixture"));
+            let tool = body.get("tools").is_some() && !has_tool_result && !plain;
             let delta = if tool {
                 json!({"role":"assistant", "tool_calls":[{"index":0,"id":"date-1","type":"function","function":{"name":"current_datetime","arguments":"{\"timezone\":\"UTC\"}"}}]})
             } else {
@@ -384,7 +388,7 @@ async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHa
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires the locked Python Agent runtime; no external API calls"]
+#[ignore = "requires the bundled TypeScript Agent runtime; no external API calls"]
 async fn agent_runtime_round_trip_model_switch_pause_resume_and_normal_chat() {
     let (base, requests, server) = mock_provider().await;
     let (_directory, chat, ai, first, second) = fixture(&base).await;
@@ -546,7 +550,7 @@ async fn agent_runtime_round_trip_model_switch_pause_resume_and_normal_chat() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires the locked Python Agent runtime; no external API calls"]
+#[ignore = "requires the bundled TypeScript Agent runtime; no external API calls"]
 async fn agent_runtime_cancel_terminate_and_shutdown_release_tasks() {
     let (_directory, chat, ai, model, _) = fixture("http://127.0.0.1:1/v1").await;
     for action in 0..3 {
@@ -598,4 +602,185 @@ async fn agent_runtime_cancel_terminate_and_shutdown_release_tasks() {
         );
         assert!(!chat.inner.active.lock().contains_key(&agent.id));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "two paused Agent processes, isolated database and local provider only"]
+async fn agent_runtime_capacity_disconnect_and_release() {
+    let (base, requests, server) = mock_provider().await;
+    let (_directory, chat, ai, model, _) = fixture(&base).await;
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let conv = conversation(&chat, true, &model.id).await;
+        let task = chat
+            .start_generation(
+                ai.clone(),
+                None,
+                request(&conv.id, "pause"),
+                Channel::new(|_| Ok(())),
+            )
+            .await
+            .expect("reserve an Agent slot");
+        chat.control_agent(ControlAgentRequest {
+            conversation_id: conv.id.clone(),
+            task_id: task.task_id.clone(),
+            action: AgentAction::Pause,
+        })
+        .await
+        .expect("request pause");
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if chat
+                    .inner
+                    .active
+                    .lock()
+                    .get(&conv.id)
+                    .is_some_and(|active| *active.status.borrow() == AiChatTaskStatus::Paused)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("slot owner acknowledged pause");
+        held.push(task);
+    }
+    let third = conversation(&chat, true, &model.id).await;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let sink = Channel::new(move |body| {
+        if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+            let event: Value = serde_json::from_str(&raw).unwrap();
+            if event["payload"]["type"] == "failed" {
+                tx.try_send(event["payload"]["code"].clone()).unwrap();
+            }
+        }
+        Ok(())
+    });
+    let busy = chat
+        .start_generation(ai.clone(), None, request(&third.id, "busy"), sink)
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        "ai.agent_busy"
+    );
+    assert_eq!(
+        terminal_message(&chat, &busy).await.status,
+        AiChatMessageStatus::Failed
+    );
+    assert!(requests.lock().is_empty());
+    for task in held {
+        chat.cancel_conversation(&task.conversation_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            terminal_message(&chat, &task).await.status,
+            AiChatMessageStatus::Cancelled
+        );
+    }
+    let disconnected = chat
+        .start_generation(
+            ai.clone(),
+            None,
+            request(&third.id, "disconnect"),
+            Channel::new(|_| Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        terminal_message(&chat, &disconnected).await.status,
+        AiChatMessageStatus::Cancelled
+    );
+    let recovered = chat
+        .start_generation(
+            ai,
+            None,
+            request(&third.id, "plain benchmark fixture"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        terminal_message(&chat, &recovered).await.status,
+        AiChatMessageStatus::Completed
+    );
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    assert!(chat.inner.active.lock().is_empty());
+    server.abort();
+    let _ = server.await;
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit same-host Agent benchmark; local provider only"]
+async fn benchmark_agent_chat_entry() {
+    let (base, requests, server) = mock_provider().await;
+    let (_directory, chat, ai, first, _) = fixture(&base).await;
+    for prompt in ["plain benchmark fixture", "query date"] {
+        let agent = conversation(&chat, true, &first.id).await;
+        let first_text = Arc::new(Mutex::new(None));
+        let terminal = Arc::new(Mutex::new(None));
+        let delivered = Arc::new(tokio::sync::Notify::new());
+        let before = requests.lock().len();
+        let started = std::time::Instant::now();
+        let sink = {
+            let first_text = first_text.clone();
+            let terminal = terminal.clone();
+            let delivered = delivered.clone();
+            Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+                    let event: Value =
+                        serde_json::from_str(&raw).expect("serialized Channel event");
+                    let payload = &event["payload"];
+                    let ms = started.elapsed().as_secs_f64() * 1000.;
+                    if payload["type"] == "textDelta"
+                        && payload["delta"].as_str().is_some_and(|s| !s.is_empty())
+                    {
+                        first_text.lock().get_or_insert((ms, "textDelta"));
+                    }
+                    if payload["type"] == "completed" {
+                        *terminal.lock() = Some(ms);
+                        if payload["message"]["content"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty())
+                        {
+                            first_text.lock().get_or_insert((ms, "completed"));
+                        }
+                        delivered.notify_one();
+                    }
+                }
+                Ok(())
+            })
+        };
+        let task = chat
+            .start_generation(ai.clone(), None, request(&agent.id, prompt), sink)
+            .await
+            .expect("start");
+        let message = terminal_message(&chat, &task).await;
+        tokio::time::timeout(Duration::from_secs(5), delivered.notified())
+            .await
+            .expect("completion reached the Channel subscriber");
+        assert_eq!(message.status, AiChatMessageStatus::Completed);
+        assert_eq!(message.content, "Reply from model-one");
+        let expected = usize::from(prompt == "query date");
+        assert_eq!(message.tool_calls.len(), expected);
+        assert_eq!(requests.lock().len() - before, expected + 1);
+        let (first_ms, first_event) = first_text.lock().expect("first content");
+        println!(
+            "AGENT_SAMPLE {}",
+            json!({"scenario": if expected == 0 { "plain" } else { "clock" },
+            "firstTextMs": first_ms, "firstEvent": first_event,
+            "completedMs": terminal.lock().expect("terminal event"), "requests": expected + 1})
+        );
+    }
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    assert!(chat.inner.active.lock().is_empty());
+    server.abort();
+    let _ = server.await;
 }

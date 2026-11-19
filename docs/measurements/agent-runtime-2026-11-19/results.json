@@ -1,0 +1,3056 @@
+{
+  "date": "2026-11-19",
+  "environment": {
+    "fingerprints": {
+      "tools-desktop-agent.exe": "1ed6e3379f9a42dd762912bf90a32258dfdc4b7970d3444b71f03ab5cadbdec9",
+      "node.exe": "9a4eb5f1c29c6a2e93852ead46b999e284a6a5ca8bab4d4e241d587d025a52de",
+      "runtime.mjs": "00cc2dc251400f68d7215acc4a41596f867a909bc6949cd421713948a7b683e1"
+    },
+    "bytes": {
+      "python": 61649150,
+      "ts": 99291346
+    },
+    "platform": "win32",
+    "arch": "x64",
+    "monitorPeriodMs": 25,
+    "os": "Microsoft Windows 10 专业工作站版",
+    "version": "10.0.19045",
+    "build": "19045",
+    "cpu": "13th Gen Intel(R) Core(TM) i9-13900H",
+    "cores": 14,
+    "logical": 20,
+    "ramKiB": 33288056,
+    "baselineCommit": "897308931ef824310bd8fe4d387a7da2a64bbed9",
+    "node": "24.18.0",
+    "pnpm": "11.14.0",
+    "deepagents": {
+      "python": "0.7.13",
+      "ts": "1.17.0"
+    },
+    "sha256Additional": {
+      "pnpm-lock.yaml": "f18360b69e7dbdf64410e01589920492bd9c6f76e9cad460e1ed86c122bca41a",
+      "agent-runtime/uv.lock": "7775ca95170402f92f50a0adc8152f851b2050af64e6a1d6bddef5d6a3ddef1f",
+      "agent-runtime/test/fixture.mjs": "0c427b0da1db13edade235ff82ca3f9b233350a96a6678383418b14d0f86fbfe",
+      "agent-runtime/test/benchmark.mjs": "363762d3a3571683a729b70430489d6bcdb1d81e7b0b17595c147faa25ce7e01"
+    },
+    "pythonRuntime": "3.12.3",
+    "cargo": "1.97.1",
+    "rustTarget": "x86_64-pc-windows-msvc",
+    "rustBenchProfile": "test, no-default-features, binding-export",
+    "standaloneNodeOptions": [
+      "--max-old-space-size=224",
+      "--v8-pool-size=2"
+    ],
+    "resourceFiles": {
+      "THIRD-PARTY-LICENSES.txt": {
+        "bytes": 217295,
+        "sha256": "383fe69548d6545619e0d9106a17321432b8ee32ed56ea209973e4795e0f3620"
+      },
+      "node.exe": {
+        "bytes": 92534088,
+        "sha256": "9a4eb5f1c29c6a2e93852ead46b999e284a6a5ca8bab4d4e241d587d025a52de"
+      },
+      "runtime.mjs": {
+        "bytes": 6537891,
+        "sha256": "00cc2dc251400f68d7215acc4a41596f867a909bc6949cd421713948a7b683e1"
+      },
+      "runtime.mjs.LEGAL.txt": {
+        "bytes": 2072,
+        "sha256": "30a1472339f7e04bd1a738fff62301b3b5e67ef0746ffc28366291af2c58d37b"
+      }
+    },
+    "fixtureFingerprintScope": "The recorded fixture digest is the measured harness. The final harness adds an optional absolute test resource directory and isolated working directory for packaging checks."
+  },
+  "unit": "milliseconds unless bytes, counts, tokens or PID",
+  "sampling": "new process per request, localhost fixtures, Windows x64, natural OS file cache; orders Python/TS, TS/Python, Python/TS; resource poll every 25ms; concurrent pairs contain two children per round",
+  "rustChannel": {
+    "samples": [
+      {
+        "round": 1,
+        "engine": "python",
+        "scenario": "plain",
+        "firstTextMs": 3621.9431000000004,
+        "firstEvent": "textDelta",
+        "completedMs": 3629.8127,
+        "requests": 1
+      },
+      {
+        "round": 1,
+        "engine": "python",
+        "scenario": "clock",
+        "firstTextMs": 3613.7945,
+        "firstEvent": "textDelta",
+        "completedMs": 3625.7338,
+        "requests": 2
+      },
+      {
+        "round": 1,
+        "engine": "ts",
+        "scenario": "plain",
+        "firstTextMs": 401.3187,
+        "firstEvent": "textDelta",
+        "completedMs": 774.5627000000001,
+        "requests": 1
+      },
+      {
+        "round": 1,
+        "engine": "ts",
+        "scenario": "clock",
+        "firstTextMs": 699.6719,
+        "firstEvent": "textDelta",
+        "completedMs": 707.0028000000001,
+        "requests": 2
+      },
+      {
+        "round": 2,
+        "engine": "python",
+        "scenario": "plain",
+        "firstTextMs": 3740.5519,
+        "firstEvent": "textDelta",
+        "completedMs": 3749.4838,
+        "requests": 1
+      },
+      {
+        "round": 2,
+        "engine": "python",
+        "scenario": "clock",
+        "firstTextMs": 3374.4013,
+        "firstEvent": "textDelta",
+        "completedMs": 3381.8852,
+        "requests": 2
+      },
+      {
+        "round": 2,
+        "engine": "ts",
+        "scenario": "plain",
+        "firstTextMs": 377.1225,
+        "firstEvent": "textDelta",
+        "completedMs": 631.3552999999999,
+        "requests": 1
+      },
+      {
+        "round": 2,
+        "engine": "ts",
+        "scenario": "clock",
+        "firstTextMs": 714.4121,
+        "firstEvent": "textDelta",
+        "completedMs": 726.2251,
+        "requests": 2
+      },
+      {
+        "round": 3,
+        "engine": "python",
+        "scenario": "plain",
+        "firstTextMs": 3564.6486,
+        "firstEvent": "textDelta",
+        "completedMs": 3574.6949,
+        "requests": 1
+      },
+      {
+        "round": 3,
+        "engine": "python",
+        "scenario": "clock",
+        "firstTextMs": 3234.3619000000003,
+        "firstEvent": "textDelta",
+        "completedMs": 3241.9909000000002,
+        "requests": 2
+      },
+      {
+        "round": 3,
+        "engine": "ts",
+        "scenario": "plain",
+        "firstTextMs": 393.5446,
+        "firstEvent": "textDelta",
+        "completedMs": 652.3054999999999,
+        "requests": 1
+      },
+      {
+        "round": 3,
+        "engine": "ts",
+        "scenario": "clock",
+        "firstTextMs": 4413.422500000001,
+        "firstEvent": "textDelta",
+        "completedMs": 4423.6737,
+        "requests": 2
+      }
+    ],
+    "summary": {
+      "plain": {
+        "python": {
+          "firstTextMs": {
+            "median": 3621.943,
+            "worst": 3740.552,
+            "min": 3564.649
+          },
+          "completedMs": {
+            "median": 3629.813,
+            "worst": 3749.484,
+            "min": 3574.695
+          },
+          "requests": {
+            "median": 1,
+            "worst": 1,
+            "min": 1
+          }
+        },
+        "ts": {
+          "firstTextMs": {
+            "median": 393.545,
+            "worst": 401.319,
+            "min": 377.123
+          },
+          "completedMs": {
+            "median": 652.305,
+            "worst": 774.563,
+            "min": 631.355
+          },
+          "requests": {
+            "median": 1,
+            "worst": 1,
+            "min": 1
+          }
+        }
+      },
+      "clock": {
+        "python": {
+          "firstTextMs": {
+            "median": 3374.401,
+            "worst": 3613.794,
+            "min": 3234.362
+          },
+          "completedMs": {
+            "median": 3381.885,
+            "worst": 3625.734,
+            "min": 3241.991
+          },
+          "requests": {
+            "median": 2,
+            "worst": 2,
+            "min": 2
+          }
+        },
+        "ts": {
+          "firstTextMs": {
+            "median": 714.412,
+            "worst": 4413.423,
+            "min": 699.672
+          },
+          "completedMs": {
+            "median": 726.225,
+            "worst": 4423.674,
+            "min": 707.003
+          },
+          "requests": {
+            "median": 2,
+            "worst": 2,
+            "min": 2
+          }
+        }
+      }
+    }
+  },
+  "rustMcpJob": {
+    "samples": [
+      {
+        "round": 1,
+        "engine": "python",
+        "reapedMs": 3811.2977,
+        "tools": 2
+      },
+      {
+        "round": 1,
+        "engine": "ts",
+        "reapedMs": 789.0618000000001,
+        "tools": 2
+      },
+      {
+        "round": 2,
+        "engine": "python",
+        "reapedMs": 3814.4232,
+        "tools": 2
+      },
+      {
+        "round": 2,
+        "engine": "ts",
+        "reapedMs": 781.3715,
+        "tools": 2
+      },
+      {
+        "round": 3,
+        "engine": "python",
+        "reapedMs": 3469.1784000000002,
+        "tools": 2
+      },
+      {
+        "round": 3,
+        "engine": "ts",
+        "reapedMs": 749.0107,
+        "tools": 2
+      }
+    ],
+    "summary": {
+      "python": {
+        "reapedMs": {
+          "median": 3811.298,
+          "worst": 3814.423,
+          "min": 3469.178
+        },
+        "tools": {
+          "median": 2,
+          "worst": 2,
+          "min": 2
+        }
+      },
+      "ts": {
+        "reapedMs": {
+          "median": 781.371,
+          "worst": 789.062,
+          "min": 749.011
+        },
+        "tools": {
+          "median": 2,
+          "worst": 2,
+          "min": 2
+        }
+      }
+    },
+    "separateFixtureSample": [
+      {
+        "count": 2,
+        "startupMs": 146,
+        "cleanupMs": 5,
+        "remainingConnections": 0,
+        "processes": [
+          {
+            "Id": 21664,
+            "PeakWorkingSet64": 46747648,
+            "PrivateMemorySize64": 22388736,
+            "HandleCount": 176,
+            "ThreadCount": 13
+          },
+          {
+            "Id": 22420,
+            "PeakWorkingSet64": 46759936,
+            "PrivateMemorySize64": 22380544,
+            "HandleCount": 176,
+            "ThreadCount": 13
+          }
+        ]
+      },
+      {
+        "count": 3,
+        "startupMs": 173,
+        "cleanupMs": 5,
+        "remainingConnections": 0,
+        "processes": [
+          {
+            "Id": 3928,
+            "PeakWorkingSet64": 46845952,
+            "PrivateMemorySize64": 22425600,
+            "HandleCount": 176,
+            "ThreadCount": 13
+          },
+          {
+            "Id": 5232,
+            "PeakWorkingSet64": 46772224,
+            "PrivateMemorySize64": 22388736,
+            "HandleCount": 176,
+            "ThreadCount": 13
+          },
+          {
+            "Id": 10824,
+            "PeakWorkingSet64": 46870528,
+            "PrivateMemorySize64": 22454272,
+            "HandleCount": 176,
+            "ThreadCount": 13
+          }
+        ]
+      }
+    ]
+  },
+  "sidecar": {
+    "samples": [
+      {
+        "scenario": "plain",
+        "round": 1,
+        "engine": "python",
+        "sample": {
+          "ready": 2790.7063000000003,
+          "model": 4108.3357,
+          "firstText": 4227.717799999999,
+          "terminal": 4229.2491,
+          "reaped": 4727.0034,
+          "resources": {
+            "sampledHandles": 245,
+            "peakWorkingBytes": 168210432,
+            "pid": 22384,
+            "cpuMs": 4500,
+            "sampledPrivateBytes": 154611712,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "plain",
+        "round": 1,
+        "engine": "ts",
+        "sample": {
+          "ready": 220.8074999999999,
+          "model": 245.32470000000012,
+          "firstText": 267.90200000000004,
+          "terminal": 591.5783000000001,
+          "reaped": 614.9474,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 138387456,
+            "pid": 10168,
+            "cpuMs": 531.25,
+            "sampledPrivateBytes": 123764736,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "plain",
+        "round": 2,
+        "engine": "ts",
+        "sample": {
+          "ready": 242.6817000000001,
+          "model": 268.0453000000007,
+          "firstText": 291.58180000000084,
+          "terminal": 605.3392000000003,
+          "reaped": 628.9774000000007,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 137641984,
+            "pid": 8744,
+            "cpuMs": 546.875,
+            "sampledPrivateBytes": 123244544,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "plain",
+        "round": 2,
+        "engine": "python",
+        "sample": {
+          "ready": 2771.4939000000004,
+          "model": 4245.4535000000005,
+          "firstText": 4297.903600000001,
+          "terminal": 4300.975100000001,
+          "reaped": 4911.3654,
+          "resources": {
+            "sampledHandles": 244,
+            "peakWorkingBytes": 168902656,
+            "pid": 12200,
+            "cpuMs": 4703.125,
+            "sampledPrivateBytes": 155414528,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "plain",
+        "round": 3,
+        "engine": "python",
+        "sample": {
+          "ready": 2442.6327999999994,
+          "model": 3739.3359999999993,
+          "firstText": 3780.4817999999996,
+          "terminal": 3782.1934999999994,
+          "reaped": 4253.848399999999,
+          "resources": {
+            "sampledHandles": 249,
+            "peakWorkingBytes": 168673280,
+            "pid": 16892,
+            "cpuMs": 4078.125,
+            "sampledPrivateBytes": 155426816,
+            "sampledThreads": 12,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "plain",
+        "round": 3,
+        "engine": "ts",
+        "sample": {
+          "ready": 236.96789999999964,
+          "model": 264.14110000000073,
+          "firstText": 287.45939999999973,
+          "terminal": 606.2273999999998,
+          "reaped": 628.455899999999,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 138227712,
+            "pid": 8776,
+            "cpuMs": 625,
+            "sampledPrivateBytes": 123191296,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "clock",
+        "round": 1,
+        "engine": "python",
+        "sample": {
+          "ready": 2731.6031999999996,
+          "model": 4104.3169,
+          "firstText": 4174.278799999998,
+          "terminal": 4175.688899999999,
+          "reaped": 4745.126699999999,
+          "resources": {
+            "sampledHandles": 234,
+            "peakWorkingBytes": 169107456,
+            "pid": 16764,
+            "cpuMs": 4546.875,
+            "sampledPrivateBytes": 155398144,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [
+            2.9861999999993714
+          ],
+          "modelCalls": 2,
+          "toolCalls": 1,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "clock",
+        "round": 1,
+        "engine": "ts",
+        "sample": {
+          "ready": 246.87149999999747,
+          "model": 272.711299999999,
+          "firstText": 645.9947999999968,
+          "terminal": 650.2487999999976,
+          "reaped": 665.5457999999999,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 142966784,
+            "pid": 23536,
+            "cpuMs": 734.375,
+            "sampledPrivateBytes": 170663936,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [
+            11.878700000001118
+          ],
+          "modelCalls": 2,
+          "toolCalls": 1,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "clock",
+        "round": 2,
+        "engine": "ts",
+        "sample": {
+          "ready": 258.1900999999998,
+          "model": 286.0061999999998,
+          "firstText": 642.783199999998,
+          "terminal": 646.6627000000008,
+          "reaped": 663.1326000000008,
+          "resources": {
+            "sampledHandles": 227,
+            "peakWorkingBytes": 142643200,
+            "pid": 23800,
+            "cpuMs": 625,
+            "sampledPrivateBytes": 131444736,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [
+            11.66439999999784
+          ],
+          "modelCalls": 2,
+          "toolCalls": 1,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "clock",
+        "round": 2,
+        "engine": "python",
+        "sample": {
+          "ready": 2546.2796000000017,
+          "model": 3864.8506000000016,
+          "firstText": 4020.8819000000003,
+          "terminal": 4022.1136000000006,
+          "reaped": 4491.261300000002,
+          "resources": {
+            "sampledHandles": 251,
+            "peakWorkingBytes": 168394752,
+            "pid": 11108,
+            "cpuMs": 4328.125,
+            "sampledPrivateBytes": 155123712,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [
+            1.5131000000001222
+          ],
+          "modelCalls": 2,
+          "toolCalls": 1,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "clock",
+        "round": 3,
+        "engine": "python",
+        "sample": {
+          "ready": 2467.131699999998,
+          "model": 3779.0724999999984,
+          "firstText": 3834.2538999999997,
+          "terminal": 3835.737699999998,
+          "reaped": 4288.914399999998,
+          "resources": {
+            "sampledHandles": 250,
+            "peakWorkingBytes": 168398848,
+            "pid": 22752,
+            "cpuMs": 4171.875,
+            "sampledPrivateBytes": 155123712,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [
+            1.1970000000001164
+          ],
+          "modelCalls": 2,
+          "toolCalls": 1,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "clock",
+        "round": 3,
+        "engine": "ts",
+        "sample": {
+          "ready": 237.554500000002,
+          "model": 262.7913000000008,
+          "firstText": 621.6648999999998,
+          "terminal": 625.3234000000011,
+          "reaped": 640.0195000000022,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 138260480,
+            "pid": 22816,
+            "cpuMs": 640.625,
+            "sampledPrivateBytes": 130314240,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [
+            11.750199999998586
+          ],
+          "modelCalls": 2,
+          "toolCalls": 1,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "two-mcp",
+        "round": 1,
+        "engine": "python",
+        "sample": {
+          "ready": 2584.348299999998,
+          "model": 3905.6584999999977,
+          "firstText": 3971.4810999999972,
+          "terminal": 3973.2329000000027,
+          "reaped": 4441.191500000001,
+          "resources": {
+            "sampledHandles": 250,
+            "peakWorkingBytes": 168427520,
+            "pid": 3148,
+            "cpuMs": 4343.75,
+            "sampledPrivateBytes": 155242496,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [
+            0.5885999999954947,
+            0.4881999999997788
+          ],
+          "modelCalls": 2,
+          "toolCalls": 2,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "two-mcp",
+        "round": 1,
+        "engine": "ts",
+        "sample": {
+          "ready": 231.44249999999738,
+          "model": 257.1327999999994,
+          "firstText": 598.7785000000003,
+          "terminal": 602.6189000000013,
+          "reaped": 618.3323000000019,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 138874880,
+            "pid": 27208,
+            "cpuMs": 578.125,
+            "sampledPrivateBytes": 169570304,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [
+            8.774300000004587,
+            1.2516000000032363
+          ],
+          "modelCalls": 2,
+          "toolCalls": 2,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "two-mcp",
+        "round": 2,
+        "engine": "ts",
+        "sample": {
+          "ready": 220.2262999999948,
+          "model": 248.98369999999704,
+          "firstText": 610.4919000000009,
+          "terminal": 614.0199999999968,
+          "reaped": 627.8771999999954,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 137752576,
+            "pid": 10168,
+            "cpuMs": 453.125,
+            "sampledPrivateBytes": 168386560,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [
+            7.818200000001525,
+            1.2369000000035157
+          ],
+          "modelCalls": 2,
+          "toolCalls": 2,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "two-mcp",
+        "round": 2,
+        "engine": "python",
+        "sample": {
+          "ready": 2664.3020000000033,
+          "model": 3924.0420000000013,
+          "firstText": 3978.3185999999987,
+          "terminal": 3979.5820999999996,
+          "reaped": 4454.679300000003,
+          "resources": {
+            "sampledHandles": 250,
+            "peakWorkingBytes": 168787968,
+            "pid": 2440,
+            "cpuMs": 4328.125,
+            "sampledPrivateBytes": 154955776,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [
+            0.5945999999967171,
+            0.4867000000012922
+          ],
+          "modelCalls": 2,
+          "toolCalls": 2,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "two-mcp",
+        "round": 3,
+        "engine": "python",
+        "sample": {
+          "ready": 2397.2049999999945,
+          "model": 3662.6078999999954,
+          "firstText": 3718.5715999999957,
+          "terminal": 3719.7267999999967,
+          "reaped": 4191.426499999994,
+          "resources": {
+            "sampledHandles": 255,
+            "peakWorkingBytes": 168517632,
+            "pid": 28348,
+            "cpuMs": 4046.875,
+            "sampledPrivateBytes": 154763264,
+            "sampledThreads": 12,
+            "exited": true
+          },
+          "toolMs": [
+            0.6415999999953783,
+            0.4706999999980326
+          ],
+          "modelCalls": 2,
+          "toolCalls": 2,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "two-mcp",
+        "round": 3,
+        "engine": "ts",
+        "sample": {
+          "ready": 224.89839999999822,
+          "model": 250.01490000000194,
+          "firstText": 632.6521999999968,
+          "terminal": 636.6731,
+          "reaped": 650.3088999999964,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 138444800,
+            "pid": 17004,
+            "cpuMs": 484.375,
+            "sampledPrivateBytes": 170278912,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [
+            20.381600000000617,
+            1.1924999999973807
+          ],
+          "modelCalls": 2,
+          "toolCalls": 2,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "large-result",
+        "round": 1,
+        "engine": "python",
+        "sample": {
+          "ready": 2417.445599999999,
+          "model": 3714.2949999999983,
+          "firstText": 3872.7644,
+          "terminal": 3874.1589999999997,
+          "reaped": 4329.406800000004,
+          "resources": {
+            "sampledHandles": 250,
+            "peakWorkingBytes": 169201664,
+            "pid": 7532,
+            "cpuMs": 4125,
+            "sampledPrivateBytes": 155340800,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [
+            1.6662999999971362
+          ],
+          "modelCalls": 2,
+          "toolCalls": 1,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "large-result",
+        "round": 1,
+        "engine": "ts",
+        "sample": {
+          "ready": 228.67919999999867,
+          "model": 253.84449999999924,
+          "firstText": 614.1224999999977,
+          "terminal": 617.746699999996,
+          "reaped": 633.0884000000005,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 137383936,
+            "pid": 23148,
+            "cpuMs": 500,
+            "sampledPrivateBytes": 130838528,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [
+            10.78030000000581
+          ],
+          "modelCalls": 2,
+          "toolCalls": 1,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "large-result",
+        "round": 2,
+        "engine": "ts",
+        "sample": {
+          "ready": 290.8637999999992,
+          "model": 323.38529999999446,
+          "firstText": 635.2204999999958,
+          "terminal": 639.0997999999963,
+          "reaped": 653.4285999999993,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 138133504,
+            "pid": 16764,
+            "cpuMs": 593.75,
+            "sampledPrivateBytes": 169426944,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [
+            8.28229999999894
+          ],
+          "modelCalls": 2,
+          "toolCalls": 1,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "large-result",
+        "round": 2,
+        "engine": "python",
+        "sample": {
+          "ready": 2455.9012999999977,
+          "model": 3744.5489000000016,
+          "firstText": 3803.6370000000024,
+          "terminal": 3804.8611999999994,
+          "reaped": 4281.566500000001,
+          "resources": {
+            "sampledHandles": 242,
+            "peakWorkingBytes": 169156608,
+            "pid": 23536,
+            "cpuMs": 4171.875,
+            "sampledPrivateBytes": 155402240,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [
+            2.1203000000023167
+          ],
+          "modelCalls": 2,
+          "toolCalls": 1,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "large-result",
+        "round": 3,
+        "engine": "python",
+        "sample": {
+          "ready": 2456.3398000000016,
+          "model": 3781.7837999999974,
+          "firstText": 3841.0359000000026,
+          "terminal": 3843.0786000000007,
+          "reaped": 4683.582399999999,
+          "resources": {
+            "sampledHandles": 245,
+            "peakWorkingBytes": 168529920,
+            "pid": 10624,
+            "cpuMs": 4578.125,
+            "sampledPrivateBytes": 154726400,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [
+            2.403099999995902
+          ],
+          "modelCalls": 2,
+          "toolCalls": 1,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "large-result",
+        "round": 3,
+        "engine": "ts",
+        "sample": {
+          "ready": 281.92199999999866,
+          "model": 308.3614000000016,
+          "firstText": 647.9588999999978,
+          "terminal": 651.7123999999967,
+          "reaped": 666.8649000000005,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 138010624,
+            "pid": 13460,
+            "cpuMs": 593.75,
+            "sampledPrivateBytes": 130052096,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [
+            22.8237999999983
+          ],
+          "modelCalls": 2,
+          "toolCalls": 1,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "concurrent-pair",
+        "round": 1,
+        "engine": "python",
+        "sample": {
+          "ready": 2635.044299999994,
+          "model": 4298.7634000000035,
+          "firstText": 4347.979499999994,
+          "terminal": 4349.843000000001,
+          "reaped": 4954.610599999993,
+          "resources": {
+            "sampledHandles": 250,
+            "peakWorkingBytes": 168685568,
+            "pid": 16760,
+            "cpuMs": 4843.75,
+            "sampledPrivateBytes": 155361280,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "concurrent-pair",
+        "round": 1,
+        "engine": "python",
+        "sample": {
+          "ready": 2620.163999999997,
+          "model": 4285.3102,
+          "firstText": 4341.785299999996,
+          "terminal": 4343.5827999999965,
+          "reaped": 4950.229100000004,
+          "resources": {
+            "sampledHandles": 252,
+            "peakWorkingBytes": 168312832,
+            "pid": 28208,
+            "cpuMs": 4765.625,
+            "sampledPrivateBytes": 155152384,
+            "sampledThreads": 12,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "concurrent-pair",
+        "round": 1,
+        "engine": "ts",
+        "sample": {
+          "ready": 256.31879999999364,
+          "model": 283.6478999999963,
+          "firstText": 309.7225999999937,
+          "terminal": 619.4347999999882,
+          "reaped": 642.7702999999892,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 138727424,
+            "pid": 25032,
+            "cpuMs": 531.25,
+            "sampledPrivateBytes": 122916864,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "concurrent-pair",
+        "round": 1,
+        "engine": "ts",
+        "sample": {
+          "ready": 236.41289999999572,
+          "model": 262.31479999999283,
+          "firstText": 286.53399999999965,
+          "terminal": 813.7609999999986,
+          "reaped": 835.9626999999891,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 138571776,
+            "pid": 13432,
+            "cpuMs": 703.125,
+            "sampledPrivateBytes": 169619456,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "concurrent-pair",
+        "round": 2,
+        "engine": "ts",
+        "sample": {
+          "ready": 258.57180000000517,
+          "model": 286.78489999999874,
+          "firstText": 313.54730000000563,
+          "terminal": 611.0002000000095,
+          "reaped": 640.145199999999,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 138686464,
+            "pid": 15536,
+            "cpuMs": 500,
+            "sampledPrivateBytes": 128671744,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "concurrent-pair",
+        "round": 2,
+        "engine": "ts",
+        "sample": {
+          "ready": 242.6177999999927,
+          "model": 269.0570999999909,
+          "firstText": 303.54409999999916,
+          "terminal": 600.001099999994,
+          "reaped": 623.4003999999986,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 134610944,
+            "pid": 25620,
+            "cpuMs": 515.625,
+            "sampledPrivateBytes": 129515520,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "concurrent-pair",
+        "round": 2,
+        "engine": "python",
+        "sample": {
+          "ready": 2673.5172999999922,
+          "model": 4388.755899999989,
+          "firstText": 4549.225599999991,
+          "terminal": 4550.8462,
+          "reaped": 5127.047399999996,
+          "resources": {
+            "sampledHandles": 249,
+            "peakWorkingBytes": 168587264,
+            "pid": 13072,
+            "cpuMs": 4921.875,
+            "sampledPrivateBytes": 154943488,
+            "sampledThreads": 12,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "concurrent-pair",
+        "round": 2,
+        "engine": "python",
+        "sample": {
+          "ready": 2644.5696999999927,
+          "model": 4344.29329999999,
+          "firstText": 4504.65389999999,
+          "terminal": 4506.239699999991,
+          "reaped": 5084.7552,
+          "resources": {
+            "sampledHandles": 248,
+            "peakWorkingBytes": 168898560,
+            "pid": 11164,
+            "cpuMs": 4859.375,
+            "sampledPrivateBytes": 155414528,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "concurrent-pair",
+        "round": 3,
+        "engine": "python",
+        "sample": {
+          "ready": 2645.880799999999,
+          "model": 4404.799100000004,
+          "firstText": 4469.803799999994,
+          "terminal": 4471.516399999993,
+          "reaped": 5023.909199999995,
+          "resources": {
+            "sampledHandles": 255,
+            "peakWorkingBytes": 168140800,
+            "pid": 23068,
+            "cpuMs": 4875,
+            "sampledPrivateBytes": 154951680,
+            "sampledThreads": 12,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "concurrent-pair",
+        "round": 3,
+        "engine": "python",
+        "sample": {
+          "ready": 2591.905999999988,
+          "model": 4332.843399999998,
+          "firstText": 4383.441399999996,
+          "terminal": 4387.810999999987,
+          "reaped": 4960.718399999998,
+          "resources": {
+            "sampledHandles": 250,
+            "peakWorkingBytes": 168304640,
+            "pid": 7392,
+            "cpuMs": 4875,
+            "sampledPrivateBytes": 154959872,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "concurrent-pair",
+        "round": 3,
+        "engine": "ts",
+        "sample": {
+          "ready": 259.12309999999707,
+          "model": 286.6212000000087,
+          "firstText": 312.0084000000061,
+          "terminal": 609.499800000005,
+          "reaped": 633.2636000000057,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 138219520,
+            "pid": 26840,
+            "cpuMs": 562.5,
+            "sampledPrivateBytes": 131342336,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "concurrent-pair",
+        "round": 3,
+        "engine": "ts",
+        "sample": {
+          "ready": 244.53569999999308,
+          "model": 271.2740999999951,
+          "firstText": 303.3957999999984,
+          "terminal": 589.0160000000033,
+          "reaped": 611.3701000000001,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 133578752,
+            "pid": 16764,
+            "cpuMs": 515.625,
+            "sampledPrivateBytes": 130772992,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 0,
+          "inputTokens": 12,
+          "outputTokens": 3,
+          "replyBytes": 19
+        }
+      },
+      {
+        "scenario": "cancel-paused",
+        "round": 1,
+        "engine": "python",
+        "sample": {
+          "ready": 2614.126000000004,
+          "reaped": 4353.041600000011,
+          "resources": {
+            "sampledHandles": 237,
+            "peakWorkingBytes": 167723008,
+            "pid": 27372,
+            "cpuMs": 4234.375,
+            "sampledPrivateBytes": 154824704,
+            "sampledThreads": 10,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "replyBytes": 0,
+          "cancelToExitMs": 454.26170000000275
+        }
+      },
+      {
+        "scenario": "cancel-paused",
+        "round": 1,
+        "engine": "ts",
+        "sample": {
+          "ready": 238.74619999999413,
+          "reaped": 281.58430000000226,
+          "resources": {
+            "sampledHandles": 164,
+            "peakWorkingBytes": 76558336,
+            "pid": 21664,
+            "cpuMs": 296.875,
+            "sampledPrivateBytes": 61325312,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "replyBytes": 0,
+          "cancelToExitMs": 16.90549999999348
+        }
+      },
+      {
+        "scenario": "cancel-paused",
+        "round": 2,
+        "engine": "ts",
+        "sample": {
+          "ready": 221.12309999999707,
+          "reaped": 271.00130000000354,
+          "resources": {
+            "sampledHandles": 164,
+            "peakWorkingBytes": 84799488,
+            "pid": 5356,
+            "cpuMs": 250,
+            "sampledPrivateBytes": 59830272,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "replyBytes": 0,
+          "cancelToExitMs": 25.009700000009616
+        }
+      },
+      {
+        "scenario": "cancel-paused",
+        "round": 2,
+        "engine": "python",
+        "sample": {
+          "ready": 2424.4569000000047,
+          "reaped": 4138.908100000001,
+          "resources": {
+            "sampledHandles": 242,
+            "peakWorkingBytes": 167845888,
+            "pid": 9680,
+            "cpuMs": 4046.875,
+            "sampledPrivateBytes": 154550272,
+            "sampledThreads": 9,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "replyBytes": 0,
+          "cancelToExitMs": 445.68709999999555
+        }
+      },
+      {
+        "scenario": "cancel-paused",
+        "round": 3,
+        "engine": "python",
+        "sample": {
+          "ready": 2430.6038000000117,
+          "reaped": 4171.786500000002,
+          "resources": {
+            "sampledHandles": 238,
+            "peakWorkingBytes": 167923712,
+            "pid": 22712,
+            "cpuMs": 4093.75,
+            "sampledPrivateBytes": 155062272,
+            "sampledThreads": 9,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "replyBytes": 0,
+          "cancelToExitMs": 468.07189999999537
+        }
+      },
+      {
+        "scenario": "cancel-paused",
+        "round": 3,
+        "engine": "ts",
+        "sample": {
+          "ready": 234.2740000000049,
+          "reaped": 277.63159999999334,
+          "resources": {
+            "sampledHandles": 164,
+            "peakWorkingBytes": 82649088,
+            "pid": 8768,
+            "cpuMs": 296.875,
+            "sampledPrivateBytes": 60620800,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 0,
+          "toolCalls": 0,
+          "replyBytes": 0,
+          "cancelToExitMs": 17.44989999999234
+        }
+      },
+      {
+        "scenario": "cancel-pending",
+        "round": 1,
+        "engine": "python",
+        "sample": {
+          "ready": 2529.2165999999997,
+          "model": 3950.386699999988,
+          "reaped": 4897.463799999998,
+          "resources": {
+            "sampledHandles": 240,
+            "peakWorkingBytes": 168529920,
+            "pid": 7360,
+            "cpuMs": 4687.5,
+            "sampledPrivateBytes": 154755072,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 1,
+          "replyBytes": 0,
+          "cancelToExitMs": 771.2388999999966
+        }
+      },
+      {
+        "scenario": "cancel-pending",
+        "round": 1,
+        "engine": "ts",
+        "sample": {
+          "ready": 234.2268999999942,
+          "model": 259.20849999999336,
+          "reaped": 651.7929999999906,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 138461184,
+            "pid": 6348,
+            "cpuMs": 500,
+            "sampledPrivateBytes": 145125376,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 1,
+          "replyBytes": 0,
+          "cancelToExitMs": 20.430300000007264
+        }
+      },
+      {
+        "scenario": "cancel-pending",
+        "round": 2,
+        "engine": "ts",
+        "sample": {
+          "ready": 216.95270000000892,
+          "model": 243.0743000000075,
+          "reaped": 672.9746000000014,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 136392704,
+            "pid": 19056,
+            "cpuMs": 484.375,
+            "sampledPrivateBytes": 130154496,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 1,
+          "replyBytes": 0,
+          "cancelToExitMs": 21.19100000000617
+        }
+      },
+      {
+        "scenario": "cancel-pending",
+        "round": 2,
+        "engine": "python",
+        "sample": {
+          "ready": 2661.0090000000055,
+          "model": 3928.4781000000075,
+          "reaped": 4457.568599999999,
+          "resources": {
+            "sampledHandles": 247,
+            "peakWorkingBytes": 168644608,
+            "pid": 11716,
+            "cpuMs": 4375,
+            "sampledPrivateBytes": 155205632,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 1,
+          "replyBytes": 0,
+          "cancelToExitMs": 484.63099999999395
+        }
+      },
+      {
+        "scenario": "cancel-pending",
+        "round": 3,
+        "engine": "python",
+        "sample": {
+          "ready": 2399.012400000007,
+          "model": 3672.8944000000047,
+          "reaped": 4195.139999999999,
+          "resources": {
+            "sampledHandles": 249,
+            "peakWorkingBytes": 168513536,
+            "pid": 27860,
+            "cpuMs": 4062.5,
+            "sampledPrivateBytes": 154861568,
+            "sampledThreads": 11,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 1,
+          "replyBytes": 0,
+          "cancelToExitMs": 475.6947000000073
+        }
+      },
+      {
+        "scenario": "cancel-pending",
+        "round": 3,
+        "engine": "ts",
+        "sample": {
+          "ready": 238.49950000000536,
+          "model": 264.5043000000005,
+          "reaped": 650.5249999999942,
+          "resources": {
+            "sampledHandles": 226,
+            "peakWorkingBytes": 137789440,
+            "pid": 24788,
+            "cpuMs": 625,
+            "sampledPrivateBytes": 131162112,
+            "sampledThreads": 13,
+            "exited": true
+          },
+          "toolMs": [],
+          "modelCalls": 1,
+          "toolCalls": 1,
+          "replyBytes": 0,
+          "cancelToExitMs": 23.202599999989616
+        }
+      }
+    ],
+    "summary": {
+      "plain": {
+        "python": {
+          "ready": {
+            "median": 2771.494,
+            "worst": 2790.706,
+            "min": 2442.633
+          },
+          "model": {
+            "median": 4108.336,
+            "worst": 4245.454,
+            "min": 3739.336
+          },
+          "firstText": {
+            "median": 4227.718,
+            "worst": 4297.904,
+            "min": 3780.482
+          },
+          "terminal": {
+            "median": 4229.249,
+            "worst": 4300.975,
+            "min": 3782.193
+          },
+          "reaped": {
+            "median": 4727.003,
+            "worst": 4911.365,
+            "min": 4253.848
+          },
+          "modelCalls": {
+            "median": 1,
+            "worst": 1,
+            "min": 1
+          },
+          "toolCalls": {
+            "median": 0,
+            "worst": 0,
+            "min": 0
+          },
+          "inputTokens": {
+            "median": 12,
+            "worst": 12,
+            "min": 12
+          },
+          "outputTokens": {
+            "median": 3,
+            "worst": 3,
+            "min": 3
+          },
+          "replyBytes": {
+            "median": 19,
+            "worst": 19,
+            "min": 19
+          },
+          "resources": {
+            "sampledHandles": {
+              "median": 245,
+              "worst": 249,
+              "min": 244
+            },
+            "peakWorkingBytes": {
+              "median": 168673280,
+              "worst": 168902656,
+              "min": 168210432
+            },
+            "cpuMs": {
+              "median": 4500,
+              "worst": 4703.125,
+              "min": 4078.125
+            },
+            "sampledPrivateBytes": {
+              "median": 155414528,
+              "worst": 155426816,
+              "min": 154611712
+            },
+            "sampledThreads": {
+              "median": 11,
+              "worst": 12,
+              "min": 11
+            }
+          }
+        },
+        "ts": {
+          "ready": {
+            "median": 236.968,
+            "worst": 242.682,
+            "min": 220.807
+          },
+          "model": {
+            "median": 264.141,
+            "worst": 268.045,
+            "min": 245.325
+          },
+          "firstText": {
+            "median": 287.459,
+            "worst": 291.582,
+            "min": 267.902
+          },
+          "terminal": {
+            "median": 605.339,
+            "worst": 606.227,
+            "min": 591.578
+          },
+          "reaped": {
+            "median": 628.456,
+            "worst": 628.977,
+            "min": 614.947
+          },
+          "modelCalls": {
+            "median": 1,
+            "worst": 1,
+            "min": 1
+          },
+          "toolCalls": {
+            "median": 0,
+            "worst": 0,
+            "min": 0
+          },
+          "inputTokens": {
+            "median": 12,
+            "worst": 12,
+            "min": 12
+          },
+          "outputTokens": {
+            "median": 3,
+            "worst": 3,
+            "min": 3
+          },
+          "replyBytes": {
+            "median": 19,
+            "worst": 19,
+            "min": 19
+          },
+          "resources": {
+            "sampledHandles": {
+              "median": 226,
+              "worst": 226,
+              "min": 226
+            },
+            "peakWorkingBytes": {
+              "median": 138227712,
+              "worst": 138387456,
+              "min": 137641984
+            },
+            "cpuMs": {
+              "median": 546.875,
+              "worst": 625,
+              "min": 531.25
+            },
+            "sampledPrivateBytes": {
+              "median": 123244544,
+              "worst": 123764736,
+              "min": 123191296
+            },
+            "sampledThreads": {
+              "median": 13,
+              "worst": 13,
+              "min": 13
+            }
+          }
+        }
+      },
+      "clock": {
+        "python": {
+          "ready": {
+            "median": 2546.28,
+            "worst": 2731.603,
+            "min": 2467.132
+          },
+          "model": {
+            "median": 3864.851,
+            "worst": 4104.317,
+            "min": 3779.072
+          },
+          "firstText": {
+            "median": 4020.882,
+            "worst": 4174.279,
+            "min": 3834.254
+          },
+          "terminal": {
+            "median": 4022.114,
+            "worst": 4175.689,
+            "min": 3835.738
+          },
+          "reaped": {
+            "median": 4491.261,
+            "worst": 4745.127,
+            "min": 4288.914
+          },
+          "modelCalls": {
+            "median": 2,
+            "worst": 2,
+            "min": 2
+          },
+          "toolCalls": {
+            "median": 1,
+            "worst": 1,
+            "min": 1
+          },
+          "inputTokens": {
+            "median": 12,
+            "worst": 12,
+            "min": 12
+          },
+          "outputTokens": {
+            "median": 3,
+            "worst": 3,
+            "min": 3
+          },
+          "replyBytes": {
+            "median": 19,
+            "worst": 19,
+            "min": 19
+          },
+          "resources": {
+            "sampledHandles": {
+              "median": 250,
+              "worst": 251,
+              "min": 234
+            },
+            "peakWorkingBytes": {
+              "median": 168398848,
+              "worst": 169107456,
+              "min": 168394752
+            },
+            "cpuMs": {
+              "median": 4328.125,
+              "worst": 4546.875,
+              "min": 4171.875
+            },
+            "sampledPrivateBytes": {
+              "median": 155123712,
+              "worst": 155398144,
+              "min": 155123712
+            },
+            "sampledThreads": {
+              "median": 11,
+              "worst": 11,
+              "min": 11
+            }
+          },
+          "singleToolMs": {
+            "median": 1.513,
+            "worst": 2.986,
+            "min": 1.197
+          }
+        },
+        "ts": {
+          "ready": {
+            "median": 246.871,
+            "worst": 258.19,
+            "min": 237.555
+          },
+          "model": {
+            "median": 272.711,
+            "worst": 286.006,
+            "min": 262.791
+          },
+          "firstText": {
+            "median": 642.783,
+            "worst": 645.995,
+            "min": 621.665
+          },
+          "terminal": {
+            "median": 646.663,
+            "worst": 650.249,
+            "min": 625.323
+          },
+          "reaped": {
+            "median": 663.133,
+            "worst": 665.546,
+            "min": 640.02
+          },
+          "modelCalls": {
+            "median": 2,
+            "worst": 2,
+            "min": 2
+          },
+          "toolCalls": {
+            "median": 1,
+            "worst": 1,
+            "min": 1
+          },
+          "inputTokens": {
+            "median": 12,
+            "worst": 12,
+            "min": 12
+          },
+          "outputTokens": {
+            "median": 3,
+            "worst": 3,
+            "min": 3
+          },
+          "replyBytes": {
+            "median": 19,
+            "worst": 19,
+            "min": 19
+          },
+          "resources": {
+            "sampledHandles": {
+              "median": 226,
+              "worst": 227,
+              "min": 226
+            },
+            "peakWorkingBytes": {
+              "median": 142643200,
+              "worst": 142966784,
+              "min": 138260480
+            },
+            "cpuMs": {
+              "median": 640.625,
+              "worst": 734.375,
+              "min": 625
+            },
+            "sampledPrivateBytes": {
+              "median": 131444736,
+              "worst": 170663936,
+              "min": 130314240
+            },
+            "sampledThreads": {
+              "median": 13,
+              "worst": 13,
+              "min": 13
+            }
+          },
+          "singleToolMs": {
+            "median": 11.75,
+            "worst": 11.879,
+            "min": 11.664
+          }
+        }
+      },
+      "two-mcp": {
+        "python": {
+          "ready": {
+            "median": 2584.348,
+            "worst": 2664.302,
+            "min": 2397.205
+          },
+          "model": {
+            "median": 3905.658,
+            "worst": 3924.042,
+            "min": 3662.608
+          },
+          "firstText": {
+            "median": 3971.481,
+            "worst": 3978.319,
+            "min": 3718.572
+          },
+          "terminal": {
+            "median": 3973.233,
+            "worst": 3979.582,
+            "min": 3719.727
+          },
+          "reaped": {
+            "median": 4441.192,
+            "worst": 4454.679,
+            "min": 4191.426
+          },
+          "modelCalls": {
+            "median": 2,
+            "worst": 2,
+            "min": 2
+          },
+          "toolCalls": {
+            "median": 2,
+            "worst": 2,
+            "min": 2
+          },
+          "inputTokens": {
+            "median": 12,
+            "worst": 12,
+            "min": 12
+          },
+          "outputTokens": {
+            "median": 3,
+            "worst": 3,
+            "min": 3
+          },
+          "replyBytes": {
+            "median": 19,
+            "worst": 19,
+            "min": 19
+          },
+          "resources": {
+            "sampledHandles": {
+              "median": 250,
+              "worst": 255,
+              "min": 250
+            },
+            "peakWorkingBytes": {
+              "median": 168517632,
+              "worst": 168787968,
+              "min": 168427520
+            },
+            "cpuMs": {
+              "median": 4328.125,
+              "worst": 4343.75,
+              "min": 4046.875
+            },
+            "sampledPrivateBytes": {
+              "median": 154955776,
+              "worst": 155242496,
+              "min": 154763264
+            },
+            "sampledThreads": {
+              "median": 11,
+              "worst": 12,
+              "min": 11
+            }
+          },
+          "singleToolMs": {
+            "median": 0.538,
+            "worst": 0.642,
+            "min": 0.471
+          }
+        },
+        "ts": {
+          "ready": {
+            "median": 224.898,
+            "worst": 231.442,
+            "min": 220.226
+          },
+          "model": {
+            "median": 250.015,
+            "worst": 257.133,
+            "min": 248.984
+          },
+          "firstText": {
+            "median": 610.492,
+            "worst": 632.652,
+            "min": 598.779
+          },
+          "terminal": {
+            "median": 614.02,
+            "worst": 636.673,
+            "min": 602.619
+          },
+          "reaped": {
+            "median": 627.877,
+            "worst": 650.309,
+            "min": 618.332
+          },
+          "modelCalls": {
+            "median": 2,
+            "worst": 2,
+            "min": 2
+          },
+          "toolCalls": {
+            "median": 2,
+            "worst": 2,
+            "min": 2
+          },
+          "inputTokens": {
+            "median": 12,
+            "worst": 12,
+            "min": 12
+          },
+          "outputTokens": {
+            "median": 3,
+            "worst": 3,
+            "min": 3
+          },
+          "replyBytes": {
+            "median": 19,
+            "worst": 19,
+            "min": 19
+          },
+          "resources": {
+            "sampledHandles": {
+              "median": 226,
+              "worst": 226,
+              "min": 226
+            },
+            "peakWorkingBytes": {
+              "median": 138444800,
+              "worst": 138874880,
+              "min": 137752576
+            },
+            "cpuMs": {
+              "median": 484.375,
+              "worst": 578.125,
+              "min": 453.125
+            },
+            "sampledPrivateBytes": {
+              "median": 169570304,
+              "worst": 170278912,
+              "min": 168386560
+            },
+            "sampledThreads": {
+              "median": 13,
+              "worst": 13,
+              "min": 13
+            }
+          },
+          "singleToolMs": {
+            "median": 4.535,
+            "worst": 20.382,
+            "min": 1.192
+          }
+        }
+      },
+      "large-result": {
+        "python": {
+          "ready": {
+            "median": 2455.901,
+            "worst": 2456.34,
+            "min": 2417.446
+          },
+          "model": {
+            "median": 3744.549,
+            "worst": 3781.784,
+            "min": 3714.295
+          },
+          "firstText": {
+            "median": 3841.036,
+            "worst": 3872.764,
+            "min": 3803.637
+          },
+          "terminal": {
+            "median": 3843.079,
+            "worst": 3874.159,
+            "min": 3804.861
+          },
+          "reaped": {
+            "median": 4329.407,
+            "worst": 4683.582,
+            "min": 4281.567
+          },
+          "modelCalls": {
+            "median": 2,
+            "worst": 2,
+            "min": 2
+          },
+          "toolCalls": {
+            "median": 1,
+            "worst": 1,
+            "min": 1
+          },
+          "inputTokens": {
+            "median": 12,
+            "worst": 12,
+            "min": 12
+          },
+          "outputTokens": {
+            "median": 3,
+            "worst": 3,
+            "min": 3
+          },
+          "replyBytes": {
+            "median": 19,
+            "worst": 19,
+            "min": 19
+          },
+          "resources": {
+            "sampledHandles": {
+              "median": 245,
+              "worst": 250,
+              "min": 242
+            },
+            "peakWorkingBytes": {
+              "median": 169156608,
+              "worst": 169201664,
+              "min": 168529920
+            },
+            "cpuMs": {
+              "median": 4171.875,
+              "worst": 4578.125,
+              "min": 4125
+            },
+            "sampledPrivateBytes": {
+              "median": 155340800,
+              "worst": 155402240,
+              "min": 154726400
+            },
+            "sampledThreads": {
+              "median": 11,
+              "worst": 11,
+              "min": 11
+            }
+          },
+          "singleToolMs": {
+            "median": 2.12,
+            "worst": 2.403,
+            "min": 1.666
+          }
+        },
+        "ts": {
+          "ready": {
+            "median": 281.922,
+            "worst": 290.864,
+            "min": 228.679
+          },
+          "model": {
+            "median": 308.361,
+            "worst": 323.385,
+            "min": 253.844
+          },
+          "firstText": {
+            "median": 635.22,
+            "worst": 647.959,
+            "min": 614.122
+          },
+          "terminal": {
+            "median": 639.1,
+            "worst": 651.712,
+            "min": 617.747
+          },
+          "reaped": {
+            "median": 653.429,
+            "worst": 666.865,
+            "min": 633.088
+          },
+          "modelCalls": {
+            "median": 2,
+            "worst": 2,
+            "min": 2
+          },
+          "toolCalls": {
+            "median": 1,
+            "worst": 1,
+            "min": 1
+          },
+          "inputTokens": {
+            "median": 12,
+            "worst": 12,
+            "min": 12
+          },
+          "outputTokens": {
+            "median": 3,
+            "worst": 3,
+            "min": 3
+          },
+          "replyBytes": {
+            "median": 19,
+            "worst": 19,
+            "min": 19
+          },
+          "resources": {
+            "sampledHandles": {
+              "median": 226,
+              "worst": 226,
+              "min": 226
+            },
+            "peakWorkingBytes": {
+              "median": 138010624,
+              "worst": 138133504,
+              "min": 137383936
+            },
+            "cpuMs": {
+              "median": 593.75,
+              "worst": 593.75,
+              "min": 500
+            },
+            "sampledPrivateBytes": {
+              "median": 130838528,
+              "worst": 169426944,
+              "min": 130052096
+            },
+            "sampledThreads": {
+              "median": 13,
+              "worst": 13,
+              "min": 13
+            }
+          },
+          "singleToolMs": {
+            "median": 10.78,
+            "worst": 22.824,
+            "min": 8.282
+          }
+        }
+      },
+      "concurrent-pair": {
+        "python": {
+          "ready": {
+            "median": 2639.807,
+            "worst": 2673.517,
+            "min": 2591.906
+          },
+          "model": {
+            "median": 4338.568,
+            "worst": 4404.799,
+            "min": 4285.31
+          },
+          "firstText": {
+            "median": 4426.623,
+            "worst": 4549.226,
+            "min": 4341.785
+          },
+          "terminal": {
+            "median": 4429.664,
+            "worst": 4550.846,
+            "min": 4343.583
+          },
+          "reaped": {
+            "median": 4992.314,
+            "worst": 5127.047,
+            "min": 4950.229
+          },
+          "modelCalls": {
+            "median": 1.0,
+            "worst": 1,
+            "min": 1
+          },
+          "toolCalls": {
+            "median": 0.0,
+            "worst": 0,
+            "min": 0
+          },
+          "inputTokens": {
+            "median": 12.0,
+            "worst": 12,
+            "min": 12
+          },
+          "outputTokens": {
+            "median": 3.0,
+            "worst": 3,
+            "min": 3
+          },
+          "replyBytes": {
+            "median": 19.0,
+            "worst": 19,
+            "min": 19
+          },
+          "resources": {
+            "sampledHandles": {
+              "median": 250.0,
+              "worst": 255,
+              "min": 248
+            },
+            "peakWorkingBytes": {
+              "median": 168450048.0,
+              "worst": 168898560,
+              "min": 168140800
+            },
+            "cpuMs": {
+              "median": 4867.188,
+              "worst": 4921.875,
+              "min": 4765.625
+            },
+            "sampledPrivateBytes": {
+              "median": 155056128.0,
+              "worst": 155414528,
+              "min": 154943488
+            },
+            "sampledThreads": {
+              "median": 11.5,
+              "worst": 12,
+              "min": 11
+            }
+          },
+          "slowerOfPair_firstText": {
+            "median": 4469.804,
+            "worst": 4549.226,
+            "min": 4347.979
+          },
+          "slowerOfPair_terminal": {
+            "median": 4471.516,
+            "worst": 4550.846,
+            "min": 4349.843
+          },
+          "slowerOfPair_reaped": {
+            "median": 5023.909,
+            "worst": 5127.047,
+            "min": 4954.611
+          }
+        },
+        "ts": {
+          "ready": {
+            "median": 250.427,
+            "worst": 259.123,
+            "min": 236.413
+          },
+          "model": {
+            "median": 277.461,
+            "worst": 286.785,
+            "min": 262.315
+          },
+          "firstText": {
+            "median": 306.633,
+            "worst": 313.547,
+            "min": 286.534
+          },
+          "terminal": {
+            "median": 610.25,
+            "worst": 813.761,
+            "min": 589.016
+          },
+          "reaped": {
+            "median": 636.704,
+            "worst": 835.963,
+            "min": 611.37
+          },
+          "modelCalls": {
+            "median": 1.0,
+            "worst": 1,
+            "min": 1
+          },
+          "toolCalls": {
+            "median": 0.0,
+            "worst": 0,
+            "min": 0
+          },
+          "inputTokens": {
+            "median": 12.0,
+            "worst": 12,
+            "min": 12
+          },
+          "outputTokens": {
+            "median": 3.0,
+            "worst": 3,
+            "min": 3
+          },
+          "replyBytes": {
+            "median": 19.0,
+            "worst": 19,
+            "min": 19
+          },
+          "resources": {
+            "sampledHandles": {
+              "median": 226.0,
+              "worst": 226,
+              "min": 226
+            },
+            "peakWorkingBytes": {
+              "median": 138395648.0,
+              "worst": 138727424,
+              "min": 133578752
+            },
+            "cpuMs": {
+              "median": 523.438,
+              "worst": 703.125,
+              "min": 500
+            },
+            "sampledPrivateBytes": {
+              "median": 130144256.0,
+              "worst": 169619456,
+              "min": 122916864
+            },
+            "sampledThreads": {
+              "median": 13.0,
+              "worst": 13,
+              "min": 13
+            }
+          },
+          "slowerOfPair_firstText": {
+            "median": 312.008,
+            "worst": 313.547,
+            "min": 309.723
+          },
+          "slowerOfPair_terminal": {
+            "median": 611.0,
+            "worst": 813.761,
+            "min": 609.5
+          },
+          "slowerOfPair_reaped": {
+            "median": 640.145,
+            "worst": 835.963,
+            "min": 633.264
+          }
+        }
+      },
+      "cancel-paused": {
+        "python": {
+          "ready": {
+            "median": 2430.604,
+            "worst": 2614.126,
+            "min": 2424.457
+          },
+          "reaped": {
+            "median": 4171.787,
+            "worst": 4353.042,
+            "min": 4138.908
+          },
+          "modelCalls": {
+            "median": 0,
+            "worst": 0,
+            "min": 0
+          },
+          "toolCalls": {
+            "median": 0,
+            "worst": 0,
+            "min": 0
+          },
+          "replyBytes": {
+            "median": 0,
+            "worst": 0,
+            "min": 0
+          },
+          "cancelToExitMs": {
+            "median": 454.262,
+            "worst": 468.072,
+            "min": 445.687
+          },
+          "resources": {
+            "sampledHandles": {
+              "median": 238,
+              "worst": 242,
+              "min": 237
+            },
+            "peakWorkingBytes": {
+              "median": 167845888,
+              "worst": 167923712,
+              "min": 167723008
+            },
+            "cpuMs": {
+              "median": 4093.75,
+              "worst": 4234.375,
+              "min": 4046.875
+            },
+            "sampledPrivateBytes": {
+              "median": 154824704,
+              "worst": 155062272,
+              "min": 154550272
+            },
+            "sampledThreads": {
+              "median": 9,
+              "worst": 10,
+              "min": 9
+            }
+          }
+        },
+        "ts": {
+          "ready": {
+            "median": 234.274,
+            "worst": 238.746,
+            "min": 221.123
+          },
+          "reaped": {
+            "median": 277.632,
+            "worst": 281.584,
+            "min": 271.001
+          },
+          "modelCalls": {
+            "median": 0,
+            "worst": 0,
+            "min": 0
+          },
+          "toolCalls": {
+            "median": 0,
+            "worst": 0,
+            "min": 0
+          },
+          "replyBytes": {
+            "median": 0,
+            "worst": 0,
+            "min": 0
+          },
+          "cancelToExitMs": {
+            "median": 17.45,
+            "worst": 25.01,
+            "min": 16.905
+          },
+          "resources": {
+            "sampledHandles": {
+              "median": 164,
+              "worst": 164,
+              "min": 164
+            },
+            "peakWorkingBytes": {
+              "median": 82649088,
+              "worst": 84799488,
+              "min": 76558336
+            },
+            "cpuMs": {
+              "median": 296.875,
+              "worst": 296.875,
+              "min": 250
+            },
+            "sampledPrivateBytes": {
+              "median": 60620800,
+              "worst": 61325312,
+              "min": 59830272
+            },
+            "sampledThreads": {
+              "median": 11,
+              "worst": 11,
+              "min": 11
+            }
+          }
+        }
+      },
+      "cancel-pending": {
+        "python": {
+          "ready": {
+            "median": 2529.217,
+            "worst": 2661.009,
+            "min": 2399.012
+          },
+          "model": {
+            "median": 3928.478,
+            "worst": 3950.387,
+            "min": 3672.894
+          },
+          "reaped": {
+            "median": 4457.569,
+            "worst": 4897.464,
+            "min": 4195.14
+          },
+          "modelCalls": {
+            "median": 1,
+            "worst": 1,
+            "min": 1
+          },
+          "toolCalls": {
+            "median": 1,
+            "worst": 1,
+            "min": 1
+          },
+          "replyBytes": {
+            "median": 0,
+            "worst": 0,
+            "min": 0
+          },
+          "cancelToExitMs": {
+            "median": 484.631,
+            "worst": 771.239,
+            "min": 475.695
+          },
+          "resources": {
+            "sampledHandles": {
+              "median": 247,
+              "worst": 249,
+              "min": 240
+            },
+            "peakWorkingBytes": {
+              "median": 168529920,
+              "worst": 168644608,
+              "min": 168513536
+            },
+            "cpuMs": {
+              "median": 4375,
+              "worst": 4687.5,
+              "min": 4062.5
+            },
+            "sampledPrivateBytes": {
+              "median": 154861568,
+              "worst": 155205632,
+              "min": 154755072
+            },
+            "sampledThreads": {
+              "median": 11,
+              "worst": 11,
+              "min": 11
+            }
+          }
+        },
+        "ts": {
+          "ready": {
+            "median": 234.227,
+            "worst": 238.5,
+            "min": 216.953
+          },
+          "model": {
+            "median": 259.208,
+            "worst": 264.504,
+            "min": 243.074
+          },
+          "reaped": {
+            "median": 651.793,
+            "worst": 672.975,
+            "min": 650.525
+          },
+          "modelCalls": {
+            "median": 1,
+            "worst": 1,
+            "min": 1
+          },
+          "toolCalls": {
+            "median": 1,
+            "worst": 1,
+            "min": 1
+          },
+          "replyBytes": {
+            "median": 0,
+            "worst": 0,
+            "min": 0
+          },
+          "cancelToExitMs": {
+            "median": 21.191,
+            "worst": 23.203,
+            "min": 20.43
+          },
+          "resources": {
+            "sampledHandles": {
+              "median": 226,
+              "worst": 226,
+              "min": 226
+            },
+            "peakWorkingBytes": {
+              "median": 137789440,
+              "worst": 138461184,
+              "min": 136392704
+            },
+            "cpuMs": {
+              "median": 500,
+              "worst": 625,
+              "min": 484.375
+            },
+            "sampledPrivateBytes": {
+              "median": 131162112,
+              "worst": 145125376,
+              "min": 130154496
+            },
+            "sampledThreads": {
+              "median": 13,
+              "worst": 13,
+              "min": 13
+            }
+          }
+        }
+      }
+    }
+  },
+  "development": {
+    "samples": [
+      {
+        "engine": "python",
+        "round": 1,
+        "pid": 24876,
+        "pausedMs": 1988.6577,
+        "cancelToExitMs": 10.458399999999983,
+        "ready": 1648.2912,
+        "reaped": 1998.7798
+      },
+      {
+        "engine": "ts",
+        "round": 1,
+        "pid": 6064,
+        "pausedMs": 1011.2117999999998,
+        "cancelToExitMs": 25.732600000000275,
+        "ready": 985.24,
+        "reaped": 1036.8899
+      },
+      {
+        "engine": "ts",
+        "round": 2,
+        "pid": 9864,
+        "pausedMs": 245.64789999999994,
+        "cancelToExitMs": 26.622100000000046,
+        "ready": 220.3424,
+        "reaped": 272.22270000000026
+      },
+      {
+        "engine": "python",
+        "round": 2,
+        "pid": 9428,
+        "pausedMs": 1634.5313999999998,
+        "cancelToExitMs": 10.19090000000051,
+        "ready": 1326.9820999999997,
+        "reaped": 1644.6742
+      },
+      {
+        "engine": "python",
+        "round": 3,
+        "pid": 23744,
+        "pausedMs": 1566.4313000000002,
+        "cancelToExitMs": 11.050599999999577,
+        "ready": 1295.7228000000005,
+        "reaped": 1577.4215000000004
+      },
+      {
+        "engine": "ts",
+        "round": 3,
+        "pid": 1560,
+        "pausedMs": 243.30019999999968,
+        "cancelToExitMs": 18.10410000000047,
+        "ready": 216.89720000000034,
+        "reaped": 261.28330000000005
+      }
+    ],
+    "summary": {
+      "python": {
+        "pausedMs": {
+          "median": 1634.531,
+          "worst": 1988.658,
+          "min": 1566.431
+        },
+        "cancelToExitMs": {
+          "median": 10.458,
+          "worst": 11.051,
+          "min": 10.191
+        },
+        "ready": {
+          "median": 1326.982,
+          "worst": 1648.291,
+          "min": 1295.723
+        },
+        "reaped": {
+          "median": 1644.674,
+          "worst": 1998.78,
+          "min": 1577.422
+        }
+      },
+      "ts": {
+        "pausedMs": {
+          "median": 245.648,
+          "worst": 1011.212,
+          "min": 243.3
+        },
+        "cancelToExitMs": {
+          "median": 25.733,
+          "worst": 26.622,
+          "min": 18.104
+        },
+        "ready": {
+          "median": 220.342,
+          "worst": 985.24,
+          "min": 216.897
+        },
+        "reaped": {
+          "median": 272.223,
+          "worst": 1036.89,
+          "min": 261.283
+        }
+      }
+    }
+  },
+  "worstEscapingJob": {
+    "peakJobBytes": 399831040,
+    "limits": 536870912,
+    "pid": 22748
+  },
+  "excludedTrials": [
+    {
+      "scope": "original Windows venv Rust pause",
+      "cause": "15 second pause acknowledgement timeout; 1 passed, 1 failed"
+    },
+    {
+      "scope": "measurement observer",
+      "cause": "database terminal arrived before Channel delivery, missing terminal timestamp",
+      "partialSamples": [
+        "{\"scenario\":\"plain\",\"firstTextMs\":3648.0878,\"completedMs\":3654.209,\"requests\":1}"
+      ]
+    }
+  ],
+  "rustChannelFollowup": {
+    "reason": "Investigate the 4424ms TS clock round; repeat both engines after release build, same Rust test EXE, fixtures and natural file cache",
+    "samples": [
+      {
+        "engine": "python",
+        "round": 1,
+        "scenario": "plain",
+        "firstTextMs": 3724.3952999999997,
+        "firstEvent": "textDelta",
+        "completedMs": 3733.395,
+        "requests": 1
+      },
+      {
+        "engine": "python",
+        "round": 1,
+        "scenario": "clock",
+        "firstTextMs": 3602.1603,
+        "firstEvent": "textDelta",
+        "completedMs": 3611.1392,
+        "requests": 2
+      },
+      {
+        "engine": "ts",
+        "round": 1,
+        "scenario": "plain",
+        "firstTextMs": 458.9742,
+        "firstEvent": "textDelta",
+        "completedMs": 748.5026,
+        "requests": 1
+      },
+      {
+        "engine": "ts",
+        "round": 1,
+        "scenario": "clock",
+        "firstTextMs": 653.1034,
+        "firstEvent": "textDelta",
+        "completedMs": 663.763,
+        "requests": 2
+      },
+      {
+        "engine": "python",
+        "round": 2,
+        "scenario": "plain",
+        "firstTextMs": 3385.6319,
+        "firstEvent": "textDelta",
+        "completedMs": 3390.8195,
+        "requests": 1
+      },
+      {
+        "engine": "python",
+        "round": 2,
+        "scenario": "clock",
+        "firstTextMs": 3309.1411000000003,
+        "firstEvent": "textDelta",
+        "completedMs": 3321.2707,
+        "requests": 2
+      },
+      {
+        "engine": "ts",
+        "round": 2,
+        "scenario": "plain",
+        "firstTextMs": 393.9411,
+        "firstEvent": "textDelta",
+        "completedMs": 681.2481,
+        "requests": 1
+      },
+      {
+        "engine": "ts",
+        "round": 2,
+        "scenario": "clock",
+        "firstTextMs": 4355.2124,
+        "firstEvent": "textDelta",
+        "completedMs": 4363.4664,
+        "requests": 2
+      },
+      {
+        "engine": "python",
+        "round": 3,
+        "scenario": "plain",
+        "firstTextMs": 3526.2983,
+        "firstEvent": "textDelta",
+        "completedMs": 3530.2889999999998,
+        "requests": 1
+      },
+      {
+        "engine": "python",
+        "round": 3,
+        "scenario": "clock",
+        "firstTextMs": 3531.335,
+        "firstEvent": "textDelta",
+        "completedMs": 3535.3004,
+        "requests": 2
+      },
+      {
+        "engine": "ts",
+        "round": 3,
+        "scenario": "plain",
+        "firstTextMs": 400.9738,
+        "firstEvent": "textDelta",
+        "completedMs": 796.9834,
+        "requests": 1
+      },
+      {
+        "engine": "ts",
+        "round": 3,
+        "scenario": "clock",
+        "firstTextMs": 672.449,
+        "firstEvent": "textDelta",
+        "completedMs": 681.0236,
+        "requests": 2
+      }
+    ]
+  },
+  "cleanup": {
+    "checkedPids": 55,
+    "fixtureProcesses": [],
+    "listeningFromSamplePids": []
+  },
+  "release": {
+    "portableFiles": [
+      {
+        "name": "DeveloperToolbox.exe",
+        "bytes": 45267456,
+        "sha256": "6f080a70ba55d57f0af65df4ea44535e64f56d0231c1ba46cdc1f311298960bc"
+      },
+      {
+        "name": "node.exe",
+        "bytes": 92534088,
+        "sha256": "9a4eb5f1c29c6a2e93852ead46b999e284a6a5ca8bab4d4e241d587d025a52de"
+      },
+      {
+        "name": "runtime.mjs",
+        "bytes": 6537891,
+        "sha256": "00cc2dc251400f68d7215acc4a41596f867a909bc6949cd421713948a7b683e1"
+      },
+      {
+        "name": "runtime.mjs.LEGAL.txt",
+        "bytes": 2072,
+        "sha256": "30a1472339f7e04bd1a738fff62301b3b5e67ef0746ffc28366291af2c58d37b"
+      },
+      {
+        "name": "THIRD-PARTY-LICENSES.txt",
+        "bytes": 217295,
+        "sha256": "383fe69548d6545619e0d9106a17321432b8ee32ed56ea209973e4795e0f3620"
+      }
+    ],
+    "fullBuildSeconds": 960.64,
+    "allPortableSmokeCases": 10,
+    "cachedDevPrepSeconds": 1.43,
+    "devRefreshSeconds": 8.03
+  }
+}

@@ -137,77 +137,89 @@ fn diagnostic_exception_kind(value: &str) -> &'static str {
         .unwrap_or("unknown")
 }
 
-fn wsl_project(manifest: &str) -> Option<(String, String)> {
-    let normalized = manifest.replace('\\', "/");
-    let path = normalized
-        .strip_prefix("//?/UNC/")
-        .or_else(|| normalized.strip_prefix("//"))?;
-    let (host, path) = path.split_once('/')?;
-    if !host.eq_ignore_ascii_case("wsl.localhost") && !host.eq_ignore_ascii_case("wsl$") {
-        return None;
-    }
-    let (distribution, repository) = path.split_once('/')?;
-    let repository = repository.strip_suffix("/src-tauri")?;
-    if distribution.is_empty() || repository.is_empty() {
-        return None;
-    }
-    Some((distribution.to_string(), format!("/{repository}")))
+async fn runtime_command() -> AppResult<tokio::process::Command> {
+    let directory = if cfg!(debug_assertions) {
+        if cfg!(windows) {
+            option_env!("TOOLBOX_AGENT_DEV_DIR").map_or_else(
+                || {
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("binaries/tools-desktop-agent-ts")
+                },
+                PathBuf::from,
+            )
+        } else {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../agent-runtime/dist")
+        }
+    } else {
+        std::env::current_exe()
+            .app_error("ai.agent_runtime_missing", "无法定位 Agent 运行时")?
+            .parent()
+            .ok_or_else(|| AppErrorDto::new("ai.agent_runtime_missing", "无法定位 Agent 运行时"))?
+            .join("tools-desktop-agent-ts")
+    };
+    command_from_directory(directory).await
 }
 
-fn runtime_command() -> AppResult<(tokio::process::Command, bool)> {
-    let wsl = (cfg!(windows) && cfg!(debug_assertions))
-        .then(|| wsl_project(env!("CARGO_MANIFEST_DIR")))
-        .flatten();
-    let uses_wsl = wsl.is_some();
-    let mut command = if let Some((distribution, repository)) = wsl {
-        let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-        let mut command =
-            tokio::process::Command::new(PathBuf::from(system_root).join("System32/wsl.exe"));
-        command
-            .args([
-                "--distribution",
-                &distribution,
-                "--cd",
-                &repository,
-                "--exec",
-            ])
-            .arg(format!("{repository}/agent-runtime/.venv/bin/python"))
-            .args(["-I", "-u"])
-            .arg(format!("{repository}/agent-runtime/runtime.py"))
-            .arg("--wsl-bridge");
-        command
-    } else if cfg!(debug_assertions) {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../agent-runtime");
-        let python = root.join(if cfg!(windows) {
-            ".venv-windows/Scripts/python.exe"
-        } else {
-            ".venv/bin/python"
-        });
-        let mut command = tokio::process::Command::new(python);
-        command.arg("-I").arg("-u").arg(root.join("runtime.py"));
-        command
+async fn command_from_directory(directory: PathBuf) -> AppResult<tokio::process::Command> {
+    let entry = directory.join("runtime.mjs");
+    if !tokio::fs::metadata(&entry)
+        .await
+        .is_ok_and(|metadata| metadata.is_file())
+    {
+        return Err(AppErrorDto::new(
+            "ai.agent_runtime_missing",
+            "Agent 运行时缺失，请重新准备桌面开发环境或修复安装",
+        ));
+    }
+    let mut command = tokio::process::Command::new(directory.join(if cfg!(windows) {
+        "node.exe"
     } else {
-        let executable = std::env::current_exe()
-            .app_error("ai.agent_runtime_missing", "无法定位 Agent 运行时")?;
-        let directory = executable
-            .parent()
-            .ok_or_else(|| AppErrorDto::new("ai.agent_runtime_missing", "无法定位 Agent 运行时"))?;
-        tokio::process::Command::new(directory.join("tools-desktop-agent/tools-desktop-agent.exe"))
-    };
+        "node"
+    }));
     command
+        .args(["--max-old-space-size=224", "--v8-pool-size=2"])
+        .arg(entry);
+    // Only the Windows test binary can select the fixed, separately prepared comparison artifact.
+    #[cfg(all(test, windows))]
+    if std::env::var_os("TOOLS_DESKTOP_TEST_PYTHON_BASELINE").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        command = tokio::process::Command::new(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("binaries/agent-python-baseline/tools-desktop-agent.exe"),
+        );
+    }
+    // SDK and Node options inherited from the shell could enable tracing or preload arbitrary JS.
+    command.env_clear();
+    for key in [
+        "SystemRoot",
+        "WINDIR",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "NODE_EXTRA_CA_CERTS",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command
+        .env("UV_THREADPOOL_SIZE", "2")
+        .env("NODE_USE_ENV_PROXY", "1")
+        .env("NODE_DISABLE_COMPILE_CACHE", "1")
+        .env("LANGSMITH_TRACING", "false")
+        .env("LANGCHAIN_TRACING_V2", "false")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    command
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("ANTHROPIC_API_KEY")
-        .env_remove("LANGSMITH_API_KEY")
-        .env("LANGSMITH_TRACING", "false")
-        .env("LANGCHAIN_TRACING_V2", "false");
     #[cfg(windows)]
-    command.creation_flags(0x08000000); // CREATE_NO_WINDOW; no shell or child tools.
-    Ok((command, uses_wsl))
+    command.creation_flags(0x08000000);
+    Ok(command)
 }
 
 pub(crate) async fn stream<F, E>(
@@ -236,36 +248,27 @@ where
     };
     #[cfg(not(windows))]
     let _ = blocking_slots;
-    let (mut command, uses_wsl) = runtime_command()?;
+    let mut command = runtime_command().await?;
     let mut child = command.spawn().app_error(
         "ai.agent_runtime_missing",
-        "Agent 运行时未安装，请先安装锁定的 Python 依赖",
+        "Agent 运行时启动失败，请重新准备桌面开发环境或修复安装",
     )?;
-    tracing::info!(target: "ai_agent::diagnostics", pid = child.id(), uses_wsl,
+    tracing::info!(target: "ai_agent::diagnostics", pid = child.id(),
         "Agent runtime spawned");
     let work = async {
         #[cfg(windows)]
-        // A Windows Job cannot constrain the Linux process behind wsl.exe.
-        // The WSL runtime owns its Linux memory limit and stdin-disconnect watchdog.
-        let _job = if uses_wsl {
-            drop(permit);
-            None
-        } else {
+        let _job = {
             let pid = child.id();
-            Some(
-                tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    crate::infrastructure::process_job::ProcessJob::attach_with_budget(
-                        pid,
-                        Some(512 * 1024 * 1024),
-                    )
-                })
-                .await
-                .map_err(|_| AppErrorDto::new("ai.agent_runtime_failed", "Agent 进程作业配置失败"))?
-                .map_err(|_| {
-                    AppErrorDto::new("ai.agent_runtime_failed", "无法限制 Agent 进程资源")
-                })?,
-            )
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                crate::infrastructure::process_job::ProcessJob::attach_with_budget(
+                    pid,
+                    Some(512 * 1024 * 1024),
+                )
+            })
+            .await
+            .map_err(|_| AppErrorDto::new("ai.agent_runtime_failed", "Agent 进程作业配置失败"))?
+            .map_err(|_| AppErrorDto::new("ai.agent_runtime_failed", "无法限制 Agent 进程资源"))?
         };
         let mut input = child
             .stdin
@@ -468,13 +471,6 @@ where
         "Agent runtime execution finished");
     // The caller only settles the task after the sole child owner has reaped it.
     let cleanup = async {
-        // Dropping work closed stdin. Let Linux acknowledge EOF and exit before
-        // killing the Windows relay; killing only wsl.exe can orphan Linux work.
-        if uses_wsl
-            && let Ok(result) = tokio::time::timeout(Duration::from_secs(1), child.wait()).await
-        {
-            return result;
-        }
         let _ = child.start_kill();
         child.wait().await
     };
@@ -542,7 +538,17 @@ fn runtime_error(code: &str) -> AppErrorDto {
 
 #[cfg(test)]
 mod runtime_path_tests {
-    use super::{AgentEvent, wsl_project};
+    use super::AgentEvent;
+
+    #[tokio::test]
+    async fn missing_agent_resources_report_repairable_installation_error() {
+        let directory = tempfile::tempdir().expect("isolated directory");
+        let error = super::command_from_directory(directory.path().to_owned())
+            .await
+            .expect_err("missing runtime");
+        assert_eq!(error.code, "ai.agent_runtime_missing");
+        assert!(error.message.contains("修复安装"));
+    }
 
     #[test]
     fn diagnostics_accept_only_known_stages_and_safe_error_metadata() {
@@ -573,25 +579,6 @@ mod runtime_path_tests {
         ] {
             assert_eq!(super::runtime_error(code).code, code);
         }
-    }
-
-    #[test]
-    fn maps_wsl_unc_roots_without_assuming_a_distribution_or_user() {
-        for host in ["wsl.localhost", "wsl$"] {
-            assert_eq!(
-                wsl_project(&format!(
-                    "\\\\{host}\\Ubuntu-22.04\\home\\developer\\my project\\src-tauri"
-                )),
-                Some(("Ubuntu-22.04".into(), "/home/developer/my project".into()))
-            );
-        }
-        assert_eq!(wsl_project("C:\\projects\\tools\\src-tauri"), None);
-        assert_eq!(
-            wsl_project("\\\\?\\UNC\\WSL.LOCALHOST\\Ubuntu\\home\\dev\\project\\src-tauri"),
-            Some(("Ubuntu".into(), "/home/dev/project".into()))
-        );
-        assert_eq!(wsl_project("/home/developer/tools/src-tauri"), None);
-        assert_eq!(wsl_project("\\\\server\\share\\src-tauri"), None);
     }
 
     #[test]

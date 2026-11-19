@@ -391,17 +391,65 @@ async fn mcp_agent_windows_live_model_roundtrip() {
             "Missing test model configuration"
         );
     }
+    verify_model_roundtrip(
+        values["MODEL"].as_str(),
+        values["OPENAI_BASE_URL"].as_str(),
+        values["OPENAI_API_KEY"].as_str(),
+    )
+    .await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "Local HTTP model, two installed Windows MCP fixtures and the packaged runtime"]
+async fn mcp_agent_windows_local_model_roundtrip() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut model = tokio::process::Command::new(r"C:\Program Files\nodejs\node.exe")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../agent-runtime/test/mcp-model-fixture.mjs"
+        ))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .creation_flags(0x08000000)
+        .kill_on_drop(true)
+        .spawn()
+        .expect("start isolated local model");
+    let pid = model.id().unwrap();
+    let mut lines = BufReader::new(model.stdout.take().unwrap()).lines();
+    let base = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+        .await
+        .expect("local model starts")
+        .unwrap()
+        .unwrap();
+    assert!(base.starts_with("http://127.0.0.1:"));
+    verify_model_roundtrip("fixture", &base, "fixture").await;
+    drop(model.stdin.take());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), model.wait())
+            .await
+            .expect("local model exits")
+            .unwrap()
+            .success()
+    );
+    assert_process_exited(pid);
+}
+
+#[cfg(windows)]
+async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
     let fixture = InstalledFixture::new().await;
     fixture.enable_all().await;
     let cancellation = CancellationToken::new();
+    let started = Instant::now();
     let mut session = fixture
         .service
         .open_agent_session(&fixture.ids, fixture.blocking_slots.clone(), &cancellation)
         .await
         .unwrap();
     let config = json!({
-        "model": values["MODEL"].as_str(), "baseUrl": values["OPENAI_BASE_URL"].as_str(),
-        "apiKey": values["OPENAI_API_KEY"].as_str(), "format": "chatCompletions",
+        "model": model, "baseUrl": base_url,
+        "apiKey": key, "format": "chatCompletions",
         "contextLimit": 128000, "parameters": {"max_tokens": 1024}, "mcpTools": session.tools(),
         "messages": [{"role": "user", "content": "这是隔离的 MCP 接入测试。请分别调用 verification_a 和 verification_b 服务的 verification_probe 工具，参数 value=21。必须实际调用两个服务，最后逐字列出两个工具返回的 marker 和数值，不要猜测 marker。"}],
     });
@@ -424,7 +472,11 @@ async fn mcp_agent_windows_live_model_roundtrip() {
         },
     )
     .await;
-    session.close().await.expect("MCP cleanup after live model");
+    session
+        .close()
+        .await
+        .expect("MCP cleanup after model calls");
+    let reaped_ms = started.elapsed().as_secs_f64() * 1000.;
     let completed: Vec<_> = calls
         .iter()
         .filter(|call| {
@@ -432,7 +484,7 @@ async fn mcp_agent_windows_live_model_roundtrip() {
                 && call.name.starts_with("mcp__")
         })
         .collect();
-    let (text, _) = result.expect("live Agent must complete after MCP calls");
+    let (text, _) = result.expect("Agent must complete after MCP calls");
     assert!(
         completed.len() >= 2,
         "Both selected MCP services must be called"
@@ -455,6 +507,7 @@ async fn mcp_agent_windows_live_model_roundtrip() {
     }
     fixture.close().await;
     println!(
-        "PASS live Agent called both installed MCP services, consumed their unique results, and released all fixture processes"
+        "MCP_MODEL_ROUNDTRIP reaped_ms={reaped_ms} tools={}",
+        calls.len() / 2
     );
 }
