@@ -16,8 +16,7 @@ if (Test-Path -LiteralPath (Join-Path $storageRoot 'active.json')) {
     throw 'The capped Cargo volume is unavailable; refusing an uncapped fallback.'
   }
   if ($cacheVolume.SizeRemaining -lt 2GB) {
-    Start-ScheduledTask -TaskName 'DeveloperToolbox-BuildStorage' -ErrorAction SilentlyContinue
-    throw 'Cargo cache has less than 2 GiB free; maintenance has been requested.'
+    throw 'Cargo cache has less than 2 GiB free; open Build Storage Manager to check usage and run maintenance manually.'
   }
 }
 

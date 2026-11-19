@@ -29,7 +29,6 @@ internal sealed class BuildStorageManager : Form
     private readonly Button install = new Button();
     private readonly Button clean = new Button();
     private readonly ComboBox theme = new ComboBox();
-    private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     private readonly CancellationTokenSource closing = new CancellationTokenSource();
     private Process probe;
     private bool loading;
@@ -73,24 +72,23 @@ internal sealed class BuildStorageManager : Form
         SetupLabel(result, "", 56); root.Controls.Add(result);
         SetupLabel(operation, "手动清理：尚未执行", 60); root.Controls.Add(operation);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new Padding(0, 12, 0, 0) };
-        SetupButton(refresh, "刷新", 76); SetupButton(install, "启用自动维护", 132);
+        SetupButton(refresh, "刷新", 76); SetupButton(install, "安装维护组件", 132);
         SetupButton(clean, "强制关闭 WSL 并清理", 196);
         actions.Controls.AddRange(new Control[] { refresh, install, clean }); root.Controls.Add(actions);
         var footer = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 16, 0, 0) };
         footer.Controls.Add(new Label { Text = "主题", AutoSize = true, Padding = new Padding(0, 5, 4, 0) });
         theme.DropDownStyle = ComboBoxStyle.DropDownList; theme.Width = 100; theme.Items.AddRange(new object[] { "跟随系统", "浅色", "深色" });
         theme.SelectedIndex = themeIndex; footer.Controls.Add(theme);
-        footer.Controls.Add(new Label { Text = "每 60 秒刷新 · 自动维护每 15 分钟检查 · 单位 GiB", AutoSize = true, Padding = new Padding(12, 5, 0, 0) }); root.Controls.Add(footer);
+        footer.Controls.Add(new Label { Text = "打开窗口或点击刷新时检查 · 单位 GiB", AutoSize = true, Padding = new Padding(12, 5, 0, 0) }); root.Controls.Add(footer);
         refresh.Click += async delegate { await RefreshUsage(); };
         install.Click += async delegate { await RunAction(true, ""); };
         clean.Click += async delegate { await RunAction(false, "ForceStopAndClean"); };
         theme.SelectedIndexChanged += delegate { ApplyTheme(); };
         foreach (var button in new[] { install, clean }) button.EnabledChanged += delegate { ApplyTheme(); };
         Shown += async delegate { ApplyTheme(); await RefreshUsage(); };
-        timer.Interval = 60000; timer.Tick += async delegate { if (!actionRunning) await RefreshUsage(); }; timer.Start();
         FormClosed += delegate {
-            closing.Cancel(); timer.Stop(); timer.Dispose();
-            // Only our read-only probe is terminated. Maintenance belongs to Windows.
+            closing.Cancel();
+            // Let any explicitly started maintenance operation finish safely.
             if (probe != null) { try { if (!probe.HasExited) { probe.Kill(); probe.WaitForExit(3000); } } catch (InvalidOperationException) { } }
             closing.Dispose();
         };
@@ -137,12 +135,12 @@ internal sealed class BuildStorageManager : Form
                 var data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(output);
                 double bytes = Number(data, "BuildBytes"), limit = Number(data, "LimitBytes");
                 bool active = Convert.ToBoolean(data["Active"]), installed = Convert.ToBoolean(data["Installed"]);
-                summary.Text = active ? "150 GiB 硬上限已启用；125 GiB 开始回收，回收到 100 GiB 以下。" : installed ? "计划：150 GiB 上限，125 GiB 回收。自动维护已安装。\r\n硬上限尚未生效；可直接使用“强制关闭 WSL 并清理”。" : "计划：150 GiB 上限，125 GiB 回收。尚未启用硬上限与自动维护。\r\n点击“启用自动维护”并批准 Windows 管理员授权。";
+                summary.Text = active ? "150 GiB 硬上限已启用；达到 125 GiB 时可手动回收。" : installed ? "计划：150 GiB 上限，125 GiB 回收。维护组件已安装。\r\n硬上限尚未生效；可直接使用“强制关闭 WSL 并清理”。" : "计划：150 GiB 上限，125 GiB 回收。\r\n点击“安装维护组件”并批准 Windows 管理员授权。";
                 build.Text = (active ? "Windows Cargo 卷用量（含共享依赖）：" : "Windows Cargo 文件合计（迁移前）：") + GiB(bytes) + " / " + GiB(limit);
                 remaining.Text = (active ? "距离硬上限还剩 " : "距离计划上限还剩 ") + GiB(Math.Max(0, limit - bytes)) + "；距离回收线还剩 " + GiB(Math.Max(0, Number(data, "ReclaimAtBytes") - bytes));
                 usage.Value = Math.Max(0, Math.Min(1500, (int)Math.Round(bytes / limit * 1500)));
-                disk.Text = "D 盘剩余：" + GiB(Number(data, "DFreeBytes")) + "　·　低于 100 GiB 触发回收";
-                wsl.Text = "WSL 目录：" + GiB(Number(data, "WslBytes")) + "　·　超过 300 GiB 触发维护\r\n" + @"D:\WSL\Ubuntu-22.04";
+                disk.Text = "D 盘剩余：" + GiB(Number(data, "DFreeBytes")) + "　·　维护阈值：低于 100 GiB";
+                wsl.Text = "WSL 目录：" + GiB(Number(data, "WslBytes")) + "　·　维护阈值：超过 300 GiB\r\n" + @"D:\WSL\Ubuntu-22.04";
                 var workload = (Dictionary<string, object>)data["Workload"];
                 bool busy = Convert.ToBoolean(workload["BuildBusy"]);
                 safety.Text = busy ? "Windows 构建或目标目录内程序正在运行：清理暂缓。" : "手动清理会先强制关闭所有 WSL 发行版，再清理 Windows 编译产物并压缩 Ubuntu-22.04 磁盘。\r\n请先保存全部工作；该操作会中断当前对话、WSL 终端、服务和构建。";
@@ -154,9 +152,9 @@ internal sealed class BuildStorageManager : Form
                         "\r\n" + Translate(Convert.ToString(manual["Result"])) + " · " + Convert.ToString(manual["UpdatedUtc"]);
                 }
                 clean.Enabled = installed && !busy && !running && !actionRunning;
-                install.Enabled = !active && !running && !actionRunning;
-                install.Text = installed ? "检查限容迁移" : "启用自动维护";
-                result.Text = "自动维护：" + Translate(Convert.ToString(data["LastResult"])) + "；最近压缩释放 " + GiB(Number(data, "LastCompactReleasedBytes")) + "\r\n更新时间：" + DateTime.Now.ToString("HH:mm:ss");
+                install.Enabled = !running && !actionRunning;
+                install.Text = !installed ? "安装维护组件" : active ? "执行维护" : "检查限容迁移";
+                result.Text = "上次维护：" + Translate(Convert.ToString(data["LastResult"])) + "；最近压缩释放 " + GiB(Number(data, "LastCompactReleasedBytes")) + "\r\n更新时间：" + DateTime.Now.ToString("HH:mm:ss");
             }
         }
         catch (Exception ex) { if (!closing.IsCancellationRequested) { result.Text = ex.Message; clean.Enabled = false; } }
@@ -180,7 +178,7 @@ internal sealed class BuildStorageManager : Form
             string args = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + path + "\"" + (performInstall ? "" : " -Mode " + (setup ? "Maintain" : mode) + (setup ? "" : " -Confirmed"));
             using (var process = Process.Start(new ProcessStartInfo("powershell.exe", args) { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden }))
             {
-                operation.Text = setup ? "正在安装或检查维护任务。" : "已提交：关闭 WSL → 清理编译产物 → 压缩磁盘。任务将在 Windows 后台继续。";
+                operation.Text = setup ? (performInstall ? "正在安装维护组件。" : "正在运行维护检查。") : "已提交：关闭 WSL → 清理编译产物 → 压缩磁盘。任务将在 Windows 后台继续。";
                 // The elevated owner continues safely even if the GUI is closed.
                 bool finished = await Task.Run(delegate { return process.WaitForExit(30000); });
                 if (finished && process.ExitCode != 0) throw new IOException("操作未完成，请查看手动清理结果。");
@@ -211,11 +209,11 @@ internal sealed class BuildStorageManager : Form
             case "CacheMigrationPending": return "限容迁移未完成，原缓存与旧镜像保留；可使用手动清理";
             case "ManualOperationInterrupted": return "上次手动清理进程已退出，结果未确认；可重新执行";
             case "ForcedWslStoppedAndCleaned": return "WSL 已关闭，Windows 编译产物清理及 WSL 磁盘压缩已完成";
-            case "NotInstalled": return "尚未安装"; case "Ready": return "等待下一次检查";
+            case "NotInstalled": return "尚未安装"; case "Ready": return "等待手动检查";
             case "Cleaned": return "已清理编译产物"; case "NothingToClean": return "没有可回收的编译产物";
             case "DeferredBuildBusy": case "BuildBusy": return "构建或程序占用中，维护已暂缓";
             case "DeferredDevelopmentActive": return "发现开发活动，已取消停机";
-            case "PermissionDeclined": return "未获得停机授权，24 小时后再提示（也可手动申请）";
+            case "PermissionDeclined": return "未获得停机授权，可通过手动清理重新申请";
             case "AwaitingPermission": return "等待下次授权提示"; case "WslCompacted": return "WSL 磁盘压缩完成";
             default: return value;
         }

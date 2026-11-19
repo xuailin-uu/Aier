@@ -18,7 +18,7 @@ if (-not $installOwned) { throw 'Storage maintenance is running; installation de
 Assert-StoragePlainPath $p.Root
 New-Item -ItemType Directory -Path $p.Root -Force | Out-Null
 
-# A scheduled elevated task must never execute scripts writable by a normal user.
+# Elevated maintenance must never execute installed scripts writable by a normal user.
 $acl = New-Object Security.AccessControl.DirectorySecurity
 $acl.SetAccessRuleProtection($true, $false)
 $admins = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
@@ -41,14 +41,11 @@ if (-not (Test-Path -LiteralPath (Join-Path $p.Root 'wsl-build-storage.py'))) { 
 if ($LASTEXITCODE -ne 0) { throw 'Could not seal storage task files.' }
 Set-Acl -LiteralPath $p.Root -AclObject $acl
 
-$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "D:\DeveloperToolbox\storage-guard\maintain-build-storage.ps1" -Mode Maintain'
-$logon = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
-$periodic = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes 15)
-$principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-$null = Register-ScheduledTask -TaskName $p.TaskName -Action $action -Trigger @($logon,$periodic) -Principal $principal -Settings $settings -Force
+$legacyTask = Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object TaskName -eq $p.TaskName
+if ($legacyTask -and $legacyTask.State -ne 'Disabled') {
+  $legacyTask | Disable-ScheduledTask -ErrorAction Stop | Out-Null
+}
 Write-StorageJson (Join-Path $p.Root 'installed.json') @{ Version=1; InstalledUtc=[DateTime]::UtcNow.ToString('o'); LimitBytes=$p.HardLimit; ReclaimAtBytes=$p.ReclaimAt }
 $installMutex.ReleaseMutex()
 $installMutex.Dispose()
-Start-ScheduledTask -TaskName $p.TaskName
 if (Test-Path -LiteralPath (Join-Path $p.Root 'install-error.json')) { Remove-Item -LiteralPath (Join-Path $p.Root 'install-error.json') -Force }
