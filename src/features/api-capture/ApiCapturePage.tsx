@@ -5,10 +5,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { isTauri } from "@tauri-apps/api/core";
 import { Collapsible, ToggleGroup } from "radix-ui";
-import { History, Activity, ChevronRight, Folder, Globe, Pause, Play, RefreshCw, Search, Settings2, Square, Star, Trash2, ChevronDown, Ellipsis, Copy, ExternalLink, RotateCw, Paintbrush, Circle, Check, ListChecks } from "lucide-react";
+import { History, Activity, ChevronRight, Folder, Globe, Pause, Play, RefreshCw, Search, Settings2, Square, Star, Trash2, ChevronDown, Ellipsis, Copy, ExternalLink, RotateCw, Paintbrush, Check, ListChecks } from "lucide-react";
 import { toast } from "sonner";
-import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuSeparator, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, ToggleGroup as HistoryToggleGroup, ToggleGroupItem, Popover, PopoverTrigger, PopoverContent, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
-import { commands, type CaptureStatus, type CaptureHighlight, type CaptureMutationRequest, type CaptureReplayOptions } from "../../lib/ipc/bindings";
+import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuCheckboxItem, ContextMenuItem, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuSeparator, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, ToggleGroup as HistoryToggleGroup, ToggleGroupItem, Popover, PopoverTrigger, PopoverContent, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
+import { commands, type CaptureStatus, type CaptureMutationRequest, type CaptureReplayOptions } from "../../lib/ipc/bindings";
 import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
 const CaptureReplayDialog = lazy(() => import("./CaptureReplayDialog").then(module => ({ default: module.CaptureReplayDialog })));
 const CaptureInspector = lazy(() => import("./CaptureInspector").then(module => ({ default: module.CaptureInspector })));
@@ -21,6 +21,8 @@ import "./history.css";
 const ApiHistoryWorkspace = lazy(() => import("./ApiHistoryWorkspace").then(module => ({ default: module.ApiHistoryWorkspace })));
 const ApiCollectionsWorkspace = lazy(() => import("../api-collections").then(module => ({ default: module.ApiCollectionsWorkspace })));
 
+import { menuColorOptions, highlightMenuColor } from "../../lib/menu-colors";
+
 const filterGroups = [
   { key: "transport", label: "传输类型", values: [["http", "HTTP"], ["https", "HTTPS"], ["websocket", "WebSocket"], ["sse", "SSE"]] },
   { key: "protocol", label: "HTTP 版本", values: [["HTTP/1", "HTTP1"], ["HTTP/2", "HTTP2"]] },
@@ -30,7 +32,7 @@ const filterGroups = [
 type ColumnKey = typeof columns[number]["key"];
 type FacetKey = "methods" | "statuses" | "servers" | "applications";
 const resourceOptions = [["css", "CSS"], ["js", "JS"]] as const;
-const highlightOptions: readonly [CaptureHighlight, string][] = [["none", "无高亮"], ["red", "红色"], ["orange", "橙色"], ["yellow", "黄色"], ["green", "绿色"], ["blue", "蓝色"], ["purple", "紫色"]];
+
 type DragSelection = { pointerId: number; anchor: number; start: number; ids: number[]; base: Set<number>; x: number; y: number; startX: number; startY: number; moved: boolean; modifier: boolean; dismissed: boolean };
 const emptyStatus: CaptureStatus = { running: false, paused: false, systemProxy: false, error: null, address: "", count: 0, evicted: 0, revision: 0 };
 export function ApiCapturePage() {
@@ -343,7 +345,7 @@ export function ApiCapturePage() {
           <ContextMenuSeparator />
           <ContextMenuItem disabled={!contextRow || pending} onSelect={() => { if (contextRow) void operate(() => captureData(commands.openApiCaptureBrowser(contextRow.id))); }}><ExternalLink size={14} />浏览器打开</ContextMenuItem>
           <ContextMenuSub><ContextMenuSubTrigger disabled={pending || replaying || !status.running || !contextIds.length}><RotateCw size={14} />重发</ContextMenuSubTrigger><ContextMenuSubContent className="capture-context-menu">{[1, 2, 3, 4, 5].map(times => <ContextMenuItem key={times} onSelect={() => void replay({ times, delayMs: 0, intervalMs: 0 })}>{times} 次</ContextMenuItem>)}<ContextMenuSeparator /><ContextMenuItem onSelect={() => { openingReplay.current = true; setCustomReplayIds([...contextIds]); }}>自定义…</ContextMenuItem></ContextMenuSubContent></ContextMenuSub>
-          <ContextMenuSub><ContextMenuSubTrigger disabled={pending || !contextIds.length}><Paintbrush size={14} />高亮</ContextMenuSubTrigger><ContextMenuSubContent className="capture-context-menu">{highlightOptions.map(([color, label]) => <ContextMenuItem key={color} onSelect={() => mutate({ kind: "highlight", value: color })}><Circle size={12} className="capture-highlight-swatch" data-color={color} fill={color === "none" ? "none" : "currentColor"} />{label}{contextRows.every(row => row.highlight === color) && <Check size={13} className="capture-context-check" />}</ContextMenuItem>)}</ContextMenuSubContent></ContextMenuSub>
+          <ContextMenuSub><ContextMenuSubTrigger disabled={pending || !contextIds.length}><Paintbrush size={14} />高亮</ContextMenuSubTrigger><ContextMenuSubContent className="capture-context-menu">{menuColorOptions.map(color => <ContextMenuCheckboxItem key={color.value} className="menu-color-item" checked={contextRows.length > 0 && contextRows.every(row => row.highlight === highlightMenuColor(color.value))} onSelect={() => mutate({ kind: "highlight", value: highlightMenuColor(color.value) })}><span className="menu-color-swatch" data-menu-color={color.value} aria-hidden="true" />{color.label}</ContextMenuCheckboxItem>)}</ContextMenuSubContent></ContextMenuSub>
           <ContextMenuItem disabled={pending || !contextIds.length} onSelect={() => mutate({ kind: "favorite", value: !allFavorites })}><Star size={14} />{allFavorites ? "取消收藏" : "收藏"}</ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem variant="destructive" className="capture-context-delete" disabled={pending || !contextIds.length} onSelect={() => mutate({ kind: "delete" })}><Trash2 size={14} />删除</ContextMenuItem>

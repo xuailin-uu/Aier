@@ -190,17 +190,16 @@
 .capture-table :is(th, td).capture-table-fill { padding: 0; border-right: 0; }
 
 .api-capture .capture-table tbody { user-select: none; }
-.capture-table [data-highlight="red"], .capture-highlight-swatch[data-color="red"] { --capture-highlight-color: var(--capture-highlight-red); }
-.capture-table [data-highlight="orange"], .capture-highlight-swatch[data-color="orange"] { --capture-highlight-color: var(--capture-highlight-orange); }
-.capture-table [data-highlight="yellow"], .capture-highlight-swatch[data-color="yellow"] { --capture-highlight-color: var(--capture-highlight-yellow); }
-.capture-table [data-highlight="green"], .capture-highlight-swatch[data-color="green"] { --capture-highlight-color: var(--capture-highlight-green); }
-.capture-table [data-highlight="blue"], .capture-highlight-swatch[data-color="blue"] { --capture-highlight-color: var(--capture-highlight-blue); }
-.capture-table [data-highlight="purple"], .capture-highlight-swatch[data-color="purple"] { --capture-highlight-color: var(--capture-highlight-purple); }
+.capture-table [data-highlight="red"] { --capture-highlight-color: var(--capture-highlight-red); }
+.capture-table [data-highlight="orange"] { --capture-highlight-color: var(--capture-highlight-orange); }
+.capture-table [data-highlight="yellow"] { --capture-highlight-color: var(--capture-highlight-yellow); }
+.capture-table [data-highlight="green"] { --capture-highlight-color: var(--capture-highlight-green); }
+.capture-table [data-highlight="blue"] { --capture-highlight-color: var(--capture-highlight-blue); }
+.capture-table [data-highlight="cyan"] { --capture-highlight-color: var(--capture-highlight-cyan); }
+.capture-table [data-highlight="purple"] { --capture-highlight-color: var(--capture-highlight-purple); }
 .capture-table tbody tr[data-highlight]:not([data-highlight="none"]):not([aria-selected="true"]) { background: color-mix(in oklab, var(--capture-highlight-color) var(--capture-highlight-tint), var(--split-pane-content-background)); }
 .capture-table tbody tr[data-highlight]:not([data-highlight="none"]) > td:first-child { box-shadow: inset var(--space-1) 0 0 var(--capture-highlight-color); }
-.capture-highlight-swatch { color: var(--capture-highlight-color, var(--menu-muted-foreground)); flex-shrink: 0; }
 .capture-context-menu { min-width: 10rem; max-width: min(24rem, calc(100vw - var(--space-8))); }
-.capture-context-check { margin-left: auto; }
 .capture-context-menu .capture-context-delete { background: var(--delete-action-background); color: var(--delete-action-foreground); }
 .capture-context-menu .capture-context-delete:is(:hover, :focus, [data-highlighted]) { background: var(--delete-action-background); color: var(--delete-action-foreground); }
 

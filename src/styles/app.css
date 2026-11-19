@@ -46,6 +46,16 @@
   --color-sidebar-foreground: var(--sidebar-foreground);
 }
 
+/* Color menus share cloud-document swatches and Select's right-hand Check indicator. */
+.menu-color-item { padding-left: var(--space-2); padding-right: var(--space-8); }
+.menu-color-item > [data-slot="menu-item-indicator"] { left: auto; right: var(--space-2); }
+.menu-color-swatch { width: var(--menu-color-swatch-size); height: var(--menu-color-swatch-size); flex: 0 0 var(--menu-color-swatch-size); border-radius: var(--radius-full); background: var(--menu-color-default); }
+.menu-color-swatch[data-menu-color="blue"] { background: var(--decorative-blue); }
+.menu-color-swatch[data-menu-color="cyan"] { background: var(--decorative-cyan); }
+.menu-color-swatch[data-menu-color="green"] { background: var(--decorative-green); }
+.menu-color-swatch[data-menu-color="purple"] { background: var(--decorative-purple); }
+.menu-color-swatch[data-menu-color="rose"] { background: var(--decorative-rose); }
+
 /* Feature list/detail boundaries. Shell, settings and portalled menus keep their own tokens. */
 :where(.split-pane-page, .ai-chat-workspace, .cloud-documents, .quick-draft-page,
   .knowledge-page:has(.knowledge-navigation), .terminal-assets-workspace, .database-page) {
@@ -5157,7 +5167,6 @@ a:focus-visible {
 .ai-chat-conversation-row__status { display:grid; width:1rem; place-items:center; color:var(--sidebar-muted); }.ai-chat-sidebar__empty { padding:var(--space-4) var(--space-2); color:var(--sidebar-muted); font-size:var(--text-xs); text-align:center; }
 .ai-chat-drag-overlay { display:flex; width:min(16rem,70vw); min-height:2rem; align-items:center; gap:var(--space-2); padding:0 var(--space-2); overflow:hidden; border:1px solid var(--ring); border-radius:var(--radius-sm); color:var(--popover-foreground); background:var(--popover); box-shadow:var(--shadow-popover); font-size:var(--text-sm); text-overflow:ellipsis; white-space:nowrap; }
 .ai-chat-color--none { --group-color:var(--border); }.ai-chat-color--blue { --group-color:var(--session-blue); }.ai-chat-color--cyan { --group-color:var(--session-cyan); }.ai-chat-color--green { --group-color:var(--session-green); }.ai-chat-color--amber { --group-color:var(--session-amber); }.ai-chat-color--purple { --group-color:var(--session-purple); }.ai-chat-color--rose { --group-color:var(--session-rose); }
-.ai-chat-menu-color { width:.75rem; height:.75rem; flex:0 0 auto; border:1px solid color-mix(in oklab,var(--group-color) 82%,var(--border)); border-radius:var(--radius-full); background:var(--group-color); }
 .ai-chat-color-picker { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-1); margin:var(--space-3) 0 0; padding:var(--space-2); border:1px solid var(--border); border-radius:var(--radius-sm); }.ai-chat-color-picker legend { padding:0 var(--space-1); color:var(--muted-foreground); font-size:var(--text-xs); }
 .ai-chat-color-option { display:flex; min-height:1.875rem; align-items:center; gap:var(--space-2); padding:0 var(--space-2); border:1px solid transparent; border-radius:var(--radius-xs); color:var(--foreground); background:transparent; font:inherit; font-size:var(--text-xs); cursor:pointer; }.ai-chat-color-option > span { width:.75rem; height:.75rem; flex:0 0 auto; border:1px solid color-mix(in oklab,var(--group-color) 82%,var(--border)); border-radius:var(--radius-full); background:var(--group-color); }.ai-chat-color-option svg { margin-left:auto; }.ai-chat-color-option:hover,.ai-chat-color-option.is-selected { border-color:var(--border); background:var(--muted); }.ai-chat-color-option.is-selected { box-shadow:inset 2px 0 0 var(--group-color); }.ai-chat-color-picker + .field-error,.dialog-content .field-error { margin:var(--space-2) 0 0; color:var(--destructive); font-size:var(--text-xs); }
 .ai-chat-main { width:100%; height:100%; min-width:0; min-height:0; overflow:hidden; }
@@ -6572,20 +6581,6 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 .terminal-tab--amber { --session-accent: var(--session-amber); }
 .terminal-tab--purple { --session-accent: var(--session-purple); }
 .terminal-tab--rose { --session-accent: var(--session-rose); }
-
-.session-color-swatch {
-  width: 1.25rem;
-  height: 0.75rem;
-  flex: 0 0 auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  background: var(--card);
-}
-
-.session-color-swatch:not(.terminal-tab--none) {
-  border-color: color-mix(in oklab, var(--session-accent) 70%, var(--border));
-  background: color-mix(in oklab, var(--session-accent) 42%, var(--card));
-}
 
 .terminal-toolbar {
   display: flex;

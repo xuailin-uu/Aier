@@ -86,6 +86,7 @@ pub enum CaptureHighlight {
     Yellow,
     Green,
     Blue,
+    Cyan,
     Purple,
 }
 #[derive(Clone, Deserialize, Type)]
@@ -121,4 +122,21 @@ pub struct CaptureReplayOptions {
 pub struct CollectionCaptureSource {
     pub execution_id: String,
     pub node_id: String,
+}
+
+#[cfg(test)]
+mod color_tests {
+    use super::CaptureHighlight;
+
+    #[test]
+    fn highlight_colors_round_trip_and_preserve_legacy_values() {
+        for name in [
+            "none", "blue", "cyan", "green", "purple", "red", "orange", "yellow",
+        ] {
+            let value = serde_json::Value::String(name.into());
+            let color: CaptureHighlight = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(color).unwrap(), value);
+        }
+        assert!(serde_json::from_str::<CaptureHighlight>("\"invalid\"").is_err());
+    }
 }

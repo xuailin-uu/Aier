@@ -21,13 +21,13 @@
 .collection-environments .environment-detail-tools .el-button { height: var(--control-height-sm); border: 0; border-radius: var(--radius-sm); padding-inline: var(--space-3); background: var(--settings-primary); color: var(--settings-primary-foreground); font-size: var(--api-ui-font-size); }
 .collection-environments .environment-detail-tools .el-button:hover:enabled { background: var(--settings-primary-hover); }
 .collection-environments .environment-detail-tools .el-button:active:enabled { filter: brightness(.9); }
-.environment-color-dot { width: var(--space-3); height: var(--space-3); border-radius: var(--radius-full); background: var(--environment-highlight, var(--muted)); }
-:is(.environment-list-item,.environment-color-dot)[data-color=red] { --environment-highlight: var(--decorative-rose); }
-:is(.environment-list-item,.environment-color-dot)[data-color=orange] { --environment-highlight: var(--decorative-amber); }
-:is(.environment-list-item,.environment-color-dot)[data-color=yellow] { --environment-highlight: var(--decorative-yellow); }
-:is(.environment-list-item,.environment-color-dot)[data-color=green] { --environment-highlight: var(--decorative-green); }
-:is(.environment-list-item,.environment-color-dot)[data-color=blue] { --environment-highlight: var(--decorative-blue); }
-:is(.environment-list-item,.environment-color-dot)[data-color=purple] { --environment-highlight: var(--decorative-purple); }
+.environment-list-item[data-color=red] { --environment-highlight: var(--decorative-rose); }
+.environment-list-item[data-color=orange] { --environment-highlight: var(--decorative-amber); }
+.environment-list-item[data-color=yellow] { --environment-highlight: var(--decorative-yellow); }
+.environment-list-item[data-color=green] { --environment-highlight: var(--decorative-green); }
+.environment-list-item[data-color=blue] { --environment-highlight: var(--decorative-blue); }
+.environment-list-item[data-color=cyan] { --environment-highlight: var(--decorative-cyan); }
+.environment-list-item[data-color=purple] { --environment-highlight: var(--decorative-purple); }
 .api-collections .collection-environment-selector { display: inline-flex; gap: var(--space-2); align-items: center; color: var(--muted-foreground); font-size: var(--text-xs); }
 .api-collections .collection-environment-selector [data-slot=select-trigger] { max-width: var(--collection-variable-menu-width); min-width: var(--collection-body-selector-width); height: var(--control-height-sm); }
 .api-collections .collection-variable-input { flex: 1; width: 100%; min-width: 0; height: var(--control-height); border: 1px solid var(--input); border-radius: var(--radius-sm); background: var(--split-pane-content-background); color: var(--foreground); overflow: visible; }

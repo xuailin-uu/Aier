@@ -59,6 +59,7 @@ import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuCheckboxItem,
   ContextMenuSeparator,
   ContextMenuSub,
   ContextMenuSubContent,
@@ -67,6 +68,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuCheckboxItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -93,24 +95,7 @@ import {
 import { useAiChatSidebarStore } from "./sidebar-store";
 import { GeneratedImageSidebarSection } from "./GeneratedImageHistory";
 
-const colorValues: readonly SessionColor[] = [
-  "none",
-  "blue",
-  "cyan",
-  "green",
-  "amber",
-  "purple",
-  "rose",
-];
-const colorLabels: Record<SessionColor, string> = {
-  none: "无颜色",
-  blue: "蓝色",
-  cyan: "青色",
-  green: "绿色",
-  amber: "琥珀色",
-  purple: "紫色",
-  rose: "玫红色",
-};
+import { menuColorOptions } from "../../lib/menu-colors";
 
 type SidebarRow =
   | { kind: "groupsHeading"; id: string }
@@ -597,10 +582,10 @@ export function AiChatSidebar({
       id: "color",
       label: "修改颜色",
       icon: Palette,
-      children: colorValues.map((color) => ({
+      children: menuColorOptions.map(({ value: color, label }) => ({
         kind: "item" as const,
         id: color,
-        label: colorLabels[color],
+        label,
         checked: (groupColors[group.id] ?? "none") === color,
         color,
         action: () => {
@@ -988,8 +973,9 @@ function ConversationRow({ conversation, depth, selected, active, disabled, open
 function ContextSpecs({ specs, nested = false }: { specs: MenuSpec[]; nested?: boolean }) {
   const content = specs.map((spec) => {
     if (spec.kind === "separator") return <ContextMenuSeparator key={spec.id} />;
-    if (spec.kind === "submenu") return <ContextMenuSub key={spec.id}><ContextMenuSubTrigger>{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span></ContextMenuSubTrigger><ContextMenuSubContent><ContextSpecs specs={spec.children} nested /></ContextMenuSubContent></ContextMenuSub>;
-    return <ContextMenuItem key={spec.id} variant={spec.destructive ? "destructive" : "default"} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}>{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span>{spec.checked && <Check className="ml-auto" size={13} />}</ContextMenuItem>;
+    if (spec.kind === "submenu") return <ContextMenuSub key={spec.id}><ContextMenuSubTrigger>{spec.icon && <spec.icon size={14} />}<span>{spec.label}</span></ContextMenuSubTrigger><ContextMenuSubContent><ContextSpecs specs={spec.children} nested /></ContextMenuSubContent></ContextMenuSub>;
+    if (spec.color) return <ContextMenuCheckboxItem key={spec.id} className="menu-color-item" checked={Boolean(spec.checked)} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}><span className="menu-color-swatch" data-menu-color={spec.color} aria-hidden="true" />{spec.label}</ContextMenuCheckboxItem>;
+    return <ContextMenuItem key={spec.id} variant={spec.destructive ? "destructive" : "default"} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}>{spec.icon && <spec.icon size={14} />}<span>{spec.label}</span>{spec.checked && <Check className="ml-auto" size={13} />}</ContextMenuItem>;
   });
   if (nested) return <>{content}</>;
   return <ContextMenuContent>{content}</ContextMenuContent>;
@@ -998,8 +984,9 @@ function ContextSpecs({ specs, nested = false }: { specs: MenuSpec[]; nested?: b
 function DropdownSpecs({ specs, nested = false }: { specs: MenuSpec[]; nested?: boolean }) {
   const content = specs.map((spec) => {
     if (spec.kind === "separator") return <DropdownMenuSeparator key={spec.id} />;
-    if (spec.kind === "submenu") return <DropdownMenuSub key={spec.id}><DropdownMenuSubTrigger>{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span></DropdownMenuSubTrigger><DropdownMenuSubContent><DropdownSpecs specs={spec.children} nested /></DropdownMenuSubContent></DropdownMenuSub>;
-    return <DropdownMenuItem key={spec.id} variant={spec.destructive ? "destructive" : "default"} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}>{spec.icon && <spec.icon size={14} />}{spec.color && <span className={`ai-chat-menu-color ai-chat-color--${spec.color}`} aria-hidden="true" />}<span>{spec.label}</span>{spec.checked && <Check className="ml-auto" size={13} />}</DropdownMenuItem>;
+    if (spec.kind === "submenu") return <DropdownMenuSub key={spec.id}><DropdownMenuSubTrigger>{spec.icon && <spec.icon size={14} />}<span>{spec.label}</span></DropdownMenuSubTrigger><DropdownMenuSubContent><DropdownSpecs specs={spec.children} nested /></DropdownMenuSubContent></DropdownMenuSub>;
+    if (spec.color) return <DropdownMenuCheckboxItem key={spec.id} className="menu-color-item" checked={Boolean(spec.checked)} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}><span className="menu-color-swatch" data-menu-color={spec.color} aria-hidden="true" />{spec.label}</DropdownMenuCheckboxItem>;
+    return <DropdownMenuItem key={spec.id} variant={spec.destructive ? "destructive" : "default"} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}>{spec.icon && <spec.icon size={14} />}<span>{spec.label}</span>{spec.checked && <Check className="ml-auto" size={13} />}</DropdownMenuItem>;
   });
   if (nested) return <>{content}</>;
   return <DropdownMenuContent align="end">{content}</DropdownMenuContent>;
@@ -1015,7 +1002,7 @@ function GroupDialog({ open, title, initialName, initialColor, showColor, error,
     }
   }, [initialColor, initialName, open]);
   const submit = (event: FormEvent) => { event.preventDefault(); void onSubmit(name, color); };
-  return <Dialog.Root open={open} onOpenChange={onOpenChange}><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content dialog-content--small ai-chat-dialog"><form onSubmit={submit}><Dialog.Title>{title}</Dialog.Title><Dialog.Description>分组用于整理本机 AI 会话。</Dialog.Description><label className="field-label">名称<input autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={80} aria-invalid={Boolean(error)} disabled={busy} /></label>{showColor && <fieldset className="ai-chat-color-picker" disabled={busy}><legend>颜色标签</legend>{colorValues.map((value) => <button className={`ai-chat-color-option ai-chat-color--${value}${color === value ? " is-selected" : ""}`} type="button" key={value} onClick={() => setColor(value)} aria-pressed={color === value}><span aria-hidden="true" />{colorLabels[value]}{color === value && <Check size={12} />}</button>)}</fieldset>}{error && <p className="field-error" role="alert">{error}</p>}<div className="dialog-actions"><Dialog.Close className="button button--secondary" disabled={busy}>取消</Dialog.Close><button className="button button--primary" type="submit" disabled={busy}>{busy ? "处理中…" : "确认"}</button></div></form></Dialog.Content></Dialog.Portal></Dialog.Root>;
+  return <Dialog.Root open={open} onOpenChange={onOpenChange}><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content dialog-content--small ai-chat-dialog"><form onSubmit={submit}><Dialog.Title>{title}</Dialog.Title><Dialog.Description>分组用于整理本机 AI 会话。</Dialog.Description><label className="field-label">名称<input autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={80} aria-invalid={Boolean(error)} disabled={busy} /></label>{showColor && <fieldset className="ai-chat-color-picker" disabled={busy}><legend>颜色标签</legend>{menuColorOptions.map(({ value, label }) => <button className={`ai-chat-color-option ai-chat-color--${value}${color === value ? " is-selected" : ""}`} type="button" key={value} onClick={() => setColor(value)} aria-pressed={color === value}><span aria-hidden="true" />{label}{color === value && <Check size={12} />}</button>)}</fieldset>}{error && <p className="field-error" role="alert">{error}</p>}<div className="dialog-actions"><Dialog.Close className="button button--secondary" disabled={busy}>取消</Dialog.Close><button className="button button--primary" type="submit" disabled={busy}>{busy ? "处理中…" : "确认"}</button></div></form></Dialog.Content></Dialog.Portal></Dialog.Root>;
 }
 
 function RenameDialog({ target, error, busy, onOpenChange, onSubmit }: { target: RenameTarget | null; error: string | null; busy: boolean; onOpenChange: (open: boolean) => void; onSubmit: (value: string) => Promise<void> }) {

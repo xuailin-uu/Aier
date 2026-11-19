@@ -1,4 +1,7 @@
 :root {
+  --menu-color-swatch-size: var(--space-3);
+  --menu-color-default: var(--decorative-amber);
+  --capture-highlight-cyan: var(--decorative-cyan);
   --feature-header-height: calc(var(--control-height-sm) + var(--space-3));
   --environment-search-width: 22rem;
   --environment-table-min-width: 45rem;

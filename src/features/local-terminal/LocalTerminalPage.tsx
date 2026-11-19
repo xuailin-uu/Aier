@@ -27,6 +27,7 @@ import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuCheckboxItem,
   ContextMenuSeparator,
   ContextMenuSub,
   ContextMenuSubContent,
@@ -41,7 +42,6 @@ import { commands } from "../../lib/ipc/bindings";
 import type {
   DirectoryEntry,
   RecentTerminalCommand,
-  SessionColor,
   ShellCapabilities,
   ShellKind,
   ShellProfile,
@@ -60,7 +60,7 @@ import { useTerminalWorkspaceStore } from "./terminal-store";
 import { type WorkspaceAction } from "./workspace-model";
 import { TerminalAssets } from "./TerminalAssets";
 
-const sessionColors: SessionColor[] = ["none", "blue", "cyan", "green", "amber", "purple", "rose"];
+import { menuColorOptions } from "../../lib/menu-colors";
 const EMPTY_RECENT_COMMANDS: RecentTerminalCommand[] = [];
 const TERMINAL_TAB_OVERFLOW_THRESHOLD = 5;
 const TerminalPane = lazy(() => import("./TerminalPane").then((module) => ({ default: module.TerminalPane })));
@@ -68,15 +68,6 @@ const TextEditorDialog = lazy(async () => {
   const module = await import("./TextEditorDialog");
   return { default: module.TextEditorDialog };
 });
-const sessionColorLabels: Record<SessionColor, string> = {
-  none: "默认",
-  blue: "蓝色",
-  cyan: "青色",
-  green: "绿色",
-  amber: "琥珀色",
-  purple: "紫色",
-  rose: "玫红色",
-};
 
 export function LocalTerminalPage() {
   const workspace = useTerminalWorkspaceStore((state) => state.workspace);
@@ -377,15 +368,16 @@ export function LocalTerminalPage() {
                     <ContextMenuSub>
                       <ContextMenuSubTrigger>标签颜色</ContextMenuSubTrigger>
                         <ContextMenuSubContent className="terminal-color-menu">
-                          {sessionColors.map((color) => (
-                            <ContextMenuItem
+                          {menuColorOptions.map(({ value: color, label }) => (
+                            <ContextMenuCheckboxItem
                               key={color}
+                              className="menu-color-item"
+                              checked={tab.color === color}
                               onSelect={() => dispatch({ type: "setTabColor", tabId: tab.id, color })}
                             >
-                              <span className={`session-color-swatch terminal-tab--${color}`} aria-hidden="true" />
-                              {sessionColorLabels[color]}
-                              {tab.color === color && <Check className="ml-auto" size={13} />}
-                            </ContextMenuItem>
+                              <span className="menu-color-swatch" data-menu-color={color} aria-hidden="true" />
+                              {label}
+                            </ContextMenuCheckboxItem>
                           ))}
                         </ContextMenuSubContent>
                     </ContextMenuSub>

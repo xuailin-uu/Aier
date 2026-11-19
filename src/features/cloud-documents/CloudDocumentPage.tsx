@@ -15,7 +15,7 @@ import { toast } from "sonner";
 
 import { FileContentPreview, TextCodeEditor, type TextCodeEditorHandle, type TextEditorMetrics } from "../../components/editors";
 import { useProtectWorkspace, useWorkspaceProtection } from "../../components/shell/WorkspaceProtection";
-import { ConfirmDialog, ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, ResizableHandle, ResizablePanel, ResizablePanelGroup, TextEntryDialog, showSaveSuccessToast, severeToastClassName } from "../../components/ui";
+import { ConfirmDialog, ContextMenuCheckboxItem, ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, ResizableHandle, ResizablePanel, ResizablePanelGroup, TextEntryDialog, showSaveSuccessToast, severeToastClassName } from "../../components/ui";
 import { commands, events, type CloudSpreadsheetFormat, type CloudSyncProgress, type CloudUploadProgress, type CloudDocument, type CloudDocumentKind, type CloudDocumentMeta, type CloudFolderColor, type CopyCloudDocumentRequest, type CloudBatchAction, type CloudBatchRequest, type CloudBatchReport } from "../../lib/ipc/bindings";
 import { cloudData, cloudErrorMessage, CloudDocumentError } from "./ipc";
 import { DocumentSaveSession } from "./save-session";
@@ -30,6 +30,8 @@ import { convertSpreadsheet } from "./spreadsheet-transfer";
 import { isCsvDocument } from "./csv-session";
 import { CLOUD_LIST_ROW_GAP, CLOUD_LIST_ROW_HEIGHT, useCloudDocumentList, useCloudListViewport } from "./use-cloud-document-list";
 import { cloudFilePreview } from "./file-preview";
+
+import { menuColorOptions } from "../../lib/menu-colors";
 
 type NameAction = { type: "create"; kind: CloudDocumentKind; parentId: string | null } | { type: "rename"; target: CloudDocumentMeta };
 const SheetEditor = lazy(() => import("./CloudSheetEditor").then(module => ({ default: module.CloudSheetEditor })));
@@ -48,10 +50,6 @@ const cloudDropCollision: CollisionDetection = args => {
   }
   return pointerWithin(args).slice(0, 1);
 };
-const folderColors: { value: CloudFolderColor | null; label: string }[] = [
-  { value: null, label: "默认" }, { value: "blue", label: "蓝色" }, { value: "cyan", label: "青色" },
-  { value: "green", label: "绿色" }, { value: "purple", label: "紫色" }, { value: "rose", label: "红色" },
-];
 const MarkdownEditor = lazy(() => import("../quick-drafts/markdown").then(({ WangMarkdownEditor, MarkdownContextMenu }) => ({
   default: function CloudMarkdown(props: React.ComponentProps<typeof WangMarkdownEditor> & { editorRef: React.RefObject<WangMarkdownEditorHandle | null> }) {
     const { editorRef, ...editorProps } = props;
@@ -437,13 +435,17 @@ export function CloudDocumentPage() {
   const sheetExportMenu = (meta: CloudDocumentMeta, menu: "context" | "dropdown") => menu === "context"
     ? <ContextMenuSub><ContextMenuSubTrigger disabled={busy}><Download size={14} />导出表格</ContextMenuSubTrigger><ContextMenuSubContent className="cloud-documents__scroll-surface">{sheetExportItems(meta, menu)}</ContextMenuSubContent></ContextMenuSub>
     : <DropdownMenuSub><DropdownMenuSubTrigger disabled={busy}><Download size={14} />导出表格</DropdownMenuSubTrigger><DropdownMenuSubContent className="cloud-documents__scroll-surface">{sheetExportItems(meta, menu)}</DropdownMenuSubContent></DropdownMenuSub>;
+  const folderColorItems = (meta: CloudDocumentMeta, menu: "context" | "dropdown") => {
+    const Item = menu === "context" ? ContextMenuCheckboxItem : DropdownMenuCheckboxItem;
+    return menuColorOptions.map(color => <Item key={color.value} className="menu-color-item" checked={(meta.folderColor ?? "none") === color.value} disabled={busy} onSelect={() => void setFolderColor(meta, color.value === "none" ? null : color.value)}><span className="menu-color-swatch" data-menu-color={color.value} aria-hidden="true" />{color.label}</Item>);
+  };
   const documentActions = (meta: CloudDocumentMeta, menu: "context" | "dropdown") => {
     const Item = menu === "context" ? ContextMenuItem : DropdownMenuItem;
     return <>
                 {meta.deleted ? <Item disabled={busy} onSelect={() => void mutate(meta, "restore")}><Undo2 size={14} />恢复</Item> : <>
                   {(!!debouncedSearch || pinnedOnly) && <Item onSelect={() => locate(meta)}>在文档树中定位</Item>}
                   <Item disabled={busy} onSelect={() => { setName(meta.name); setNameAction({ type: "rename", target: meta }); }}><Pencil size={14} />重命名</Item>
-                  {meta.kind === "folder" && (menu === "context" ? <ContextMenuSub><ContextMenuSubTrigger><Palette size={14} />颜色</ContextMenuSubTrigger><ContextMenuSubContent className="cloud-documents__scroll-surface">{folderColors.map(color => <ContextMenuItem key={color.label} onSelect={() => void setFolderColor(meta, color.value)}><span className="cloud-documents__color-dot" data-folder-color={color.value ?? "amber"} />{color.label}{(meta.folderColor ?? null) === color.value && " ✓"}</ContextMenuItem>)}</ContextMenuSubContent></ContextMenuSub> : <DropdownMenuSub><DropdownMenuSubTrigger><Palette size={14} />颜色</DropdownMenuSubTrigger><DropdownMenuSubContent className="cloud-documents__scroll-surface">{folderColors.map(color => <DropdownMenuItem key={color.label} onSelect={() => void setFolderColor(meta, color.value)}><span className="cloud-documents__color-dot" data-folder-color={color.value ?? "amber"} />{color.label}{(meta.folderColor ?? null) === color.value && " ✓"}</DropdownMenuItem>)}</DropdownMenuSubContent></DropdownMenuSub>)}
+                  {meta.kind === "folder" && (menu === "context" ? <ContextMenuSub><ContextMenuSubTrigger><Palette size={14} />颜色</ContextMenuSubTrigger><ContextMenuSubContent className="cloud-documents__scroll-surface">{folderColorItems(meta, menu)}</ContextMenuSubContent></ContextMenuSub> : <DropdownMenuSub><DropdownMenuSubTrigger><Palette size={14} />颜色</DropdownMenuSubTrigger><DropdownMenuSubContent className="cloud-documents__scroll-surface">{folderColorItems(meta, menu)}</DropdownMenuSubContent></DropdownMenuSub>)}
                   {meta.kind === "sheet" ? sheetExportMenu(meta, menu) : meta.kind !== "folder" && <Item disabled={busy} onSelect={() => void exportDocument(meta)}><Download size={14} />导出文件</Item>}
                   <Item disabled={busy} onSelect={() => void copyDocument(meta)}><Copy size={14} />创建副本</Item>
                   <CloudMoveMenu menu={menu} excluded={new Set([meta.id])} disabled={busy} onMove={parentId => void moveDocument(meta, parentId)} />

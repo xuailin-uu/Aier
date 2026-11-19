@@ -1,4 +1,4 @@
-import { ChevronRight } from "lucide-react";
+import { Check, ChevronRight } from "lucide-react";
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui";
 import type { ComponentProps } from "react";
 
@@ -50,6 +50,32 @@ export function ContextMenuItem({
       data-variant={variant}
       {...props}
     />
+  );
+}
+
+export function ContextMenuCheckboxItem({
+  className,
+  children,
+  checked,
+  ...props
+}: ComponentProps<typeof ContextMenuPrimitive.CheckboxItem>) {
+  return (
+    <ContextMenuPrimitive.CheckboxItem
+      className={cn(
+        "relative flex cursor-default select-none items-center gap-2 rounded-sm py-1.5 pr-2 pl-8 text-sm outline-hidden hover:bg-menu-item-hover-background hover:text-menu-item-hover-foreground focus:bg-menu-item-hover-background focus:text-menu-item-hover-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-[var(--control-disabled-opacity)]",
+        className,
+      )}
+      data-slot="context-menu-checkbox-item"
+      {...(checked === undefined ? {} : { checked })}
+      {...props}
+    >
+      <span data-slot="menu-item-indicator" className="pointer-events-none absolute left-2 flex size-3.5 items-center justify-center" aria-hidden="true">
+        <ContextMenuPrimitive.ItemIndicator>
+          <Check className="size-4" />
+        </ContextMenuPrimitive.ItemIndicator>
+      </span>
+      {children}
+    </ContextMenuPrimitive.CheckboxItem>
   );
 }
 

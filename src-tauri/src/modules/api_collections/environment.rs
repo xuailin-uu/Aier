@@ -18,6 +18,7 @@ pub enum EnvironmentColor {
     Yellow,
     Green,
     Blue,
+    Cyan,
     Purple,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -314,6 +315,16 @@ impl VariableResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn environment_colors_round_trip_and_preserve_legacy_values() {
+        for name in ["blue", "cyan", "green", "purple", "red", "orange", "yellow"] {
+            let value = serde_json::Value::String(name.into());
+            let color: EnvironmentColor = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(color).unwrap(), value);
+        }
+        assert!(serde_json::from_str::<EnvironmentColor>("\"invalid\"").is_err());
+    }
+
     #[test]
     fn preset_formats_and_bounds() {
         let all = presets();

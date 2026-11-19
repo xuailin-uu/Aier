@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { toast } from "sonner";
 
 const storageKey = "developer-toolbox.database-preferences";
-export const tableColors = ["blue", "green", "amber", "rose", "purple", "gray"] as const;
+export const tableColors = ["blue", "cyan", "green", "amber", "rose", "purple", "gray"] as const;
 export type TableColor = typeof tableColors[number];
 type Preferences = { version: 1; favorites: string[]; tableColors: Record<string, TableColor> };
 const empty = (): Preferences => ({ version: 1, favorites: [], tableColors: {} });

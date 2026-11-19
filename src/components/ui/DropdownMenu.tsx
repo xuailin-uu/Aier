@@ -75,7 +75,7 @@ export function DropdownMenuCheckboxItem({
       {...(checked === undefined ? {} : { checked })}
       {...props}
     >
-      <span className="pointer-events-none absolute left-2 flex size-3.5 items-center justify-center" aria-hidden="true">
+      <span data-slot="menu-item-indicator" className="pointer-events-none absolute left-2 flex size-3.5 items-center justify-center" aria-hidden="true">
         <DropdownMenuPrimitive.ItemIndicator>
           <Check className="size-4" />
         </DropdownMenuPrimitive.ItemIndicator>

@@ -825,7 +825,7 @@ export type CaptureHeader = {
 	value: string,
 };
 
-export type CaptureHighlight = "none" | "red" | "orange" | "yellow" | "green" | "blue" | "purple";
+export type CaptureHighlight = "none" | "red" | "orange" | "yellow" | "green" | "blue" | "cyan" | "purple";
 
 export type CaptureHistoryEntry = {
 	id: string,
@@ -2043,7 +2043,7 @@ export type EntryRefsRequest = {
 	entryRefs: string[],
 };
 
-export type EnvironmentColor = "red" | "orange" | "yellow" | "green" | "blue" | "purple";
+export type EnvironmentColor = "red" | "orange" | "yellow" | "green" | "blue" | "cyan" | "purple";
 
 export type EnvironmentScope = "windowsUser" | "windowsSystem" | "wsl";
 

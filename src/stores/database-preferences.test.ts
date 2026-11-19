@@ -17,6 +17,14 @@ describe("数据库收藏与表颜色偏好", () => {
       expect(parseDatabasePreferences(value)).toEqual({ version: 1, favorites: [], tableColors: {} });
     }
   });
+  it("reads cyan alongside legacy colors without discarding favorites or table preferences", () => {
+    const colors = Object.fromEntries(["cyan", "amber", "gray"].map(color => [databasePreferenceKey(id, "fixture", null, color), color]));
+    const stored = { version: 1, favorites: [database], tableColors: colors };
+    expect(parseDatabasePreferences(stored)).toEqual(stored);
+    const setItem = vi.fn(); vi.stubGlobal("localStorage", { setItem });
+    useDatabasePreferences.getState().setTableColor(table, "cyan");
+    expect(JSON.parse(setItem.mock.lastCall?.[1] as string).tableColors).toEqual({ [table]: "cyan" });
+  });
   it("persists toggles and color reset without changing another schema or database", () => {
     const setItem = vi.fn(); vi.stubGlobal("localStorage", { setItem });
     const other = databasePreferenceKey(id, "fixture", "other", "items");

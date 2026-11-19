@@ -163,12 +163,11 @@
 .cloud-document-icon--sheet { color: var(--decorative-green); }
 .cloud-document-icon--board { color: var(--decorative-purple); }
 .cloud-document-icon--text { color: var(--decorative-cyan); }
-.cloud-document-icon--folder[data-folder-color=blue], .cloud-documents__color-dot[data-folder-color=blue] { color: var(--decorative-blue); }
-.cloud-document-icon--folder[data-folder-color=cyan], .cloud-documents__color-dot[data-folder-color=cyan] { color: var(--decorative-cyan); }
-.cloud-document-icon--folder[data-folder-color=green], .cloud-documents__color-dot[data-folder-color=green] { color: var(--decorative-green); }
-.cloud-document-icon--folder[data-folder-color=purple], .cloud-documents__color-dot[data-folder-color=purple] { color: var(--decorative-purple); }
-.cloud-document-icon--folder[data-folder-color=rose], .cloud-documents__color-dot[data-folder-color=rose] { color: var(--decorative-rose); }
-.cloud-documents__color-dot { width: 12px; height: 12px; flex: 0 0 12px; border-radius: var(--radius-full); background: currentColor; color: var(--decorative-amber); }
+.cloud-document-icon--folder[data-folder-color=blue] { color: var(--decorative-blue); }
+.cloud-document-icon--folder[data-folder-color=cyan] { color: var(--decorative-cyan); }
+.cloud-document-icon--folder[data-folder-color=green] { color: var(--decorative-green); }
+.cloud-document-icon--folder[data-folder-color=purple] { color: var(--decorative-purple); }
+.cloud-document-icon--folder[data-folder-color=rose] { color: var(--decorative-rose); }
 .cloud-documents__title-button { max-width: min(70%, 32rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; border-radius: var(--radius-sm); padding: var(--space-1); background: transparent; color: var(--foreground); font-size: var(--text-sm); font-weight: var(--weight-semibold); text-align: left; cursor: pointer; }
 .cloud-documents__title-button:hover:not(:disabled) { background: var(--split-pane-button-hover); }
 .cloud-documents__title-button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
