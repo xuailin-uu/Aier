@@ -3,7 +3,6 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EditorState, type Text } from "@codemirror/state";
 import {
   highlightSelectionMatches,
-  openSearchPanel,
   search as searchExtension,
   searchKeymap,
 } from "@codemirror/search";
@@ -27,6 +26,7 @@ import {
 } from "lucide-react";
 import { Dialog } from "radix-ui";
 
+import { closeEditorSearchOnEscape, editorSearchAppearance, openEditorSearch, toggleEditorSearch } from "../../components/editors";
 import { ConfirmDialog, showSaveSuccessToast } from "../../components/ui";
 import { commands } from "../../lib/ipc/bindings";
 import type {
@@ -109,6 +109,7 @@ const editorTheme = EditorView.theme({
 
 export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
   const [open, setOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [tabs, setTabs] = useState<EditorTab[]>([]);
   const [activeEntryRef, setActiveEntryRef] = useState<string | null>(null);
   const [bufferRevision, setBufferRevision] = useState(0);
@@ -151,7 +152,9 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
           drawSelection(),
           highlightActiveLine(),
           highlightSelectionMatches(),
-          searchExtension({ top: true }),
+          searchExtension({ top: true, literal: true, caseSensitive: false, regexp: false }),
+          editorSearchAppearance(setSearchOpen),
+          EditorState.phrases.of({ Find: "搜索", Replace: "替换内容", next: "下一个", previous: "上一个", replace: "替换", "replace all": "全部替换", close: "关闭" }),
           editorTheme,
           EditorView.lineWrapping,
           EditorView.contentAttributes.of({
@@ -159,6 +162,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
             spellcheck: "false",
           }),
           keymap.of([
+            { key: "Mod-f", scope: "editor search-panel", run: view => { openEditorSearch(view); return true; } },
             {
               key: "Mod-s",
               preventDefault: true,
@@ -198,6 +202,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
     view?.destroy();
     viewRef.current = null;
     viewEntryRef.current = null;
+    setSearchOpen(false);
   }, []);
 
   const closeWindow = useCallback(() => {
@@ -428,6 +433,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
         <Dialog.Portal>
           <Dialog.Content
             className="dialog-content text-editor-dialog terminal-dialog"
+            onEscapeKeyDown={closeEditorSearchOnEscape}
             onOpenAutoFocus={(event) => event.preventDefault()}
             onInteractOutside={(event) => event.preventDefault()}
           >
@@ -442,12 +448,13 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
                 <button
                   className="icon-button"
                   type="button"
-                  title="搜索文本（Ctrl+F）"
-                  aria-label="搜索文本"
+                  title={searchOpen ? "关闭搜索" : "搜索文本（Ctrl+F）"}
+                  aria-label={searchOpen ? "关闭搜索" : "搜索文本"}
+                  aria-expanded={searchOpen}
                   disabled={!hasActiveBuffer}
-                  onClick={() => viewRef.current && openSearchPanel(viewRef.current)}
+                  onClick={() => { if (viewRef.current) toggleEditorSearch(viewRef.current); }}
                 >
-                  <Search size={16} />
+                  {searchOpen ? <X size={16} /> : <Search size={16} />}
                 </button>
                 <button
                   className="icon-button"

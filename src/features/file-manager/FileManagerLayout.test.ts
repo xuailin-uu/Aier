@@ -17,7 +17,7 @@ const sharedTextEditorSource = readFileSync(
   "utf8",
 );
 const sharedTextEditorStyles = readFileSync(
-  new URL("../../components/editors/text-code-editor.css", import.meta.url),
+  new URL("../../components/editors/editor-search.css", import.meta.url),
   "utf8",
 );
 const fileManagerStyles = readFileSync(new URL("./file-manager.css", import.meta.url), "utf8");
@@ -56,7 +56,7 @@ describe("file manager layout integration", () => {
   it("supports inline editing, search and replace, contextual clipboard actions, and save", () => {
     expect(previewPaneSource).toContain("<FileTextEditor");
     expect(textEditorSource).toContain("<TextCodeEditor");
-    expect(sharedTextEditorSource).toContain("openSearchPanel(view)");
+    expect(sharedTextEditorSource).toContain("toggleEditorSearch(view)");
     expect(textEditorSource).toContain("commands.saveTextFile");
     expect(sharedTextEditorSource).toContain("<ContextMenuItem disabled={!hasSelection}");
     expect(sharedTextEditorSource).toContain("LanguageDescription.matchFilename");

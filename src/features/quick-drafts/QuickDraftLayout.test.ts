@@ -14,6 +14,7 @@ const textEditorStyles = readFileSync(
   new URL("../../components/editors/text-code-editor.css", import.meta.url),
   "utf8",
 );
+const searchStyles = readFileSync(new URL("../../components/editors/editor-search.css", import.meta.url), "utf8");
 const markdownMenuSource = readFileSync(
   new URL("./MarkdownContextMenu.tsx", import.meta.url),
   "utf8",
@@ -137,7 +138,7 @@ describe("quick draft integration", () => {
 
   it("keeps text editing, search, replace, context actions and save in the shared editor", () => {
     expect(pageSource).toContain("<TextCodeEditor");
-    expect(textEditorSource).toContain("openSearchPanel(view)");
+    expect(textEditorSource).toContain("toggleEditorSearch(view)");
     expect(textEditorSource).toContain('Find: "搜索"');
     expect(textEditorSource).toContain('"replace all": "全部替换"');
     expect(textEditorSource).toContain("<ContextMenuItem");
@@ -223,7 +224,7 @@ describe("quick draft integration", () => {
     expect(wangMarkdownStyles).toContain("background-color: var(--selection) !important");
     expect(pageStyles).toContain("border-radius: var(--radius-sm)");
     expect(textEditorStyles).toContain(".cm-selectionBackground");
-    expect(textEditorStyles).toContain("border-color: var(--ring)");
+    expect(searchStyles).toContain("border-color: var(--ring)");
     expect(pageStyles).not.toMatch(/#[0-9a-f]{3,8}/i);
   });
 
@@ -238,7 +239,7 @@ describe("quick draft integration", () => {
     expect(pageStyles).toContain(
       ".quick-draft-page .text-code-editor .cm-search input:focus-visible { border-color: var(--decorative-blue); outline: 0; }",
     );
-    expect(textEditorStyles).toContain("border: 1px solid var(--border)");
+    expect(searchStyles).toContain("border: 1px solid var(--input)");
   });
 
   it("uses shared list surfaces with distinct hover and selected backgrounds", () => {

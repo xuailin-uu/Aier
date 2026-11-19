@@ -20,6 +20,7 @@ import {
   Pencil,
   Save,
   Search,
+  X,
   Trash2,
 } from "lucide-react";
 import { useLocation } from "react-router-dom";
@@ -85,6 +86,7 @@ function replaceDraft(list: QuickDraft[], next: QuickDraft): QuickDraft[] {
 
 export function QuickDraftPage({ registerFlush }: { registerFlush?: (flush: (() => Promise<void>) | null) => void } = {}) {
   const location = useLocation();
+  const [searchOpen, setSearchOpen] = useState(false);
   const codeEditorRef = useRef<TextCodeEditorHandle>(null);
   const markdownEditorRef = useRef<WangMarkdownEditorHandle>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -520,8 +522,8 @@ export function QuickDraftPage({ registerFlush }: { registerFlush?: (flush: (() 
                 }} />
               </div>
               {!markdown && <div className="quick-draft-toolbar__actions">
-                <button className="icon-button" type="button" title="查找与替换（Ctrl+F）" aria-label="查找与替换" onClick={() => codeEditorRef.current?.openSearch()}>
-                  <Search size={15} />
+                <button className="icon-button" type="button" title={searchOpen ? "关闭搜索" : "查找与替换（Ctrl+F）"} aria-label={searchOpen ? "关闭搜索" : "查找与替换"} aria-expanded={searchOpen} onClick={() => codeEditorRef.current?.openSearch()}>
+                  {searchOpen ? <X size={16} /> : <Search size={16} />}
                 </button>
               </div>}
             </header>
@@ -544,6 +546,7 @@ export function QuickDraftPage({ registerFlush }: { registerFlush?: (flush: (() 
               ) : (
                 <TextCodeEditor
                   ref={codeEditorRef}
+                  onSearchOpenChange={setSearchOpen}
                   key={activeDraft.id}
                   ariaLabel={`${activeDraft.name} 快速草稿编辑器`}
                   fileName={activeDraft.name}

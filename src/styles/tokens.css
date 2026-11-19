@@ -12,6 +12,12 @@
   --environment-source-column-width: 6rem;
   --environment-scope-width: 8rem;
   --environment-path-handle-width: calc(var(--control-height-sm) + var(--space-2) * 2);
+  --editor-search-panel-width: 25%;
+  --editor-search-panel-min-width: 12rem;
+  --editor-search-control-height: 1.75rem;
+  --editor-search-option-size: var(--space-6);
+  --editor-search-option-selected: var(--selection);
+  --editor-search-option-foreground: var(--foreground);
   --editor-search-button-background: var(--split-pane-content-background);
   --editor-search-button-hover: var(--split-pane-button-hover);
   --editor-search-button-active: var(--split-pane-item-selected);

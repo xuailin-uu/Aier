@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { LoaderCircle, Redo2, Save, Search, Undo2 } from "lucide-react";
+import { LoaderCircle, Redo2, Save, Search, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -37,6 +37,7 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
   const saveTaskRef = useRef<Promise<void> | null>(null);
   const [discardGeneration, setDiscardGeneration] = useState(0);
   const [status, setStatus] = useState<EditorStatus>("saved");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [editorReady, setEditorReady] = useState(false);
   const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
   activeEntryRef.current = entry.entryRef;
@@ -126,12 +127,13 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
           <button
             className="icon-button"
             type="button"
-            title="搜索和替换（Ctrl+F）"
-            aria-label="搜索和替换"
+            title={searchOpen ? "关闭搜索" : "搜索和替换（Ctrl+F）"}
+            aria-label={searchOpen ? "关闭搜索" : "搜索和替换"}
+            aria-expanded={searchOpen}
             disabled={!editorReady}
             onClick={() => editorRef.current?.openSearch()}
           >
-            <Search size={16} />
+            {searchOpen ? <X size={16} /> : <Search size={16} />}
           </button>
           <button className="icon-button" type="button" title="保存（Ctrl+S）" aria-label="保存" disabled={!editorReady || (status !== "dirty" && status !== "error")} onClick={() => void save()}>
             {status === "saving" ? <LoaderCircle className="is-spinning" size={16} /> : <Save size={16} />}
@@ -156,6 +158,7 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
                   setStatus(content === savedContentRef.current ? "saved" : "dirty");
                 }
               }}
+              onSearchOpenChange={setSearchOpen}
               onReadyChange={setEditorReady}
               onHistoryChange={(canUndo, canRedo) => setHistoryState(previous => previous.canUndo === canUndo && previous.canRedo === canRedo ? previous : { canUndo, canRedo })}
               onSave={() => void save()}

@@ -1,3 +1,4 @@
+import { editorSearchAppearance, openEditorSearch, toggleEditorSearch } from "./editor-search";
 import { externalSearchHighlights } from "./external-search";
 import { preservedLineEndings } from "./preserved-line-endings";
 import {
@@ -30,7 +31,6 @@ import {
   SearchQuery,
   setSearchQuery,
   highlightSelectionMatches,
-  openSearchPanel,
   search as searchExtension,
   searchKeymap,
 } from "@codemirror/search";
@@ -50,6 +50,8 @@ import {
   ClipboardPaste,
   Copy,
   Redo2,
+  Search,
+  X,
   Scissors,
   TextSelect,
   Trash2,
@@ -91,6 +93,7 @@ type TextCodeEditorProps = {
   value?: string;
   externalSearch?: string;
   onSearchRequest?: () => void;
+  onSearchOpenChange?: (open: boolean) => void;
   readOnly?: boolean;
   appearance?: "default" | "document";
   ariaLabel: string;
@@ -194,12 +197,14 @@ function editorMetrics(view: EditorView): TextEditorMetrics {
 
 export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorProps>(
   function TextCodeEditor(
-    { extensions, onCompletionRequest, singleLine = false, placeholder, value, externalSearch, onSearchRequest, readOnly = false, appearance = "default", preserveLineEndings = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onHistoryChange, showHistoryInMenu = true, onSave, onExecute, maxLength, historyDepth, historyByteLimit, acceptChange, onLimitExceeded },
+    { extensions, onCompletionRequest, singleLine = false, placeholder, value, externalSearch, onSearchRequest, onSearchOpenChange, readOnly = false, appearance = "default", preserveLineEndings = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onHistoryChange, showHistoryInMenu = true, onSave, onExecute, maxLength, historyDepth, historyByteLimit, acceptChange, onLimitExceeded },
     forwardedRef,
   ) {
     const hostRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<EditorView | null>(null);
     const searchCompartment = useRef<Compartment | null>(null);
+    const searchOpenChangeRef = useRef(onSearchOpenChange);
+    searchOpenChangeRef.current = onSearchOpenChange;
     const searchRequestRef = useRef(onSearchRequest);
     searchRequestRef.current = onSearchRequest;
     const onChangeRef = useRef(onChange);
@@ -211,6 +216,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
     const onLimitExceededRef = useRef(onLimitExceeded);
     const acceptChangeRef = useRef(acceptChange);
     acceptChangeRef.current = acceptChange;
+    const [localSearchOpen, setLocalSearchOpen] = useState(false);
     const [hasSelection, setHasSelection] = useState(false);
     const [canUndo, setCanUndo] = useState(false);
     const [canRedo, setCanRedo] = useState(false);
@@ -231,8 +237,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
         if (searchRequestRef.current) { searchRequestRef.current(); return; }
         const view = viewRef.current;
         if (!view) return;
-        openSearchPanel(view);
-        view.focus();
+        toggleEditorSearch(view);
       },
       nextSearchResult: (backward = false) => {
         const view = viewRef.current;
@@ -286,7 +291,8 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
           drawSelection(),
           highlightActiveLine(),
           highlightSelectionMatches(),
-          searchExtension({ top: true, literal: true }),
+          searchExtension({ top: true, literal: true, caseSensitive: false, regexp: false }),
+          editorSearchAppearance(open => { setLocalSearchOpen(open); searchOpenChangeRef.current?.(open); }),
           searchPhrases,
           externalSearchCompartment.of([]),
           ...(extensions ? [extensions] : []),
@@ -318,7 +324,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
             },
           }),
           keymap.of([
-            { key: "Mod-f", run: () => { if (!searchRequestRef.current) return false; searchRequestRef.current(); return true; } },
+            { key: "Mod-f", scope: "editor search-panel", run: view => { if (searchRequestRef.current) searchRequestRef.current(); else openEditorSearch(view); return true; } },
             { key: "F3", run: view => navigateExternalSearch(view), shift: view => navigateExternalSearch(view, true) },
             { key: "Mod-g", run: view => navigateExternalSearch(view), shift: view => navigateExternalSearch(view, true) },
             { key: "Mod-Enter", run: () => { if (!onExecuteRef.current) return false; onExecuteRef.current(); return true; } },
@@ -366,6 +372,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
         disposed = true;
         view.destroy();
         onReadyChangeRef.current?.(false);
+        searchOpenChangeRef.current?.(false);
         if (viewRef.current === view) viewRef.current = null;
       };
     }, [ariaLabel, fileName, maxLength, historyDepth, historyByteLimit, readOnly, preserveLineEndings, singleLine, extensions]);
@@ -445,7 +452,9 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
     return (
       <ContextMenu>
         <ContextMenuTrigger asChild>
-          <div className={`${appearance === "document" ? "text-code-editor text-code-editor--document" : "text-code-editor"}${singleLine ? " text-code-editor--single-line" : ""}`} ref={hostRef} style={{ width: "100%", height: "100%" }} />
+          <div className={`${appearance === "document" ? "text-code-editor text-code-editor--document" : "text-code-editor"}${singleLine ? " text-code-editor--single-line" : ""}`} ref={hostRef} data-inline-search={!singleLine && !onSearchOpenChange && !onSearchRequest || undefined} style={{ width: "100%", height: "100%" }}>
+            {!singleLine && !onSearchOpenChange && !onSearchRequest && <button type="button" className="icon-button text-code-editor__search-toggle" aria-label={localSearchOpen ? "关闭搜索" : readOnly ? "搜索" : "搜索和替换"} title={localSearchOpen ? "关闭搜索" : readOnly ? "搜索（Ctrl+F）" : "搜索和替换（Ctrl+F）"} aria-expanded={localSearchOpen} onClick={() => { if (viewRef.current) toggleEditorSearch(viewRef.current); }}>{localSearchOpen ? <X size={16} /> : <Search size={16} />}</button>}
+          </div>
         </ContextMenuTrigger>
         <ContextMenuContent>
           {onCompletionRequest && !readOnly && <><ContextMenuItem onSelect={() => { const view = viewRef.current; if (view) { view.focus(); onCompletionRequest(view); } }}><Braces size={14} />变量联想</ContextMenuItem><ContextMenuSeparator /></>}

@@ -8049,42 +8049,6 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   overflow: auto;
 }
 
-.text-editor__codemirror .cm-panels {
-  color: var(--foreground);
-  background: var(--secondary);
-}
-
-.text-editor__codemirror .cm-search {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-2);
-  font-family: var(--font-sans);
-}
-
-.text-editor__codemirror .cm-search input,
-.text-editor__codemirror .cm-search button {
-  min-height: 1.75rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  color: var(--foreground);
-  background: var(--card);
-  font: inherit;
-}
-
-.text-editor__codemirror .cm-search input {
-  padding: 0 var(--space-2);
-}
-
-.text-editor__codemirror .cm-search button {
-  padding: 0 var(--space-2);
-  cursor: pointer;
-}
-
-.text-editor__codemirror .cm-search button:hover {
-  background: var(--chat-composer-control-hover);
-}
-
 .text-editor__state {
   position: absolute;
   display: flex;
