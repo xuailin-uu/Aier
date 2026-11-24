@@ -21,6 +21,7 @@ async fn fixture(
         base_url,
         "mock-only",
         "model-one",
+        AiApiFormat::ChatCompletions,
         Arc::new(TestDataProtector),
     )
     .await
@@ -30,6 +31,7 @@ async fn model_fixture(
     base_url: &str,
     api_key: &str,
     model_name: &str,
+    format: AiApiFormat,
     protector: Arc<dyn crate::infrastructure::protection::DataProtector>,
 ) -> (
     tempfile::TempDir,
@@ -43,13 +45,7 @@ async fn model_fixture(
         Persistence::for_test(&directory.path().join("agent.sqlite"), protector).await;
     let repository = AiRepository::from_persistence(&persistence);
     let provider = repository
-        .create_provider(
-            "Mock",
-            None,
-            base_url,
-            AiApiFormat::ChatCompletions,
-            api_key,
-        )
+        .create_provider("Mock", None, base_url, format, api_key)
         .await
         .expect("provider");
     let mut config = AiModelConfig {
@@ -978,6 +974,90 @@ async fn benchmark_agent_chat_entry() {
 
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "explicit live Responses timing sample, isolated Windows host"]
+async fn benchmark_responses_clock_from_send() {
+    assert_eq!(
+        std::env::var("TOOLS_DESKTOP_LANGSMITH_TEST_KIND").as_deref(),
+        Ok("live-test")
+    );
+    let key = zeroize::Zeroizing::new(std::env::var("OPENAI_API_KEY").expect("isolated key"));
+    let (directory, chat, ai, model, _) = model_fixture(
+        &std::env::var("OPENAI_BASE_URL").expect("model endpoint"),
+        &key,
+        &std::env::var("MODEL").expect("model"),
+        AiApiFormat::Responses,
+        Arc::new(crate::infrastructure::protection::UserDataProtector),
+    )
+    .await;
+    let group = chat
+        .create_group(CreateAiChatGroupRequest {
+            parent_directory: chat
+                .select_project_parent(directory.path().to_owned())
+                .unwrap(),
+            name: "test".into(),
+            existing_group_id: None,
+        })
+        .await
+        .unwrap();
+    let conversation = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: true,
+            group_id: Some(group.id),
+            title: None,
+            model_config_id: Some(model.id),
+        })
+        .await
+        .unwrap();
+    let request = request(&conversation.id, "现在几点了");
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let terminal = Mutex::new(Some(tx));
+    let first_tool = Mutex::new(None);
+    let started = std::time::Instant::now();
+    let sink = Channel::new(move |body| {
+        if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+            let now = started.elapsed().as_millis();
+            let event: Value = serde_json::from_str(&raw).unwrap();
+            let payload = &event["payload"];
+            match payload["type"].as_str() {
+                Some("toolCalls") => {
+                    if payload["calls"].as_array().unwrap().iter().any(|call| {
+                        call["name"] == "current_datetime" && call["status"] == "running"
+                    }) {
+                        first_tool.lock().get_or_insert(now);
+                    }
+                }
+                Some("completed" | "failed" | "cancelled") => {
+                    if let Some(sender) = terminal.lock().take() {
+                        let _ = sender.send((*first_tool.lock(), now));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    });
+    let task = chat
+        .start_generation(ai, None, request, sink)
+        .await
+        .unwrap();
+    println!("RESPONSES_TASK {}", task.task_id);
+    let timing = tokio::time::timeout(Duration::from_secs(90), rx).await;
+    let message = chat.message(&task.assistant_message_id).await.unwrap();
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    let (tool_ms, completed_ms) = timing.expect("terminal event deadline").unwrap();
+    assert_eq!(message.status, AiChatMessageStatus::Completed);
+    assert!(!message.content.trim().is_empty());
+    assert_eq!(message.tool_calls.len(), 1);
+    assert_eq!(message.tool_calls[0].status, AgentToolStatus::Completed);
+    println!(
+        "RESPONSES_SAMPLE {}",
+        json!({"task":task.task_id, "toolStartMs":tool_ms.expect("clock started"), "completedMs":completed_ms})
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Live model and LangSmith integration on isolated Windows SQLite"]
 async fn agent_trace_windows_live() {
     assert_eq!(
@@ -991,6 +1071,7 @@ async fn agent_trace_windows_live() {
         &base,
         &key,
         &model,
+        AiApiFormat::ChatCompletions,
         Arc::new(crate::infrastructure::protection::UserDataProtector),
     )
     .await;

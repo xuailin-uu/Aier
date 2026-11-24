@@ -53,6 +53,28 @@ test("changed project instructions and removed tools override the standby assemb
   assert.doesNotMatch(body, /superseded policy|mcp__obsolete/);
 });
 
+test("Responses combines configured instructions and the active project prompt at the top level", async t => {
+  const server = await provider(() => sse("responses", { text: "ready" }));
+  t.after(() => server.close());
+  const payload = config(server.url, {
+    format: "responses",
+    project: { context: "Current project rule.", timezone: null, tempDirectory: tmpdir() },
+    parameters: { instructions: "Use short sentences." },
+    messages: [{ role: "user", content: "First question" }, { role: "assistant", content: "First answer" },
+      { role: "user", content: "Follow-up" }],
+  });
+  await runSidecar(payload, {
+    command: [...bundled, "--prewarm-project"],
+    writeInitial(pipe) { pipe.write(JSON.stringify({ context: "Previous project.", timezone: null, mcpTools: [] }) + "\n"); },
+    frame(event, { write }) { if (event.prepared) write(payload); },
+  });
+  const { instructions, input } = server.requests[0].body;
+  assert.match(instructions, /^Use short sentences\.\n\nDesktop Agent instructions v1\./);
+  assert.ok(instructions.endsWith("Current project rule."));
+  assert.doesNotMatch(instructions, /Previous project|First question|First answer|Follow-up/);
+  assert.deepEqual(input.map(item => item.role), ["user", "assistant", "user"]);
+});
+
 test("standalone package sends a turn with an empty executable search path", async t => {
   const server = await provider(() => sse("chatCompletions", {text:"portable"}));
   t.after(() => server.close());
@@ -115,6 +137,14 @@ for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["re
       const wire = JSON.stringify(req.body);
       assert.equal(wire.split("Desktop Agent instructions v1.").length - 1, 1);
       assert.match(wire, /Work scope: local machine/);
+      if (format === "responses") {
+        assert.match(req.body.instructions, /^Desktop Agent instructions v1\./);
+        assert.equal(req.body.instructions, server.requests[0].body.instructions);
+        assert.ok(req.body.input.every(item => item.role !== "system" && item.role !== "developer"));
+        assert.ok(!req.body.instructions.includes(quotedInstruction));
+      } else {
+        assert.equal(req.body.instructions, undefined);
+      }
       if (withTool && req === server.requests[1]) {
         const replies = format === "responses" ? req.body.input.filter(item => item.type === "function_call_output").map(item => [item.call_id, item.output])
           : format === "anthropicMessages" ? req.body.messages.flatMap(message => Array.isArray(message.content)

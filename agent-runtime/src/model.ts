@@ -39,7 +39,7 @@ export class ModelStream extends BaseCallbackHandler {
   }
 }
 
-export function createModel(config: Configuration, stream: ModelStream) {
+export function createModel(config: Configuration, stream: ModelStream, systemPrompt: string) {
   const params = { ...config.parameters };
   for (const key of ["model", "messages", "input", "stream", "stream_options", "tools"]) delete params[key];
   const output = params.max_output_tokens ?? params.max_tokens ?? Math.min(4096, Math.max(1, Math.floor(config.contextLimit / 4)));
@@ -68,5 +68,11 @@ export function createModel(config: Configuration, stream: ModelStream) {
       clientOptions: { ...client, defaultHeaders: { Authorization: "Bearer " + config.apiKey } } }) };
   }
   const options = { ...common, timeout: 60_000, configuration: client, modelKwargs: params };
-  return { output, model: config.format === "responses" ? new ChatOpenAIResponses(options) : new ChatOpenAICompletions(options) };
+  if (config.format === "responses") {
+    const extra = params.instructions;
+    if (extra != null && typeof extra !== "string") throw new AgentFailure("ai.agent_invalid_request");
+    const instructions = extra ? extra + "\n\n" + systemPrompt : systemPrompt;
+    return { output, model: new ChatOpenAIResponses({ ...options, modelKwargs: { ...params, instructions } }) };
+  }
+  return { output, model: new ChatOpenAICompletions(options) };
 }

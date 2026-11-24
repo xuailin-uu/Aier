@@ -26,7 +26,9 @@ export async function run(config: Configuration, control: RunControl, prepared?:
   const { tools, allowed, systemPrompt } = prepared && isDeepStrictEqual(prepared.inputs, inputs)
     ? prepared : assemble(inputs, control);
   const stream = new ModelStream(control, config.traceContents);
-  const { model, output } = createModel(config, stream);
+  const { model, output } = createModel(config, stream, systemPrompt);
+  // Responses receives this prompt through its native instructions field on every model call.
+  const systemMessage = new SystemMessage(config.format === "responses" ? "" : systemPrompt);
   registerHarnessProfile(config.format === "anthropicMessages" ? "anthropic" : "openai", {
     generalPurposeSubagent: { enabled: false }, excludedMiddleware: ["SummarizationMiddleware"],
   });
@@ -46,8 +48,8 @@ export async function run(config: Configuration, control: RunControl, prepared?:
       const started = performance.now();
       await diagnostic(control.emit, "model", "started", stream.step);
       try {
-        const response = await handler({ ...request, tools, messages: fitMessages(request.messages, config.contextLimit - output - 1024),
-          systemMessage: new SystemMessage(systemPrompt) });
+        const response = await handler({ ...request, tools, systemMessage,
+          messages: fitMessages(request.messages, config.contextLimit - output - 1024) });
         if (stream.traceContents) {
           await stream.trace("outputs", {
             message: { role: "assistant", content: response.content, tool_calls: response.tool_calls,

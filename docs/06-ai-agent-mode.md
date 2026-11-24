@@ -77,6 +77,12 @@ Deep Agents 自带的文件、Shell、规划和子 Agent 工具不会暴露给�
 
 Windows 开发和发行都使用同一套 Job 约束。每轮只有一个原生 Windows 进程，V8 old space 配置为 224 MiB，整个进程还受 Job 的 512 MiB committed memory 限额约束。Rust 在配置 Job 后写入首帧，子进程只继承系统根目录及代理、证书所需的环境变量。
 
+## OpenAI Responses 的系统提示与任务耗时
+
+桌面 Agent 在每次 Responses 模型调用中把 Agent 规则和本轮项目说明写入顶层 `instructions`。模型配置已有的字符串 `instructions` 保留在前。运行时只发送一份应用生成的提示，用户问题、历史消息、附件、工具调用和工具结果按原角色进入 `input`。Chat Completions 和 Anthropic Messages 沿用各自的系统提示传法。
+
+排查短问题输入用量偏高，或从发送到首次工具调用变慢时，在 LangSmith 打开同一轮的两个模型子记录，查看请求的 `instructions`、`input` 和服务返回的 `usage.attribution.request_fields`（如有）。同一服务的旧请求曾在缺省 `instructions` 时每次额外计入 4,380 个输入 token。[Windows 实测、全部样本与复测入口](./measurements/2026-11-24-responses-instructions.md)
+
 ## Agent 失败诊断日志
 
 Agent 链路通过 `ai_agent::diagnostics` 写入现有 `%APPDATA%\com.toolsdesktop.app\logs\web-search-performance.log`，并输出至开发终端。沿用全局日志预算：每文件 10 MiB、共保留 5 个文件、1024 行有界异步队列；队列满时允许丢弃，日志不可用不改变任务结果。默认 `info` 级别记录步骤，主动设置更高的 `RUST_LOG` 级别会过滤步骤日志。
