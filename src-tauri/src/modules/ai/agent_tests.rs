@@ -365,7 +365,15 @@ async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHa
                 .and_then(|messages| messages.last())
                 .is_some_and(|last| last["content"].as_str() == Some("plain benchmark fixture"));
             let tool = body.get("tools").is_some() && !has_tool_result && !plain;
-            let delta = if tool {
+            let project_tool = body["tools"].as_array().is_some_and(|tools| {
+                tools
+                    .iter()
+                    .any(|t| t["function"]["name"] == "mcp__project_write_file")
+            });
+            let delta = if tool && project_tool {
+                json!({"role":"assistant", "tool_calls":[{"index":0,"id":"file-1","type":"function","function":{
+                    "name":"mcp__project_write_file","arguments":json!({"name":"report.md","content":"offline fixture"}).to_string()}}]})
+            } else if tool {
                 json!({"role":"assistant", "tool_calls":[{"index":0,"id":"date-1","type":"function","function":{"name":"current_datetime","arguments":"{\"timezone\":\"UTC\"}"}}]})
             } else {
                 json!({"role":"assistant", "content":format!("Reply from {model}")})
@@ -385,6 +393,106 @@ async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHa
         }
     });
     (base, requests, worker)
+}
+
+#[tokio::test]
+async fn project_legacy_binding_preserves_conversations_and_requires_a_picker_grant() {
+    let (directory, chat, _ai, model, _) = fixture("http://127.0.0.1:1/v1").await;
+    let id = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO ai_chat_groups(id,name,sort_order,created_at,updated_at) VALUES(?,'Legacy',0,'now','now')")
+        .bind(&id).execute(chat.pool().unwrap()).await.unwrap();
+    let old = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: true,
+            group_id: Some(id.clone()),
+            title: None,
+            model_config_id: Some(model.id),
+        })
+        .await
+        .unwrap();
+    let create = |parent_directory: String| CreateAiChatGroupRequest {
+        name: "Legacy".into(),
+        parent_directory,
+        existing_group_id: Some(id.clone()),
+    };
+    let selected = chat
+        .select_project_parent(directory.path().to_owned())
+        .unwrap();
+    assert!(
+        chat.create_group(create(format!("{selected}-other")))
+            .await
+            .is_err()
+    );
+    assert!(chat.group(&id).await.unwrap().project_directory.is_none());
+    let project = chat.create_group(create(selected.clone())).await.unwrap();
+    assert_eq!(project.id, id);
+    assert_eq!(
+        chat.conversation(&old.id)
+            .await
+            .unwrap()
+            .group_id
+            .as_deref(),
+        Some(id.as_str())
+    );
+    let root = PathBuf::from(project.project_directory.unwrap());
+    assert!(root.is_dir());
+    assert!(chat.create_group(create(selected)).await.is_err());
+    chat.delete_group(&id).await.unwrap();
+    assert!(root.is_dir());
+    assert!(chat.conversation(&old.id).await.unwrap().group_id.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the bundled TypeScript Agent runtime; local fixture only"]
+async fn project_agent_writes_only_through_the_project_tool() {
+    let (base, _requests, server) = mock_provider().await;
+    let (parent, chat, ai, model, _) = fixture(&base).await;
+    let group = chat
+        .create_group(CreateAiChatGroupRequest {
+            parent_directory: chat
+                .select_project_parent(parent.path().to_owned())
+                .expect("parent"),
+            name: "Project".into(),
+            existing_group_id: None,
+        })
+        .await
+        .expect("project");
+    let conversation = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: true,
+            title: None,
+            group_id: Some(group.id),
+            model_config_id: Some(model.id),
+        })
+        .await
+        .expect("conversation");
+    let task = chat
+        .start_generation(
+            ai,
+            None,
+            request(&conversation.id, "write report"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .expect("start");
+    let message = terminal_message(&chat, &task).await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(
+        message.status,
+        AiChatMessageStatus::Completed,
+        "{message:?}"
+    );
+    let directory = parent.path().join("Project");
+    assert_eq!(
+        std::fs::read(directory.join("report.md")).expect("artifact"),
+        b"offline fixture"
+    );
+    assert_eq!(
+        std::fs::read_dir(directory).expect("project files").count(),
+        2,
+        "only marker and output survive the turn"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

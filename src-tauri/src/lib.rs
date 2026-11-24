@@ -35,10 +35,11 @@ use commands::ai_chat::{
     create_ai_chat_conversation, create_ai_chat_group, delete_ai_chat_conversation,
     delete_ai_chat_group, list_ai_chat_conversations, list_ai_chat_groups, list_ai_chat_messages,
     list_ai_generated_images, move_ai_chat_conversation, open_ai_message_link,
-    read_ai_chat_attachment, remove_ai_chat_attachment, rename_ai_chat_conversation,
-    rename_ai_chat_group, search_ai_chat_conversations, set_ai_chat_conversation_mode,
-    set_ai_chat_conversation_model, set_ai_chat_conversation_pinned, start_ai_chat_generation,
-    start_ai_transient_chat, subscribe_ai_chat_task, upload_ai_chat_attachment,
+    pick_ai_project_parent, read_ai_chat_attachment, remove_ai_chat_attachment,
+    rename_ai_chat_conversation, rename_ai_chat_group, search_ai_chat_conversations,
+    set_ai_chat_conversation_mode, set_ai_chat_conversation_model, set_ai_chat_conversation_pinned,
+    start_ai_chat_generation, start_ai_transient_chat, subscribe_ai_chat_task,
+    upload_ai_chat_attachment,
 };
 use commands::api_capture::{
     acknowledge_api_capture, clear_api_capture, disconnect_api_capture, export_api_capture_curl,
@@ -342,6 +343,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             delete_ai_model,
             reorder_ai_models,
             list_ai_chat_groups,
+            pick_ai_project_parent::<CommandMetadataRuntime>,
             create_ai_chat_group,
             rename_ai_chat_group,
             delete_ai_chat_group,

@@ -137,7 +137,37 @@ fn diagnostic_exception_kind(value: &str) -> &'static str {
         .unwrap_or("unknown")
 }
 
-async fn runtime_command() -> AppResult<tokio::process::Command> {
+pub(crate) enum AgentTools<'a> {
+    External(Option<&'a crate::modules::mcp_plugins::AgentMcpSession>),
+    Project(Arc<super::projects::ProjectRun>),
+}
+
+impl AgentTools<'_> {
+    pub(super) fn definitions(&self) -> Vec<crate::modules::mcp_plugins::AgentMcpTool> {
+        match self {
+            Self::External(session) => session.map(|s| s.tools().to_vec()).unwrap_or_default(),
+            Self::Project(_) => vec![super::projects::ProjectRun::tool()],
+        }
+    }
+
+    async fn call(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+        slots: Arc<Semaphore>,
+    ) -> AppResult<crate::modules::mcp_plugins::McpToolReply> {
+        match self {
+            Self::External(Some(session)) => session.call(name, arguments).await,
+            Self::External(None) => Err(AppErrorDto::new(
+                "ai.agent_tool_not_allowed",
+                "本轮未选择 MCP 服务",
+            )),
+            Self::Project(project) => project.call(name.to_owned(), arguments, slots).await,
+        }
+    }
+}
+
+async fn runtime_command(tools: &AgentTools<'_>) -> AppResult<tokio::process::Command> {
     let directory = if cfg!(debug_assertions) {
         if cfg!(windows) {
             option_env!("TOOLBOX_AGENT_DEV_DIR").map_or_else(
@@ -157,10 +187,13 @@ async fn runtime_command() -> AppResult<tokio::process::Command> {
             .ok_or_else(|| AppErrorDto::new("ai.agent_runtime_missing", "无法定位 Agent 运行时"))?
             .join("tools-desktop-agent-ts")
     };
-    command_from_directory(directory).await
+    command_from_directory(directory, tools).await
 }
 
-async fn command_from_directory(directory: PathBuf) -> AppResult<tokio::process::Command> {
+async fn command_from_directory(
+    directory: PathBuf,
+    tools: &AgentTools<'_>,
+) -> AppResult<tokio::process::Command> {
     let entry = directory.join("runtime.mjs");
     if !tokio::fs::metadata(&entry)
         .await
@@ -176,13 +209,20 @@ async fn command_from_directory(directory: PathBuf) -> AppResult<tokio::process:
     } else {
         "node"
     }));
-    command
-        .args(["--max-old-space-size=224", "--v8-pool-size=2"])
-        .arg(entry);
+    command.args(["--max-old-space-size=224", "--v8-pool-size=2"]);
+    if matches!(tools, AgentTools::Project(_)) {
+        // Project writes are brokered by Rust. The worker gets read access to
+        // its shipped runtime and no filesystem write permission.
+        command
+            .arg("--permission")
+            .arg(format!("--allow-fs-read={}", directory.display()));
+    }
+    command.arg(entry);
     // Only the Windows test binary can select the fixed, separately prepared comparison artifact.
     #[cfg(all(test, windows))]
-    if std::env::var_os("TOOLS_DESKTOP_TEST_PYTHON_BASELINE").as_deref()
-        == Some(std::ffi::OsStr::new("1"))
+    if !matches!(tools, AgentTools::Project(_))
+        && std::env::var_os("TOOLS_DESKTOP_TEST_PYTHON_BASELINE").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
     {
         command = tokio::process::Command::new(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -191,6 +231,12 @@ async fn command_from_directory(directory: PathBuf) -> AppResult<tokio::process:
     }
     // SDK and Node options inherited from the shell could enable tracing or preload arbitrary JS.
     command.env_clear();
+    if let AgentTools::Project(project) = tools {
+        command.current_dir(project.directory());
+        for key in ["TEMP", "TMP", "TMPDIR"] {
+            command.env(key, project.temp_directory());
+        }
+    }
     for key in [
         "SystemRoot",
         "WINDIR",
@@ -227,7 +273,7 @@ pub(crate) async fn stream<F, E>(
     cancellation: &CancellationToken,
     mut control: watch::Receiver<bool>,
     blocking_slots: Arc<Semaphore>,
-    mcp_session: Option<&crate::modules::mcp_plugins::AgentMcpSession>,
+    tools: AgentTools<'_>,
     mut on_delta: F,
     mut on_event: E,
 ) -> AppResult<(String, AiStreamUsage)>
@@ -244,11 +290,9 @@ where
     let permit = tokio::select! {
         biased;
         _ = cancellation.cancelled() => return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
-        permit = blocking_slots.acquire_owned() => permit.map_err(|_| AppErrorDto::new("ai.cancelled", "应用正在退出"))?,
+        permit = blocking_slots.clone().acquire_owned() => permit.map_err(|_| AppErrorDto::new("ai.cancelled", "应用正在退出"))?,
     };
-    #[cfg(not(windows))]
-    let _ = blocking_slots;
-    let mut command = runtime_command().await?;
+    let mut command = runtime_command(&tools).await?;
     let mut child = command.spawn().app_error(
         "ai.agent_runtime_missing",
         "Agent 运行时启动失败，请重新准备桌面开发环境或修复安装",
@@ -373,15 +417,12 @@ where
                             "MCP 工具请求无效或重复",
                         ));
                     }
-                    let session = mcp_session.ok_or_else(|| {
-                        AppErrorDto::new("ai.agent_tool_not_allowed", "本轮未选择 MCP 服务")
-                    })?;
                     let call_started = std::time::Instant::now();
                     tracing::info!(target: "ai_agent::diagnostics", tool = ?name,
                         call_index = mcp_request_ids.len(), "Agent MCP call started");
                     let reply = tokio::time::timeout(
                         Duration::from_secs(9),
-                        session.call(&name, arguments),
+                        tools.call(&name, arguments, blocking_slots.clone()),
                     )
                     .await
                     .unwrap_or_else(|_| {
@@ -543,9 +584,12 @@ mod runtime_path_tests {
     #[tokio::test]
     async fn missing_agent_resources_report_repairable_installation_error() {
         let directory = tempfile::tempdir().expect("isolated directory");
-        let error = super::command_from_directory(directory.path().to_owned())
-            .await
-            .expect_err("missing runtime");
+        let error = super::command_from_directory(
+            directory.path().to_owned(),
+            &super::AgentTools::External(None),
+        )
+        .await
+        .expect_err("missing runtime");
         assert_eq!(error.code, "ai.agent_runtime_missing");
         assert!(error.message.contains("修复安装"));
     }

@@ -169,6 +169,7 @@ export const commands = {
 	deleteAiModel: (request: AiModelIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_model", { request })),
 	reorderAiModels: (request: ReorderAiModelsRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reorder_ai_models", { request })),
 	listAiChatGroups: () => typedError<AiChatGroup[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_groups")),
+	pickAiProjectParent: () => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("pick_ai_project_parent")),
 	createAiChatGroup: (request: CreateAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_group", { request })),
 	renameAiChatGroup: (request: RenameAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_group", { request })),
 	deleteAiChatGroup: (request: AiChatGroupIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_group", { request })),
@@ -505,6 +506,7 @@ export type AiChatConversationPage = {
 export type AiChatGenerationKind = "chat" | "imageGeneration" | "translation";
 
 export type AiChatGroup = {
+	projectDirectory: string | null,
 	id: string,
 	name: string,
 	sortOrder: number,
@@ -1562,6 +1564,8 @@ export type CreateAiChatConversationRequest = {
 };
 
 export type CreateAiChatGroupRequest = {
+	parentDirectory: string,
+	existingGroupId: string | null,
 	name: string,
 };
 

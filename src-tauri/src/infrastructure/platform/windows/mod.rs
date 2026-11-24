@@ -1,4 +1,6 @@
 #[cfg(windows)]
+pub(crate) mod ai_project_files;
+#[cfg(windows)]
 pub mod capture_certificate;
 #[cfg(windows)]
 pub mod capture_proxy;

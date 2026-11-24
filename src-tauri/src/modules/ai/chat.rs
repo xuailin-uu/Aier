@@ -16,6 +16,7 @@ use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use super::projects::{self, NewProject, ProjectRun};
 use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::infrastructure::database::Persistence;
@@ -80,6 +81,7 @@ const CONTEXT_COMPRESSION_COMMANDS: [&str; 2] = ["/压缩", "/compress"];
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiChatGroup {
+    pub project_directory: Option<String>,
     pub id: String,
     pub name: String,
     pub sort_order: u32,
@@ -395,6 +397,8 @@ pub struct AiChatStreamEvent {
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateAiChatGroupRequest {
+    pub parent_directory: String,
+    pub existing_group_id: Option<String>,
     pub name: String,
 }
 
@@ -704,6 +708,9 @@ pub struct AiChatService {
 }
 
 struct AiChatInner {
+    project_parent: Mutex<Option<PathBuf>>,
+    project_creation: tokio::sync::Mutex<()>,
+    project_picker: Arc<Semaphore>,
     mcp_plugins: Option<McpPluginService>,
     shutting_down: AtomicBool,
     pool: Option<SqlitePool>,
@@ -734,6 +741,7 @@ struct ActiveChatTask {
     generation_kind: AiChatGenerationKind,
     context_compression: bool,
     agent_mode: bool,
+    project: Option<(String, String)>,
     agent_control: watch::Sender<bool>,
     tool_calls: Arc<Mutex<Vec<super::agent::AgentToolCall>>>,
 }
@@ -787,6 +795,9 @@ impl AiChatService {
     ) -> Self {
         Self {
             inner: Arc::new(AiChatInner {
+                project_creation: Default::default(),
+                project_parent: Default::default(),
+                project_picker: Arc::new(Semaphore::new(1)),
                 mcp_plugins,
                 shutting_down: AtomicBool::new(false),
                 pool: persistence.pool_handle(),
@@ -867,56 +878,117 @@ impl AiChatService {
 
     pub async fn groups(&self) -> AppResult<Vec<AiChatGroup>> {
         let rows = sqlx::query(
-            "SELECT id,name,sort_order,created_at,updated_at FROM ai_chat_groups ORDER BY sort_order,created_at",
+            "SELECT id,name,sort_order,created_at,updated_at,project_directory FROM ai_chat_groups ORDER BY sort_order,created_at",
         )
         .fetch_all(self.pool()?)
         .await
-        .app_error("ai.chat_read_failed", "无法读取会话分组")?;
+        .app_error("ai.chat_read_failed", "无法读取项目")?;
         rows.iter().map(group_from_row).collect()
     }
 
+    pub(crate) async fn pick_project_parent<R: tauri::Runtime>(
+        &self,
+        window: &tauri::Window<R>,
+    ) -> AppResult<Option<String>> {
+        projects::pick_parent(window, self.inner.project_picker.clone())
+            .await?
+            .map(|path| self.select_project_parent(path))
+            .transpose()
+    }
+
+    pub(crate) fn select_project_parent(&self, path: PathBuf) -> AppResult<String> {
+        let path = dunce::simplified(&path);
+        let display = path
+            .to_str()
+            .ok_or_else(|| AppErrorDto::new("ai.project_directory_invalid", "目录名称无效"))?
+            .to_owned();
+        *self.inner.project_parent.lock() = Some(path.to_owned());
+        Ok(display)
+    }
+
     pub async fn create_group(&self, request: CreateAiChatGroupRequest) -> AppResult<AiChatGroup> {
+        let _creation = self.inner.project_creation.lock().await;
         let name = valid_name(&request.name)?;
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_chat_groups")
-            .fetch_one(self.pool()?)
-            .await
-            .app_error("ai.chat_read_failed", "无法创建会话分组")?;
-        if count >= MAX_GROUPS {
-            return Err(AppErrorDto::new(
-                "ai.chat_group_limit",
-                "会话分组已达到上限",
-            ));
-        }
-        let order: i64 =
-            sqlx::query_scalar("SELECT COALESCE(MAX(sort_order)+1,0) FROM ai_chat_groups")
-                .fetch_one(self.pool()?)
-                .await
-                .app_error("ai.chat_read_failed", "无法创建会话分组")?;
-        let now = Utc::now().to_rfc3339();
-        let id = uuid::Uuid::new_v4().to_string();
-        sqlx::query(
-            "INSERT INTO ai_chat_groups(id,name,sort_order,created_at,updated_at) VALUES(?,?,?,?,?)",
+        let parent = self
+            .inner
+            .project_parent
+            .lock()
+            .clone()
+            .filter(|selected| {
+                selected.as_os_str() == std::ffi::OsStr::new(&request.parent_directory)
+            })
+            .ok_or_else(|| {
+                AppErrorDto::new("ai.project_parent_required", "请重新选择本地父目录")
+            })?;
+        let id = if let Some(id) = &request.existing_group_id {
+            if self.group(id).await?.project_directory.is_some() {
+                return Err(AppErrorDto::new(
+                    "ai.project_already_bound",
+                    "项目已绑定目录",
+                ));
+            }
+            id.clone()
+        } else {
+            if self.groups().await?.len() >= MAX_GROUPS as usize {
+                return Err(AppErrorDto::new(
+                    "ai.chat_group_limit",
+                    "项目数量已达到上限",
+                ));
+            }
+            uuid::Uuid::new_v4().to_string()
+        };
+        let duplicate: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM ai_chat_groups WHERE name=? COLLATE NOCASE AND id<>?)",
         )
+        .bind(&name)
         .bind(&id)
-        .bind(name)
-        .bind(order)
-        .bind(&now)
-        .bind(&now)
-        .execute(self.pool()?)
+        .fetch_one(self.pool()?)
         .await
-        .app_error("ai.chat_write_failed", "无法创建会话分组")?;
+        .app_error("ai.chat_read_failed", "无法读取项目")?;
+        if duplicate {
+            return Err(AppErrorDto::new("ai.project_name_exists", "已存在同名项目"));
+        }
+        let directory_name = name.clone();
+        let owner = id.clone();
+        let project = projects::blocking(self.inner.blocking_slots.clone(), move || {
+            NewProject::create(&parent, directory_name, &owner)
+        })
+        .await?;
+        let now = Utc::now().to_rfc3339();
+        let path = project.path().to_string_lossy().into_owned();
+        let result = if request.existing_group_id.is_some() {
+            sqlx::query("UPDATE ai_chat_groups SET name=?,project_directory=?,updated_at=? WHERE id=? AND project_directory IS NULL")
+                .bind(&name).bind(&path).bind(&now).bind(&id).execute(self.pool()?).await
+        } else {
+            sqlx::query("INSERT INTO ai_chat_groups(id,name,project_directory,sort_order,created_at,updated_at) SELECT ?,?,?,COALESCE(MAX(sort_order)+1,0),?,? FROM ai_chat_groups")
+                .bind(&id).bind(&name).bind(&path).bind(&now).bind(&now).execute(self.pool()?).await
+        };
+        if !result.is_ok_and(|result| result.rows_affected() == 1) {
+            projects::blocking(self.inner.blocking_slots.clone(), move || {
+                project.rollback();
+                Ok(())
+            })
+            .await?;
+            return Err(AppErrorDto::new("ai.chat_write_failed", "无法保存项目"));
+        }
+        {
+            let mut selected = self.inner.project_parent.lock();
+            if selected.as_deref() == Some(Path::new(&request.parent_directory)) {
+                *selected = None;
+            }
+        }
         self.group(&id).await
     }
 
     async fn group(&self, id: &str) -> AppResult<AiChatGroup> {
         let row = sqlx::query(
-            "SELECT id,name,sort_order,created_at,updated_at FROM ai_chat_groups WHERE id=?",
+            "SELECT id,name,sort_order,created_at,updated_at,project_directory FROM ai_chat_groups WHERE id=?",
         )
         .bind(id)
         .fetch_optional(self.pool()?)
         .await
-        .app_error("ai.chat_read_failed", "无法读取会话分组")?
-        .ok_or_else(|| AppErrorDto::new("ai.chat_group_not_found", "会话分组不存在"))?;
+        .app_error("ai.chat_read_failed", "无法读取项目")?
+        .ok_or_else(|| AppErrorDto::new("ai.chat_group_not_found", "项目不存在"))?;
         group_from_row(&row)
     }
 
@@ -927,12 +999,9 @@ impl AiChatService {
             .bind(&request.group_id)
             .execute(self.pool()?)
             .await
-            .app_error("ai.chat_write_failed", "无法重命名会话分组")?;
+            .app_error("ai.chat_write_failed", "无法重命名项目")?;
         if result.rows_affected() == 0 {
-            return Err(AppErrorDto::new(
-                "ai.chat_group_not_found",
-                "会话分组不存在",
-            ));
+            return Err(AppErrorDto::new("ai.chat_group_not_found", "项目不存在"));
         }
         self.group(&request.group_id).await
     }
@@ -942,12 +1011,9 @@ impl AiChatService {
             .bind(id)
             .execute(self.pool()?)
             .await
-            .app_error("ai.chat_write_failed", "无法删除会话分组")?;
+            .app_error("ai.chat_write_failed", "无法删除项目")?;
         if result.rows_affected() == 0 {
-            return Err(AppErrorDto::new(
-                "ai.chat_group_not_found",
-                "会话分组不存在",
-            ));
+            return Err(AppErrorDto::new("ai.chat_group_not_found", "项目不存在"));
         }
         Ok(EmptyResponse { ok: true })
     }
@@ -1186,26 +1252,32 @@ impl AiChatService {
         pinned: Option<bool>,
         model: Option<Option<String>>,
     ) -> AppResult<AiChatConversation> {
+        // Pin the membership for the whole turn, including the startup window.
+        let _move_reservation = if group.is_some() {
+            let reservation = self.reserve_start(id)?;
+            if self.inner.active.lock().contains_key(id) {
+                return Err(AppErrorDto::new(
+                    "ai.chat_task_active",
+                    "请先结束当前回复，再移动会话",
+                ));
+            }
+            Some(reservation)
+        } else {
+            None
+        };
         if let Some(Some(group_id)) = &group {
             self.group(group_id).await?;
         }
-        let old = self.conversation(id).await?;
-        let (title, title_source) = if let Some(title) = title {
-            (valid_name(&title)?, "manual")
-        } else {
-            (old.title, "unchanged")
-        };
-        let group = group.unwrap_or(old.group_id);
-        let pinned = pinned.unwrap_or(old.is_pinned);
-        let model = model.unwrap_or(old.model_config_id);
-        if title_source == "manual" {
-            sqlx::query("UPDATE ai_chat_conversations SET title=?,title_source='manual',group_id=?,is_pinned=?,model_config_id=?,updated_at=? WHERE id=?")
-                .bind(title).bind(group).bind(pinned).bind(model).bind(Utc::now().to_rfc3339()).bind(id)
-                .execute(self.pool()?).await.app_error("ai.chat_write_failed", "无法更新会话")?;
-        } else {
-            sqlx::query("UPDATE ai_chat_conversations SET group_id=?,is_pinned=?,model_config_id=?,updated_at=? WHERE id=?")
-                .bind(group).bind(pinned).bind(model).bind(Utc::now().to_rfc3339()).bind(id)
-                .execute(self.pool()?).await.app_error("ai.chat_write_failed", "无法更新会话")?;
+        let title = title.as_deref().map(valid_name).transpose()?;
+        let result = sqlx::query("UPDATE ai_chat_conversations SET title=COALESCE(?1,title), \
+            title_source=CASE WHEN ?1 IS NULL THEN title_source ELSE 'manual' END, \
+            group_id=CASE WHEN ?2 THEN ?3 ELSE group_id END, is_pinned=COALESCE(?4,is_pinned), \
+            model_config_id=CASE WHEN ?5 THEN ?6 ELSE model_config_id END,updated_at=?7 WHERE id=?8")
+            .bind(title).bind(group.is_some()).bind(group.flatten()).bind(pinned)
+            .bind(model.is_some()).bind(model.flatten()).bind(Utc::now().to_rfc3339()).bind(id)
+            .execute(self.pool()?).await.app_error("ai.chat_write_failed", "无法更新会话")?;
+        if result.rows_affected() == 0 {
+            return Err(AppErrorDto::new("ai.chat_not_found", "会话不存在"));
         }
         self.conversation(id).await
     }
@@ -1900,7 +1972,7 @@ impl AiChatService {
         }
         let reservation = self.reserve_start(&request.conversation_id)?;
         let startup_cancellation = reservation.cancellation();
-        let (model, attachments, agent_mode) =
+        let (model, attachments, agent_mode, project) =
             cancellable_chat_start(&startup_cancellation, async {
                 let conversation = self.conversation(&request.conversation_id).await?;
                 if conversation.agent_mode
@@ -1912,6 +1984,29 @@ impl AiChatService {
                         "Agent 模式暂不支持命令菜单",
                     ));
                 }
+                let project = if let (true, Some(group_id)) =
+                    (conversation.agent_mode, &conversation.group_id)
+                {
+                    if !request.mcp_plugin_ids.is_empty() {
+                        return Err(AppErrorDto::new(
+                            "ai.project_external_tool",
+                            "项目会话仅支持项目目录内的文件工具",
+                        ));
+                    }
+                    let directory =
+                        self.group(group_id)
+                            .await?
+                            .project_directory
+                            .ok_or_else(|| {
+                                AppErrorDto::new(
+                                    "ai.project_parent_required",
+                                    "请先在项目菜单中设置本地目录",
+                                )
+                            })?;
+                    Some((group_id.clone(), directory))
+                } else {
+                    None
+                };
                 let model = match request.generation_kind {
                     AiChatGenerationKind::ImageGeneration => ai.resolve_image_model(None).await?,
                     AiChatGenerationKind::Chat => match ai
@@ -1984,7 +2079,7 @@ impl AiChatService {
                         "当前模型不支持图片附件",
                     ));
                 }
-                Ok((model, attachments, conversation.agent_mode))
+                Ok((model, attachments, conversation.agent_mode, project))
             })
             .await?;
         let (user, assistant) = cancellable_chat_start(&startup_cancellation, async {
@@ -2055,6 +2150,7 @@ impl AiChatService {
             generation_kind: request.generation_kind,
             context_compression: request.context_compression,
             agent_mode,
+            project,
             agent_control: watch::channel(false).0,
             tool_calls: Arc::new(Mutex::new(Vec::new())),
         };
@@ -3187,9 +3283,20 @@ impl AiChatService {
             let delta_active = active.clone();
             let event_active = active.clone();
             let event_tasks = self.inner.tasks.clone();
-            return ai
+            let project = if let Some((id, path)) = active.project.clone() {
+                Some(Arc::new(
+                    projects::blocking(self.inner.blocking_slots.clone(), move || {
+                        ProjectRun::open(Path::new(&path), &id)
+                    })
+                    .await?,
+                ))
+            } else {
+                None
+            };
+            let result = ai
                 .stream_agent(
                     super::service::AgentInvocation {
+                        project: project.clone(),
                         model_id,
                         messages: &messages
                             .iter()
@@ -3262,6 +3369,10 @@ impl AiChatService {
                     },
                 )
                 .await;
+            if let Some(project) = project {
+                project.finish(self.inner.blocking_slots.clone()).await?;
+            }
+            return result;
         }
         let llm_started = Instant::now();
         let estimated_input_tokens = messages
@@ -5252,22 +5363,25 @@ fn generated_image_boundary(value: Option<&str>) -> AppResult<Option<DateTime<Ut
 
 fn group_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiChatGroup> {
     Ok(AiChatGroup {
+        project_directory: row
+            .try_get("project_directory")
+            .app_error("ai.chat_invalid_data", "项目目录无效")?,
         id: row
             .try_get("id")
-            .app_error("ai.chat_invalid_data", "会话分组无效")?,
+            .app_error("ai.chat_invalid_data", "项目无效")?,
         name: row
             .try_get("name")
-            .app_error("ai.chat_invalid_data", "会话分组无效")?,
+            .app_error("ai.chat_invalid_data", "项目无效")?,
         sort_order: bounded_u32(
             row.try_get("sort_order")
-                .app_error("ai.chat_invalid_data", "会话分组无效")?,
+                .app_error("ai.chat_invalid_data", "项目无效")?,
         )?,
         created_at: row
             .try_get("created_at")
-            .app_error("ai.chat_invalid_data", "会话分组无效")?,
+            .app_error("ai.chat_invalid_data", "项目无效")?,
         updated_at: row
             .try_get("updated_at")
-            .app_error("ai.chat_invalid_data", "会话分组无效")?,
+            .app_error("ai.chat_invalid_data", "项目无效")?,
     })
 }
 
@@ -5972,6 +6086,7 @@ mod tests {
             generation_kind: AiChatGenerationKind::ImageGeneration,
             context_compression: false,
             agent_mode: false,
+            project: None,
             agent_control: watch::channel(false).0,
             tool_calls: Arc::new(Mutex::new(Vec::new())),
         };
@@ -6569,6 +6684,10 @@ mod tests {
         let group = service
             .create_group(CreateAiChatGroupRequest {
                 name: "工作".into(),
+                parent_directory: service
+                    .select_project_parent(directory.path().to_owned())
+                    .expect("parent"),
+                existing_group_id: None,
             })
             .await
             .expect("create group");
@@ -7186,6 +7305,7 @@ mod tests {
             generation_kind: AiChatGenerationKind::Chat,
             context_compression: false,
             agent_mode: false,
+            project: None,
             agent_control: watch::channel(false).0,
             tool_calls: Arc::new(Mutex::new(Vec::new())),
         };

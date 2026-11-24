@@ -65,6 +65,7 @@ pub struct AiInvocationService {
 pub type AiService = AiInvocationService;
 
 pub(super) struct AgentInvocation<'a> {
+    pub project: Option<Arc<super::projects::ProjectRun>>,
     pub mcp_plugins: Option<crate::modules::mcp_plugins::McpPluginService>,
     pub mcp_plugin_ids: &'a [String],
     pub model_id: &'a str,
@@ -890,6 +891,7 @@ impl AiInvocationService {
         E: FnMut(super::agent::AgentEvent) -> AppResult<()> + Send,
     {
         let AgentInvocation {
+            project,
             mcp_plugins,
             mcp_plugin_ids,
             model_id,
@@ -964,6 +966,10 @@ impl AiInvocationService {
             )
         };
         let result = async {
+        let tools = match project {
+            Some(project) => super::agent::AgentTools::Project(project),
+            None => super::agent::AgentTools::External(mcp_session.as_ref()),
+        };
         let configuration = json!({
             "model": model.model_id,
             "baseUrl": credentials.provider.base_url,
@@ -971,7 +977,7 @@ impl AiInvocationService {
             "format": credentials.provider.api_format,
             "parameters": body,
             "contextLimit": model.config.context_window.unwrap_or(128_000),
-            "mcpTools": mcp_session.as_ref().map(|session| session.tools()).unwrap_or(&[]),
+            "mcpTools": tools.definitions(),
             "messages": messages.iter().map(|message| render_chat_request_message(AiApiFormat::ChatCompletions, message)).collect::<AppResult<Vec<_>>>()?,
         });
         // Never log configuration; credentials travel only over the inherited stdin pipe.
@@ -991,7 +997,7 @@ impl AiInvocationService {
             cancellation,
             control,
             blocking_slots,
-            mcp_session.as_ref(),
+            tools,
             on_delta,
             on_event,
         )

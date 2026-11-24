@@ -7024,6 +7024,7 @@ dependencies = [
  "reqwest",
  "rmcp",
  "russh",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "serde",

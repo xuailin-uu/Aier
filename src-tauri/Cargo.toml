@@ -146,3 +146,6 @@ strip = true
 # P2: bound inbound MySQL packets before allocating payload buffers.
 [patch.crates-io]
 sqlx-mysql = { path = "vendor/sqlx-mysql" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.4", features = ["fs"] }

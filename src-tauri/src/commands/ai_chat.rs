@@ -7,6 +7,22 @@ use tauri::State;
 use tauri::ipc::Channel;
 #[tauri::command]
 #[specta::specta]
+pub async fn pick_ai_project_parent<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+) -> AppResult<Option<String>> {
+    use crate::error::AppErrorDto;
+    if window.label() != "main" {
+        return Err(AppErrorDto::new(
+            "ai.project_forbidden",
+            "当前窗口无权创建项目目录",
+        ));
+    }
+    state.ai_chat.pick_project_parent(&window).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn list_ai_chat_groups(state: State<'_, AppState>) -> AppResult<Vec<AiChatGroup>> {
     state.ai_chat.groups().await
 }

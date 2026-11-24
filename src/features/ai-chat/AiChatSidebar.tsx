@@ -56,6 +56,7 @@ import {
 import { AlertDialog, Dialog } from "radix-ui";
 
 import {
+  showSaveSuccessToast,
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
@@ -79,10 +80,11 @@ import {
   commands,
   type AiChatConversation,
   type AiChatGroup,
+  type CreateAiChatGroupRequest,
   type AiModel,
   type SessionColor,
 } from "../../lib/ipc/bindings";
-import { commandData } from "../local-terminal/ipc";
+import { commandData, errorMessage } from "../local-terminal/ipc";
 import {
   conversationContainerId,
   groupConversationDates,
@@ -171,7 +173,7 @@ export type AiChatSidebarProps = {
     conversation: AiChatConversation,
     groupId: string | null,
   ) => Promise<AiChatConversation>;
-  onCreateGroup: (name: string) => Promise<AiChatGroup>;
+  onCreateGroup: (request: CreateAiChatGroupRequest) => Promise<AiChatGroup>;
   onRenameGroup: (group: AiChatGroup, name: string) => Promise<void>;
   onDeleteGroup: (group: AiChatGroup) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -230,15 +232,15 @@ const sidebarCollisionDetection: CollisionDetection = (args) => {
 
 function groupNameError(name: string, groups: readonly AiChatGroup[], excludedId?: string): string | null {
   const trimmed = name.trim();
-  if (!trimmed) return "分组名称不能为空。";
+  if (!trimmed) return "项目名称不能为空。";
   if ([...trimmed].length > 80 || [...trimmed].some((character) => /\p{Cc}/u.test(character))) {
-    return "分组名称不能超过 80 个字符或包含控制字符。";
+    return "项目名称不能超过 80 个字符或包含控制字符。";
   }
   const duplicate = groups.some(
     (group) =>
       group.id !== excludedId && group.name.trim().toLocaleLowerCase() === trimmed.toLocaleLowerCase(),
   );
-  return duplicate ? "已存在同名分组。" : null;
+  return duplicate ? "已存在同名项目。" : null;
 }
 
 export function AiChatSidebar({
@@ -269,6 +271,7 @@ export function AiChatSidebar({
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
+  const newProjectTriggerRef = useRef<HTMLButtonElement>(null);
   const focusSearchOnExpandRef = useRef(false);
   const restoreSearchTriggerFocusRef = useRef(false);
   const expandedForSelectionRef = useRef<string | null>(null);
@@ -277,7 +280,7 @@ export function AiChatSidebar({
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropBusy, setDropBusy] = useState(false);
-  const [groupDialog, setGroupDialog] = useState<{ mode: "create" } | { mode: "rename"; group: AiChatGroup } | null>(null);
+  const [groupDialog, setGroupDialog] = useState<{ mode: "create" } | { mode: "bind"; group: AiChatGroup } | null>(null);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
@@ -548,13 +551,13 @@ export function AiChatSidebar({
       items.push({
         kind: "submenu",
         id: "move",
-        label: "移动至分组",
+        label: "移动至项目",
         icon: Folder,
         children: sortedGroups.map<MenuSpec>((group) => ({ kind: "item", id: group.id, label: group.name, checked: conversation.groupId === group.id, action: () => closeMenuAndRun(() => moveFromMenu(conversation, group.id)) })),
       });
     }
     if (conversation.groupId) {
-      items.push({ kind: "item", id: "remove-group", label: "移出分组", icon: FolderMinus, action: () => closeMenuAndRun(() => moveFromMenu(conversation, null)) });
+      items.push({ kind: "item", id: "remove-group", label: "移出项目", icon: FolderMinus, action: () => closeMenuAndRun(() => moveFromMenu(conversation, null)) });
     }
     items.push(
       { kind: "separator", id: "danger" },
@@ -575,6 +578,10 @@ export function AiChatSidebar({
         if (created) setGroupExpanded(group.id, true);
       }),
     },
+    ...(!group.projectDirectory ? [{
+      kind: "item" as const, id: "directory", label: "设置本地目录", icon: FolderPlus,
+      action: () => { setDialogError(null); setOpenMenu(null); setGroupDialog({ mode: "bind", group }); },
+    }] : []),
     { kind: "separator", id: "manage" },
     { kind: "item", id: "rename", label: "重命名", icon: Pencil, action: () => setRenameTarget({ kind: "group", value: group }) },
     {
@@ -594,9 +601,9 @@ export function AiChatSidebar({
         },
       })),
     },
-    { kind: "item", id: "pin", label: pinnedGroups[group.id] ? "取消置顶" : "置顶分组", icon: pinnedGroups[group.id] ? PinOff : Pin, action: () => { setGroupPinned(group.id, !pinnedGroups[group.id]); setOpenMenu(null); } },
+    { kind: "item", id: "pin", label: pinnedGroups[group.id] ? "取消置顶" : "置顶项目", icon: pinnedGroups[group.id] ? PinOff : Pin, action: () => { setGroupPinned(group.id, !pinnedGroups[group.id]); setOpenMenu(null); } },
     { kind: "separator", id: "danger" },
-    { kind: "item", id: "delete", label: "解散分组", icon: Trash2, destructive: true, action: () => setDeleteTarget({ kind: "group", value: group }) },
+    { kind: "item", id: "delete", label: "移除项目", icon: Trash2, destructive: true, action: () => setDeleteTarget({ kind: "group", value: group }) },
   ];
 
   const handleDragStart = ({ active }: DragStartEvent) => {
@@ -662,9 +669,9 @@ export function AiChatSidebar({
     }
   };
 
-  const submitGroup = async (name: string, color: SessionColor) => {
+  const submitGroup = async (name: string, color: SessionColor, parentDirectory: string) => {
     if (!groupDialog || dialogBusy) return;
-    const excludedId = groupDialog.mode === "rename" ? groupDialog.group.id : undefined;
+    const excludedId = groupDialog.mode === "bind" ? groupDialog.group.id : undefined;
     const validation = groupNameError(name, groups, excludedId);
     if (validation) {
       setDialogError(validation);
@@ -672,17 +679,14 @@ export function AiChatSidebar({
     }
     setDialogBusy(true);
     try {
-      if (groupDialog.mode === "create") {
-        const created = await onCreateGroup(name.trim());
-        setGroupColor(created.id, color);
-        setGroupExpanded(created.id, true);
-      } else {
-        await onRenameGroup(groupDialog.group, name.trim());
-      }
+      const created = await onCreateGroup({ name: name.trim(), parentDirectory, existingGroupId: excludedId ?? null });
+      if (groupDialog.mode === "create") setGroupColor(created.id, color);
+      setGroupExpanded(created.id, true);
+      showSaveSuccessToast(groupDialog.mode === "create" ? "项目已创建" : "项目目录已设置");
       setGroupDialog(null);
       setDialogError(null);
     } catch (error) {
-      onError(error);
+      setDialogError(errorMessage(error));
     } finally {
       setDialogBusy(false);
     }
@@ -702,6 +706,7 @@ export function AiChatSidebar({
         }
         await onRenameGroup(renameTarget.value, title.trim());
       }
+      showSaveSuccessToast("名称已保存");
       setRenameTarget(null);
       setDialogError(null);
     } catch (error) {
@@ -743,7 +748,7 @@ export function AiChatSidebar({
             <Search size={16} aria-hidden="true" />
           </button>
         </div>
-        <nav className="ai-chat-sidebar__collapsed-groups" aria-label="会话分组">
+        <nav className="ai-chat-sidebar__collapsed-groups" aria-label="项目">
           {sortedGroups.map((group) => (
             <button
               className={`icon-button ai-chat-sidebar__collapsed-group ai-chat-color--${groupColors[group.id] ?? "none"}${selectedGroupId === group.id ? " is-active" : ""}`}
@@ -754,7 +759,7 @@ export function AiChatSidebar({
                 setGroupExpanded(group.id, true);
                 setCollapsed(false);
               }}
-              aria-label={`展开“${group.name}”分组`}
+              aria-label={`展开“${group.name}”项目`}
               title={group.name}
             >
               <Folder size={17} aria-hidden="true" />
@@ -799,7 +804,7 @@ export function AiChatSidebar({
             }}
           >
             <Search size={16} aria-hidden="true" />
-            <input ref={searchInputRef} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索会话" aria-label="搜索会话标题、分组、模型和消息正文" tabIndex={searchOpen ? undefined : -1} />
+            <input ref={searchInputRef} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索会话" aria-label="搜索会话标题、项目、模型和消息正文" tabIndex={searchOpen ? undefined : -1} />
             <button type="button" onClick={closeSearch} aria-label="关闭会话搜索" title="关闭会话搜索" tabIndex={searchOpen ? undefined : -1}><X size={13} /></button>
             {backendSearch.isFetching && <LoaderCircle className="is-spinning" size={13} aria-label="正在搜索消息正文" />}
           </label>
@@ -835,7 +840,7 @@ export function AiChatSidebar({
                         style={{ transform: `translateY(${virtualRow.start}px)` }}
                       >
                         {row.kind === "groupsHeading" ? (
-                          <div className="ai-chat-groups-heading"><span>分组</span><button className="icon-button" type="button" onClick={() => { setDialogError(null); setGroupDialog({ mode: "create" }); }} aria-label="创建会话分组" title="创建会话分组"><FolderPlus size={14} /></button></div>
+                          <div className="ai-chat-groups-heading"><span>项目</span><button ref={newProjectTriggerRef} className="icon-button" type="button" onClick={() => { setDialogError(null); setGroupDialog({ mode: "create" }); }} aria-label="新建项目" title="新建项目"><FolderPlus size={14} /></button></div>
                         ) : row.kind === "section" ? (
                           <SectionRow row={row} onToggle={() => setDateExpanded(row.dateSectionId, !row.expanded)} />
                         ) : row.kind === "group" ? (
@@ -869,18 +874,19 @@ export function AiChatSidebar({
         <DragOverlay>{draggedConversation ? <div className="ai-chat-drag-overlay">{draggedConversation.title}</div> : null}</DragOverlay>
       </DndContext>
 
-      <GroupDialog
-        key={groupDialog?.mode === "rename" ? groupDialog.group.id : "create-group"}
-        open={groupDialog !== null}
-        title={groupDialog?.mode === "rename" ? "重命名分组" : "创建会话分组"}
-        initialName={groupDialog?.mode === "rename" ? groupDialog.group.name : ""}
-        initialColor={groupDialog?.mode === "rename" ? groupColors[groupDialog.group.id] ?? "none" : "blue"}
-        showColor={groupDialog?.mode !== "rename"}
+      {groupDialog && <ProjectDialog
+        project={groupDialog.mode === "bind" ? groupDialog.group : null}
         error={dialogError}
         busy={dialogBusy}
-        onOpenChange={(open) => { if (!open && !dialogBusy) { setGroupDialog(null); setDialogError(null); } }}
+        onClose={() => { setGroupDialog(null); setDialogError(null); }}
+        onReturnFocus={() => {
+          const trigger = groupDialog.mode === "bind"
+            ? document.getElementById(`ai-project-menu-${groupDialog.group.id}`)
+            : newProjectTriggerRef.current;
+          (trigger ?? newProjectTriggerRef.current)?.focus();
+        }}
         onSubmit={submitGroup}
-      />
+      />}
       <RenameDialog
         key={renameTarget ? `${renameTarget.kind}:${renameTarget.value.id}` : "rename"}
         target={renameTarget}
@@ -893,15 +899,15 @@ export function AiChatSidebar({
         <AlertDialog.Portal>
           <AlertDialog.Overlay className="dialog-overlay" />
           <AlertDialog.Content className="dialog-content dialog-content--small ai-chat-dialog">
-            <AlertDialog.Title>{deleteTarget?.kind === "group" ? "解散会话分组" : "删除会话"}</AlertDialog.Title>
+            <AlertDialog.Title>{deleteTarget?.kind === "group" ? "移除项目" : "删除会话"}</AlertDialog.Title>
             <AlertDialog.Description>
               {deleteTarget?.kind === "group"
-                ? `“${deleteTarget.value.name}”中的会话将安全回到日期区间，不会删除会话内容。`
+                ? `“${deleteTarget.value.name}”中的会话将回到日期列表，本地目录和文件会保留。`
                 : `将永久删除“${deleteTarget?.value.title ?? ""}”及其消息和附件。`}
             </AlertDialog.Description>
             <div className="dialog-actions">
               <AlertDialog.Cancel className="button button--secondary" disabled={dialogBusy}>取消</AlertDialog.Cancel>
-              <AlertDialog.Action className="button button--destructive" disabled={dialogBusy} onClick={(event) => { event.preventDefault(); void confirmDelete(); }}>{dialogBusy ? "处理中…" : deleteTarget?.kind === "group" ? "确认解散" : "确认删除"}</AlertDialog.Action>
+              <AlertDialog.Action className="button button--destructive" disabled={dialogBusy} onClick={(event) => { event.preventDefault(); void confirmDelete(); }}>{dialogBusy ? "处理中…" : deleteTarget?.kind === "group" ? "确认移除" : "确认删除"}</AlertDialog.Action>
             </div>
           </AlertDialog.Content>
         </AlertDialog.Portal>
@@ -925,7 +931,7 @@ function SectionRow({ row, onToggle }: { row: Extract<SidebarRow, { kind: "secti
 
 function UngroupedDropRow() {
   const droppable = useDroppable({ id: "container:ungrouped-drop", data: { kind: "container", groupId: null } });
-  return <div ref={droppable.setNodeRef} className={`ai-chat-ungrouped-drop${droppable.isOver ? " is-drop-target" : ""}`}>{droppable.isOver ? "释放以按日期归档" : "拖到这里移出分组"}</div>;
+  return <div ref={droppable.setNodeRef} className={`ai-chat-ungrouped-drop${droppable.isOver ? " is-drop-target" : ""}`}>{droppable.isOver ? "释放以按日期归档" : "拖到这里移出项目"}</div>;
 }
 
 function GroupRow({ row, color, pinned, openMenu, setOpenMenu, specs, onToggle }: { row: Extract<SidebarRow, { kind: "group" }>; color: SessionColor; pinned: boolean; openMenu: string | null; setOpenMenu: (key: string | null) => void; specs: MenuSpec[]; onToggle: () => void }) {
@@ -937,15 +943,15 @@ function GroupRow({ row, color, pinned, openMenu, setOpenMenu, specs, onToggle }
         <div ref={droppable.setNodeRef} className={`ai-chat-group-row ai-chat-color--${color}${droppable.isOver ? " is-drop-target" : ""}`}>
           <button className="ai-chat-group-row__toggle" type="button" onClick={onToggle} aria-expanded={row.expanded}>
             <Folder className="ai-chat-group-folder" size={15} aria-hidden="true" />
-            <span title={row.group.name}>{row.group.name}</span>
-            {pinned && <Pin size={11} aria-label="置顶分组" />}
+            <span title={row.group.projectDirectory ?? "尚未设置本地目录"}>{row.group.name}</span>
+            {pinned && <Pin size={11} aria-label="置顶项目" />}
             {!row.searchContext && <ChevronRight className={`ai-chat-expand-icon${row.expanded ? " is-expanded" : ""}`} size={13} aria-hidden="true" />}
           </button>
           <DropdownMenu open={openMenu === `${menuBase}:more`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:more` : null)}>
-            <DropdownMenuTrigger asChild><button className="ai-chat-row-more" type="button" onClick={(event) => event.stopPropagation()} aria-label={`${row.group.name} 分组操作`}><MoreHorizontal size={14} /></button></DropdownMenuTrigger>
+            <DropdownMenuTrigger asChild><button id={`ai-project-menu-${row.group.id}`} className="ai-chat-row-more" type="button" onClick={(event) => event.stopPropagation()} aria-label={`${row.group.name} 项目操作`}><MoreHorizontal size={14} /></button></DropdownMenuTrigger>
             <DropdownSpecs specs={specs} />
           </DropdownMenu>
-          {droppable.isOver && <span className="ai-chat-drop-label">移到此分组</span>}
+          {droppable.isOver && <span className="ai-chat-drop-label">移到此项目</span>}
         </div>
       </ContextMenuTrigger>
       <ContextSpecs specs={specs} />
@@ -992,17 +998,82 @@ function DropdownSpecs({ specs, nested = false }: { specs: MenuSpec[]; nested?: 
   return <DropdownMenuContent align="end">{content}</DropdownMenuContent>;
 }
 
-function GroupDialog({ open, title, initialName, initialColor, showColor, error, busy, onOpenChange, onSubmit }: { open: boolean; title: string; initialName: string; initialColor: SessionColor; showColor: boolean; error: string | null; busy: boolean; onOpenChange: (open: boolean) => void; onSubmit: (name: string, color: SessionColor) => Promise<void> }) {
-  const [name, setName] = useState(initialName);
-  const [color, setColor] = useState(initialColor);
-  useEffect(() => {
-    if (open) {
-      setName(initialName);
-      setColor(initialColor);
+function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit }: {
+  project: AiChatGroup | null;
+  error: string | null;
+  busy: boolean;
+  onClose: () => void;
+  onReturnFocus: () => void;
+  onSubmit: (name: string, color: SessionColor, parentDirectory: string) => Promise<void>;
+}) {
+  const [name, setName] = useState(project?.name ?? "");
+  const [color, setColor] = useState<SessionColor>("blue");
+  const [parent, setParent] = useState("");
+  const [picking, setPicking] = useState(false);
+  const [pickerError, setPickerError] = useState<string | null>(null);
+  const locked = busy || picking;
+  const directory = parent && name.trim()
+    ? parent.replace(/[\\/]$/, "") + (parent.includes("\\") ? "\\" : "/") + name.trim()
+    : parent;
+  const chooseParent = async () => {
+    setPicking(true);
+    setPickerError(null);
+    try {
+      const selected = await commandData(commands.pickAiProjectParent());
+      if (selected !== null) setParent(selected);
+    } catch (failure) {
+      setPickerError(errorMessage(failure));
+    } finally {
+      setPicking(false);
     }
-  }, [initialColor, initialName, open]);
-  const submit = (event: FormEvent) => { event.preventDefault(); void onSubmit(name, color); };
-  return <Dialog.Root open={open} onOpenChange={onOpenChange}><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content dialog-content--small ai-chat-dialog"><form onSubmit={submit}><Dialog.Title>{title}</Dialog.Title><Dialog.Description>分组用于整理本机 AI 会话。</Dialog.Description><label className="field-label">名称<input autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={80} aria-invalid={Boolean(error)} disabled={busy} /></label>{showColor && <fieldset className="ai-chat-color-picker" disabled={busy}><legend>颜色标签</legend>{menuColorOptions.map(({ value, label }) => <button className={`ai-chat-color-option ai-chat-color--${value}${color === value ? " is-selected" : ""}`} type="button" key={value} onClick={() => setColor(value)} aria-pressed={color === value}><span aria-hidden="true" />{label}{color === value && <Check size={12} />}</button>)}</fieldset>}{error && <p className="field-error" role="alert">{error}</p>}<div className="dialog-actions"><Dialog.Close className="button button--secondary" disabled={busy}>取消</Dialog.Close><button className="button button--primary" type="submit" disabled={busy}>{busy ? "处理中…" : "确认"}</button></div></form></Dialog.Content></Dialog.Portal></Dialog.Root>;
+  };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!locked && name.trim() && parent) void onSubmit(name, color, parent);
+  };
+  return (
+    <Dialog.Root open onOpenChange={(open) => { if (!open && !locked) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="dialog-overlay" />
+        <Dialog.Content
+          className="dialog-content dialog-content--small ai-chat-dialog"
+          onCloseAutoFocus={(event) => { event.preventDefault(); onReturnFocus(); }}
+        >
+          <form onSubmit={submit}>
+            <Dialog.Title>{project ? "设置项目目录" : "新建项目"}</Dialog.Title>
+            <Dialog.Description>在所选父目录下新建同名文件夹，用于保存 Agent 生成的文件和临时文件。</Dialog.Description>
+            <label className="field-label">项目名称
+              <input autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={80} disabled={locked} required />
+            </label>
+            <div className="field-label">
+              <button className="button button--secondary" type="button" onClick={() => void chooseParent()} disabled={locked}>
+                <Folder size={15} aria-hidden="true" />{picking ? "正在选择…" : parent ? "更改父目录" : "选择父目录"}
+              </button>
+              <label className="field-label">项目目录
+                <input readOnly title={directory} value={directory} placeholder="请先选择父目录" />
+              </label>
+            </div>
+            {!project && <fieldset className="ai-chat-color-picker" disabled={locked}>
+              <legend>颜色标签</legend>
+              {menuColorOptions.map(({ value, label }) => (
+                <button className={`ai-chat-color-option ai-chat-color--${value}${color === value ? " is-selected" : ""}`}
+                  type="button" key={value} onClick={() => setColor(value)} aria-pressed={color === value}>
+                  <span aria-hidden="true" />{label}{color === value && <Check size={12} />}
+                </button>
+              ))}
+            </fieldset>}
+            {(pickerError || error) && <p className="field-error" role="alert">{pickerError ?? error}</p>}
+            <div className="dialog-actions">
+              <Dialog.Close className="button button--secondary" disabled={locked} type="button">取消</Dialog.Close>
+              <button className="button button--primary" type="submit" disabled={locked || !name.trim() || !parent}>
+                {busy ? "正在创建…" : project ? "创建目录" : "创建项目"}
+              </button>
+            </div>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
 }
 
 function RenameDialog({ target, error, busy, onOpenChange, onSubmit }: { target: RenameTarget | null; error: string | null; busy: boolean; onOpenChange: (open: boolean) => void; onSubmit: (value: string) => Promise<void> }) {
@@ -1010,5 +1081,5 @@ function RenameDialog({ target, error, busy, onOpenChange, onSubmit }: { target:
     target ? (target.kind === "conversation" ? target.value.title : target.value.name) : "",
   );
   const submit = (event: FormEvent) => { event.preventDefault(); if (value.trim()) void onSubmit(value); };
-  return <Dialog.Root open={target !== null} onOpenChange={onOpenChange}><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content dialog-content--small ai-chat-dialog"><form onSubmit={submit}><Dialog.Title>{target?.kind === "group" ? "重命名分组" : "重命名会话"}</Dialog.Title><Dialog.Description className="sr-only">输入新的名称并确认保存。</Dialog.Description><label className="field-label">名称<input autoFocus value={value} onChange={(event) => setValue(event.target.value)} maxLength={80} aria-invalid={Boolean(error)} disabled={busy} /></label>{error && <p className="field-error" role="alert">{error}</p>}<div className="dialog-actions"><Dialog.Close className="button button--secondary" disabled={busy}>取消</Dialog.Close><button className="button button--primary" type="submit" disabled={busy || !value.trim()}>{busy ? "处理中…" : "确认"}</button></div></form></Dialog.Content></Dialog.Portal></Dialog.Root>;
+  return <Dialog.Root open={target !== null} onOpenChange={onOpenChange}><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content dialog-content--small ai-chat-dialog"><form onSubmit={submit}><Dialog.Title>{target?.kind === "group" ? "重命名项目" : "重命名会话"}</Dialog.Title><Dialog.Description className="sr-only">输入新的名称并确认保存。</Dialog.Description><label className="field-label">名称<input autoFocus value={value} onChange={(event) => setValue(event.target.value)} maxLength={80} aria-invalid={Boolean(error)} disabled={busy} /></label>{error && <p className="field-error" role="alert">{error}</p>}<div className="dialog-actions"><Dialog.Close className="button button--secondary" disabled={busy}>取消</Dialog.Close><button className="button button--primary" type="submit" disabled={busy || !value.trim()}>{busy ? "处理中…" : "确认"}</button></div></form></Dialog.Content></Dialog.Portal></Dialog.Root>;
 }

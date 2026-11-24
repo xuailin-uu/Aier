@@ -39,6 +39,7 @@ function group(id: string, sortOrder: number): AiChatGroup {
   return {
     id,
     name: id,
+    projectDirectory: null,
     sortOrder,
     createdAt: `2026-01-0${sortOrder + 1}T00:00:00Z`,
     updatedAt: `2026-01-0${sortOrder + 1}T00:00:00Z`,
@@ -88,7 +89,7 @@ describe("AI 会话侧栏模型", () => {
     ]);
   });
 
-  it("置顶分组领先且各区保持既有稳定顺序", () => {
+  it("置顶项目领先且各区保持既有稳定顺序", () => {
     const groups = [group("a", 0), group("b", 1), group("c", 2)];
     expect(sortConversationGroups(groups, new Set(["c", "b"])).map((item) => item.id)).toEqual([
       "b",

@@ -184,6 +184,7 @@ import {
   type AiChatConversation,
   type AiChatConversationCursor,
   type AiChatGroup,
+  type CreateAiChatGroupRequest,
   type AiChatGenerationKind,
   type AiChatMessage,
   type AiChatMessagePage,
@@ -572,6 +573,7 @@ export function AiChatPage() {
   );
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
   const agentMode = selected?.agentMode ?? false;
+  const projectConversation = Boolean(selected?.groupId);
   const messagesQuery = useInfiniteQuery({
     queryKey: messageQueryKey(selectedId ?? "none"),
     enabled: Boolean(selectedId),
@@ -609,8 +611,8 @@ export function AiChatPage() {
   const isImageCommand = activeCommand?.generationKind === "imageGeneration";
   const commandQuery = activeCommand || translationMode ? null : composerCommandQuery(input);
   const commandMatches = useMemo(
-    () => matchingComposerCommands(commandQuery ?? "").filter((command) => !agentMode || command.id === "mcp"),
-    [agentMode, commandQuery],
+    () => matchingComposerCommands(commandQuery ?? "").filter((command) => command.id === "mcp" ? !projectConversation : !agentMode),
+    [agentMode, commandQuery, projectConversation],
   );
   const extraBodySelectionScope = selected && model ? `${selected.id}:${model.id}` : null;
   const extraBodySelectionState = extraBodySelectionScope
@@ -1331,9 +1333,11 @@ export function AiChatPage() {
     }
   };
 
-  const createGroup = async (name: string): Promise<AiChatGroup> => {
-    const created = await commandData(commands.createAiChatGroup({ name }));
-    setGroups((current) => [...current, created]);
+  const createGroup = async (request: CreateAiChatGroupRequest): Promise<AiChatGroup> => {
+    const created = await commandData(commands.createAiChatGroup(request));
+    setGroups((current) => request.existingGroupId
+      ? current.map((group) => group.id === created.id ? created : group)
+      : [...current, created]);
     return created;
   };
 
@@ -1620,7 +1624,7 @@ export function AiChatPage() {
         webSearchEnabled: generationKind === "chat" && message.webSearch !== null,
         generationKind,
         contextCompression: false,
-        mcpPluginIds: agentMode && generationKind === "chat" ? selectedMcpPluginIds : [],
+        mcpPluginIds: agentMode && !projectConversation && generationKind === "chat" ? selectedMcpPluginIds : [],
         extraBodySelections: generationKind === "chat"
           ? buildExtraBodySelections(extraBodyControls, extraBodySelectionState)
           : [],
@@ -1698,7 +1702,7 @@ export function AiChatPage() {
       setSelectedCommandId(null);
       setInput("");
       setPromptPickerOpen(false);
-      setMcpPickerOpen(true);
+      setMcpPickerOpen(!projectConversation);
       setNotice(null);
       return;
     }
@@ -1945,7 +1949,7 @@ export function AiChatPage() {
             webSearchEnabled,
             generationKind,
             contextCompression,
-            mcpPluginIds: agentMode && !contextCompression ? selectedMcpPluginIds : [],
+            mcpPluginIds: agentMode && !projectConversation && !contextCompression ? selectedMcpPluginIds : [],
             extraBodySelections,
             imageGenerationOptions:
               generationKind === "imageGeneration" ? imageGenerationOptions : null,
@@ -2107,7 +2111,7 @@ export function AiChatPage() {
       commandMenuOpen && activeComposerSurface === surface;
     const surfacePromptPickerOpen =
       !agentMode && promptPickerOpen && activeComposerSurface === surface;
-    const surfaceMcpPickerOpen = mcpPickerOpen && activeComposerSurface === surface;
+    const surfaceMcpPickerOpen = !projectConversation && mcpPickerOpen && activeComposerSurface === surface;
     const surfaceComposerMenuOpen = surfaceCommandMenuOpen || surfacePromptPickerOpen || surfaceMcpPickerOpen;
     const commandMenuListId = `ai-chat-command-menu-list-${surface}`;
     const surfaceFileInputRef = primaryFileInputRef;
@@ -2288,13 +2292,13 @@ export function AiChatPage() {
             <button
               type="button"
               className="ai-chat-mcp-selection"
-              aria-label={`选择 MCP 服务，已选 ${selectedMcpPluginIds.length} 个`}
-              title={`已选 ${selectedMcpPluginIds.length} 个 MCP 服务${agentMode ? "" : "（仅 Agent 模式使用）"}`}
+              aria-label={projectConversation ? "项目会话仅使用项目内工具" : `选择 MCP 服务，已选 ${selectedMcpPluginIds.length} 个`}
+              title={projectConversation ? "项目会话仅使用项目内工具" : `已选 ${selectedMcpPluginIds.length} 个 MCP 服务${agentMode ? "" : "（仅 Agent 模式使用）"}`}
               aria-haspopup="dialog"
               aria-expanded={surfaceMcpPickerOpen}
               aria-controls={surfaceMcpPickerOpen ? commandMenuListId : undefined}
               data-state={surfaceMcpPickerOpen ? "open" : "closed"}
-              disabled={isGenerating || switchingMode || !selected}
+              disabled={projectConversation || isGenerating || switchingMode || !selected}
               onClick={() => {
                 setActiveComposerSurface(surface);
                 setPromptPickerOpen(false);
@@ -2303,7 +2307,7 @@ export function AiChatPage() {
               }}
             >
               <ComposerCommandIcon id="mcp" />
-              <span aria-live="polite">{selectedMcpPluginIds.length}</span>
+              <span aria-live="polite">{projectConversation ? 0 : selectedMcpPluginIds.length}</span>
             </button>
             <div className={translationMode ? "ai-chat-translation-controls" : "ai-chat-model"}>
               {translationMode ? (
