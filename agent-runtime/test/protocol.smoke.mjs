@@ -82,3 +82,21 @@ test("exact MCP argument budget and 31 tools are usable", async t => {
   assert.equal(frames.at(-1).type,"done"); assert.equal(server.requests[0].body.tools.length,32);
   assert.equal(frames.filter(f=>f.type==="mcpRequest").length,1);
 });
+
+test("a full selection dispatches the grouped tool with its original call ID", async t => {
+  const defs = Array.from({ length: 31 }, (_, i) => toolDef("mcp__read" + String(i).padStart(2, "0")));
+  const target = defs.at(-1).name;
+  const server = await provider((_request, n) => sse("chatCompletions", n === 1
+    ? { calls: [{ id: "r31", name: "selected_mcp", args: { request: { target, input: { value: 31 } } } }] }
+    : { text: "done" }));
+  t.after(() => server.close());
+  const { frames } = await runSidecar(config(server.url, { mcpTools: defs }), { frame(event, { write }) {
+    if (event.type === "mcpRequest") {
+      assert.equal(event.callId, "r31");
+      assert.equal(event.name, target);
+      write({ mcpResult: { id: event.id, output: "31", isError: false } });
+    }
+  } });
+  assert.equal(frames.filter(frame => frame.type === "mcpRequest").length, 1);
+  assert.equal(frames.at(-1).type, "done");
+});

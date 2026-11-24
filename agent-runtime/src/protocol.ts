@@ -22,6 +22,7 @@ export const configuration = z.strictObject({
   model: z.string().min(1), baseUrl: z.url(), apiKey: z.string(),
   format: z.enum(["chatCompletions", "responses", "anthropicMessages"]),
   parameters: z.record(z.string(), z.unknown()),
+  session: z.strictObject({ thread: z.uuid(), resume: z.boolean() }).optional(),
   traceContents: z.boolean().optional(),
   contextLimit: z.int().positive(),
   messages: z.array(z.object({
@@ -34,7 +35,7 @@ export type Configuration = z.infer<typeof configuration>;
 export type Emit = (frame: Record<string, unknown>) => Promise<void>;
 
 const reply = z.strictObject({ id: z.string(), output: z.string(), isError: z.boolean() });
-const controlFrame = z.union([z.strictObject({ paused: z.boolean() }), z.strictObject({ mcpResult: reply })]);
+const controlFrame = z.union([z.strictObject({ storageResult: z.strictObject({ id: z.uuid(), value: z.unknown() }) }), z.strictObject({ paused: z.boolean() }), z.strictObject({ mcpResult: reply })]);
 type Reply = z.infer<typeof reply>;
 
 export class AgentFailure extends Error {
@@ -101,6 +102,7 @@ export class RunControl {
   private paused = false;
   private wake?: () => void;
   private pending?: { id: string; resolve: (value: Reply) => void };
+  private readonly storageRequests = new Map<string, (value: unknown) => void>();
   readonly abort = new AbortController();
   constructor(readonly emit: Emit) {}
   stop(reason: unknown) {
@@ -114,12 +116,36 @@ export class RunControl {
       if (!frame.paused) this.wake?.();
       return;
     }
+    if ("storageResult" in frame) {
+      const accept = this.storageRequests.get(frame.storageResult.id);
+      if (!accept) throw new AgentFailure("ai.agent_protocol_error");
+      accept(frame.storageResult.value);
+      return;
+    }
     const result = frame.mcpResult;
     if (!this.pending || this.pending.id !== result.id || Buffer.byteLength(result.output) > RESULT_LIMIT) {
       throw new AgentFailure("ai.agent_protocol_error");
     }
     this.pending.resolve(result);
     this.pending = undefined;
+  }
+  async storage(request: Record<string, unknown>) {
+    this.abort.signal.throwIfAborted();
+    if (this.storageRequests.size >= 64) throw new AgentFailure("ai.agent_protocol_error");
+    const id = randomUUID();
+    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    this.storageRequests.set(id, resolve);
+    const cancel = () => reject(this.abort.signal.reason);
+    this.abort.signal.addEventListener("abort", cancel, { once: true });
+    const timer = setTimeout(() => reject(new AgentFailure("ai.agent_timeout")), 15000);
+    try {
+      const [, result] = await Promise.all([this.emit({ type: "storage", id, request }), promise]);
+      return result;
+    } finally {
+      clearTimeout(timer);
+      this.storageRequests.delete(id);
+      this.abort.signal.removeEventListener("abort", cancel);
+    }
   }
   async boundary() {
     this.abort.signal.throwIfAborted();
@@ -132,7 +158,7 @@ export class RunControl {
     this.abort.signal.throwIfAborted();
     await this.emit({ type: "state", paused: false });
   }
-  async callMcp(name: string, args: Record<string, unknown>) {
+  async callMcp(name: string, args: Record<string, unknown>, callId: string) {
     if (this.pending) throw new AgentFailure("ai.agent_protocol_error");
     const id = randomUUID();
     const { promise, resolve, reject } = Promise.withResolvers<Reply>();
@@ -143,7 +169,7 @@ export class RunControl {
     signal.addEventListener("abort", cancel, { once: true });
     const timer = setTimeout(() => reject(new AgentFailure("ai.agent_timeout")), 9500);
     try {
-      const [, result] = await Promise.all([this.emit({ type: "mcpRequest", id, name, arguments: args }), promise]);
+      const [, result] = await Promise.all([this.emit({ type: "mcpRequest", id, callId, name, arguments: args }), promise]);
       return result;
     } finally {
       clearTimeout(timer);

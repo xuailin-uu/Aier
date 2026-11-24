@@ -81,6 +81,8 @@ export function formatToolPayload(value: string): { language: "json" | "text"; c
 }
 
 const knownToolNames: Readonly<Record<string, string>> = {
+  write_todos: "更新待办",
+  selected_mcp: "调用所选 MCP 工具",
   current_datetime: "日期时间查询",
 };
 

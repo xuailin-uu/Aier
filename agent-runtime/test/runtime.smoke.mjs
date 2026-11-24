@@ -154,7 +154,23 @@ for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["re
         assert.ok(JSON.stringify(replies[0][1]).includes(quotedInstruction));
         assert.equal(wire.split(quotedInstruction).length - 1, 1);
       }
-      assert.deepEqual(req.body.tools.map(tool => tool.function?.name ?? tool.name), withTool ? ["current_datetime", name, otherTool] : ["current_datetime"]);
+      assert.deepEqual(req.body.tools.map(tool => tool.function?.name ?? tool.name), withTool ? ["current_datetime", name, otherTool, "write_todos"] : ["current_datetime", "write_todos"]);
     }
   });
 }
+
+test("committed main graph TODOs replace the whole list and completion still waits for text", async t => {
+  const list = ["配置", "说明", "记录"].map(content => ({ content, status: "pending" }));
+  const one = list.map((item, index) => index === 0 ? { ...item, status: "completed" } : item);
+  const four = [...one, { content: "例外", status: "in_progress" }];
+  const updates = [list, one, one, four, four.map(item => ({ ...item, status: "completed" }))];
+  const server = await provider((_req, n) => sse("chatCompletions", n <= updates.length
+    ? { calls: [{ id: "plan-" + n, name: "write_todos", args: { todos: updates[n - 1] } }] }
+    : { text: "K-23" }));
+  t.after(() => server.close());
+  const { frames, text } = await runSidecar(config(server.url));
+  assert.equal(text, "K-23", JSON.stringify(frames.slice(-3)));
+  assert.deepEqual(frames.filter(frame => frame.type === "todoSnapshot").map(frame => frame.todos),
+    [list, one, four, updates.at(-1)]);
+  assert.equal(frames.at(-1).type, "done");
+});

@@ -32,8 +32,17 @@ pub struct TaskRegistry {
 
 impl TaskRegistry {
     pub fn register(&self, owner: impl Into<String>, task_type: &'static str) -> TaskRegistration {
+        self.register_id(uuid::Uuid::new_v4().to_string(), owner, task_type)
+    }
+
+    pub(crate) fn register_id(
+        &self,
+        id: String,
+        owner: impl Into<String>,
+        task_type: &'static str,
+    ) -> TaskRegistration {
         let registration = TaskRegistration {
-            id: uuid::Uuid::new_v4().to_string(),
+            id,
             owner: owner.into(),
             task_type,
             state: TaskState::Starting,

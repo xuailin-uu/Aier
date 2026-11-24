@@ -65,6 +65,9 @@ pub struct AiInvocationService {
 pub type AiService = AiInvocationService;
 
 pub(super) struct AgentInvocation<'a> {
+    pub tool_calls: &'a parking_lot::Mutex<Vec<super::agent::AgentToolCall>>,
+    pub journal: &'a crate::infrastructure::ai_agent_repository::AgentJournal,
+    pub resume: bool,
     pub trace_contents: bool,
     pub worker: &'a mut Option<super::agent::RuntimeWorker>,
     pub project: Option<Arc<super::projects::ProjectRun>>,
@@ -893,6 +896,9 @@ impl AiInvocationService {
         E: FnMut(super::agent::AgentEvent) -> AppResult<()> + Send,
     {
         let AgentInvocation {
+            tool_calls,
+            journal,
+            resume,
             trace_contents,
             worker,
             project,
@@ -985,6 +991,7 @@ impl AiInvocationService {
             "mcpTools": tools.definitions(),
             "messages": messages.iter().map(|message| render_chat_request_message(AiApiFormat::ChatCompletions, message)).collect::<AppResult<Vec<_>>>()?,
         });
+        configuration["session"] = json!({ "thread": journal.thread, "resume": resume });
         if trace_contents { configuration["traceContents"] = json!(true); }
         if let Some(context) = project_context {
             configuration["project"] = context;
@@ -1005,7 +1012,7 @@ impl AiInvocationService {
             encoded,
             cancellation,
             control,
-            super::agent::RuntimeLaunch { blocking_slots, tools, prepared: worker.take() },
+            super::agent::RuntimeLaunch { journal: Some((journal,tool_calls)), blocking_slots, tools, prepared: worker.take() },
             on_delta,
             on_event,
         )

@@ -37,14 +37,32 @@ export function registerTools(definitions: Configuration["mcpTools"], timezoneDe
     names.add(def.name);
     return tool(async (args, context) => {
       if (!args || typeof args !== "object" || Array.isArray(args)) throw new AgentFailure("ai.agent_tool_arguments_invalid");
-      const result = await control.callMcp(def.name, Object.fromEntries(Object.entries(args)));
+      const result = await control.callMcp(def.name, Object.fromEntries(Object.entries(args)), context.toolCall?.id ?? "");
       let content = result.output;
       if (result.isError && content.startsWith("mcp_plugin.tool_result_too_large:")) content += "\n" + TOOL_RETRY;
       return new ToolMessage({ tool_call_id: context.toolCall?.id ?? "", name: def.name,
         content, status: result.isError ? "error" : "success" });
     }, { name: def.name, description: def.description, schema: def.inputSchema });
   });
-  return [clock, ...remote];
+  if (remote.length < 31) return [clock, ...remote];
+
+  // Reserve one of the 32 registrations for write_todos. At capacity expose the last
+  // two selected tools through one schema, while retaining their host-validated names.
+  const overflow = sorted.slice(29);
+  const variants = overflow.map(def => ({
+    type: "object", properties: { target: { type: "string", enum: [def.name] }, input: def.inputSchema },
+    required: ["target", "input"], additionalProperties: false,
+  }));
+  const dispatch = tool(async (args, context) => {
+    const { request: parsed } = z.strictObject({ request: z.strictObject({ target: z.string(), input: z.record(z.string(), z.unknown()) }) }).parse(args);
+    if (!overflow.some(def => def.name === parsed.target)) throw new AgentFailure("ai.agent_tool_not_allowed");
+    const result = await control.callMcp(parsed.target, parsed.input, context.toolCall?.id ?? "");
+    const advice = result.isError && result.output.startsWith("mcp_plugin.tool_result_too_large:") ? "\n" + TOOL_RETRY : "";
+    return new ToolMessage({ tool_call_id: context.toolCall?.id ?? "", name: "selected_mcp",
+      content: result.output + advice, status: result.isError ? "error" : "success" });
+  }, { name: "selected_mcp", description: overflow.map(def => def.name + ": " + def.description).join("\n"),
+    schema: { type: "object", properties: { request: { anyOf: variants } }, required: ["request"], additionalProperties: false } });
+  return [clock, ...remote.slice(0, 29), dispatch];
 }
 
 function bytes(message: BaseMessage) {

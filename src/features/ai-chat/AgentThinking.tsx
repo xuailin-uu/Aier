@@ -10,8 +10,9 @@ import {
 import { Collapsible } from "radix-ui";
 import { useEffect, useState } from "react";
 
+import { aiTextGenerationFailurePresentation } from "./generation-failure-toast";
 import { MessageResponse, Shimmer } from "../../components/ai-elements";
-import type { AgentToolCall, AiChatMessageStatus, AiChatTaskStatus } from "../../lib/ipc/bindings";
+import type { AgentTodo, AgentToolCall, AiChatMessageStatus, AiChatTaskStatus } from "../../lib/ipc/bindings";
 import {
   formatToolPayload,
   groupAgentExecutionStages,
@@ -29,6 +30,8 @@ import {
 } from "./message-time";
 
 type AgentExecutionProps = {
+  failureCode?: string | null | undefined;
+  todos?: AgentTodo[] | undefined;
   calls: AgentToolCall[];
   content: string;
   status: AiChatMessageStatus;
@@ -158,10 +161,12 @@ function CallGroup({ group, now }: { group: AgentCallGroup; now: number }) {
   );
 }
 
-function CurrentStage({ stage }: {
+function CurrentStage({ stage, failureCode }: {
+  failureCode?: string | null | undefined;
   stage: Extract<AgentExecutionStage, { kind: "current" }>;
 }) {
-  const label = currentStageLabel(stage);
+  const label = stage.state === "failed" && failureCode
+    ? aiTextGenerationFailurePresentation({ code: failureCode, message: "", retryable: false }).title : currentStageLabel(stage);
   const pending = stage.state === "thinking" || stage.state === "pausing" || stage.state === "cancelling";
   const StatusIcon = stage.state === "paused" ? CirclePause
     : stage.state === "cancelled" ? CircleStop : CircleX;
@@ -180,7 +185,8 @@ function CurrentStage({ stage }: {
   );
 }
 
-function ExecutionStages({ stages, streaming, now }: {
+function ExecutionStages({ stages, streaming, now, failureCode }: {
+  failureCode?: string | null | undefined;
   stages: AgentExecutionStage[];
   streaming: boolean;
   now: number;
@@ -198,7 +204,7 @@ function ExecutionStages({ stages, streaming, now }: {
             </div>
           );
         }
-        return <CurrentStage key={`${stage.state}-${index}`} stage={stage} />;
+        return <CurrentStage failureCode={failureCode} key={`${stage.state}-${index}`} stage={stage} />;
       })}
     </div>
   );
@@ -215,6 +221,8 @@ function AgentResult({ content, streaming }: { content: string; streaming: boole
 
 export function AgentExecution({
   calls,
+  todos = [],
+  failureCode,
   content,
   status,
   taskStatus,
@@ -222,6 +230,7 @@ export function AgentExecution({
   createdAt,
   updatedAt,
 }: AgentExecutionProps) {
+  const completedTodos = todos.filter(todo => todo.status === "completed").length;
   const running = status === "streaming";
   const now = useProcessingNow(running);
   const duration = formatProcessingDuration({
@@ -236,7 +245,24 @@ export function AgentExecution({
   return (
     <section aria-label="任务执行" className="ai-chat-agent-thinking">
       <ProcessingDuration duration={duration} />
-      <ExecutionStages now={now} stages={stages} streaming={running} />
+      {todos.length > 0 && (
+        <Collapsible.Root className="ai-chat-agent-tool" defaultOpen>
+          <Collapsible.Trigger className="ai-chat-agent-thinking__summary">
+            待办 · 已完成 {completedTodos}/{todos.length}（{Math.round(completedTodos * 100 / todos.length)}%）
+            <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
+          </Collapsible.Trigger>
+          <Collapsible.Content>
+            <ol aria-label="本轮待办" className="ai-chat-agent-tool__children">
+              {todos.map((todo, position) => (
+                <li key={position} className="ai-chat-agent-thinking__text whitespace-pre-wrap wrap-anywhere">
+                  {{ pending: "待处理", in_progress: "进行中", completed: "已完成" }[todo.status]} · {todo.content}
+                </li>
+              ))}
+            </ol>
+          </Collapsible.Content>
+        </Collapsible.Root>
+      )}
+      <ExecutionStages failureCode={failureCode} now={now} stages={stages} streaming={running} />
       <AgentResult content={result} streaming={running} />
     </section>
   );

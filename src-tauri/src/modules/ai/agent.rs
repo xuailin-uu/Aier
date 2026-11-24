@@ -9,12 +9,39 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use super::service::AiStreamUsage;
+use crate::infrastructure::ai_agent_repository::{AgentJournal, StorageRequest};
 use crate::modules::mcp_plugins::MAX_TOOL_RESULT_BYTES;
 
 // Includes worst-case JSON escaping of a 10 MiB result plus protocol metadata.
 const MAX_PROTOCOL_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PROTOCOL_BYTES: usize = 64 * 1024 * 1024;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTodo {
+    pub content: String,
+    pub status: TodoStatus,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+impl AgentTodo {
+    pub(crate) fn validated(value: serde_json::Value) -> Option<Vec<Self>> {
+        let items: Vec<Self> = serde_json::from_value(value).ok()?;
+        (items.len() <= 64
+            && items
+                .iter()
+                .all(|item| !item.content.trim().is_empty() && item.content.len() <= 1024)
+            && items.iter().map(|item| item.content.len()).sum::<usize>() <= 16384)
+            .then_some(items)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -59,7 +86,17 @@ pub struct ControlAgentRequest {
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
-pub enum AgentEvent {
+pub(crate) enum AgentEvent {
+    Storage {
+        id: uuid::Uuid,
+        request: StorageRequest,
+    },
+    TodoSnapshot {
+        todos: serde_json::Value,
+    },
+    TextSnapshot {
+        text: String,
+    },
     Diagnostic {
         stage: DiagnosticStage,
         outcome: DiagnosticOutcome,
@@ -83,6 +120,8 @@ pub enum AgentEvent {
         content: serde_json::Value,
     },
     McpRequest {
+        #[serde(rename = "callId", default)]
+        call_id: String,
         id: String,
         name: String,
         arguments: serde_json::Value,
@@ -390,6 +429,7 @@ impl RuntimeWorker {
 }
 
 pub(crate) struct RuntimeLaunch<'a> {
+    pub journal: Option<(&'a AgentJournal, &'a parking_lot::Mutex<Vec<AgentToolCall>>)>,
     pub blocking_slots: Arc<Semaphore>,
     pub tools: AgentTools<'a>,
     pub prepared: Option<RuntimeWorker>,
@@ -408,10 +448,17 @@ where
     E: FnMut(AgentEvent) -> AppResult<()> + Send,
 {
     let RuntimeLaunch {
+        journal,
         blocking_slots,
         tools,
         prepared,
     } = launch;
+    let calls = journal.map(|(_, calls)| calls);
+    let journal = journal.map(|(store, _)| store);
+    let deadline = match journal {
+        Some(journal) => journal.remaining_time().await,
+        None => Ok(Duration::from_secs(600)),
+    };
     let started = std::time::Instant::now();
     tracing::info!(target: "ai_agent::diagnostics", "Agent runtime starting");
     if cancellation.is_cancelled() {
@@ -432,6 +479,8 @@ where
     };
     let child = &mut worker.child;
     let work = async {
+        let deadline = deadline?;
+        let deadline = tokio::time::Instant::now() + deadline;
         let mut input = child
             .stdin
             .take()
@@ -469,6 +518,7 @@ where
             let read = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
+                _ = tokio::time::sleep_until(deadline) => return Err(AppErrorDto::new("ai.agent_timeout","Agent 已达到 10 分钟总时限")),
                 changed = control.changed() => {
                     if changed.is_err() { return Err(AppErrorDto::new("ai.cancelled", "Agent 控制通道已关闭")); }
                     let paused = *control.borrow_and_update();
@@ -490,7 +540,11 @@ where
                     frame_bytes = line.len(), total_bytes = bytes,
                     "Agent protocol ended or exceeded budget before completion");
                 return Err(AppErrorDto::new(
-                    "ai.agent_incomplete_response",
+                    if read == 0 && journal.is_some() {
+                        "ai.agent_process_lost"
+                    } else {
+                        "ai.agent_incomplete_response"
+                    },
                     "Agent 响应未完整结束",
                 ));
             }
@@ -546,6 +600,51 @@ where
                 }
             }
             match event {
+                AgentEvent::Storage { id, request } => {
+                    let store = journal.ok_or_else(|| {
+                        AppErrorDto::new("ai.agent_protocol_error", "本轮无检查点存储")
+                    })?;
+                    let committed = store.storage(request).await?;
+                    if let Some(todos) = committed.todos {
+                        on_event(AgentEvent::TodoSnapshot {
+                            todos: serde_json::json!(todos),
+                        })?;
+                    }
+                    let mut response = serde_json::to_vec(
+                        &serde_json::json!({"storageResult":{"id":id,"value":committed.reply}}),
+                    )
+                    .app_error("ai.agent_protocol_error", "无法编码检查点回执")?;
+                    if response.len() >= MAX_PROTOCOL_FRAME_BYTES {
+                        return Err(AppErrorDto::new(
+                            "ai.agent_checkpoint_invalid",
+                            "检查点超过上限",
+                        ));
+                    }
+                    response.push(b'\n');
+                    input
+                        .write_all(&response)
+                        .await
+                        .app_error("ai.agent_process_lost", "检查点已提交，Agent 已断开")?;
+                }
+                AgentEvent::TodoSnapshot { todos } => {
+                    if journal.is_none()
+                        && let Some(items) = AgentTodo::validated(todos)
+                    {
+                        on_event(AgentEvent::TodoSnapshot {
+                            todos: serde_json::json!(items),
+                        })?;
+                    }
+                }
+                AgentEvent::TextSnapshot { text: snapshot } => {
+                    if snapshot.len() > 2 * 1024 * 1024 {
+                        return Err(AppErrorDto::new(
+                            "ai.response_too_large",
+                            "模型回复超过上限",
+                        ));
+                    }
+                    text.clone_from(&snapshot);
+                    on_event(AgentEvent::TextSnapshot { text: snapshot })?;
+                }
                 AgentEvent::Diagnostic {
                     stage,
                     outcome,
@@ -573,6 +672,7 @@ where
                         "Agent runtime step");
                     let tool_name = tool_name.filter(|name| {
                         name == "current_datetime"
+                            || name == "write_todos"
                             || tools.definitions().iter().any(|tool| tool.name == *name)
                     });
                     on_event(AgentEvent::Diagnostic {
@@ -589,6 +689,7 @@ where
                     })?;
                 }
                 AgentEvent::McpRequest {
+                    call_id,
                     id,
                     name,
                     arguments,
@@ -607,25 +708,37 @@ where
                     let call_started = std::time::Instant::now();
                     tracing::info!(target: "ai_agent::diagnostics", tool = ?name,
                         call_index = mcp_request_ids.len(), "Agent MCP call started");
-                    let reply = tokio::time::timeout(
-                        Duration::from_secs(9),
-                        tools.call(&name, arguments, blocking_slots.clone()),
-                    )
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(AppErrorDto::new(
-                            "mcp_plugin.tool_timeout",
-                            "MCP 工具调用超时",
-                        ))
-                    });
-                    tracing::info!(target: "ai_agent::diagnostics", tool = ?name,
+                    let cached = match journal {
+                        Some(store) => store.begin_operation(&call_id, &name, &arguments).await?,
+                        None => None,
+                    };
+                    let (output, is_error) = if let Some(receipt) = cached {
+                        receipt
+                    } else {
+                        let reply = tokio::time::timeout(
+                            Duration::from_secs(9),
+                            tools.call(&name, arguments, blocking_slots.clone()),
+                        )
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(AppErrorDto::new(
+                                "mcp_plugin.tool_timeout",
+                                "MCP 工具调用超时",
+                            ))
+                        });
+                        tracing::info!(target: "ai_agent::diagnostics", tool = ?name,
                         call_index = mcp_request_ids.len(), elapsed_ms = call_started.elapsed().as_millis() as u64,
                         is_error = reply.as_ref().map(|value| value.is_error).unwrap_or(true),
                         error_code = reply.as_ref().err().map(|error| error.code.as_str()),
                         "Agent MCP call finished");
-                    let (output, is_error) = match reply {
-                        Ok(reply) => (reply.output, reply.is_error),
-                        Err(error) => (format!("{}: {}", error.code, error.message), true),
+                        let (output, is_error) = match reply {
+                            Ok(reply) => (reply.output, reply.is_error),
+                            Err(error) => (format!("{}: {}", error.code, error.message), true),
+                        };
+                        if let Some(store) = journal {
+                            store.finish_operation(&call_id, &output, is_error).await?;
+                        }
+                        (output, is_error)
                     };
                     let mut response = serde_json::to_vec(&serde_json::json!({
                         "mcpResult": { "id": id, "output": output, "isError": is_error },
@@ -635,7 +748,7 @@ where
                     input
                         .write_all(&response)
                         .await
-                        .app_error("ai.agent_runtime_failed", "无法返回 MCP 工具结果")?;
+                        .app_error("ai.agent_process_lost", "工具回执已保存，Agent 已断开")?;
                 }
                 AgentEvent::Tool { ref call, .. }
                     if call.id.len() > 128
@@ -650,6 +763,14 @@ where
                         "ai.agent_protocol_error",
                         "工具记录超出上限",
                     ));
+                }
+                event @ AgentEvent::Tool { .. } => {
+                    on_event(event)?;
+                    if let (Some(store), Some(calls)) = (journal, calls) {
+                        let snapshot = serde_json::to_string(&*calls.lock())
+                            .app_error("ai.chat_write_failed", "无法编码工具记录")?;
+                        store.persist_tools(snapshot, &text).await?;
+                    }
                 }
                 AgentEvent::Delta { text: delta } => {
                     if text.len() + delta.len() > 2 * 1024 * 1024 {
@@ -703,6 +824,8 @@ where
 
 fn runtime_error(code: &str) -> AppErrorDto {
     let (code, message) = match code {
+        "ai.agent_checkpoint_missing" => ("ai.agent_checkpoint_missing", "缺少本轮已提交的检查点"),
+        "ai.agent_checkpoint_invalid" => ("ai.agent_checkpoint_invalid", "检查点格式或版本不兼容"),
         "ai.authentication_failed" => ("ai.authentication_failed", "模型鉴权失败，请检查 API Key"),
         "ai.rate_limited" => ("ai.rate_limited", "模型请求频率受限"),
         "ai.provider_unavailable" => ("ai.provider_unavailable", "模型服务暂不可用"),

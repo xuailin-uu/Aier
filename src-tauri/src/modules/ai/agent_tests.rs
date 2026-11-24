@@ -322,6 +322,13 @@ async fn modes_tool_history_and_restart_recovery_are_isolated() {
 }
 
 async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    gated_provider(None).await
+}
+
+// Hold the final model response after the host has committed the project operation.
+async fn gated_provider(
+    mut gate: Option<(Arc<Notify>, Arc<Notify>)>,
+) -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("listener");
@@ -378,13 +385,35 @@ async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHa
                 .as_array()
                 .and_then(|messages| messages.last())
                 .is_some_and(|last| last["content"].as_str() == Some("plain benchmark fixture"));
-            let tool = body.get("tools").is_some() && !has_tool_result && !plain;
+            let recovery = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["content"] == "T04 fixture");
+            let after_plan = body["messages"]
+                .as_array()
+                .unwrap()
+                .last()
+                .is_some_and(|m| m["tool_call_id"] == "plan-1");
+            let tool = body.get("tools").is_some()
+                && (!has_tool_result || (recovery && after_plan))
+                && !plain;
+            if recovery
+                && has_tool_result
+                && !after_plan
+                && let Some((ready, release)) = gate.take()
+            {
+                ready.notify_one();
+                release.notified().await;
+            }
             let project_tool = body["tools"].as_array().is_some_and(|tools| {
                 tools
                     .iter()
                     .any(|t| t["function"]["name"] == "mcp__project_write_file")
             });
-            let delta = if tool && project_tool {
+            let delta = if recovery && !has_tool_result {
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"plan-1","type":"function","function":{"name":"write_todos","arguments":json!({"todos":[{"content":"核对 D17","status":"in_progress"}]}).to_string()}}]})
+            } else if tool && project_tool {
                 json!({"role":"assistant", "tool_calls":[{"index":0,"id":"file-1","type":"function","function":{
                     "name":"mcp__project_write_file","arguments":json!({"name":"report.md","content":"offline fixture"}).to_string()}}]})
             } else if tool {
@@ -399,11 +428,9 @@ async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHa
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 response.len()
             );
-            stream.write_all(headers.as_bytes()).await.expect("headers");
-            stream
-                .write_all(response.as_bytes())
-                .await
-                .expect("response");
+            if stream.write_all(headers.as_bytes()).await.is_ok() {
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
         }
     });
     (base, requests, worker)
@@ -880,7 +907,7 @@ async fn agent_runtime_capacity_disconnect_and_release() {
         .unwrap();
     assert_eq!(
         terminal_message(&chat, &disconnected).await.status,
-        AiChatMessageStatus::Cancelled
+        AiChatMessageStatus::Completed
     );
     let recovered = chat
         .start_generation(
@@ -1284,4 +1311,275 @@ async fn agent_scope_reopens_identity_and_rejects_cross_scope_history() {
             .is_none()
     );
     assert_eq!(std::fs::read_dir(a).unwrap().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bundled Node runtime and isolated SQLite; local provider only"]
+async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
+    let ready = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (base, requests, server) = gated_provider(Some((ready.clone(), release.clone()))).await;
+    let (root, chat, ai, model, _) = fixture(&base).await;
+    let group = chat
+        .create_group(CreateAiChatGroupRequest {
+            parent_directory: chat.select_project_parent(root.path().to_owned()).unwrap(),
+            existing_group_id: None,
+            name: "Recovery".into(),
+        })
+        .await
+        .unwrap();
+    let conv = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: true,
+            title: Some("fixture".into()),
+            group_id: Some(group.id),
+            model_config_id: Some(model.id),
+        })
+        .await
+        .unwrap();
+    let task = chat
+        .start_generation(
+            ai,
+            None,
+            request(&conv.id, "T04 fixture"),
+            Channel::new(|_| Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into())),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(15), ready.notified())
+        .await
+        .expect("final model call after committed tool receipt");
+    let events = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let capture = events.clone();
+    let subscribed = chat
+        .subscribe(
+            SubscribeAiChatTaskRequest {
+                conversation_id: conv.id.clone(),
+            },
+            Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Json(s) = body {
+                    capture.lock().push(serde_json::from_str(&s).unwrap());
+                }
+                Ok(())
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(subscribed.task_id, task.task_id);
+    {
+        let snapshots = events.lock();
+        assert!(
+            snapshots
+                .windows(2)
+                .all(|w| w[1]["sequence"].as_u64() == w[0]["sequence"].as_u64().map(|n| n + 1))
+        );
+        assert!(
+            snapshots
+                .iter()
+                .any(|e| e["payload"]["todos"][0]["content"] == "核对 D17")
+        );
+        assert!(snapshots.iter().any(|e| {
+            e["payload"]["calls"]
+                .as_array()
+                .is_some_and(|calls| calls.len() == 2)
+        }));
+    }
+    // Keep the committed bytes at the crash boundary, before the original owner finishes.
+    let copy = tempfile::tempdir().unwrap();
+    let database = copy.path().join("restart.sqlite");
+    sqlx::query("VACUUM INTO ?")
+        .bind(database.to_str().unwrap())
+        .execute(chat.pool().unwrap())
+        .await
+        .unwrap();
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    release.notify_one();
+
+    let persistence = Persistence::for_test(&database, Arc::new(TestDataProtector)).await;
+    let fresh = AiChatService::new(
+        &persistence,
+        copy.path(),
+        TaskRegistry::default(),
+        Arc::new(Semaphore::new(4)),
+        None,
+    );
+    let ai = Arc::new(AiService::new(AiRepository::from_persistence(&persistence)).unwrap());
+    fresh.recover_interrupted().await.unwrap();
+    fresh.resume_agent_tasks(ai.clone()).await.unwrap();
+    let message = terminal_message(&fresh, &task).await;
+    assert_eq!(
+        message.status,
+        AiChatMessageStatus::Completed,
+        "{message:?}"
+    );
+    assert_eq!(message.content, "Reply from model-one");
+    assert_eq!(message.todos[0].content, "核对 D17");
+    assert_eq!(message.tool_calls.len(), 2);
+    let pool = fresh.pool().unwrap();
+    let receipts: i32 = sqlx::query_scalar(
+        "SELECT count(*) FROM ai_agent_operations WHERE task_id=? AND receipt IS NOT NULL",
+    )
+    .bind(&task.task_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1);
+    assert_eq!(requests.lock().len(), 4);
+    let mut regenerate = request(&conv.id, "");
+    regenerate.regenerate_assistant_message_id = Some(task.assistant_message_id.clone());
+    let regenerated = fresh
+        .start_generation(ai, None, regenerate, Channel::new(|_| Ok(())))
+        .await
+        .unwrap();
+    assert_ne!(regenerated.task_id, task.task_id);
+    let new_message = terminal_message(&fresh, &regenerated).await;
+    assert_eq!(
+        new_message.status,
+        AiChatMessageStatus::Completed,
+        "{new_message:?}"
+    );
+    assert_eq!(new_message.tool_calls[1].status, AgentToolStatus::Completed);
+    assert_eq!(
+        std::fs::read(root.path().join("Recovery/report.md")).unwrap(),
+        b"offline fixture"
+    );
+    fresh.shutdown();
+    fresh.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt() {
+    use crate::infrastructure::ai_agent_repository::StorageRequest;
+    let (_dir, chat, _ai, model, _) = fixture("http://127.0.0.1:1").await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let (user, assistant) = chat
+        .create_generation_messages(&request(&conv.id, "fixture"), &[])
+        .await
+        .unwrap();
+    let next = || {
+        AgentJournal::new(
+            chat.pool().unwrap(),
+            &conv.id,
+            &uuid::Uuid::new_v4().to_string(),
+        )
+    };
+    let journal = next();
+    let options = RunOptions {
+        trace_order: None,
+        model: model.id,
+        group: None,
+        plugins: vec![],
+        selections: vec![],
+    };
+    journal
+        .start(&user.id, &assistant.id, &options)
+        .await
+        .unwrap();
+    let checkpoint = uuid::Uuid::new_v4().to_string();
+    let put = |id: &str, todos: Value| {
+        serde_json::from_value::<StorageRequest>(
+            json!({"op":"put","id":id,"data":["json","YQ=="],"todos":todos}),
+        )
+        .unwrap()
+    };
+    let list = json!([{"content":"A","status":"completed"},{"content":"A","status":"pending"}]);
+    assert_eq!(
+        journal
+            .storage(put(&checkpoint, list.clone()))
+            .await
+            .unwrap()
+            .todos
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        journal
+            .storage(put(&checkpoint, list.clone()))
+            .await
+            .unwrap()
+            .todos
+            .is_none()
+    );
+    assert!(
+        journal
+            .storage(put(
+                &uuid::Uuid::new_v4().to_string(),
+                json!([{"content":"A","status":"unknown"}])
+            ))
+            .await
+            .unwrap()
+            .todos
+            .is_none()
+    );
+    assert_eq!(chat.message(&assistant.id).await.unwrap().todos.len(), 2);
+    let writes = |path, task, data| {
+        serde_json::from_value::<StorageRequest>(json!({"op":"writes","task":task,"path":path,"id":checkpoint,"rows":[[0,"messages",["json",data]]]})).unwrap()
+    };
+    journal.storage(writes("b", "t1", "Yg==")).await.unwrap();
+    journal.storage(writes("a", "t2", "YQ==")).await.unwrap();
+    journal.storage(writes("a", "t2", "Yw==")).await.unwrap();
+    let get =
+        || serde_json::from_value::<StorageRequest>(json!({"op":"get","id":checkpoint})).unwrap();
+    let unrelated = AgentJournal::new(
+        chat.pool().unwrap(),
+        &uuid::Uuid::new_v4().to_string(),
+        &journal.task,
+    );
+    assert!(unrelated.storage(get()).await.is_err());
+    let result = journal.storage(get()).await.unwrap();
+    assert_eq!(
+        result.reply["writes"],
+        json!([
+            ["t2", "messages", ["json", "YQ=="]],
+            ["t1", "messages", ["json", "Yg=="]]
+        ])
+    );
+    assert!(
+        journal
+            .begin_operation("op", "tool", &json!({"n":1}))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        journal
+            .begin_operation("op", "tool", &json!({"n":1}))
+            .await
+            .unwrap_err()
+            .code,
+        "ai.agent_operation_uncertain"
+    );
+    journal.finish_operation("op", "D17", false).await.unwrap();
+    assert_eq!(
+        journal
+            .begin_operation("op", "tool", &json!({"n":1}))
+            .await
+            .unwrap(),
+        Some(("D17".into(), false))
+    );
+    assert_eq!(
+        journal
+            .begin_operation("op", "tool", &json!({"n":2}))
+            .await
+            .unwrap_err()
+            .code,
+        "ai.agent_checkpoint_invalid"
+    );
+    let regenerated = next();
+    regenerated
+        .start(&user.id, &assistant.id, &options)
+        .await
+        .unwrap();
+    assert!(regenerated.storage(get()).await.unwrap().reply.is_null());
+    assert_eq!(
+        regenerated
+            .begin_operation("new", "tool", &json!({"n":1}))
+            .await
+            .unwrap(),
+        Some(("D17".into(), false))
+    );
 }

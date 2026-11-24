@@ -1,0 +1,507 @@
+use crate::error::{AppErrorDto, AppResult, ResultExt};
+use crate::modules::ai::{agent::AgentTodo, domain::ExtraBodySelection};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{Row, SqlitePool};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RunOptions {
+    pub model: String,
+    pub group: Option<String>,
+    pub trace_order: Option<String>,
+    pub plugins: Vec<String>,
+    pub selections: Vec<ExtraBodySelection>,
+}
+
+#[derive(Clone)]
+pub(crate) struct AgentJournal {
+    pool: SqlitePool,
+    pub task: String,
+    pub thread: String,
+}
+
+type Packed = (String, String);
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum StorageRequest {
+    Admit {
+        kind: StepKind,
+    },
+    Get {
+        id: Option<String>,
+    },
+    Put {
+        id: String,
+        parent: Option<String>,
+        data: Packed,
+        todos: Option<Value>,
+    },
+    Writes {
+        id: String,
+        task: String,
+        path: String,
+        rows: Vec<(i32, String, Packed)>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum StepKind {
+    Model,
+    Tool,
+}
+
+pub(crate) struct StorageCommit {
+    pub reply: Value,
+    pub todos: Option<Vec<AgentTodo>>,
+}
+
+fn invalid() -> AppErrorDto {
+    AppErrorDto::new("ai.agent_checkpoint_invalid", "Agent 检查点版本或内容无效")
+}
+
+fn checkpoint_id(id: &str) -> AppResult<()> {
+    uuid::Uuid::parse_str(id).map(|_| ()).map_err(|_| invalid())
+}
+
+impl AgentJournal {
+    pub fn new(pool: &SqlitePool, thread: &str, task: &str) -> Self {
+        Self {
+            pool: pool.clone(),
+            task: task.into(),
+            thread: thread.into(),
+        }
+    }
+
+    async fn verify_owner(&self, writing: bool) -> AppResult<()> {
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM ai_agent_runs r
+                JOIN ai_chat_messages m ON m.id = r.assistant_id
+                WHERE r.task_id = ? AND r.thread_id = ? AND m.conversation_id = r.thread_id
+                  AND (? = 0 OR (m.agent_task_id = r.task_id AND m.status = 'streaming'))
+            )",
+        )
+        .bind(&self.task)
+        .bind(&self.thread)
+        .bind(writing)
+        .fetch_one(&self.pool)
+        .await
+        .app_error("ai.chat_read_failed", "无法核对任务归属")?;
+        if !allowed {
+            return Err(AppErrorDto::new(
+                "ai.agent_task_mismatch",
+                "任务与当前会话或轮次不匹配",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn reserve_bytes(&self, tx: &mut sqlx::SqliteConnection, bytes: usize) -> AppResult<()> {
+        // Include row/index overhead. Charge replacements conservatively until the conversation is deleted.
+        let bytes = i64::try_from(bytes.saturating_add(256)).map_err(|_| invalid())?;
+        let updated = sqlx::query(
+            "UPDATE ai_agent_runs SET charged_bytes = charged_bytes + ?
+            WHERE task_id = ? AND charged_bytes + ? <= 134217728
+              AND (SELECT used_bytes FROM ai_agent_storage_budget WHERE id = 1) + ? <= 1073741824",
+        )
+        .bind(bytes)
+        .bind(&self.task)
+        .bind(bytes)
+        .bind(bytes)
+        .execute(tx)
+        .await
+        .app_error("ai.chat_write_failed", "无法登记检查点存储用量")?;
+        if updated.rows_affected() != 1 {
+            return Err(AppErrorDto::new(
+                "ai.agent_storage_limit",
+                "Agent 任务或本机检查点存储已达到上限",
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn start(&self, user: &str, assistant: &str, options: &RunOptions) -> AppResult<()> {
+        let options = serde_json::to_string(options).map_err(|_| invalid())?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .app_error("ai.chat_write_failed", "无法开始 Agent 任务")?;
+        let inserted=sqlx::query("INSERT INTO ai_agent_runs(task_id, thread_id, assistant_id, user_id, options)
+            SELECT ?, u.conversation_id, a.id, u.id, ? FROM ai_chat_messages a
+            JOIN ai_chat_messages u ON u.conversation_id = a.conversation_id AND u.sequence + 1 = a.sequence
+            WHERE a.conversation_id = ? AND a.id = ? AND a.role = 'assistant' AND a.status = 'streaming'
+              AND u.id = ? AND u.role = 'user'")
+            .bind(&self.task).bind(&options).bind(&self.thread).bind(assistant).bind(user)
+            .execute(&mut *tx).await.app_error("ai.chat_write_failed","无法登记 Agent 任务")?;
+        if inserted.rows_affected() != 1 {
+            return Err(invalid());
+        }
+        self.reserve_bytes(&mut tx, options.len()).await?;
+        sqlx::query("UPDATE ai_chat_messages SET agent_task_id=? WHERE id=? AND conversation_id=?")
+            .bind(&self.task)
+            .bind(assistant)
+            .bind(&self.thread)
+            .execute(&mut *tx)
+            .await
+            .app_error("ai.chat_write_failed", "无法绑定本轮任务")?;
+        tx.commit()
+            .await
+            .app_error("ai.chat_write_failed", "无法提交 Agent 任务")
+    }
+
+    pub async fn claim_resume(&self) -> AppResult<()> {
+        let row = sqlx::query(
+            "UPDATE ai_agent_runs SET attempts = attempts + 1
+            WHERE task_id = ? AND thread_id = ? AND attempts < 3 AND created_at > unixepoch() - 600
+              AND EXISTS(SELECT 1 FROM ai_agent_checkpoints WHERE task_id = ?)
+            RETURNING attempts",
+        )
+        .bind(&self.task)
+        .bind(&self.thread)
+        .bind(&self.task)
+        .fetch_optional(&self.pool)
+        .await
+        .app_error("ai.chat_write_failed", "无法登记恢复尝试")?;
+        if row.is_none() {
+            return Err(AppErrorDto::new(
+                "ai.agent_recovery_unavailable",
+                "缺少已提交检查点，或任务已达到恢复时限或次数上限",
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn persist_tools(&self, calls: String, text: &str) -> AppResult<()> {
+        sqlx::query(
+            "UPDATE ai_chat_messages SET tool_calls_json = ?, content = ?
+            WHERE agent_task_id = ? AND status = 'streaming'",
+        )
+        .bind(calls)
+        .bind(text)
+        .bind(&self.task)
+        .execute(&self.pool)
+        .await
+        .app_error("ai.chat_write_failed", "无法提交工具记录")?;
+        Ok(())
+    }
+
+    pub async fn fail(&self, code: &str) -> AppResult<()> {
+        sqlx::query("UPDATE ai_chat_messages SET status = 'failed', agent_failure_code = ?, updated_at = ?,
+                tool_calls_json = (
+                    SELECT json_group_array(json(CASE WHEN json_extract(value, '$.status') = 'running'
+                        THEN json_set(value, '$.status', 'interrupted') ELSE value END))
+                    FROM json_each(tool_calls_json)
+                )
+            WHERE agent_task_id = ? AND status = 'streaming'")
+            .bind(code).bind(chrono::Utc::now().to_rfc3339()).bind(&self.task).execute(&self.pool).await.app_error("ai.chat_write_failed","无法保存 Agent 失败状态")?;
+        Ok(())
+    }
+
+    pub async fn remaining_time(&self) -> AppResult<std::time::Duration> {
+        let seconds: i64 = sqlx::query_scalar(
+            "SELECT created_at+600-unixepoch() FROM ai_agent_runs WHERE task_id=?",
+        )
+        .bind(&self.task)
+        .fetch_one(&self.pool)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取任务期限")?;
+        if seconds <= 0 {
+            return Err(AppErrorDto::new(
+                "ai.agent_timeout",
+                "Agent 已达到 10 分钟总时限",
+            ));
+        }
+        Ok(std::time::Duration::from_secs(seconds.min(600) as u64))
+    }
+
+    pub async fn interrupted(pool: &SqlitePool) -> AppResult<Vec<sqlx::sqlite::SqliteRow>> {
+        sqlx::query(
+            "SELECT r.* FROM ai_chat_messages m
+            JOIN ai_agent_runs r ON r.task_id = m.agent_task_id
+            WHERE m.status = 'streaming' ORDER BY r.created_at",
+        )
+        .fetch_all(pool)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取中断的 Agent 任务")
+    }
+
+    pub async fn storage(&self, request: StorageRequest) -> AppResult<StorageCommit> {
+        self.verify_owner(!matches!(request, StorageRequest::Get { .. }))
+            .await?;
+        let mut commit = StorageCommit {
+            reply: Value::Null,
+            todos: None,
+        };
+        match request {
+            StorageRequest::Admit { kind } => {
+                let (sql, code) = match kind {
+                    StepKind::Model => (
+                        "UPDATE ai_agent_runs SET model_calls=model_calls+1 WHERE task_id=? AND model_calls<16 RETURNING model_calls",
+                        "ai.agent_step_limit",
+                    ),
+                    StepKind::Tool => (
+                        "UPDATE ai_agent_runs SET tool_calls=tool_calls+1 WHERE task_id=? AND tool_calls<32 RETURNING tool_calls",
+                        "ai.agent_tool_limit",
+                    ),
+                };
+                let count: i32 = sqlx::query_scalar(sql)
+                    .bind(&self.task)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .app_error("ai.chat_write_failed", "无法登记运行步骤")?
+                    .ok_or_else(|| AppErrorDto::new(code, "本轮任务已耗尽步骤预算"))?;
+                commit.reply = json!(count);
+            }
+            StorageRequest::Get { id } => {
+                if let Some(id) = &id {
+                    checkpoint_id(id)?;
+                }
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .app_error("ai.chat_read_failed", "无法读取检查点")?;
+                let row = sqlx::query(
+                    "SELECT id, parent, data FROM ai_agent_checkpoints
+                    WHERE task_id = ? AND (? IS NULL OR id = ?) ORDER BY id DESC LIMIT 1",
+                )
+                .bind(&self.task)
+                .bind(&id)
+                .bind(&id)
+                .fetch_optional(&mut *tx)
+                .await
+                .app_error("ai.chat_read_failed", "无法读取检查点")?;
+                if let Some(row) = row {
+                    let id: String = row.get("id");
+                    let data: Packed =
+                        serde_json::from_str(row.get("data")).map_err(|_| invalid())?;
+                    let writes = sqlx::query(
+                        "SELECT graph_task, channel, data FROM ai_agent_pending_writes
+                        WHERE task_id = ? AND checkpoint_id = ? ORDER BY path, graph_task, idx",
+                    )
+                    .bind(&self.task)
+                    .bind(&id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .app_error("ai.chat_read_failed", "无法读取检查点待处理写入")?;
+                    let writes = writes
+                        .iter()
+                        .map(|r| {
+                            let data: Packed =
+                                serde_json::from_str(r.get("data")).map_err(|_| invalid())?;
+                            Ok((
+                                r.get::<String, _>("graph_task"),
+                                r.get::<String, _>("channel"),
+                                data,
+                            ))
+                        })
+                        .collect::<AppResult<Vec<_>>>()?;
+                    commit.reply = json!({"id":id,"data":data,"parent":row.get::<Option<String>,_>("parent"),"writes":writes});
+                }
+                tx.commit()
+                    .await
+                    .app_error("ai.chat_read_failed", "无法结束检查点读取")?;
+            }
+            StorageRequest::Put {
+                id,
+                parent,
+                data,
+                todos,
+            } => {
+                checkpoint_id(&id)?;
+                if let Some(parent) = &parent {
+                    checkpoint_id(parent)?;
+                }
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .app_error("ai.chat_write_failed", "无法开始检查点写入")?;
+                let data = serde_json::to_string(&data).map_err(|_| invalid())?;
+                let inserted = sqlx::query(
+                    "INSERT INTO ai_agent_checkpoints(task_id, id, parent, data)
+                    VALUES(?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                )
+                .bind(&self.task)
+                .bind(&id)
+                .bind(parent)
+                .bind(&data)
+                .execute(&mut *tx)
+                .await
+                .app_error("ai.chat_write_failed", "无法写入检查点")?;
+                if inserted.rows_affected() == 1 {
+                    self.reserve_bytes(&mut tx, data.len()).await?;
+                }
+                if inserted.rows_affected() == 1
+                    && let Some(todos) = todos.and_then(AgentTodo::validated)
+                {
+                    let encoded = serde_json::to_string(&todos).map_err(|_| invalid())?;
+                    let updated=sqlx::query("UPDATE ai_chat_messages SET todos_json = ?
+                        WHERE agent_task_id = ? AND todos_json <> ? AND status = 'streaming'
+                          AND NOT EXISTS(SELECT 1 FROM ai_agent_checkpoints WHERE task_id = ? AND id > ?)")
+                        .bind(&encoded).bind(&self.task).bind(&encoded).bind(&self.task).bind(&id)
+                        .execute(&mut *tx).await.app_error("ai.chat_write_failed","无法保存待办进度")?;
+                    if updated.rows_affected() == 1 {
+                        commit.todos = Some(todos);
+                    }
+                }
+                tx.commit()
+                    .await
+                    .app_error("ai.chat_write_failed", "无法提交检查点")?;
+            }
+            StorageRequest::Writes {
+                id,
+                task,
+                path,
+                rows,
+            } => {
+                checkpoint_id(&id)?;
+                if task.len() > 128 || path.len() > 2048 || rows.len() > 128 {
+                    return Err(invalid());
+                }
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .app_error("ai.chat_write_failed", "无法开始待处理写入")?;
+                let size = rows
+                    .iter()
+                    .map(|(_, ch, (format, bytes))| {
+                        ch.len() + format.len() + bytes.len() + task.len() + path.len() + 128
+                    })
+                    .sum();
+                self.reserve_bytes(&mut tx, size).await?;
+                for (idx, channel, data) in rows {
+                    if channel.len() > 256 {
+                        return Err(invalid());
+                    }
+                    sqlx::query("INSERT INTO ai_agent_pending_writes(task_id, checkpoint_id, graph_task, idx, path, channel, data)
+                        VALUES(?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(task_id, checkpoint_id, graph_task, idx) DO UPDATE
+                        SET path = excluded.path, channel = excluded.channel, data = excluded.data
+                        WHERE excluded.idx < 0")
+                        .bind(&self.task).bind(&id).bind(&task).bind(idx).bind(&path).bind(channel)
+                        .bind(serde_json::to_string(&data).map_err(|_|invalid())?).execute(&mut *tx).await.app_error("ai.chat_write_failed","无法保存待处理写入")?;
+                }
+                tx.commit()
+                    .await
+                    .app_error("ai.chat_write_failed", "无法提交待处理写入")?;
+            }
+        }
+        Ok(commit)
+    }
+
+    // Reserve before dispatch. A crash after dispatch but before receipt must never repeat an unknown effect.
+    pub async fn begin_operation(
+        &self,
+        id: &str,
+        name: &str,
+        args: &Value,
+    ) -> AppResult<Option<(String, bool)>> {
+        self.verify_owner(true).await?;
+        if id.is_empty() || id.len() > 128 {
+            return Err(invalid());
+        }
+        let args = args.to_string();
+        if name.len() > 64 || args.len() > 16384 {
+            return Err(invalid());
+        }
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .app_error("ai.chat_write_failed", "无法登记工具操作")?;
+        let inserted = sqlx::query(
+            "INSERT INTO ai_agent_operations(task_id, call_id, name, arguments)
+            VALUES(?, ?, ?, ?) ON CONFLICT DO NOTHING",
+        )
+        .bind(&self.task)
+        .bind(id)
+        .bind(name)
+        .bind(&args)
+        .execute(&mut *tx)
+        .await
+        .app_error("ai.chat_write_failed", "无法登记工具操作")?;
+        if inserted.rows_affected() == 1 {
+            self.reserve_bytes(&mut tx, args.len() + name.len() + id.len())
+                .await?;
+            let prior = sqlx::query(
+                "SELECT o.receipt FROM ai_agent_operations o
+                JOIN ai_agent_runs r ON o.task_id = r.task_id
+                JOIN ai_agent_runs current ON current.assistant_id = r.assistant_id
+                WHERE current.task_id = ? AND r.task_id <> ? AND o.name = ? AND o.arguments = ?
+                ORDER BY r.rowid DESC LIMIT 1",
+            )
+            .bind(&self.task)
+            .bind(&self.task)
+            .bind(name)
+            .bind(&args)
+            .fetch_optional(&mut *tx)
+            .await
+            .app_error("ai.chat_read_failed", "无法核对旧轮次回执")?;
+            if let Some(row) = prior {
+                let receipt = row.get::<Option<String>, _>("receipt");
+                self.reserve_bytes(&mut tx, receipt.as_ref().map_or(0, String::len))
+                    .await?;
+                sqlx::query(
+                    "UPDATE ai_agent_operations SET receipt=? WHERE task_id=? AND call_id=?",
+                )
+                .bind(&receipt)
+                .bind(&self.task)
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .app_error("ai.chat_write_failed", "无法关联已执行操作")?;
+            } else {
+                tx.commit()
+                    .await
+                    .app_error("ai.chat_write_failed", "无法登记操作意图")?;
+                return Ok(None);
+            }
+        }
+        tx.commit()
+            .await
+            .app_error("ai.chat_write_failed", "无法核对操作意图")?;
+        let row = sqlx::query(
+            "SELECT name,arguments,receipt FROM ai_agent_operations WHERE task_id=? AND call_id=?",
+        )
+        .bind(&self.task)
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取工具回执")?;
+        if row.get::<&str, _>("name") != name || row.get::<&str, _>("arguments") != args {
+            return Err(invalid());
+        }
+        let receipt = row.get::<Option<String>, _>("receipt").ok_or_else(|| {
+            AppErrorDto::new(
+                "ai.agent_operation_uncertain",
+                "上次工具调用的结果待核对，已停止重复执行",
+            )
+        })?;
+        serde_json::from_str(&receipt)
+            .map(Some)
+            .map_err(|_| invalid())
+    }
+
+    pub async fn finish_operation(&self, id: &str, output: &str, failed: bool) -> AppResult<()> {
+        self.verify_owner(true).await?;
+        let receipt = json!([output, failed]).to_string();
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .app_error("ai.chat_write_failed", "无法保存工具回执")?;
+        self.reserve_bytes(&mut tx, receipt.len()).await?;
+        sqlx::query("UPDATE ai_agent_operations SET receipt=? WHERE task_id=? AND call_id=? AND receipt IS NULL")
+            .bind(receipt).bind(&self.task).bind(id).execute(&mut *tx)
+            .await.app_error("ai.chat_write_failed","无法保存工具回执")?;
+        tx.commit()
+            .await
+            .app_error("ai.chat_write_failed", "无法提交工具回执")
+    }
+}

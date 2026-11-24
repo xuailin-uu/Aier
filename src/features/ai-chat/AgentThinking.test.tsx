@@ -17,6 +17,16 @@ const call: AgentToolCall = {
 };
 
 describe("Agent 文本展示顺序", () => {
+  it("展示同轮已提交的待办，完成计划后仍继续显示正文", () => {
+    const html = renderToStaticMarkup(<AgentExecution calls={[]} content="后续正文" status="streaming"
+      todos={[{ content: "核对记录", status: "completed" }]} />);
+    expect(html).toContain("本轮待办");
+    expect(html).toContain("1/1（100%）");
+    expect(html).toContain("核对记录");
+    expect(html).toContain("后续正文");
+    expect(html).toContain('aria-expanded="true"');
+    expect(renderToStaticMarkup(<AgentExecution calls={[]} content="回答" status="completed" />)).not.toContain("本轮待办");
+  });
   it("连续输出的文字保持原有顺序且不显示正在思考", () => {
     const html = renderToStaticMarkup(
       <AgentExecution calls={[call]} content="过程说明最新输出" status="streaming" />,

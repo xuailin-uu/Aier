@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use super::projects::{self, NewProject, ProjectRun};
 use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
+use crate::infrastructure::ai_agent_repository::{AgentJournal, RunOptions};
 use crate::infrastructure::ai_scope_repository::{AiScopeRepository, BoundDirectory};
 use crate::infrastructure::database::Persistence;
 use crate::modules::ai::domain::{
@@ -139,6 +140,8 @@ pub struct ListAiChatConversationsRequest {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiChatConversationPage {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub active_tasks: Vec<AiChatTask>,
     pub items: Vec<AiChatConversation>,
     pub included: Option<AiChatConversation>,
     pub next_cursor: Option<AiChatConversationCursor>,
@@ -304,6 +307,10 @@ pub struct AiChatWebSearch {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiChatMessage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_failure_code: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<super::agent::AgentTodo>,
     pub tool_calls: Vec<super::agent::AgentToolCall>,
     pub id: String,
     pub conversation_id: String,
@@ -356,6 +363,9 @@ pub struct AiChatTask {
     rename_all_fields = "camelCase"
 )]
 pub enum AiChatStreamPayload {
+    TodoSnapshot {
+        todos: Vec<super::agent::AgentTodo>,
+    },
     AgentState {
         status: AiChatTaskStatus,
     },
@@ -406,6 +416,7 @@ pub enum AiChatStreamPayload {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiChatStreamEvent {
+    pub sequence: u32,
     pub task_id: String,
     pub conversation_id: String,
     pub payload: AiChatStreamPayload,
@@ -744,6 +755,9 @@ struct AiChatInner {
 
 #[derive(Clone)]
 struct ActiveChatTask {
+    sequence: Arc<AtomicU32>,
+    todos: Arc<Mutex<Vec<super::agent::AgentTodo>>>,
+    resume: bool,
     trace: Option<Arc<super::agent_trace::TaskTrace>>,
     task: AiChatTask,
     cancellation: CancellationToken,
@@ -764,6 +778,40 @@ struct ActiveChatTask {
     project: Option<BoundDirectory>,
     agent_control: watch::Sender<bool>,
     tool_calls: Arc<Mutex<Vec<super::agent::AgentToolCall>>>,
+}
+
+impl ActiveChatTask {
+    fn new(
+        task: AiChatTask,
+        cancellation: CancellationToken,
+        channel: Option<Channel<AiChatStreamEvent>>,
+    ) -> Self {
+        Self {
+            generation_kind: task.generation_kind,
+            task,
+            cancellation,
+            trace: None,
+            resume: false,
+            sequence: Default::default(),
+            todos: Default::default(),
+            abort_handle: Default::default(),
+            status: watch::channel(AiChatTaskStatus::Running).0,
+            channel: Arc::new(Mutex::new(channel)),
+            text: Default::default(),
+            text_updates: Default::default(),
+            delivered_bytes: Default::default(),
+            event_lock: Default::default(),
+            extra_body_selections: Default::default(),
+            mcp_plugin_ids: Default::default(),
+            web_search_query: None,
+            image_generation_options: Default::default(),
+            context_compression: false,
+            agent_mode: false,
+            project: None,
+            agent_control: watch::channel(false).0,
+            tool_calls: Default::default(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -882,8 +930,91 @@ impl AiChatService {
         self.inner.trace_exporter.shutdown().await;
     }
 
+    pub async fn resume_agent_tasks(&self, ai: Arc<AiService>) -> AppResult<()> {
+        for row in AgentJournal::interrupted(self.pool()?).await? {
+            if self
+                .inner
+                .active
+                .lock()
+                .contains_key(row.get::<&str, _>("thread_id"))
+            {
+                continue;
+            }
+            let assistant = row.get::<String, _>("assistant_id");
+            let result: AppResult<()> = async {
+                let thread = row.get::<String, _>("thread_id");
+                let id = row.get::<String, _>("task_id");
+                let options: RunOptions = serde_json::from_str(row.get("options"))
+                    .app_error("ai.agent_checkpoint_invalid", "任务配置无法恢复")?;
+                let conversation = self.conversation(&thread).await?;
+                if !conversation.agent_mode || conversation.group_id != options.group {
+                    return Err(AppErrorDto::new(
+                        "ai.agent_checkpoint_invalid",
+                        "任务工作范围已改变",
+                    ));
+                }
+                let project = match options.group {
+                    Some(group) => Some(AiScopeRepository(self.pool()?).directory(&group).await?),
+                    None => None,
+                };
+                let message = self.message(&assistant).await?;
+                let reservation = self.reserve_task(&thread, id.clone())?;
+                AgentJournal::new(self.pool()?, &thread, &id)
+                    .claim_resume()
+                    .await?;
+                let task = AiChatTask {
+                    task_id: id,
+                    conversation_id: thread,
+                    user_message_id: row.get("user_id"),
+                    assistant_message_id: assistant.clone(),
+                    generation_kind: AiChatGenerationKind::Chat,
+                    status: AiChatTaskStatus::Running,
+                };
+                let trace = match options.trace_order {
+                    Some(order) => {
+                        self.inner
+                            .trace_exporter
+                            .resume(
+                                &task.task_id,
+                                &task.conversation_id,
+                                order,
+                                self.inner.blocking_slots.clone(),
+                            )
+                            .await
+                    }
+                    None => None,
+                };
+                let active = ActiveChatTask {
+                    trace,
+                    sequence: Arc::new(AtomicU32::new(
+                        (row.get::<i32, _>("attempts") as u32) << 28,
+                    )),
+                    resume: true,
+                    agent_mode: true,
+                    project,
+                    extra_body_selections: Arc::new(options.selections),
+                    mcp_plugin_ids: Arc::new(options.plugins),
+                    text: Arc::new(Mutex::new(message.content)),
+                    tool_calls: Arc::new(Mutex::new(message.tool_calls)),
+                    todos: Arc::new(Mutex::new(message.todos)),
+                    ..ActiveChatTask::new(task, reservation.cancellation(), None)
+                };
+                self.activate_generation(ai.clone(), None, reservation, active, options.model);
+                Ok(())
+            }
+            .await;
+            if let Err(error) = result {
+                tracing::warn!(code=%error.code,"Agent task could not resume");
+                AgentJournal::new(self.pool()?, row.get("thread_id"), row.get("task_id"))
+                    .fail(&error.code)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn recover_interrupted(&self) -> AppResult<()> {
-        sqlx::query("UPDATE ai_chat_messages SET tool_calls_json=(SELECT json_group_array(json(CASE WHEN json_extract(value,'$.status')='running' THEN json_set(value,'$.status','interrupted') ELSE value END)) FROM json_each(tool_calls_json)) WHERE status='streaming' AND tool_calls_json<>'[]'")
+        sqlx::query("UPDATE ai_chat_messages SET tool_calls_json=(SELECT json_group_array(json(CASE WHEN json_extract(value,'$.status')='running' THEN json_set(value,'$.status','interrupted') ELSE value END)) FROM json_each(tool_calls_json)) WHERE status='streaming' AND agent_task_id IS NULL AND tool_calls_json<>'[]'")
             .execute(self.pool()?).await.app_error("ai.chat_write_failed", "无法恢复工具记录")?;
         sqlx::query(
             "UPDATE ai_chat_messages SET status='failed', \
@@ -891,7 +1022,7 @@ impl AiChatService {
                WHEN json_extract(web_search_json,'$.status')='searching' \
                THEN json_set(web_search_json,'$.status','failed') \
                ELSE web_search_json END, \
-             updated_at=? WHERE status='streaming'",
+             updated_at=? WHERE status='streaming' AND agent_task_id IS NULL",
         )
         .bind(Utc::now().to_rfc3339())
         .execute(self.pool()?)
@@ -1247,7 +1378,20 @@ impl AiChatService {
         } else {
             None
         };
+        let active_tasks = self
+            .inner
+            .active
+            .lock()
+            .values()
+            .filter(|a| a.agent_mode)
+            .map(|a| {
+                let mut task = a.task.clone();
+                task.status = *a.status.borrow();
+                task
+            })
+            .collect();
         Ok(AiChatConversationPage {
+            active_tasks,
             items,
             included,
             next_cursor,
@@ -1476,7 +1620,7 @@ impl AiChatService {
             return Err(AppErrorDto::new("ai.chat_not_found", "会话不存在"));
         }
         let limit = usize::from(request.limit.clamp(1, 100));
-        let rows = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,input_tokens,output_tokens,context_limit,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?")
+        let rows = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,agent_failure_code,input_tokens,output_tokens,context_limit,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?")
             .bind(&request.conversation_id).bind(i64::from(request.before_sequence.unwrap_or(u32::MAX)))
             .bind(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)).fetch_all(self.pool()?).await
             .app_error("ai.chat_read_failed", "无法读取消息")?;
@@ -2267,18 +2411,26 @@ impl AiChatService {
             generation_kind: request.generation_kind,
             status: AiChatTaskStatus::Running,
         };
-        let (status, _) = watch::channel(AiChatTaskStatus::Running);
+        if agent_mode && !request.context_compression {
+            let journal = AgentJournal::new(self.pool()?, &task.conversation_id, &task.task_id);
+            let options = RunOptions {
+                trace_order: trace.as_ref().map(|t| t.order().to_owned()),
+                model: model.id.clone(),
+                group: project.as_ref().map(|p| p.group_id.clone()),
+                plugins: request.mcp_plugin_ids.clone(),
+                selections: request.extra_body_selections.clone(),
+            };
+            if let Err(error) = journal
+                .start(&task.user_message_id, &task.assistant_message_id, &options)
+                .await
+            {
+                self.finish_assistant(&task.assistant_message_id, "", "failed")
+                    .await?;
+                return Err(error);
+            }
+        }
         let active = ActiveChatTask {
             trace,
-            task: task.clone(),
-            cancellation: registration.cancellation,
-            abort_handle: Arc::new(Mutex::new(None)),
-            status,
-            channel: Arc::new(Mutex::new(Some(channel))),
-            text: Arc::new(Mutex::new(String::new())),
-            text_updates: Arc::new(Notify::new()),
-            delivered_bytes: Arc::new(AtomicUsize::new(0)),
-            event_lock: Arc::new(Mutex::new(())),
             extra_body_selections: Arc::new(request.extra_body_selections.clone()),
             mcp_plugin_ids: Arc::new(request.mcp_plugin_ids.clone()),
             web_search_query,
@@ -2287,27 +2439,42 @@ impl AiChatService {
             context_compression: request.context_compression,
             agent_mode,
             project,
-            agent_control: watch::channel(false).0,
-            tool_calls: Arc::new(Mutex::new(Vec::new())),
+            ..ActiveChatTask::new(task.clone(), registration.cancellation, Some(channel))
         };
+        self.activate_generation(ai, web_search, reservation, active, model.id);
+        Ok(task)
+    }
+
+    fn activate_generation(
+        &self,
+        ai: Arc<AiService>,
+        web_search: Option<Arc<WebSearchService>>,
+        reservation: StartReservation,
+        active: ActiveChatTask,
+        model: String,
+    ) {
         self.inner
             .active
             .lock()
-            .insert(request.conversation_id.clone(), active.clone());
-        if startup_cancellation.is_cancelled() {
-            active.cancellation.cancel();
-        }
+            .insert(active.task.conversation_id.clone(), active.clone());
+        self.inner
+            .tasks
+            .set_state(&active.task.task_id, TaskState::Running);
         reservation.commit();
-        send_active(&active, AiChatStreamPayload::Started { task: task.clone() });
+        send_active(
+            &active,
+            AiChatStreamPayload::Started {
+                task: active.task.clone(),
+            },
+        );
         let service = self.clone();
         let worker_active = active.clone();
-        let worker = tauri::async_runtime::spawn(async move {
+        let mut handle = active.abort_handle.lock();
+        *handle = Some(tauri::async_runtime::spawn(async move {
             service
-                .run_generation(ai, web_search, worker_active, model.id)
+                .run_generation(ai, web_search, worker_active, model)
                 .await;
-        });
-        *active.abort_handle.lock() = Some(worker);
-        Ok(task)
+        }));
     }
 
     pub async fn subscribe(
@@ -2323,7 +2490,6 @@ impl AiChatService {
             .cloned()
             .ok_or_else(|| AppErrorDto::new("ai.chat_task_not_found", "该会话没有运行中的任务"))?;
         let mut task = active.task.clone();
-        task.status = *active.status.borrow();
         let image_progress = if active.generation_kind == AiChatGenerationKind::ImageGeneration {
             match self.message(&active.task.assistant_message_id).await {
                 Ok(message)
@@ -2339,6 +2505,10 @@ impl AiChatService {
             None
         };
         let _event_guard = active.event_lock.lock();
+        task.status = *active.status.borrow();
+        if task.status.is_terminal() {
+            return Err(AppErrorDto::new("ai.chat_task_not_found", "本轮任务已结束"));
+        }
         *active.channel.lock() = Some(channel);
         send_active_unlocked(&active, AiChatStreamPayload::Started { task: task.clone() });
         if let Some((message, completed)) = image_progress {
@@ -2355,7 +2525,7 @@ impl AiChatService {
         active
             .delivered_bytes
             .store(snapshot.len(), Ordering::Release);
-        if !snapshot.is_empty() {
+        if active.agent_mode || !snapshot.is_empty() {
             send_active_unlocked(
                 &active,
                 AiChatStreamPayload::TextDelta {
@@ -2365,6 +2535,12 @@ impl AiChatService {
             );
         }
         if active.agent_mode {
+            send_active_unlocked(
+                &active,
+                AiChatStreamPayload::TodoSnapshot {
+                    todos: active.todos.lock().clone(),
+                },
+            );
             send_active_unlocked(
                 &active,
                 AiChatStreamPayload::ToolCalls {
@@ -2648,6 +2824,26 @@ impl AiChatService {
                 _ = active.cancellation.cancelled() => Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
             }
         };
+        if outcome
+            .as_ref()
+            .is_err_and(|err| err.code == "ai.agent_process_lost")
+            && !active.cancellation.is_cancelled()
+        {
+            let mut resumed = active.clone();
+            resumed.resume = true;
+            outcome = async {
+                AgentJournal::new(
+                    self.pool()?,
+                    &active.task.conversation_id,
+                    &active.task.task_id,
+                )
+                .claim_resume()
+                .await?;
+                self.execute_generation(&ai, web_search.as_deref(), &resumed, &model_id)
+                    .await
+            }
+            .await;
+        }
         worker_stop.cancel();
         if active.cancellation.is_cancelled() {
             // The UI task is already cancelled. Do not wait for a slow WebView IPC callback
@@ -3040,6 +3236,23 @@ impl AiChatService {
 
     async fn finish_cancelled_generation(&self, active: &ActiveChatTask) {
         let text = active.text.lock().clone();
+        if active.agent_mode {
+            let saved = self
+                .finish_assistant(&active.task.assistant_message_id, &text, "cancelled")
+                .await;
+            self.inner
+                .tasks
+                .set_state(&active.task.task_id, TaskState::Cancelled);
+            self.finish_task(active, AiChatTaskStatus::Cancelled);
+            match saved {
+                Ok(()) => match self.message(&active.task.assistant_message_id).await {
+                    Ok(message) => send_active(active, AiChatStreamPayload::Cancelled { message }),
+                    Err(error) => self.send_terminal_read_failure(active, error),
+                },
+                Err(error) => self.send_terminal_read_failure(active, error),
+            }
+            return;
+        }
         // Release the task and notify cancellation waiters before touching SQLite or WebView
         // IPC. The provider future has already been dropped, so this is the true generation
         // terminal point; persistence below is best-effort state convergence.
@@ -3073,6 +3286,34 @@ impl AiChatService {
                 "Agent task failed");
         }
         let text = active.text.lock().clone();
+        if active.agent_mode && !active.context_compression {
+            let saved = async {
+                self.checkpoint_assistant(&active.task.assistant_message_id, &text)
+                    .await?;
+                AgentJournal::new(
+                    self.pool()?,
+                    &active.task.conversation_id,
+                    &active.task.task_id,
+                )
+                .fail(&error.code)
+                .await
+            }
+            .await;
+            self.inner
+                .tasks
+                .set_state(&active.task.task_id, TaskState::Failed);
+            self.finish_task(active, AiChatTaskStatus::Failed);
+            let failure = saved.err().unwrap_or(error);
+            send_active(
+                active,
+                AiChatStreamPayload::Failed {
+                    code: failure.code,
+                    message: failure.message,
+                    retryable: failure.retryable,
+                },
+            );
+            return;
+        }
         let payload = AiChatStreamPayload::Failed {
             code: error.code,
             message: error.message,
@@ -3135,6 +3376,7 @@ impl AiChatService {
         finished.insert(completed.task_id.clone(), completed);
         drop(finished);
 
+        let _event_guard = active.event_lock.lock();
         let mut running = self.inner.active.lock();
         if running
             .get(&active.task.conversation_id)
@@ -3144,7 +3386,7 @@ impl AiChatService {
         }
         drop(running);
         self.inner.tasks.remove(&active.task.task_id);
-        let _ = active.status.send(status);
+        active.status.send_replace(status);
     }
 
     fn send_terminal_read_failure(&self, active: &ActiveChatTask, error: AppErrorDto) {
@@ -3165,13 +3407,16 @@ impl AiChatService {
     }
 
     fn reserve_start(&self, conversation_id: &str) -> AppResult<StartReservation> {
+        self.reserve_task(conversation_id, uuid::Uuid::new_v4().to_string())
+    }
+    fn reserve_task(&self, conversation_id: &str, id: String) -> AppResult<StartReservation> {
+        let mut starting = self.inner.starting.lock();
         if self.inner.active.lock().contains_key(conversation_id) {
             return Err(AppErrorDto::new(
                 "ai.chat_task_active",
                 "该会话正在生成回复",
             ));
         }
-        let mut starting = self.inner.starting.lock();
         if self.inner.shutting_down.load(Ordering::Acquire) {
             return Err(AppErrorDto::new(
                 "ai.cancelled",
@@ -3188,7 +3433,7 @@ impl AiChatService {
             registration: self
                 .inner
                 .tasks
-                .register(conversation_id.to_string(), "ai-chat"),
+                .register_id(id, conversation_id.to_string(), "ai-chat"),
             finished: CancellationToken::new(),
         };
         tracing::info!(
@@ -3471,6 +3716,13 @@ impl AiChatService {
             let result = ai
                 .stream_agent(
                     super::service::AgentInvocation {
+                        tool_calls: &active.tool_calls,
+                        journal: &AgentJournal::new(
+                            self.pool()?,
+                            &active.task.conversation_id,
+                            &active.task.task_id,
+                        ),
+                        resume: active.resume,
                         trace_contents: active.trace.is_some(),
                         project: project.clone(),
                         worker: &mut ticket.worker,
@@ -3528,6 +3780,30 @@ impl AiChatService {
                                         tool_name.as_deref(),
                                     );
                                 }
+                            }
+                            super::agent::AgentEvent::TodoSnapshot { todos } => {
+                                if let Some(todos) = super::agent::AgentTodo::validated(todos) {
+                                    let _guard = event_active.event_lock.lock();
+                                    *event_active.todos.lock() = todos.clone();
+                                    send_active_unlocked(
+                                        &event_active,
+                                        AiChatStreamPayload::TodoSnapshot { todos },
+                                    );
+                                }
+                            }
+                            super::agent::AgentEvent::TextSnapshot { text } => {
+                                let _guard = event_active.event_lock.lock();
+                                *event_active.text.lock() = text.clone();
+                                event_active
+                                    .delivered_bytes
+                                    .store(text.len(), Ordering::Release);
+                                send_active_unlocked(
+                                    &event_active,
+                                    AiChatStreamPayload::TextDelta {
+                                        delta: text,
+                                        snapshot: true,
+                                    },
+                                );
                             }
                             super::agent::AgentEvent::State { paused } => {
                                 let status = if paused {
@@ -3795,7 +4071,6 @@ impl AiChatService {
 
     async fn run_checkpoint_worker(&self, active: ActiveChatTask, stop: CancellationToken) {
         let mut saved_bytes = 0_usize;
-        let mut saved_tools = String::new();
         let mut interval = tokio::time::interval(CHECKPOINT_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         interval.tick().await;
@@ -3808,12 +4083,6 @@ impl AiChatService {
                 let text = active.text.lock();
                 (text.len() != saved_bytes).then(|| text.clone())
             };
-            if active.agent_mode {
-                let tools = serde_json::to_string(&*active.tool_calls.lock()).unwrap_or_default();
-                if tools != saved_tools && self.persist_agent_tools(&active).await.is_ok() {
-                    saved_tools = tools;
-                }
-            }
             let Some(snapshot) = snapshot else { continue };
             let checkpoint =
                 self.checkpoint_assistant(&active.task.assistant_message_id, &snapshot);
@@ -4256,7 +4525,7 @@ impl AiChatService {
         }
         let now = Utc::now().to_rfc3339();
         sqlx::query(
-            "UPDATE ai_chat_messages SET status = 'streaming', content = '', tool_calls_json = '[]', model_snapshot = NULL, \
+            "UPDATE ai_chat_messages SET status = 'streaming', content = '', tool_calls_json = '[]', todos_json='[]', agent_task_id=NULL, agent_failure_code=NULL, model_snapshot = NULL, \
              input_tokens = NULL, output_tokens = NULL, context_limit = NULL, trimmed_turns = 0, \
              updated_at = ? WHERE id = ?",
         )
@@ -4325,7 +4594,7 @@ impl AiChatService {
     }
 
     async fn message(&self, id: &str) -> AppResult<AiChatMessage> {
-        let row = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,input_tokens,output_tokens,context_limit,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE id=?")
+        let row = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,agent_failure_code,input_tokens,output_tokens,context_limit,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE id=?")
             .bind(id).fetch_optional(self.pool()?).await.app_error("ai.chat_read_failed", "无法读取消息")?
             .ok_or_else(|| AppErrorDto::new("ai.chat_message_not_found", "聊天消息不存在"))?;
         self.message_from_row(&row).await
@@ -5189,6 +5458,7 @@ fn send_active(active: &ActiveChatTask, payload: AiChatStreamPayload) {
 
 fn send_active_unlocked(active: &ActiveChatTask, payload: AiChatStreamPayload) {
     let event = AiChatStreamEvent {
+        sequence: active.sequence.fetch_add(1, Ordering::Relaxed) + 1,
         task_id: active.task.task_id.clone(),
         conversation_id: active.task.conversation_id.clone(),
         payload,
@@ -5199,9 +5469,6 @@ fn send_active_unlocked(active: &ActiveChatTask, payload: AiChatStreamPayload) {
         .as_ref()
         .is_some_and(|value| value.send(event).is_err());
     if failed {
-        if active.agent_mode {
-            active.cancellation.cancel();
-        }
         *channel = None;
     }
     drop(channel);
@@ -5671,6 +5938,14 @@ fn message_from_row_with_attachments(
         .transpose()
         .app_error("ai.chat_invalid_data", "消息联网搜索信息无效")?;
     Ok(AiChatMessage {
+        agent_failure_code: row
+            .try_get("agent_failure_code")
+            .app_error("ai.chat_invalid_data", "无法读取任务结束原因")?,
+        todos: serde_json::from_str(
+            row.try_get("todos_json")
+                .app_error("ai.chat_invalid_data", "待办记录无效")?,
+        )
+        .app_error("ai.chat_invalid_data", "待办记录无效")?,
         tool_calls: serde_json::from_str(
             &row.try_get::<String, _>("tool_calls_json")
                 .app_error("ai.chat_invalid_data", "工具记录无效")?,
@@ -6283,6 +6558,9 @@ mod tests {
             .register(conversation.id.clone(), "ai-chat");
         let (status, _) = watch::channel(AiChatTaskStatus::Running);
         let active = ActiveChatTask {
+            sequence: Default::default(),
+            todos: Default::default(),
+            resume: false,
             trace: None,
             task: AiChatTask {
                 task_id: registration.id.clone(),
@@ -7507,6 +7785,9 @@ mod tests {
             status: AiChatTaskStatus::Running,
         };
         let active = ActiveChatTask {
+            sequence: Default::default(),
+            todos: Default::default(),
+            resume: false,
             trace: None,
             task: task.clone(),
             cancellation: registration.cancellation,

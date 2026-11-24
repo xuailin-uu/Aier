@@ -101,6 +101,7 @@ import { AiChatSidebar } from "./AiChatSidebar";
 import { ReplyContextMenu } from "./ReplyContextMenu";
 import { appendReplySelection } from "./message-context-actions";
 import { AgentExecution } from "./AgentThinking";
+import { ChatStreamSequence } from "./chat-stream-sequence";
 import { useAgentPreferences } from "../../stores/agent-preferences";
 import {
   AiChatCompanionPanel,
@@ -540,6 +541,8 @@ export function AiChatPage() {
   const attachmentsRef = useRef<DraftAttachment[]>([]);
   const pendingRef = useRef<Record<string, PendingMessage>>({});
   const pendingStopConversationIdsRef = useRef<Set<string>>(new Set());
+  const [streamSequence] = useState(() => new ChatStreamSequence());
+  const [subscriptionRevision, setSubscriptionRevision] = useState(0);
   const stoppedTaskIdsRef = useRef<Set<string>>(new Set());
   const regeneratingMessageIdsRef = useRef<Set<string>>(new Set());
   const activeTasksRef = useRef<Record<string, AiChatTask>>({});
@@ -853,18 +856,22 @@ export function AiChatPage() {
     setStartingConversationId((current) => (current === conversationId ? null : current));
   }, []);
 
+  const rememberFinishedTask = useCallback((taskId: string) => {
+    streamSequence.finish(taskId);
+    const finished = stoppedTaskIdsRef.current;
+    finished.add(taskId);
+    if (finished.size > 64) {
+      const oldest = finished.values().next().value;
+      if (oldest) finished.delete(oldest);
+    }
+  }, [streamSequence]);
+
   const settleCancelledTask = useCallback((
     conversationId: string,
     taskId?: string,
     assistantMessageId?: string,
   ) => {
-    if (taskId) {
-      stoppedTaskIdsRef.current.add(taskId);
-      if (stoppedTaskIdsRef.current.size > 64) {
-        const oldest = stoppedTaskIdsRef.current.values().next().value;
-        if (oldest) stoppedTaskIdsRef.current.delete(oldest);
-      }
-    }
+    if (taskId) rememberFinishedTask(taskId);
     const settledAssistantMessageId = assistantMessageId
       ?? activeTasksRef.current[conversationId]?.assistantMessageId;
     if (settledAssistantMessageId) {
@@ -888,7 +895,7 @@ export function AiChatPage() {
       ),
     );
     releaseActiveTask(conversationId);
-  }, [queryClient, releaseActiveTask]);
+  }, [queryClient, releaseActiveTask, rememberFinishedTask]);
 
   const flushPendingTextUpdates = useCallback(() => {
     if (streamRenderFrameRef.current !== null) {
@@ -932,8 +939,13 @@ export function AiChatPage() {
 
   const handleStreamEvent = useCallback((event: AiChatStreamEvent) => {
     const { conversationId, payload } = event;
+    if (!mountedRef.current || (stoppedTaskIdsRef.current.has(event.taskId) && payload.type !== "titleUpdated")) return;
+    if (payload.type !== "titleUpdated") {
+      const action = streamSequence.accept(event.taskId, event.sequence, payload.type === "started");
+      if (action === "resubscribe") setSubscriptionRevision(value => value + 1);
+      if (action !== "deliver") return;
+    }
     if (payload.type === "started") {
-      if (stoppedTaskIdsRef.current.has(payload.task.taskId)) return;
       activeTasksRef.current = {
         ...activeTasksRef.current,
         [conversationId]: payload.task,
@@ -957,7 +969,7 @@ export function AiChatPage() {
       }
       const pending = pendingRef.current[conversationId];
       if (agentMode && !generationStartsRef.current.has(payload.task.assistantMessageId)) {
-        rememberGenerationStart(payload.task.assistantMessageId, pending?.startedAt ?? Date.now());
+        if (pending) rememberGenerationStart(payload.task.assistantMessageId, pending.startedAt);
       }
       const cached = queryClient.getQueryData<MessagePages>(messageQueryKey(conversationId));
       const knownMessages = cached?.pages.flatMap((page) => page.items) ?? [];
@@ -1027,6 +1039,13 @@ export function AiChatPage() {
       setActiveTasks((current) => ({ ...current, [conversationId]: updated }));
       return;
     }
+    if (payload.type === "todoSnapshot") {
+      const task = activeTasksRef.current[conversationId];
+      if (task?.taskId !== event.taskId) return;
+      mapCachedMessages(queryClient, conversationId, (message) => message.id === task.assistantMessageId
+        ? { ...message, todos: payload.todos } : message);
+      return;
+    }
     if (payload.type === "toolCalls") {
       const task = activeTasksRef.current[conversationId];
       if (!task || task.taskId !== event.taskId) return;
@@ -1084,6 +1103,7 @@ export function AiChatPage() {
     }
     if (payload.type === "completed" || payload.type === "cancelled") {
       if (activeTasksRef.current[conversationId]?.taskId !== event.taskId) return;
+      rememberFinishedTask(event.taskId);
       const wasRegeneration = regeneratingMessageIdsRef.current.delete(payload.message.id);
       pendingTextUpdatesRef.current.delete(conversationId);
       pendingStopConversationIdsRef.current.delete(conversationId);
@@ -1114,6 +1134,7 @@ export function AiChatPage() {
     if (payload.type === "failed") {
       const failedTask = activeTasksRef.current[conversationId];
       if (failedTask?.taskId !== event.taskId) return;
+      rememberFinishedTask(event.taskId);
       flushPendingTextUpdates();
       pendingStopConversationIdsRef.current.delete(conversationId);
       if (failedTask.generationKind === "chat" && payload.code !== "ai.cancelled") {
@@ -1126,7 +1147,7 @@ export function AiChatPage() {
         regeneratingMessageIdsRef.current.delete(failedAssistantId);
       }
       mapCachedMessages(queryClient, conversationId, (message) =>
-        message.id === failedAssistantId ? { ...message, status: "failed", updatedAt: new Date().toISOString(),
+        message.id === failedAssistantId ? { ...message, status: "failed", agentFailureCode: payload.code, updatedAt: new Date().toISOString(),
           toolCalls: message.toolCalls.map((call) => call.status === "running" ? { ...call, status: "interrupted" } : call),
         } : message,
       );
@@ -1148,6 +1169,8 @@ export function AiChatPage() {
     rememberGenerationStart,
     releaseActiveTask,
     scheduleTextUpdate,
+    streamSequence,
+    rememberFinishedTask,
     settleCancelledTask,
   ]);
 
@@ -1169,6 +1192,10 @@ export function AiChatPage() {
         const nextSessions = conversationPage.included
           ? [...conversationPage.items, conversationPage.included]
           : conversationPage.items;
+        for (const task of conversationPage.activeTasks ?? []) {
+          if (!stoppedTaskIdsRef.current.has(task.taskId)) activeTasksRef.current[task.conversationId] ??= task;
+        }
+        setActiveTasks({ ...activeTasksRef.current });
         setGroups(nextGroups);
         setSessions(nextSessions);
         setConversationNextCursor(conversationPage.nextCursor);
@@ -1198,41 +1225,30 @@ export function AiChatPage() {
     };
   }, [setLastActiveConversationId]);
 
+  const subscriptionIds = [...new Set([
+    ...Object.keys(activeTasks),
+    ...(selectedId && messagesQuery.isSuccess ? [selectedId] : []),
+  ])].sort().join(",");
   useEffect(() => {
-    if (!selectedId || !messagesQuery.isSuccess) return;
-    let cancelled = false;
-    const channel = new Channel<AiChatStreamEvent>();
-    channel.onmessage = (event) => {
-      if (!cancelled) handleStreamEvent(event);
-    };
-    void (async () => {
-      try {
-        const task = await commandData(
-          commands.subscribeAiChatTask({ conversationId: selectedId }, channel),
-        );
-        if (cancelled) return;
-        activeTasksRef.current = { ...activeTasksRef.current, [selectedId]: task };
-        setActiveTasks((current) => ({ ...current, [selectedId]: task }));
-      } catch {
-        // A task may finish while navigation replaces its Channel.  In that race no terminal
-        // event can reach this page, so the backend's authoritative "not active" response must
-        // release the local task and refresh any final message state.
-        if (cancelled) return;
-        releaseActiveTask(selectedId);
-        await queryClient.invalidateQueries({ queryKey: messageQueryKey(selectedId) });
-      }
-    })();
+    if (!subscriptionIds) return;
+    let disposed = false;
+    const channels = subscriptionIds.split(",").map(conversationId => {
+      const channel = new Channel<AiChatStreamEvent>();
+      channel.onmessage = event => { if (!disposed) handleStreamEvent(event); };
+      const previous = activeTasksRef.current[conversationId]?.taskId;
+      void commandData(commands.subscribeAiChatTask({ conversationId }, channel)).catch(() => {
+        if (disposed || activeTasksRef.current[conversationId]?.taskId !== previous) return;
+        if (previous) rememberFinishedTask(previous);
+        releaseActiveTask(conversationId);
+        void queryClient.invalidateQueries({ queryKey: messageQueryKey(conversationId) });
+      });
+      return channel;
+    });
     return () => {
-      cancelled = true;
-      channel.onmessage = () => undefined;
+      disposed = true;
+      channels.forEach(channel => { channel.onmessage = () => undefined; });
     };
-  }, [
-    handleStreamEvent,
-    messagesQuery.isSuccess,
-    queryClient,
-    releaseActiveTask,
-    selectedId,
-  ]);
+  }, [subscriptionIds, subscriptionRevision, handleStreamEvent, queryClient, releaseActiveTask, rememberFinishedTask]);
 
   const clearDraftAttachments = useCallback((removeRemote: boolean) => {
     const current = attachmentsRef.current;
@@ -1700,6 +1716,8 @@ export function AiChatPage() {
       candidate.id === message.id
         ? {
             ...candidate,
+            todos: [],
+            agentFailureCode: null,
             content: "",
             toolCalls: [],
             attachments: generationKind === "imageGeneration" ? [] : candidate.attachments,
@@ -2887,7 +2905,7 @@ export function AiChatPage() {
                     message.generationKind === "imageGeneration";
                   const showAgentExecution = message.role === "assistant"
                     && !message.contextCompression && !generatedImage
-                    && (message.toolCalls.length > 0
+                    && (Boolean(message.agentFailureCode) || Boolean(message.todos?.length) || message.toolCalls.length > 0
                       || generationStartsRef.current.has(message.id)
                       || (agentMode && message.status === "streaming"));
                   const hasResult = message.content.length > 0 || message.attachments.length > 0;
@@ -2920,10 +2938,12 @@ export function AiChatPage() {
                           {showAgentExecution ? (
                             <AgentExecution
                               key={generationStartsRef.current.get(message.id) ?? message.id}
+                              failureCode={message.agentFailureCode}
+                              todos={message.todos}
                               calls={message.toolCalls}
                               content={message.content}
                               status={message.status}
-                              taskStatus={activeTasks[message.conversationId]?.status}
+                              taskStatus={activeTask?.assistantMessageId === message.id ? activeTask.status : undefined}
                               startedAt={generationStartsRef.current.get(message.id)}
                               createdAt={message.createdAt}
                               updatedAt={message.updatedAt}

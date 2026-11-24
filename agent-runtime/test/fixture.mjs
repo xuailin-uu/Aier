@@ -36,7 +36,7 @@ export async function provider(respond) {
     async close() { const closed = once(server, "close"); server.close(); server.closeAllConnections(); await closed; } };
 }
 
-export async function runSidecar(payload, { command = bundled, cwd, frame, initial = [], writeInitial, onSpawn, environment = process.env } = {}) {
+export async function runSidecar(payload, { command = bundled, cwd, frame, initial = [], expectCrash = false, writeInitial, onSpawn, environment = process.env } = {}) {
   const start = performance.now();
   const child = spawn(command[0], command.slice(1), { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     env: { ...environment, NODE_OPTIONS: "", NODE_PATH: "", NODE_DISABLE_COMPILE_CACHE: "1", UV_THREADPOOL_SIZE: "2",
@@ -68,8 +68,11 @@ export async function runSidecar(payload, { command = bundled, cwd, frame, initi
       await frame?.(event, { write, cancel, frames });
     }
     const [code, signal] = await closed;
+    if (expectCrash) assert.ok(signal || code !== 0, "expected forced process exit");
+    else {
     assert.equal(signal, null, "sidecar terminated before clean exit");
     assert.equal(code, 0, "sidecar failed before protocol completion, stderr bytes " + stderrBytes);
+    }
     timings.reaped = performance.now() - start;
     return { frames, timings, pid: child.pid, text: frames.filter(f => f.type === "delta").map(f => f.text).join("") };
   } finally {

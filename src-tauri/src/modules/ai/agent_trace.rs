@@ -370,15 +370,42 @@ impl Exporter {
     ) -> Option<Arc<TaskTrace>> {
         let root = Uuid::parse_str(task).ok()?;
         let thread = Uuid::parse_str(thread).ok()?;
-        let worker = self.0.get_or_init(|| Worker::start(slots)).await.as_ref()?;
-        let sender = worker.sender.lock().as_ref()?.clone();
         let root_create = json!({
             "name": "Desktop Agent", "run_type": "chain", "start_time": Utc::now(),
             "inputs": {"question": question},
             "extra": {"metadata": {"taskId": root, "thread_id": thread, "traceContent": "full"}}
         });
+        self.attach(root, thread, dotted_order(root), Some(root_create), slots)
+            .await
+    }
+
+    pub async fn resume(
+        &self,
+        task: &str,
+        thread: &str,
+        order: String,
+        slots: Arc<Semaphore>,
+    ) -> Option<Arc<TaskTrace>> {
+        let root = Uuid::parse_str(task).ok()?;
+        if order.len() > 100 || !order.ends_with(task) {
+            return None;
+        }
+        self.attach(root, Uuid::parse_str(thread).ok()?, order, None, slots)
+            .await
+    }
+
+    async fn attach(
+        &self,
+        root: Uuid,
+        thread: Uuid,
+        order: String,
+        root_create: Option<Value>,
+        slots: Arc<Semaphore>,
+    ) -> Option<Arc<TaskTrace>> {
+        let worker = self.0.get_or_init(|| Worker::start(slots)).await.as_ref()?;
+        let sender = worker.sender.lock().as_ref()?.clone();
         Some(Arc::new(TaskTrace {
-            order: dotted_order(root),
+            order,
             root,
             thread,
             sender,
@@ -386,7 +413,7 @@ impl Exporter {
             project: worker.project.clone(),
             kind: worker.kind,
             state: Mutex::new(State {
-                root_create: Some(root_create),
+                root_create,
                 ..State::default()
             }),
         }))
@@ -455,6 +482,10 @@ pub(super) struct TaskTrace {
     state: Mutex<State>,
 }
 impl TaskTrace {
+    pub fn order(&self) -> &str {
+        &self.order
+    }
+
     fn write(&self, id: Uuid, order: &str, create: bool, mut body: Value) {
         body["id"] = json!(id);
         body["trace_id"] = json!(self.root);

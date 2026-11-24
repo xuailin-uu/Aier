@@ -9,7 +9,7 @@
 | LangChain 官方 Agent Server 示例 | 服务端用 `createDeepAgent` 建图。React 从 `@langchain/react` 导入 `useStream`，传入服务地址 `apiUrl` 和已部署的 `assistantId`。 | 一个会话视图共享一个流。主对话读取 `stream.messages`，计划读取 `stream.values?.todos`，启用委派时从 `stream.subagents` 读取子任务。 |
 | 本项目 Windows 桌面端 | React 通过类型化 IPC 提交请求。Rust 管理本轮 Node 进程，接收 TypeScript 运行时的私有协议帧，再通过有界 Tauri Channel 将有序事件交给 React。 | 在现有 AI 对话订阅上扩展计划数据。保留宿主对任务、凭据、项目访问和取消的控制，组件不直接调用 `invoke()`，也不为待办面板启动本地 HTTP 服务。 |
 
-仓库的运行时锁定为 `deepagents@1.17.0`、`langchain@1.6.4`。当前桌面流已有 `textDelta`、`toolCalls`、`agentState` 及任务终态，`AiChatStreamPayload` 尚无待办快照。单独安装 React SDK 或添加列表组件都无法让当前运行时产生实时计划。[运行时依赖](../../agent-runtime/package.json) · [Rust 流事件契约](../../src-tauri/src/modules/ai/chat.rs) · [中文前端概述](https://langchain-zh.cn/oss/javascript/deepagents/frontend/overview) · [官方前端概述](https://docs.langchain.com/oss/javascript/deepagents/frontend/overview)
+仓库的运行时锁定为 `deepagents@1.17.0`、`langchain@1.6.4`。桌面流通过 `textDelta`、`toolCalls`、`agentState`、`todoSnapshot` 及宿主终态重建同轮回答和进度。[运行时依赖](../../agent-runtime/package.json) · [Rust 流事件契约](../../src-tauri/src/modules/ai/chat.rs) · [中文前端概述](https://langchain-zh.cn/oss/javascript/deepagents/frontend/overview) · [官方前端概述](https://docs.langchain.com/oss/javascript/deepagents/frontend/overview)
 
 **Agent Server 的 React 示例**。假设服务端模块 `./agent` 导出了启用任务规划的 `agent`，页面只导入其类型。以下片段展示一个正在订阅的会话如何派生计划摘要，供对照桌面端的数据处理方式。
 
@@ -35,7 +35,7 @@ export function useAgentConversation(connection: Connection) {
 1. **TypeScript 运行时产生计划。** 编程模式须在锁定版本下启用任务规划，让模型可见的工具和执行白名单都允许 `write_todos`。当主图实际写入 `todos` 后，运行时发送该轮完整的有序列表。工具参数、模型正文里的 Markdown 清单和子任务的私有计划都不能代替主图状态。现有运行时会重设模型工具清单并校验工具结果，接入时须验证一次真实的图状态更新能穿过这层策略。[当前图与工具策略](../../agent-runtime/src/agent.ts) · [官方待办模式](https://docs.langchain.com/oss/javascript/deepagents/frontend/todo-list)
 2. **Rust 校验并发布快照。** 在私有协议和 `AiChatStreamPayload` 中增加对应的快照分支，沿用 `conversationId`、`taskId`；校验来源、条目数、文本字节数及状态枚举，拒绝非法快照并保留最近一次有效计划。Rust DTO、Specta 生成的 TypeScript 绑定和 Mock 同批更新。正文、工具和计划共用现有有界 Channel，避免独立轮询造成时序分歧。[生成的前端契约](../../src/lib/ipc/bindings.ts)
 3. **React 按会话和轮次消费。** 正文按 `textDelta.snapshot` 区分替换和追加，工具按调用 ID 更新，计划快照整表替换。重复的计划快照不增加条目；增量事件未携带计划时保留现值，显式空列表才清空本轮计划。重新生成使用新的任务 ID，旧任务的迟到事件不得改变新轮次。
-4. **组件只保留展示状态。** 展开哪条工具记录由视图管理；持久化的会话、消息和任务快照由 TanStack Query 读取。活动流由功能区的单一订阅者消费，正文和逐步计划不逐帧复制到 Zustand。组件卸载时清理其订阅和计时器；重挂载先读宿主状态，仅在同一任务仍活动且宿主支持时续订。现有 Agent Channel 消费者断开可触发取消，恢复视图时不得自动再发一次原请求。[桌面任务生命周期](../06-ai-agent-mode.md)
+4. **组件只保留展示状态。** 展开哪条工具记录由视图管理；持久化的会话、消息和任务快照由 TanStack Query 读取。活动流由功能区的单一订阅者消费，正文和逐步计划不逐帧复制到 Zustand。组件卸载时清理其订阅和计时器；重挂载先读宿主状态，仅在同一任务仍活动且宿主支持时续订。消费者断开后由宿主继续执行。恢复视图或发现序号缺口时，通过原 task 的订阅重新取得快照。[桌面任务生命周期](../06-ai-agent-mode.md)
 
 ## 3. 待办事项列表怎样显示
 

@@ -606,6 +606,7 @@ pub fn run() -> tauri::Result<()> {
                 .terminal_connections
                 .set_dialog_app(app.handle().clone());
             state.mcp_plugins.set_app_handle(app.handle().clone());
+            tauri::async_runtime::block_on(state.ai_chat.resume_agent_tasks(state.ai.clone()))?;
             app.manage(state);
             native_stage("setup_complete", process_started);
             Ok(())
