@@ -169,6 +169,8 @@ export const commands = {
 	deleteAiModel: (request: AiModelIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_model", { request })),
 	reorderAiModels: (request: ReorderAiModelsRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reorder_ai_models", { request })),
 	listAiChatGroups: () => typedError<AiChatGroup[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_groups")),
+	prepareAiChatProject: (request: PrepareAiProjectRequest) => typedError<AiProjectEntry, AppErrorDto>(__TAURI_INVOKE("prepare_ai_chat_project", { request })),
+	releaseAiChatProject: (viewId: string) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("release_ai_chat_project", { viewId })),
 	pickAiProjectParent: () => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("pick_ai_project_parent")),
 	createAiChatGroup: (request: CreateAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_group", { request })),
 	renameAiChatGroup: (request: RenameAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_group", { request })),
@@ -707,6 +709,10 @@ export type AiModel_Serialize = {
 	config: AiModelConfig_Serialize,
 	createdAt: string,
 	updatedAt: string,
+};
+
+export type AiProjectEntry = {
+	resume: AiChatConversation | null,
 };
 
 export type AiProvider = {
@@ -3325,6 +3331,12 @@ export type PortProcessSummary = {
 };
 
 export type PostgreSqlSslMode = "disable" | "prefer" | "require" | "verifyFull";
+
+export type PrepareAiProjectRequest = {
+	projectId: string,
+	viewId: string,
+	preferredConversationId: string | null,
+};
 
 export type PrepareCollectionPythonRequest = {
 	ownerId: string,

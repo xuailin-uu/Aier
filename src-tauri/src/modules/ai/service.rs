@@ -65,6 +65,7 @@ pub struct AiInvocationService {
 pub type AiService = AiInvocationService;
 
 pub(super) struct AgentInvocation<'a> {
+    pub worker: &'a mut Option<super::agent::RuntimeWorker>,
     pub project: Option<Arc<super::projects::ProjectRun>>,
     pub mcp_plugins: Option<crate::modules::mcp_plugins::McpPluginService>,
     pub mcp_plugin_ids: &'a [String],
@@ -891,6 +892,7 @@ impl AiInvocationService {
         E: FnMut(super::agent::AgentEvent) -> AppResult<()> + Send,
     {
         let AgentInvocation {
+            worker,
             project,
             mcp_plugins,
             mcp_plugin_ids,
@@ -903,10 +905,6 @@ impl AiInvocationService {
         } = request;
         tracing::info!(target: "ai_agent::diagnostics", stage = "acquire_slots",
             selected_mcp_services = mcp_plugin_ids.len(), "Agent preparation");
-        static AGENT_SLOTS: Semaphore = Semaphore::const_new(2);
-        let _agent_slot = AGENT_SLOTS.try_acquire().map_err(|_| {
-            AppErrorDto::new("ai.agent_busy", "最多同时运行 2 个 Agent 任务").retryable()
-        })?;
         let _network_slot = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
@@ -966,11 +964,16 @@ impl AiInvocationService {
             )
         };
         let result = async {
+        let project_context = project.as_ref().map(|run| json!({
+            "context": run.assembly.prompt,
+            "timezone": run.assembly.timezone,
+            "tempDirectory": run.temp_directory(),
+        }));
         let tools = match project {
             Some(project) => super::agent::AgentTools::Project(project),
             None => super::agent::AgentTools::External(mcp_session.as_ref()),
         };
-        let configuration = json!({
+        let mut configuration = json!({
             "model": model.model_id,
             "baseUrl": credentials.provider.base_url,
             "apiKey": credentials.api_key.as_str(),
@@ -980,6 +983,9 @@ impl AiInvocationService {
             "mcpTools": tools.definitions(),
             "messages": messages.iter().map(|message| render_chat_request_message(AiApiFormat::ChatCompletions, message)).collect::<AppResult<Vec<_>>>()?,
         });
+        if let Some(context) = project_context {
+            configuration["project"] = context;
+        }
         // Never log configuration; credentials travel only over the inherited stdin pipe.
         let encoded =
             Zeroizing::new(serde_json::to_string(&configuration).map_err(|_| {
@@ -996,8 +1002,7 @@ impl AiInvocationService {
             encoded,
             cancellation,
             control,
-            blocking_slots,
-            tools,
+            super::agent::RuntimeLaunch { blocking_slots, tools, prepared: worker.take() },
             on_delta,
             on_event,
         )

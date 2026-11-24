@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-release-ai-chat-project"
+description = "Enables the release_ai_chat_project command without any pre-configured scope."
+commands.allow = ["release_ai_chat_project"]
+
+[[permission]]
+identifier = "deny-release-ai-chat-project"
+description = "Denies the release_ai_chat_project command without any pre-configured scope."
+commands.deny = ["release_ai_chat_project"]

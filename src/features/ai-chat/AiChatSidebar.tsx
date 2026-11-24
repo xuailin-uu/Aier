@@ -160,6 +160,7 @@ export type AiChatSidebarProps = {
   hasMoreConversations: boolean;
   loadingConversations: boolean;
   loadingMoreConversations: boolean;
+  onOpenProject: (project: AiChatGroup) => void;
   onSelect: (conversation: AiChatConversation) => void;
   onLoadMoreConversations: () => Promise<void>;
   onCreateConversation: (groupId: string | null) => Promise<AiChatConversation | null>;
@@ -261,6 +262,7 @@ export function AiChatSidebar({
   onSetConversationPinned,
   onMoveConversation,
   onCreateGroup,
+  onOpenProject,
   onRenameGroup,
   onDeleteGroup,
   onRefresh,
@@ -682,6 +684,7 @@ export function AiChatSidebar({
       const created = await onCreateGroup({ name: name.trim(), parentDirectory, existingGroupId: excludedId ?? null });
       if (groupDialog.mode === "create") setGroupColor(created.id, color);
       setGroupExpanded(created.id, true);
+      onOpenProject(created);
       showSaveSuccessToast(groupDialog.mode === "create" ? "项目已创建" : "项目目录已设置");
       setGroupDialog(null);
       setDialogError(null);
@@ -758,6 +761,7 @@ export function AiChatSidebar({
                 setSearch("");
                 setGroupExpanded(group.id, true);
                 setCollapsed(false);
+                onOpenProject(group);
               }}
               aria-label={`展开“${group.name}”项目`}
               title={group.name}
@@ -844,7 +848,10 @@ export function AiChatSidebar({
                         ) : row.kind === "section" ? (
                           <SectionRow row={row} onToggle={() => setDateExpanded(row.dateSectionId, !row.expanded)} />
                         ) : row.kind === "group" ? (
-                          <GroupRow row={row} color={groupColors[row.group.id] ?? "none"} pinned={Boolean(pinnedGroups[row.group.id])} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={groupMenu(row.group)} onToggle={() => !row.searchContext && setGroupExpanded(row.group.id, !row.expanded)} />
+                          <GroupRow row={row} color={groupColors[row.group.id] ?? "none"} pinned={Boolean(pinnedGroups[row.group.id])} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={groupMenu(row.group)} onToggle={() => {
+                            if (!row.searchContext) setGroupExpanded(row.group.id, !row.expanded);
+                            if (row.searchContext || !row.expanded) onOpenProject(row.group);
+                          }} />
                         ) : row.kind === "conversation" ? (
                           <ConversationRow conversation={row.conversation} depth={row.depth} selected={row.conversation.id === selectedId} active={activeConversationIds.has(row.conversation.id)} disabled={dropBusy} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={conversationMenu(row.conversation)} onSelect={() => onSelect(row.conversation)} />
                         ) : row.kind === "ungroupedDrop" ? (

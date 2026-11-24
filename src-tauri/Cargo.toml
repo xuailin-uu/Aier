@@ -29,6 +29,7 @@ desktop = ["tauri/wry", "tauri/compression", "tauri/common-controls-v6", "tauri/
 tauri-build = { version = "=2.6.3", features = [] }
 
 [dependencies]
+toml = { version = "=0.9.12", default-features = false, features = ["parse", "serde", "std"] }
 base64 = "=0.22.1"
 aho-corasick = "=1.1.5"
 bson = { version = "=3.1.0", features = ["serde_json-1"] }

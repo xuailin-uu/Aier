@@ -47,6 +47,17 @@ function group(id: string, sortOrder: number): AiChatGroup {
 }
 
 describe("AI 会话侧栏模型", () => {
+  it("分别记住每个项目最后打开的会话，并在删除后清除", () => {
+    const store = useAiChatSidebarStore.getState();
+    store.setLastActiveConversationId("one", "p1");
+    store.setLastActiveConversationId("two", "p2");
+    store.setLastActiveConversationId("three", "p1");
+    expect(useAiChatSidebarStore.getState().lastProjectConversations).toMatchObject({ p1: "three", p2: "two" });
+    store.removeConversation("three");
+    store.removeGroup("p2");
+    expect(useAiChatSidebarStore.getState().lastProjectConversations).toEqual({});
+  });
+
   it("恢复仍存在的最后会话，否则选择真正最近会话", () => {
     const values = [
       conversation("pinned-old", "2026-01-01T00:00:00Z"),

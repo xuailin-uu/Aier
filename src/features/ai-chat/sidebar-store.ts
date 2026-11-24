@@ -5,6 +5,7 @@ import { conversationContainerId, ungroupedContainerId } from "./sidebar-model";
 
 const storageKey = "developer-toolbox.ai-chat-sidebar";
 const schemaVersion = 1;
+const maxRememberedProjects = 64;
 const groupColors: readonly SessionColor[] = [
   "none",
   "blue",
@@ -19,6 +20,7 @@ export type AiChatSidebarSettings = {
   version: 1;
   collapsed: boolean;
   lastActiveConversationId: string | null;
+  lastProjectConversations: Record<string, string>;
   expandedGroups: Record<string, boolean>;
   expandedDates: Record<string, boolean>;
   groupColors: Record<string, SessionColor>;
@@ -28,7 +30,7 @@ export type AiChatSidebarSettings = {
 
 type AiChatSidebarState = AiChatSidebarSettings & {
   setCollapsed: (collapsed: boolean) => void;
-  setLastActiveConversationId: (conversationId: string | null) => void;
+  setLastActiveConversationId: (conversationId: string | null, projectId?: string | null) => void;
   setGroupExpanded: (groupId: string, expanded: boolean) => void;
   setDateExpanded: (sectionId: string, expanded: boolean) => void;
   setGroupColor: (groupId: string, color: SessionColor) => void;
@@ -43,6 +45,7 @@ export const defaultAiChatSidebarSettings: AiChatSidebarSettings = {
   version: schemaVersion,
   collapsed: false,
   lastActiveConversationId: null,
+  lastProjectConversations: {},
   expandedGroups: {},
   expandedDates: {},
   groupColors: {},
@@ -88,6 +91,11 @@ export function parseAiChatSidebarSettings(value: unknown): AiChatSidebarSetting
     collapsed: typeof value.collapsed === "boolean" ? value.collapsed : false,
     lastActiveConversationId:
       typeof value.lastActiveConversationId === "string" ? value.lastActiveConversationId : null,
+    lastProjectConversations: Object.fromEntries(
+      Object.entries(isRecord(value.lastProjectConversations) ? value.lastProjectConversations : {})
+        .filter((entry): entry is [string, string] => typeof entry[1] === "string")
+        .slice(-maxRememberedProjects),
+    ),
     expandedGroups: booleanRecord(value.expandedGroups),
     expandedDates: booleanRecord(value.expandedDates),
     groupColors: colorRecord(value.groupColors),
@@ -119,6 +127,7 @@ function settingsFromState(state: AiChatSidebarState): AiChatSidebarSettings {
     version: schemaVersion,
     collapsed: state.collapsed,
     lastActiveConversationId: state.lastActiveConversationId,
+    lastProjectConversations: state.lastProjectConversations,
     expandedGroups: state.expandedGroups,
     expandedDates: state.expandedDates,
     groupColors: state.groupColors,
@@ -153,6 +162,7 @@ export function reconcileAiChatSidebarSettings(
       settings.lastActiveConversationId && conversationById.has(settings.lastActiveConversationId)
         ? settings.lastActiveConversationId
         : null,
+    lastProjectConversations: filterGroupRecord(settings.lastProjectConversations),
     expandedGroups: filterGroupRecord(settings.expandedGroups),
     groupColors: filterGroupRecord(settings.groupColors),
     pinnedGroups: filterGroupRecord(settings.pinnedGroups),
@@ -173,8 +183,13 @@ export const useAiChatSidebarStore = create<AiChatSidebarState>((set) => {
   return {
     ...initialSettings,
     setCollapsed: (collapsed) => update((settings) => ({ ...settings, collapsed })),
-    setLastActiveConversationId: (lastActiveConversationId) =>
-      update((settings) => ({ ...settings, lastActiveConversationId })),
+    setLastActiveConversationId: (lastActiveConversationId, projectId) =>
+      update((settings) => {
+        if (!projectId || !lastActiveConversationId) return { ...settings, lastActiveConversationId };
+        const recent = Object.entries(settings.lastProjectConversations).filter(([id]) => id !== projectId);
+        recent.push([projectId, lastActiveConversationId]);
+        return { ...settings, lastActiveConversationId, lastProjectConversations: Object.fromEntries(recent.slice(-maxRememberedProjects)) };
+      }),
     setGroupExpanded: (groupId, expanded) =>
       update((settings) => ({
         ...settings,
@@ -201,6 +216,8 @@ export const useAiChatSidebarStore = create<AiChatSidebarState>((set) => {
       update((settings) => reconcileAiChatSidebarSettings(settings, groups, conversations)),
     removeGroup: (groupId) =>
       update((settings) => {
+        const lastProjectConversations = { ...settings.lastProjectConversations };
+        delete lastProjectConversations[groupId];
         const expandedGroups = { ...settings.expandedGroups };
         const groupColors = { ...settings.groupColors };
         const pinnedGroups = { ...settings.pinnedGroups };
@@ -209,7 +226,7 @@ export const useAiChatSidebarStore = create<AiChatSidebarState>((set) => {
         delete groupColors[groupId];
         delete pinnedGroups[groupId];
         delete conversationOrders[groupId];
-        return { ...settings, expandedGroups, groupColors, pinnedGroups, conversationOrders };
+        return { ...settings, lastProjectConversations, expandedGroups, groupColors, pinnedGroups, conversationOrders };
       }),
     removeConversation: (conversationId) =>
       update((settings) => ({
@@ -218,6 +235,7 @@ export const useAiChatSidebarStore = create<AiChatSidebarState>((set) => {
           settings.lastActiveConversationId === conversationId
             ? null
             : settings.lastActiveConversationId,
+        lastProjectConversations: Object.fromEntries(Object.entries(settings.lastProjectConversations).filter(([, id]) => id !== conversationId)),
         conversationOrders: Object.fromEntries(
           Object.entries(settings.conversationOrders).map(([key, ids]) => [
             key,

@@ -78,6 +78,20 @@ const MAX_CONTEXT_COMPRESSION_PASSES: usize = 64;
 const CONTEXT_TARGET_PERCENT: u64 = 90;
 const CONTEXT_COMPRESSION_COMMANDS: [&str; 2] = ["/压缩", "/compress"];
 
+#[derive(Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PrepareAiProjectRequest {
+    pub project_id: String,
+    pub view_id: String,
+    pub preferred_conversation_id: Option<String>,
+}
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProjectEntry {
+    pub resume: Option<AiChatConversation>,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiChatGroup {
@@ -708,6 +722,7 @@ pub struct AiChatService {
 }
 
 struct AiChatInner {
+    prewarm: super::warm_agent::ProjectPrewarm,
     project_parent: Mutex<Option<PathBuf>>,
     project_creation: tokio::sync::Mutex<()>,
     project_picker: Arc<Semaphore>,
@@ -795,6 +810,7 @@ impl AiChatService {
     ) -> Self {
         Self {
             inner: Arc::new(AiChatInner {
+                prewarm: Default::default(),
                 project_creation: Default::default(),
                 project_parent: Default::default(),
                 project_picker: Arc::new(Semaphore::new(1)),
@@ -820,6 +836,7 @@ impl AiChatService {
     }
 
     pub fn shutdown(&self) {
+        self.inner.prewarm.shutdown();
         self.inner.shutting_down.store(true, Ordering::Release);
         for starting in self.inner.starting.lock().values() {
             self.inner.tasks.cancel(&starting.registration.id);
@@ -831,6 +848,7 @@ impl AiChatService {
     }
 
     pub async fn wait_for_shutdown(&self) {
+        self.inner.prewarm.release(None).await;
         let starting: Vec<_> = self
             .inner
             .starting
@@ -884,6 +902,70 @@ impl AiChatService {
         .await
         .app_error("ai.chat_read_failed", "无法读取项目")?;
         rows.iter().map(group_from_row).collect()
+    }
+
+    pub async fn prepare_project(
+        &self,
+        request: PrepareAiProjectRequest,
+    ) -> AppResult<AiProjectEntry> {
+        if uuid::Uuid::parse_str(&request.project_id).is_err()
+            || uuid::Uuid::parse_str(&request.view_id).is_err()
+            || request
+                .preferred_conversation_id
+                .as_ref()
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
+        {
+            return Err(AppErrorDto::new(
+                "ai.project_invalid_view",
+                "项目视图标识无效",
+            ));
+        }
+        let group = self.group(&request.project_id).await?;
+        let path =
+            PathBuf::from(group.project_directory.ok_or_else(|| {
+                AppErrorDto::new("ai.project_parent_required", "请先设置项目目录")
+            })?);
+        let id = group.id.clone();
+        let root = path.clone();
+        let assembly = projects::blocking(self.inner.blocking_slots.clone(), move || {
+            ProjectRun::prepare(&root, &id)
+        })
+        .await?;
+        let resume = if assembly.restore_session {
+            // Both candidate lookups are project-scoped and can use existing indexes.
+            let row = sqlx::query(
+                "SELECT c.*, (SELECT COUNT(*) FROM ai_chat_messages WHERE conversation_id=c.id) AS message_count
+                 FROM ai_chat_conversations c WHERE c.id=COALESCE(
+                     (SELECT id FROM ai_chat_conversations WHERE id=? AND group_id=?),
+                     (SELECT id FROM ai_chat_conversations WHERE group_id=? ORDER BY updated_at DESC,id DESC LIMIT 1)
+                 )",
+            )
+            .bind(request.preferred_conversation_id)
+            .bind(&group.id)
+            .bind(&group.id)
+            .fetch_optional(self.pool()?)
+            .await
+            .app_error("ai.chat_read_failed", "无法读取项目最近会话")?;
+            row.as_ref().map(conversation_from_row).transpose()?
+        } else {
+            None
+        };
+        self.inner
+            .prewarm
+            .offer(
+                group.id,
+                request.view_id,
+                path,
+                assembly,
+                self.inner.blocking_slots.clone(),
+                self.inner.tasks.clone(),
+            )
+            .await;
+        Ok(AiProjectEntry { resume })
+    }
+
+    pub async fn release_project(&self, view_id: &str) {
+        self.inner.prewarm.release(Some(view_id)).await;
     }
 
     pub(crate) async fn pick_project_parent<R: tauri::Runtime>(
@@ -3283,13 +3365,24 @@ impl AiChatService {
             let delta_active = active.clone();
             let event_active = active.clone();
             let event_tasks = self.inner.tasks.clone();
+            let mut ticket = self
+                .inner
+                .prewarm
+                .acquire(active.project.as_ref().map(|(id, _)| id.as_str()))
+                .await?;
             let project = if let Some((id, path)) = active.project.clone() {
-                Some(Arc::new(
-                    projects::blocking(self.inner.blocking_slots.clone(), move || {
-                        ProjectRun::open(Path::new(&path), &id)
-                    })
-                    .await?,
-                ))
+                let assembly = ticket.assembly.take();
+                match projects::blocking(self.inner.blocking_slots.clone(), move || {
+                    ProjectRun::open_prepared(Path::new(&path), &id, assembly.as_ref())
+                })
+                .await
+                {
+                    Ok(run) => Some(Arc::new(run)),
+                    Err(error) => {
+                        ticket.stop_unused().await?;
+                        return Err(error);
+                    }
+                }
             } else {
                 None
             };
@@ -3297,6 +3390,7 @@ impl AiChatService {
                 .stream_agent(
                     super::service::AgentInvocation {
                         project: project.clone(),
+                        worker: &mut ticket.worker,
                         model_id,
                         messages: &messages
                             .iter()
@@ -3369,9 +3463,11 @@ impl AiChatService {
                     },
                 )
                 .await;
+            let stopped = ticket.stop_unused().await;
             if let Some(project) = project {
                 project.finish(self.inner.blocking_slots.clone()).await?;
             }
+            stopped?;
             return result;
         }
         let llm_started = Instant::now();

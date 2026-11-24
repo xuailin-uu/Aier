@@ -436,6 +436,36 @@ async fn project_legacy_binding_preserves_conversations_and_requires_a_picker_gr
     );
     let root = PathBuf::from(project.project_directory.unwrap());
     assert!(root.is_dir());
+    let view = uuid::Uuid::new_v4().to_string();
+    let enter = |preferred| PrepareAiProjectRequest {
+        project_id: id.clone(),
+        view_id: view.clone(),
+        preferred_conversation_id: preferred,
+    };
+    let outside = conversation(&chat, false, old.model_config_id.as_ref().unwrap()).await;
+    assert_eq!(
+        chat.prepare_project(enter(Some(outside.id)))
+            .await
+            .unwrap()
+            .resume
+            .unwrap()
+            .id,
+        old.id
+    );
+    std::fs::write(root.join("config.toml"), "version=1\nrestore_session=false").unwrap();
+    assert!(
+        chat.prepare_project(enter(Some(old.id.clone())))
+            .await
+            .unwrap()
+            .resume
+            .is_none()
+    );
+    std::fs::write(root.join("config.toml"), "version=99").unwrap();
+    assert_eq!(
+        chat.prepare_project(enter(None)).await.err().unwrap().code,
+        "ai.project_config_invalid"
+    );
+    chat.release_project(&view).await;
     assert!(chat.create_group(create(selected)).await.is_err());
     chat.delete_group(&id).await.unwrap();
     assert!(root.is_dir());
@@ -445,7 +475,7 @@ async fn project_legacy_binding_preserves_conversations_and_requires_a_picker_gr
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the bundled TypeScript Agent runtime; local fixture only"]
 async fn project_agent_writes_only_through_the_project_tool() {
-    let (base, _requests, server) = mock_provider().await;
+    let (base, requests, server) = mock_provider().await;
     let (parent, chat, ai, model, _) = fixture(&base).await;
     let group = chat
         .create_group(CreateAiChatGroupRequest {
@@ -457,15 +487,44 @@ async fn project_agent_writes_only_through_the_project_tool() {
         })
         .await
         .expect("project");
+    let view = uuid::Uuid::new_v4().to_string();
+    let enter = |preferred| PrepareAiProjectRequest {
+        view_id: view.clone(),
+        project_id: group.id.clone(),
+        preferred_conversation_id: preferred,
+    };
+    let directory = parent.path().join("Project");
+    std::fs::write(
+        directory.join("AGENTS.md"),
+        "use the offline fixture convention",
+    )
+    .unwrap();
+    assert!(
+        chat.prepare_project(enter(None))
+            .await
+            .unwrap()
+            .resume
+            .is_none()
+    );
     let conversation = chat
         .create_conversation(CreateAiChatConversationRequest {
             agent_mode: true,
             title: None,
-            group_id: Some(group.id),
+            group_id: Some(group.id.clone()),
             model_config_id: Some(model.id),
         })
         .await
         .expect("conversation");
+    assert_eq!(
+        chat.prepare_project(enter(None))
+            .await
+            .unwrap()
+            .resume
+            .unwrap()
+            .id,
+        conversation.id
+    );
+    assert!(requests.lock().is_empty());
     let task = chat
         .start_generation(
             ai,
@@ -483,15 +542,19 @@ async fn project_agent_writes_only_through_the_project_tool() {
         AiChatMessageStatus::Completed,
         "{message:?}"
     );
-    let directory = parent.path().join("Project");
+    assert!(
+        requests.lock()[0]["messages"]
+            .to_string()
+            .contains("offline fixture convention")
+    );
     assert_eq!(
         std::fs::read(directory.join("report.md")).expect("artifact"),
         b"offline fixture"
     );
     assert_eq!(
         std::fs::read_dir(directory).expect("project files").count(),
-        2,
-        "only marker and output survive the turn"
+        3,
+        "only marker, rules and output survive the turn"
     );
 }
 

@@ -3,7 +3,46 @@ import { mkdtemp, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { config, provider, runSidecar, sse, toolDef } from "./fixture.mjs";
+import { bundled, config, provider, runSidecar, sse, toolDef } from "./fixture.mjs";
+
+test("prewarmed process waits for a turn and uses its assembled project context", async t => {
+  const server = await provider(() => sse("chatCompletions", { text: "ready" }));
+  t.after(() => server.close());
+  const payload = config(server.url, { project: {
+    context: "Project convention: use the fixture", timezone: "UTC", tempDirectory: tmpdir(),
+  } });
+  const result = await runSidecar(payload, {
+    command: [...bundled, "--prewarm-project"],
+    writeInitial(pipe) {
+      pipe.write(JSON.stringify({ context: payload.project.context, timezone: "UTC", mcpTools: [] }) + "\n");
+    },
+    frame(event, { write, frames }) {
+      if (!event.prepared) return;
+      assert.equal(frames.length, 1);
+      assert.equal(server.requests.length, 0);
+      write(payload);
+    },
+  });
+  assert.deepEqual(result.frames[0], { prepared: true });
+  assert.equal(result.text, "ready");
+  assert.match(JSON.stringify(server.requests[0].body.messages), /Project convention: use the fixture/);
+});
+
+test("changed project instructions and removed tools override the standby assembly", async t => {
+  const server = await provider(() => sse("chatCompletions", { text: "updated" }));
+  t.after(() => server.close());
+  const payload = config(server.url, { project: { context: "current policy", timezone: null, tempDirectory: tmpdir() } });
+  await runSidecar(payload, {
+    command: [...bundled, "--prewarm-project"],
+    writeInitial(pipe) {
+      pipe.write(JSON.stringify({ context: "superseded policy", timezone: null, mcpTools: [toolDef("mcp__obsolete")] }) + "\n");
+    },
+    frame(event, { write }) { if (event.prepared) write(payload); },
+  });
+  const body = JSON.stringify(server.requests[0].body);
+  assert.match(body, /current policy/);
+  assert.doesNotMatch(body, /superseded policy|mcp__obsolete/);
+});
 
 test("standalone package sends a turn with an empty executable search path", async t => {
   const server = await provider(() => sse("chatCompletions", {text:"portable"}));

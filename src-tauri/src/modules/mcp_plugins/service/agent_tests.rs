@@ -461,8 +461,11 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
         encoded,
         &cancellation,
         receiver,
-        fixture.blocking_slots.clone(),
-        crate::modules::ai::agent::AgentTools::External(Some(&session)),
+        crate::modules::ai::agent::RuntimeLaunch {
+            blocking_slots: fixture.blocking_slots.clone(),
+            tools: crate::modules::ai::agent::AgentTools::External(Some(&session)),
+            prepared: None,
+        },
         |_| Ok(()),
         |event| {
             if let crate::modules::ai::agent::AgentEvent::Tool { call } = event {

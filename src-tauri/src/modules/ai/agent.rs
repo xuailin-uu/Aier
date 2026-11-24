@@ -146,7 +146,7 @@ impl AgentTools<'_> {
     pub(super) fn definitions(&self) -> Vec<crate::modules::mcp_plugins::AgentMcpTool> {
         match self {
             Self::External(session) => session.map(|s| s.tools().to_vec()).unwrap_or_default(),
-            Self::Project(_) => vec![super::projects::ProjectRun::tool()],
+            Self::Project(project) => project.assembly.tools.clone(),
         }
     }
 
@@ -167,7 +167,9 @@ impl AgentTools<'_> {
     }
 }
 
-async fn runtime_command(tools: &AgentTools<'_>) -> AppResult<tokio::process::Command> {
+async fn runtime_command(
+    scope: Option<(&std::path::Path, &std::path::Path)>,
+) -> AppResult<tokio::process::Command> {
     let directory = if cfg!(debug_assertions) {
         if cfg!(windows) {
             option_env!("TOOLBOX_AGENT_DEV_DIR").map_or_else(
@@ -187,12 +189,12 @@ async fn runtime_command(tools: &AgentTools<'_>) -> AppResult<tokio::process::Co
             .ok_or_else(|| AppErrorDto::new("ai.agent_runtime_missing", "无法定位 Agent 运行时"))?
             .join("tools-desktop-agent-ts")
     };
-    command_from_directory(directory, tools).await
+    command_from_directory(directory, scope).await
 }
 
 async fn command_from_directory(
     directory: PathBuf,
-    tools: &AgentTools<'_>,
+    scope: Option<(&std::path::Path, &std::path::Path)>,
 ) -> AppResult<tokio::process::Command> {
     let entry = directory.join("runtime.mjs");
     if !tokio::fs::metadata(&entry)
@@ -210,7 +212,7 @@ async fn command_from_directory(
         "node"
     }));
     command.args(["--max-old-space-size=224", "--v8-pool-size=2"]);
-    if matches!(tools, AgentTools::Project(_)) {
+    if scope.is_some() {
         // Project writes are brokered by Rust. The worker gets read access to
         // its shipped runtime and no filesystem write permission.
         command
@@ -220,7 +222,7 @@ async fn command_from_directory(
     command.arg(entry);
     // Only the Windows test binary can select the fixed, separately prepared comparison artifact.
     #[cfg(all(test, windows))]
-    if !matches!(tools, AgentTools::Project(_))
+    if scope.is_none()
         && std::env::var_os("TOOLS_DESKTOP_TEST_PYTHON_BASELINE").as_deref()
             == Some(std::ffi::OsStr::new("1"))
     {
@@ -231,10 +233,10 @@ async fn command_from_directory(
     }
     // SDK and Node options inherited from the shell could enable tracing or preload arbitrary JS.
     command.env_clear();
-    if let AgentTools::Project(project) = tools {
-        command.current_dir(project.directory());
+    if let Some((project, temp)) = scope {
+        command.current_dir(project);
         for key in ["TEMP", "TMP", "TMPDIR"] {
-            command.env(key, project.temp_directory());
+            command.env(key, temp);
         }
     }
     for key in [
@@ -268,12 +270,115 @@ async fn command_from_directory(
     Ok(command)
 }
 
+pub(crate) struct RuntimeWorker {
+    child: tokio::process::Child,
+    #[cfg(windows)]
+    _job: crate::infrastructure::process_job::ProcessJob,
+}
+
+impl RuntimeWorker {
+    pub(super) async fn spawn(
+        scope: Option<(&std::path::Path, &std::path::Path)>,
+        warm: bool,
+        slots: Arc<Semaphore>,
+    ) -> AppResult<Self> {
+        let mut command = runtime_command(scope).await?;
+        if warm {
+            command.arg("--prewarm-project");
+        }
+        #[cfg(windows)]
+        let permit = if warm {
+            slots.try_acquire_owned().ok()
+        } else {
+            slots.acquire_owned().await.ok()
+        }
+        .ok_or_else(|| AppErrorDto::new("ai.agent_busy", "Agent 运行资源暂不可用").retryable())?;
+        #[cfg(not(windows))]
+        let _ = slots;
+        let child = command.spawn().app_error(
+            "ai.agent_runtime_missing",
+            "Agent 运行时启动失败，请重新准备桌面开发环境或修复安装",
+        )?;
+        #[cfg(windows)]
+        let mut child = child;
+        #[cfg(windows)]
+        let job = {
+            let pid = child.id();
+            let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                crate::infrastructure::process_job::ProcessJob::attach_with_budget(
+                    pid,
+                    Some(512 * 1024 * 1024),
+                )
+            })
+            .await;
+            match result {
+                Ok(Ok(job)) => job,
+                _ => {
+                    let _ = child.kill().await;
+                    return Err(AppErrorDto::new(
+                        "ai.agent_runtime_failed",
+                        "无法限制 Agent 进程资源",
+                    ));
+                }
+            }
+        };
+        tracing::info!(target: "ai_agent::diagnostics", pid = child.id(), warm, "Agent runtime spawned");
+        Ok(Self {
+            child,
+            #[cfg(windows)]
+            _job: job,
+        })
+    }
+
+    pub(super) async fn prepare(
+        &mut self,
+        assembly: &super::project_startup::ProjectAssembly,
+    ) -> bool {
+        let Some(input) = self.child.stdin.as_mut() else {
+            return false;
+        };
+        let mut setup = serde_json::json!({
+            "context": assembly.prompt, "timezone": assembly.timezone, "mcpTools": assembly.tools,
+        })
+        .to_string();
+        setup.push('\n');
+        if input.write_all(setup.as_bytes()).await.is_err() {
+            return false;
+        }
+        const ACK: &[u8] = b"{\"prepared\":true}\n";
+        let mut bytes = [0; ACK.len()];
+        let Some(stdout) = self.child.stdout.as_mut() else {
+            return false;
+        };
+        stdout.read_exact(&mut bytes).await.is_ok() && bytes == ACK
+    }
+
+    pub(super) fn live(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    pub(super) async fn stop(&mut self) -> AppResult<()> {
+        let _ = self.child.start_kill();
+        tokio::time::timeout(Duration::from_secs(2), self.child.wait())
+            .await
+            .map_err(|_| AppErrorDto::new("ai.agent_cleanup_timeout", "Agent 运行时退出超时"))?
+            .app_error("ai.agent_cleanup_failed", "Agent 运行时回收失败")?;
+        Ok(())
+    }
+}
+
+pub(crate) struct RuntimeLaunch<'a> {
+    pub blocking_slots: Arc<Semaphore>,
+    pub tools: AgentTools<'a>,
+    pub prepared: Option<RuntimeWorker>,
+}
+
 pub(crate) async fn stream<F, E>(
     mut configuration: Zeroizing<String>,
     cancellation: &CancellationToken,
     mut control: watch::Receiver<bool>,
-    blocking_slots: Arc<Semaphore>,
-    tools: AgentTools<'_>,
+    launch: RuntimeLaunch<'_>,
     mut on_delta: F,
     mut on_event: E,
 ) -> AppResult<(String, AiStreamUsage)>
@@ -281,39 +386,31 @@ where
     F: FnMut(&str) -> AppResult<()> + Send,
     E: FnMut(AgentEvent) -> AppResult<()> + Send,
 {
+    let RuntimeLaunch {
+        blocking_slots,
+        tools,
+        prepared,
+    } = launch;
     let started = std::time::Instant::now();
     tracing::info!(target: "ai_agent::diagnostics", "Agent runtime starting");
     if cancellation.is_cancelled() {
+        if let Some(mut worker) = prepared {
+            worker.stop().await?;
+        }
         return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
     }
-    #[cfg(windows)]
-    let permit = tokio::select! {
-        biased;
-        _ = cancellation.cancelled() => return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
-        permit = blocking_slots.clone().acquire_owned() => permit.map_err(|_| AppErrorDto::new("ai.cancelled", "应用正在退出"))?,
+    let mut worker = match prepared {
+        Some(worker) => worker,
+        None => {
+            let scope = match &tools {
+                AgentTools::Project(run) => Some((run.directory(), run.temp_directory())),
+                AgentTools::External(_) => None,
+            };
+            RuntimeWorker::spawn(scope, false, blocking_slots.clone()).await?
+        }
     };
-    let mut command = runtime_command(&tools).await?;
-    let mut child = command.spawn().app_error(
-        "ai.agent_runtime_missing",
-        "Agent 运行时启动失败，请重新准备桌面开发环境或修复安装",
-    )?;
-    tracing::info!(target: "ai_agent::diagnostics", pid = child.id(),
-        "Agent runtime spawned");
+    let child = &mut worker.child;
     let work = async {
-        #[cfg(windows)]
-        let _job = {
-            let pid = child.id();
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                crate::infrastructure::process_job::ProcessJob::attach_with_budget(
-                    pid,
-                    Some(512 * 1024 * 1024),
-                )
-            })
-            .await
-            .map_err(|_| AppErrorDto::new("ai.agent_runtime_failed", "Agent 进程作业配置失败"))?
-            .map_err(|_| AppErrorDto::new("ai.agent_runtime_failed", "无法限制 Agent 进程资源"))?
-        };
         let mut input = child
             .stdin
             .take()
@@ -510,17 +607,7 @@ where
         error_code = result.as_ref().err().map(|error| error.code.as_str()),
         request_id = result.as_ref().err().map(|error| error.request_id.as_str()),
         "Agent runtime execution finished");
-    // The caller only settles the task after the sole child owner has reaped it.
-    let cleanup = async {
-        let _ = child.start_kill();
-        child.wait().await
-    };
-    let exit_status = tokio::time::timeout(Duration::from_secs(2), cleanup)
-        .await
-        .map_err(|_| AppErrorDto::new("ai.agent_cleanup_timeout", "Agent 运行时退出超时"))?
-        .app_error("ai.agent_cleanup_failed", "Agent 运行时回收失败")?;
-    tracing::info!(target: "ai_agent::diagnostics", exit_code = exit_status.code(),
-        elapsed_ms = started.elapsed().as_millis() as u64, "Agent runtime reaped");
+    worker.stop().await?;
     result
 }
 
@@ -584,12 +671,9 @@ mod runtime_path_tests {
     #[tokio::test]
     async fn missing_agent_resources_report_repairable_installation_error() {
         let directory = tempfile::tempdir().expect("isolated directory");
-        let error = super::command_from_directory(
-            directory.path().to_owned(),
-            &super::AgentTools::External(None),
-        )
-        .await
-        .expect_err("missing runtime");
+        let error = super::command_from_directory(directory.path().to_owned(), None)
+            .await
+            .expect_err("missing runtime");
         assert_eq!(error.code, "ai.agent_runtime_missing");
         assert!(error.message.contains("修复安装"));
     }

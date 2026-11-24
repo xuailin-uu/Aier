@@ -18,13 +18,13 @@ export function currentDatetime(timezone = "Asia/Shanghai", now = new Date()) {
   }
 }
 
-export function registerTools(config: Configuration, control: RunControl) {
+export function registerTools(definitions: Configuration["mcpTools"], timezoneDefault: string | null, control: RunControl) {
   const clock = tool(({ timezone }) => JSON.stringify(currentDatetime(timezone)), {
     name: "current_datetime", description: "Query the current date and time in an IANA timezone. Use for current time/date questions.",
-    schema: z.strictObject({ timezone: z.string().max(64).default("Asia/Shanghai") }),
+    schema: z.strictObject({ timezone: z.string().max(64).default(timezoneDefault ?? "Asia/Shanghai") }),
   });
   const names = new Set<string>([clock.name]);
-  const remote = config.mcpTools.map(def => {
+  const remote = definitions.map(def => {
     if (names.has(def.name)) throw new AgentFailure("ai.agent_protocol_error");
     names.add(def.name);
     return tool(async (args, context) => {

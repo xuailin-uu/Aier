@@ -122,6 +122,8 @@ fn main() {
         "delete_ai_model",
         "reorder_ai_models",
         "list_ai_chat_groups",
+        "prepare_ai_chat_project",
+        "release_ai_chat_project",
         "pick_ai_project_parent",
         "create_ai_chat_group",
         "rename_ai_chat_group",

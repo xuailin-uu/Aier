@@ -7,6 +7,23 @@ use tauri::State;
 use tauri::ipc::Channel;
 #[tauri::command]
 #[specta::specta]
+pub async fn prepare_ai_chat_project(
+    state: State<'_, AppState>,
+    request: PrepareAiProjectRequest,
+) -> AppResult<AiProjectEntry> {
+    state.ai_chat.prepare_project(request).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn release_ai_chat_project(
+    state: State<'_, AppState>,
+    view_id: String,
+) -> AppResult<EmptyResponse> {
+    state.ai_chat.release_project(&view_id).await;
+    Ok(EmptyResponse { ok: true })
+}
+#[tauri::command]
+#[specta::specta]
 pub async fn pick_ai_project_parent<R: tauri::Runtime>(
     window: tauri::Window<R>,
     state: State<'_, AppState>,

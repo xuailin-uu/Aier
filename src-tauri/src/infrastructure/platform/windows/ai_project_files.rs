@@ -43,3 +43,15 @@ pub(crate) fn open_marker(path: &Path) -> io::Result<File> {
     }
     Ok(file)
 }
+
+pub(crate) fn single_link(file: &File) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file owns the live handle and the API writes only into info.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info)? };
+    Ok(info.nNumberOfLinks == 1)
+}

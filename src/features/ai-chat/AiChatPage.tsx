@@ -38,13 +38,14 @@ import {
   type KeyboardEvent,
   type ReactNode,
   useCallback,
+  useEffectEvent,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 
@@ -95,6 +96,7 @@ import {
   Shimmer,
   type AttachmentData,
 } from "../../components/ai-elements";
+import { ProjectEntry } from "./project-entry";
 import { AiChatSidebar } from "./AiChatSidebar";
 import { ReplyContextMenu } from "./ReplyContextMenu";
 import { appendReplySelection } from "./message-context-actions";
@@ -456,6 +458,9 @@ function isCancellationError(error: unknown): boolean {
 export function AiChatPage() {
   const statusTarget = useStatusBarTargets("/ai/chat")?.left ?? null;
   const queryClient = useQueryClient();
+  const { pathname } = useLocation();
+  const [projectEntry] = useState(() => new ProjectEntry());
+  const projectIntent = useRef(0);
   const [groups, setGroups] = useState<AiChatGroup[]>([]);
   const [sessions, setSessions] = useState<AiChatConversation[]>([]);
   const [switchingMode, setSwitchingMode] = useState(false);
@@ -544,7 +549,7 @@ export function AiChatPage() {
   const streamRenderFrameRef = useRef<number | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
-  const creatingSessionRef = useRef(false);
+  const creatingSessionRef = useRef<{ groupId: string | null; finished: Promise<void> } | null>(null);
   const discardedDraftsRef = useRef<Set<string>>(new Set());
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sidebarCollapsed = useAiChatSidebarStore((state) => state.collapsed);
@@ -574,6 +579,27 @@ export function AiChatPage() {
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
   const agentMode = selected?.agentMode ?? false;
   const projectConversation = Boolean(selected?.groupId);
+  const activeProject = pathname === "/ai/chat" && workspaceView === "conversation"
+    ? groups.find(group => group.id === selected?.groupId && group.projectDirectory)?.id
+    : undefined;
+  useEffect(() => {
+    if (activeProject) {
+      void projectEntry.enter(activeProject, selectedIdRef.current).catch(() => undefined);
+    } else {
+      projectEntry.leave();
+    }
+  }, [activeProject, projectEntry]);
+  useEffect(() => {
+    if (pathname !== "/ai/chat" || workspaceView !== "conversation") {
+      projectIntent.current++;
+      projectEntry.leave();
+    }
+  }, [pathname, workspaceView, projectEntry]);
+  useEffect(() => () => {
+    projectIntent.current++;
+    projectEntry.leave();
+  }, [projectEntry]);
+
   const messagesQuery = useInfiniteQuery({
     queryKey: messageQueryKey(selectedId ?? "none"),
     enabled: Boolean(selectedId),
@@ -1154,6 +1180,9 @@ export function AiChatPage() {
               nextSessions,
               useAiChatSidebarStore.getState().lastActiveConversationId,
             );
+        const restoredProjectId = nextSessions.find(session => session.id === restored)?.groupId;
+        const project = nextGroups.find(group => group.id === restoredProjectId && group.projectDirectory);
+        if (!current && project && restoreProjectOnLoad(project, restored)) return;
         selectedIdRef.current = restored;
         setSelectedId(restored);
         setLastActiveConversationId(restored);
@@ -1223,11 +1252,19 @@ export function AiChatPage() {
   const createSession = useCallback(async (
     groupId: string | null,
     nextAgentMode = agentMode,
+    projectOpenIntent?: number,
   ): Promise<AiChatConversation | null> => {
-    if (creatingSessionRef.current) return null;
-    creatingSessionRef.current = true;
+    const pending = creatingSessionRef.current;
+    if (pending && pending.groupId === groupId && projectOpenIntent === undefined) return null;
+    const intent = projectOpenIntent ?? ++projectIntent.current;
+    if (pending) {
+      await pending.finished;
+      if (intent !== projectIntent.current) return null;
+    }
+    let finishCreation!: () => void;
+    const finished = new Promise<void>(resolve => { finishCreation = resolve; });
+    creatingSessionRef.current = { groupId, finished };
     setCreatingSession(true);
-    clearDraftAttachments(true);
     setNotice(null);
     try {
       const created = await commandData(
@@ -1242,23 +1279,30 @@ export function AiChatPage() {
       const session = created;
       queryClient.setQueryData<MessagePages>(messageQueryKey(session.id), emptyMessagePages());
       setSessions((current) => [session, ...current]);
+      if (projectIntent.current !== intent) return null;
+      clearDraftAttachments(true);
       selectedIdRef.current = session.id;
       setSelectedId(session.id);
-      setLastActiveConversationId(session.id);
+      setLastActiveConversationId(session.id, session.groupId);
       setInput("");
       return session;
     } catch (error) {
-      setNotice(errorMessage(error));
+      if (intent === projectIntent.current) setNotice(errorMessage(error));
       return null;
     } finally {
-      creatingSessionRef.current = false;
+      finishCreation();
+      creatingSessionRef.current = null;
       setCreatingSession(false);
     }
   }, [agentMode, chatModels, clearDraftAttachments, queryClient, setLastActiveConversationId]);
 
-  const selectSession = (conversation: AiChatConversation) => {
+  const selectSession = (conversation: AiChatConversation, knownProject?: AiChatGroup) => {
+    projectIntent.current++;
+    const targetProject = knownProject ?? groups.find(group => group.id === conversation.groupId && group.projectDirectory);
+    if (targetProject) void projectEntry.enter(targetProject.id, conversation.id).catch(() => undefined);
+    else projectEntry.leave();
     const conversationId = conversation.id;
-    if (conversationId === selectedId) return;
+    if (conversationId === selectedIdRef.current) return;
     clearDraftAttachments(true);
     setSessions((current) =>
       current.some((session) => session.id === conversationId)
@@ -1273,14 +1317,36 @@ export function AiChatPage() {
     }
     selectedIdRef.current = conversationId;
     setSelectedId(conversationId);
-    setLastActiveConversationId(conversationId);
+    setLastActiveConversationId(conversationId, conversation.groupId);
     setNotice(null);
   };
+
+  const openProject = async (project: AiChatGroup, preferred = useAiChatSidebarStore.getState().lastProjectConversations[project.id] ?? null) => {
+    if (!project.projectDirectory) return;
+    const intent = ++projectIntent.current;
+    try {
+      const entry = await projectEntry.enter(project.id, preferred, true);
+      if (!entry || intent !== projectIntent.current) return;
+      setWorkspaceView("conversation");
+      if (entry.resume) selectSession(entry.resume, project);
+      else await createSession(project.id, agentMode, intent);
+    } catch (error) {
+      if (intent === projectIntent.current) setNotice(errorMessage(error));
+    }
+  };
+  const restoreProjectOnLoad = useEffectEvent((project: AiChatGroup, preferred: string | null) => {
+    if (pathname !== "/ai/chat" || workspaceView !== "conversation") return false;
+    void openProject(project, preferred);
+    return true;
+  });
 
   const switchMode = async (nextAgentMode: boolean) => {
     if (!selected || agentMode === nextAgentMode || switchingModeRef.current || isGenerating || translating) return;
     const conversationId = selected.id;
     switchingModeRef.current = true;
+    if (nextAgentMode && activeProject) {
+      void projectEntry.enter(activeProject, conversationId, true).catch(() => undefined);
+    }
     setSwitchingMode(true);
     try {
       const updated = await commandData(commands.setAiChatConversationMode({
@@ -2663,6 +2729,7 @@ export function AiChatPage() {
         onDeleteConversation={deleteSession}
         onSetConversationPinned={setPinned}
         onMoveConversation={moveSession}
+        onOpenProject={(project) => void openProject(project)}
         onCreateGroup={createGroup}
         onRenameGroup={renameGroup}
         onDeleteGroup={deleteGroup}

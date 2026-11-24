@@ -17,6 +17,7 @@ const failureTitles: Readonly<Record<string, string>> = {
   "ai.project_parent_required": "项目尚未设置本地目录",
   "ai.project_directory_invalid": "项目目录不可用",
   "ai.project_external_tool": "工具超出项目权限",
+  "ai.project_config_invalid": "项目启动配置无效",
   "ai.project_io_failed": "项目文件操作失败",
   "ai.agent_runtime_missing": "Agent 运行时未安装",
   "ai.agent_runtime_failed": "Agent 运行时异常",

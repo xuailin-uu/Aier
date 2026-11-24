@@ -1,4 +1,4 @@
-import { AgentFailure, configuration, diagnostic, errorCode, FRAME_LIMIT, FrameReader, RunControl } from "./protocol.js";
+import { AgentFailure, configuration, diagnostic, errorCode, projectPreparation, FRAME_LIMIT, FrameReader, RunControl } from "./protocol.js";
 
 let written = 0;
 let disconnected = false;
@@ -11,16 +11,26 @@ async function emit(frame: Record<string, unknown>) {
 
 const control = new RunControl(emit);
 const reader = new FrameReader();
+const preparation = process.argv.includes("--prewarm-project") ? Promise.withResolvers<unknown>() : null;
+let awaitingPreparation = Boolean(preparation);
+void preparation?.promise.catch(() => undefined);
 const initial = Promise.withResolvers<unknown>();
+void initial.promise.catch(() => undefined);
 let received = false;
 function stop(error: unknown) {
   control.stop(error);
+  preparation?.reject(error);
   initial.reject(error);
 }
 process.stdin.on("data", (chunk: Buffer) => {
   try {
     reader.feed(chunk, raw => {
       if (control.abort.signal.aborted) return;
+      if (awaitingPreparation && preparation) {
+        awaitingPreparation = false;
+        preparation.resolve(raw);
+        return;
+      }
       if (received) control.receive(raw);
       else { received = true; initial.resolve(raw); }
     });
@@ -37,6 +47,13 @@ process.stdin.once("error", disconnect);
 process.stdout.once("error", disconnect);
 const timer = setTimeout(() => stop(new AgentFailure("ai.agent_timeout")), 600_000);
 try {
+  // Only the project standby loads the SDK before receiving a turn or credentials.
+  // Reuse the same module instance once Rust assigns this child to the first send.
+  const preloaded = preparation ? await import("./agent.js") : undefined;
+  const assembled = preloaded && preparation
+    ? preloaded.assemble(projectPreparation.parse(await preparation.promise), control)
+    : undefined;
+  if (assembled) await emit({ prepared: true });
   const value = configuration.safeParse(await initial.promise);
   if (!value.success) {
     const toolIssue = value.error.issues.find(issue => issue.path[0] === "mcpTools");
@@ -44,9 +61,13 @@ try {
     throw new AgentFailure(toolIssue ? "ai.agent_protocol_error" : "ai.agent_invalid_request");
   }
   control.abort.signal.throwIfAborted();
-  const { run } = await import("./agent.js");
+  if (assembled) timer.refresh(); // A standby interval is outside the assigned turn budget.
+  if (value.data.project) {
+    for (const key of ["TEMP", "TMP", "TMPDIR"]) process.env[key] = value.data.project.tempDirectory;
+  }
+  const { run } = preloaded ?? await import("./agent.js");
   await diagnostic(emit, "runtime", "started");
-  await run(value.data, control);
+  await run(value.data, control, assembled);
 } catch (caught) {
   const error = control.abort.signal.aborted ? control.abort.signal.reason : caught;
   if (!disconnected) {

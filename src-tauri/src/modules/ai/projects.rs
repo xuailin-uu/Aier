@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::project_startup::ProjectAssembly;
 use serde::Deserialize;
 use tokio::sync::Semaphore;
 
@@ -152,27 +153,79 @@ impl Directory {
         Err(invalid_directory())
     }
 
-    fn verify_owner(&self, id: &str) -> AppResult<()> {
+    fn open_input(&self, name: &str) -> std::io::Result<File> {
         #[cfg(target_os = "linux")]
-        let marker = {
+        {
             use rustix::fs::{Mode, OFlags, openat};
-            File::from(
-                openat(
-                    &self.handle,
-                    MARKER,
-                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )
-                .map_err(|_| invalid_directory())?,
+            Ok(File::from(openat(
+                &self.handle,
+                name,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?))
+        }
+        #[cfg(windows)]
+        {
+            crate::infrastructure::platform::windows::ai_project_files::open_marker(
+                &self.base().join(name),
+            )
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            File::open(self.base().join(name))
+        }
+    }
+
+    fn read_input(&self, name: &str, limit: u64) -> AppResult<Option<String>> {
+        let invalid = || {
+            AppErrorDto::new(
+                "ai.project_config_invalid",
+                "项目配置或规则文件不可读取、格式无效或超出大小限制",
             )
         };
+        let file = match self.open_input(name) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(invalid()),
+        };
+        let meta = file.metadata().map_err(|_| invalid())?;
+        if !meta.is_file() || meta.len() > limit {
+            return Err(invalid());
+        }
+        #[cfg(target_os = "linux")]
+        if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+            return Err(invalid());
+        }
         #[cfg(windows)]
-        let marker = crate::infrastructure::platform::windows::ai_project_files::open_marker(
-            &self.base().join(MARKER),
+        if !crate::infrastructure::platform::windows::ai_project_files::single_link(&file)
+            .map_err(|_| invalid())?
+        {
+            return Err(invalid());
+        }
+        let mut text = String::new();
+        file.take(limit + 1)
+            .read_to_string(&mut text)
+            .map_err(|_| invalid())?;
+        if text.len() as u64 > limit {
+            return Err(invalid());
+        }
+        Ok(Some(text))
+    }
+
+    fn assembly(&self, prior: Option<&Arc<ProjectAssembly>>) -> AppResult<Arc<ProjectAssembly>> {
+        ProjectAssembly::prepare(
+            self.path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(invalid_directory)?,
+            self.read_input("config.toml", 8192)?,
+            self.read_input("AGENTS.md", 8192)?,
+            prior,
         )
-        .map_err(|_| invalid_directory())?;
-        #[cfg(not(any(windows, target_os = "linux")))]
-        let marker = File::open(self.base().join(MARKER)).map_err(|_| invalid_directory())?;
+    }
+
+    fn verify_owner(&self, id: &str) -> AppResult<()> {
+        let marker = self.open_input(MARKER).map_err(|_| invalid_directory())?;
         let meta = marker.metadata().map_err(|_| invalid_directory())?;
         if !meta.is_file() || meta.len() != id.len() as u64 {
             return Err(invalid_directory());
@@ -275,6 +328,7 @@ impl NewProject {
 }
 
 pub(crate) struct ProjectRun {
+    pub(super) assembly: Arc<ProjectAssembly>,
     // Drop the scratch handle before TempDir cleans up, while root is still held.
     scratch: Directory,
     temp: tempfile::TempDir,
@@ -283,9 +337,25 @@ pub(crate) struct ProjectRun {
 }
 
 impl ProjectRun {
+    pub(super) fn prepare(path: &Path, id: &str) -> AppResult<Arc<ProjectAssembly>> {
+        let directory = Directory::open(path)?;
+        directory.verify_owner(id)?;
+        directory.assembly(None)
+    }
+
+    #[cfg(test)]
     pub fn open(path: &Path, id: &str) -> AppResult<Self> {
+        Self::open_prepared(path, id, None)
+    }
+
+    pub(super) fn open_prepared(
+        path: &Path,
+        id: &str,
+        prior: Option<&Arc<ProjectAssembly>>,
+    ) -> AppResult<Self> {
         let root = Directory::open(path)?;
         root.verify_owner(id)?;
+        let assembly = root.assembly(prior)?;
         let temp = tempfile::Builder::new()
             .prefix(".agent-")
             .tempdir_in(root.base())
@@ -296,6 +366,7 @@ impl ProjectRun {
                 .join(temp.path().file_name().ok_or_else(invalid_directory)?),
         )?;
         Ok(Self {
+            assembly,
             root,
             scratch,
             temp,
@@ -366,7 +437,7 @@ impl ProjectRun {
             #[serde(default)]
             temporary: bool,
         }
-        if tool != WRITE_TOOL {
+        if tool != WRITE_TOOL || self.assembly.tools.is_empty() {
             return Err(AppErrorDto::new(
                 "ai.agent_tool_not_allowed",
                 "该工具未获项目授权",
@@ -375,6 +446,15 @@ impl ProjectRun {
         let input: Input = serde_json::from_value(arguments)
             .map_err(|_| AppErrorDto::new("ai.agent_tool_arguments_invalid", "项目文件参数无效"))?;
         validate_leaf(&input.name)?;
+        if ["config.toml", "AGENTS.md"]
+            .iter()
+            .any(|reserved| input.name.eq_ignore_ascii_case(reserved))
+        {
+            return Err(AppErrorDto::new(
+                "ai.project_invalid_name",
+                "启动配置和项目规则由用户管理",
+            ));
+        }
         if input.content.len() > 16 * 1024 {
             return Err(AppErrorDto::new(
                 "ai.agent_tool_arguments_invalid",
@@ -423,6 +503,28 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn project_preflight_rechecks_changed_policy_and_rejects_linked_config() {
+        let parent = tempfile::tempdir().unwrap();
+        let project = NewProject::create(parent.path(), "work".into(), "id").unwrap();
+        let root_path = project.path().to_owned();
+        drop(project);
+        let path = root_path.as_path();
+        let cached = ProjectRun::prepare(path, "id").unwrap();
+        assert_eq!(fs::read_dir(path).unwrap().count(), 1);
+        let config = path.join("config.toml");
+        fs::write(&config, "version=1\n[policy]\nallow_file_creation=false").unwrap();
+        let run = ProjectRun::open_prepared(path, "id", Some(&cached)).unwrap();
+        assert!(run.assembly.tools.is_empty());
+        assert!(
+            run.write(WRITE_TOOL, json!({"name":"forbidden.txt","content":"x"}))
+                .is_err()
+        );
+        drop(run);
+        fs::hard_link(&config, parent.path().join("linked.toml")).unwrap();
+        assert!(ProjectRun::prepare(path, "id").is_err());
+    }
+
+    #[test]
     fn project_creation_is_exclusive_and_confined() {
         let parent = tempfile::tempdir().unwrap();
         for invalid in [
@@ -446,7 +548,15 @@ mod tests {
         assert!(NewProject::create(project.path(), "nested".into(), "b").is_err());
         assert!(ProjectRun::open(project.path(), "other").is_err());
         let run = ProjectRun::open(project.path(), "a").unwrap();
-        for invalid in ["../escape", "x/y", "d:\\other", ".toolbox-project", "NUL"] {
+        for invalid in [
+            "../escape",
+            "x/y",
+            "d:\\other",
+            ".toolbox-project",
+            "NUL",
+            "CONFIG.toml",
+            "agents.MD",
+        ] {
             assert!(
                 run.write(WRITE_TOOL, json!({"name":invalid,"content":"x"}))
                     .is_err()

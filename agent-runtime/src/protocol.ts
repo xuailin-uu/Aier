@@ -9,7 +9,16 @@ const contentBlock = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: z.string() }),
   z.object({ type: z.literal("image_url"), image_url: z.object({ url: z.string() }) }),
 ]);
+const mcpTools = z.array(z.strictObject({
+    name: z.string().regex(/^mcp__[A-Za-z0-9_-]{1,59}$/),
+    description: z.string(),
+    inputSchema: z.record(z.string(), z.unknown()),
+  })).max(31).default([]);
+const projectContext = z.strictObject({ context: z.string().max(17000), timezone: z.string().max(64).nullable() });
+export const projectPreparation = projectContext.extend({ mcpTools });
+export type ProjectPreparation = z.infer<typeof projectPreparation>;
 export const configuration = z.strictObject({
+  project: projectContext.extend({ tempDirectory: z.string().min(1).max(32768) }).nullish(),
   model: z.string().min(1), baseUrl: z.url(), apiKey: z.string(),
   format: z.enum(["chatCompletions", "responses", "anthropicMessages"]),
   parameters: z.record(z.string(), z.unknown()),
@@ -18,11 +27,7 @@ export const configuration = z.strictObject({
     role: z.enum(["user", "assistant", "system"]),
     content: z.union([z.string(), z.array(contentBlock)]),
   })).min(1),
-  mcpTools: z.array(z.strictObject({
-    name: z.string().regex(/^mcp__[A-Za-z0-9_-]{1,59}$/),
-    description: z.string(),
-    inputSchema: z.record(z.string(), z.unknown()),
-  })).max(31).default([]),
+  mcpTools,
 });
 export type Configuration = z.infer<typeof configuration>;
 export type Emit = (frame: Record<string, unknown>) => Promise<void>;
