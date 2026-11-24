@@ -4,9 +4,24 @@ let written = 0;
 let disconnected = false;
 async function emit(frame: Record<string, unknown>) {
   const payload = JSON.stringify(frame) + "\n";
-  written += Buffer.byteLength(payload);
-  if (written > FRAME_LIMIT) throw new AgentFailure("ai.response_too_large");
-  await new Promise<void>((resolve, reject) => process.stdout.write(payload, err => err ? reject(err) : resolve()));
+  const size = Buffer.byteLength(payload);
+  const write = (line: string) => new Promise<void>((resolve, reject) => process.stdout.write(line, err => err ? reject(err) : resolve()));
+  if (frame.type === "modelTrace" && size >= FRAME_LIMIT) {
+    // Large wire requests still use the existing private-pipe frame limit.
+    let part = 0;
+    for (let offset = 0; offset < payload.length; part++) {
+      let end = Math.min(offset + 2 * 1024 * 1024, payload.length);
+      if (end < payload.length && /[\uD800-\uDBFF]/.test(payload[end - 1]!)) end--;
+      await write(JSON.stringify({ type: "modelTracePart", part, last: end === payload.length, text: payload.slice(offset, end) }) + "\n");
+      offset = end;
+    }
+    return;
+  }
+  if (frame.type !== "modelTrace") {
+    written += size;
+    if (written > FRAME_LIMIT) throw new AgentFailure("ai.response_too_large");
+  }
+  await write(payload);
 }
 
 const control = new RunControl(emit);

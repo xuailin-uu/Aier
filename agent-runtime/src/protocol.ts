@@ -22,6 +22,7 @@ export const configuration = z.strictObject({
   model: z.string().min(1), baseUrl: z.url(), apiKey: z.string(),
   format: z.enum(["chatCompletions", "responses", "anthropicMessages"]),
   parameters: z.record(z.string(), z.unknown()),
+  traceContents: z.boolean().optional(),
   contextLimit: z.int().positive(),
   messages: z.array(z.object({
     role: z.enum(["user", "assistant", "system"]),

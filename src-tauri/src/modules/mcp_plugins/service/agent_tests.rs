@@ -468,7 +468,7 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
         },
         |_| Ok(()),
         |event| {
-            if let crate::modules::ai::agent::AgentEvent::Tool { call } = event {
+            if let crate::modules::ai::agent::AgentEvent::Tool { call, .. } = event {
                 calls.push(call);
             }
             Ok(())

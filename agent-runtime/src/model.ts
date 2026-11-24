@@ -9,8 +9,11 @@ export class ModelStream extends BaseCallbackHandler {
   textBytes = 0;
   step = 0;
   private lastTextStep = 0;
-  constructor(private readonly control: RunControl) {
+  constructor(private readonly control: RunControl, readonly traceContents = false) {
     super({ _awaitHandler: true, raiseError: true });
+  }
+  async trace(field: "inputs" | "outputs", content: unknown) {
+    if (this.traceContents) await this.control.emit({ type: "modelTrace", step: this.step, field, content });
   }
   async handleLLMNewToken(token: string, _idx: NewTokenIndices, _run: string,
     _parent?: string, _tags?: string[], fields?: HandleLLMNewTokenCallbackFields) {
@@ -46,11 +49,16 @@ export function createModel(config: Configuration, stream: ModelStream) {
   const common = { model: config.model, apiKey: config.apiKey, streaming: true, streamUsage: true,
     maxRetries: 0, maxConcurrency: 1, maxTokens: output, callbacks: [stream] };
   const baseURL = config.baseUrl.replace(/\/+$/, "");
-  const transport: typeof fetch = (input, init) => {
+  const transport: typeof fetch = async (input, init) => {
     let url = input instanceof Request ? input.url : String(input);
     if (config.format === "anthropicMessages") {
       const suffix = new URL(url).pathname.endsWith("/messages/count_tokens") ? "/messages/count_tokens" : "/messages";
       url = baseURL + suffix;
+    }
+    if (stream.traceContents && !new URL(url).pathname.endsWith("/count_tokens")) {
+      // Only the JSON request body crosses the trace boundary. Headers and client configuration stay in the SDK.
+      const body = typeof init?.body === "string" ? init.body : input instanceof Request ? await input.clone().text() : undefined;
+      if (body) await stream.trace("inputs", JSON.parse(body));
     }
     return fetch(url, { ...init, redirect: "error" });
   };

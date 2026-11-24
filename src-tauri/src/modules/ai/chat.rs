@@ -2107,6 +2107,7 @@ impl AiChatService {
                     .start(
                         &reservation.task.registration.id,
                         &conversation.id,
+                        &request.content,
                         self.inner.blocking_slots.clone(),
                     )
                     .await;
@@ -2207,7 +2208,7 @@ impl AiChatService {
         .await;
         let (model, attachments, agent_mode, project) = preflight.inspect_err(|error| {
             if let Some(trace) = &trace {
-                trace.finish("failed", Some(&error.code));
+                trace.finish("failed", Some(&error.code), "");
             }
         })?;
         if let Some(trace) = &trace {
@@ -2227,6 +2228,9 @@ impl AiChatService {
             }
         })
         .await?;
+        if let Some(trace) = &trace {
+            trace.user_message(&user);
+        }
         let web_search_query = request
             .web_search_enabled
             .then(|| user.content.trim().to_string());
@@ -3060,7 +3064,7 @@ impl AiChatService {
 
     async fn finish_failed_generation(&self, active: &ActiveChatTask, error: AppErrorDto) {
         if let Some(trace) = &active.trace {
-            trace.finish("failed", Some(&error.code));
+            trace.finish("failed", Some(&error.code), &active.text.lock());
         }
         if active.agent_mode {
             tracing::warn!(target: "ai_agent::diagnostics",
@@ -3105,8 +3109,10 @@ impl AiChatService {
     fn finish_task(&self, active: &ActiveChatTask, status: AiChatTaskStatus) {
         if let Some(trace) = &active.trace {
             match status {
-                AiChatTaskStatus::Completed => trace.finish("completed", None),
-                AiChatTaskStatus::Cancelled => trace.finish("cancelled", Some("ai.cancelled")),
+                AiChatTaskStatus::Completed => trace.finish("completed", None, &active.text.lock()),
+                AiChatTaskStatus::Cancelled => {
+                    trace.finish("cancelled", Some("ai.cancelled"), &active.text.lock())
+                }
                 _ => {}
             }
         }
@@ -3465,6 +3471,7 @@ impl AiChatService {
             let result = ai
                 .stream_agent(
                     super::service::AgentInvocation {
+                        trace_contents: active.trace.is_some(),
                         project: project.clone(),
                         worker: &mut ticket.worker,
                         model_id,
@@ -3486,6 +3493,9 @@ impl AiChatService {
                                 "ai.response_too_large",
                                 "模型回复超过 2MB 上限",
                             ));
+                        }
+                        if let Some(trace) = &delta_active.trace {
+                            trace.model_delta(delta);
                         }
                         text.push_str(delta);
                         delta_active.text_updates.notify_one();
@@ -3542,7 +3552,19 @@ impl AiChatService {
                                     );
                                 }
                             }
-                            super::agent::AgentEvent::Tool { call } => {
+                            super::agent::AgentEvent::ModelTrace {
+                                step,
+                                field,
+                                content,
+                            } => {
+                                if let Some(trace) = &event_active.trace {
+                                    trace.content("llm", step, field, content);
+                                }
+                            }
+                            super::agent::AgentEvent::Tool { call, step } => {
+                                if let (Some(trace), Some(step)) = (&event_active.trace, step) {
+                                    trace.tool_content(step, &call);
+                                }
                                 let current_text_offset =
                                     event_active.text.lock().encode_utf16().count();
                                 let mut calls = event_active.tool_calls.lock();

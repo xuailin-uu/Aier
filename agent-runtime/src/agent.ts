@@ -25,7 +25,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
   const inputs = { context: config.project?.context ?? "", timezone: config.project?.timezone ?? null, mcpTools: config.mcpTools };
   const { tools, allowed, systemPrompt } = prepared && isDeepStrictEqual(prepared.inputs, inputs)
     ? prepared : assemble(inputs, control);
-  const stream = new ModelStream(control);
+  const stream = new ModelStream(control, config.traceContents);
   const { model, output } = createModel(config, stream);
   registerHarnessProfile(config.format === "anthropicMessages" ? "anthropic" : "openai", {
     generalPurposeSubagent: { enabled: false }, excludedMiddleware: ["SummarizationMiddleware"],
@@ -48,6 +48,13 @@ export async function run(config: Configuration, control: RunControl, prepared?:
       try {
         const response = await handler({ ...request, tools, messages: fitMessages(request.messages, config.contextLimit - output - 1024),
           systemMessage: new SystemMessage(systemPrompt) });
+        if (stream.traceContents) {
+          await stream.trace("outputs", {
+            message: { role: "assistant", content: response.content, tool_calls: response.tool_calls,
+              invalid_tool_calls: response.invalid_tool_calls, additional_kwargs: response.additional_kwargs },
+            id: response.id, response_metadata: response.response_metadata, usage_metadata: response.usage_metadata,
+          });
+        }
         control.abort.signal.throwIfAborted();
         const meta = response.response_metadata;
         const stopReason = meta.stop_reason ?? response.additional_kwargs.stop_reason;
@@ -89,9 +96,10 @@ export async function run(config: Configuration, control: RunControl, prepared?:
         const serialized = JSON.stringify(args);
         if (!id || id.length > 128 || Buffer.byteLength(serialized) > 16384) throw new AgentFailure("ai.agent_tool_arguments_invalid");
         const record = { id, name, arguments: serialized };
-        await control.emit({ type: "tool", call: { ...record, status: "running", output: null } });
         const started = performance.now();
         await diagnostic(control.emit, "tool", "started", calls, started, undefined, { tool_name: name });
+        const traceStep = stream.traceContents ? { step: calls } : {};
+        await control.emit({ type: "tool", ...traceStep, call: { ...record, status: "running", output: null } });
         let result: ToolMessage;
         let timeout: NodeJS.Timeout | undefined;
         try {
@@ -108,8 +116,8 @@ export async function run(config: Configuration, control: RunControl, prepared?:
         } catch (error) {
           control.abort.signal.throwIfAborted();
           if (error instanceof AgentFailure && error.code !== "ai.agent_timeout") {
+            await control.emit({ type: "tool", ...traceStep, call: { ...record, output: "工具执行失败", status: "failed" } });
             await diagnostic(control.emit, "tool", "failed", calls, started, error);
-            await control.emit({ type: "tool", call: { ...record, output: "工具执行失败", status: "failed" } });
             throw error;
           }
           result = new ToolMessage({ tool_call_id: id, content: "Tool failed", status: "error" });
@@ -122,8 +130,8 @@ export async function run(config: Configuration, control: RunControl, prepared?:
           result = new ToolMessage({ tool_call_id: id, content, status: "error" });
         }
         const status = result.status === "error" ? "failed" : "completed";
+        await control.emit({ type: "tool", ...traceStep, call: { ...record, output: content, status } });
         await diagnostic(control.emit, "tool", status, calls, started);
-        await control.emit({ type: "tool", call: { ...record, output: content, status } });
         return result;
       } catch (error) {
         control.stop(error);

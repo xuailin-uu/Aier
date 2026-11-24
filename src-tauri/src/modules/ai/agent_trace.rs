@@ -1,5 +1,5 @@
-//! The host exports only task identity, step status and usage. Model prompts,
-//! tool arguments, provider credentials and outputs never enter the exporter.
+//! The private trace sink carries conversation content to the configured workspace.
+//! Application logs and the WebView diagnostic channel never receive these records.
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +13,9 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const CAPACITY: usize = 256;
+const QUEUE_BYTES: usize = 128 * 1024 * 1024;
+const BATCH_BYTES: usize = 20 * 1024 * 1024;
+use super::agent::{AgentToolCall, AgentToolStatus, TraceField};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
 
 struct Destination {
@@ -117,11 +120,116 @@ impl Destination {
     }
 }
 
+fn sensitive_field(key: &str) -> bool {
+    super::service::is_sensitive_request_key(key)
+        || matches!(
+            key.to_ascii_lowercase().as_str(),
+            "headers"
+                | "cookie"
+                | "set-cookie"
+                | "proxy-authorization"
+                | "private_key"
+                | "privatekey"
+                | "auth_token"
+                | "session_token"
+                | "id_token"
+                | "bearer_token"
+        )
+}
+
+// Tools can return plaintext .env files or header lines as well as structured JSON.
+fn redact_assignments(text: &str) -> Option<String> {
+    let mut result = None;
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\r', '\n']);
+        if let Some(separator) = body.find(['=', ':']) {
+            let key = body[..separator]
+                .trim()
+                .trim_start_matches("export ")
+                .trim();
+            if key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                && sensitive_field(key)
+            {
+                let out = result.get_or_insert_with(|| text[..start].to_owned());
+                out.push_str(&line[..separator + 1]);
+                out.push_str("[redacted]");
+                out.push_str(&line[body.len()..]);
+                start += line.len();
+                continue;
+            }
+        }
+        if let Some(out) = &mut result {
+            out.push_str(line);
+        }
+        start += line.len();
+    }
+    result
+}
+
+// Tool results and function-call arguments are sometimes JSON encoded inside a message string.
+fn redact_credentials(value: &mut Value, encoded_depth: u8) -> bool {
+    match value {
+        Value::Object(fields) => {
+            let mut changed = false;
+            for (key, child) in fields {
+                if sensitive_field(key) {
+                    *child = json!("[redacted]");
+                    changed = true;
+                } else {
+                    changed |= redact_credentials(child, encoded_depth);
+                }
+            }
+            changed
+        }
+        Value::Array(items) => items.iter_mut().fold(false, |changed, item| {
+            redact_credentials(item, encoded_depth) | changed
+        }),
+        Value::String(text) => {
+            if encoded_depth < 3
+                && text.trim_start().starts_with(['{', '['])
+                && let Ok(mut embedded) = serde_json::from_str::<Value>(text)
+            {
+                if redact_credentials(&mut embedded, encoded_depth + 1) {
+                    *text = embedded.to_string();
+                    return true;
+                }
+            } else if let Some(cleaned) = redact_assignments(text) {
+                *text = cleaned;
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn json_fragments(mut data: &str, max_bytes: usize) -> Vec<&str> {
+    let mut parts = Vec::new();
+    while data.len() > max_bytes {
+        let mut end = max_bytes;
+        while !data.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (part, rest) = data.split_at(end);
+        parts.push(part);
+        data = rest;
+    }
+    parts.push(data);
+    parts
+}
+
 struct Record {
     create: bool,
-    body: Value,
+    body: Vec<u8>,
+    _permit: tokio::sync::OwnedSemaphorePermit,
 }
 struct Worker {
+    byte_budget: Arc<Semaphore>,
+    project: Arc<str>,
+    kind: &'static str,
     stop: tokio_util::sync::CancellationToken,
     sender: Mutex<Option<mpsc::Sender<Record>>>,
     handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -149,6 +257,8 @@ impl Worker {
         let (sender, mut receiver) = mpsc::channel::<Record>(CAPACITY);
         let stop = tokio_util::sync::CancellationToken::new();
         let shutdown = stop.clone();
+        let project = Arc::from(destination.project.as_str());
+        let kind = destination.kind;
         let handle = tokio::spawn(async move {
             loop {
                 let record = tokio::select! {
@@ -160,15 +270,25 @@ impl Worker {
                     record = receiver.recv() => record,
                 };
                 let Some(record) = record else { break };
+                let mut size = record.body.len() + 32;
                 let mut batch = vec![record];
-                while batch.len() < 128 {
+                while batch.len() < 100 {
                     let Ok(next) = receiver.try_recv() else { break };
+                    if size + next.body.len() + 1 > BATCH_BYTES {
+                        destination.send(&client, &batch).await;
+                        batch.clear();
+                        size = 32;
+                    }
+                    size += next.body.len() + 1;
                     batch.push(next);
                 }
-                destination.send(&client, batch).await;
+                destination.send(&client, &batch).await;
             }
         });
         Some(Self {
+            byte_budget: Arc::new(Semaphore::new(QUEUE_BYTES)),
+            project,
+            kind,
             stop,
             sender: Mutex::new(Some(sender)),
             handle: Mutex::new(Some(handle)),
@@ -177,26 +297,34 @@ impl Worker {
 }
 
 impl Destination {
-    async fn send(&self, client: &Client, records: Vec<Record>) {
-        let mut posts = Vec::new();
-        let mut patches = Vec::new();
-        for mut record in records {
-            if record.create {
-                record.body["session_name"] = json!(self.project);
-                record.body["extra"]["metadata"]["runKind"] = json!(self.kind);
-                posts.push(record.body);
-            } else {
-                patches.push(record.body);
+    async fn send(&self, client: &Client, records: &[Record]) {
+        // Each record is already encoded, so the byte permits cover queued and in-flight data.
+        let mut payload = Vec::new();
+        for (create, prefix) in [
+            (true, br#"{"post":["#.as_slice()),
+            (false, br#"],"patch":["#.as_slice()),
+        ] {
+            payload.extend_from_slice(prefix);
+            for (index, record) in records.iter().filter(|r| r.create == create).enumerate() {
+                if index != 0 {
+                    payload.push(b',');
+                }
+                payload.extend_from_slice(&record.body);
             }
         }
-        let payload = json!({"post":posts,"patch":patches});
+        payload.extend_from_slice(b"]}");
+        let payload = bytes::Bytes::from(payload);
         let url = format!("{}/runs/batch", self.endpoint);
         for attempt in 0..3 {
             let mut request = client.post(&url).header("x-api-key", self.api_key.as_str());
             if let Some(tenant) = self.tenant {
                 request = request.header("x-tenant-id", tenant.to_string());
             }
-            let result = request.json(&payload).send().await;
+            let result = request
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(payload.clone())
+                .send()
+                .await;
             let status = result.as_ref().ok().map(|r| r.status());
             if status.is_some_and(|s| s.is_success()) {
                 return;
@@ -204,7 +332,13 @@ impl Destination {
             let retry =
                 status.is_none_or(|s| s.is_server_error() || matches!(s.as_u16(), 429 | 408 | 404));
             if attempt == 2 || !retry {
-                tracing::warn!(target: "ai_agent::tracing", creates=posts.len(), updates=patches.len(),
+                #[cfg(test)]
+                eprintln!(
+                    "LangSmith ingestion failed: status={:?}, records={}",
+                    status.map(|s| s.as_u16()),
+                    records.len()
+                );
+                tracing::warn!(target: "ai_agent::tracing", records=records.len(),
                     http_status=status.map(|s| s.as_u16()), "LangSmith record not acknowledged");
                 return;
             }
@@ -231,32 +365,31 @@ impl Exporter {
         &self,
         task: &str,
         thread: &str,
+        question: &str,
         slots: Arc<Semaphore>,
     ) -> Option<Arc<TaskTrace>> {
         let root = Uuid::parse_str(task).ok()?;
         let thread = Uuid::parse_str(thread).ok()?;
         let worker = self.0.get_or_init(|| Worker::start(slots)).await.as_ref()?;
         let sender = worker.sender.lock().as_ref()?.clone();
-        let trace = Arc::new(TaskTrace {
+        let root_create = json!({
+            "name": "Desktop Agent", "run_type": "chain", "start_time": Utc::now(),
+            "inputs": {"question": question},
+            "extra": {"metadata": {"taskId": root, "thread_id": thread, "traceContent": "full"}}
+        });
+        Some(Arc::new(TaskTrace {
             order: dotted_order(root),
             root,
             thread,
             sender,
-            state: Mutex::new(State::default()),
-        });
-        trace.write(
-            root,
-            &trace.order,
-            true,
-            json!({
-                "name": "Desktop Agent",
-                "run_type": "chain",
-                "start_time": Utc::now(),
-                "inputs": {},
-                "extra": {"metadata": {"taskId": root, "thread_id": thread}}
+            byte_budget: worker.byte_budget.clone(),
+            project: worker.project.clone(),
+            kind: worker.kind,
+            state: Mutex::new(State {
+                root_create: Some(root_create),
+                ..State::default()
             }),
-        );
-        Some(trace)
+        }))
     }
 
     pub async fn shutdown(&self) {
@@ -277,9 +410,33 @@ impl Exporter {
     }
 }
 
+struct OpenStep {
+    create: Option<Value>,
+    id: Uuid,
+    order: String,
+    outputs: Value,
+    partial_text: String,
+}
+impl OpenStep {
+    fn preserve_partial(&mut self) {
+        if !self.partial_text.is_empty() && self.outputs.get("message").is_none() {
+            self.outputs["message"] =
+                json!({"role": "assistant", "content": std::mem::take(&mut self.partial_text)});
+        }
+    }
+    fn publish(&mut self, trace: &TaskTrace, inputs: Option<Value>) {
+        if let Some(mut body) = self.create.take() {
+            if let Some(inputs) = inputs {
+                body["inputs"] = inputs;
+            }
+            trace.write(self.id, &self.order, true, body);
+        }
+    }
+}
 #[derive(Default)]
 struct State {
-    open: BTreeMap<(&'static str, u32), (Uuid, String)>,
+    root_create: Option<Value>,
+    open: BTreeMap<(&'static str, u32), OpenStep>,
     finished: bool,
     model: Option<String>,
 }
@@ -292,20 +449,144 @@ pub(super) struct TaskTrace {
     root: Uuid,
     thread: Uuid,
     sender: mpsc::Sender<Record>,
+    byte_budget: Arc<Semaphore>,
+    project: Arc<str>,
+    kind: &'static str,
     state: Mutex<State>,
 }
 impl TaskTrace {
     fn write(&self, id: Uuid, order: &str, create: bool, mut body: Value) {
         body["id"] = json!(id);
         body["trace_id"] = json!(self.root);
-        if id != self.root {
+        if id != self.root && body.get("parent_run_id").is_none() {
             // Batch ingestion validates ancestry independently for each PATCH.
             body["parent_run_id"] = json!(self.root);
         }
         body["dotted_order"] = json!(order);
-        if self.sender.try_send(Record { create, body }).is_err() {
+        if create {
+            body["session_name"] = json!(self.project.as_ref());
+            body["extra"]["metadata"]["runKind"] = json!(self.kind);
+        }
+        for field in ["inputs", "outputs"] {
+            if let Some(value) = body.get_mut(field) {
+                redact_credentials(value, 0);
+            }
+        }
+        let Ok(encoded) = serde_json::to_vec(&body) else {
+            return;
+        };
+        if encoded.len() + 32 > BATCH_BYTES {
+            drop(encoded);
+            self.write_large(id, order, create, body);
+            return;
+        }
+        self.enqueue(id, create, encoded);
+    }
+
+    // Hosted batch ingestion advertises 20 MiB per request. Keep the full, ordered
+    // JSON of an oversized field in child runs; the original span links every part.
+    fn write_large(&self, id: Uuid, order: &str, create: bool, mut body: Value) {
+        let mut fields = Vec::new();
+        for key in ["inputs", "outputs"] {
+            if let Some(value) = body.get_mut(key) {
+                let full = value.take();
+                let data = full.to_string();
+                let chunks = json_fragments(&data, 2 * 1024 * 1024);
+                let ids: Vec<_> = chunks.iter().map(|_| Uuid::new_v4()).collect();
+                *value = json!({"encoding": "json", "bytes": data.len(), "part_run_ids": ids});
+                if let Some(usage) = full.get("usage_metadata") {
+                    value["usage_metadata"] = usage.clone();
+                }
+                fields.push((key, data, ids));
+            }
+        }
+        if let Ok(encoded) = serde_json::to_vec(&body) {
+            self.enqueue(id, create, encoded);
+        }
+        for (key, data, ids) in fields {
+            for (index, (chunk, part)) in json_fragments(&data, 2 * 1024 * 1024)
+                .into_iter()
+                .zip(ids.iter())
+                .enumerate()
+            {
+                let now = Utc::now();
+                let entry = json!({
+                    "id": part, "trace_id": self.root, "parent_run_id": id,
+                    "dotted_order": format!("{order}.{}", dotted_order(*part)),
+                    "name": format!("{key} {}/{}", index+1, ids.len()), "run_type": "chain",
+                    "session_name": self.project.as_ref(), "start_time": now, "end_time": now,
+                    "extra": {"metadata":{"runKind":self.kind,"thread_id":self.thread,"taskId":self.root}},
+                    "inputs":{"field":key,"part":index+1}, "outputs":{"json_fragment":chunk}
+                });
+                if let Ok(encoded) = serde_json::to_vec(&entry) {
+                    self.enqueue(*part, true, encoded);
+                }
+            }
+        }
+    }
+
+    fn enqueue(&self, id: Uuid, create: bool, encoded: Vec<u8>) {
+        let Ok(permit) = self
+            .byte_budget
+            .clone()
+            .try_acquire_many_owned(encoded.len().min(u32::MAX as usize) as u32)
+        else {
+            tracing::warn!(target:"ai_agent::tracing",run_id=%id,"LangSmith queue byte budget reached");
+            return;
+        };
+        if self
+            .sender
+            .try_send(Record {
+                create,
+                body: encoded,
+                _permit: permit,
+            })
+            .is_err()
+        {
             tracing::warn!(target:"ai_agent::tracing",run_id=%id,"LangSmith queue unavailable");
         }
+    }
+    pub fn user_message(&self, message: &super::chat::AiChatMessage) {
+        if let Some(mut create) = self.state.lock().root_create.take() {
+            create["inputs"] =
+                json!({"question": message.content, "attachments": message.attachments});
+            self.write(self.root, &self.order, true, create);
+        }
+    }
+    pub fn content(&self, kind: &'static str, step: u32, field: TraceField, content: Value) {
+        let mut state = self.state.lock();
+        let Some(run) = state.open.get_mut(&(kind, step)) else {
+            return;
+        };
+        if !content.is_object() {
+            return;
+        }
+        match field {
+            TraceField::Inputs => run.publish(self, Some(content)),
+            TraceField::Outputs => run.outputs = content,
+        }
+    }
+    pub fn model_delta(&self, delta: &str) {
+        let mut state = self.state.lock();
+        if let Some((_, run)) = state.open.iter_mut().find(|((kind, _), _)| *kind == "llm") {
+            run.partial_text.push_str(delta);
+        }
+    }
+    pub fn tool_content(&self, step: u32, call: &AgentToolCall) {
+        let (field, data) = if call.status == AgentToolStatus::Running {
+            let arguments = serde_json::from_str::<Value>(&call.arguments)
+                .unwrap_or_else(|_| json!(call.arguments));
+            (
+                TraceField::Inputs,
+                json!({"tool_call_id":call.id, "arguments":arguments}),
+            )
+        } else {
+            (
+                TraceField::Outputs,
+                json!({"tool_call_id":call.id, "output":call.output}),
+            )
+        };
+        self.content("tool", step, field, data);
     }
     pub fn model(&self, model: &str) {
         self.state.lock().model = Some(model.chars().take(200).collect());
@@ -338,34 +619,56 @@ impl TaskTrace {
                 if kind == "llm" {
                     data["extra"]["metadata"]["ls_model_name"] = json!(state.model);
                 }
-                self.write(id, &order, true, data);
-                state.open.insert((kind, step), (id, order));
+                state.open.insert(
+                    (kind, step),
+                    OpenStep {
+                        create: Some(data),
+                        id,
+                        order,
+                        outputs: json!({}),
+                        partial_text: String::new(),
+                    },
+                );
             }
             Completed | Failed => {
-                if let Some((id, order)) = state.open.remove(&(kind, step)) {
-                    let mut body = json!({"end_time":Utc::now(),"outputs":{}});
+                if let Some(mut run) = state.open.remove(&(kind, step)) {
+                    run.publish(self, None);
+                    run.preserve_partial();
+                    let mut body = json!({"end_time":Utc::now(),"outputs":run.outputs});
                     if matches!(outcome, Failed) {
                         body["error"] = json!(error.unwrap_or("ai.agent_step_failed"));
                     }
                     if let Some((input, output)) = usage {
-                        body["outputs"]["usage_metadata"] = json!({"input_tokens":input,"output_tokens":output,"total_tokens":u64::from(input)+u64::from(output)});
+                        let usage = &mut body["outputs"]["usage_metadata"];
+                        if !usage.is_object() {
+                            *usage = json!({});
+                        }
+                        usage["input_tokens"] = json!(input);
+                        usage["output_tokens"] = json!(output);
+                        usage["total_tokens"] = json!(u64::from(input) + u64::from(output));
                     }
-                    self.write(id, &order, false, body);
+                    self.write(run.id, &run.order, false, body);
                 }
             }
             _ => {}
         }
     }
-    pub fn finish(&self, status: &str, error: Option<&str>) {
+    pub fn finish(&self, status: &str, error: Option<&str>, answer: &str) {
         let mut state = self.state.lock();
         if state.finished {
             return;
         }
         state.finished = true;
-        for (_, (id, order)) in std::mem::take(&mut state.open) {
-            self.write(id,&order,false,json!({"end_time":Utc::now(),"error":error.unwrap_or("ai.agent_interrupted"),"outputs":{"status":"interrupted"}}));
+        if let Some(create) = state.root_create.take() {
+            self.write(self.root, &self.order, true, create);
         }
-        let mut body = json!({"end_time":Utc::now(),"outputs":{"status":status}});
+        for (_, mut run) in std::mem::take(&mut state.open) {
+            run.publish(self, None);
+            run.preserve_partial();
+            run.outputs["status"] = json!("interrupted");
+            self.write(run.id,&run.order,false,json!({"end_time":Utc::now(),"error":error.unwrap_or("ai.agent_interrupted"),"outputs":run.outputs}));
+        }
+        let mut body = json!({"end_time":Utc::now(),"outputs":{"status":status,"answer":answer}});
         if let Some(error) = error {
             body["error"] = json!(error);
         }
@@ -374,12 +677,78 @@ impl TaskTrace {
 }
 impl Drop for TaskTrace {
     fn drop(&mut self) {
-        self.finish("interrupted", Some("ai.agent_interrupted"));
+        self.finish("interrupted", Some("ai.agent_interrupted"), "");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_payload_redacts_credentials_inside_tool_results_and_preserves_message_data() {
+        let mut value = json!({"messages":[{"role":"tool","content":r#"{"token":"fixture-secret","count":2}"#}],
+            "apiKey":"fixture-secret","usage_metadata":{"input_tokens":7},"image":"data:image/png;base64,Zm9v"});
+        assert!(redact_credentials(&mut value, 0));
+        assert!(!value.to_string().contains("fixture-secret"));
+        assert_eq!(value["usage_metadata"]["input_tokens"], 7);
+        assert_eq!(value["image"], "data:image/png;base64,Zm9v");
+        let mut env = json!(
+            "note one\r\nexport OPENAI_API_KEY=fixture-secret\r\nAuthorization: Bearer fixture-secret\nTIMEZONE=UTC"
+        );
+        assert!(redact_credentials(&mut env, 0));
+        assert_eq!(
+            env,
+            "note one\r\nexport OPENAI_API_KEY=[redacted]\r\nAuthorization:[redacted]\nTIMEZONE=UTC"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(value["messages"][0]["content"].as_str().unwrap())
+                .unwrap()["count"],
+            2
+        );
+    }
+
+    #[test]
+    fn large_trace_preserves_order_unicode_and_nested_parent_ids() {
+        let (sender, mut rx) = mpsc::channel(CAPACITY);
+        let root = Uuid::new_v4();
+        let trace = TaskTrace {
+            root,
+            thread: Uuid::new_v4(),
+            order: dotted_order(root),
+            sender,
+            byte_budget: Arc::new(Semaphore::new(QUEUE_BYTES)),
+            project: "fixture".into(),
+            kind: "fixture",
+            state: Mutex::new(State::default()),
+        };
+        let child = Uuid::new_v4();
+        let order = format!("{}.{}", trace.order, dotted_order(child));
+        let content = json!({"messages":[{"role":"user","content":"光🕰".repeat(400_000)}]});
+        trace.write_large(child, &order, true, json!({"id":child,"inputs":content}));
+        let record: Value = serde_json::from_slice(&rx.try_recv().unwrap().body).unwrap();
+        let ids = record["inputs"]["part_run_ids"].as_array().unwrap();
+        assert!(ids.len() > 1);
+        let mut joined = String::new();
+        for id in ids {
+            let part: Value = serde_json::from_slice(&rx.try_recv().unwrap().body).unwrap();
+            assert_eq!(&part["id"], id);
+            assert_eq!(part["parent_run_id"], json!(child));
+            assert_eq!(part["trace_id"], json!(root));
+            joined.push_str(part["outputs"]["json_fragment"].as_str().unwrap());
+        }
+        assert_eq!(serde_json::from_str::<Value>(&joined).unwrap(), content);
     }
 }
 
 #[cfg(all(test, windows))]
-pub(super) async fn verify_live_task(task: &str, thread: &str, tools: usize) {
+pub(super) async fn verify_live_task(
+    task: &str,
+    thread: &str,
+    question: &str,
+    message: &super::chat::AiChatMessage,
+) {
+    let tools = message.tool_calls.len();
     let dest = Destination::load()
         .expect("valid tracing configuration")
         .expect("bound tracer");
@@ -397,7 +766,17 @@ pub(super) async fn verify_live_task(task: &str, thread: &str, tools: usize) {
             request = request.header("x-tenant-id", tenant.to_string());
         }
         async move {
-            let response = request.send().await.expect("LangSmith readback");
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(error) if error.is_timeout() || error.is_connect() => {
+                    tokio::time::sleep_until(
+                        deadline.min(tokio::time::Instant::now() + Duration::from_secs(1)),
+                    )
+                    .await;
+                    return None;
+                }
+                Err(error) => panic!("LangSmith readback: {error}"),
+            };
             match response.status().as_u16() {
                 200 => Some(response.json::<Value>().await.expect("run record")),
                 404 | 429 | 502 | 503 | 504 => {
@@ -455,14 +834,47 @@ pub(super) async fn verify_live_task(task: &str, thread: &str, tools: usize) {
                 assert_eq!(row["trace_id"], task);
                 assert_eq!(row["extra"]["metadata"]["thread_id"], thread);
                 assert_eq!(row["extra"]["metadata"]["runKind"], "live-test");
-                assert!(row["inputs"].is_null() || row["inputs"] == json!({}));
+                assert!(
+                    row["inputs"].as_object().is_some_and(|map| !map.is_empty()),
+                    "missing inputs for {}",
+                    row["name"]
+                );
+                if row["run_type"] == "tool" {
+                    let call = &message.tool_calls[0];
+                    assert_eq!(row["inputs"]["tool_call_id"], call.id);
+                    assert_eq!(
+                        row["inputs"]["arguments"],
+                        serde_json::from_str::<Value>(&call.arguments).unwrap()
+                    );
+                    assert_eq!(row["outputs"]["output"].as_str(), call.output.as_deref());
+                }
                 if row["id"] != task {
                     assert_eq!(row["parent_run_id"], task);
                 } else {
                     assert_eq!(row["outputs"]["status"], "completed");
+                    assert_eq!(row["inputs"]["question"], question);
+                    assert_eq!(row["outputs"]["answer"], message.content);
                 }
             }
             for leaf in leaves {
+                assert!(leaf["inputs"]["messages"].is_array());
+                assert!(leaf["inputs"].to_string().contains(question));
+                assert!(leaf["inputs"]["tools"].is_array());
+                assert_eq!(leaf["outputs"]["message"]["role"], "assistant");
+                if leaf["extra"]["metadata"]["step"] == 1 && tools != 0 {
+                    assert_eq!(
+                        leaf["outputs"]["message"]["tool_calls"][0]["id"],
+                        message.tool_calls[0].id
+                    );
+                } else {
+                    assert!(
+                        message.content.contains(
+                            leaf["outputs"]["message"]["content"]
+                                .as_str()
+                                .expect("final model text")
+                        )
+                    );
+                }
                 let usage = &leaf["outputs"]["usage_metadata"];
                 if !usage.is_null() {
                     assert_eq!(

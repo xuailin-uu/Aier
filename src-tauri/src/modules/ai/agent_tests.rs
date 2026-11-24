@@ -1015,6 +1015,7 @@ async fn agent_trace_windows_live() {
             "请实际调用 current_datetime 获取 UTC 时间，然后只回复工具给出的 UTC 日期（YYYY-MM-DD）。",
             true,
         ),
+        ("natural-clock", "现在几点了", true),
         (
             "scope",
             "只回复当前工作范围的项目规则指定的验收代号。",
@@ -1043,11 +1044,6 @@ async fn agent_trace_windows_live() {
             .await
             .expect("accept task");
         println!("LANGSMITH_CASE {case_name} {}", task.task_id);
-        traces.push((
-            task.task_id.clone(),
-            conversation.id.clone(),
-            usize::from(use_clock),
-        ));
         let message = tokio::time::timeout(Duration::from_secs(120), async {
             loop {
                 let message = chat
@@ -1070,9 +1066,15 @@ async fn agent_trace_windows_live() {
             assert_eq!(call.status, AgentToolStatus::Completed);
             let data: Value = serde_json::from_str(call.output.as_deref().expect("clock output"))
                 .expect("clock JSON");
-            assert_eq!(data["timezone"], "UTC");
+            if case_name == "clock" {
+                assert_eq!(data["timezone"], "UTC");
+            }
             let iso = data["iso8601"].as_str().expect("actual tool time");
-            assert!(message.content.contains(&iso[..10]));
+            if case_name == "clock" {
+                assert!(message.content.contains(&iso[..10]));
+            } else {
+                assert!(!message.content.trim().is_empty());
+            }
         } else {
             assert!(message.tool_calls.is_empty());
             assert_eq!(
@@ -1084,13 +1086,14 @@ async fn agent_trace_windows_live() {
                 }
             );
         }
+        traces.push((task.task_id, conversation.id, prompt, message));
     }
     chat.shutdown();
     chat.wait_for_shutdown().await;
-    assert_eq!(traces.len(), 3);
+    assert_eq!(traces.len(), 4);
     assert_eq!(std::fs::read_dir(scope_path).unwrap().count(), 1);
-    for (task, thread, tools) in traces {
-        crate::modules::ai::agent_trace::verify_live_task(&task, &thread, tools).await;
+    for (task, thread, prompt, message) in traces {
+        crate::modules::ai::agent_trace::verify_live_task(&task, &thread, prompt, &message).await;
     }
 }
 

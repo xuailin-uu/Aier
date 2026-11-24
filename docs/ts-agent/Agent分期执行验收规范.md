@@ -38,7 +38,7 @@
 
 1. 用户在自己的 [LangSmith API Keys 设置页](https://smith.langchain.com/o/b28b8130-e87f-4741-877c-8f2960f0d47f/settings/apikeys) 创建或选用对应工作区的 key。产品只需一次绑定，宿主保存凭据库引用，预设项目及所属区域服务地址。绑定时用最小测试 run 验证写入和可读性；多工作区凭据由宿主解析并记住目标工作区。模型供应商使用独立的模型配置。
 2. 本地 Agent 启动时由宿主自动初始化托管 tracing，任务受理时先产生稳定 run ID。替换 Rust 启动器及测试 fixture 中强制关闭 tracing 的配置，产品、测试宿主、smoke、随机题、故障注入和复测共用同一追踪入口。在调用模型前即失败的任务也要有记录。采样率 100%，用 `runKind` 隔离正常任务、固定测试、随机首测和复测。独立测试进程通过父 run 上下文关联，只执行断言的测试记录测试 run。无需本地部署 LangSmith 服务。[LangChain 追踪接入](https://docs.langchain.com/langsmith/trace-with-langchain)
-3. Rust 保存 `conversationId / taskId / traceId` 映射；Node 模型、工具、脚本、验证及恢复的 run 继承父上下文和 `thread_id`。测试绑定 `phase / taskTags / suiteVersion / seed / caseId / attempt / build / model / fixtureHash`。一题跨多个任务时，以题目 run 关联各任务。发送脱敏的状态、摘要、用量和稳定引用；不上传密钥、私有文件全文、原始环境或含密日志。
+3. Rust 保存 `conversationId / taskId / traceId` 映射；Node 模型、工具、脚本、验证及恢复的 run 继承父上下文和 `thread_id`。测试绑定 `phase / taskTags / suiteVersion / seed / caseId / attempt / build / model / fixtureHash`。一题跨多个任务时，以题目 run 关联各任务。发送本轮问答、实际模型请求与返回、工具实参与结果，以及状态、用量和稳定引用。只上报本次调用涉及的内容，结构化凭据字段脱敏，鉴权请求头及进程环境不参与采集。
 4. 宿主有界保存待发送记录，按稳定 ID 去重补报；设置容量、保留期限、截止与退出 flush。积压超限要记出可检测的缺口。普通任务离线时仍可执行；正式评测先验证绑定，结束后用 API 对账每个预期 ID、终态和必要子 run，缺失计“追踪证据不完整”。测试枚举数量、宿主实际受理数和成功回读数三者分别记录。
 5. 在 LangSmith 网页选择对应项目或 Agent 环境，进入 **Tracing → Traces / Runs**，按 `taskId`、期次或 `caseId` 定位，展开模型和工具子步骤。分期报告保存工作区内的 trace 链接。Studio 的交互图调试依赖 Agent Server；本期通过托管 Tracing 满足网页查看执行记录的需求。[查看 traces](https://docs.langchain.com/langsmith/view-traces) · [Studio 的用途](https://docs.langchain.com/langsmith/studio)
 
@@ -85,5 +85,7 @@
 交付复测的 4 个模型子步骤全部返回用量，合计输入 854、输出 61 token。LangSmith 对这三次任务的估价合计 0.002318 美元。较早的调试调用另有记录。
 
 Windows 固定回归使用 `cargo test` 运行 AI 模块的 105 项常规用例，并单独启用 5 项依赖打包运行时的本地用例。`pnpm --filter @tools-desktop/agent-runtime test` 通过 53 项，覆盖三种协议的直接回答、工具原调用 ID、工具结果角色和注册顺序。`pnpm test src/features/ai-chat --maxWorkers=2` 通过 168 项。`pnpm typecheck`、`pnpm build` 和 `export-bindings.exe --check` 均通过。
+
+完整内容追踪复测覆盖直接回答、指定 UTC 日期、自然提问“现在几点了”和目录规则。判题器把根输入和回答与本地会话逐字对照，并校验模型请求中的消息与工具定义、模型发出的工具调用 ID，以及工具的实际入参和返回值。早期测试通过更新已有 run 补写输入时，云端读回了空输入，现改为在创建 run 时携带实际输入。[首次失败样本](https://smith.langchain.com/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/25b41157-c4ce-4502-acca-40fb73b8912e) · [完整问时样本](https://smith.langchain.com/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/33c85d3e-3380-4fca-8342-3e2fd8e376d6)
 
 开发配置现已支持 LangSmith 写入与回读。发行版凭据库绑定、断网补报和 Dataset / Experiment 计分有待后续实现。三期正式随机题进度为 0/45。

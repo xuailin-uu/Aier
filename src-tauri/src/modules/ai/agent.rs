@@ -72,6 +72,16 @@ pub enum AgentEvent {
         output_tokens: Option<u32>,
         tool_name: Option<String>,
     },
+    ModelTracePart {
+        part: u32,
+        last: bool,
+        text: String,
+    },
+    ModelTrace {
+        step: u32,
+        field: TraceField,
+        content: serde_json::Value,
+    },
     McpRequest {
         id: String,
         name: String,
@@ -85,6 +95,7 @@ pub enum AgentEvent {
         paused: bool,
     },
     Tool {
+        step: Option<u32>,
         call: AgentToolCall,
     },
     Done {
@@ -94,6 +105,13 @@ pub enum AgentEvent {
     Error {
         code: String,
     },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TraceField {
+    Inputs,
+    Outputs,
 }
 
 #[derive(Debug, Deserialize)]
@@ -438,6 +456,9 @@ where
         let mut text = String::new();
         let mut bytes = 0_usize;
         let mut diagnostics = 0_u32;
+        let mut model_trace_frames = 0_u32;
+        let mut trace_parts = String::new();
+        let mut next_trace_part = 0_u32;
         let mut mcp_request_ids = std::collections::HashSet::new();
         let mut idle = tokio::time::Instant::now() + Duration::from_secs(90);
         let mut line = Vec::new();
@@ -463,8 +484,8 @@ where
                 }
                 result = bounded.read_until(b'\n', &mut line) => result.app_error("ai.agent_runtime_failed", "Agent 流读取失败")?,
             };
-            bytes += line.len();
-            if read == 0 || line.last() != Some(&b'\n') || bytes > MAX_PROTOCOL_BYTES {
+            let frame_bytes = line.len();
+            if read == 0 || line.last() != Some(&b'\n') {
                 tracing::warn!(target: "ai_agent::diagnostics", eof = read == 0,
                     frame_bytes = line.len(), total_bytes = bytes,
                     "Agent protocol ended or exceeded budget before completion");
@@ -477,6 +498,53 @@ where
             let event: AgentEvent = serde_json::from_slice(&line)
                 .app_error("ai.agent_protocol_error", "Agent 流格式无效")?;
             line.clear();
+            let event = if let AgentEvent::ModelTracePart { part, last, text } = event {
+                // The serialized trace of a 64 MiB input can expand when a provider re-encodes messages.
+                if part != next_trace_part
+                    || part >= 64
+                    || trace_parts.len() + text.len() > 2 * MAX_PROTOCOL_FRAME_BYTES
+                {
+                    return Err(AppErrorDto::new(
+                        "ai.agent_protocol_error",
+                        "模型追踪分段无效",
+                    ));
+                }
+                trace_parts.push_str(&text);
+                next_trace_part += 1;
+                if !last {
+                    continue;
+                }
+                let reassembled = serde_json::from_str(&trace_parts)
+                    .app_error("ai.agent_protocol_error", "模型追踪分段格式无效")?;
+                trace_parts = String::new();
+                next_trace_part = 0;
+                if !matches!(reassembled, AgentEvent::ModelTrace { .. }) {
+                    return Err(AppErrorDto::new(
+                        "ai.agent_protocol_error",
+                        "模型追踪分段类型无效",
+                    ));
+                }
+                reassembled
+            } else {
+                event
+            };
+            if matches!(event, AgentEvent::ModelTrace { .. }) {
+                model_trace_frames += 1;
+                if model_trace_frames > 32 {
+                    return Err(AppErrorDto::new(
+                        "ai.agent_protocol_error",
+                        "模型追踪帧超过上限",
+                    ));
+                }
+            } else {
+                bytes += frame_bytes;
+                if bytes > MAX_PROTOCOL_BYTES {
+                    return Err(AppErrorDto::new(
+                        "ai.agent_incomplete_response",
+                        "Agent 协议数据超过上限",
+                    ));
+                }
+            }
             match event {
                 AgentEvent::Diagnostic {
                     stage,
@@ -569,7 +637,7 @@ where
                         .await
                         .app_error("ai.agent_runtime_failed", "无法返回 MCP 工具结果")?;
                 }
-                AgentEvent::Tool { ref call }
+                AgentEvent::Tool { ref call, .. }
                     if call.id.len() > 128
                         || call.name.len() > 64
                         || call.arguments.len() > 16 * 1024
@@ -737,7 +805,7 @@ mod runtime_path_tests {
             r#"{"type":"tool","call":{"id":"one","name":"current_datetime","arguments":"{}","status":"completed","output":"result"}}"#,
         )
         .expect("legacy event");
-        let AgentEvent::Tool { call } = event else {
+        let AgentEvent::Tool { call, .. } = event else {
             panic!("tool event expected");
         };
         assert_eq!(call.text_offset_utf16, None);

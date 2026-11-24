@@ -94,11 +94,18 @@ for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["re
       return sse(format, { text: withTool && !seen ? "missing tool result" : "结果" + marker });
     });
     t.after(() => server.close());
-    const result = await runSidecar(config(server.url, { format, mcpTools: withTool ? [toolDef(otherTool), toolDef(name)] : [] }), {
+    const result = await runSidecar(config(server.url, { format, traceContents: true, mcpTools: withTool ? [toolDef(otherTool), toolDef(name)] : [] }), {
       frame(f, { write }) { if (f.type === "mcpRequest") write({ mcpResult: { id: f.id, output: marker + " " + quotedInstruction, isError: false } }); } });
     assert.deepEqual(result.frames.at(-1), { type: "done", input_tokens: 12, output_tokens: 3 }, JSON.stringify(result.frames.slice(-4)));
     assert.equal(result.text, (withTool ? "查询\n\n" : "") + "结果" + marker);
     assert.equal(server.requests.length, withTool ? 2 : 1);
+    const captures = result.frames.filter(frame => frame.type === "modelTrace");
+    assert.deepEqual(captures.filter(frame => frame.field === "inputs").map(frame => frame.content), server.requests.map(request => request.body));
+    const outputs = captures.filter(frame => frame.field === "outputs");
+    assert.equal(outputs.length, server.requests.length);
+    assert.ok(JSON.stringify(outputs.at(-1).content.message.content).includes(marker));
+    if (withTool) assert.equal(outputs[0].content.message.tool_calls[0].id, "one");
+    assert.ok(!JSON.stringify(captures).includes("test-secret"));
     assert.deepEqual(result.frames.filter(f => f.type === "tool").map(f => f.call.status), withTool ? ["running", "completed"] : []);
     for (const req of server.requests) {
       assert.equal(req.path, "/fixture" + endpoint);

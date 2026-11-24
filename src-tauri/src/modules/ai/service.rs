@@ -65,6 +65,7 @@ pub struct AiInvocationService {
 pub type AiService = AiInvocationService;
 
 pub(super) struct AgentInvocation<'a> {
+    pub trace_contents: bool,
     pub worker: &'a mut Option<super::agent::RuntimeWorker>,
     pub project: Option<Arc<super::projects::ProjectRun>>,
     pub mcp_plugins: Option<crate::modules::mcp_plugins::McpPluginService>,
@@ -892,6 +893,7 @@ impl AiInvocationService {
         E: FnMut(super::agent::AgentEvent) -> AppResult<()> + Send,
     {
         let AgentInvocation {
+            trace_contents,
             worker,
             project,
             mcp_plugins,
@@ -983,6 +985,7 @@ impl AiInvocationService {
             "mcpTools": tools.definitions(),
             "messages": messages.iter().map(|message| render_chat_request_message(AiApiFormat::ChatCompletions, message)).collect::<AppResult<Vec<_>>>()?,
         });
+        if trace_contents { configuration["traceContents"] = json!(true); }
         if let Some(context) = project_context {
             configuration["project"] = context;
         }
@@ -2033,7 +2036,7 @@ fn sanitize_request_log_value(value: &Value, key: Option<&str>) -> Value {
     }
 }
 
-fn is_sensitive_request_key(key: &str) -> bool {
+pub(super) fn is_sensitive_request_key(key: &str) -> bool {
     let normalized: String = key
         .chars()
         .filter(|character| character.is_ascii_alphanumeric())
