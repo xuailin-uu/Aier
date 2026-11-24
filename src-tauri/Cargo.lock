@@ -6999,6 +6999,7 @@ dependencies = [
  "chrono",
  "cookie",
  "cookie_store",
+ "dotenvy",
  "dunce",
  "flate2",
  "futures",

@@ -7,7 +7,7 @@ export class ProjectEntry {
   private owned: string | null = null;
   private pending = Promise.resolve();
 
-  enter(projectId: string, preferredConversationId: string | null, refresh = false) {
+  enter(projectId: string, preferredConversationId: string | null, refresh = false, agentOnly = false) {
     if (this.current?.projectId === projectId && !refresh) return this.current.result;
     const viewId = this.current?.projectId === projectId ? this.current.viewId : crypto.randomUUID();
     const result: Promise<AiProjectEntry | null> = this.pending.then(async () => {
@@ -15,7 +15,7 @@ export class ProjectEntry {
       if (this.owned !== viewId) await this.release();
       if (this.current?.result !== result) return null;
       try {
-        const entry = await commandData(commands.prepareAiChatProject({ projectId, viewId, preferredConversationId }));
+        const entry = await commandData(commands.prepareAiChatProject({ projectId, viewId, preferredConversationId, agentOnly }));
         this.owned = viewId;
         return entry;
       } catch (error) {

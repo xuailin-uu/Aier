@@ -5,7 +5,7 @@ import { conversationContainerId, ungroupedContainerId } from "./sidebar-model";
 
 const storageKey = "developer-toolbox.ai-chat-sidebar";
 const schemaVersion = 1;
-const maxRememberedProjects = 64;
+const maxRememberedProjects = 65; // 64 directory scopes plus the local machine.
 const groupColors: readonly SessionColor[] = [
   "none",
   "blue",
@@ -162,7 +162,8 @@ export function reconcileAiChatSidebarSettings(
       settings.lastActiveConversationId && conversationById.has(settings.lastActiveConversationId)
         ? settings.lastActiveConversationId
         : null,
-    lastProjectConversations: filterGroupRecord(settings.lastProjectConversations),
+    lastProjectConversations: Object.fromEntries(Object.entries(settings.lastProjectConversations)
+      .filter(([scope]) => scope === ungroupedContainerId || groupIds.has(scope))),
     expandedGroups: filterGroupRecord(settings.expandedGroups),
     groupColors: filterGroupRecord(settings.groupColors),
     pinnedGroups: filterGroupRecord(settings.pinnedGroups),

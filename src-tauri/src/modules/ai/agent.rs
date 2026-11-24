@@ -68,6 +68,9 @@ pub enum AgentEvent {
         error_code: Option<String>,
         exception_kind: String,
         http_status: Option<u16>,
+        input_tokens: Option<u32>,
+        output_tokens: Option<u32>,
+        tool_name: Option<String>,
     },
     McpRequest {
         id: String,
@@ -143,10 +146,10 @@ pub(crate) enum AgentTools<'a> {
 }
 
 impl AgentTools<'_> {
-    pub(super) fn definitions(&self) -> Vec<crate::modules::mcp_plugins::AgentMcpTool> {
+    pub(super) fn definitions(&self) -> &[crate::modules::mcp_plugins::AgentMcpTool] {
         match self {
-            Self::External(session) => session.map(|s| s.tools().to_vec()).unwrap_or_default(),
-            Self::Project(project) => project.assembly.tools.clone(),
+            Self::External(session) => session.map(|s| s.tools()).unwrap_or_default(),
+            Self::Project(project) => &project.assembly.tools,
         }
     }
 
@@ -231,7 +234,7 @@ async fn command_from_directory(
                 .join("binaries/agent-python-baseline/tools-desktop-agent.exe"),
         );
     }
-    // SDK and Node options inherited from the shell could enable tracing or preload arbitrary JS.
+    // Rust exports scrubbed task/step records. SDK auto-tracing here would send raw messages.
     command.env_clear();
     if let Some((project, temp)) = scope {
         command.current_dir(project);
@@ -483,6 +486,9 @@ where
                     error_code,
                     exception_kind,
                     http_status,
+                    input_tokens,
+                    output_tokens,
+                    tool_name,
                 } => {
                     diagnostics += 1;
                     if diagnostics > 128 {
@@ -497,6 +503,22 @@ where
                         exception_kind = diagnostic_exception_kind(&exception_kind),
                         http_status = http_status.filter(|status| (100..=599).contains(status)),
                         "Agent runtime step");
+                    let tool_name = tool_name.filter(|name| {
+                        name == "current_datetime"
+                            || tools.definitions().iter().any(|tool| tool.name == *name)
+                    });
+                    on_event(AgentEvent::Diagnostic {
+                        stage,
+                        outcome,
+                        step,
+                        elapsed_ms,
+                        error_code: code.map(|e| e.code),
+                        exception_kind: diagnostic_exception_kind(&exception_kind).into(),
+                        http_status,
+                        input_tokens,
+                        output_tokens,
+                        tool_name,
+                    })?;
                 }
                 AgentEvent::McpRequest {
                     id,

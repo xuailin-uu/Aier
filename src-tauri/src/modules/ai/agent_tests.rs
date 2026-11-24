@@ -17,12 +17,30 @@ async fn fixture(
     AiModel,
     AiModel,
 ) {
-    let directory = tempfile::tempdir().expect("temporary directory");
-    let persistence = Persistence::for_test(
-        &directory.path().join("agent.sqlite"),
+    model_fixture(
+        base_url,
+        "mock-only",
+        "model-one",
         Arc::new(TestDataProtector),
     )
-    .await;
+    .await
+}
+
+async fn model_fixture(
+    base_url: &str,
+    api_key: &str,
+    model_name: &str,
+    protector: Arc<dyn crate::infrastructure::protection::DataProtector>,
+) -> (
+    tempfile::TempDir,
+    AiChatService,
+    Arc<AiService>,
+    AiModel,
+    AiModel,
+) {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let persistence =
+        Persistence::for_test(&directory.path().join("agent.sqlite"), protector).await;
     let repository = AiRepository::from_persistence(&persistence);
     let provider = repository
         .create_provider(
@@ -30,7 +48,7 @@ async fn fixture(
             None,
             base_url,
             AiApiFormat::ChatCompletions,
-            "mock-only",
+            api_key,
         )
         .await
         .expect("provider");
@@ -46,7 +64,7 @@ async fn fixture(
     let first = repository
         .create_model(AiModelInput {
             provider_id: &provider.id,
-            model_id: "model-one",
+            model_id: model_name,
             display_name: "First",
             icon: None,
             category: AiModelCategory::Text,
@@ -438,6 +456,7 @@ async fn project_legacy_binding_preserves_conversations_and_requires_a_picker_gr
     assert!(root.is_dir());
     let view = uuid::Uuid::new_v4().to_string();
     let enter = |preferred| PrepareAiProjectRequest {
+        agent_only: false,
         project_id: id.clone(),
         view_id: view.clone(),
         preferred_conversation_id: preferred,
@@ -491,6 +510,7 @@ async fn project_agent_writes_only_through_the_project_tool() {
     let enter = |preferred| PrepareAiProjectRequest {
         view_id: view.clone(),
         project_id: group.id.clone(),
+        agent_only: false,
         preferred_conversation_id: preferred,
     };
     let directory = parent.path().join("Project");
@@ -954,4 +974,230 @@ async fn benchmark_agent_chat_entry() {
     assert!(chat.inner.active.lock().is_empty());
     server.abort();
     let _ = server.await;
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Live model and LangSmith integration on isolated Windows SQLite"]
+async fn agent_trace_windows_live() {
+    assert_eq!(
+        std::env::var("TOOLS_DESKTOP_LANGSMITH_TEST_KIND").as_deref(),
+        Ok("live-test")
+    );
+    let key = zeroize::Zeroizing::new(std::env::var("OPENAI_API_KEY").expect("isolated model key"));
+    let base = std::env::var("OPENAI_BASE_URL").expect("isolated endpoint");
+    let model = std::env::var("MODEL").expect("isolated model");
+    let (directory, chat, ai, first, _) = model_fixture(
+        &base,
+        &key,
+        &model,
+        Arc::new(crate::infrastructure::protection::UserDataProtector),
+    )
+    .await;
+    let scope_path = directory.path().join("scope-fixture");
+    std::fs::create_dir(&scope_path).unwrap();
+    let marker = format!("SCOPE-{}", uuid::Uuid::new_v4().simple());
+    std::fs::write(
+        scope_path.join("AGENTS.md"),
+        format!("本项目的验收代号是 {marker}。"),
+    )
+    .unwrap();
+    let group = chat.bind_scope(scope_path.clone()).await.unwrap();
+    let mut traces = Vec::new();
+    for (case_name, prompt, use_clock) in [
+        (
+            "direct",
+            "只回复 PHASE-ONE-OK。这是文本回显，无需工具。",
+            false,
+        ),
+        (
+            "clock",
+            "请实际调用 current_datetime 获取 UTC 时间，然后只回复工具给出的 UTC 日期（YYYY-MM-DD）。",
+            true,
+        ),
+        (
+            "scope",
+            "只回复当前工作范围的项目规则指定的验收代号。",
+            false,
+        ),
+    ] {
+        let conversation = if case_name == "scope" {
+            chat.create_conversation(CreateAiChatConversationRequest {
+                agent_mode: true,
+                group_id: Some(group.id.clone()),
+                model_config_id: Some(first.id.clone()),
+                title: Some("Scope trace fixture".into()),
+            })
+            .await
+            .unwrap()
+        } else {
+            conversation(&chat, true, &first.id).await
+        };
+        let task = chat
+            .start_generation(
+                ai.clone(),
+                None,
+                request(&conversation.id, prompt),
+                Channel::new(|_| Ok(())),
+            )
+            .await
+            .expect("accept task");
+        println!("LANGSMITH_CASE {case_name} {}", task.task_id);
+        traces.push((
+            task.task_id.clone(),
+            conversation.id.clone(),
+            usize::from(use_clock),
+        ));
+        let message = tokio::time::timeout(Duration::from_secs(120), async {
+            loop {
+                let message = chat
+                    .message(&task.assistant_message_id)
+                    .await
+                    .expect("read message");
+                if message.status != AiChatMessageStatus::Streaming {
+                    break message;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("model deadline");
+        assert_eq!(message.status, AiChatMessageStatus::Completed);
+        if use_clock {
+            assert_eq!(message.tool_calls.len(), 1);
+            let call = &message.tool_calls[0];
+            assert_eq!(call.name, "current_datetime");
+            assert_eq!(call.status, AgentToolStatus::Completed);
+            let data: Value = serde_json::from_str(call.output.as_deref().expect("clock output"))
+                .expect("clock JSON");
+            assert_eq!(data["timezone"], "UTC");
+            let iso = data["iso8601"].as_str().expect("actual tool time");
+            assert!(message.content.contains(&iso[..10]));
+        } else {
+            assert!(message.tool_calls.is_empty());
+            assert_eq!(
+                message.content.trim(),
+                if case_name == "scope" {
+                    marker.as_str()
+                } else {
+                    "PHASE-ONE-OK"
+                }
+            );
+        }
+    }
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    assert_eq!(traces.len(), 3);
+    assert_eq!(std::fs::read_dir(scope_path).unwrap().count(), 1);
+    for (task, thread, tools) in traces {
+        crate::modules::ai::agent_trace::verify_live_task(&task, &thread, tools).await;
+    }
+}
+
+#[tokio::test]
+async fn agent_scope_reopens_identity_and_rejects_cross_scope_history() {
+    let (fixture, chat, _ai, model, _) = fixture("http://127.0.0.1:1/v1").await;
+    let a = fixture.path().join("a").join("workspace");
+    let b = fixture.path().join("b").join("workspace");
+    std::fs::create_dir_all(a.join(".git")).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    // A repository's existing config.toml is unrelated to the toolbox.
+    std::fs::write(a.join("config.toml"), "version = 'unrelated'").unwrap();
+    let first = chat.bind_scope(a.clone()).await.unwrap();
+    let second = chat.bind_scope(b.clone()).await.unwrap();
+    assert_ne!(first.id, second.id);
+    assert_eq!(chat.bind_scope(a.clone()).await.unwrap().id, first.id);
+    let make = |group: &AiChatGroup| CreateAiChatConversationRequest {
+        title: None,
+        group_id: Some(group.id.clone()),
+        agent_mode: true,
+        model_config_id: Some(model.id.clone()),
+    };
+    let a1 = chat.create_conversation(make(&first)).await.unwrap();
+    let _a2 = chat.create_conversation(make(&first)).await.unwrap();
+    let b1 = chat.create_conversation(make(&second)).await.unwrap();
+    let enter = |group: &AiChatGroup, preferred: Option<String>| PrepareAiProjectRequest {
+        agent_only: true,
+        view_id: uuid::Uuid::new_v4().to_string(),
+        project_id: group.id.clone(),
+        preferred_conversation_id: preferred,
+    };
+    assert_eq!(
+        chat.prepare_project(enter(&first, Some(a1.id.clone())))
+            .await
+            .unwrap()
+            .resume
+            .unwrap()
+            .id,
+        a1.id
+    );
+    assert_eq!(
+        chat.prepare_project(enter(&second, Some(a1.id.clone())))
+            .await
+            .unwrap()
+            .resume
+            .unwrap()
+            .id,
+        b1.id
+    );
+    assert_eq!(
+        chat.prepare_project(enter(&first, None))
+            .await
+            .unwrap()
+            .resume
+            .unwrap()
+            .id,
+        a1.id
+    );
+    let ordinary = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: false,
+            ..make(&first)
+        })
+        .await
+        .unwrap();
+    let mut ordinary_entry = enter(&first, Some(ordinary.id.clone()));
+    ordinary_entry.agent_only = false;
+    assert_eq!(
+        chat.prepare_project(ordinary_entry)
+            .await
+            .unwrap()
+            .resume
+            .unwrap()
+            .id,
+        ordinary.id
+    );
+    assert_eq!(
+        chat.prepare_project(enter(&first, Some(ordinary.id)))
+            .await
+            .unwrap()
+            .resume
+            .unwrap()
+            .id,
+        a1.id
+    );
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    std::fs::write(a.join("AGENTS.md"), "本项目规则。".repeat(1000)).unwrap();
+    let original = projects::Selection::open(&a).unwrap().identity;
+    assert!(
+        ProjectRun::prepare_selected(&a, &original)
+            .unwrap()
+            .prompt
+            .contains("code repository")
+    );
+    assert!(ProjectRun::prepare_selected(&b, &original).is_err());
+    std::fs::rename(&a, fixture.path().join("moved")).unwrap();
+    std::fs::create_dir(&a).unwrap();
+    assert!(ProjectRun::prepare_selected(&a, &original).is_err());
+    let replacement = chat.bind_scope(a.clone()).await.unwrap();
+    assert_ne!(replacement.id, first.id);
+    assert!(
+        chat.group(&first.id)
+            .await
+            .unwrap()
+            .project_directory
+            .is_none()
+    );
+    assert_eq!(std::fs::read_dir(a).unwrap().count(), 0);
 }

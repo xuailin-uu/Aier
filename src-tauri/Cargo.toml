@@ -37,6 +37,7 @@ bytes = "=1.12.1"
 cookie = "=0.18.2"
 cookie_store = { version = "=0.22.1", default-features = false, features = ["serde_json"] }
 psl = "=2.1.245"
+dotenvy = "=0.15.7"
 chrono = { version = "=0.4.42", features = ["serde"] }
 dunce = "=1.0.5"
 futures = "=0.3.34"

@@ -3,6 +3,13 @@ import { ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import { z } from "zod";
 import { AgentFailure, type Configuration, type RunControl, TOOL_RETRY } from "./protocol.js";
 
+// The fetch contract is reserved for the host implementation in T06.
+// Only executable tools returned by registerTools are advertised to the model.
+export const webFetchToolInput = z.strictObject({
+  url: z.url().describe("The URL to fetch content from"),
+  prompt: z.string().describe("The prompt to run on the fetched content"),
+});
+
 export function currentDatetime(timezone = "Asia/Shanghai", now = new Date()) {
   try {
     if (!timezone || /^[+-]/.test(timezone)) throw new RangeError();
@@ -24,7 +31,8 @@ export function registerTools(definitions: Configuration["mcpTools"], timezoneDe
     schema: z.strictObject({ timezone: z.string().max(64).default(timezoneDefault ?? "Asia/Shanghai") }),
   });
   const names = new Set<string>([clock.name]);
-  const remote = definitions.map(def => {
+  const sorted = [...definitions].sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
+  const remote = sorted.map(def => {
     if (names.has(def.name)) throw new AgentFailure("ai.agent_protocol_error");
     names.add(def.name);
     return tool(async (args, context) => {

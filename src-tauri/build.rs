@@ -124,6 +124,7 @@ fn main() {
         "list_ai_chat_groups",
         "prepare_ai_chat_project",
         "release_ai_chat_project",
+        "pick_ai_agent_scope",
         "pick_ai_project_parent",
         "create_ai_chat_group",
         "rename_ai_chat_group",

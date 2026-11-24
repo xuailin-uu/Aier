@@ -180,6 +180,7 @@ permissions = [
   "allow-list-ai-chat-groups",
   "allow-prepare-ai-chat-project",
   "allow-release-ai-chat-project",
+  "allow-pick-ai-agent-scope",
   "allow-pick-ai-project-parent",
   "allow-create-ai-chat-group",
   "allow-rename-ai-chat-group",

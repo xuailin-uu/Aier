@@ -53,6 +53,31 @@ pub(super) struct ProjectAssembly {
 }
 
 impl ProjectAssembly {
+    pub fn selected(name: &str, git: bool, rules: Option<String>) -> AppResult<Arc<Self>> {
+        let kind = if git { "code repository" } else { "directory" };
+        let mut prompt = format!("Selected work scope: {kind} ({name}).");
+        if let Some(text) = &rules {
+            prompt.push_str("\nProject AGENTS.md:\n");
+            prompt.push_str(text);
+        }
+        // The Node protocol bounds project context in UTF-16 units. Multibyte
+        // project rules can fit that contract even when their UTF-8 file exceeds 8 KiB.
+        if prompt.encode_utf16().count() > 17_000 {
+            return Err(AppErrorDto::new(
+                "ai.project_config_invalid",
+                "项目规则超出 17000 字符的上下文上限",
+            ));
+        }
+        Ok(Arc::new(Self {
+            config: None,
+            rules,
+            restore_session: true,
+            tools: Vec::new(),
+            prompt,
+            timezone: None,
+        }))
+    }
+
     pub fn prepare(
         name: &str,
         config: Option<String>,

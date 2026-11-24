@@ -7,6 +7,20 @@ use tauri::State;
 use tauri::ipc::Channel;
 #[tauri::command]
 #[specta::specta]
+pub async fn pick_ai_agent_scope<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+) -> AppResult<Option<AiChatGroup>> {
+    if window.label() != "main" {
+        return Err(crate::error::AppErrorDto::new(
+            "ai.project_forbidden",
+            "当前窗口无权选择工作目录",
+        ));
+    }
+    state.ai_chat.pick_scope(&window).await
+}
+#[tauri::command]
+#[specta::specta]
 pub async fn prepare_ai_chat_project(
     state: State<'_, AppState>,
     request: PrepareAiProjectRequest,

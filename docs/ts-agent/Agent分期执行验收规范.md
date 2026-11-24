@@ -72,4 +72,18 @@
 
 每个失败建立缺陷记录，关联原 `caseId / traceId / firstFailingRunId`，填写最后成功步骤、预期、实际、根因证据、修复版本和责任任务。先用相同 seed、模型配置、夹具和故障点复现，再修复最早出错的一层。恢复隔离数据后用原题复测，增加一题同类留出题核验；最终在修正版本上跑原 15 题。修复尝试及每次复测各有新 run ID，以 `retestOf` 关联，首次失败与费用永不覆盖。正式报告以原卷复验全过和资源回收证据结束。
 
-**当前状态**：用户将 key 绑定安排在后续。三期门槛和首测题单已准备，本次正式模型题执行 0/45，LangSmith 写入及回读未验证。成本、耗时、工具轮数和失败率待实测。
+## 本批实测记录
+
+2026-11-24，T01、T02 和基础追踪在 Windows 无界面宿主中验证。使用开发环境的模型和 LangSmith 配置，每个场景通过正常发送入口进入 Agent，分别核对 SQLite 中的回答、工具回执和托管端的父子记录。验证期间遇到的退出上报不完整和批量更新缺少父 ID 的失败记录已保留。[本批验证与修复记录](https://smith.langchain.com/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/4cb54d2d-5a14-428f-8f89-eeb2e7208699)
+
+| 真实模型场景 | 本地断言 | LangSmith 回读 |
+| --- | --- | --- |
+| 直接问答 | 返回指定文本 | 1 次模型调用，0 次工具调用。[任务记录](https://smith.langchain.com/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/4d0a65d9-4281-46bb-b713-5465f1fac326) |
+| 查询 UTC 日期 | 工具回执中的 UTC 日期与回答一致 | 2 次模型调用，1 次时钟工具调用。[任务记录](https://smith.langchain.com/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/4f090c85-732f-4e3d-b899-d089d09406e6) |
+| 所选目录的项目规则 | 回答匹配仅写入夹具 AGENTS.md 的随机代号，目录仍只有该文件 | 1 次模型调用，0 次工具调用。[任务记录](https://smith.langchain.com/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/0c9068f4-3377-431d-84ef-6d09834a8d67) |
+
+交付复测的 4 个模型子步骤全部返回用量，合计输入 854、输出 61 token。LangSmith 对这三次任务的估价合计 0.002318 美元。较早的调试调用另有记录。
+
+Windows 固定回归使用 `cargo test` 运行 AI 模块的 105 项常规用例，并单独启用 5 项依赖打包运行时的本地用例。`pnpm --filter @tools-desktop/agent-runtime test` 通过 53 项，覆盖三种协议的直接回答、工具原调用 ID、工具结果角色和注册顺序。`pnpm test src/features/ai-chat --maxWorkers=2` 通过 168 项。`pnpm typecheck`、`pnpm build` 和 `export-bindings.exe --check` 均通过。
+
+开发配置现已支持 LangSmith 写入与回读。发行版凭据库绑定、断网补报和 Dataset / Experiment 计分有待后续实现。三期正式随机题进度为 0/45。

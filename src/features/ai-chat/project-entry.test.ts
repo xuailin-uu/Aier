@@ -34,7 +34,7 @@ it("a failed preflight can be retried and a fresh explicit entry rechecks the re
   const page = new ProjectEntry();
   await expect(page.enter("p", null)).rejects.toThrow("invalid config");
   await page.enter("p", "first");
-  await page.enter("p", "second", true);
-  expect(prepare.mock.calls[2]?.[0]).toEqual({ projectId: "p", preferredConversationId: "second", viewId: prepare.mock.calls[1]?.[0].viewId });
+  await page.enter("p", "second", true, true);
+  expect(prepare.mock.calls[2]?.[0]).toEqual({ projectId: "p", preferredConversationId: "second", agentOnly: true, viewId: prepare.mock.calls[1]?.[0].viewId });
   page.leave();
 });

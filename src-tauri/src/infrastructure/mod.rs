@@ -1,4 +1,5 @@
 pub mod ai_repository;
+pub(crate) mod ai_scope_repository;
 pub mod api_collection_repository;
 pub mod capture_history_repository;
 pub mod cloud_document_files;

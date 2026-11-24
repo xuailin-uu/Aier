@@ -44,7 +44,9 @@ pub(crate) fn open_marker(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(crate) fn single_link(file: &File) -> io::Result<bool> {
+fn handle_information(
+    file: &File,
+) -> io::Result<windows::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::{
         Foundation::HANDLE,
@@ -53,5 +55,21 @@ pub(crate) fn single_link(file: &File) -> io::Result<bool> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: file owns the live handle and the API writes only into info.
     unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info)? };
-    Ok(info.nNumberOfLinks == 1)
+    Ok(info)
+}
+
+pub(crate) fn single_link(file: &File) -> io::Result<bool> {
+    Ok(handle_information(file)?.nNumberOfLinks == 1)
+}
+
+pub(crate) fn directory_identity(file: &File) -> io::Result<String> {
+    let info = handle_information(file)?;
+    Ok(format!(
+        "win:{:x}:{:x}:{:x}:{:x}:{:x}",
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+        info.ftCreationTime.dwHighDateTime,
+        info.ftCreationTime.dwLowDateTime
+    ))
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pick-ai-agent-scope"
+description = "Enables the pick_ai_agent_scope command without any pre-configured scope."
+commands.allow = ["pick_ai_agent_scope"]
+
+[[permission]]
+identifier = "deny-pick-ai-agent-scope"
+description = "Denies the pick_ai_agent_scope command without any pre-configured scope."
+commands.deny = ["pick_ai_agent_scope"]

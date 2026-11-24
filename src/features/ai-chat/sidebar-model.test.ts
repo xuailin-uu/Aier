@@ -151,6 +151,7 @@ describe("AI 会话侧栏模型", () => {
       ...defaultAiChatSidebarSettings,
       version: 1,
       lastActiveConversationId: "missing",
+      lastProjectConversations: { [ungroupedContainerId]: "older-page", g1: "a", removed: "b" },
       groupColors: { g1: "blue", missing: "invalid" },
       conversationOrders: { g1: ["a", "a", "missing"], missing: ["a"] },
     });
@@ -160,6 +161,7 @@ describe("AI 会话侧栏模型", () => {
       [conversation("a", "2026-01-01T00:00:00Z", "g1")],
     );
     expect(cleaned.lastActiveConversationId).toBeNull();
+    expect(cleaned.lastProjectConversations).toEqual({ [ungroupedContainerId]: "older-page", g1: "a" });
     expect(cleaned.groupColors).toEqual({ g1: "blue" });
     expect(cleaned.conversationOrders).toEqual({
       [ungroupedContainerId]: [],

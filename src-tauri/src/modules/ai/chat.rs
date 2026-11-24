@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use super::projects::{self, NewProject, ProjectRun};
 use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
+use crate::infrastructure::ai_scope_repository::{AiScopeRepository, BoundDirectory};
 use crate::infrastructure::database::Persistence;
 use crate::modules::ai::domain::{
     ExtraBodySelection, SemanticAiOptions, render_extra_body_with_selections,
@@ -84,6 +85,8 @@ pub struct PrepareAiProjectRequest {
     pub project_id: String,
     pub view_id: String,
     pub preferred_conversation_id: Option<String>,
+    #[serde(default)]
+    pub agent_only: bool,
 }
 
 #[derive(Serialize, Type)]
@@ -722,6 +725,7 @@ pub struct AiChatService {
 }
 
 struct AiChatInner {
+    trace_exporter: super::agent_trace::Exporter,
     prewarm: super::warm_agent::ProjectPrewarm,
     project_parent: Mutex<Option<PathBuf>>,
     project_creation: tokio::sync::Mutex<()>,
@@ -740,6 +744,7 @@ struct AiChatInner {
 
 #[derive(Clone)]
 struct ActiveChatTask {
+    trace: Option<Arc<super::agent_trace::TaskTrace>>,
     task: AiChatTask,
     cancellation: CancellationToken,
     abort_handle: Arc<Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
@@ -756,7 +761,7 @@ struct ActiveChatTask {
     generation_kind: AiChatGenerationKind,
     context_compression: bool,
     agent_mode: bool,
-    project: Option<(String, String)>,
+    project: Option<BoundDirectory>,
     agent_control: watch::Sender<bool>,
     tool_calls: Arc<Mutex<Vec<super::agent::AgentToolCall>>>,
 }
@@ -810,6 +815,7 @@ impl AiChatService {
     ) -> Self {
         Self {
             inner: Arc::new(AiChatInner {
+                trace_exporter: Default::default(),
                 prewarm: Default::default(),
                 project_creation: Default::default(),
                 project_parent: Default::default(),
@@ -873,6 +879,7 @@ impl AiChatService {
                 }
             }
         }
+        self.inner.trace_exporter.shutdown().await;
     }
 
     pub async fn recover_interrupted(&self) -> AppResult<()> {
@@ -920,40 +927,39 @@ impl AiChatService {
                 "项目视图标识无效",
             ));
         }
-        let group = self.group(&request.project_id).await?;
-        let path =
-            PathBuf::from(group.project_directory.ok_or_else(|| {
-                AppErrorDto::new("ai.project_parent_required", "请先设置项目目录")
-            })?);
-        let id = group.id.clone();
+        let repository = AiScopeRepository(self.pool()?);
+        let directory = repository.directory(&request.project_id).await?;
+        let path = PathBuf::from(directory.path);
         let root = path.clone();
         let assembly = projects::blocking(self.inner.blocking_slots.clone(), move || {
-            ProjectRun::prepare(&root, &id)
+            if let Some(identity) = directory.identity {
+                ProjectRun::prepare_selected(&root, &identity)
+            } else {
+                ProjectRun::prepare(&root, &directory.group_id)
+            }
         })
         .await?;
         let resume = if assembly.restore_session {
-            // Both candidate lookups are project-scoped and can use existing indexes.
-            let row = sqlx::query(
-                "SELECT c.*, (SELECT COUNT(*) FROM ai_chat_messages WHERE conversation_id=c.id) AS message_count
-                 FROM ai_chat_conversations c WHERE c.id=COALESCE(
-                     (SELECT id FROM ai_chat_conversations WHERE id=? AND group_id=?),
-                     (SELECT id FROM ai_chat_conversations WHERE group_id=? ORDER BY updated_at DESC,id DESC LIMIT 1)
-                 )",
-            )
-            .bind(request.preferred_conversation_id)
-            .bind(&group.id)
-            .bind(&group.id)
-            .fetch_optional(self.pool()?)
-            .await
-            .app_error("ai.chat_read_failed", "无法读取项目最近会话")?;
+            let row = repository
+                .resume(
+                    &request.project_id,
+                    request.preferred_conversation_id.as_deref(),
+                    request.agent_only,
+                )
+                .await?;
             row.as_ref().map(conversation_from_row).transpose()?
         } else {
             None
         };
+        if let Some(conversation) = resume.as_ref().filter(|c| c.agent_mode) {
+            repository
+                .remember(&request.project_id, &conversation.id)
+                .await?;
+        }
         self.inner
             .prewarm
             .offer(
-                group.id,
+                request.project_id,
                 request.view_id,
                 path,
                 assembly,
@@ -972,10 +978,47 @@ impl AiChatService {
         &self,
         window: &tauri::Window<R>,
     ) -> AppResult<Option<String>> {
-        projects::pick_parent(window, self.inner.project_picker.clone())
-            .await?
-            .map(|path| self.select_project_parent(path))
-            .transpose()
+        projects::pick_parent(
+            window,
+            self.inner.project_picker.clone(),
+            "选择项目的父目录",
+        )
+        .await?
+        .map(|path| self.select_project_parent(path))
+        .transpose()
+    }
+
+    pub(crate) async fn pick_scope<R: tauri::Runtime>(
+        &self,
+        window: &tauri::Window<R>,
+    ) -> AppResult<Option<AiChatGroup>> {
+        let Some(path) = projects::pick_parent(
+            window,
+            self.inner.project_picker.clone(),
+            "选择 Agent 工作目录",
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        self.bind_scope(path).await.map(Some)
+    }
+    async fn bind_scope(&self, path: PathBuf) -> AppResult<AiChatGroup> {
+        let _creation = self.inner.project_creation.lock().await;
+        let selected = projects::blocking(self.inner.blocking_slots.clone(), move || {
+            projects::Selection::open(&path)
+        })
+        .await?;
+        let id = AiScopeRepository(self.pool()?)
+            .bind(
+                &selected.path,
+                &selected.identity,
+                &selected.name,
+                selected.marker.as_deref(),
+                MAX_GROUPS as usize,
+            )
+            .await?;
+        self.group(&id).await
     }
 
     pub(crate) fn select_project_parent(&self, path: PathBuf) -> AppResult<String> {
@@ -1039,7 +1082,7 @@ impl AiChatService {
         let now = Utc::now().to_rfc3339();
         let path = project.path().to_string_lossy().into_owned();
         let result = if request.existing_group_id.is_some() {
-            sqlx::query("UPDATE ai_chat_groups SET name=?,project_directory=?,updated_at=? WHERE id=? AND project_directory IS NULL")
+            sqlx::query("UPDATE ai_chat_groups SET name=?,project_directory=?,updated_at=? WHERE id=? AND project_directory IS NULL AND directory_identity IS NULL")
                 .bind(&name).bind(&path).bind(&now).bind(&id).execute(self.pool()?).await
         } else {
             sqlx::query("INSERT INTO ai_chat_groups(id,name,project_directory,sort_order,created_at,updated_at) SELECT ?,?,?,COALESCE(MAX(sort_order)+1,0),?,? FROM ai_chat_groups")
@@ -2054,116 +2097,122 @@ impl AiChatService {
         }
         let reservation = self.reserve_start(&request.conversation_id)?;
         let startup_cancellation = reservation.cancellation();
-        let (model, attachments, agent_mode, project) =
-            cancellable_chat_start(&startup_cancellation, async {
-                let conversation = self.conversation(&request.conversation_id).await?;
-                if conversation.agent_mode
-                    && (request.generation_kind != AiChatGenerationKind::Chat
-                        || request.web_search_enabled)
-                {
-                    return Err(AppErrorDto::new(
-                        "ai.agent_invalid_request",
-                        "Agent 模式暂不支持命令菜单",
-                    ));
-                }
-                let project = if let (true, Some(group_id)) =
-                    (conversation.agent_mode, &conversation.group_id)
-                {
+        let mut trace = None;
+        let preflight = cancellable_chat_start(&startup_cancellation, async {
+            let conversation = self.conversation(&request.conversation_id).await?;
+            if conversation.agent_mode {
+                trace = self
+                    .inner
+                    .trace_exporter
+                    .start(
+                        &reservation.task.registration.id,
+                        &conversation.id,
+                        self.inner.blocking_slots.clone(),
+                    )
+                    .await;
+            }
+            if conversation.agent_mode
+                && (request.generation_kind != AiChatGenerationKind::Chat
+                    || request.web_search_enabled)
+            {
+                return Err(AppErrorDto::new(
+                    "ai.agent_invalid_request",
+                    "Agent 模式暂不支持命令菜单",
+                ));
+            }
+            let project =
+                if let (true, Some(group_id)) = (conversation.agent_mode, &conversation.group_id) {
                     if !request.mcp_plugin_ids.is_empty() {
                         return Err(AppErrorDto::new(
                             "ai.project_external_tool",
                             "项目会话仅支持项目目录内的文件工具",
                         ));
                     }
-                    let directory =
-                        self.group(group_id)
-                            .await?
-                            .project_directory
-                            .ok_or_else(|| {
-                                AppErrorDto::new(
-                                    "ai.project_parent_required",
-                                    "请先在项目菜单中设置本地目录",
-                                )
-                            })?;
-                    Some((group_id.clone(), directory))
+                    Some(AiScopeRepository(self.pool()?).directory(group_id).await?)
                 } else {
                     None
                 };
-                let model = match request.generation_kind {
-                    AiChatGenerationKind::ImageGeneration => ai.resolve_image_model(None).await?,
-                    AiChatGenerationKind::Chat => match ai
-                        .resolve_chat_model(conversation.model_config_id.as_deref())
-                        .await
-                    {
-                        Ok(model) => model,
-                        Err(error) if error.code == "ai.model_not_found" => {
-                            let fallback = ai.resolve_chat_model(None).await?;
-                            self.update_conversation(
-                                &conversation.id,
-                                None,
-                                None,
-                                None,
-                                Some(Some(fallback.id.clone())),
-                            )
-                            .await?;
-                            fallback
-                        }
-                        Err(error) => return Err(error),
-                    },
-                    AiChatGenerationKind::Translation => {
-                        return Err(AppErrorDto::new(
-                            "ai.translation_invalid_request",
-                            "翻译消息不能通过模型生成任务创建",
-                        ));
-                    }
-                };
-                let attachments = if request.regenerate_assistant_message_id.is_some() {
-                    Vec::new()
-                } else {
-                    self.validate_staged_selection(&request).await?
-                };
-                if request.generation_kind == AiChatGenerationKind::ImageGeneration {
-                    if attachments.len() > MAX_IMAGE_EDIT_ATTACHMENTS
-                        || attachments
-                            .iter()
-                            .any(|item| item.public.kind != AiChatAttachmentKind::Image)
-                    {
-                        return Err(AppErrorDto::new(
-                            "ai.image_edit_attachments_invalid",
-                            "图像编辑最多支持 4 张图片，且不能包含其他文件",
-                        ));
-                    }
-                    let total_bytes = attachments.iter().fold(0_i64, |total, item| {
-                        total.saturating_add(
-                            i64::try_from(item.public.byte_size).unwrap_or(i64::MAX),
-                        )
-                    });
-                    if total_bytes > MAX_IMAGE_EDIT_ATTACHMENT_BYTES {
-                        return Err(AppErrorDto::new(
-                            "ai.image_edit_attachments_too_large",
-                            "图像编辑参考图总计不能超过 20MB",
-                        ));
-                    }
-                }
-                render_extra_body_with_selections(
-                    &model.config,
-                    &SemanticAiOptions::default(),
-                    &request.extra_body_selections,
-                )?;
-                if request.generation_kind == AiChatGenerationKind::Chat
-                    && attachments
-                        .iter()
-                        .any(|item| item.public.kind == AiChatAttachmentKind::Image)
-                    && !model.config.capabilities.supports_vision
+            let model = match request.generation_kind {
+                AiChatGenerationKind::ImageGeneration => ai.resolve_image_model(None).await?,
+                AiChatGenerationKind::Chat => match ai
+                    .resolve_chat_model(conversation.model_config_id.as_deref())
+                    .await
                 {
+                    Ok(model) => model,
+                    Err(error) if error.code == "ai.model_not_found" => {
+                        let fallback = ai.resolve_chat_model(None).await?;
+                        self.update_conversation(
+                            &conversation.id,
+                            None,
+                            None,
+                            None,
+                            Some(Some(fallback.id.clone())),
+                        )
+                        .await?;
+                        fallback
+                    }
+                    Err(error) => return Err(error),
+                },
+                AiChatGenerationKind::Translation => {
                     return Err(AppErrorDto::new(
-                        "ai.model_no_vision",
-                        "当前模型不支持图片附件",
+                        "ai.translation_invalid_request",
+                        "翻译消息不能通过模型生成任务创建",
                     ));
                 }
-                Ok((model, attachments, conversation.agent_mode, project))
-            })
-            .await?;
+            };
+            let attachments = if request.regenerate_assistant_message_id.is_some() {
+                Vec::new()
+            } else {
+                self.validate_staged_selection(&request).await?
+            };
+            if request.generation_kind == AiChatGenerationKind::ImageGeneration {
+                if attachments.len() > MAX_IMAGE_EDIT_ATTACHMENTS
+                    || attachments
+                        .iter()
+                        .any(|item| item.public.kind != AiChatAttachmentKind::Image)
+                {
+                    return Err(AppErrorDto::new(
+                        "ai.image_edit_attachments_invalid",
+                        "图像编辑最多支持 4 张图片，且不能包含其他文件",
+                    ));
+                }
+                let total_bytes = attachments.iter().fold(0_i64, |total, item| {
+                    total.saturating_add(i64::try_from(item.public.byte_size).unwrap_or(i64::MAX))
+                });
+                if total_bytes > MAX_IMAGE_EDIT_ATTACHMENT_BYTES {
+                    return Err(AppErrorDto::new(
+                        "ai.image_edit_attachments_too_large",
+                        "图像编辑参考图总计不能超过 20MB",
+                    ));
+                }
+            }
+            render_extra_body_with_selections(
+                &model.config,
+                &SemanticAiOptions::default(),
+                &request.extra_body_selections,
+            )?;
+            if request.generation_kind == AiChatGenerationKind::Chat
+                && attachments
+                    .iter()
+                    .any(|item| item.public.kind == AiChatAttachmentKind::Image)
+                && !model.config.capabilities.supports_vision
+            {
+                return Err(AppErrorDto::new(
+                    "ai.model_no_vision",
+                    "当前模型不支持图片附件",
+                ));
+            }
+            Ok((model, attachments, conversation.agent_mode, project))
+        })
+        .await;
+        let (model, attachments, agent_mode, project) = preflight.inspect_err(|error| {
+            if let Some(trace) = &trace {
+                trace.finish("failed", Some(&error.code));
+            }
+        })?;
+        if let Some(trace) = &trace {
+            trace.model(&model.model_id);
+        }
         let (user, assistant) = cancellable_chat_start(&startup_cancellation, async {
             if let Some(assistant_id) = request.regenerate_assistant_message_id.as_deref() {
                 self.prepare_regeneration_message(
@@ -2216,6 +2265,7 @@ impl AiChatService {
         };
         let (status, _) = watch::channel(AiChatTaskStatus::Running);
         let active = ActiveChatTask {
+            trace,
             task: task.clone(),
             cancellation: registration.cancellation,
             abort_handle: Arc::new(Mutex::new(None)),
@@ -3009,6 +3059,9 @@ impl AiChatService {
     }
 
     async fn finish_failed_generation(&self, active: &ActiveChatTask, error: AppErrorDto) {
+        if let Some(trace) = &active.trace {
+            trace.finish("failed", Some(&error.code));
+        }
         if active.agent_mode {
             tracing::warn!(target: "ai_agent::diagnostics",
                 task_id = %active.task.task_id, request_id = %error.request_id,
@@ -3050,6 +3103,13 @@ impl AiChatService {
     }
 
     fn finish_task(&self, active: &ActiveChatTask, status: AiChatTaskStatus) {
+        if let Some(trace) = &active.trace {
+            match status {
+                AiChatTaskStatus::Completed => trace.finish("completed", None),
+                AiChatTaskStatus::Cancelled => trace.finish("cancelled", Some("ai.cancelled")),
+                _ => {}
+            }
+        }
         active.abort_handle.lock().take();
         tracing::info!(
             target: "ai::task",
@@ -3368,12 +3428,28 @@ impl AiChatService {
             let mut ticket = self
                 .inner
                 .prewarm
-                .acquire(active.project.as_ref().map(|(id, _)| id.as_str()))
+                .acquire(active.project.as_ref().map(|scope| scope.group_id.as_str()))
                 .await?;
-            let project = if let Some((id, path)) = active.project.clone() {
+            let project = if let Some(scope) = active.project.clone() {
                 let assembly = ticket.assembly.take();
+                let scratch_parent = self
+                    .inner
+                    .attachment_root
+                    .with_file_name("ai-agent-scratch");
                 match projects::blocking(self.inner.blocking_slots.clone(), move || {
-                    ProjectRun::open_prepared(Path::new(&path), &id, assembly.as_ref())
+                    if let Some(identity) = scope.identity {
+                        ProjectRun::open_selected(
+                            Path::new(&scope.path),
+                            &identity,
+                            &scratch_parent,
+                        )
+                    } else {
+                        ProjectRun::open_prepared(
+                            Path::new(&scope.path),
+                            &scope.group_id,
+                            assembly.as_ref(),
+                        )
+                    }
                 })
                 .await
                 {
@@ -3417,6 +3493,32 @@ impl AiChatService {
                     },
                     move |event| {
                         match event {
+                            super::agent::AgentEvent::Diagnostic {
+                                stage,
+                                outcome,
+                                step,
+                                error_code,
+                                input_tokens,
+                                output_tokens,
+                                tool_name,
+                                ..
+                            } => {
+                                let kind = match stage {
+                                    super::agent::DiagnosticStage::Model => "llm",
+                                    super::agent::DiagnosticStage::Tool => "tool",
+                                    _ => return Ok(()),
+                                };
+                                if let Some(trace) = &event_active.trace {
+                                    trace.step(
+                                        kind,
+                                        step,
+                                        &outcome,
+                                        input_tokens.zip(output_tokens),
+                                        error_code.as_deref(),
+                                        tool_name.as_deref(),
+                                    );
+                                }
+                            }
                             super::agent::AgentEvent::State { paused } => {
                                 let status = if paused {
                                     AiChatTaskStatus::Paused
@@ -6159,6 +6261,7 @@ mod tests {
             .register(conversation.id.clone(), "ai-chat");
         let (status, _) = watch::channel(AiChatTaskStatus::Running);
         let active = ActiveChatTask {
+            trace: None,
             task: AiChatTask {
                 task_id: registration.id.clone(),
                 conversation_id: conversation.id,
@@ -7382,6 +7485,7 @@ mod tests {
             status: AiChatTaskStatus::Running,
         };
         let active = ActiveChatTask {
+            trace: None,
             task: task.clone(),
             cancellation: registration.cancellation,
             abort_handle: Arc::new(Mutex::new(None)),

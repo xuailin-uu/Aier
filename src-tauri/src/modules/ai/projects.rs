@@ -25,6 +25,7 @@ fn invalid_directory() -> AppErrorDto {
 pub(super) async fn pick_parent<R: tauri::Runtime>(
     window: &tauri::Window<R>,
     picker: Arc<Semaphore>,
+    title: &'static str,
 ) -> AppResult<Option<PathBuf>> {
     use tauri_plugin_dialog::DialogExt;
     let permit = picker
@@ -35,7 +36,7 @@ pub(super) async fn pick_parent<R: tauri::Runtime>(
         .dialog()
         .file()
         .set_parent(window)
-        .set_title("选择项目的父目录")
+        .set_title(title)
         .pick_folder(move |selected| {
             let _permit = permit;
             let _ = sender.send(selected);
@@ -224,6 +225,47 @@ impl Directory {
         )
     }
 
+    fn identity(&self) -> AppResult<String> {
+        #[cfg(windows)]
+        {
+            let file = self._ancestors.last().ok_or_else(invalid_directory)?;
+            crate::infrastructure::platform::windows::ai_project_files::directory_identity(file)
+                .map_err(|_| invalid_directory())
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = self.handle.metadata().map_err(|_| invalid_directory())?;
+            let created = metadata
+                .created()
+                .map_err(|_| invalid_directory())?
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| invalid_directory())?;
+            Ok(format!(
+                "unix:{}:{}:{}",
+                metadata.dev(),
+                metadata.ino(),
+                created.as_nanos()
+            ))
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        Err(invalid_directory())
+    }
+
+    fn selected_assembly(&self, expected: &str) -> AppResult<Arc<ProjectAssembly>> {
+        if self.identity()? != expected {
+            return Err(invalid_directory());
+        }
+        let name = self
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(invalid_directory)?;
+        let git =
+            fs::symlink_metadata(self.base().join(".git")).is_ok_and(|m| m.is_file() || m.is_dir());
+        ProjectAssembly::selected(name, git, self.read_input("AGENTS.md", 64 * 1024)?)
+    }
+
     fn verify_owner(&self, id: &str) -> AppResult<()> {
         let marker = self.open_input(MARKER).map_err(|_| invalid_directory())?;
         let meta = marker.metadata().map_err(|_| invalid_directory())?;
@@ -253,6 +295,41 @@ impl Directory {
     }
 }
 
+pub(super) struct Selection {
+    pub path: String,
+    pub identity: String,
+    pub name: String,
+    pub marker: Option<String>,
+    // Keep the original identity pinned until the binding transaction commits.
+    _directory: Directory,
+}
+impl Selection {
+    pub fn open(path: &Path) -> AppResult<Self> {
+        let directory = Directory::open(path)?;
+        let identity = directory.identity()?;
+        let marker = directory.read_input(MARKER, 64)?;
+        let path = directory
+            .path
+            .to_str()
+            .ok_or_else(invalid_directory)?
+            .to_owned();
+        let name = directory
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(invalid_directory)?
+            .chars()
+            .take(64)
+            .collect();
+        Ok(Self {
+            path,
+            identity,
+            name,
+            marker,
+            _directory: directory,
+        })
+    }
+}
 pub(super) struct NewProject {
     root: Directory,
     parent: Directory,
@@ -341,6 +418,32 @@ impl ProjectRun {
         let directory = Directory::open(path)?;
         directory.verify_owner(id)?;
         directory.assembly(None)
+    }
+
+    pub(super) fn prepare_selected(path: &Path, identity: &str) -> AppResult<Arc<ProjectAssembly>> {
+        Directory::open(path)?.selected_assembly(identity)
+    }
+
+    pub(super) fn open_selected(
+        path: &Path,
+        identity: &str,
+        scratch_parent: &Path,
+    ) -> AppResult<Self> {
+        let root = Directory::open(path)?;
+        let assembly = root.selected_assembly(identity)?;
+        fs::create_dir_all(scratch_parent).map_err(|_| invalid_directory())?;
+        let temp = tempfile::Builder::new()
+            .prefix("task-")
+            .tempdir_in(scratch_parent)
+            .map_err(|_| invalid_directory())?;
+        let scratch = Directory::open(temp.path())?;
+        Ok(Self {
+            root,
+            scratch,
+            temp,
+            assembly,
+            write_slot: Arc::new(Semaphore::new(1)),
+        })
     }
 
     #[cfg(test)]

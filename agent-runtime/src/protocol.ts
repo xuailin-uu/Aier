@@ -65,12 +65,12 @@ function errorInfo(value: unknown) {
 }
 
 export async function diagnostic(emit: Emit, stage: string, outcome: string, step = 0,
-  started = performance.now(), error?: unknown) {
+  started = performance.now(), error?: unknown, details?: { input_tokens?: number; output_tokens?: number; tool_name?: string }) {
   const info = errorInfo(error);
   const kinds = ["TimeoutError", "APIConnectionError", "BadRequestError", "AuthenticationError",
     "PermissionDeniedError", "RateLimitError", "InternalServerError", "TypeError", "GraphRecursionError"];
   const kind = error instanceof AgentFailure ? "AgentFailure" : kinds.includes(info.name) ? info.name : "unknown";
-  await emit({ type: "diagnostic", stage, outcome, step, elapsed_ms: Math.max(0, Math.round(performance.now() - started)),
+  await emit({ type: "diagnostic", stage, outcome, step, ...details, elapsed_ms: Math.max(0, Math.round(performance.now() - started)),
     error_code: error ? errorCode(error) : null, exception_kind: error ? kind : "none", http_status: info.status ?? null });
 }
 

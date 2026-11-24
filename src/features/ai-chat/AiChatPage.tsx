@@ -172,7 +172,7 @@ import {
   selectedImageGenerationOption,
   updateImageGenerationOption,
 } from "./image-generation-options";
-import { restoreConversationId } from "./sidebar-model";
+import { restoreConversationId, ungroupedContainerId } from "./sidebar-model";
 import { useAiChatSidebarStore } from "./sidebar-store";
 import {
   appendTranslationExchange,
@@ -1283,7 +1283,7 @@ export function AiChatPage() {
       clearDraftAttachments(true);
       selectedIdRef.current = session.id;
       setSelectedId(session.id);
-      setLastActiveConversationId(session.id, session.groupId);
+      setLastActiveConversationId(session.id, session.groupId ?? (session.agentMode ? ungroupedContainerId : null));
       setInput("");
       return session;
     } catch (error) {
@@ -1299,7 +1299,7 @@ export function AiChatPage() {
   const selectSession = (conversation: AiChatConversation, knownProject?: AiChatGroup) => {
     projectIntent.current++;
     const targetProject = knownProject ?? groups.find(group => group.id === conversation.groupId && group.projectDirectory);
-    if (targetProject) void projectEntry.enter(targetProject.id, conversation.id).catch(() => undefined);
+    if (targetProject) void projectEntry.enter(targetProject.id, conversation.id, !knownProject && conversation.id !== selectedIdRef.current).catch(() => undefined);
     else projectEntry.leave();
     const conversationId = conversation.id;
     if (conversationId === selectedIdRef.current) return;
@@ -1317,21 +1317,51 @@ export function AiChatPage() {
     }
     selectedIdRef.current = conversationId;
     setSelectedId(conversationId);
-    setLastActiveConversationId(conversationId, conversation.groupId);
+    setLastActiveConversationId(conversationId, conversation.groupId ?? (conversation.agentMode ? ungroupedContainerId : null));
     setNotice(null);
   };
 
-  const openProject = async (project: AiChatGroup, preferred = useAiChatSidebarStore.getState().lastProjectConversations[project.id] ?? null) => {
+  const openProject = async (project: AiChatGroup, preferred = useAiChatSidebarStore.getState().lastProjectConversations[project.id] ?? null, requireAgent = false) => {
     if (!project.projectDirectory) return;
     const intent = ++projectIntent.current;
     try {
-      const entry = await projectEntry.enter(project.id, preferred, true);
+      const entry = await projectEntry.enter(project.id, preferred, true, requireAgent);
       if (!entry || intent !== projectIntent.current) return;
       setWorkspaceView("conversation");
-      if (entry.resume) selectSession(entry.resume, project);
-      else await createSession(project.id, agentMode, intent);
+      if (entry.resume && (!requireAgent || entry.resume.agentMode)) selectSession(entry.resume, project);
+      else await createSession(project.id, requireAgent || agentMode, intent);
     } catch (error) {
       if (intent === projectIntent.current) setNotice(errorMessage(error));
+    }
+  };
+  const changeAgentScope = async (value: string) => {
+    try {
+      const intent = ++projectIntent.current;
+      if (value === "machine") {
+        const preferred = useAiChatSidebarStore.getState().lastProjectConversations[ungroupedContainerId];
+        let recent = sessions.find(session => session.id === preferred && session.agentMode && !session.groupId);
+        if (preferred && !recent) {
+          const page = await commandData(commands.listAiChatConversations({cursor: null, includeConversationId: preferred, limit: 1}));
+          recent = [...page.items, page.included].find(session => session?.id === preferred && session.agentMode && !session.groupId) ?? undefined;
+        }
+        if (intent !== projectIntent.current) return;
+        recent ??= sessions.find(session => session.agentMode && !session.groupId);
+        if (recent) selectSession(recent);
+        else await createSession(null, true, intent);
+        return;
+      }
+      const project = value === "pick"
+        ? await commandData(commands.pickAiAgentScope())
+        : groups.find(group => group.id === value);
+      if (!project || intent !== projectIntent.current) return;
+      if (value === "pick") {
+        const updated = await commandData(commands.listAiChatGroups());
+        setGroups(updated);
+        if (intent !== projectIntent.current) return;
+      }
+      await openProject(project, undefined, true);
+    } catch (error) {
+      setNotice(errorMessage(error));
     }
   };
   const restoreProjectOnLoad = useEffectEvent((project: AiChatGroup, preferred: string | null) => {
@@ -2329,6 +2359,19 @@ export function AiChatPage() {
         </ComposerCommandMenu>
         <footer>
           <div className="ai-chat-composer__tools">
+            {agentMode && <Select value={selected?.groupId ?? "machine"} onValueChange={value => void changeAgentScope(value)}
+              disabled={isGenerating || switchingMode || creatingSession}>
+              <SelectTrigger aria-label="Agent 工作范围" size="sm" className="ai-chat-translation-select">
+                <SelectValue placeholder="工作范围" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="machine">本机</SelectItem>
+                {groups.filter(group => group.projectDirectory).map(group =>
+                  <SelectItem key={group.id} value={group.id} title={group.projectDirectory ?? undefined}>{group.name}</SelectItem>
+                )}
+                <SelectItem value="pick">选择已有目录…</SelectItem>
+              </SelectContent>
+            </Select>}
             <button
               type="button"
               className="icon-button"

@@ -171,6 +171,14 @@ export const commands = {
 	listAiChatGroups: () => typedError<AiChatGroup[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_groups")),
 	prepareAiChatProject: (request: PrepareAiProjectRequest) => typedError<AiProjectEntry, AppErrorDto>(__TAURI_INVOKE("prepare_ai_chat_project", { request })),
 	releaseAiChatProject: (viewId: string) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("release_ai_chat_project", { viewId })),
+	pickAiAgentScope: () => typedError<{
+	projectDirectory: string | null,
+	id: string,
+	name: string,
+	sortOrder: number,
+	createdAt: string,
+	updatedAt: string,
+} | null, AppErrorDto>(__TAURI_INVOKE("pick_ai_agent_scope")),
 	pickAiProjectParent: () => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("pick_ai_project_parent")),
 	createAiChatGroup: (request: CreateAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_group", { request })),
 	renameAiChatGroup: (request: RenameAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_group", { request })),
@@ -3336,6 +3344,7 @@ export type PrepareAiProjectRequest = {
 	projectId: string,
 	viewId: string,
 	preferredConversationId: string | null,
+	agentOnly?: boolean,
 };
 
 export type PrepareCollectionPythonRequest = {

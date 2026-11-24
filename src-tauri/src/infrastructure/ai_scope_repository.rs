@@ -1,0 +1,143 @@
+use chrono::Utc;
+use sqlx::{Row, SqlitePool};
+use uuid::Uuid;
+
+use crate::error::{AppErrorDto, AppResult, ResultExt};
+
+#[derive(Clone)]
+pub(crate) struct BoundDirectory {
+    pub group_id: String,
+    pub path: String,
+    pub identity: Option<String>,
+}
+
+pub(crate) struct AiScopeRepository<'a>(pub &'a SqlitePool);
+
+impl AiScopeRepository<'_> {
+    pub async fn directory(&self, group: &str) -> AppResult<BoundDirectory> {
+        let row = sqlx::query(
+            "SELECT project_directory,directory_identity FROM ai_chat_groups WHERE id=?",
+        )
+        .bind(group)
+        .fetch_optional(self.0)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取工作范围")?
+        .ok_or_else(|| AppErrorDto::new("ai.chat_group_not_found", "项目不存在"))?;
+        let path = row
+            .get::<Option<String>, _>("project_directory")
+            .ok_or_else(|| AppErrorDto::new("ai.project_parent_required", "请重新选择项目目录"))?;
+        Ok(BoundDirectory {
+            group_id: group.into(),
+            path,
+            identity: row.get("directory_identity"),
+        })
+    }
+
+    pub async fn bind(
+        &self,
+        path: &str,
+        identity: &str,
+        leaf: &str,
+        marker: Option<&str>,
+        limit: usize,
+    ) -> AppResult<String> {
+        let mut tx = self
+            .0
+            .begin()
+            .await
+            .app_error("ai.chat_write_failed", "无法绑定工作范围")?;
+        let rows=sqlx::query("SELECT id,name,project_directory,directory_identity FROM ai_chat_groups ORDER BY sort_order")
+            .fetch_all(&mut *tx).await.app_error("ai.chat_read_failed","无法读取已有工作范围")?;
+        let mut existing = None;
+        for row in &rows {
+            let group: String = row.get("id");
+            let stored: Option<String> = row.get("directory_identity");
+            if stored.as_deref() == Some(identity) {
+                existing = Some(group.clone());
+            }
+            let recorded_path: Option<String> = row.get("project_directory");
+            if !recorded_path.as_deref().is_some_and(|recorded| {
+                recorded == path || (cfg!(windows) && recorded.eq_ignore_ascii_case(path))
+            }) {
+                continue;
+            }
+            if stored.is_none() && marker == Some(group.as_str()) {
+                return Ok(group);
+            }
+            if stored.as_deref() != Some(identity) {
+                // The name now points to another directory. Its previous conversations
+                // retain their group and cannot reach the replacement directory.
+                sqlx::query("UPDATE ai_chat_groups SET project_directory=NULL WHERE id=?")
+                    .bind(group)
+                    .execute(&mut *tx)
+                    .await
+                    .app_error("ai.chat_write_failed", "无法更新已替换的目录")?;
+            }
+        }
+        let now = Utc::now().to_rfc3339();
+        let id = if let Some(group) = existing {
+            sqlx::query("UPDATE ai_chat_groups SET project_directory=? WHERE id=?")
+                .bind(path)
+                .bind(&group)
+                .execute(&mut *tx)
+                .await
+                .app_error("ai.chat_write_failed", "无法更新目录绑定")?;
+            group
+        } else {
+            if rows.len() >= limit {
+                return Err(AppErrorDto::new(
+                    "ai.chat_group_limit",
+                    "项目数量已达到上限",
+                ));
+            }
+            let mut display = leaf.to_owned();
+            for suffix in 2..=rows.len() + 2 {
+                if !rows
+                    .iter()
+                    .any(|row| row.get::<&str, _>("name").eq_ignore_ascii_case(&display))
+                {
+                    break;
+                }
+                display = format!("{leaf} ({suffix})");
+            }
+            let group = Uuid::new_v4().to_string();
+            sqlx::query("INSERT INTO ai_chat_groups(id,name,project_directory,directory_identity,sort_order,created_at,updated_at) SELECT ?,?,?,?,COALESCE(MAX(sort_order)+1,0),?,? FROM ai_chat_groups")
+                .bind(&group).bind(display).bind(path).bind(identity).bind(&now).bind(&now)
+                .execute(&mut *tx).await.app_error("ai.chat_write_failed","无法保存目录范围")?;
+            group
+        };
+        tx.commit()
+            .await
+            .app_error("ai.chat_write_failed", "无法提交工作范围")?;
+        Ok(id)
+    }
+
+    pub async fn remember(&self, group: &str, conversation: &str) -> AppResult<()> {
+        sqlx::query("UPDATE ai_chat_groups SET last_agent_conversation_id=? WHERE id=? AND last_agent_conversation_id IS NOT ? AND EXISTS (SELECT 1 FROM ai_chat_conversations WHERE id=? AND group_id=?)")
+            .bind(conversation).bind(group).bind(conversation).bind(conversation).bind(group)
+            .execute(self.0).await.app_error("ai.chat_write_failed","无法保存最近会话")?;
+        Ok(())
+    }
+
+    pub async fn resume(
+        &self,
+        group: &str,
+        preferred: Option<&str>,
+        agent_only: bool,
+    ) -> AppResult<Option<sqlx::sqlite::SqliteRow>> {
+        sqlx::query(
+            "SELECT c.*, (SELECT COUNT(*) FROM ai_chat_messages WHERE conversation_id=c.id) AS message_count
+             FROM ai_chat_conversations c JOIN ai_chat_groups g ON g.id=c.group_id
+             WHERE g.id=? AND (?=0 OR c.agent_mode=1)
+             ORDER BY (c.id IS ?) DESC, (? AND c.id IS g.last_agent_conversation_id) DESC,
+                      c.updated_at DESC, c.id DESC LIMIT 1",
+        )
+        .bind(group)
+        .bind(agent_only)
+        .bind(preferred)
+        .bind(agent_only)
+        .fetch_optional(self.0)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取项目最近会话")
+    }
+}
