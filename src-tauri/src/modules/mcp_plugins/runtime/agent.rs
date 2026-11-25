@@ -108,7 +108,6 @@ async fn serve_tools(
     if channels.ready.send(Ok(definitions)).is_err() {
         return Ok(());
     }
-    let mut calls = 0;
     loop {
         let request = tokio::select! {
             biased;
@@ -120,13 +119,6 @@ async fn serve_tools(
         };
         if request.reply.is_closed() {
             continue;
-        }
-        calls += 1;
-        if calls > 32 {
-            let _ = request
-                .reply
-                .send(Err(runtime_error("tool_limit", "MCP 工具调用次数超过上限")));
-            return Ok(());
         }
         let result = tokio::select! {
             biased;

@@ -58,11 +58,6 @@ export async function run(config: Configuration, control: RunControl, prepared?:
     async wrapModelCall(request, handler) {
       await control.boundary();
       stream.step = config.session ? z.int().positive().parse(await control.storage({ op: "admit", kind: "model" })) : stream.step + 1;
-      if (stream.step > 16) {
-        const limit = new AgentFailure("ai.agent_step_limit");
-        control.stop(limit);
-        throw limit;
-      }
       const started = performance.now();
       await diagnostic(control.emit, "model", "started", stream.step);
       try {
@@ -91,7 +86,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
           if (call.name === "write_todos" && !todoList.safeParse(call.args.todos).success) throw new AgentFailure("ai.agent_tool_arguments_invalid");
           if (!allowed.has(call.name)) throw new AgentFailure("ai.agent_tool_not_allowed");
         }
-        if ((response.tool_calls?.length ?? 0) > 32) throw new AgentFailure("ai.agent_tool_limit");
+        if ((response.tool_calls?.length ?? 0) > 32) throw new AgentFailure("ai.agent_tool_batch_limit");
         // Some compatible gateways reuse completion IDs. LangGraph replaces a message with a matching ID.
         if (response.id && request.messages.some(message => message.id === response.id)) response.id = randomUUID();
         inputTokens = response.usage_metadata?.input_tokens ?? inputTokens;
@@ -114,10 +109,10 @@ export async function run(config: Configuration, control: RunControl, prepared?:
       await previous;
       try {
         await control.boundary();
-        const { name, id, args } = request.toolCall;
+        const { name, id } = request.toolCall;
+        const args = filesystemArgs(name, request.toolCall.args);
         if (!allowed.has(name)) throw new AgentFailure("ai.agent_tool_not_allowed");
         calls = config.session ? z.int().positive().parse(await control.storage({ op: "admit", kind: "tool" })) : calls + 1;
-        if (calls > 32) throw new AgentFailure("ai.agent_tool_limit");
         const serialized = JSON.stringify(args);
         if (!id || id.length > 128 || Buffer.byteLength(serialized) > 16384) throw new AgentFailure("ai.agent_tool_arguments_invalid");
         const record = { id, name, arguments: serialized };
@@ -205,7 +200,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
   });
   // LangGraph 1.6.1 can drop pending sends when a batch exceeds maxConcurrency.
   // Admit the bounded batch to the graph. wrapToolCall serializes all actual executions.
-  const options = { signal: control.abort.signal, recursionLimit: 64, maxConcurrency: 32,
+  const options = { signal: control.abort.signal, recursionLimit: Number.POSITIVE_INFINITY, maxConcurrency: 32,
     streamMode: "values" as const, durability: "sync" as const,
     configurable: { thread_id: config.session?.thread } };
   let lastTodos: unknown = [];

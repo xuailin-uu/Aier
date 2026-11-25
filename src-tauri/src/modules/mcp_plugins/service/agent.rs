@@ -332,7 +332,6 @@ impl AgentOperation {
             _ = parent.cancelled() => cancellation.cancel(),
             _ = self.cancellation.cancelled() => cancellation.cancel(),
             _ = self.task_cancellation.cancelled() => cancellation.cancel(),
-            _ = tokio::time::sleep(Duration::from_secs(600)) => cancellation.cancel(),
             result = &mut operation => return result,
         }
         tokio::time::timeout(OPERATION_CLEANUP_TIMEOUT, operation)

@@ -159,14 +159,14 @@ for (const [label, defs, expected] of [["duplicate", [toolDef(mcp),toolDef(mcp)]
   const { frames } = await runSidecar(config("http://127.0.0.1:1", { mcpTools: defs }));
   assert.equal(errorIn(frames), expected);
 });
-test("model and tool budgets also bound corrective retries", async t => {
-  for (const count of [1, 3]) {
-    const server = await fixture(t, (_r, n) => sse("chatCompletions", {
-      calls: Array.from({length:count}, (_,i) => ask("c" + n + "-" + i, i)) }));
-    const { frames } = await runSidecar(config(server.url, { mcpTools: [toolDef(mcp)] }), { frame(f,{write}) {
-      if (f.type === "mcpRequest") write({mcpResult:{id:f.id,output:"failed",isError:true}});
-    } });
-    assert.equal(errorIn(frames), count === 1 ? "ai.agent_step_limit" : "ai.agent_tool_limit");
-    assert.ok(steps(frames).length <= 64); assert.ok(server.requests.length <= 16);
-  }
+test("a graph completes after 40 model-tool rounds, including corrective retries", async t => {
+  const server = await fixture(t, (_r, n) => sse("chatCompletions",
+    n <= 40 ? { calls: [ask("call-" + n, n)] } : { text: "finished" }));
+  const { frames, text } = await runSidecar(config(server.url, { mcpTools: [toolDef(mcp)] }), { frame(f, { write }) {
+    if (f.type === "mcpRequest") write({ mcpResult: { id: f.id, output: "try next", isError: true } });
+  } });
+  assert.equal(frames.at(-1).type, "done");
+  assert.equal(text, "finished");
+  assert.equal(server.requests.length, 41);
+  assert.equal(frames.filter(f => f.type === "mcpRequest").length, 40);
 });

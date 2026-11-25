@@ -11,7 +11,7 @@
 | React → Rust | AI 对话沿用发送、重新生成、模式切换和取消入口。Rust 选择普通 HTTP 或 Agent 执行路径，前端接收有序 Channel。 | 在 Agent 会话绑定宿主签发的 `projectId`，在同一入口展示读文件、待审批和执行结果。普通对话仍可在同一产品中使用。[AI 对话](../../src/features/ai-chat/AiChatPage.tsx) · [Rust 会话分流](../../src-tauri/src/modules/ai/chat.rs) |
 | Rust → Node | 每轮启动一个原生 Node 子进程，经私有管道交付模型配置、历史和可用 MCP 描述。Rust 管理凭据、Job、取消、连接与 SQLite 记录。 | 由 Rust 把所选项目解析成获准文件快照，控制写回、检查点归属及任务终态。Node 持有本轮图、模型和后端。[Agent 调用服务](../../src-tauri/src/modules/ai/service.rs) · [进程与协议](../../src-tauri/src/modules/ai/agent.rs) |
 | Node → 模型／工具 | 原始接入只绑定 `current_datetime` 和用户所选 MCP 工具。`wrapModelCall` 重设工具与系统提示，`wrapToolCall` 检查白名单并串行执行。文件、委派和 SDK 摘要中间件被显式替换。 | 为编程模式单独装配 SDK 内置工具，并让模型清单、实际执行清单和子图策略一致。只给现有 `createDeepAgent` 多传一个 `backend` 不会让文件工具可用。[图装配](../../agent-runtime/src/agent.ts) · [工具注册与上下文裁剪](../../agent-runtime/src/tools.ts) |
-| 资源 | 全应用最多 2 个 Agent，单轮最多 16 次模型调用、32 次工具调用、64 次图递归步骤，运行阶段最多 10 分钟。Windows Job 限单进程、512 MiB 提交内存。 | 父任务、子任务、重试共用宿主总预算。派生 Shell、沙盒和异步服务有各自的生命周期，不能假设 Node Job 可顺便启动它们。[生命周期与预算](../06-ai-agent-mode.md) · [既有迁移验证](../AI-Agent模式-TypeScript-Deep-Agents验证.md) |
+| 资源 | 全应用最多 2 个 Agent，单轮没有累计模型调用、工具调用、图步数或总时长上限。Windows Job 限单进程、512 MiB 提交内存。 | 父任务、子任务、重试共用宿主总预算。派生 Shell、沙盒和异步服务有各自的生命周期，不能假设 Node Job 可顺便启动它们。[生命周期与预算](../06-ai-agent-mode.md) · [既有迁移验证](../AI-Agent模式-TypeScript-Deep-Agents验证.md) |
 
 **按开发问题查阅**
 

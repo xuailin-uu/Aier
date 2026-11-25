@@ -60,7 +60,6 @@ function disconnect() {
 process.stdin.once("end", disconnect);
 process.stdin.once("error", disconnect);
 process.stdout.once("error", disconnect);
-const timer = setTimeout(() => stop(new AgentFailure("ai.agent_timeout")), 600_000);
 try {
   // Only the project standby loads the SDK before receiving a turn or credentials.
   // Reuse the same module instance once Rust assigns this child to the first send.
@@ -76,7 +75,6 @@ try {
     throw new AgentFailure(toolIssue ? "ai.agent_protocol_error" : "ai.agent_invalid_request");
   }
   control.abort.signal.throwIfAborted();
-  if (assembled) timer.refresh(); // A standby interval is outside the assigned turn budget.
   if (value.data.project) {
     for (const key of ["TEMP", "TMP", "TMPDIR"]) process.env[key] = value.data.project.tempDirectory;
   }
@@ -92,7 +90,6 @@ try {
     } catch { process.exitCode = 1; }
   }
 } finally {
-  clearTimeout(timer);
   process.stdin.destroy();
   // Let libuv finish outstanding Windows pipe/socket closes before tearing down the loop.
   // An SDK handle must not retain a disconnected child indefinitely.

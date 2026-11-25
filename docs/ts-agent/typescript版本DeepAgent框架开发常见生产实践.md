@@ -64,7 +64,7 @@ Windows 磁盘读取复用锁定的 Deep Agents 1.17.0 文件系统中间件、`
 
 ## 4. 异步执行、检查点与重试
 
-TypeScript 工具使用异步 I/O。单轮调用可用 `await agent.invoke(...)` 获取最终状态，也可用 `await agent.stream(...)` 获取流并通过 `for await` 消费增量。把任务的 `AbortSignal` 传给支持取消的模型和工具。调用预算覆盖父任务、子任务、重试与回退。本项目已有单轮 16 次模型调用、32 次工具调用和 64 个图步骤的上限，接入中间件时应共用计数。[生产实践指南](https://langchain-zh.cn/oss/javascript/deepagents/going-to-production) · [桌面资源预算](../06-ai-agent-mode.md)
+TypeScript 工具使用异步 I/O。单轮调用可用 `await agent.invoke(...)` 获取最终状态，也可用 `await agent.stream(...)` 获取流并通过 `for await` 消费增量。把任务的 `AbortSignal` 传给支持取消的模型和工具。桌面运行时向 LangGraph 传入 `recursionLimit: Infinity`，Rust 宿主持久化模型与工具调用计数。任务可跨小时运行，取消信号、单次请求超时和检查点存储配额继续生效。[生产实践指南](https://langchain-zh.cn/oss/javascript/deepagents/going-to-production) · [桌面资源预算](../06-ai-agent-mode.md)
 
 | 故障或中断 | 处理方式 |
 | --- | --- |

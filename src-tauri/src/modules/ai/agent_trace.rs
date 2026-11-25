@@ -633,11 +633,11 @@ impl TaskTrace {
     ) {
         use super::agent::DiagnosticOutcome::*;
         let mut state = self.state.lock();
-        if state.finished || step == 0 || step > 32 {
+        if state.finished || step == 0 {
             return;
         }
         match outcome {
-            Started if !state.open.contains_key(&(kind, step)) => {
+            Started if state.open.len() < 32 && !state.open.contains_key(&(kind, step)) => {
                 let id = Uuid::new_v4();
                 let order = format!("{}.{}", self.order, dotted_order(id));
                 let mut data = json!({

@@ -434,10 +434,6 @@ where
     } = launch;
     let calls = journal.map(|(_, calls)| calls);
     let journal = journal.map(|(store, _)| store);
-    let deadline = match journal {
-        Some(journal) => journal.remaining_time().await,
-        None => Ok(Duration::from_secs(600)),
-    };
     let started = std::time::Instant::now();
     tracing::info!(target: "ai_agent::diagnostics", "Agent runtime starting");
     if cancellation.is_cancelled() {
@@ -460,8 +456,6 @@ where
     let mut backend_requests = 0;
     let child = &mut worker.child;
     let work = async {
-        let deadline = deadline?;
-        let deadline = tokio::time::Instant::now() + deadline;
         let mut input = child
             .stdin
             .take()
@@ -485,8 +479,6 @@ where
         let mut reader = BufReader::new(output);
         let mut text = String::new();
         let mut bytes = 0_usize;
-        let mut diagnostics = 0_u32;
-        let mut model_trace_frames = 0_u32;
         let mut trace_parts = String::new();
         let mut next_trace_part = 0_u32;
         let mut mcp_request_ids = std::collections::HashSet::new();
@@ -499,7 +491,6 @@ where
             let read = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
-                _ = tokio::time::sleep_until(deadline) => return Err(AppErrorDto::new("ai.agent_timeout","Agent 已达到 10 分钟总时限")),
                 changed = control.changed() => {
                     if changed.is_err() { return Err(AppErrorDto::new("ai.cancelled", "Agent 控制通道已关闭")); }
                     let paused = *control.borrow_and_update();
@@ -563,15 +554,7 @@ where
             } else {
                 event
             };
-            if matches!(event, AgentEvent::ModelTrace { .. }) {
-                model_trace_frames += 1;
-                if model_trace_frames > 32 {
-                    return Err(AppErrorDto::new(
-                        "ai.agent_protocol_error",
-                        "模型追踪帧超过上限",
-                    ));
-                }
-            } else {
+            if !matches!(event, AgentEvent::ModelTrace { .. }) {
                 bytes += frame_bytes;
                 if bytes > MAX_PROTOCOL_BYTES {
                     return Err(AppErrorDto::new(
@@ -638,13 +621,6 @@ where
                     output_tokens,
                     tool_name,
                 } => {
-                    diagnostics += 1;
-                    if diagnostics > 128 {
-                        return Err(AppErrorDto::new(
-                            "ai.agent_protocol_error",
-                            "Agent 诊断记录超过上限",
-                        ));
-                    }
                     let code = error_code.as_deref().map(runtime_error);
                     tracing::info!(target: "ai_agent::diagnostics", ?stage, ?outcome, step,
                         elapsed_ms, error_code = code.as_ref().map(|error| error.code.as_str()),
@@ -730,7 +706,6 @@ where
                         || id.is_empty()
                         || id.len() > 64
                         || name.len() > 64
-                        || mcp_request_ids.len() >= 32
                         || !mcp_request_ids.insert(id.clone())
                     {
                         return Err(AppErrorDto::new(
@@ -801,6 +776,7 @@ where
                 event @ AgentEvent::Tool { .. } => {
                     if let AgentEvent::Tool { call, .. } = &event {
                         active_tool = if matches!(call.status, AgentToolStatus::Running) {
+                            backend_requests = 0;
                             Some((
                                 call.id.clone(),
                                 call.name.clone(),
@@ -855,11 +831,7 @@ where
     let result = tokio::select! {
         biased;
         _ = cancellation.cancelled() => Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
-        result = tokio::time::timeout(Duration::from_secs(600), work) => result.unwrap_or_else(|_| {
-            tracing::warn!(target: "ai_agent::diagnostics", timeout_kind = "runtime_total",
-                limit_seconds = 600, "Agent timed out");
-            Err(AppErrorDto::new("ai.agent_timeout", "Agent 已达到 10 分钟总时限"))
-        }),
+        result = work => result,
     };
     tracing::info!(target: "ai_agent::diagnostics", elapsed_ms = started.elapsed().as_millis() as u64,
         error_code = result.as_ref().err().map(|error| error.code.as_str()),

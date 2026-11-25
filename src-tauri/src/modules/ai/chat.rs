@@ -4053,7 +4053,7 @@ impl AiChatService {
                                     call,
                                     current_text_offset,
                                     current_epoch_millis(),
-                                )?;
+                                );
                                 let snapshot = calls.clone();
                                 drop(calls);
                                 send_active(
@@ -5628,7 +5628,7 @@ fn record_agent_tool_call(
     mut call: super::agent::AgentToolCall,
     current_text_offset_utf16: usize,
     observed_at_ms: u64,
-) -> AppResult<()> {
+) {
     if let Some(existing) = calls.iter_mut().find(|item| item.id == call.id) {
         let started_at_ms = existing.started_at_ms.unwrap_or(observed_at_ms);
         call.text_offset_utf16 = existing.text_offset_utf16;
@@ -5636,19 +5636,12 @@ fn record_agent_tool_call(
         call.duration_ms = (call.status != super::agent::AgentToolStatus::Running)
             .then_some(observed_at_ms.saturating_sub(started_at_ms));
         *existing = call;
-        return Ok(());
-    }
-    if calls.len() >= 32 {
-        return Err(AppErrorDto::new(
-            "ai.agent_tool_limit",
-            "工具调用已达到上限",
-        ));
+        return;
     }
     call.text_offset_utf16 = Some(current_text_offset_utf16);
     call.started_at_ms = Some(observed_at_ms);
     call.duration_ms = (call.status != super::agent::AgentToolStatus::Running).then_some(0);
     calls.push(call);
-    Ok(())
 }
 
 fn current_epoch_millis() -> u64 {
@@ -6261,8 +6254,8 @@ mod tests {
         completed.output = Some("result".into());
         let mut calls = Vec::new();
 
-        record_agent_tool_call(&mut calls, running, 4, 1_000).expect("running tool");
-        record_agent_tool_call(&mut calls, completed, 12, 1_425).expect("completed tool");
+        record_agent_tool_call(&mut calls, running, 4, 1_000);
+        record_agent_tool_call(&mut calls, completed, 12, 1_425);
 
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].text_offset_utf16, Some(4));

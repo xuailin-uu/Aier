@@ -75,7 +75,6 @@ export class DesktopCheckpointer extends BaseCheckpointSaver {
   }
 
   async put(config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata) {
-    if (metadata.step > 64) throw new AgentFailure("ai.agent_step_limit");
     const data = await this.pack([checkpoint, metadata]);
     await this.control.storage({ op: "put", id: checkpoint.id, parent: this.id(config), data,
       todos: checkpoint.channel_values.todos });

@@ -164,7 +164,7 @@ impl AgentJournal {
     pub async fn claim_resume(&self) -> AppResult<()> {
         let row = sqlx::query(
             "UPDATE ai_agent_runs SET attempts = attempts + 1
-            WHERE task_id = ? AND thread_id = ? AND attempts < 3 AND created_at > unixepoch() - 600
+            WHERE task_id = ? AND thread_id = ? AND attempts < 3
               AND EXISTS(SELECT 1 FROM ai_agent_checkpoints WHERE task_id = ?)
             RETURNING attempts",
         )
@@ -177,7 +177,7 @@ impl AgentJournal {
         if row.is_none() {
             return Err(AppErrorDto::new(
                 "ai.agent_recovery_unavailable",
-                "缺少已提交检查点，或任务已达到恢复时限或次数上限",
+                "缺少已提交检查点，或任务已达到自动恢复次数上限",
             ));
         }
         Ok(())
@@ -209,23 +209,6 @@ impl AgentJournal {
         Ok(())
     }
 
-    pub async fn remaining_time(&self) -> AppResult<std::time::Duration> {
-        let seconds: i64 = sqlx::query_scalar(
-            "SELECT created_at+600-unixepoch() FROM ai_agent_runs WHERE task_id=?",
-        )
-        .bind(&self.task)
-        .fetch_one(&self.pool)
-        .await
-        .app_error("ai.chat_read_failed", "无法读取任务期限")?;
-        if seconds <= 0 {
-            return Err(AppErrorDto::new(
-                "ai.agent_timeout",
-                "Agent 已达到 10 分钟总时限",
-            ));
-        }
-        Ok(std::time::Duration::from_secs(seconds.min(600) as u64))
-    }
-
     pub async fn interrupted(pool: &SqlitePool) -> AppResult<Vec<sqlx::sqlite::SqliteRow>> {
         sqlx::query(
             "SELECT r.* FROM ai_chat_messages m
@@ -246,22 +229,19 @@ impl AgentJournal {
         };
         match request {
             StorageRequest::Admit { kind } => {
-                let (sql, code) = match kind {
-                    StepKind::Model => (
-                        "UPDATE ai_agent_runs SET model_calls=model_calls+1 WHERE task_id=? AND model_calls<16 RETURNING model_calls",
-                        "ai.agent_step_limit",
-                    ),
-                    StepKind::Tool => (
-                        "UPDATE ai_agent_runs SET tool_calls=tool_calls+1 WHERE task_id=? AND tool_calls<32 RETURNING tool_calls",
-                        "ai.agent_tool_limit",
-                    ),
+                let sql = match kind {
+                    StepKind::Model => {
+                        "UPDATE ai_agent_runs SET model_calls=model_calls+1 WHERE task_id=? RETURNING model_calls"
+                    }
+                    StepKind::Tool => {
+                        "UPDATE ai_agent_runs SET tool_calls=tool_calls+1 WHERE task_id=? RETURNING tool_calls"
+                    }
                 };
-                let count: i32 = sqlx::query_scalar(sql)
+                let count: i64 = sqlx::query_scalar(sql)
                     .bind(&self.task)
-                    .fetch_optional(&self.pool)
+                    .fetch_one(&self.pool)
                     .await
-                    .app_error("ai.chat_write_failed", "无法登记运行步骤")?
-                    .ok_or_else(|| AppErrorDto::new(code, "本轮任务已耗尽步骤预算"))?;
+                    .app_error("ai.chat_write_failed", "无法登记运行步骤")?;
                 commit.reply = json!(count);
             }
             StorageRequest::Get { id } => {
