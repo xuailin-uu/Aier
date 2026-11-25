@@ -511,6 +511,7 @@ async fn collection_can_resume_without_a_directory_and_create_storage_later() {
     let (_root, chat, _ai, model, _) = fixture("http://127.0.0.1:1/v1").await;
     let collection = chat
         .create_group(CreateAiChatGroupRequest {
+            existing_directory: None,
             name: "资料".into(),
             existing_group_id: None,
             parent_directory: String::new(),
@@ -547,6 +548,7 @@ async fn collection_can_resume_without_a_directory_and_create_storage_later() {
     );
     let managed = chat
         .create_group(CreateAiChatGroupRequest {
+            existing_directory: None,
             name: collection.name,
             existing_group_id: Some(collection.id.clone()),
             parent_directory: String::new(),
@@ -573,6 +575,7 @@ async fn collection_can_resume_without_a_directory_and_create_storage_later() {
     );
     let attached = chat
         .create_group(CreateAiChatGroupRequest {
+            existing_directory: None,
             name: managed.name,
             existing_group_id: Some(managed.id.clone()),
             parent_directory: String::new(),
@@ -585,6 +588,88 @@ async fn collection_can_resume_without_a_directory_and_create_storage_later() {
         chat.conversation(&conversation.id).await.unwrap().group_id,
         Some(managed.id)
     );
+}
+
+#[tokio::test]
+async fn project_creation_binds_the_picked_directory_without_changing_its_files() {
+    let (dir, chat, _ai, _, _) = fixture("http://127.0.0.1:1").await;
+    let root = dir.path().join("Existing code");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("app.py"), b"original").unwrap();
+    let selected = chat
+        .select_existing_project_directory(root.clone())
+        .await
+        .unwrap();
+    let mut request = CreateAiChatGroupRequest {
+        name: "Blog".into(),
+        existing_directory: Some(selected.clone()),
+        parent_directory: String::new(),
+        create_directory: false,
+        existing_group_id: None,
+    };
+    let group = chat.create_group(request.clone()).await.unwrap();
+    assert_eq!(group.name, "Blog");
+    assert_eq!(group.project_directory.as_deref(), Some(selected.as_str()));
+    let bound = AiScopeRepository(chat.pool().unwrap())
+        .directory(&group.id)
+        .await
+        .unwrap()
+        .unwrap();
+    ProjectRun::prepare_selected(&root, bound.identity.as_deref().unwrap()).unwrap();
+    request.name = "Other".into();
+    assert!(chat.create_group(request.clone()).await.is_err()); // consumed picker grant
+    chat.select_existing_project_directory(root.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        chat.create_group(request).await.unwrap_err().code,
+        "ai.project_directory_in_use"
+    );
+    chat.delete_group(&group.id).await.unwrap();
+    assert_eq!(std::fs::read(root.join("app.py")).unwrap(), b"original");
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn attaching_an_existing_directory_checks_picker_purpose_and_identity() {
+    let (dir, chat, _ai, _, _) = fixture("http://127.0.0.1:1").await;
+    let mut request = CreateAiChatGroupRequest {
+        name: "Collection".into(),
+        existing_directory: None,
+        parent_directory: String::new(),
+        create_directory: false,
+        existing_group_id: None,
+    };
+    let group = chat.create_group(request.clone()).await.unwrap();
+    request.existing_group_id = Some(group.id.clone());
+    let path = dir.path().join("source");
+    std::fs::create_dir(&path).unwrap();
+    request.existing_directory = Some(chat.select_project_parent(path.clone()).unwrap());
+    assert_eq!(
+        chat.create_group(request.clone()).await.unwrap_err().code,
+        "ai.project_parent_required"
+    );
+    chat.select_existing_project_directory(path.clone())
+        .await
+        .unwrap();
+    std::fs::rename(&path, dir.path().join("original")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(
+        chat.create_group(request.clone()).await.unwrap_err().code,
+        "ai.project_directory_invalid"
+    );
+    assert!(
+        chat.group(&group.id)
+            .await
+            .unwrap()
+            .project_directory
+            .is_none()
+    );
+    chat.select_existing_project_directory(path.clone())
+        .await
+        .unwrap();
+    assert_eq!(chat.create_group(request).await.unwrap().id, group.id);
+    assert_eq!(std::fs::read_dir(path).unwrap().count(), 0);
 }
 
 #[tokio::test]
@@ -603,6 +688,7 @@ async fn project_legacy_binding_preserves_conversations_and_requires_a_picker_gr
         .await
         .unwrap();
     let create = |parent_directory: String| CreateAiChatGroupRequest {
+        existing_directory: None,
         create_directory: false,
         name: "Legacy".into(),
         parent_directory,
@@ -673,6 +759,7 @@ async fn project_agent_stages_and_verifies_native_writes() {
     let (parent, chat, ai, model, _) = fixture(&base).await;
     let group = chat
         .create_group(CreateAiChatGroupRequest {
+            existing_directory: None,
             create_directory: false,
             parent_directory: chat
                 .select_project_parent(parent.path().to_owned())
@@ -1204,6 +1291,7 @@ async fn benchmark_responses_clock_from_send() {
     .await;
     let group = chat
         .create_group(CreateAiChatGroupRequest {
+            existing_directory: None,
             create_directory: false,
             parent_directory: chat
                 .select_project_parent(directory.path().to_owned())
@@ -1509,6 +1597,7 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
     let (root, chat, ai, model, _) = fixture(&base).await;
     let group = chat
         .create_group(CreateAiChatGroupRequest {
+            existing_directory: None,
             create_directory: false,
             parent_directory: chat.select_project_parent(root.path().to_owned()).unwrap(),
             existing_group_id: None,

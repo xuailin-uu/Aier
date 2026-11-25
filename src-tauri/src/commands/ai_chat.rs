@@ -71,15 +71,19 @@ pub async fn release_ai_chat_project(
 pub async fn pick_ai_project_parent<R: tauri::Runtime>(
     window: tauri::Window<R>,
     state: State<'_, AppState>,
+    existing: Option<bool>,
 ) -> AppResult<Option<String>> {
     use crate::error::AppErrorDto;
     if window.label() != "main" {
         return Err(AppErrorDto::new(
             "ai.project_forbidden",
-            "当前窗口无权创建项目目录",
+            "当前窗口无权选择项目目录",
         ));
     }
-    state.ai_chat.pick_project_parent(&window).await
+    state
+        .ai_chat
+        .pick_project_parent(&window, existing.unwrap_or(false))
+        .await
 }
 
 #[tauri::command]

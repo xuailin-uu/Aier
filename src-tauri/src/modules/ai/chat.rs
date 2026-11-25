@@ -428,6 +428,8 @@ pub struct AiChatStreamEvent {
 #[serde(rename_all = "camelCase")]
 pub struct CreateAiChatGroupRequest {
     #[serde(default)]
+    pub existing_directory: Option<String>,
+    #[serde(default)]
     pub parent_directory: String,
     #[serde(default)]
     pub create_directory: bool,
@@ -740,10 +742,17 @@ pub struct AiChatService {
     inner: Arc<AiChatInner>,
 }
 
+#[derive(Clone, PartialEq)]
+struct ProjectDirectoryGrant {
+    path: PathBuf,
+    // Existing directories are authorized by identity; parent grants only authorize a child.
+    existing_identity: Option<String>,
+}
+
 struct AiChatInner {
     trace_exporter: super::agent_trace::Exporter,
     prewarm: super::warm_agent::ProjectPrewarm,
-    project_parent: Mutex<Option<PathBuf>>,
+    project_directory_grant: Mutex<Option<ProjectDirectoryGrant>>,
     project_creation: tokio::sync::Mutex<()>,
     project_picker: Arc<Semaphore>,
     mcp_plugins: Option<McpPluginService>,
@@ -873,7 +882,7 @@ impl AiChatService {
                 trace_exporter: Default::default(),
                 prewarm: Default::default(),
                 project_creation: Default::default(),
-                project_parent: Default::default(),
+                project_directory_grant: Default::default(),
                 project_picker: Arc::new(Semaphore::new(1)),
                 mcp_plugins,
                 shutting_down: AtomicBool::new(false),
@@ -1138,15 +1147,26 @@ impl AiChatService {
     pub(crate) async fn pick_project_parent<R: tauri::Runtime>(
         &self,
         window: &tauri::Window<R>,
+        existing: bool,
     ) -> AppResult<Option<String>> {
-        projects::pick_parent(
+        let Some(path) = projects::pick_parent(
             window,
             self.inner.project_picker.clone(),
-            "选择项目的父目录",
+            if existing {
+                "选择要用作项目的目录"
+            } else {
+                "选择新项目文件夹的父目录"
+            },
         )
         .await?
-        .map(|path| self.select_project_parent(path))
-        .transpose()
+        else {
+            return Ok(None);
+        };
+        if existing {
+            self.select_existing_project_directory(path).await.map(Some)
+        } else {
+            self.select_project_parent(path).map(Some)
+        }
     }
 
     pub(crate) async fn pick_scope<R: tauri::Runtime>(
@@ -1188,7 +1208,25 @@ impl AiChatService {
             .to_str()
             .ok_or_else(|| AppErrorDto::new("ai.project_directory_invalid", "目录名称无效"))?
             .to_owned();
-        *self.inner.project_parent.lock() = Some(path.to_owned());
+        *self.inner.project_directory_grant.lock() = Some(ProjectDirectoryGrant {
+            path: path.to_owned(),
+            existing_identity: None,
+        });
+        Ok(display)
+    }
+
+    async fn select_existing_project_directory(&self, path: PathBuf) -> AppResult<String> {
+        let selected = projects::blocking(self.inner.blocking_slots.clone(), move || {
+            projects::Selection::open(&path)
+        })
+        .await?;
+        let display = dunce::simplified(Path::new(&selected.path))
+            .to_string_lossy()
+            .into_owned();
+        *self.inner.project_directory_grant.lock() = Some(ProjectDirectoryGrant {
+            path: PathBuf::from(&display),
+            existing_identity: Some(selected.identity),
+        });
         Ok(display)
     }
 
@@ -1261,30 +1299,64 @@ impl AiChatService {
         if duplicate {
             return Err(AppErrorDto::new("ai.project_name_exists", "已存在同名项目"));
         }
-        let parent = if !request.parent_directory.is_empty() {
-            Some(
+        let exact = request.existing_directory.as_deref();
+        if exact.is_some() && (request.create_directory || !request.parent_directory.is_empty()) {
+            return Err(AppErrorDto::new(
+                "ai.project_directory_invalid",
+                "请选择一种项目目录方式",
+            ));
+        }
+        let picked_path = exact.or_else(|| {
+            (!request.parent_directory.is_empty()).then_some(request.parent_directory.as_str())
+        });
+        let grant = picked_path
+            .map(|path| {
                 self.inner
-                    .project_parent
+                    .project_directory_grant
                     .lock()
                     .clone()
-                    .filter(|p| p == Path::new(&request.parent_directory))
+                    .filter(|grant| {
+                        grant.path == Path::new(path)
+                            && grant.existing_identity.is_some() == exact.is_some()
+                    })
                     .ok_or_else(|| {
-                        AppErrorDto::new("ai.project_parent_required", "请重新选择本地父目录")
-                    })?,
-            )
-        } else if request.create_directory {
-            Some(
+                        AppErrorDto::new("ai.project_parent_required", "请重新选择项目目录")
+                    })
+            })
+            .transpose()?;
+        let mut selected = None;
+        let parent = match grant.as_ref() {
+            Some(ProjectDirectoryGrant {
+                path,
+                existing_identity: Some(identity),
+            }) => {
+                let path = path.clone();
+                let directory = projects::blocking(self.inner.blocking_slots.clone(), move || {
+                    projects::Selection::open(&path)
+                })
+                .await?;
+                if &directory.identity != identity {
+                    return Err(AppErrorDto::new(
+                        "ai.project_directory_invalid",
+                        "目录已被替换，请重新选择",
+                    ));
+                }
+                selected = Some(directory);
+                None
+            }
+            Some(parent) => Some(parent.path.clone()),
+            None if request.create_directory => Some(
                 self.inner
                     .attachment_root
                     .with_file_name("ai-chat-projects"),
-            )
-        } else if request.existing_group_id.is_some() {
-            return Err(AppErrorDto::new(
-                "ai.project_parent_required",
-                "请选择或自动创建项目目录",
-            ));
-        } else {
-            None
+            ),
+            None if request.existing_group_id.is_some() => {
+                return Err(AppErrorDto::new(
+                    "ai.project_parent_required",
+                    "请选择或自动创建项目目录",
+                ));
+            }
+            None => None,
         };
         let project = if let Some(parent) = parent {
             let directory_name = name.clone();
@@ -1303,31 +1375,34 @@ impl AiChatService {
         } else {
             None
         };
-        let now = Utc::now().to_rfc3339();
-        let path = project
+        let path = selected
             .as_ref()
-            .map(|p| p.path().to_string_lossy().into_owned());
-        let result = if request.existing_group_id.is_some() {
-            sqlx::query("UPDATE ai_chat_groups SET name=?,project_directory=?,updated_at=? WHERE id=? AND project_directory IS NULL AND directory_identity IS NULL")
-                .bind(&name).bind(&path).bind(&now).bind(&id).execute(self.pool()?).await
-        } else {
-            sqlx::query("INSERT INTO ai_chat_groups(id,name,project_directory,sort_order,created_at,updated_at) SELECT ?,?,?,COALESCE(MAX(sort_order)+1,0),?,? FROM ai_chat_groups")
-                .bind(&id).bind(&name).bind(&path).bind(&now).bind(&now).execute(self.pool()?).await
-        };
-        if !result.is_ok_and(|result| result.rows_affected() == 1) {
-            projects::blocking(self.inner.blocking_slots.clone(), move || {
-                if let Some(project) = project {
+            .map(|s| std::borrow::Cow::Borrowed(s.path.as_str()))
+            .or_else(|| project.as_ref().map(|p| p.path().to_string_lossy()));
+        let saved = AiScopeRepository(self.pool()?)
+            .save_project(
+                &id,
+                &name,
+                path.as_deref(),
+                selected.as_ref().map(|s| s.identity.as_str()),
+                selected.as_ref().and_then(|s| s.marker.as_deref()),
+                request.existing_group_id.is_some(),
+            )
+            .await;
+        if let Err(error) = saved {
+            if let Some(project) = project {
+                projects::blocking(self.inner.blocking_slots.clone(), move || {
                     project.rollback();
-                }
-                Ok(())
-            })
-            .await?;
-            return Err(AppErrorDto::new("ai.chat_write_failed", "无法保存项目"));
+                    Ok(())
+                })
+                .await?;
+            }
+            return Err(error);
         }
-        {
-            let mut selected = self.inner.project_parent.lock();
-            if selected.as_deref() == Some(Path::new(&request.parent_directory)) {
-                *selected = None;
+        if grant.is_some() {
+            let mut pending = self.inner.project_directory_grant.lock();
+            if *pending == grant {
+                *pending = None;
             }
         }
         self.group(&id).await
@@ -7321,6 +7396,7 @@ mod tests {
         service.recover_interrupted().await.expect("recover");
         let group = service
             .create_group(CreateAiChatGroupRequest {
+                existing_directory: None,
                 create_directory: false,
                 name: "工作".into(),
                 parent_directory: service

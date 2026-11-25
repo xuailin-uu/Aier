@@ -181,7 +181,7 @@ export const commands = {
 } | null, AppErrorDto>(__TAURI_INVOKE("pick_ai_agent_scope")),
 	setAiChatWorkDirectory: (conversationId: string, clear: boolean) => typedError<AiChatConversation_Serialize, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_work_directory", { conversationId, clear })),
 	detachAiProjectDirectory: (request: AiChatGroupIdRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("detach_ai_project_directory", { request })),
-	pickAiProjectParent: () => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("pick_ai_project_parent")),
+	pickAiProjectParent: (existing: boolean | null) => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("pick_ai_project_parent", { existing })),
 	createAiChatGroup: (request: CreateAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_group", { request })),
 	renameAiChatGroup: (request: RenameAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_group", { request })),
 	deleteAiChatGroup: (request: AiChatGroupIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_group", { request })),
@@ -1682,6 +1682,7 @@ export type CreateAiChatConversationRequest = {
 };
 
 export type CreateAiChatGroupRequest = {
+	existingDirectory?: string | null,
 	parentDirectory?: string,
 	createDirectory?: boolean,
 	existingGroupId: string | null,

@@ -14,6 +14,39 @@ pub(crate) struct BoundDirectory {
 pub(crate) struct AiScopeRepository<'a>(pub &'a SqlitePool);
 
 impl AiScopeRepository<'_> {
+    pub async fn save_project(
+        &self,
+        id: &str,
+        name: &str,
+        path: Option<&str>,
+        identity: Option<&str>,
+        marker: Option<&str>,
+        attach: bool,
+    ) -> AppResult<()> {
+        let occupied = || AppErrorDto::new("ai.project_directory_in_use", "此目录已绑定到其他项目");
+        if let Some(owner) = marker.filter(|owner| *owner != id) {
+            // Managed projects may still be registered under a different spelling or path.
+            let bound: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ai_chat_groups WHERE id=? AND project_directory IS NOT NULL)")
+                .bind(owner).fetch_one(self.0).await.app_error("ai.chat_read_failed", "无法核对目录归属")?;
+            if bound {
+                return Err(occupied());
+            }
+        }
+        let now = Utc::now().to_rfc3339();
+        let result = if attach {
+            sqlx::query("UPDATE ai_chat_groups SET name=?,project_directory=?,directory_identity=?,updated_at=? WHERE id=? AND project_directory IS NULL")
+                .bind(name).bind(path).bind(identity).bind(&now).bind(id).execute(self.0).await
+        } else {
+            sqlx::query("INSERT INTO ai_chat_groups(id,name,project_directory,directory_identity,sort_order,created_at,updated_at) SELECT ?,?,?,?,COALESCE(MAX(sort_order)+1,0),?,? FROM ai_chat_groups")
+                .bind(id).bind(name).bind(path).bind(identity).bind(&now).bind(&now).execute(self.0).await
+        };
+        match result {
+            Ok(result) if result.rows_affected() == 1 => Ok(()),
+            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => Err(occupied()),
+            _ => Err(AppErrorDto::new("ai.chat_write_failed", "无法保存项目")),
+        }
+    }
+
     pub async fn directory(&self, group: &str) -> AppResult<Option<BoundDirectory>> {
         let row = sqlx::query(
             "SELECT project_directory,directory_identity FROM ai_chat_groups WHERE id=?",

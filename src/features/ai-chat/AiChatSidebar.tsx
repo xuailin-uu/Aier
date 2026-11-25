@@ -687,17 +687,17 @@ export function AiChatSidebar({
     }
   };
 
-  const submitGroup = async (name: string, color: SessionColor, parentDirectory: string, createDirectory: boolean) => {
+  const submitGroup = async (request: Omit<CreateAiChatGroupRequest, "existingGroupId">, color: SessionColor) => {
     if (!groupDialog || dialogBusy) return;
     const excludedId = groupDialog.mode === "bind" ? groupDialog.group.id : undefined;
-    const validation = groupNameError(name, groups, excludedId);
+    const validation = groupNameError(request.name, groups, excludedId);
     if (validation) {
       setDialogError(validation);
       return;
     }
     setDialogBusy(true);
     try {
-      const created = await onCreateGroup({ name: name.trim(), parentDirectory, createDirectory, existingGroupId: excludedId ?? null });
+      const created = await onCreateGroup({ ...request, existingGroupId: excludedId ?? null });
       if (groupDialog.mode === "create") setGroupColor(created.id, color);
       setDateExpanded(pinnedGroupIds.has(created.id) ? "pinned" : "projects", true);
       setGroupExpanded(created.id, true);
@@ -1032,24 +1032,28 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
   busy: boolean;
   onClose: () => void;
   onReturnFocus: () => void;
-  onSubmit: (name: string, color: SessionColor, parentDirectory: string, createDirectory: boolean) => Promise<void>;
+  onSubmit: (request: Omit<CreateAiChatGroupRequest, "existingGroupId">, color: SessionColor) => Promise<void>;
 }) {
   const [name, setName] = useState(project?.name ?? "");
   const [color, setColor] = useState<SessionColor>("blue");
-  const [parent, setParent] = useState("");
-  const [createDirectory, setCreateDirectory] = useState(Boolean(project));
+  const [picked, setPicked] = useState("");
+  const [createDirectory, setCreateDirectory] = useState(false);
   const [picking, setPicking] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const locked = busy || picking;
-  const directory = parent && name.trim()
-    ? parent.replace(/[\\/]$/, "") + (parent.includes("\\") ? "\\" : "/") + name.trim()
-    : parent;
-  const chooseParent = async () => {
+  const directory = createDirectory && picked && name.trim()
+    ? picked.replace(/[\\/]$/, "") + (picked.includes("\\") ? "\\" : "/") + name.trim()
+    : picked;
+  const canSubmit = !locked && Boolean(name.trim()) && (!project || createDirectory || Boolean(picked));
+  const chooseDirectory = async () => {
     setPicking(true);
     setPickerError(null);
     try {
-      const selected = await commandData(commands.pickAiProjectParent());
-      if (selected !== null) setParent(selected);
+      const selected = await commandData(commands.pickAiProjectParent(!createDirectory));
+      if (selected !== null) {
+        setPicked(selected);
+        if (!createDirectory && !name.trim()) setName(selected.split(/[\\/]/).filter(Boolean).at(-1)?.slice(0, 80) ?? "");
+      }
     } catch (failure) {
       setPickerError(errorMessage(failure));
     } finally {
@@ -1058,7 +1062,10 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!locked && name.trim()) void onSubmit(name, color, createDirectory ? parent : "", createDirectory);
+    if (canSubmit) void onSubmit({
+      name: name.trim(), existingDirectory: createDirectory ? null : picked || null,
+      parentDirectory: createDirectory ? picked : "", createDirectory,
+    }, color);
   };
   return (
     <Dialog.Root open onOpenChange={(open) => { if (!open && !locked) onClose(); }}>
@@ -1070,22 +1077,23 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
         >
           <form onSubmit={submit}>
             <Dialog.Title>{project ? "设置项目目录" : "新建项目"}</Dialog.Title>
-            <Dialog.Description>{project ? "为这个项目创建存放文件的目录。" : "将相关对话收在一起。需要保存文件时，可以为项目创建文件夹。"}</Dialog.Description>
+            <Dialog.Description>{project ? "选择项目文件所在的目录。" : "选择已有目录作为项目目录，也可以稍后设置。"}</Dialog.Description>
             <label className="field-label">项目名称
               <input autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={80} disabled={locked} required />
             </label>
-            {!project && <label className="checkbox-field">
+            <label className="checkbox-field">
               <input type="checkbox" checked={createDirectory} disabled={locked}
-                onChange={event => setCreateDirectory(event.target.checked)} /> 自动创建项目文件夹
-            </label>}
-            {createDirectory && <div className="field-label">
-              <button className="button button--secondary" type="button" onClick={() => void chooseParent()} disabled={locked}>
-                <Folder size={15} aria-hidden="true" />{picking ? "正在选择…" : parent ? "更改父目录" : "自选父目录…"}
+                onChange={event => { setCreateDirectory(event.target.checked); setPicked(""); setPickerError(null); }} /> 新建与项目同名的文件夹
+            </label>
+            <div className="field-label">
+              <button className="button button--secondary" type="button" onClick={() => void chooseDirectory()} disabled={locked}>
+                <Folder size={15} aria-hidden="true" />{picking ? "正在选择…" : createDirectory ? "选择父目录…" : "选择已有目录…"}
               </button>
               <label className="field-label">项目目录
-                <input readOnly title={directory} value={directory} placeholder="应用管理的项目文件夹" />
+                <input readOnly title={directory} value={directory} placeholder={createDirectory ? "默认在应用项目目录下创建" : "尚未选择目录"} />
               </label>
-            </div>}
+              {picked && <button type="button" className="button button--secondary" disabled={locked} onClick={() => setPicked("")}>清除选择</button>}
+            </div>
             {!project && <fieldset className="ai-chat-color-picker" disabled={locked}>
               <legend>颜色标签</legend>
               {menuColorOptions.map(({ value, label }) => (
@@ -1098,8 +1106,8 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
             {(pickerError || error) && <p className="field-error" role="alert">{pickerError ?? error}</p>}
             <div className="dialog-actions">
               <Dialog.Close className="button button--secondary" disabled={locked} type="button">取消</Dialog.Close>
-              <button className="button button--primary" type="submit" disabled={locked || !name.trim()}>
-                {busy ? "正在创建…" : project ? "创建目录" : "创建项目"}
+              <button className="button button--primary" type="submit" disabled={!canSubmit}>
+                {busy ? "正在保存…" : project ? "保存" : "创建项目"}
               </button>
             </div>
           </form>
