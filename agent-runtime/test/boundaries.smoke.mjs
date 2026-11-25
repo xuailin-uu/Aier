@@ -57,7 +57,7 @@ test("empty response is a distinct failure", async t => {
   const server = await fixture(t, () => sse("chatCompletions"));
   assert.equal(errorIn((await runSidecar(config(server.url))).frames), "ai.agent_empty_response");
 });
-for (const name of ["task", "read_file", "execute", "mcp__unselected"]) test("deny " + name, async t => {
+for (const name of ["task", "delete", "mcp__unselected", "mcp__task_bash", "mcp__task_writeback", "mcp__project_write_file"]) test("deny " + name, async t => {
   const server = await fixture(t, () => sse("chatCompletions", { calls: [{ id: "denied", name, args: {} }] }));
   const { frames } = await runSidecar(config(server.url));
   assert.equal(errorIn(frames), "ai.agent_tool_not_allowed");

@@ -400,29 +400,81 @@ async fn gated_provider(
                 && !plain;
             if recovery
                 && has_tool_result
-                && !after_plan
+                && body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .last()
+                    .is_some_and(|m| m["tool_call_id"] == "verify-1")
                 && let Some((ready, release)) = gate.take()
             {
                 ready.notify_one();
                 release.notified().await;
             }
-            let project_tool = body["tools"].as_array().is_some_and(|tools| {
-                tools
-                    .iter()
-                    .any(|t| t["function"]["name"] == "mcp__project_write_file")
-            });
-            let delta = if recovery && !has_tool_result {
+            let project_tool = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["content"] == "write report" || m["content"] == "T04 fixture");
+            let verify = project_tool
+                && body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .last()
+                    .is_some_and(|m| m["tool_call_id"] == "file-1");
+            let fs_fixture = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["content"] == "native filesystem fixture");
+            let fs_step = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "tool")
+                .count();
+            let fs_calls = [
+                ("ls", json!({"path":"/project"})),
+                ("glob", json!({"pattern":"**/*.py","path":"/project"})),
+                (
+                    "grep",
+                    json!({"pattern":"before","path":"/project","output_mode":"content"}),
+                ),
+                (
+                    "read_file",
+                    json!({"file_path":"/project/nested/formatter.py"}),
+                ),
+                ("read_file", json!({"file_path":"/project/marker.png"})),
+                (
+                    "edit_file",
+                    json!({"file_path":"/project/nested/formatter.py","old_string":"before","new_string":"after"}),
+                ),
+                (
+                    "write_file",
+                    json!({"file_path":"/work/verify.sh","content":"test \"$(cat /project/nested/formatter.py)\" = after && echo checked"}),
+                ),
+                ("execute", json!({"command":"bash /work/verify.sh"})),
+            ];
+            let delta = if fs_fixture {
+                match fs_calls.get(fs_step) {
+                    Some((name, args)) => {
+                        json!({"role":"assistant","tool_calls":[{"index":0,"id":format!("fs-{fs_step}"),"type":"function","function":{"name":name,"arguments":args.to_string()}}]})
+                    }
+                    None => json!({"role":"assistant","content":"done"}),
+                }
+            } else if recovery && !has_tool_result {
                 json!({"role":"assistant","tool_calls":[{"index":0,"id":"plan-1","type":"function","function":{"name":"write_todos","arguments":json!({"todos":[{"content":"核对 D17","status":"in_progress"}]}).to_string()}}]})
+            } else if verify {
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"verify-1","type":"function","function":{"name":"execute","arguments":json!({"command":"test \"$(cat report.md)\" = 'offline fixture'"}).to_string()}}]})
             } else if tool && project_tool {
                 json!({"role":"assistant", "tool_calls":[{"index":0,"id":"file-1","type":"function","function":{
-                    "name":"mcp__project_write_file","arguments":json!({"name":"report.md","content":"offline fixture"}).to_string()}}]})
+                    "name":"write_file","arguments":json!({"file_path":"/project/report.md","content":"offline fixture"}).to_string()}}]})
             } else if tool {
                 json!({"role":"assistant", "tool_calls":[{"index":0,"id":"date-1","type":"function","function":{"name":"current_datetime","arguments":"{\"timezone\":\"UTC\"}"}}]})
             } else {
                 json!({"role":"assistant", "content":format!("Reply from {model}")})
             };
             let first = json!({"id":"mock","object":"chat.completion.chunk","created":1,"model":model,"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
-            let last = json!({"id":"mock","object":"chat.completion.chunk","created":1,"model":model,"choices":[{"index":0,"delta":{},"finish_reason":if tool {"tool_calls"} else {"stop"}}],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110}});
+            let last = json!({"id":"mock","object":"chat.completion.chunk","created":1,"model":model,"choices":[{"index":0,"delta":{},"finish_reason":if (fs_fixture && fs_step<fs_calls.len()) || (!fs_fixture && (tool || verify)) {"tool_calls"} else {"stop"}}],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110}});
             let response = format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n");
             let headers = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -516,7 +568,7 @@ async fn project_legacy_binding_preserves_conversations_and_requires_a_picker_gr
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the bundled TypeScript Agent runtime; local fixture only"]
-async fn project_agent_writes_only_through_the_project_tool() {
+async fn project_agent_stages_and_verifies_native_writes() {
     let (base, requests, server) = mock_provider().await;
     let (parent, chat, ai, model, _) = fixture(&base).await;
     let group = chat
@@ -1381,7 +1433,7 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
         assert!(snapshots.iter().any(|e| {
             e["payload"]["calls"]
                 .as_array()
-                .is_some_and(|calls| calls.len() == 2)
+                .is_some_and(|calls| calls.len() == 3)
         }));
     }
     // Keep the committed bytes at the crash boundary, before the original owner finishes.
@@ -1415,17 +1467,17 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
     );
     assert_eq!(message.content, "Reply from model-one");
     assert_eq!(message.todos[0].content, "核对 D17");
-    assert_eq!(message.tool_calls.len(), 2);
+    assert_eq!(message.tool_calls.len(), 3);
     let pool = fresh.pool().unwrap();
     let receipts: i32 = sqlx::query_scalar(
-        "SELECT count(*) FROM ai_agent_operations WHERE task_id=? AND receipt IS NOT NULL",
+        "SELECT count(*) FROM ai_agent_operations WHERE task_id=? AND name='sandbox.change' AND receipt IS NOT NULL",
     )
     .bind(&task.task_id)
     .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!(receipts, 1);
-    assert_eq!(requests.lock().len(), 4);
+    assert_eq!(receipts, 2);
+    assert_eq!(requests.lock().len(), 5);
     let mut regenerate = request(&conv.id, "");
     regenerate.regenerate_assistant_message_id = Some(task.assistant_message_id.clone());
     let regenerated = fresh
@@ -1583,3 +1635,6 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
         Some(("D17".into(), false))
     );
 }
+
+#[path = "agent_swe_tests.rs"]
+mod swe;

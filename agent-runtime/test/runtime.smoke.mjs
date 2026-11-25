@@ -154,7 +154,7 @@ for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["re
         assert.ok(JSON.stringify(replies[0][1]).includes(quotedInstruction));
         assert.equal(wire.split(quotedInstruction).length - 1, 1);
       }
-      assert.deepEqual(req.body.tools.map(tool => tool.function?.name ?? tool.name), withTool ? ["current_datetime", name, otherTool, "write_todos"] : ["current_datetime", "write_todos"]);
+      assert.deepEqual(req.body.tools.map(tool => tool.function?.name ?? tool.name).sort(), ["ls","read_file","write_file","edit_file","glob","grep","execute","current_datetime","write_todos", ...(withTool ? [name, otherTool] : [])].sort());
     }
   });
 }

@@ -54,6 +54,8 @@ async function authorizeProfileRead(auth: Client, verifiedUserId: string) {
 
 ## 3. 隔离代码执行，控制文件写回
 
+桌面编程图的实现采用本节的任务隔离和宿主接管方案。Node 复用内置文件工具，Rust 保存项目快照、预算和事务回执，并回收 WSL 执行进程。可读文件按路径和链接检查进入副本，候选写回执行项目现行的自动验证策略。远程 Agent Server、Agent Auth、跨会话 store 与子 Agent 保持各自的接入阶段。[桌面宿主实现](../../src-tauri/src/modules/ai/sandbox.rs) · [接口与预算](../06-ai-agent-mode.md#工具接口与预算)
+
 读取代码只需将用户选定项目的已批准文件交给工具。需要运行测试或生成文件时，再按 thread 分配沙盒，设置运行时限、磁盘配额和出站目标。使用按 assistant 复用的沙盒意味着多个对话会看到同一份文件和已安装依赖，只有这些对话本就允许共享数据时才适用。[执行环境与沙盒](https://langchain-zh.cn/oss/javascript/deepagents/going-to-production)
 
 沙盒产出配置修改后，先将候选差异传回宿主。用户批准后，Rust 再核对项目范围、规范化路径、重解析点和原文件版本，避免把旧差异覆盖到用户刚改过的文件上。沙盒需要外部 API 时，由限制目标主机的凭据代理注入请求头，或由受信工具代为请求。任务取消、超时或窗口关闭时，由资源所有者终止执行、回收沙盒并确认终态。[沙盒的文件传输与凭据处理](https://docs.langchain.com/oss/javascript/deepagents/going-to-production)

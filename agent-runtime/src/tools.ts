@@ -1,5 +1,5 @@
 import { tool } from "langchain";
-import { ToolMessage, type BaseMessage } from "@langchain/core/messages";
+import { HumanMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import { z } from "zod";
 import { AgentFailure, type Configuration, type RunControl, TOOL_RETRY } from "./protocol.js";
 
@@ -44,11 +44,11 @@ export function registerTools(definitions: Configuration["mcpTools"], timezoneDe
         content, status: result.isError ? "error" : "success" });
     }, { name: def.name, description: def.description, schema: def.inputSchema });
   });
-  if (remote.length < 31) return [clock, ...remote];
+  if (remote.length <= 23) return [clock, ...remote];
 
-  // Reserve one of the 32 registrations for write_todos. At capacity expose the last
-  // two selected tools through one schema, while retaining their host-validated names.
-  const overflow = sorted.slice(29);
+  // Reserve nine registrations for the seven filesystem tools, clock and TODOs. At capacity expose the overflow
+  // selected tools through one schema, while retaining their host-validated names.
+  const overflow = sorted.slice(22);
   const variants = overflow.map(def => ({
     type: "object", properties: { target: { type: "string", enum: [def.name] }, input: def.inputSchema },
     required: ["target", "input"], additionalProperties: false,
@@ -62,11 +62,54 @@ export function registerTools(definitions: Configuration["mcpTools"], timezoneDe
       content: result.output + advice, status: result.isError ? "error" : "success" });
   }, { name: "selected_mcp", description: overflow.map(def => def.name + ": " + def.description).join("\n"),
     schema: { type: "object", properties: { request: { anyOf: variants } }, required: ["request"], additionalProperties: false } });
-  return [clock, ...remote.slice(0, 29), dispatch];
+  return [clock, ...remote.slice(0, 22), dispatch];
 }
 
 function bytes(message: BaseMessage) {
+  if (ToolMessage.isInstance(message) && message.name === "read_file" && Array.isArray(message.content)) {
+    // The transports decode the image. Size the prompt using a bounded image allowance
+    // (up to 4096 estimated tokens per image) rather than tokenizing its base64 envelope.
+    return message.content.reduce((size, block) => {
+      const encoded = Buffer.byteLength(JSON.stringify(block));
+      return size + (block.type === "image" && typeof block.data === "string" ? Math.min(8192, encoded) : encoded);
+    }, 0);
+  }
   return Buffer.byteLength(typeof message.content === "string" ? message.content : JSON.stringify(message.content));
+}
+
+// Chat Completions accepts images on user messages. Acknowledge every tool ID before
+// relaying those images, including when the model issued several calls in one batch.
+export function chatCompletionImages(messages: BaseMessage[]) {
+  const output: BaseMessage[] = [];
+  let images: Array<{ type: "image_url"; image_url: { url: string } }> = [];
+  let ids: string[] = [];
+  const flush = () => {
+    if (images.length) {
+      output.push(new HumanMessage({ content: [
+        { type: "text", text: "Image data returned by read_file calls: " + ids.join(", ") }, ...images,
+      ] }));
+      images = [];
+      ids = [];
+    }
+  };
+  for (const message of messages) {
+    if (!ToolMessage.isInstance(message)) flush();
+    if (ToolMessage.isInstance(message) && message.name === "read_file" && Array.isArray(message.content)) {
+      const blocks = message.content.flatMap(block => block.type === "image" &&
+        typeof block.mimeType === "string" && typeof block.data === "string"
+        ? [{ type: "image_url" as const, image_url: { url: "data:" + block.mimeType + ";base64," + block.data } }] : []);
+      if (blocks.length) {
+        images.push(...blocks);
+        ids.push(message.tool_call_id);
+        output.push(new ToolMessage({ id: message.id, tool_call_id: message.tool_call_id,
+          name: message.name, status: message.status, content: "Image data follows the tool results." }));
+        continue;
+      }
+    }
+    output.push(message);
+  }
+  flush();
+  return output;
 }
 
 export function fitMessages(history: BaseMessage[], budget: number) {

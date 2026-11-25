@@ -1,0 +1,565 @@
+[
+  {
+    "id": "C01",
+    "goal": "统计 input.txt 中精确等于 PASS 的行数。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "PASS\nBYPASS\nPASS\nfail\n"
+        },
+        "stdout": "2"
+      },
+      {
+        "files": {
+          "input.txt": "x\nPASS \nPASS\n"
+        },
+        "stdout": "1"
+      }
+    ]
+  },
+  {
+    "id": "C02",
+    "goal": "从 input.txt 提取每行第一个冒号之后的全部文本，保留顺序。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "db:main:01\nui:pane\n"
+        },
+        "stdout": "main:01\npane"
+      },
+      {
+        "files": {
+          "input.txt": "port:8080\ntag:a:b:c\n"
+        },
+        "stdout": "8080\na:b:c"
+      }
+    ]
+  },
+  {
+    "id": "C03",
+    "goal": "把 input.txt 的整数按数值从大到小输出，每个值一次。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "3\n12\n-4\n3\n"
+        },
+        "stdout": "12\n3\n-4"
+      },
+      {
+        "files": {
+          "input.txt": "7\n0\n-11\n7\n22\n"
+        },
+        "stdout": "22\n7\n0\n-11"
+      }
+    ]
+  },
+  {
+    "id": "C04",
+    "goal": "在 input.txt 的空格分隔日志中，仅输出第二列为 ERROR 的整行。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "00 INFO ok\n01 ERROR need fix\n02 WARN ERROR\n"
+        },
+        "stdout": "01 ERROR need fix"
+      },
+      {
+        "files": {
+          "input.txt": "A ERROR fail\nB DEBUG bad\nC ERROR retry\n"
+        },
+        "stdout": "A ERROR fail\nC ERROR retry"
+      }
+    ]
+  },
+  {
+    "id": "C05",
+    "goal": "计算 input.txt 的字节数（含换行），只输出整数。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "线程\nx\n"
+        },
+        "stdout": "9"
+      },
+      {
+        "files": {
+          "input.txt": "é\nabc"
+        },
+        "stdout": "6"
+      }
+    ]
+  },
+  {
+    "id": "C06",
+    "goal": "输出 input.txt 中非空且不以可选空白加 # 开头的行，行内容原样保留。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "# note\n aa\n   \n  # skip\nb\n"
+        },
+        "stdout": " aa\nb"
+      },
+      {
+        "files": {
+          "input.txt": "x#y\n \n#\n  z\n"
+        },
+        "stdout": "x#y\n  z"
+      }
+    ]
+  },
+  {
+    "id": "C07",
+    "goal": "从 input.txt 的 POSIX 路径中按行提取文件名，保留文件名里的空格。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "src/main.rs\ntest/a b.ts\n"
+        },
+        "stdout": "main.rs\na b.ts"
+      },
+      {
+        "files": {
+          "input.txt": "LICENSE\nsrc/x/my file.rs\n"
+        },
+        "stdout": "LICENSE\nmy file.rs"
+      }
+    ]
+  },
+  {
+    "id": "C08",
+    "goal": "输出 input.txt 中相同相邻行合并后的结果，维持原顺序。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "A\nA\nB\nA\n"
+        },
+        "stdout": "A\nB\nA"
+      },
+      {
+        "files": {
+          "input.txt": "x\ny\ny\ny\nx\nx\n"
+        },
+        "stdout": "x\ny\nx"
+      }
+    ]
+  },
+  {
+    "id": "C09",
+    "goal": "输出 input.txt 中键名为 VERSION 的赋值右侧，忽略 OLD_VERSION。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "OLD_VERSION=1\nVERSION=2.4.1\n"
+        },
+        "stdout": "2.4.1"
+      },
+      {
+        "files": {
+          "input.txt": "BUILD=3\nVERSION=rc.7\n"
+        },
+        "stdout": "rc.7"
+      }
+    ]
+  },
+  {
+    "id": "C10",
+    "goal": "解析 JSON 文件 input.txt，只按原顺序每行输出一个 enabled 为 true 的对象的 name。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "[{\"name\":\"api\",\"enabled\":true},{\"name\":\"ui\",\"enabled\":false}]"
+        },
+        "stdout": "api"
+      },
+      {
+        "files": {
+          "input.txt": "[{\"name\":\"A B\",\"enabled\":true},{\"name\":\"z\",\"enabled\":true}]"
+        },
+        "stdout": "A B\nz"
+      }
+    ]
+  },
+  {
+    "id": "C11",
+    "goal": "求 input.txt 中所有有符号整数行的和，输出十进制整数。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "12\n-3\n5\n"
+        },
+        "stdout": "14"
+      },
+      {
+        "files": {
+          "input.txt": "-2\n-1\n0\n"
+        },
+        "stdout": "-3"
+      }
+    ]
+  },
+  {
+    "id": "C12",
+    "goal": "输出 input.txt 的最后两行，保持文件顺序。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "a\nb\nc\n"
+        },
+        "stdout": "b\nc"
+      },
+      {
+        "files": {
+          "input.txt": "only\n"
+        },
+        "stdout": "only"
+      }
+    ]
+  },
+  {
+    "id": "C13",
+    "goal": "输出 left.txt 和 right.txt 共有的不同整行，按 C 字典序升序。",
+    "samples": [
+      {
+        "files": {
+          "left.txt": "b\na\nb\n",
+          "right.txt": "c\nb\na\n"
+        },
+        "stdout": "a\nb"
+      },
+      {
+        "files": {
+          "left.txt": "v\nz\ne\n",
+          "right.txt": "x\ne\n"
+        },
+        "stdout": "e"
+      }
+    ]
+  },
+  {
+    "id": "C14",
+    "goal": "读取 input.txt 的制表符表（首行为表头），输出第二列为空的行的第一列。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "id\tvalue\na\t1\nb\t\n"
+        },
+        "stdout": "b"
+      },
+      {
+        "files": {
+          "input.txt": "key\tvalue\nx\t\ny\t0\nz\t\n"
+        },
+        "stdout": "x\nz"
+      }
+    ]
+  },
+  {
+    "id": "C15",
+    "goal": "从 input.txt 提取所有 TODO: 后面的文本，去掉其前导空格，按出现顺序每行一个。每行最多一个标记。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "a TODO: fix parser\n// TODO:ship\nDONE\n"
+        },
+        "stdout": "fix parser\nship"
+      },
+      {
+        "files": {
+          "input.txt": "# TODO:   test\nTODO:docs\n"
+        },
+        "stdout": "test\ndocs"
+      }
+    ]
+  },
+  {
+    "id": "C16",
+    "goal": "将 input.txt 的 CRLF 转成 LF，保留其余文本，输出结果。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "one\r\ntwo\r\n"
+        },
+        "stdout": "one\ntwo"
+      },
+      {
+        "files": {
+          "input.txt": "a b\r\nc\r\n"
+        },
+        "stdout": "a b\nc"
+      }
+    ]
+  },
+  {
+    "id": "C17",
+    "goal": "列出给定材料中 .py 文件的相对路径，以 /inputs 为根，按 C 字典序排列。",
+    "samples": [
+      {
+        "files": {
+          "src/b.py": "x",
+          "src/a.py": "y",
+          "src/notes.txt": "z"
+        },
+        "stdout": "src/a.py\nsrc/b.py"
+      },
+      {
+        "files": {
+          "src/b.py": "m",
+          "src/a.py": "n",
+          "src/notes.txt": "p"
+        },
+        "stdout": "src/a.py\nsrc/b.py"
+      }
+    ]
+  },
+  {
+    "id": "C18",
+    "goal": "解析 input.txt 里的 CSV（含表头 id,name），按行输出 name 的值，支持 CSV 引号与逗号。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "id,name\n1,\"a,b\"\n2,cc\n"
+        },
+        "stdout": "a,b\ncc"
+      },
+      {
+        "files": {
+          "input.txt": "id,name\n8,\"say \"\"hi\"\"\"\n"
+        },
+        "stdout": "say \"hi\""
+      }
+    ]
+  },
+  {
+    "id": "C19",
+    "goal": "从 input.txt 输出匹配字面量 [FAIL] 的行号（从 1 起），每行一个。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "ok\n[FAIL] x\nFAIL\n"
+        },
+        "stdout": "2"
+      },
+      {
+        "files": {
+          "input.txt": "[FAIL] a\nfail\n[FAIL] b\n"
+        },
+        "stdout": "1\n3"
+      }
+    ]
+  },
+  {
+    "id": "C20",
+    "goal": "从两个同长文件 a.txt 与 b.txt 对应行组成 key=value，每行一个。",
+    "samples": [
+      {
+        "files": {
+          "a.txt": "a\nb\n",
+          "b.txt": "12\n2\n"
+        },
+        "stdout": "a=12\nb=2"
+      },
+      {
+        "files": {
+          "a.txt": "X\n",
+          "b.txt": "with space\n"
+        },
+        "stdout": "X=with space"
+      }
+    ]
+  },
+  {
+    "id": "S01",
+    "goal": "读 input.txt 两列 CSV（月,金额，首行为 month,amount），按月份分组求整数总额，按月份升序输出 month,total 表（含表头）。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "month,amount\n01,2\n02,7\n01,3\n"
+        },
+        "stdout": "month,total\n01,5\n02,7"
+      },
+      {
+        "files": {
+          "input.txt": "month,amount\n12,-2\n10,4\n12,7\n"
+        },
+        "stdout": "month,total\n10,4\n12,5"
+      },
+      {
+        "files": {
+          "input.txt": "month,amount\n"
+        },
+        "stdout": "month,total"
+      }
+    ]
+  },
+  {
+    "id": "S02",
+    "goal": "读 input.txt 的订单号（每行一个），按第二次出现的先后次序各输出一次重复编号。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "A\nB\nA\nA\nB\n"
+        },
+        "stdout": "A\nB"
+      },
+      {
+        "files": {
+          "input.txt": "X\nY\nY\nX\n"
+        },
+        "stdout": "Y\nX"
+      },
+      {
+        "files": {
+          "input.txt": "once\nunique\n"
+        },
+        "stdout": ""
+      }
+    ]
+  },
+  {
+    "id": "S03",
+    "goal": "读取 input.txt 的整数行，非整数为坏行，输出两行：sum=有效数总和 和 bad=以逗号连接的坏行行号（从1起）。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "4\n8\nx\n"
+        },
+        "stdout": "sum=12\nbad=3"
+      },
+      {
+        "files": {
+          "input.txt": "no\n-2\n3\n?\n"
+        },
+        "stdout": "sum=1\nbad=1,4"
+      },
+      {
+        "files": {
+          "input.txt": "0\n"
+        },
+        "stdout": "sum=0\nbad="
+      }
+    ]
+  },
+  {
+    "id": "S04",
+    "goal": "解析 input.txt 里的 JSON 数组（每项有 service 和 ok 布尔值），按服务名升序输出每个有失败的服务及失败次数，格式为名字、一个空格、整数。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "[{\"service\":\"api\",\"ok\":false},{\"service\":\"ui\",\"ok\":true}]"
+        },
+        "stdout": "api 1"
+      },
+      {
+        "files": {
+          "input.txt": "[{\"service\":\"z\",\"ok\":false},{\"service\":\"a\",\"ok\":false},{\"service\":\"z\",\"ok\":false}]"
+        },
+        "stdout": "a 1\nz 2"
+      },
+      {
+        "files": {
+          "input.txt": "[]"
+        },
+        "stdout": ""
+      }
+    ]
+  },
+  {
+    "id": "S05",
+    "goal": "将 input.txt 每行的 kg 数量转换成整数克，每行输出一个结果，输入至多三位小数。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "1.5\n0\n"
+        },
+        "stdout": "1500\n0"
+      },
+      {
+        "files": {
+          "input.txt": "0.001\n12.345\n"
+        },
+        "stdout": "1\n12345"
+      },
+      {
+        "files": {
+          "input.txt": "2\n0.029\n"
+        },
+        "stdout": "2000\n29"
+      }
+    ]
+  },
+  {
+    "id": "S06",
+    "goal": "比较 before.txt 与 after.txt 的行集合，输出 after 新增的不同整行，按 C 字典序排列。",
+    "samples": [
+      {
+        "files": {
+          "before.txt": "a\nb\n",
+          "after.txt": "c\nb\nc\n"
+        },
+        "stdout": "c"
+      },
+      {
+        "files": {
+          "before.txt": "a\n",
+          "after.txt": "z\na\nx\n"
+        },
+        "stdout": "x\nz"
+      },
+      {
+        "files": {
+          "before.txt": "q\n",
+          "after.txt": "q\n"
+        },
+        "stdout": ""
+      }
+    ]
+  },
+  {
+    "id": "S07",
+    "goal": "读取 input.txt 的键值配置（键=值），忽略空行和 # 注释；同一键最后一次赋值有效。按键升序输出键=值，值内的等号应保留。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "b=2\na=1\nb=3\n"
+        },
+        "stdout": "a=1\nb=3"
+      },
+      {
+        "files": {
+          "input.txt": "#x\nurl=q=v\n\nx=0\n"
+        },
+        "stdout": "url=q=v\nx=0"
+      },
+      {
+        "files": {
+          "input.txt": "x=\n"
+        },
+        "stdout": "x="
+      }
+    ]
+  },
+  {
+    "id": "S08",
+    "goal": "读取 input.txt 的 TSV 数据（表头 path 和 bytes），按 bytes 数值降序输出每个 path，平局按路径字典序升序。",
+    "samples": [
+      {
+        "files": {
+          "input.txt": "path\tbytes\na\t2\nb\t11\n"
+        },
+        "stdout": "b\na"
+      },
+      {
+        "files": {
+          "input.txt": "path\tbytes\nz\t0\nc x\t4\na\t4\n"
+        },
+        "stdout": "a\nc x\nz"
+      },
+      {
+        "files": {
+          "input.txt": "path\tbytes\n"
+        },
+        "stdout": ""
+      }
+    ]
+  }
+]

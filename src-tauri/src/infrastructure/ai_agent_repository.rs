@@ -395,6 +395,87 @@ impl AgentJournal {
         Ok(commit)
     }
 
+    pub async fn operation_count(&self, name: &str) -> AppResult<i64> {
+        self.verify_owner(true).await?;
+        sqlx::query_scalar("SELECT COUNT(*) FROM ai_agent_operations WHERE task_id=? AND name=?")
+            .bind(&self.task)
+            .bind(name)
+            .fetch_one(&self.pool)
+            .await
+            .app_error("ai.chat_read_failed", "无法读取验证次数")
+    }
+
+    #[cfg(windows)]
+    pub async fn prepare_writeback(&self, id: &str, manifest: &serde_json::Value) -> AppResult<()> {
+        self.verify_owner(true).await?;
+        let intent = serde_json::to_string(manifest).map_err(|_| invalid())?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .app_error("ai.chat_write_failed", "无法创建写回事务")?;
+        self.reserve_bytes(&mut tx, intent.len()).await?;
+        let result = sqlx::query(
+            "UPDATE ai_agent_operations SET receipt=?
+             WHERE task_id=? AND call_id=? AND name='sandbox.change' AND receipt IS NULL",
+        )
+        .bind(intent)
+        .bind(&self.task)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .app_error("ai.chat_write_failed", "无法登记验证清单")?;
+        if result.rows_affected() != 1 {
+            return Err(invalid());
+        }
+        tx.commit()
+            .await
+            .app_error("ai.chat_write_failed", "无法保存验证清单")
+    }
+
+    #[cfg(windows)]
+    pub async fn pending_writeback(
+        &self,
+        id: &str,
+        args: &Value,
+    ) -> AppResult<Option<serde_json::Value>> {
+        self.verify_owner(true).await?;
+        let raw: Option<String> = sqlx::query_scalar(
+            "SELECT receipt FROM ai_agent_operations WHERE task_id=? AND call_id=?
+            AND name='sandbox.change' AND arguments=? AND json_type(receipt)='object'",
+        )
+        .bind(&self.task)
+        .bind(id)
+        .bind(args.to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取验证清单")?;
+        raw.map(|s| serde_json::from_str(&s).map_err(|_| invalid()))
+            .transpose()
+    }
+
+    pub async fn successful_receipts(&self, name: &str) -> AppResult<Vec<String>> {
+        self.verify_owner(true).await?;
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT receipt FROM ai_agent_operations
+            WHERE task_id=? AND name=? AND json_type(receipt)='array' ORDER BY rowid LIMIT 32",
+        )
+        .bind(&self.task)
+        .bind(name)
+        .fetch_all(&self.pool)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取任务文件回执")?;
+        let mut results = Vec::new();
+        for row in rows {
+            let (output, failed): (String, bool) =
+                serde_json::from_str(&row).map_err(|_| invalid())?;
+            if !failed {
+                results.push(output);
+            }
+        }
+        Ok(results)
+    }
+
     // Reserve before dispatch. A crash after dispatch but before receipt must never repeat an unknown effect.
     pub async fn begin_operation(
         &self,
@@ -433,7 +514,7 @@ impl AgentJournal {
                 "SELECT o.receipt FROM ai_agent_operations o
                 JOIN ai_agent_runs r ON o.task_id = r.task_id
                 JOIN ai_agent_runs current ON current.assistant_id = r.assistant_id
-                WHERE current.task_id = ? AND r.task_id <> ? AND o.name = ? AND o.arguments = ?
+                WHERE current.task_id = ? AND r.task_id <> ? AND o.name = ? AND o.arguments = ? AND o.name NOT LIKE 'sandbox.%' AND o.name NOT IN ('mcp__task_bash','mcp__task_writeback')
                 ORDER BY r.rowid DESC LIMIT 1",
             )
             .bind(&self.task)
@@ -497,9 +578,16 @@ impl AgentJournal {
             .await
             .app_error("ai.chat_write_failed", "无法保存工具回执")?;
         self.reserve_bytes(&mut tx, receipt.len()).await?;
-        sqlx::query("UPDATE ai_agent_operations SET receipt=? WHERE task_id=? AND call_id=? AND receipt IS NULL")
-            .bind(receipt).bind(&self.task).bind(id).execute(&mut *tx)
-            .await.app_error("ai.chat_write_failed","无法保存工具回执")?;
+        sqlx::query(
+            "UPDATE ai_agent_operations SET receipt=? WHERE task_id=? AND call_id=?
+             AND (receipt IS NULL OR (name='sandbox.change' AND json_type(receipt)='object'))",
+        )
+        .bind(receipt)
+        .bind(&self.task)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .app_error("ai.chat_write_failed", "无法保存工具回执")?;
         tx.commit()
             .await
             .app_error("ai.chat_write_failed", "无法提交工具回执")

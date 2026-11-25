@@ -1,0 +1,9 @@
+{
+  "suite": "t07-native-v1",
+  "model": "gpt-6.2-sol",
+  "run": "t07-native.jsonl",
+  "commandExecution": 19,
+  "commandAccuracy": 19,
+  "scriptAssertions": 21,
+  "scriptCases": 7
+}

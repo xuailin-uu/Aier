@@ -8,6 +8,10 @@
 - 技术基线：Tauri 2、Rust/Tokio/windows-rs、React/TypeScript/Vite、pnpm、shadcn/Radix/Tailwind、SQLite/SQLx。
 - 采用垂直切片交付；先做深 Windows，未经需求不得提前扩展其他平台或铺设空模块。
 
+## 编程智能体任务
+
+- 每次智能体规划、实现或修复前，先在 `docs/ts-agent/` 查找对应专题，对照《typescript版本DeepAgent与Langchain框架开发技术参考文档》和《typescript版本DeepAgent框架开发常见生产实践》及仓库锁定的 SDK。任务表用于确定交付目标。逐项核对本次适用的框架能力是否已完整采用，记录实际复用位置、未覆盖项，以及需要由宿主实现的部分与原因。
+
 ## 目录职责
 
 - `src/`：React 前端；按 `app/routes/components/features/lib/stores/styles` 分层，功能只能通过公共出口依赖。

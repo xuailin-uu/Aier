@@ -2,6 +2,7 @@ import {
   Blocks,
   ChevronRight,
   CodeXml,
+  Download,
   CirclePause,
   CircleStop,
   CircleX,
@@ -11,7 +12,7 @@ import { Collapsible } from "radix-ui";
 import { useEffect, useState } from "react";
 
 import { aiTextGenerationFailurePresentation } from "./generation-failure-toast";
-import { MessageResponse, Shimmer } from "../../components/ai-elements";
+import { Attachment, AttachmentInfo, Attachments, MessageResponse, Shimmer } from "../../components/ai-elements";
 import type { AgentToolCall, AiChatMessageStatus, AiChatTaskStatus } from "../../lib/ipc/bindings";
 import {
   formatToolPayload,
@@ -74,6 +75,33 @@ function ToolPayload({ label, value }: { label: string; value: string }) {
   );
 }
 
+function ShellArtifacts({ call }: { call: AgentToolCall }) {
+  if (!["execute", "write_file", "edit_file", "mcp__task_bash"].includes(call.name) || call.status !== "completed" || !call.output) return null;
+  try {
+    const result: unknown = JSON.parse(call.output);
+    if (!result || typeof result !== "object" || !("artifacts" in result) || !Array.isArray(result.artifacts)
+      || !("exitCode" in result) || result.exitCode !== 0 || !("error" in result) || result.error !== null) return null;
+    const links = result.artifacts.slice(0, 16).flatMap((file: unknown) => {
+      if (!file || typeof file !== "object" || !("path" in file) || typeof file.path !== "string"
+        || !("text" in file) || typeof file.text !== "string" || file.text.length > 32768
+        || !("role" in file) || !["script", "deliverable"].includes(String(file.role))) return [];
+      const filename = file.path.split("/").at(-1);
+      if (!filename) return [];
+      const url = "data:application/octet-stream;charset=utf-8," + encodeURIComponent(file.text);
+      const label = `下载${file.role === "script" ? "脚本" : "交付文件"} ${file.path}`;
+      return [<Attachment key={file.path} data={{ type: "file", id: file.path, filename: file.path, mediaType: "text/plain", url }}>
+        <AttachmentInfo />
+        <a aria-label={label} className="ai-element-message__action" download={filename} href={url} title={label}>
+          <Download aria-hidden="true" size={14} />
+        </a>
+      </Attachment>];
+    });
+    return links.length > 0 ? <Attachments variant="list">{links}</Attachments> : null;
+  } catch {
+    return null;
+  }
+}
+
 function ToolStage({ stage, now }: {
   stage: Extract<AgentExecutionStage, { kind: "tool" }>;
   now: number;
@@ -105,6 +133,7 @@ function ToolStage({ stage, now }: {
           <span>{statusLabel}</span>
           <span>耗时 {durationMs === null ? "未记录" : formatToolDuration(durationMs)}</span>
         </div>
+        <ShellArtifacts call={call} />
         <ToolPayload label="参数" value={call.arguments} />
         {call.output !== null && <ToolPayload label="结果" value={call.output} />}
       </Collapsible.Content>

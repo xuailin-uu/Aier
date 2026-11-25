@@ -1,0 +1,9 @@
+{
+  "suite": "t07-v2",
+  "model": "gpt-6.2-sol",
+  "run": "t07-v2.jsonl",
+  "commandExecution": 19,
+  "commandAccuracy": 19,
+  "scriptAssertions": 23,
+  "scriptCases": 7
+}

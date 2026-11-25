@@ -14,7 +14,8 @@ const mcpTools = z.array(z.strictObject({
     description: z.string(),
     inputSchema: z.record(z.string(), z.unknown()),
   })).max(31).default([]);
-const projectContext = z.strictObject({ context: z.string().max(17000), timezone: z.string().max(64).nullable() });
+const projectContext = z.strictObject({ context: z.string().max(17000), timezone: z.string().max(64).nullable(),
+  writable: z.boolean().optional() });
 export const projectPreparation = projectContext.extend({ mcpTools });
 export type ProjectPreparation = z.infer<typeof projectPreparation>;
 export const configuration = z.strictObject({
@@ -35,7 +36,7 @@ export type Configuration = z.infer<typeof configuration>;
 export type Emit = (frame: Record<string, unknown>) => Promise<void>;
 
 const reply = z.strictObject({ id: z.string(), output: z.string(), isError: z.boolean() });
-const controlFrame = z.union([z.strictObject({ storageResult: z.strictObject({ id: z.uuid(), value: z.unknown() }) }), z.strictObject({ paused: z.boolean() }), z.strictObject({ mcpResult: reply })]);
+const controlFrame = z.union([z.strictObject({ storageResult: z.strictObject({ id: z.uuid(), value: z.unknown() }) }), z.strictObject({ paused: z.boolean() }), z.strictObject({ mcpResult: reply }), z.strictObject({ sandboxResult: reply })]);
 type Reply = z.infer<typeof reply>;
 
 export class AgentFailure extends Error {
@@ -122,7 +123,7 @@ export class RunControl {
       accept(frame.storageResult.value);
       return;
     }
-    const result = frame.mcpResult;
+    const result = "sandboxResult" in frame ? frame.sandboxResult : frame.mcpResult;
     if (!this.pending || this.pending.id !== result.id || Buffer.byteLength(result.output) > RESULT_LIMIT) {
       throw new AgentFailure("ai.agent_protocol_error");
     }
@@ -159,6 +160,12 @@ export class RunControl {
     await this.emit({ type: "state", paused: false });
   }
   async callMcp(name: string, args: Record<string, unknown>, callId: string) {
+    return this.hostRequest("mcpRequest", name, args, callId);
+  }
+  async callSandbox(name: string, callId: string, args: Record<string, unknown>) {
+    return this.hostRequest("sandboxRequest", name, args, callId);
+  }
+  private async hostRequest(type: "mcpRequest" | "sandboxRequest", name: string, args: Record<string, unknown>, callId: string) {
     if (this.pending) throw new AgentFailure("ai.agent_protocol_error");
     const id = randomUUID();
     const { promise, resolve, reject } = Promise.withResolvers<Reply>();
@@ -167,9 +174,9 @@ export class RunControl {
     this.pending = { id, resolve };
     const cancel = () => reject(signal.reason);
     signal.addEventListener("abort", cancel, { once: true });
-    const timer = setTimeout(() => reject(new AgentFailure("ai.agent_timeout")), 9500);
+    const timer = setTimeout(() => reject(new AgentFailure("ai.agent_timeout")), type === "sandboxRequest" ? 22000 : 9500);
     try {
-      const [, result] = await Promise.all([this.emit({ type: "mcpRequest", id, callId, name, arguments: args }), promise]);
+      const [, result] = await Promise.all([this.emit({ type, id, callId, name, arguments: args }), promise]);
       return result;
     } finally {
       clearTimeout(timer);

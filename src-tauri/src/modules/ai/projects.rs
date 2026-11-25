@@ -1,19 +1,16 @@
-//! Local project directories selected by the user. Project tool calls can create
-//! new text files, but never reopen existing files, follow links or launch plugins.
-use std::fs::{self, File, OpenOptions};
+//! Scoped access to user-selected local projects. The creation tool only creates
+//! new files. Verified edits use the separate writeback transaction.
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::project_startup::ProjectAssembly;
-use serde::Deserialize;
 use tokio::sync::Semaphore;
 
 use crate::error::{AppErrorDto, AppResult};
-use crate::modules::mcp_plugins::{AgentMcpTool, McpToolReply};
 
 const MARKER: &str = ".toolbox-project";
-const WRITE_TOOL: &str = "mcp__project_write_file";
 
 fn invalid_directory() -> AppErrorDto {
     AppErrorDto::new(
@@ -64,7 +61,7 @@ pub(super) async fn blocking<T: Send + 'static>(
     .map_err(|_| AppErrorDto::new("ai.project_io_failed", "项目文件操作中断"))?
 }
 
-fn validate_leaf(name: &str) -> AppResult<()> {
+pub(super) fn validate_leaf(name: &str) -> AppResult<()> {
     let stem = name
         .split('.')
         .next()
@@ -110,6 +107,10 @@ struct Directory {
 
 impl Directory {
     fn open(path: &Path) -> AppResult<Self> {
+        Self::open_existing(path)?.ok_or_else(invalid_directory)
+    }
+
+    fn open_existing(path: &Path) -> AppResult<Option<Self>> {
         if !path.is_absolute()
             || path.components().count() > 128
             || path
@@ -121,12 +122,17 @@ impl Directory {
         #[cfg(windows)]
         {
             let (path, handles) =
-                crate::infrastructure::platform::windows::ai_project_files::lock_directory(path)
-                    .map_err(|_| invalid_directory())?;
-            Ok(Self {
+                match crate::infrastructure::platform::windows::ai_project_files::lock_directory(
+                    path,
+                ) {
+                    Ok(value) => value,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(_) => return Err(invalid_directory()),
+                };
+            Ok(Some(Self {
                 path,
                 _ancestors: handles,
-            })
+            }))
         }
         #[cfg(target_os = "linux")]
         {
@@ -134,21 +140,22 @@ impl Directory {
             let mut handle = File::open("/").map_err(|_| invalid_directory())?;
             for c in path.components() {
                 if let std::path::Component::Normal(name) = c {
-                    handle = File::from(
-                        openat(
-                            &handle,
-                            name,
-                            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                            Mode::empty(),
-                        )
-                        .map_err(|_| invalid_directory())?,
-                    );
+                    handle = match openat(
+                        &handle,
+                        name,
+                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                        Mode::empty(),
+                    ) {
+                        Ok(fd) => File::from(fd),
+                        Err(rustix::io::Errno::NOENT) => return Ok(None),
+                        Err(_) => return Err(invalid_directory()),
+                    };
                 }
             }
-            Ok(Self {
+            Ok(Some(Self {
                 path: path.to_owned(),
                 handle,
-            })
+            }))
         }
         #[cfg(not(any(windows, target_os = "linux")))]
         Err(invalid_directory())
@@ -178,6 +185,12 @@ impl Directory {
     }
 
     fn read_input(&self, name: &str, limit: u64) -> AppResult<Option<String>> {
+        self.read_bytes(name, limit)?
+            .map(|bytes| String::from_utf8(bytes).map_err(|_| invalid_directory()))
+            .transpose()
+    }
+
+    fn read_bytes(&self, name: &str, limit: u64) -> AppResult<Option<Vec<u8>>> {
         let invalid = || {
             AppErrorDto::new(
                 "ai.project_config_invalid",
@@ -203,9 +216,9 @@ impl Directory {
         {
             return Err(invalid());
         }
-        let mut text = String::new();
+        let mut text = Vec::new();
         file.take(limit + 1)
-            .read_to_string(&mut text)
+            .read_to_end(&mut text)
             .map_err(|_| invalid())?;
         if text.len() as u64 > limit {
             return Err(invalid());
@@ -484,28 +497,48 @@ impl ProjectRun {
         &self.scratch.path
     }
 
-    pub fn tool() -> AgentMcpTool {
-        AgentMcpTool {
-            name: WRITE_TOOL.into(),
-            description: "Create a new UTF-8 text file in this project's directory. Supply one file name without a path. Set temporary for scratch files removed at turn end. Existing files are preserved.".into(),
-            input_schema: serde_json::json!({"type":"object","properties":{"name":{"type":"string"},"content":{"type":"string"},"temporary":{"type":"boolean"}},"required":["name","content"],"additionalProperties":false}),
-        }
+    pub(super) fn target_text(&self, name: &str) -> AppResult<Option<String>> {
+        self.target_bytes(name, 32768)?
+            .map(|data| String::from_utf8(data).map_err(|_| invalid_directory()))
+            .transpose()
+    }
+    pub(super) fn target_bytes(&self, name: &str, limit: u64) -> AppResult<Option<Vec<u8>>> {
+        super::task_shell::validate_path(name)?;
+        let (directory, leaf) = match name.rsplit_once('/') {
+            Some((parent, leaf)) => {
+                let Some(dir) = Directory::open_existing(&self.root.path.join(parent))? else {
+                    return Ok(None);
+                };
+                (Some(dir), leaf)
+            }
+            None => (None, name),
+        };
+        directory
+            .as_ref()
+            .unwrap_or(&self.root)
+            .read_bytes(leaf, limit)
     }
 
-    pub async fn call(
+    #[cfg(windows)]
+    pub(super) async fn commit(
         self: &Arc<Self>,
-        name: String,
-        arguments: serde_json::Value,
         slots: Arc<Semaphore>,
-    ) -> AppResult<McpToolReply> {
+        files: Vec<super::task_writeback::Change>,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> AppResult<()> {
         let writing = self
             .write_slot
             .clone()
             .try_acquire_owned()
-            .map_err(|_| AppErrorDto::new("ai.agent_busy", "项目正在写入文件"))?;
+            .map_err(|_| AppErrorDto::new("ai.agent_busy", "项目写回正在进行"))?;
         let run = self.clone();
         blocking(slots, move || {
-            let result = run.write(&name, arguments);
+            let result =
+                crate::infrastructure::platform::windows::ai_project_files::commit_candidates(
+                    &files,
+                    &run.root.path,
+                    &cancellation,
+                );
             drop(run);
             drop(writing);
             result
@@ -513,11 +546,71 @@ impl ProjectRun {
         .await
     }
 
+    pub(super) fn sandbox_snapshot(&self) -> AppResult<super::sandbox::Snapshot> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use std::collections::VecDeque;
+        let mut snapshot = super::sandbox::Snapshot::default();
+        let mut queue = VecDeque::from([String::new()]);
+        let mut entries = 0;
+        let mut bytes = 0;
+        while let Some(folder) = queue.pop_front() {
+            let dir = Directory::open(&self.root.path.join(&folder))?;
+            let listing = fs::read_dir(dir.base()).map_err(|_| invalid_directory())?;
+            for entry in listing {
+                entries += 1;
+                if entries > 2048 || snapshot.files.len() + snapshot.layout.len() >= 96 {
+                    snapshot.partial = true;
+                    return Ok(snapshot);
+                }
+                let entry = entry.map_err(|_| invalid_directory())?;
+                let Some(leaf) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                let relative = if folder.is_empty() {
+                    leaf.clone()
+                } else {
+                    format!("{folder}/{leaf}")
+                };
+                if super::task_shell::validate_path(&relative).is_err()
+                    || matches!(
+                        leaf.as_str(),
+                        "node_modules" | "target" | "dist" | "__pycache__"
+                    )
+                {
+                    continue;
+                }
+                let kind = entry.file_type().map_err(|_| invalid_directory())?;
+                if kind.is_dir() {
+                    if Directory::open(&self.root.path.join(&relative)).is_ok() {
+                        snapshot
+                            .layout
+                            .insert(format!("/project/{relative}"), 0o755);
+                        queue.push_back(relative);
+                    }
+                } else if kind.is_file() {
+                    if let Ok(Some(data)) = dir.read_bytes(&leaf, 256 * 1024) {
+                        if bytes + data.len() <= 768 * 1024 {
+                            bytes += data.len();
+                            snapshot
+                                .files
+                                .insert(format!("/project/{relative}"), STANDARD.encode(data));
+                        } else {
+                            snapshot.partial = true;
+                        }
+                    } else {
+                        snapshot.partial = true;
+                    }
+                }
+            }
+        }
+        Ok(snapshot)
+    }
+
     pub async fn finish(self: Arc<Self>, slots: Arc<Semaphore>) -> AppResult<()> {
         // A cancelled worker may still own an already dispatched blocking write.
         // Wait for its file handle before closing and removing the scratch directory.
         let _finished = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(5),
             self.write_slot.clone().acquire_owned(),
         )
         .await
@@ -530,70 +623,6 @@ impl ProjectRun {
         })
         .await
     }
-
-    pub fn write(&self, tool: &str, arguments: serde_json::Value) -> AppResult<McpToolReply> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Input {
-            name: String,
-            content: String,
-            #[serde(default)]
-            temporary: bool,
-        }
-        if tool != WRITE_TOOL || self.assembly.tools.is_empty() {
-            return Err(AppErrorDto::new(
-                "ai.agent_tool_not_allowed",
-                "该工具未获项目授权",
-            ));
-        }
-        let input: Input = serde_json::from_value(arguments)
-            .map_err(|_| AppErrorDto::new("ai.agent_tool_arguments_invalid", "项目文件参数无效"))?;
-        validate_leaf(&input.name)?;
-        if ["config.toml", "AGENTS.md"]
-            .iter()
-            .any(|reserved| input.name.eq_ignore_ascii_case(reserved))
-        {
-            return Err(AppErrorDto::new(
-                "ai.project_invalid_name",
-                "启动配置和项目规则由用户管理",
-            ));
-        }
-        if input.content.len() > 16 * 1024 {
-            return Err(AppErrorDto::new(
-                "ai.agent_tool_arguments_invalid",
-                "文件内容超过单次工具调用上限",
-            ));
-        }
-        let base = if input.temporary {
-            &self.scratch
-        } else {
-            &self.root
-        };
-        let path = base.base().join(&input.name);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    AppErrorDto::new("ai.project_file_exists", "文件已存在")
-                } else {
-                    AppErrorDto::new("ai.project_write_failed", "无法创建项目文件")
-                }
-            })?;
-        if file.write_all(input.content.as_bytes()).is_err() {
-            drop(file);
-            let _ = fs::remove_file(path);
-            return Err(AppErrorDto::new(
-                "ai.project_write_failed",
-                "无法写入项目文件",
-            ));
-        }
-        Ok(McpToolReply {
-            output: input.name,
-            is_error: false,
-        })
-    }
 }
 
 fn cleanup_failed() -> AppErrorDto {
@@ -603,7 +632,6 @@ fn cleanup_failed() -> AppErrorDto {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn project_preflight_rechecks_changed_policy_and_rejects_linked_config() {
@@ -617,11 +645,7 @@ mod tests {
         let config = path.join("config.toml");
         fs::write(&config, "version=1\n[policy]\nallow_file_creation=false").unwrap();
         let run = ProjectRun::open_prepared(path, "id", Some(&cached)).unwrap();
-        assert!(run.assembly.tools.is_empty());
-        assert!(
-            run.write(WRITE_TOOL, json!({"name":"forbidden.txt","content":"x"}))
-                .is_err()
-        );
+        assert!(!run.assembly.writable);
         drop(run);
         fs::hard_link(&config, parent.path().join("linked.toml")).unwrap();
         assert!(ProjectRun::prepare(path, "id").is_err());
@@ -651,40 +675,16 @@ mod tests {
         assert!(NewProject::create(project.path(), "nested".into(), "b").is_err());
         assert!(ProjectRun::open(project.path(), "other").is_err());
         let run = ProjectRun::open(project.path(), "a").unwrap();
-        for invalid in [
-            "../escape",
-            "x/y",
-            "d:\\other",
-            ".toolbox-project",
-            "NUL",
-            "CONFIG.toml",
-            "agents.MD",
-        ] {
-            assert!(
-                run.write(WRITE_TOOL, json!({"name":invalid,"content":"x"}))
-                    .is_err()
-            );
-        }
-        assert!(
-            run.write("unregistered", json!({"name":"x","content":"x"}))
-                .is_err()
-        );
-        let output = json!({"name":"说明.md","content":"本地输出"});
-        run.write(WRITE_TOOL, output.clone()).unwrap();
-        assert!(run.write(WRITE_TOOL, output).is_err());
         let scratch = run.temp_directory().to_owned();
-        run.write(
-            WRITE_TOOL,
-            json!({"name":"work","content":"tmp","temporary":true}),
-        )
-        .unwrap();
-        assert_eq!(fs::read_to_string(scratch.join("work")).unwrap(), "tmp");
+        fs::write(project.path().join("说明.md"), "本地输出").unwrap();
+        assert!(
+            run.sandbox_snapshot()
+                .unwrap()
+                .files
+                .contains_key("/project/说明.md")
+        );
         drop(run);
         assert!(!scratch.exists());
-        assert_eq!(
-            fs::read_to_string(project.path().join("说明.md")).unwrap(),
-            "本地输出"
-        );
     }
 
     #[cfg(windows)]
@@ -714,8 +714,10 @@ mod tests {
         let run = ProjectRun::open(&path, "id").unwrap();
         assert!(fs::rename(&path, parent.path().join("swapped")).is_err());
         assert!(
-            run.write(WRITE_TOOL, json!({"name":"out","content":"x"}))
-                .is_err()
+            !run.sandbox_snapshot()
+                .unwrap()
+                .files
+                .contains_key("/project/out")
         );
         assert_eq!(fs::read(original).unwrap(), b"unchanged");
     }
@@ -733,8 +735,10 @@ mod tests {
         let run = ProjectRun::open(project.path(), "id").unwrap();
         symlink(outside.path().join("target"), project.path().join("out")).unwrap();
         assert!(
-            run.write(WRITE_TOOL, json!({"name":"out","content":"x"}))
-                .is_err()
+            !run.sandbox_snapshot()
+                .unwrap()
+                .files
+                .contains_key("/project/out")
         );
         assert!(!outside.path().join("target").exists());
     }

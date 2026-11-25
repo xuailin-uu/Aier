@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { tmpdir } from "node:os";
+import { config, provider, runSidecar, sse } from "./fixture.mjs";
+
+// Valid one-pixel images exercise the actual provider serializers.
+const pixels = {
+  "jpg": "/9j/4AAQSkZJRgABAQAAAQABAAD/4gHYSUNDX1BST0ZJTEUAAQEAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADb/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABwn/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCdAAYqm//Z",
+  "jpeg": "/9j/4AAQSkZJRgABAQAAAQABAAD/4gHYSUNDX1BST0ZJTEUAAQEAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADb/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABgn/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCe4CqYO//Z",
+  "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWJiaGD4DwAAAP//y74BWwAAAAZJREFUAwACjgGC7W1GIgAAAABJRU5ErkJggg==",
+  "webp": "UklGRhwCAABXRUJQVlA4WAoAAAAgAAAAAAAAAAAASUNDUMgBAAAAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADZWUDggLgAAAJABAJ0BKgEAAQABQCYloAJ0ugADmAD++qLP/6bN/9Nm/+mzf+mzftSiCkrYAAA=",
+  "gif": "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+};
+// A legal JPEG comment exercises a file whose transport encoding exceeds the text budget.
+const jpeg = Buffer.from(pixels.jpeg, "base64");
+pixels.jpeg = Buffer.concat([jpeg.subarray(0, 2), Buffer.from([255, 254, 128, 2]),
+  Buffer.alloc(32768, 32), jpeg.subarray(2)]).toString("base64");
+for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
+  test(format + " forwards all five SDK image types in a single tool batch", async t => {
+    const calls = Object.keys(pixels).map(ext => ({
+      id: "img_" + ext, name: "read_file", args: { file_path: "/project/pixel." + ext },
+    }));
+    const server = await provider((_request, n) => sse(format, n === 1 ? { calls } : { text: "done" }));
+    t.after(() => server.close());
+    const { frames } = await runSidecar(config(server.url, { format }), { frame(event, { write }) {
+      if (event.type !== "sandboxRequest") return;
+      assert.equal(event.arguments.operation, "download");
+      const ext = event.arguments.path.split(".").at(-1);
+      write({ sandboxResult: { id: event.id, output: JSON.stringify({ error: null, data: pixels[ext] }), isError: false } });
+    } });
+    assert.equal(frames.at(-1).type, "done");
+    const outputs = frames.filter(f => f.type === "tool" && f.call.status === "completed");
+    assert.equal(outputs.length, calls.length);
+    const body = server.requests[1].body;
+    for (const { id } of calls) {
+      const ext = id.slice(4);
+      const mime = "image/" + (ext === "jpg" ? "jpeg" : ext);
+      const data = pixels[ext];
+      const url = "data:" + mime + ";base64," + data;
+      const sdk = JSON.parse(outputs.find(f => f.call.id === id).call.output)[0];
+      assert.deepEqual([sdk.type, sdk.mimeType, sdk.data], ["image", mime, data]);
+      if (format === "chatCompletions") {
+        const ack = body.messages.find(m => m.role === "tool" && m.tool_call_id === id);
+        assert.equal(typeof ack.content, "string");
+        assert.equal(body.messages.at(-1).role, "user");
+        assert.ok(body.messages.at(-1).content.some(b => b.type === "image_url" && b.image_url.url === url));
+      } else if (format === "responses") {
+        const result = body.input.find(m => m.type === "function_call_output" && m.call_id === id);
+        assert.ok(result.output.some(b => b.type === "input_image" && b.image_url === url));
+      } else {
+        const blocks = body.messages.flatMap(m => m.role === "user" && Array.isArray(m.content) ? m.content : []);
+        const result = blocks.find(b => b.type === "tool_result" && b.tool_use_id === id);
+        assert.ok(result.content.some(b => b.type === "image" && b.source.media_type === mime && b.source.data === data));
+      }
+    }
+  });
+}
+test("read-only scope advertises only the four native readers plus time and TODOs", async t => {
+  const server=await provider(()=>sse("chatCompletions",{text:"ok"}));
+  t.after(()=>server.close());
+  await runSidecar(config(server.url,{project:{context:"readonly",timezone:null,tempDirectory:tmpdir(),writable:false}}));
+  assert.deepEqual(server.requests[0].body.tools.map(t=>t.function.name).sort(),
+    ["ls","read_file","glob","grep","current_datetime","write_todos"].sort());
+});

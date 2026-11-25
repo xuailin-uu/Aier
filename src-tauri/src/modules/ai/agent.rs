@@ -119,6 +119,13 @@ pub(crate) enum AgentEvent {
         field: TraceField,
         content: serde_json::Value,
     },
+    SandboxRequest {
+        #[serde(rename = "callId")]
+        call_id: String,
+        id: uuid::Uuid,
+        name: String,
+        arguments: serde_json::Value,
+    },
     McpRequest {
         #[serde(rename = "callId", default)]
         call_id: String,
@@ -206,7 +213,7 @@ impl AgentTools<'_> {
     pub(super) fn definitions(&self) -> &[crate::modules::mcp_plugins::AgentMcpTool] {
         match self {
             Self::External(session) => session.map(|s| s.tools()).unwrap_or_default(),
-            Self::Project(project) => &project.assembly.tools,
+            Self::Project(_) => &[],
         }
     }
 
@@ -214,15 +221,13 @@ impl AgentTools<'_> {
         &self,
         name: &str,
         arguments: serde_json::Value,
-        slots: Arc<Semaphore>,
     ) -> AppResult<crate::modules::mcp_plugins::McpToolReply> {
         match self {
             Self::External(Some(session)) => session.call(name, arguments).await,
-            Self::External(None) => Err(AppErrorDto::new(
+            _ => Err(AppErrorDto::new(
                 "ai.agent_tool_not_allowed",
-                "本轮未选择 MCP 服务",
+                "本轮未选择该 MCP 工具",
             )),
-            Self::Project(project) => project.call(name.to_owned(), arguments, slots).await,
         }
     }
 }
@@ -399,7 +404,7 @@ impl RuntimeWorker {
             return false;
         };
         let mut setup = serde_json::json!({
-            "context": assembly.prompt, "timezone": assembly.timezone, "mcpTools": assembly.tools,
+            "context": assembly.prompt, "timezone": assembly.timezone, "mcpTools": [], "writable": assembly.writable,
         })
         .to_string();
         setup.push('\n');
@@ -477,6 +482,9 @@ where
             RuntimeWorker::spawn(scope, false, blocking_slots.clone()).await?
         }
     };
+    let mut sandbox = super::sandbox::Sandbox::default();
+    let mut active_tool: Option<(String, String, Option<String>)> = None;
+    let mut backend_requests = 0;
     let child = &mut worker.child;
     let work = async {
         let deadline = deadline?;
@@ -673,6 +681,7 @@ where
                     let tool_name = tool_name.filter(|name| {
                         name == "current_datetime"
                             || name == "write_todos"
+                            || super::sandbox::native(name)
                             || tools.definitions().iter().any(|tool| tool.name == *name)
                     });
                     on_event(AgentEvent::Diagnostic {
@@ -688,13 +697,63 @@ where
                         tool_name,
                     })?;
                 }
+                AgentEvent::SandboxRequest {
+                    call_id,
+                    id,
+                    name,
+                    arguments,
+                } => {
+                    backend_requests += 1;
+                    if backend_requests > 128
+                        || !active_tool
+                            .as_ref()
+                            .is_some_and(|(current, tool, _)| current == &call_id && tool == &name)
+                    {
+                        return Err(AppErrorDto::new(
+                            "ai.agent_protocol_error",
+                            "文件沙盒请求不属于正在执行的工具",
+                        ));
+                    }
+                    let scope = super::sandbox::Scope {
+                        project: match &tools {
+                            AgentTools::Project(project) => Some(project),
+                            _ => None,
+                        },
+                        store: journal.ok_or_else(|| {
+                            AppErrorDto::new("ai.agent_checkpoint_invalid", "文件沙盒需要任务存储")
+                        })?,
+                        slots: blocking_slots.clone(),
+                        cancellation,
+                    };
+                    let (output, is_error) = match async {
+                        if let Some((_, _, Some(path))) = &active_tool {
+                            sandbox.materialize(&scope, path).await?;
+                        }
+                        sandbox.call(&scope, &name, &call_id, arguments).await
+                    }
+                    .await
+                    {
+                        Ok(v) => (v.to_string(), false),
+                        Err(e) => (format!("{}: {}", e.code, e.message), true),
+                    };
+                    let mut response=serde_json::json!({"sandboxResult":{"id":id,"output":output,"isError":is_error}}).to_string();
+                    response.push('\n');
+                    input
+                        .write_all(response.as_bytes())
+                        .await
+                        .app_error("ai.agent_process_lost", "文件沙盒回执发送失败")?;
+                }
                 AgentEvent::McpRequest {
                     call_id,
                     id,
                     name,
                     arguments,
                 } => {
-                    if id.is_empty()
+                    if !tools
+                        .definitions()
+                        .iter()
+                        .any(|definition| definition.name == name)
+                        || id.is_empty()
                         || id.len() > 64
                         || name.len() > 64
                         || mcp_request_ids.len() >= 32
@@ -708,16 +767,17 @@ where
                     let call_started = std::time::Instant::now();
                     tracing::info!(target: "ai_agent::diagnostics", tool = ?name,
                         call_index = mcp_request_ids.len(), "Agent MCP call started");
-                    let cached = match journal {
-                        Some(store) => store.begin_operation(&call_id, &name, &arguments).await?,
-                        None => None,
+                    let cached = if let Some(store) = journal {
+                        store.begin_operation(&call_id, &name, &arguments).await?
+                    } else {
+                        None
                     };
                     let (output, is_error) = if let Some(receipt) = cached {
                         receipt
                     } else {
                         let reply = tokio::time::timeout(
                             Duration::from_secs(9),
-                            tools.call(&name, arguments, blocking_slots.clone()),
+                            tools.call(&name, arguments),
                         )
                         .await
                         .unwrap_or_else(|_| {
@@ -765,6 +825,19 @@ where
                     ));
                 }
                 event @ AgentEvent::Tool { .. } => {
+                    if let AgentEvent::Tool { call, .. } = &event {
+                        active_tool = if matches!(call.status, AgentToolStatus::Running) {
+                            Some((
+                                call.id.clone(),
+                                call.name.clone(),
+                                serde_json::from_str::<serde_json::Value>(&call.arguments)
+                                    .ok()
+                                    .and_then(|args| args["file_path"].as_str().map(str::to_owned)),
+                            ))
+                        } else {
+                            None
+                        };
+                    }
                     on_event(event)?;
                     if let (Some(store), Some(calls)) = (journal, calls) {
                         let snapshot = serde_json::to_string(&*calls.lock())
@@ -818,7 +891,9 @@ where
         error_code = result.as_ref().err().map(|error| error.code.as_str()),
         request_id = result.as_ref().err().map(|error| error.request_id.as_str()),
         "Agent runtime execution finished");
+    let shell_cleanup = sandbox.close().await;
     worker.stop().await?;
+    shell_cleanup?;
     result
 }
 

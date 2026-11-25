@@ -1,9 +1,7 @@
 //! Configuration and tool registry prepared before the first project turn.
 use std::sync::Arc;
 
-use super::projects::ProjectRun;
 use crate::error::{AppErrorDto, AppResult};
-use crate::modules::mcp_plugins::AgentMcpTool;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -47,7 +45,7 @@ pub(super) struct ProjectAssembly {
     config: Option<String>,
     rules: Option<String>,
     pub restore_session: bool,
-    pub tools: Vec<AgentMcpTool>,
+    pub writable: bool,
     pub prompt: String,
     pub timezone: Option<String>,
 }
@@ -72,7 +70,7 @@ impl ProjectAssembly {
             config: None,
             rules,
             restore_session: true,
-            tools: Vec::new(),
+            writable: true,
             prompt,
             timezone: None,
         }))
@@ -115,12 +113,9 @@ impl ProjectAssembly {
             std::env::consts::OS,
             std::env::consts::ARCH
         );
-        let tools = if parsed.policy.allow_file_creation {
-            vec![ProjectRun::tool()]
-        } else {
-            prompt.push_str("\nProject policy disables creating files.");
-            vec![]
-        };
+        if !parsed.policy.allow_file_creation {
+            prompt.push_str("\nProject policy permits read-only filesystem tools.");
+        }
         if !parsed.instructions.is_empty() {
             prompt.push_str("\nProject instructions:\n");
             prompt.push_str(&parsed.instructions);
@@ -133,7 +128,7 @@ impl ProjectAssembly {
             config,
             rules,
             restore_session: parsed.restore_session,
-            tools,
+            writable: parsed.policy.allow_file_creation,
             prompt,
             timezone: parsed.environment.timezone,
         }))
@@ -150,13 +145,13 @@ mod tests {
         let rules = Some("项目约定".to_owned());
         let first = ProjectAssembly::prepare("notes", config.clone(), rules.clone(), None).unwrap();
         assert!(!first.restore_session);
-        assert!(first.tools.is_empty());
+        assert!(!first.writable);
         assert_eq!(first.timezone.as_deref(), Some("UTC"));
         assert!(first.prompt.contains("本项目使用中文") && first.prompt.contains("项目约定"));
         let second = ProjectAssembly::prepare("notes", config, rules, Some(&first)).unwrap();
         assert!(Arc::ptr_eq(&first, &second));
         let defaults = ProjectAssembly::prepare("notes", None, None, Some(&first)).unwrap();
-        assert!(defaults.restore_session && defaults.tools.len() == 1);
+        assert!(defaults.restore_session && defaults.writable);
         assert!(!defaults.prompt.contains("项目约定"));
     }
 
