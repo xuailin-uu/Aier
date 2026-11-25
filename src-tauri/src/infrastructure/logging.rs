@@ -2,11 +2,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", test))]
 const LOG_FILE_NAME: &str = "web-search-performance.log";
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", test))]
 const MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", test))]
 const RETAINED_LOG_FILES: usize = 5;
 
 fn should_write_to_file(target: &str) -> bool {
@@ -176,64 +176,61 @@ impl Write for SizeRotatingLogWriter {
     }
 }
 
-#[cfg(feature = "desktop")]
-struct ImmediateStderr;
+#[cfg(any(feature = "desktop", test))]
+mod console;
 
-#[cfg(feature = "desktop")]
-impl Write for ImmediateStderr {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let mut stderr = io::stderr().lock();
-        let written = stderr.write(bytes)?;
-        stderr.flush()?;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        io::stderr().lock().flush()
-    }
-}
-
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", test))]
 pub struct LogRuntime {
-    worker_guard: parking_lot::Mutex<Option<tracing_appender::non_blocking::WorkerGuard>>,
-    dropped_lines: tracing_appender::non_blocking::ErrorCounter,
+    _file_guard: Option<tracing_appender::non_blocking::WorkerGuard>,
+    file_drops: Option<tracing_appender::non_blocking::ErrorCounter>,
+    _console_guard: Option<console::ConsoleWorker>,
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", test))]
 impl Drop for LogRuntime {
     fn drop(&mut self) {
-        let dropped = self.dropped_lines.dropped_lines();
-        if dropped > 0 {
-            eprintln!("logging queue dropped {dropped} lines");
+        if let Some(counter) = &self.file_drops {
+            let dropped = counter.dropped_lines();
+            if dropped > 0 {
+                tracing::warn!(target: "app::logging", dropped, "file logging queue dropped lines");
+            }
         }
-        self.worker_guard.get_mut().take();
     }
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", test))]
 pub fn initialize(log_directory: &Path) -> Option<LogRuntime> {
-    use tracing_subscriber::{fmt::writer::MakeWriterExt as _, prelude::*};
+    use tracing_subscriber::{
+        fmt::writer::{MakeWriterExt as _, OptionalWriter},
+        prelude::*,
+    };
 
-    let file_writer = match SizeRotatingLogWriter::new(
+    let (console, console_guard) = console::ConsoleWorker::stderr().unzip();
+    let mut console = console.unwrap_or_default();
+    let (file, file_guard) = match SizeRotatingLogWriter::new(
         log_directory,
         LOG_FILE_NAME,
         MAX_LOG_FILE_BYTES,
         RETAINED_LOG_FILES,
     ) {
-        Ok(writer) => writer,
+        Ok(writer) => {
+            let (output, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
+                .buffered_lines_limit(1_024)
+                .lossy(true)
+                .thread_name("tools-desktop-logging")
+                .finish(writer);
+            (Some(output), Some(guard))
+        }
         Err(error) => {
-            initialize_stderr_only();
-            eprintln!("failed to initialize file logging: {error}");
-            return None;
+            let _ = writeln!(console, "failed to initialize file logging: {error}");
+            (None, None)
         }
     };
-    let (non_blocking, worker_guard) =
-        tracing_appender::non_blocking::NonBlockingBuilder::default()
-            .buffered_lines_limit(1_024)
-            .lossy(true)
-            .thread_name("tools-desktop-logging")
-            .finish(file_writer);
-    let dropped_lines = non_blocking.error_counter();
+    let file_drops = file.as_ref().map(|writer| writer.error_counter());
+    let stderr = console.clone();
+    let writer = (move || OptionalWriter::from(file.clone()))
+        .with_filter(|meta| should_write_to_file(meta.target()))
+        .and((move || stderr.clone()).with_filter(|meta| safe_diagnostic_target(meta.target())));
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     if let Err(error) = tracing_subscriber::registry()
@@ -242,61 +239,95 @@ pub fn initialize(log_directory: &Path) -> Option<LogRuntime> {
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(true)
-                .with_writer(
-                    non_blocking
-                        .with_filter(|metadata| should_write_to_file(metadata.target()))
-                        .and(
-                            (|| ImmediateStderr)
-                                .with_filter(|metadata| safe_diagnostic_target(metadata.target())),
-                        ),
-                )
+                .with_writer(writer)
                 .with_ansi(false)
                 .compact(),
         )
         .try_init()
     {
-        eprintln!("failed to initialize tracing subscriber: {error}");
+        let _ = writeln!(console, "failed to initialize tracing subscriber: {error}");
         return None;
     }
-    tracing::info!(
-        target: "app::logging",
-        log_directory = %log_directory.display(),
-        file_name = LOG_FILE_NAME,
-        max_file_bytes = MAX_LOG_FILE_BYTES,
-        retained_files = RETAINED_LOG_FILES,
-        queue_lines = 1_024,
-        "file logging initialized"
-    );
+    if file_guard.is_some() {
+        tracing::info!(
+            target: "app::logging",
+            log_directory = %log_directory.display(),
+            file_name = LOG_FILE_NAME,
+            max_file_bytes = MAX_LOG_FILE_BYTES,
+            retained_files = RETAINED_LOG_FILES,
+            queue_lines = 1_024,
+            "file logging initialized"
+        );
+    }
     Some(LogRuntime {
-        worker_guard: parking_lot::Mutex::new(Some(worker_guard)),
-        dropped_lines,
+        _file_guard: file_guard,
+        file_drops,
+        _console_guard: console_guard,
     })
-}
-
-#[cfg(feature = "desktop")]
-fn initialize_stderr_only() {
-    use tracing_subscriber::{fmt::writer::MakeWriterExt as _, prelude::*};
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    let _ = tracing_subscriber::registry()
-        .with(filter)
-        .with(SafeDiagnosticLayer)
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_target(true)
-                .with_writer(
-                    (|| ImmediateStderr)
-                        .with_filter(|metadata| safe_diagnostic_target(metadata.target())),
-                )
-                .with_ansi(false)
-                .compact(),
-        )
-        .try_init();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stalled_stderr_allows_agent_events_file_logging_and_shutdown() {
+        use std::{
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+
+        const PROBE: &str = "TOOLBOX_TEST_BLOCKED_LOG_DIRECTORY";
+        if let Some(directory) = std::env::var_os(PROBE) {
+            let directory = Path::new(&directory);
+            let guard = initialize(directory).expect("fixture subscriber");
+            let text = "x".repeat(16 * 1024);
+            for _ in 0..256 {
+                tracing::info!(target: "ai::request", %text);
+            }
+            tracing::info!(target: "ai_agent::diagnostics", "fixture tool completed");
+            tracing::info!(target: "ai_agent::diagnostics", "fixture next model started");
+            drop(guard);
+            return;
+        }
+        let directory = tempfile::tempdir().expect("log fixture");
+        // The parent holds stderr's read end open without consuming it, just as
+        // the developer console stops consuming output during text selection.
+        for destination in [
+            directory.path().to_owned(),
+            directory.path().join("regular-file"),
+        ] {
+            let has_file_logs = destination == directory.path();
+            if !has_file_logs {
+                fs::write(&destination, []).unwrap();
+            }
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "infrastructure::logging::tests::stalled_stderr_allows_agent_events_file_logging_and_shutdown", "--nocapture"])
+                .env(PROBE, &destination)
+                .env("RUST_LOG", "info")
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
+                .spawn().expect("logging fixture");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success());
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    child.wait().unwrap();
+                    panic!("stalled stderr blocked the task or shutdown");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if has_file_logs {
+                let logs = fs::read_to_string(destination.join(LOG_FILE_NAME)).unwrap();
+                assert!(logs.contains("fixture tool completed"));
+                assert!(logs.contains("fixture next model started"));
+                assert!(!logs.contains("xxxxxxxx"));
+            }
+        }
+    }
 
     #[test]
     fn rotates_at_the_size_limit_and_bounds_retention() {
