@@ -375,6 +375,84 @@ async fn modes_tool_history_and_restart_recovery_are_isolated() {
     assert_eq!(recovered.content, "partial");
 }
 
+#[tokio::test]
+async fn historical_media_keeps_the_previous_answer_in_the_followup_context() {
+    let (_directory, chat, _ai, model, _) = fixture("http://127.0.0.1:1/v1").await;
+    let agent = conversation(&chat, true, &model.id).await;
+    let answer = "```python\ndef solve():\n    print(42)\n```";
+    let file = "/project/statement.pdf";
+    let output = json!([
+        {"type": "file", "mimeType": "application/pdf", "data": "JVBE".repeat(68_000),
+         "metadata": {"filename": "statement.pdf"}},
+        {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="},
+        {"type": "text", "text": "Sample output: 42"}
+    ])
+    .to_string();
+    chat.insert_message(
+        &agent.id,
+        AiChatRole::User,
+        AiChatGenerationKind::Chat,
+        file,
+        "completed",
+    )
+    .await
+    .unwrap();
+    let previous = chat
+        .insert_message(
+            &agent.id,
+            AiChatRole::Assistant,
+            AiChatGenerationKind::Chat,
+            answer,
+            "completed",
+        )
+        .await
+        .unwrap();
+    let calls = json!([{"id": "pdf", "name": "read_file", "status": "completed",
+        "arguments": json!({"file_path": file}).to_string(), "output": output}]);
+    sqlx::query("UPDATE ai_chat_messages SET tool_calls_json=? WHERE id=?")
+        .bind(calls.to_string())
+        .bind(&previous.id)
+        .execute(chat.pool().unwrap())
+        .await
+        .unwrap();
+    let followup = "保存上面的 Python 代码";
+    chat.insert_message(
+        &agent.id,
+        AiChatRole::User,
+        AiChatGenerationKind::Chat,
+        followup,
+        "completed",
+    )
+    .await
+    .unwrap();
+
+    let history = chat.request_history(&agent.id).await.unwrap();
+    assert_eq!(history.len(), 3);
+    let [
+        AiChatRequestPart::Text(records),
+        AiChatRequestPart::Text(reply),
+    ] = history[1].request.parts.as_slice()
+    else {
+        panic!("expected tool history and answer")
+    };
+    assert_eq!(reply, answer);
+    assert!(records.len() < 1024);
+    for retained in [file, "application/pdf", "image/png", "Sample output: 42"] {
+        assert!(records.contains(retained));
+    }
+    for omitted in ["JVBE", "iVBORw0KGgo="] {
+        assert!(!records.contains(omitted));
+    }
+    assert!(
+        matches!(&history[2].request.parts[..], [AiChatRequestPart::Text(text)] if text == followup)
+    );
+    let stored = chat.message(&previous.id).await.unwrap();
+    assert_eq!(
+        stored.tool_calls[0].output.as_deref(),
+        Some(output.as_str())
+    );
+}
+
 async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
     gated_provider(None).await
 }
