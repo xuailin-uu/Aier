@@ -59,6 +59,10 @@ def command(request):
     project.mkdir()
     roots = {"work": work, "project": project}
 
+    if request.get("external"):
+        roots["external"] = Path("/tmp/external")
+        roots["external"].mkdir()
+
     def local_path(virtual):
         root, name = virtual.removeprefix("/").split("/", 1)
         return roots[root] / relative_path(name)
@@ -85,7 +89,8 @@ def command(request):
             "--ro-bind-try", "/usr/bin/awk", "/etc/alternatives/awk",
             "--proc", "/proc", "--remount-ro", "/proc",
             "--bind" if request["capture"] else "--ro-bind", str(work), "/work", "--ro-bind", str(inputs), "/inputs",
-            "--ro-bind" if request.get("verify") or not request.get("project") else "--bind", str(project), "/project",
+            "--ro-bind" if request.get("verify") or not request.get("projectWritable", request.get("project")) else "--bind", str(project), "/project",
+            *(["--ro-bind" if request.get("verify") or not request.get("externalWritable") else "--bind", str(roots["external"]), "/external"] if "external" in roots else []),
             "--bind", str(scratch), "/tmp", "--dir", "/dev", "--dev-bind", "/dev/null", "/dev/null",
             "--dev-bind", "/dev/urandom", "/dev/urandom",
             "--symlink", "/proc/self/fd", "/dev/fd", "--symlink", "/proc/self/fd/0", "/dev/stdin",
@@ -134,7 +139,7 @@ def command(request):
         # The PID namespace is gone before exporting the inert tree.
         try:
             total = 0
-            for root in (work, project):
+            for root in roots.values():
                 for path in root.rglob("*"):
                     meta = path.lstat()
                     name = "/" + root.name + "/" + str(path.relative_to(root))

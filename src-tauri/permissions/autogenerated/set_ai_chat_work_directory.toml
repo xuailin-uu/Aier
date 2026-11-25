@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-ai-chat-work-directory"
+description = "Enables the set_ai_chat_work_directory command without any pre-configured scope."
+commands.allow = ["set_ai_chat_work_directory"]
+
+[[permission]]
+identifier = "deny-set-ai-chat-work-directory"
+description = "Denies the set_ai_chat_work_directory command without any pre-configured scope."
+commands.deny = ["set_ai_chat_work_directory"]

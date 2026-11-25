@@ -171,6 +171,7 @@ export type AiChatSidebarProps = {
     groupId: string | null,
   ) => Promise<AiChatConversation>;
   onCreateGroup: (request: CreateAiChatGroupRequest) => Promise<AiChatGroup>;
+  onDetachDirectory: (group: AiChatGroup) => Promise<void>;
   onRenameGroup: (group: AiChatGroup, name: string) => Promise<void>;
   onDeleteGroup: (group: AiChatGroup) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -259,6 +260,7 @@ export function AiChatSidebar({
   onMoveConversation,
   onCreateGroup,
   onOpenProject,
+  onDetachDirectory,
   onRenameGroup,
   onDeleteGroup,
   onRefresh,
@@ -594,7 +596,10 @@ export function AiChatSidebar({
     ...(!group.projectDirectory ? [{
       kind: "item" as const, id: "directory", label: "设置本地目录", icon: FolderPlus,
       action: () => { setDialogError(null); setOpenMenu(null); setGroupDialog({ mode: "bind", group }); },
-    }] : []),
+    }] : [{
+      kind: "item" as const, id: "detach-directory", label: "移除目录关联", icon: Folder,
+      action: () => closeMenuAndRun(() => onDetachDirectory(group)),
+    }]),
     { kind: "separator", id: "manage" },
     { kind: "item", id: "rename", label: "重命名", icon: Pencil, action: () => setRenameTarget({ kind: "group", value: group }) },
     {
@@ -682,7 +687,7 @@ export function AiChatSidebar({
     }
   };
 
-  const submitGroup = async (name: string, color: SessionColor, parentDirectory: string) => {
+  const submitGroup = async (name: string, color: SessionColor, parentDirectory: string, createDirectory: boolean) => {
     if (!groupDialog || dialogBusy) return;
     const excludedId = groupDialog.mode === "bind" ? groupDialog.group.id : undefined;
     const validation = groupNameError(name, groups, excludedId);
@@ -692,7 +697,7 @@ export function AiChatSidebar({
     }
     setDialogBusy(true);
     try {
-      const created = await onCreateGroup({ name: name.trim(), parentDirectory, existingGroupId: excludedId ?? null });
+      const created = await onCreateGroup({ name: name.trim(), parentDirectory, createDirectory, existingGroupId: excludedId ?? null });
       if (groupDialog.mode === "create") setGroupColor(created.id, color);
       setDateExpanded(pinnedGroupIds.has(created.id) ? "pinned" : "projects", true);
       setGroupExpanded(created.id, true);
@@ -966,7 +971,7 @@ function GroupRow({ row, color, pinned, openMenu, setOpenMenu, specs, onToggle }
         <div ref={droppable.setNodeRef} className={`ai-chat-group-row ai-chat-color--${color}${droppable.isOver ? " is-drop-target" : ""}`}>
           <button className="ai-chat-group-row__toggle" type="button" onClick={onToggle} aria-expanded={row.expanded}>
             <Folder className="ai-chat-group-folder" size={15} aria-hidden="true" />
-            <span title={row.group.projectDirectory ?? "尚未设置本地目录"}>{row.group.name}</span>
+            <span title={row.group.projectDirectory ?? row.group.name}>{row.group.name}</span>
             {pinned && <Pin size={11} aria-label="置顶项目" />}
             {!row.searchContext && <ChevronRight className={`ai-chat-expand-icon${row.expanded ? " is-expanded" : ""}`} size={13} aria-hidden="true" />}
           </button>
@@ -1027,11 +1032,12 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
   busy: boolean;
   onClose: () => void;
   onReturnFocus: () => void;
-  onSubmit: (name: string, color: SessionColor, parentDirectory: string) => Promise<void>;
+  onSubmit: (name: string, color: SessionColor, parentDirectory: string, createDirectory: boolean) => Promise<void>;
 }) {
   const [name, setName] = useState(project?.name ?? "");
   const [color, setColor] = useState<SessionColor>("blue");
   const [parent, setParent] = useState("");
+  const [createDirectory, setCreateDirectory] = useState(Boolean(project));
   const [picking, setPicking] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const locked = busy || picking;
@@ -1052,7 +1058,7 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!locked && name.trim() && parent) void onSubmit(name, color, parent);
+    if (!locked && name.trim()) void onSubmit(name, color, createDirectory ? parent : "", createDirectory);
   };
   return (
     <Dialog.Root open onOpenChange={(open) => { if (!open && !locked) onClose(); }}>
@@ -1064,18 +1070,22 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
         >
           <form onSubmit={submit}>
             <Dialog.Title>{project ? "设置项目目录" : "新建项目"}</Dialog.Title>
-            <Dialog.Description>在所选父目录下新建同名文件夹，用于保存 Agent 生成的文件和临时文件。</Dialog.Description>
+            <Dialog.Description>{project ? "为这个项目创建存放文件的目录。" : "将相关对话收在一起。需要保存文件时，可以为项目创建文件夹。"}</Dialog.Description>
             <label className="field-label">项目名称
               <input autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={80} disabled={locked} required />
             </label>
-            <div className="field-label">
+            {!project && <label className="checkbox-field">
+              <input type="checkbox" checked={createDirectory} disabled={locked}
+                onChange={event => setCreateDirectory(event.target.checked)} /> 自动创建项目文件夹
+            </label>}
+            {createDirectory && <div className="field-label">
               <button className="button button--secondary" type="button" onClick={() => void chooseParent()} disabled={locked}>
-                <Folder size={15} aria-hidden="true" />{picking ? "正在选择…" : parent ? "更改父目录" : "选择父目录"}
+                <Folder size={15} aria-hidden="true" />{picking ? "正在选择…" : parent ? "更改父目录" : "自选父目录…"}
               </button>
               <label className="field-label">项目目录
-                <input readOnly title={directory} value={directory} placeholder="请先选择父目录" />
+                <input readOnly title={directory} value={directory} placeholder="应用管理的项目文件夹" />
               </label>
-            </div>
+            </div>}
             {!project && <fieldset className="ai-chat-color-picker" disabled={locked}>
               <legend>颜色标签</legend>
               {menuColorOptions.map(({ value, label }) => (
@@ -1088,7 +1098,7 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
             {(pickerError || error) && <p className="field-error" role="alert">{pickerError ?? error}</p>}
             <div className="dialog-actions">
               <Dialog.Close className="button button--secondary" disabled={locked} type="button">取消</Dialog.Close>
-              <button className="button button--primary" type="submit" disabled={locked || !name.trim() || !parent}>
+              <button className="button button--primary" type="submit" disabled={locked || !name.trim()}>
                 {busy ? "正在创建…" : project ? "创建目录" : "创建项目"}
               </button>
             </div>

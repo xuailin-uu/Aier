@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-detach-ai-project-directory"
+description = "Enables the detach_ai_project_directory command without any pre-configured scope."
+commands.allow = ["detach_ai_project_directory"]
+
+[[permission]]
+identifier = "deny-detach-ai-project-directory"
+description = "Denies the detach_ai_project_directory command without any pre-configured scope."
+commands.deny = ["detach_ai_project_directory"]

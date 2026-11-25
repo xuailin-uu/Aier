@@ -269,6 +269,9 @@ impl Directory {
         if self.identity()? != expected {
             return Err(invalid_directory());
         }
+        if self.read_input(MARKER, 64)?.is_some() {
+            return self.assembly(None);
+        }
         let name = self
             .path
             .file_name()
@@ -344,6 +347,7 @@ impl Selection {
     }
 }
 pub(super) struct NewProject {
+    created: bool,
     root: Directory,
     parent: Directory,
 }
@@ -365,19 +369,27 @@ impl NewProject {
             }
         }
         let root = parent.base().join(&name);
-        fs::create_dir(&root).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
+        if let Err(error) = fs::create_dir(&root) {
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(AppErrorDto::new(
+                    "ai.project_create_failed",
+                    "无法创建项目目录，请检查写入权限",
+                ));
+            }
+            // Reattaching this collection after detach must preserve its original files.
+            let directory = Directory::open(&parent.path.join(&name))?;
+            directory.verify_owner(id).map_err(|_| {
                 AppErrorDto::new(
                     "ai.project_directory_exists",
                     "目标目录已存在，请更改名称或父目录",
                 )
-            } else {
-                AppErrorDto::new(
-                    "ai.project_create_failed",
-                    "无法创建项目目录，请检查写入权限",
-                )
-            }
-        })?;
+            })?;
+            return Ok(Self {
+                root: directory,
+                parent,
+                created: false,
+            });
+        }
         let dir = match Directory::open(&parent.path.join(&name)) {
             Ok(directory) => directory,
             Err(error) => {
@@ -394,7 +406,11 @@ impl NewProject {
                 return Err(invalid_directory());
             }
         };
-        let project = Self { parent, root: dir };
+        let project = Self {
+            parent,
+            root: dir,
+            created: true,
+        };
         if marker.write_all(id.as_bytes()).is_err() {
             drop(marker);
             project.rollback();
@@ -407,6 +423,9 @@ impl NewProject {
         &self.root.path
     }
     pub fn rollback(self) {
+        if !self.created {
+            return;
+        }
         let file_name = self.root.path.file_name();
         let directory = file_name.map(|name| self.parent.base().join(name));
         let _ = fs::remove_file(self.root.base().join(MARKER));
@@ -420,6 +439,7 @@ impl NewProject {
 pub(crate) struct ProjectRun {
     pub(super) assembly: Arc<ProjectAssembly>,
     // Drop the scratch handle before TempDir cleans up, while root is still held.
+    additional: Option<(Directory, bool)>,
     scratch: Directory,
     temp: tempfile::TempDir,
     write_slot: Arc<Semaphore>,
@@ -444,6 +464,14 @@ impl ProjectRun {
     ) -> AppResult<Self> {
         let root = Directory::open(path)?;
         let assembly = root.selected_assembly(identity)?;
+        Self::with_scratch(root, assembly, scratch_parent)
+    }
+
+    fn with_scratch(
+        root: Directory,
+        assembly: Arc<ProjectAssembly>,
+        scratch_parent: &Path,
+    ) -> AppResult<Self> {
         fs::create_dir_all(scratch_parent).map_err(|_| invalid_directory())?;
         let temp = tempfile::Builder::new()
             .prefix("task-")
@@ -452,6 +480,7 @@ impl ProjectRun {
         let scratch = Directory::open(temp.path())?;
         Ok(Self {
             root,
+            additional: None,
             scratch,
             temp,
             assembly,
@@ -461,33 +490,71 @@ impl ProjectRun {
 
     #[cfg(test)]
     pub fn open(path: &Path, id: &str) -> AppResult<Self> {
-        Self::open_prepared(path, id, None)
+        Self::open_prepared(path, id, None, &std::env::temp_dir())
     }
 
     pub(super) fn open_prepared(
         path: &Path,
         id: &str,
         prior: Option<&Arc<ProjectAssembly>>,
+        scratch_parent: &Path,
     ) -> AppResult<Self> {
         let root = Directory::open(path)?;
         root.verify_owner(id)?;
         let assembly = root.assembly(prior)?;
-        let temp = tempfile::Builder::new()
-            .prefix(".agent-")
-            .tempdir_in(root.base())
-            .map_err(|_| invalid_directory())?;
-        let scratch = Directory::open(
-            &root
-                .path
-                .join(temp.path().file_name().ok_or_else(invalid_directory)?),
-        )?;
-        Ok(Self {
-            assembly,
-            root,
-            scratch,
-            temp,
-            write_slot: Arc::new(Semaphore::new(1)),
-        })
+        Self::with_scratch(root, assembly, scratch_parent)
+    }
+
+    pub(super) fn add_directory(&mut self, path: &Path, identity: &str) -> AppResult<()> {
+        let extra = Directory::open(path)?;
+        let rules = extra.selected_assembly(identity)?;
+        if self.root.identity()? == identity {
+            return Ok(());
+        }
+        let assembly = Arc::make_mut(&mut self.assembly);
+        assembly.prompt.push_str(&format!(
+            "\nAdditional user-selected directory at /external: {}\n{}",
+            path.display(),
+            rules.prompt
+        ));
+        if assembly.prompt.encode_utf16().count() > 17000 {
+            return Err(AppErrorDto::new(
+                "ai.project_config_invalid",
+                "目录规则超过上下文上限",
+            ));
+        }
+        self.additional = Some((extra, rules.writable));
+        Ok(())
+    }
+
+    pub(super) fn has_additional(&self) -> bool {
+        self.additional.is_some()
+    }
+
+    pub(super) fn writable_mount(&self, mount: &str) -> bool {
+        match mount {
+            "project" => self.assembly.writable,
+            "external" => self
+                .additional
+                .as_ref()
+                .is_some_and(|(_, writable)| *writable),
+            _ => false,
+        }
+    }
+    pub(super) fn writable(&self) -> bool {
+        self.writable_mount("project") || self.writable_mount("external")
+    }
+
+    fn local_root(&self, mount: &str) -> AppResult<&Directory> {
+        match mount {
+            "project" => Ok(&self.root),
+            "external" => self
+                .additional
+                .as_ref()
+                .map(|(root, _)| root)
+                .ok_or_else(invalid_directory),
+            _ => Err(invalid_directory()),
+        }
     }
 
     pub fn directory(&self) -> &Path {
@@ -497,26 +564,29 @@ impl ProjectRun {
         &self.scratch.path
     }
 
-    pub(super) fn target_text(&self, name: &str) -> AppResult<Option<String>> {
-        self.target_bytes(name, 32768)?
+    pub(super) fn target_text(&self, mount: &str, name: &str) -> AppResult<Option<String>> {
+        self.target_bytes(mount, name, 32768)?
             .map(|data| String::from_utf8(data).map_err(|_| invalid_directory()))
             .transpose()
     }
-    pub(super) fn target_bytes(&self, name: &str, limit: u64) -> AppResult<Option<Vec<u8>>> {
+    pub(super) fn target_bytes(
+        &self,
+        mount: &str,
+        name: &str,
+        limit: u64,
+    ) -> AppResult<Option<Vec<u8>>> {
         super::task_shell::validate_path(name)?;
+        let root = self.local_root(mount)?;
         let (directory, leaf) = match name.rsplit_once('/') {
             Some((parent, leaf)) => {
-                let Some(dir) = Directory::open_existing(&self.root.path.join(parent))? else {
+                let Some(dir) = Directory::open_existing(&root.path.join(parent))? else {
                     return Ok(None);
                 };
                 (Some(dir), leaf)
             }
             None => (None, name),
         };
-        directory
-            .as_ref()
-            .unwrap_or(&self.root)
-            .read_bytes(leaf, limit)
+        directory.as_ref().unwrap_or(root).read_bytes(leaf, limit)
     }
 
     #[cfg(windows)]
@@ -534,9 +604,9 @@ impl ProjectRun {
         let run = self.clone();
         blocking(slots, move || {
             let result =
-                crate::infrastructure::platform::windows::ai_project_files::commit_candidates(
+                crate::infrastructure::platform::windows::ai_project_files::commit_scoped_candidates(
                     &files,
-                    &run.root.path,
+                    |file| Ok(run.local_root(&file.mount)?.path.as_path()),
                     &cancellation,
                 );
             drop(run);
@@ -547,20 +617,38 @@ impl ProjectRun {
     }
 
     pub(super) fn sandbox_snapshot(&self) -> AppResult<super::sandbox::Snapshot> {
+        let mut snapshot = super::sandbox::Snapshot::default();
+        let mut bytes = 0;
+        let mut entries = 0;
+        for (mount, root) in self
+            .additional
+            .iter()
+            .map(|(d, _)| ("external", d))
+            .chain(std::iter::once(("project", &self.root)))
+        {
+            Self::snapshot_directory(mount, root, &mut snapshot, &mut bytes, &mut entries)?;
+        }
+        Ok(snapshot)
+    }
+
+    fn snapshot_directory(
+        mount: &str,
+        root: &Directory,
+        snapshot: &mut super::sandbox::Snapshot,
+        bytes: &mut usize,
+        entries: &mut usize,
+    ) -> AppResult<()> {
         use base64::{Engine, engine::general_purpose::STANDARD};
         use std::collections::VecDeque;
-        let mut snapshot = super::sandbox::Snapshot::default();
         let mut queue = VecDeque::from([String::new()]);
-        let mut entries = 0;
-        let mut bytes = 0;
         while let Some(folder) = queue.pop_front() {
-            let dir = Directory::open(&self.root.path.join(&folder))?;
+            let dir = Directory::open(&root.path.join(&folder))?;
             let listing = fs::read_dir(dir.base()).map_err(|_| invalid_directory())?;
             for entry in listing {
-                entries += 1;
-                if entries > 2048 || snapshot.files.len() + snapshot.layout.len() >= 96 {
+                *entries += 1;
+                if *entries > 2048 || snapshot.files.len() + snapshot.layout.len() >= 96 {
                     snapshot.partial = true;
-                    return Ok(snapshot);
+                    return Ok(());
                 }
                 let entry = entry.map_err(|_| invalid_directory())?;
                 let Some(leaf) = entry.file_name().to_str().map(str::to_owned) else {
@@ -581,19 +669,19 @@ impl ProjectRun {
                 }
                 let kind = entry.file_type().map_err(|_| invalid_directory())?;
                 if kind.is_dir() {
-                    if Directory::open(&self.root.path.join(&relative)).is_ok() {
+                    if Directory::open(&root.path.join(&relative)).is_ok() {
                         snapshot
                             .layout
-                            .insert(format!("/project/{relative}"), 0o755);
+                            .insert(format!("/{mount}/{relative}"), 0o755);
                         queue.push_back(relative);
                     }
                 } else if kind.is_file() {
                     if let Ok(Some(data)) = dir.read_bytes(&leaf, 256 * 1024) {
-                        if bytes + data.len() <= 768 * 1024 {
-                            bytes += data.len();
+                        if *bytes + data.len() <= 768 * 1024 {
+                            *bytes += data.len();
                             snapshot
                                 .files
-                                .insert(format!("/project/{relative}"), STANDARD.encode(data));
+                                .insert(format!("/{mount}/{relative}"), STANDARD.encode(data));
                         } else {
                             snapshot.partial = true;
                         }
@@ -603,7 +691,7 @@ impl ProjectRun {
                 }
             }
         }
-        Ok(snapshot)
+        Ok(())
     }
 
     pub async fn finish(self: Arc<Self>, slots: Arc<Semaphore>) -> AppResult<()> {
@@ -644,7 +732,7 @@ mod tests {
         assert_eq!(fs::read_dir(path).unwrap().count(), 1);
         let config = path.join("config.toml");
         fs::write(&config, "version=1\n[policy]\nallow_file_creation=false").unwrap();
-        let run = ProjectRun::open_prepared(path, "id", Some(&cached)).unwrap();
+        let run = ProjectRun::open_prepared(path, "id", Some(&cached), parent.path()).unwrap();
         assert!(!run.assembly.writable);
         drop(run);
         fs::hard_link(&config, parent.path().join("linked.toml")).unwrap();

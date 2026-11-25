@@ -975,7 +975,7 @@ impl AiInvocationService {
         let project_context = project.as_ref().map(|run| json!({
             "context": run.assembly.prompt,
             "timezone": run.assembly.timezone,
-            "tempDirectory": run.temp_directory(), "writable": run.assembly.writable,
+            "tempDirectory": run.temp_directory(), "writable": run.writable(),
         }));
         let tools = match project {
             Some(project) => super::agent::AgentTools::Project(project),

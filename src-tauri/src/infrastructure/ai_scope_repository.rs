@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub(crate) struct BoundDirectory {
     pub group_id: String,
     pub path: String,
@@ -14,7 +14,7 @@ pub(crate) struct BoundDirectory {
 pub(crate) struct AiScopeRepository<'a>(pub &'a SqlitePool);
 
 impl AiScopeRepository<'_> {
-    pub async fn directory(&self, group: &str) -> AppResult<BoundDirectory> {
+    pub async fn directory(&self, group: &str) -> AppResult<Option<BoundDirectory>> {
         let row = sqlx::query(
             "SELECT project_directory,directory_identity FROM ai_chat_groups WHERE id=?",
         )
@@ -23,14 +23,44 @@ impl AiScopeRepository<'_> {
         .await
         .app_error("ai.chat_read_failed", "无法读取工作范围")?
         .ok_or_else(|| AppErrorDto::new("ai.chat_group_not_found", "项目不存在"))?;
-        let path = row
+        Ok(row
             .get::<Option<String>, _>("project_directory")
-            .ok_or_else(|| AppErrorDto::new("ai.project_parent_required", "请重新选择项目目录"))?;
-        Ok(BoundDirectory {
-            group_id: group.into(),
-            path,
-            identity: row.get("directory_identity"),
-        })
+            .map(|path| BoundDirectory {
+                group_id: group.into(),
+                path,
+                identity: row.get("directory_identity"),
+            }))
+    }
+
+    pub async fn detach(&self, group: &str) -> AppResult<()> {
+        sqlx::query("UPDATE ai_chat_groups SET project_directory=NULL,directory_identity=NULL,updated_at=? WHERE id=?")
+            .bind(Utc::now().to_rfc3339()).bind(group).execute(self.0).await
+            .app_error("ai.chat_write_failed", "无法移除项目目录关联")?;
+        Ok(())
+    }
+
+    pub async fn additional(&self, conversation: &str) -> AppResult<Option<BoundDirectory>> {
+        let row = sqlx::query("SELECT additional_directory,additional_directory_identity FROM ai_chat_conversations WHERE id=?")
+            .bind(conversation).fetch_one(self.0).await.app_error("ai.chat_read_failed", "无法读取会话操作目录")?;
+        Ok(row
+            .get::<Option<String>, _>("additional_directory")
+            .map(|path| BoundDirectory {
+                group_id: conversation.into(),
+                path,
+                identity: row.get("additional_directory_identity"),
+            }))
+    }
+
+    pub async fn set_additional(
+        &self,
+        conversation: &str,
+        directory: Option<(&str, &str)>,
+    ) -> AppResult<()> {
+        let (path, identity) = directory.unzip();
+        sqlx::query("UPDATE ai_chat_conversations SET additional_directory=?,additional_directory_identity=? WHERE id=?")
+            .bind(path).bind(identity).bind(conversation).execute(self.0).await
+            .app_error("ai.chat_write_failed", "无法保存会话操作目录")?;
+        Ok(())
     }
 
     pub async fn bind(

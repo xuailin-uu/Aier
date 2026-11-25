@@ -169,7 +169,7 @@ export const commands = {
 	deleteAiModel: (request: AiModelIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_model", { request })),
 	reorderAiModels: (request: ReorderAiModelsRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reorder_ai_models", { request })),
 	listAiChatGroups: () => typedError<AiChatGroup[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_groups")),
-	prepareAiChatProject: (request: PrepareAiProjectRequest) => typedError<AiProjectEntry, AppErrorDto>(__TAURI_INVOKE("prepare_ai_chat_project", { request })),
+	prepareAiChatProject: (request: PrepareAiProjectRequest) => typedError<AiProjectEntry_Serialize, AppErrorDto>(__TAURI_INVOKE("prepare_ai_chat_project", { request })),
 	releaseAiChatProject: (viewId: string) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("release_ai_chat_project", { viewId })),
 	pickAiAgentScope: () => typedError<{
 	projectDirectory: string | null,
@@ -179,21 +179,23 @@ export const commands = {
 	createdAt: string,
 	updatedAt: string,
 } | null, AppErrorDto>(__TAURI_INVOKE("pick_ai_agent_scope")),
+	setAiChatWorkDirectory: (conversationId: string, clear: boolean) => typedError<AiChatConversation_Serialize, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_work_directory", { conversationId, clear })),
+	detachAiProjectDirectory: (request: AiChatGroupIdRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("detach_ai_project_directory", { request })),
 	pickAiProjectParent: () => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("pick_ai_project_parent")),
 	createAiChatGroup: (request: CreateAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_group", { request })),
 	renameAiChatGroup: (request: RenameAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_group", { request })),
 	deleteAiChatGroup: (request: AiChatGroupIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_group", { request })),
 	listAiChatConversations: (request: ListAiChatConversationsRequest) => typedError<AiChatConversationPage_Serialize, AppErrorDto>(__TAURI_INVOKE("list_ai_chat_conversations", { request })),
-	searchAiChatConversations: (request: SearchAiChatConversationsRequest) => typedError<AiChatConversation[], AppErrorDto>(__TAURI_INVOKE("search_ai_chat_conversations", { request })),
-	createAiChatConversation: (request: CreateAiChatConversationRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_conversation", { request })),
-	renameAiChatConversation: (request: RenameAiChatConversationRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_conversation", { request })),
-	moveAiChatConversation: (request: MoveAiChatConversationRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("move_ai_chat_conversation", { request })),
-	setAiChatConversationPinned: (request: SetAiChatConversationPinnedRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_pinned", { request })),
-	setAiChatConversationModel: (request: SetAiChatConversationModelRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_model", { request })),
-	setAiChatConversationMode: (request: SetAiChatConversationModeRequest) => typedError<AiChatConversation, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_mode", { request })),
+	searchAiChatConversations: (request: SearchAiChatConversationsRequest) => typedError<AiChatConversation_Serialize[], AppErrorDto>(__TAURI_INVOKE("search_ai_chat_conversations", { request })),
+	createAiChatConversation: (request: CreateAiChatConversationRequest) => typedError<AiChatConversation_Serialize, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_conversation", { request })),
+	renameAiChatConversation: (request: RenameAiChatConversationRequest) => typedError<AiChatConversation_Serialize, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_conversation", { request })),
+	moveAiChatConversation: (request: MoveAiChatConversationRequest) => typedError<AiChatConversation_Serialize, AppErrorDto>(__TAURI_INVOKE("move_ai_chat_conversation", { request })),
+	setAiChatConversationPinned: (request: SetAiChatConversationPinnedRequest) => typedError<AiChatConversation_Serialize, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_pinned", { request })),
+	setAiChatConversationModel: (request: SetAiChatConversationModelRequest) => typedError<AiChatConversation_Serialize, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_model", { request })),
+	setAiChatConversationMode: (request: SetAiChatConversationModeRequest) => typedError<AiChatConversation_Serialize, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_mode", { request })),
 	deleteAiChatConversation: (request: AiChatConversationIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_conversation", { request })),
 	listAiChatMessages: (request: ListAiChatMessagesRequest) => typedError<AiChatMessagePage_Serialize, AppErrorDto>(__TAURI_INVOKE("list_ai_chat_messages", { request })),
-	listAiGeneratedImages: (request: ListAiGeneratedImagesRequest) => typedError<AiGeneratedImagePage, AppErrorDto>(__TAURI_INVOKE("list_ai_generated_images", { request })),
+	listAiGeneratedImages: (request: ListAiGeneratedImagesRequest) => typedError<AiGeneratedImagePage_Serialize, AppErrorDto>(__TAURI_INVOKE("list_ai_generated_images", { request })),
 	appendAiChatMessage: (request: AppendAiChatMessageRequest) => typedError<AiChatMessage_Serialize, AppErrorDto>(__TAURI_INVOKE("append_ai_chat_message", { request })),
 	uploadAiChatAttachment: (request: UploadAiChatAttachmentRequest) => typedError<AiChatAttachment, AppErrorDto>(__TAURI_INVOKE("upload_ai_chat_attachment", { request })),
 	removeAiChatAttachment: (request: RemoveAiChatAttachmentRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("remove_ai_chat_attachment", { request })),
@@ -489,17 +491,7 @@ export type AiChatAttachmentPreview = {
 	dataBase64: string,
 };
 
-export type AiChatConversation = {
-	agentMode: boolean,
-	id: string,
-	groupId: string | null,
-	title: string,
-	modelConfigId: string | null,
-	isPinned: boolean,
-	messageCount: number,
-	createdAt: string,
-	updatedAt: string,
-};
+export type AiChatConversation = AiChatConversation_Serialize | AiChatConversation_Deserialize;
 
 export type AiChatConversationCursor = {
 	isPinned: boolean,
@@ -515,18 +507,44 @@ export type AiChatConversationPage = AiChatConversationPage_Serialize | AiChatCo
 
 export type AiChatConversationPage_Deserialize = {
 	activeTasks: AiChatTask[],
-	items: AiChatConversation[],
-	included: AiChatConversation | null,
+	items: AiChatConversation_Deserialize[],
+	included: AiChatConversation_Deserialize | null,
 	nextCursor: AiChatConversationCursor | null,
 	hasMore: boolean,
 };
 
 export type AiChatConversationPage_Serialize = {
 	activeTasks?: AiChatTask[],
-	items: AiChatConversation[],
-	included: AiChatConversation | null,
+	items: AiChatConversation_Serialize[],
+	included: AiChatConversation_Serialize | null,
 	nextCursor: AiChatConversationCursor | null,
 	hasMore: boolean,
+};
+
+export type AiChatConversation_Deserialize = {
+	additionalDirectory: string | null,
+	agentMode: boolean,
+	id: string,
+	groupId: string | null,
+	title: string,
+	modelConfigId: string | null,
+	isPinned: boolean,
+	messageCount: number,
+	createdAt: string,
+	updatedAt: string,
+};
+
+export type AiChatConversation_Serialize = {
+	additionalDirectory?: string | null,
+	agentMode: boolean,
+	id: string,
+	groupId: string | null,
+	title: string,
+	modelConfigId: string | null,
+	isPinned: boolean,
+	messageCount: number,
+	createdAt: string,
+	updatedAt: string,
 };
 
 export type AiChatGenerationKind = "chat" | "imageGeneration" | "translation";
@@ -666,15 +684,20 @@ export type AiGeneralSettings = {
 	updatedAt: string,
 };
 
-export type AiGeneratedImage = {
-	attachment: AiChatAttachment,
-	conversation: AiChatConversation,
-	prompt: string,
-	quality: AiImageGenerationQuality | null,
+export type AiGeneratedImage = AiGeneratedImage_Serialize | AiGeneratedImage_Deserialize;
+
+export type AiGeneratedImagePage = AiGeneratedImagePage_Serialize | AiGeneratedImagePage_Deserialize;
+
+export type AiGeneratedImagePage_Deserialize = {
+	items: AiGeneratedImage_Deserialize[],
+	page: number,
+	pageSize: number,
+	pageCount: number,
+	total: number,
 };
 
-export type AiGeneratedImagePage = {
-	items: AiGeneratedImage[],
+export type AiGeneratedImagePage_Serialize = {
+	items: AiGeneratedImage_Serialize[],
 	page: number,
 	pageSize: number,
 	pageCount: number,
@@ -682,6 +705,20 @@ export type AiGeneratedImagePage = {
 };
 
 export type AiGeneratedImageQualityFilter = "auto" | "low" | "medium" | "high" | "unknown";
+
+export type AiGeneratedImage_Deserialize = {
+	attachment: AiChatAttachment,
+	conversation: AiChatConversation_Deserialize,
+	prompt: string,
+	quality: AiImageGenerationQuality | null,
+};
+
+export type AiGeneratedImage_Serialize = {
+	attachment: AiChatAttachment,
+	conversation: AiChatConversation_Serialize,
+	prompt: string,
+	quality: AiImageGenerationQuality | null,
+};
 
 export type AiIcon = {
 	source: AiIconSource,
@@ -780,8 +817,14 @@ export type AiModel_Serialize = {
 	updatedAt: string,
 };
 
-export type AiProjectEntry = {
-	resume: AiChatConversation | null,
+export type AiProjectEntry = AiProjectEntry_Serialize | AiProjectEntry_Deserialize;
+
+export type AiProjectEntry_Deserialize = {
+	resume: AiChatConversation_Deserialize | null,
+};
+
+export type AiProjectEntry_Serialize = {
+	resume: AiChatConversation_Serialize | null,
 };
 
 export type AiProvider = {
@@ -1639,7 +1682,8 @@ export type CreateAiChatConversationRequest = {
 };
 
 export type CreateAiChatGroupRequest = {
-	parentDirectory: string,
+	parentDirectory?: string,
+	createDirectory?: boolean,
 	existingGroupId: string | null,
 	name: string,
 };

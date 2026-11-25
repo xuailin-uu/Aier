@@ -7,6 +7,36 @@ use tauri::State;
 use tauri::ipc::Channel;
 #[tauri::command]
 #[specta::specta]
+pub async fn detach_ai_project_directory(
+    state: State<'_, AppState>,
+    request: AiChatGroupIdRequest,
+) -> AppResult<AiChatGroup> {
+    state
+        .ai_chat
+        .detach_project_directory(&request.group_id)
+        .await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn set_ai_chat_work_directory<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    conversation_id: String,
+    clear: bool,
+) -> AppResult<AiChatConversation> {
+    if window.label() != "main" {
+        return Err(crate::error::AppErrorDto::new(
+            "ai.project_forbidden",
+            "当前窗口无权选择目录",
+        ));
+    }
+    state
+        .ai_chat
+        .set_work_directory(&window, &conversation_id, clear)
+        .await
+}
+#[tauri::command]
+#[specta::specta]
 pub async fn pick_ai_agent_scope<R: tauri::Runtime>(
     window: tauri::Window<R>,
     state: State<'_, AppState>,

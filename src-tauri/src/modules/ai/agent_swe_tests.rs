@@ -357,6 +357,7 @@ async fn t08_verification_budget_and_interrupted_receipt() {
             &human.id,
             &assistant.id,
             &RunOptions {
+                directories: None,
                 trace_order: None,
                 model: model.id,
                 group: None,

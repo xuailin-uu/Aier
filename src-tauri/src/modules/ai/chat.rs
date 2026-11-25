@@ -110,6 +110,8 @@ pub struct AiChatGroup {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiChatConversation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub additional_directory: Option<String>,
     pub agent_mode: bool,
     pub id: String,
     pub group_id: Option<String>,
@@ -425,7 +427,10 @@ pub struct AiChatStreamEvent {
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateAiChatGroupRequest {
+    #[serde(default)]
     pub parent_directory: String,
+    #[serde(default)]
+    pub create_directory: bool,
     pub existing_group_id: Option<String>,
     pub name: String,
 }
@@ -776,6 +781,7 @@ struct ActiveChatTask {
     context_compression: bool,
     agent_mode: bool,
     project: Option<BoundDirectory>,
+    additional: Option<BoundDirectory>,
     agent_control: watch::Sender<bool>,
     tool_calls: Arc<Mutex<Vec<super::agent::AgentToolCall>>>,
 }
@@ -808,6 +814,7 @@ impl ActiveChatTask {
             context_compression: false,
             agent_mode: false,
             project: None,
+            additional: None,
             agent_control: watch::channel(false).0,
             tool_calls: Default::default(),
         }
@@ -941,68 +948,81 @@ impl AiChatService {
                 continue;
             }
             let assistant = row.get::<String, _>("assistant_id");
-            let result: AppResult<()> = async {
-                let thread = row.get::<String, _>("thread_id");
-                let id = row.get::<String, _>("task_id");
-                let options: RunOptions = serde_json::from_str(row.get("options"))
-                    .app_error("ai.agent_checkpoint_invalid", "任务配置无法恢复")?;
-                let conversation = self.conversation(&thread).await?;
-                if !conversation.agent_mode || conversation.group_id != options.group {
-                    return Err(AppErrorDto::new(
-                        "ai.agent_checkpoint_invalid",
-                        "任务工作范围已改变",
-                    ));
-                }
-                let project = match options.group {
-                    Some(group) => Some(AiScopeRepository(self.pool()?).directory(&group).await?),
-                    None => None,
-                };
-                let message = self.message(&assistant).await?;
-                let reservation = self.reserve_task(&thread, id.clone())?;
-                AgentJournal::new(self.pool()?, &thread, &id)
-                    .claim_resume()
-                    .await?;
-                let task = AiChatTask {
-                    task_id: id,
-                    conversation_id: thread,
-                    user_message_id: row.get("user_id"),
-                    assistant_message_id: assistant.clone(),
-                    generation_kind: AiChatGenerationKind::Chat,
-                    status: AiChatTaskStatus::Running,
-                };
-                let trace = match options.trace_order {
-                    Some(order) => {
-                        self.inner
-                            .trace_exporter
-                            .resume(
-                                &task.task_id,
-                                &task.conversation_id,
-                                order,
-                                self.inner.blocking_slots.clone(),
-                            )
-                            .await
+            let result: AppResult<()> =
+                async {
+                    let thread = row.get::<String, _>("thread_id");
+                    let id = row.get::<String, _>("task_id");
+                    let options: RunOptions = serde_json::from_str(row.get("options"))
+                        .app_error("ai.agent_checkpoint_invalid", "任务配置无法恢复")?;
+                    let conversation = self.conversation(&thread).await?;
+                    if !conversation.agent_mode || conversation.group_id != options.group {
+                        return Err(AppErrorDto::new(
+                            "ai.agent_checkpoint_invalid",
+                            "任务工作范围已改变",
+                        ));
                     }
-                    None => None,
-                };
-                let active = ActiveChatTask {
-                    trace,
-                    sequence: Arc::new(AtomicU32::new(
-                        (row.get::<i32, _>("attempts") as u32) << 28,
-                    )),
-                    resume: true,
-                    agent_mode: true,
-                    project,
-                    extra_body_selections: Arc::new(options.selections),
-                    mcp_plugin_ids: Arc::new(options.plugins),
-                    text: Arc::new(Mutex::new(message.content)),
-                    tool_calls: Arc::new(Mutex::new(message.tool_calls)),
-                    todos: Arc::new(Mutex::new(message.todos)),
-                    ..ActiveChatTask::new(task, reservation.cancellation(), None)
-                };
-                self.activate_generation(ai.clone(), None, reservation, active, options.model);
-                Ok(())
-            }
-            .await;
+                    let project = match options.group {
+                        Some(ref group) => AiScopeRepository(self.pool()?).directory(group).await?,
+                        None => None,
+                    };
+                    let additional = AiScopeRepository(self.pool()?).additional(&thread).await?;
+                    if options.directories.as_ref().is_some_and(|saved| {
+                        saved.project != project || saved.additional != additional
+                    }) || (options.directories.is_none()
+                        && (additional.is_some() || options.group.is_some() && project.is_none()))
+                    {
+                        return Err(AppErrorDto::new(
+                            "ai.agent_checkpoint_invalid",
+                            "任务的目录授权已改变",
+                        ));
+                    }
+                    let message = self.message(&assistant).await?;
+                    let reservation = self.reserve_task(&thread, id.clone())?;
+                    AgentJournal::new(self.pool()?, &thread, &id)
+                        .claim_resume()
+                        .await?;
+                    let task = AiChatTask {
+                        task_id: id,
+                        conversation_id: thread,
+                        user_message_id: row.get("user_id"),
+                        assistant_message_id: assistant.clone(),
+                        generation_kind: AiChatGenerationKind::Chat,
+                        status: AiChatTaskStatus::Running,
+                    };
+                    let trace = match options.trace_order {
+                        Some(order) => {
+                            self.inner
+                                .trace_exporter
+                                .resume(
+                                    &task.task_id,
+                                    &task.conversation_id,
+                                    order,
+                                    self.inner.blocking_slots.clone(),
+                                )
+                                .await
+                        }
+                        None => None,
+                    };
+                    let active = ActiveChatTask {
+                        trace,
+                        sequence: Arc::new(AtomicU32::new(
+                            (row.get::<i32, _>("attempts") as u32) << 28,
+                        )),
+                        resume: true,
+                        agent_mode: true,
+                        project,
+                        additional,
+                        extra_body_selections: Arc::new(options.selections),
+                        mcp_plugin_ids: Arc::new(options.plugins),
+                        text: Arc::new(Mutex::new(message.content)),
+                        tool_calls: Arc::new(Mutex::new(message.tool_calls)),
+                        todos: Arc::new(Mutex::new(message.todos)),
+                        ..ActiveChatTask::new(task, reservation.cancellation(), None)
+                    };
+                    self.activate_generation(ai.clone(), None, reservation, active, options.model);
+                    Ok(())
+                }
+                .await;
             if let Err(error) = result {
                 tracing::warn!(code=%error.code,"Agent task could not resume");
                 AgentJournal::new(self.pool()?, row.get("thread_id"), row.get("task_id"))
@@ -1059,18 +1079,26 @@ impl AiChatService {
             ));
         }
         let repository = AiScopeRepository(self.pool()?);
-        let directory = repository.directory(&request.project_id).await?;
-        let path = PathBuf::from(directory.path);
-        let root = path.clone();
-        let assembly = projects::blocking(self.inner.blocking_slots.clone(), move || {
-            if let Some(identity) = directory.identity {
-                ProjectRun::prepare_selected(&root, &identity)
-            } else {
-                ProjectRun::prepare(&root, &directory.group_id)
-            }
-        })
-        .await?;
-        let resume = if assembly.restore_session {
+        let prepared = if let Some(directory) = repository.directory(&request.project_id).await? {
+            Some(
+                projects::blocking(self.inner.blocking_slots.clone(), move || {
+                    let path = PathBuf::from(directory.path);
+                    let assembly = if let Some(identity) = directory.identity {
+                        ProjectRun::prepare_selected(&path, &identity)?
+                    } else {
+                        ProjectRun::prepare(&path, &directory.group_id)?
+                    };
+                    Ok((path, assembly))
+                })
+                .await?,
+            )
+        } else {
+            None
+        };
+        let resume = if prepared
+            .as_ref()
+            .is_none_or(|(_, assembly)| assembly.restore_session)
+        {
             let row = repository
                 .resume(
                     &request.project_id,
@@ -1087,17 +1115,19 @@ impl AiChatService {
                 .remember(&request.project_id, &conversation.id)
                 .await?;
         }
-        self.inner
-            .prewarm
-            .offer(
-                request.project_id,
-                request.view_id,
-                path,
-                assembly,
-                self.inner.blocking_slots.clone(),
-                self.inner.tasks.clone(),
-            )
-            .await;
+        if let Some((path, assembly)) = prepared {
+            self.inner
+                .prewarm
+                .offer(
+                    request.project_id,
+                    request.view_id,
+                    path,
+                    assembly,
+                    self.inner.blocking_slots.clone(),
+                    self.inner.tasks.clone(),
+                )
+                .await;
+        }
         Ok(AiProjectEntry { resume })
     }
 
@@ -1162,20 +1192,47 @@ impl AiChatService {
         Ok(display)
     }
 
+    pub(crate) async fn set_work_directory<R: tauri::Runtime>(
+        &self,
+        window: &tauri::Window<R>,
+        conversation_id: &str,
+        clear: bool,
+    ) -> AppResult<AiChatConversation> {
+        let conversation = self.conversation(conversation_id).await?;
+        let selection = if clear {
+            None
+        } else {
+            let Some(path) = projects::pick_parent(
+                window,
+                self.inner.project_picker.clone(),
+                "选择此会话可操作的其他目录",
+            )
+            .await?
+            else {
+                return Ok(conversation);
+            };
+            Some(
+                projects::blocking(self.inner.blocking_slots.clone(), move || {
+                    projects::Selection::open(&path)
+                })
+                .await?,
+            )
+        };
+        let _reservation = self.reserve_start(conversation_id)?;
+        AiScopeRepository(self.pool()?)
+            .set_additional(
+                conversation_id,
+                selection
+                    .as_ref()
+                    .map(|s| (s.path.as_str(), s.identity.as_str())),
+            )
+            .await?;
+        self.conversation(conversation_id).await
+    }
+
     pub async fn create_group(&self, request: CreateAiChatGroupRequest) -> AppResult<AiChatGroup> {
         let _creation = self.inner.project_creation.lock().await;
         let name = valid_name(&request.name)?;
-        let parent = self
-            .inner
-            .project_parent
-            .lock()
-            .clone()
-            .filter(|selected| {
-                selected.as_os_str() == std::ffi::OsStr::new(&request.parent_directory)
-            })
-            .ok_or_else(|| {
-                AppErrorDto::new("ai.project_parent_required", "请重新选择本地父目录")
-            })?;
         let id = if let Some(id) = &request.existing_group_id {
             if self.group(id).await?.project_directory.is_some() {
                 return Err(AppErrorDto::new(
@@ -1204,14 +1261,52 @@ impl AiChatService {
         if duplicate {
             return Err(AppErrorDto::new("ai.project_name_exists", "已存在同名项目"));
         }
-        let directory_name = name.clone();
-        let owner = id.clone();
-        let project = projects::blocking(self.inner.blocking_slots.clone(), move || {
-            NewProject::create(&parent, directory_name, &owner)
-        })
-        .await?;
+        let parent = if !request.parent_directory.is_empty() {
+            Some(
+                self.inner
+                    .project_parent
+                    .lock()
+                    .clone()
+                    .filter(|p| p == Path::new(&request.parent_directory))
+                    .ok_or_else(|| {
+                        AppErrorDto::new("ai.project_parent_required", "请重新选择本地父目录")
+                    })?,
+            )
+        } else if request.create_directory {
+            Some(
+                self.inner
+                    .attachment_root
+                    .with_file_name("ai-chat-projects"),
+            )
+        } else if request.existing_group_id.is_some() {
+            return Err(AppErrorDto::new(
+                "ai.project_parent_required",
+                "请选择或自动创建项目目录",
+            ));
+        } else {
+            None
+        };
+        let project = if let Some(parent) = parent {
+            let directory_name = name.clone();
+            let owner = id.clone();
+            let managed = request.parent_directory.is_empty();
+            Some(
+                projects::blocking(self.inner.blocking_slots.clone(), move || {
+                    if managed {
+                        std::fs::create_dir_all(&parent)
+                            .app_error("ai.project_directory_invalid", "无法创建默认项目目录")?;
+                    }
+                    NewProject::create(&parent, directory_name, &owner)
+                })
+                .await?,
+            )
+        } else {
+            None
+        };
         let now = Utc::now().to_rfc3339();
-        let path = project.path().to_string_lossy().into_owned();
+        let path = project
+            .as_ref()
+            .map(|p| p.path().to_string_lossy().into_owned());
         let result = if request.existing_group_id.is_some() {
             sqlx::query("UPDATE ai_chat_groups SET name=?,project_directory=?,updated_at=? WHERE id=? AND project_directory IS NULL AND directory_identity IS NULL")
                 .bind(&name).bind(&path).bind(&now).bind(&id).execute(self.pool()?).await
@@ -1221,7 +1316,9 @@ impl AiChatService {
         };
         if !result.is_ok_and(|result| result.rows_affected() == 1) {
             projects::blocking(self.inner.blocking_slots.clone(), move || {
-                project.rollback();
+                if let Some(project) = project {
+                    project.rollback();
+                }
                 Ok(())
             })
             .await?;
@@ -1234,6 +1331,12 @@ impl AiChatService {
             }
         }
         self.group(&id).await
+    }
+
+    pub async fn detach_project_directory(&self, id: &str) -> AppResult<AiChatGroup> {
+        let _creation = self.inner.project_creation.lock().await;
+        AiScopeRepository(self.pool()?).detach(id).await?;
+        self.group(id).await
     }
 
     async fn group(&self, id: &str) -> AppResult<AiChatGroup> {
@@ -1306,7 +1409,7 @@ impl AiChatService {
         let rows = if let Some(cursor) = cursor.take() {
             sqlx::query(
                 "WITH page AS (\
-                   SELECT id,agent_mode,group_id,title,model_config_id,is_pinned,created_at,updated_at \
+                   SELECT id,additional_directory,agent_mode,group_id,title,model_config_id,is_pinned,created_at,updated_at \
                    FROM ai_chat_conversations \
                    WHERE is_pinned < ? \
                       OR (is_pinned = ? AND updated_at < ?) \
@@ -1314,7 +1417,7 @@ impl AiChatService {
                    ORDER BY is_pinned DESC,updated_at DESC,id DESC \
                    LIMIT ?\
                  ) \
-                 SELECT p.id,p.agent_mode,p.group_id,p.title,p.model_config_id,p.is_pinned,p.created_at,p.updated_at,\
+                 SELECT p.id,p.additional_directory,p.agent_mode,p.group_id,p.title,p.model_config_id,p.is_pinned,p.created_at,p.updated_at,\
                    (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.conversation_id=p.id) message_count \
                  FROM page p ORDER BY p.is_pinned DESC,p.updated_at DESC,p.id DESC",
             )
@@ -1331,12 +1434,12 @@ impl AiChatService {
         } else {
             sqlx::query(
                 "WITH page AS (\
-                   SELECT id,agent_mode,group_id,title,model_config_id,is_pinned,created_at,updated_at \
+                   SELECT id,additional_directory,agent_mode,group_id,title,model_config_id,is_pinned,created_at,updated_at \
                    FROM ai_chat_conversations \
                    ORDER BY is_pinned DESC,updated_at DESC,id DESC \
                    LIMIT ?\
                  ) \
-                 SELECT p.id,p.agent_mode,p.group_id,p.title,p.model_config_id,p.is_pinned,p.created_at,p.updated_at,\
+                 SELECT p.id,p.additional_directory,p.agent_mode,p.group_id,p.title,p.model_config_id,p.is_pinned,p.created_at,p.updated_at,\
                    (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.conversation_id=p.id) message_count \
                  FROM page p ORDER BY p.is_pinned DESC,p.updated_at DESC,p.id DESC",
             )
@@ -1366,7 +1469,7 @@ impl AiChatService {
                 .any(|conversation| conversation.id == conversation_id)
         {
             let row = sqlx::query(
-                "SELECT c.id,c.agent_mode,c.group_id,c.title,c.model_config_id,c.is_pinned,c.created_at,c.updated_at,\
+                "SELECT c.id,c.additional_directory,c.agent_mode,c.group_id,c.title,c.model_config_id,c.is_pinned,c.created_at,c.updated_at,\
                    (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.conversation_id=c.id) message_count \
                  FROM ai_chat_conversations c WHERE c.id=?",
             )
@@ -1448,7 +1551,7 @@ impl AiChatService {
         let ids_json = serde_json::to_string(&ids)
             .map_err(|_| AppErrorDto::new("ai.chat_invalid_data", "会话搜索结果无效"))?;
         let rows = sqlx::query(
-            "SELECT c.id,c.agent_mode,c.group_id,c.title,c.model_config_id,c.is_pinned,c.created_at,c.updated_at,\
+            "SELECT c.id,c.additional_directory,c.agent_mode,c.group_id,c.title,c.model_config_id,c.is_pinned,c.created_at,c.updated_at,\
                (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.conversation_id=c.id) message_count \
              FROM ai_chat_conversations c \
              WHERE c.id IN (SELECT value FROM json_each(?))",
@@ -1507,7 +1610,7 @@ impl AiChatService {
     }
 
     pub async fn conversation(&self, id: &str) -> AppResult<AiChatConversation> {
-        let row = sqlx::query("SELECT c.id,c.agent_mode,c.group_id,c.title,c.model_config_id,c.is_pinned,c.created_at,c.updated_at,COUNT(m.id) message_count FROM ai_chat_conversations c LEFT JOIN ai_chat_messages m ON m.conversation_id=c.id WHERE c.id=? GROUP BY c.id")
+        let row = sqlx::query("SELECT c.id,c.additional_directory,c.agent_mode,c.group_id,c.title,c.model_config_id,c.is_pinned,c.created_at,c.updated_at,COUNT(m.id) message_count FROM ai_chat_conversations c LEFT JOIN ai_chat_messages m ON m.conversation_id=c.id WHERE c.id=? GROUP BY c.id")
             .bind(id).fetch_optional(self.pool()?).await.app_error("ai.chat_read_failed", "无法读取会话")?
             .ok_or_else(|| AppErrorDto::new("ai.chat_not_found", "会话不存在"))?;
         conversation_from_row(&row)
@@ -1720,7 +1823,7 @@ impl AiChatService {
             "SELECT \
                a.id attachment_id,a.message_id,a.file_name,a.media_type,a.byte_size, \
                a.created_at,a.generation_quality, \
-               c.id,c.agent_mode,c.group_id,c.title,c.model_config_id,c.is_pinned,c.created_at conversation_created_at, \
+               c.id,c.additional_directory,c.agent_mode,c.group_id,c.title,c.model_config_id,c.is_pinned,c.created_at conversation_created_at, \
                c.updated_at, \
                (SELECT COUNT(*) FROM ai_chat_messages cm WHERE cm.conversation_id=c.id) message_count, \
                COALESCE(( \
@@ -1787,6 +1890,9 @@ impl AiChatService {
                         .app_error("ai.image_history_invalid_data", "生图历史无效")?,
                 },
                 conversation: AiChatConversation {
+                    additional_directory: row
+                        .try_get("additional_directory")
+                        .app_error("ai.chat_invalid_data", "会话操作目录无效")?,
                     agent_mode: row
                         .try_get::<i64, _>("agent_mode")
                         .app_error("ai.chat_invalid_data", "会话模式无效")?
@@ -2265,18 +2371,22 @@ impl AiChatService {
                     "Agent 模式暂不支持命令菜单",
                 ));
             }
-            let project =
-                if let (true, Some(group_id)) = (conversation.agent_mode, &conversation.group_id) {
-                    if !request.mcp_plugin_ids.is_empty() {
-                        return Err(AppErrorDto::new(
-                            "ai.project_external_tool",
-                            "项目会话仅支持项目目录内的文件工具",
-                        ));
-                    }
-                    Some(AiScopeRepository(self.pool()?).directory(group_id).await?)
-                } else {
-                    None
-                };
+            let scopes = AiScopeRepository(self.pool()?);
+            let project = match (conversation.agent_mode, &conversation.group_id) {
+                (true, Some(group)) => scopes.directory(group).await?,
+                _ => None,
+            };
+            let additional = if conversation.agent_mode {
+                scopes.additional(&conversation.id).await?
+            } else {
+                None
+            };
+            if (project.is_some() || additional.is_some()) && !request.mcp_plugin_ids.is_empty() {
+                return Err(AppErrorDto::new(
+                    "ai.project_external_tool",
+                    "使用本地目录时仅启用宿主文件工具",
+                ));
+            }
             let model = match request.generation_kind {
                 AiChatGenerationKind::ImageGeneration => ai.resolve_image_model(None).await?,
                 AiChatGenerationKind::Chat => match ai
@@ -2347,14 +2457,22 @@ impl AiChatService {
                     "当前模型不支持图片附件",
                 ));
             }
-            Ok((model, attachments, conversation.agent_mode, project))
+            Ok((
+                model,
+                attachments,
+                conversation.agent_mode,
+                conversation.group_id,
+                project,
+                additional,
+            ))
         })
         .await;
-        let (model, attachments, agent_mode, project) = preflight.inspect_err(|error| {
-            if let Some(trace) = &trace {
-                trace.finish("failed", Some(&error.code), "");
-            }
-        })?;
+        let (model, attachments, agent_mode, group, project, additional) =
+            preflight.inspect_err(|error| {
+                if let Some(trace) = &trace {
+                    trace.finish("failed", Some(&error.code), "");
+                }
+            })?;
         if let Some(trace) = &trace {
             trace.model(&model.model_id);
         }
@@ -2416,7 +2534,11 @@ impl AiChatService {
             let options = RunOptions {
                 trace_order: trace.as_ref().map(|t| t.order().to_owned()),
                 model: model.id.clone(),
-                group: project.as_ref().map(|p| p.group_id.clone()),
+                group,
+                directories: Some(crate::infrastructure::ai_agent_repository::RunDirectories {
+                    project: project.clone(),
+                    additional: additional.clone(),
+                }),
                 plugins: request.mcp_plugin_ids.clone(),
                 selections: request.extra_body_selections.clone(),
             };
@@ -2439,6 +2561,7 @@ impl AiChatService {
             context_compression: request.context_compression,
             agent_mode,
             project,
+            additional,
             ..ActiveChatTask::new(task.clone(), registration.cancellation, Some(channel))
         };
         self.activate_generation(ai, web_search, reservation, active, model.id);
@@ -3681,14 +3804,16 @@ impl AiChatService {
                 .prewarm
                 .acquire(active.project.as_ref().map(|scope| scope.group_id.as_str()))
                 .await?;
-            let project = if let Some(scope) = active.project.clone() {
+            let mut additional = active.additional.clone();
+            let project = if let Some(scope) = active.project.clone().or_else(|| additional.take())
+            {
                 let assembly = ticket.assembly.take();
                 let scratch_parent = self
                     .inner
                     .attachment_root
                     .with_file_name("ai-agent-scratch");
                 match projects::blocking(self.inner.blocking_slots.clone(), move || {
-                    if let Some(identity) = scope.identity {
+                    let mut run = if let Some(identity) = scope.identity {
                         ProjectRun::open_selected(
                             Path::new(&scope.path),
                             &identity,
@@ -3699,8 +3824,18 @@ impl AiChatService {
                             Path::new(&scope.path),
                             &scope.group_id,
                             assembly.as_ref(),
+                            &scratch_parent,
                         )
+                    }?;
+                    if let Some(other) = additional {
+                        run.add_directory(
+                            Path::new(&other.path),
+                            other.identity.as_deref().ok_or_else(|| {
+                                AppErrorDto::new("ai.project_directory_invalid", "目录身份无效")
+                            })?,
+                        )?;
                     }
+                    Ok(run)
                 })
                 .await
                 {
@@ -5874,6 +6009,9 @@ fn group_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiChatGroup> {
 
 fn conversation_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiChatConversation> {
     Ok(AiChatConversation {
+        additional_directory: row
+            .try_get("additional_directory")
+            .app_error("ai.chat_invalid_data", "会话操作目录无效")?,
         agent_mode: row
             .try_get::<i64, _>("agent_mode")
             .app_error("ai.chat_invalid_data", "会话模式无效")?
@@ -6586,6 +6724,7 @@ mod tests {
             context_compression: false,
             agent_mode: false,
             project: None,
+            additional: None,
             agent_control: watch::channel(false).0,
             tool_calls: Arc::new(Mutex::new(Vec::new())),
         };
@@ -7182,6 +7321,7 @@ mod tests {
         service.recover_interrupted().await.expect("recover");
         let group = service
             .create_group(CreateAiChatGroupRequest {
+                create_directory: false,
                 name: "工作".into(),
                 parent_directory: service
                     .select_project_parent(directory.path().to_owned())
@@ -7809,6 +7949,7 @@ mod tests {
             context_compression: false,
             agent_mode: false,
             project: None,
+            additional: None,
             agent_control: watch::channel(false).0,
             tool_calls: Arc::new(Mutex::new(Vec::new())),
         };

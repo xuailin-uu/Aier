@@ -410,11 +410,21 @@ async fn gated_provider(
                 ready.notify_one();
                 release.notified().await;
             }
-            let project_tool = body["messages"]
+            let project_tool = body["messages"].as_array().unwrap().iter().any(|m| {
+                m["content"] == "write report"
+                    || m["content"] == "write external report"
+                    || m["content"] == "T04 fixture"
+            });
+            let external = body["messages"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|m| m["content"] == "write report" || m["content"] == "T04 fixture");
+                .any(|m| m["content"] == "write external report");
+            let report_path = if external {
+                "/external/report.md"
+            } else {
+                "/project/report.md"
+            };
             let verify = project_tool
                 && body["messages"]
                     .as_array()
@@ -464,10 +474,18 @@ async fn gated_provider(
             } else if recovery && !has_tool_result {
                 json!({"role":"assistant","tool_calls":[{"index":0,"id":"plan-1","type":"function","function":{"name":"write_todos","arguments":json!({"todos":[{"content":"核对 D17","status":"in_progress"}]}).to_string()}}]})
             } else if verify {
-                json!({"role":"assistant","tool_calls":[{"index":0,"id":"verify-1","type":"function","function":{"name":"execute","arguments":json!({"command":"test \"$(cat report.md)\" = 'offline fixture'"}).to_string()}}]})
-            } else if tool && project_tool {
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"verify-1","type":"function","function":{"name":"execute","arguments":json!({"command":format!("test \"$(cat {report_path})\" = 'offline fixture'")}).to_string()}}]})
+            } else if (tool
+                || external
+                    && body["messages"]
+                        .as_array()
+                        .unwrap()
+                        .last()
+                        .is_some_and(|m| m["role"] == "user"))
+                && project_tool
+            {
                 json!({"role":"assistant", "tool_calls":[{"index":0,"id":"file-1","type":"function","function":{
-                    "name":"write_file","arguments":json!({"file_path":"/project/report.md","content":"offline fixture"}).to_string()}}]})
+                    "name":"write_file","arguments":json!({"file_path":report_path,"content":"offline fixture"}).to_string()}}]})
             } else if tool {
                 json!({"role":"assistant", "tool_calls":[{"index":0,"id":"date-1","type":"function","function":{"name":"current_datetime","arguments":"{\"timezone\":\"UTC\"}"}}]})
             } else {
@@ -489,6 +507,87 @@ async fn gated_provider(
 }
 
 #[tokio::test]
+async fn collection_can_resume_without_a_directory_and_create_storage_later() {
+    let (_root, chat, _ai, model, _) = fixture("http://127.0.0.1:1/v1").await;
+    let collection = chat
+        .create_group(CreateAiChatGroupRequest {
+            name: "资料".into(),
+            existing_group_id: None,
+            parent_directory: String::new(),
+            create_directory: false,
+        })
+        .await
+        .unwrap();
+    assert!(collection.project_directory.is_none());
+    let conversation = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            title: None,
+            model_config_id: Some(model.id),
+            group_id: Some(collection.id.clone()),
+            agent_mode: true,
+        })
+        .await
+        .unwrap();
+    let entry = chat
+        .prepare_project(PrepareAiProjectRequest {
+            project_id: collection.id.clone(),
+            preferred_conversation_id: None,
+            agent_only: true,
+            view_id: uuid::Uuid::new_v4().to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(entry.resume.unwrap().id, conversation.id);
+    assert!(
+        !chat
+            .inner
+            .attachment_root
+            .with_file_name("ai-chat-projects")
+            .exists()
+    );
+    let managed = chat
+        .create_group(CreateAiChatGroupRequest {
+            name: collection.name,
+            existing_group_id: Some(collection.id.clone()),
+            parent_directory: String::new(),
+            create_directory: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(managed.id, collection.id);
+    assert!(
+        Path::new(&managed.project_directory.unwrap())
+            .join(".toolbox-project")
+            .is_file()
+    );
+    assert_eq!(
+        chat.conversation(&conversation.id).await.unwrap().group_id,
+        Some(managed.id.clone())
+    );
+    assert!(
+        chat.detach_project_directory(&managed.id)
+            .await
+            .unwrap()
+            .project_directory
+            .is_none()
+    );
+    let attached = chat
+        .create_group(CreateAiChatGroupRequest {
+            name: managed.name,
+            existing_group_id: Some(managed.id.clone()),
+            parent_directory: String::new(),
+            create_directory: true,
+        })
+        .await
+        .unwrap();
+    assert!(attached.project_directory.is_some());
+    assert_eq!(
+        chat.conversation(&conversation.id).await.unwrap().group_id,
+        Some(managed.id)
+    );
+}
+
+#[tokio::test]
 async fn project_legacy_binding_preserves_conversations_and_requires_a_picker_grant() {
     let (directory, chat, _ai, model, _) = fixture("http://127.0.0.1:1/v1").await;
     let id = uuid::Uuid::new_v4().to_string();
@@ -504,6 +603,7 @@ async fn project_legacy_binding_preserves_conversations_and_requires_a_picker_gr
         .await
         .unwrap();
     let create = |parent_directory: String| CreateAiChatGroupRequest {
+        create_directory: false,
         name: "Legacy".into(),
         parent_directory,
         existing_group_id: Some(id.clone()),
@@ -573,6 +673,7 @@ async fn project_agent_stages_and_verifies_native_writes() {
     let (parent, chat, ai, model, _) = fixture(&base).await;
     let group = chat
         .create_group(CreateAiChatGroupRequest {
+            create_directory: false,
             parent_directory: chat
                 .select_project_parent(parent.path().to_owned())
                 .expect("parent"),
@@ -622,7 +723,7 @@ async fn project_agent_stages_and_verifies_native_writes() {
     assert!(requests.lock().is_empty());
     let task = chat
         .start_generation(
-            ai,
+            ai.clone(),
             None,
             request(&conversation.id, "write report"),
             Channel::new(|_| Ok(())),
@@ -630,8 +731,7 @@ async fn project_agent_stages_and_verifies_native_writes() {
         .await
         .expect("start");
     let message = terminal_message(&chat, &task).await;
-    server.abort();
-    let _ = server.await;
+
     assert_eq!(
         message.status,
         AiChatMessageStatus::Completed,
@@ -650,6 +750,40 @@ async fn project_agent_stages_and_verifies_native_writes() {
         std::fs::read_dir(directory).expect("project files").count(),
         3,
         "only marker, rules and output survive the turn"
+    );
+    let other = parent.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let selected = projects::Selection::open(&other).unwrap();
+    AiScopeRepository(chat.pool().unwrap())
+        .set_additional(&conversation.id, Some((&selected.path, &selected.identity)))
+        .await
+        .unwrap();
+    drop(selected);
+    std::fs::write(other.join("source.txt"), "extra").unwrap();
+    let next = chat
+        .start_generation(
+            ai,
+            None,
+            request(&conversation.id, "write external report"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .unwrap();
+    let answer = terminal_message(&chat, &next).await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(answer.status, AiChatMessageStatus::Completed, "{answer:?}");
+    assert_eq!(
+        std::fs::read(other.join("report.md")).unwrap(),
+        b"offline fixture"
+    );
+    assert_eq!(
+        chat.conversation(&conversation.id)
+            .await
+            .unwrap()
+            .group_id
+            .as_deref(),
+        Some(group.id.as_str())
     );
 }
 
@@ -1070,6 +1204,7 @@ async fn benchmark_responses_clock_from_send() {
     .await;
     let group = chat
         .create_group(CreateAiChatGroupRequest {
+            create_directory: false,
             parent_directory: chat
                 .select_project_parent(directory.path().to_owned())
                 .unwrap(),
@@ -1374,6 +1509,7 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
     let (root, chat, ai, model, _) = fixture(&base).await;
     let group = chat
         .create_group(CreateAiChatGroupRequest {
+            create_directory: false,
             parent_directory: chat.select_project_parent(root.path().to_owned()).unwrap(),
             existing_group_id: None,
             name: "Recovery".into(),
@@ -1520,6 +1656,7 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
     };
     let journal = next();
     let options = RunOptions {
+        directories: None,
         trace_order: None,
         model: model.id,
         group: None,

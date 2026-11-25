@@ -62,7 +62,7 @@ export class DesktopSandbox extends BaseSandbox {
   partial = false;
   override async ls(path: string) {
     const result = await super.ls(path);
-    if (path === "/" && result.files) result.files = result.files.filter(file => file.path === "/work/" || (this.project && file.path === "/project/"));
+    if (path === "/" && result.files) result.files = result.files.filter(file => file.path === "/work/" || (this.project && (file.path === "/project/" || file.path === "/external/")));
     return result;
   }
 

@@ -81,7 +81,7 @@ fn path_scope(path: &str) -> AppResult<(&str, &str)> {
         .strip_prefix('/')
         .and_then(|p| p.split_once('/'))
         .ok_or_else(invalid)?;
-    if !matches!(root, "work" | "project") {
+    if !matches!(root, "work" | "project" | "external") {
         return Err(invalid());
     }
     task_shell::validate_path(name)?;
@@ -198,7 +198,7 @@ impl Sandbox {
     }
     pub(super) async fn materialize(&mut self, scope: &Scope<'_>, path: &str) -> AppResult<()> {
         self.initialize(scope).await?;
-        let Some(name) = path.strip_prefix("/project/") else {
+        let Ok((mount @ ("project" | "external"), name)) = path_scope(path) else {
             return Ok(());
         };
         if !self.partial || self.files.contains_key(path) {
@@ -209,8 +209,9 @@ impl Sandbox {
             return Ok(());
         };
         let name = name.to_owned();
+        let mount = mount.to_owned();
         if let Some(data) = projects::blocking(scope.slots.clone(), move || {
-            project.target_bytes(&name, 256 * 1024)
+            project.target_bytes(&mount, &name, 256 * 1024)
         })
         .await?
         {
@@ -243,7 +244,7 @@ impl Sandbox {
         args: Value,
     ) -> AppResult<Value> {
         let op: Primitive = serde_json::from_value(args.clone()).map_err(|_| invalid())?;
-        let writable = scope.project.is_none_or(|p| p.assembly.writable);
+        let writable = scope.project.is_none_or(|p| p.writable());
         let mutation = matches!(
             (&op, tool),
             (Primitive::Run { .. }, "execute")
@@ -344,7 +345,9 @@ impl Sandbox {
         if command.trim().is_empty() || command.contains('\0') || command.len() > 16384 {
             return Err(invalid());
         }
-        let frame = json!({"native":true,"files":self.files,"layout":self.layout,"project":scope.project.is_some(),"verify":verify,
+        let frame = json!({"native":true,"files":self.files,"layout":self.layout,"project":scope.project.is_some(),"external":scope.project.is_some_and(|p| p.has_additional()),
+            "projectWritable":scope.project.is_some_and(|p| p.writable_mount("project")),
+            "externalWritable":scope.project.is_some_and(|p| p.writable_mount("external")),"verify":verify,
             "capture":capture,"command":command,"timeoutMs":5000});
         self.shell.exchange(frame).await
     }
@@ -357,7 +360,9 @@ impl Sandbox {
                 if self.layout.contains_key(&path) && !self.files.contains_key(&path) {
                     return Err(invalid());
                 }
-                if root == "project" && (scope.project.is_none() || protected(leaf)) {
+                if root != "work"
+                    && (!scope.project.is_some_and(|p| p.writable_mount(root)) || protected(leaf))
+                {
                     return Err(invalid());
                 }
                 let mut next = self.files.clone();
@@ -410,9 +415,12 @@ impl Sandbox {
                     return Err(invalid());
                 }
                 if run.files.iter().any(|(p, d)| {
-                    p.starts_with("/project/")
-                        && self.files.get(p) != Some(d)
-                        && (scope.project.is_none() || protected(&p[9..]))
+                    path_scope(p).is_ok_and(|(root, name)| {
+                        root != "work"
+                            && self.files.get(p) != Some(d)
+                            && (!scope.project.is_some_and(|p| p.writable_mount(root))
+                                || protected(name))
+                    })
                 }) {
                     return Err(invalid());
                 }
@@ -463,13 +471,14 @@ impl Sandbox {
                 .published
                 .iter()
                 .map(|(p, d)| {
-                    let (_, name) = path_scope(p)?;
+                    let (mount, name) = path_scope(p)?;
                     let text = String::from_utf8(decode(next.get(p).ok_or_else(invalid)?)?)
                         .map_err(|_| invalid())?;
-                    if text.len() > 32768 || protected(name) {
+                    if !project.writable_mount(mount) || text.len() > 32768 || protected(name) {
                         return Err(invalid());
                     }
                     Ok(super::task_writeback::Change {
+                        mount: mount.into(),
                         path: name.into(),
                         baseline: self.baseline.get(p).cloned(),
                         candidate: d.clone(),
@@ -503,7 +512,7 @@ impl Sandbox {
     fn dirty(&self) -> AppResult<Files> {
         let mut dirty = Files::new();
         for (path, data) in &self.files {
-            if path.starts_with("/project/") {
+            if !path.starts_with("/work/") {
                 let hash = digest(&decode(data)?);
                 if self.baseline.get(path) != Some(&hash) {
                     dirty.insert(path.clone(), hash);
@@ -521,9 +530,9 @@ impl Sandbox {
         let hashes = hashes.clone();
         projects::blocking(scope.slots.clone(), move || {
             for (p, expected) in hashes {
-                let (_, name) = path_scope(&p)?;
+                let (mount, name) = path_scope(&p)?;
                 if project
-                    .target_text(name)?
+                    .target_text(mount, name)?
                     .is_none_or(|s| digest(s.as_bytes()) != expected)
                 {
                     return Err(AppErrorDto::new(

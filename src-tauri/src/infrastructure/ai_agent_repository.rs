@@ -9,9 +9,17 @@ use sqlx::{Row, SqlitePool};
 pub(crate) struct RunOptions {
     pub model: String,
     pub group: Option<String>,
+    #[serde(default)]
+    pub directories: Option<RunDirectories>,
     pub trace_order: Option<String>,
     pub plugins: Vec<String>,
     pub selections: Vec<ExtraBodySelection>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct RunDirectories {
+    pub project: Option<super::ai_scope_repository::BoundDirectory>,
+    pub additional: Option<super::ai_scope_repository::BoundDirectory>,
 }
 
 #[derive(Clone)]

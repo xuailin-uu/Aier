@@ -650,9 +650,10 @@ export function AiChatPage() {
   );
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
   const agentMode = selected?.agentMode ?? false;
-  const projectConversation = Boolean(selected?.groupId);
+  const selectedGroup = groups.find(group => group.id === selected?.groupId);
+  const hasLocalDirectory = Boolean(selectedGroup?.projectDirectory || selected?.additionalDirectory);
   const activeProject = pathname === "/ai/chat" && workspaceView === "conversation"
-    ? groups.find(group => group.id === selected?.groupId && group.projectDirectory)?.id
+    ? selectedGroup?.id
     : undefined;
   useEffect(() => {
     if (activeProject) {
@@ -709,8 +710,8 @@ export function AiChatPage() {
   const isImageCommand = activeCommand?.generationKind === "imageGeneration";
   const commandQuery = activeCommand || translationMode ? null : composerCommandQuery(input);
   const commandMatches = useMemo(
-    () => matchingComposerCommands(commandQuery ?? "").filter((command) => command.id === "mcp" ? !projectConversation : !agentMode),
-    [agentMode, commandQuery, projectConversation],
+    () => matchingComposerCommands(commandQuery ?? "").filter((command) => command.id === "mcp" ? !hasLocalDirectory : !agentMode),
+    [agentMode, commandQuery, hasLocalDirectory],
   );
   const extraBodySelectionScope = selected && model ? `${selected.id}:${model.id}` : null;
   const extraBodySelectionState = extraBodySelectionScope
@@ -1277,7 +1278,7 @@ export function AiChatPage() {
               useAiChatSidebarStore.getState().lastActiveConversationId,
             );
         const restoredProjectId = nextSessions.find(session => session.id === restored)?.groupId;
-        const project = nextGroups.find(group => group.id === restoredProjectId && group.projectDirectory);
+        const project = nextGroups.find(group => group.id === restoredProjectId);
         if (!current && project && restoreProjectOnLoad(project, restored)) return;
         selectedIdRef.current = restored;
         setSelectedId(restored);
@@ -1383,7 +1384,7 @@ export function AiChatPage() {
 
   const selectSession = (conversation: AiChatConversation, knownProject?: AiChatGroup) => {
     projectIntent.current++;
-    const targetProject = knownProject ?? groups.find(group => group.id === conversation.groupId && group.projectDirectory);
+    const targetProject = knownProject ?? groups.find(group => group.id === conversation.groupId);
     if (targetProject) void projectEntry.enter(targetProject.id, conversation.id, !knownProject && conversation.id !== selectedIdRef.current).catch(() => undefined);
     else projectEntry.leave();
     const conversationId = conversation.id;
@@ -1414,7 +1415,6 @@ export function AiChatPage() {
   };
 
   const openProject = async (project: AiChatGroup, preferred = useAiChatSidebarStore.getState().lastProjectConversations[project.id] ?? null, requireAgent = false) => {
-    if (!project.projectDirectory) return;
     const intent = ++projectIntent.current;
     try {
       const entry = await projectEntry.enter(project.id, preferred, true, requireAgent);
@@ -1442,15 +1442,14 @@ export function AiChatPage() {
         else await createSession(null, true, intent);
         return;
       }
-      const project = value === "pick"
-        ? await commandData(commands.pickAiAgentScope())
-        : groups.find(group => group.id === value);
-      if (!project || intent !== projectIntent.current) return;
-      if (value === "pick") {
-        const updated = await commandData(commands.listAiChatGroups());
-        setGroups(updated);
-        if (intent !== projectIntent.current) return;
+      if (value === "pick" || value === "clear-directory") {
+        if (!selected) return;
+        const updated = await commandData(commands.setAiChatWorkDirectory(selected.id, value === "clear-directory"));
+        replaceConversation(updated);
+        return;
       }
+      const project = groups.find(group => group.id === value);
+      if (!project) return;
       await openProject(project, undefined, true);
     } catch (error) {
       setNotice(errorMessage(error));
@@ -1814,7 +1813,7 @@ export function AiChatPage() {
         webSearchEnabled: generationKind === "chat" && message.webSearch !== null,
         generationKind,
         contextCompression: false,
-        mcpPluginIds: agentMode && !projectConversation && generationKind === "chat" ? selectedMcpPluginIds : [],
+        mcpPluginIds: agentMode && !hasLocalDirectory && generationKind === "chat" ? selectedMcpPluginIds : [],
         extraBodySelections: generationKind === "chat"
           ? buildExtraBodySelections(extraBodyControls, extraBodySelectionState)
           : [],
@@ -1892,7 +1891,7 @@ export function AiChatPage() {
       setSelectedCommandId(null);
       setInput("");
       setPromptPickerOpen(false);
-      setMcpPickerOpen(!projectConversation);
+      setMcpPickerOpen(!hasLocalDirectory);
       setNotice(null);
       return;
     }
@@ -2139,7 +2138,7 @@ export function AiChatPage() {
             webSearchEnabled,
             generationKind,
             contextCompression,
-            mcpPluginIds: agentMode && !projectConversation && !contextCompression ? selectedMcpPluginIds : [],
+            mcpPluginIds: agentMode && !hasLocalDirectory && !contextCompression ? selectedMcpPluginIds : [],
             extraBodySelections,
             imageGenerationOptions:
               generationKind === "imageGeneration" ? imageGenerationOptions : null,
@@ -2308,7 +2307,7 @@ export function AiChatPage() {
       commandMenuOpen && activeComposerSurface === surface;
     const surfacePromptPickerOpen =
       !agentMode && promptPickerOpen && activeComposerSurface === surface;
-    const surfaceMcpPickerOpen = !projectConversation && mcpPickerOpen && activeComposerSurface === surface;
+    const surfaceMcpPickerOpen = !hasLocalDirectory && mcpPickerOpen && activeComposerSurface === surface;
     const surfaceComposerMenuOpen = surfaceCommandMenuOpen || surfacePromptPickerOpen || surfaceMcpPickerOpen;
     const commandMenuListId = `ai-chat-command-menu-list-${surface}`;
     const surfaceFileInputRef = primaryFileInputRef;
@@ -2489,13 +2488,13 @@ export function AiChatPage() {
             <button
               type="button"
               className="ai-chat-mcp-selection"
-              aria-label={projectConversation ? "项目会话仅使用项目内工具" : `选择 MCP 服务，已选 ${selectedMcpPluginIds.length} 个`}
-              title={projectConversation ? "项目会话仅使用项目内工具" : `已选 ${selectedMcpPluginIds.length} 个 MCP 服务${agentMode ? "" : "（仅 Agent 模式使用）"}`}
+              aria-label={hasLocalDirectory ? "已选择本地目录，使用宿主文件工具" : `选择 MCP 服务，已选 ${selectedMcpPluginIds.length} 个`}
+              title={hasLocalDirectory ? "已选择本地目录，使用宿主文件工具" : `已选 ${selectedMcpPluginIds.length} 个 MCP 服务${agentMode ? "" : "（仅 Agent 模式使用）"}`}
               aria-haspopup="dialog"
               aria-expanded={surfaceMcpPickerOpen}
               aria-controls={surfaceMcpPickerOpen ? commandMenuListId : undefined}
               data-state={surfaceMcpPickerOpen ? "open" : "closed"}
-              disabled={projectConversation || isGenerating || switchingMode || !selected}
+              disabled={hasLocalDirectory || isGenerating || switchingMode || !selected}
               onClick={() => {
                 setActiveComposerSurface(surface);
                 setPromptPickerOpen(false);
@@ -2504,7 +2503,7 @@ export function AiChatPage() {
               }}
             >
               <ComposerCommandIcon id="mcp" />
-              <span aria-live="polite">{projectConversation ? 0 : selectedMcpPluginIds.length}</span>
+              <span aria-live="polite">{hasLocalDirectory ? 0 : selectedMcpPluginIds.length}</span>
             </button>
             <div className={translationMode ? "ai-chat-translation-controls" : "ai-chat-model"}>
               {translationMode ? (
@@ -2832,17 +2831,23 @@ export function AiChatPage() {
     return (
       <div className="ai-chat-agent-composer">
         <div className="ai-chat-agent-dock">
-          <Select value={selected?.groupId ?? "machine"} onValueChange={value => void changeAgentScope(value)}
+          <Select value={selected?.additionalDirectory ? "current-directory" : selected?.groupId ?? "machine"} onValueChange={value => void changeAgentScope(value)}
             disabled={isGenerating || switchingMode || creatingSession}>
             <SelectTrigger aria-label="Agent 工作范围" size="sm" className="ai-chat-agent-dock__scope">
               <SelectValue placeholder="工作范围" />
             </SelectTrigger>
             <SelectContent side="top">
               <SelectItem value="machine">本机</SelectItem>
-              {groups.filter(group => group.projectDirectory).map(group =>
+              {groups.map(group =>
                 <SelectItem key={group.id} value={group.id} title={group.projectDirectory ?? undefined}>{group.name}</SelectItem>
               )}
-              <SelectItem value="pick">选择已有目录…</SelectItem>
+              {selected?.additionalDirectory && (
+                <SelectItem value="current-directory" title={selected.additionalDirectory}>
+                  {selectedGroup ? selectedGroup.name + " · " : ""}{selected.additionalDirectory.split(/[\\/]/).pop()}
+                </SelectItem>
+              )}
+              <SelectItem value="pick">{selected?.additionalDirectory ? "更换操作目录…" : "选择其他操作目录…"}</SelectItem>
+              {selected?.additionalDirectory && <SelectItem value="clear-directory">移除操作目录</SelectItem>}
             </SelectContent>
           </Select>
           {planMessage?.todos?.length ? (
@@ -2884,6 +2889,11 @@ export function AiChatPage() {
       onMoveConversation={moveSession}
       onOpenProject={(project) => void openProject(project)}
       onCreateGroup={createGroup}
+      onDetachDirectory={async group => {
+        const updated = await commandData(commands.detachAiProjectDirectory({ groupId: group.id }));
+        setGroups(current => current.map(item => item.id === updated.id ? updated : item));
+        if (group.id === activeProject) projectEntry.leave();
+      }}
       onRenameGroup={renameGroup}
       onDeleteGroup={deleteGroup}
       onRefresh={refreshConversations}

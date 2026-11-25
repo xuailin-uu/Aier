@@ -41,6 +41,7 @@ struct Environment {
     timezone: Option<String>,
 }
 
+#[derive(Clone)]
 pub(super) struct ProjectAssembly {
     config: Option<String>,
     rules: Option<String>,
@@ -109,7 +110,7 @@ impl ProjectAssembly {
             return Err(invalid());
         }
         let mut prompt = format!(
-            "Project: {name}\nHost: {} / {}. Files and scratch space are scoped to this project.",
+            "Project: {name}\nHost: {} / {}. The default directory is available at /project.",
             std::env::consts::OS,
             std::env::consts::ARCH
         );

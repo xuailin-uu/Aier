@@ -76,9 +76,18 @@ pub(crate) fn directory_identity(file: &File) -> io::Result<String> {
 
 /// The file opened for comparison is also the transacted writer. Another process
 /// cannot replace the verified bytes between the baseline check and the commit.
+#[cfg(test)]
 pub(crate) fn commit_candidates(
     changes: &[crate::modules::ai::task_writeback::Change],
     root: &Path,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> crate::error::AppResult<()> {
+    commit_scoped_candidates(changes, |_| Ok(root), cancellation)
+}
+
+pub(crate) fn commit_scoped_candidates<'a>(
+    changes: &[crate::modules::ai::task_writeback::Change],
+    root_for: impl Fn(&crate::modules::ai::task_writeback::Change) -> crate::error::AppResult<&'a Path>,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> crate::error::AppResult<()> {
     use crate::error::AppErrorDto;
@@ -124,6 +133,7 @@ pub(crate) fn commit_candidates(
     let mut ancestors = Vec::new();
     let mut created = std::collections::BTreeSet::new();
     for change in changes {
+        let root = root_for(change)?;
         let target = root.join(&change.path);
         let mut parent = target.parent().ok_or_else(failed)?;
         let mut missing = Vec::new();

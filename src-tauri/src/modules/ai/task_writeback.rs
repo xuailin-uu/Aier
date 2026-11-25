@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Change {
+    #[serde(skip)]
+    pub mount: String,
     pub path: String,
     pub baseline: Option<String>,
     pub candidate: String,
@@ -16,6 +18,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
     fn change(path: &str, old: Option<&str>, new: &str) -> Change {
         Change {
+            mount: "project".into(),
             path: path.into(),
             baseline: old.map(|s| format!("{:x}", Sha256::digest(s.as_bytes()))),
             candidate: format!("{:x}", Sha256::digest(new.as_bytes())),
