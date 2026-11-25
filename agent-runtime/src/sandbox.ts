@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { BaseSandbox, type ExecuteResponse, type FileDownloadResponse, type FileUploadResponse } from "deepagents";
+import { tool } from "langchain";
 import { z } from "zod";
 import { AgentFailure, type RunControl } from "./protocol.js";
 
@@ -56,6 +57,21 @@ export class DesktopSandbox extends BaseSandbox {
 
   async execute(command: string): Promise<ExecuteResponse> {
     return execution.parse(await this.request("run", { command }));
+  }
+
+  scriptTool() {
+    return tool(async input => {
+      const result = execution.parse(await this.request("run", { command: input }));
+      return result.output + "\n[Script exit code: " + result.exitCode + "]";
+    }, {
+      name: "run_script",
+      description: "Run an existing Python or Node.js script directly in the task sandbox. Pass literal arguments in order.",
+      schema: z.strictObject({
+        runtime: z.enum(["python", "node"]),
+        file_path: z.string().describe("Absolute script path under /project, /external, or /work"),
+        args: z.array(z.string()).max(64).default([]),
+      }),
+    });
   }
 
   async uploadFiles(files: Array<[string, Uint8Array]>): Promise<FileUploadResponse[]> {

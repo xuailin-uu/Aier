@@ -25,7 +25,7 @@ export function currentDatetime(timezone = "Asia/Shanghai", now = new Date()) {
   }
 }
 
-export function registerTools(definitions: Configuration["mcpTools"], timezoneDefault: string | null, control: RunControl) {
+export function registerTools(definitions: Configuration["mcpTools"], timezoneDefault: string | null, control: RunControl, remoteSlots: number) {
   const clock = tool(({ timezone }) => JSON.stringify(currentDatetime(timezone)), {
     name: "current_datetime", description: "Query the current date and time in an IANA timezone. Use for current time/date questions.",
     schema: z.strictObject({ timezone: z.string().max(64).default(timezoneDefault ?? "Asia/Shanghai") }),
@@ -44,11 +44,10 @@ export function registerTools(definitions: Configuration["mcpTools"], timezoneDe
         content, status: result.isError ? "error" : "success" });
     }, { name: def.name, description: def.description, schema: def.inputSchema });
   });
-  if (remote.length <= 23) return [clock, ...remote];
+  if (remote.length <= remoteSlots) return [clock, ...remote];
 
-  // Reserve nine registrations for the seven filesystem tools, clock and TODOs. At capacity expose the overflow
-  // selected tools through one schema, while retaining their host-validated names.
-  const overflow = sorted.slice(22);
+  // The final slot multiplexes overflow tools with their host-validated names.
+  const overflow = sorted.slice(remoteSlots - 1);
   const variants = overflow.map(def => ({
     type: "object", properties: { target: { type: "string", enum: [def.name] }, input: def.inputSchema },
     required: ["target", "input"], additionalProperties: false,
@@ -62,7 +61,7 @@ export function registerTools(definitions: Configuration["mcpTools"], timezoneDe
       content: result.output + advice, status: result.isError ? "error" : "success" });
   }, { name: "selected_mcp", description: overflow.map(def => def.name + ": " + def.description).join("\n"),
     schema: { type: "object", properties: { request: { anyOf: variants } }, required: ["request"], additionalProperties: false } });
-  return [clock, ...remote.slice(0, 22), dispatch];
+  return [clock, ...remote.slice(0, remoteSlots - 1), dispatch];
 }
 
 function bytes(message: BaseMessage) {

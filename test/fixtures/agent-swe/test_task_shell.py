@@ -1,17 +1,23 @@
 """Run the shipped WSL supervisor, including its filesystem transfer boundary."""
 import base64
 import json
+import os
 from pathlib import Path
+import shlex
 import socket
 import subprocess
+import tempfile
 import unittest
 
-WORKER = (Path(__file__).resolve().parents[3] / "src-tauri/src/modules/ai/task_shell/worker.py").read_text()
+SHELL = Path(__file__).resolve().parents[3] / "src-tauri/src/modules/ai/task_shell"
+WORKER = (SHELL / "worker.py").read_text()
+DRIVE_HELPER = (SHELL / "drive_files.py").read_text()
 
 def start(command, **changes):
     request = dict(command=command, project=False, capture=True, network=True, verify=False, files={}, timeoutMs=3000)
     request.update(changes)
-    child = subprocess.Popen(["/usr/bin/python3", "-I", "-c", "import sys;exec(sys.argv[1])", WORKER],
+    service_seconds = (request["timeoutMs"] + 999) // 1000 + 3
+    child = subprocess.Popen(["/usr/bin/python3", "-I", "-c", "import sys;exec(sys.argv[1])", WORKER, DRIVE_HELPER, str(service_seconds)],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     child.stdin.write(json.dumps(request).encode() + b"\n")
     child.stdin.flush()
@@ -52,7 +58,30 @@ class TaskShell(unittest.TestCase):
         self.assertEqual(linked["error"], "ai.task_file_operation_invalid")
 
     def test_scoped_mounts(self):
-        self.assertEqual(run("test ! -e /mnt/c && test ! -e /etc/passwd && test ! -e /init && ! touch /project/forbidden")["exitCode"],0)
+        self.assertEqual(run("test ! -e /mnt/wsl && test ! -e /etc/passwd && test ! -e /init && ! touch /project/forbidden")["exitCode"],0)
+
+    def test_windows_path_understands_spaces_and_unicode(self):
+        path = r"D:\资料\a b\样本.pdf"
+        result = run("wslpath -u " + shlex.quote(path), capture=False)
+        self.assertEqual(result["stdout"], "/mnt/d/资料/a b/样本.pdf\n", result)
+
+    @unittest.skipUnless(Path("/mnt/d/DeveloperToolbox").is_dir(), "requires the Windows D: verification drive")
+    def test_drive_reads_globs_and_shell_share_a_readonly_mount(self):
+        with tempfile.TemporaryDirectory(dir="/mnt/d/DeveloperToolbox") as tmp:
+            path = Path(tmp) / "test 文档.pdf"
+            pdf = b"%PDF-1.4\n" + os.urandom(128 * 1024)
+            path.write_bytes(pdf)
+            found = run("", driveGlob={"path": tmp, "pattern": "**/*.PDF"}, capture=False)
+            self.assertEqual(found, {"paths": [str(path)], "truncated": False})
+            read = run("", download=str(path), capture=False)
+            self.assertEqual(base64.b64decode(read["data"]), pdf)
+            self.assertEqual(run("", download=tmp, capture=False)["error"], "is_directory")
+            self.assertEqual(run("", download=str(path) + ".missing", capture=False)["error"], "file_not_found")
+            self.assertNotEqual(run("printf x > " + shlex.quote(str(path)), project=True)["exitCode"], 0)
+            self.assertEqual(path.read_bytes(), pdf)
+            with path.open("wb") as stream:
+                stream.truncate((2 << 20) + 1)
+            self.assertEqual(run("", download=str(path), capture=False)["error"], "too_large")
 
     def test_verification_is_immutable(self):
         result = run("printf bad > /project/a", files={"/project/a":"YQ=="}, project=True, verify=True)
@@ -61,6 +90,19 @@ class TaskShell(unittest.TestCase):
 
     def test_failed_exit_never_publishes(self):
         self.assertEqual(run("echo x > partial; exit 2")["files"],{})
+
+    def test_python_and_node_run_inline_and_execute_scripts_with_literal_argv(self):
+        commands = run("python -c 'print(6 * 7)' && node -e 'console.log(3 * 14)'", project=True)
+        self.assertEqual(commands["stdout"], "42\n42\n", commands)
+        for runtime, path, source in [
+            ("python", "/project/my check.py", "import sys; print(sys.argv[1])"),
+            ("node", "/project/my check.js", "console.log(process.argv[2])"),
+        ]:
+            arg = "literal ; $HOME *"
+            result = run({"runtime": runtime, "file_path": path, "args": [arg]},
+                         files={path: base64.b64encode(source.encode()).decode()}, project=True)
+            self.assertEqual(result["exitCode"], 0, result)
+            self.assertEqual(result["stdout"], arg + "\n", result)
 
     def test_links_are_not_exported(self):
         for command in ["ln -s /usr/bin/bash link", "touch a && ln a b"]:
@@ -87,6 +129,13 @@ class TaskShell(unittest.TestCase):
 
     def test_timeout(self):
         self.assertEqual(run("sleep 30 & wait", timeoutMs=80)["error"],"ai.task_shell_timeout")
+
+    def test_project_command_has_time_and_private_space_for_dependencies(self):
+        result = run("set -e; head -c 8388608 /dev/urandom > /tmp/dependency; "
+                     "sleep 6; test -s /tmp/dependency; echo ready > app.txt",
+                     project=True, timeoutMs=15000)
+        self.assertEqual(result["files"], {"/project/app.txt": base64.b64encode(b"ready\n").decode()}, result)
+        self.assertEqual(run("test ! -e /tmp/dependency", project=True)["exitCode"], 0)
 
     def test_awk_process_substitution(self):
         self.assertEqual(run("awk '{print $1}' <(echo hello)")["stdout"],"hello\n")

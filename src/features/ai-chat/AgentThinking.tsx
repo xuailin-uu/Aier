@@ -76,7 +76,7 @@ function ToolPayload({ label, value }: { label: string; value: string }) {
 }
 
 function ShellArtifacts({ call }: { call: AgentToolCall }) {
-  if (!["execute", "write_file", "edit_file", "mcp__task_bash"].includes(call.name) || call.status !== "completed" || !call.output) return null;
+  if (!["execute", "run_script", "write_file", "edit_file", "mcp__task_bash"].includes(call.name) || call.status !== "completed" || !call.output) return null;
   try {
     const result: unknown = JSON.parse(call.output);
     if (!result || typeof result !== "object" || !("artifacts" in result) || !Array.isArray(result.artifacts)

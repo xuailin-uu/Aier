@@ -85,6 +85,13 @@ impl TaskShell {
         let _permit = SLOTS
             .try_acquire()
             .map_err(|_| AppErrorDto::new("ai.agent_busy", "任务 Shell 并发已满"))?;
+        // The worker enforces the command deadline. Leave time for WSL startup,
+        // collection and receipt delivery before timing out the private pipe.
+        let command_ms = frame["timeoutMs"]
+            .as_u64()
+            .filter(|ms| (1..=60_000).contains(ms))
+            .ok_or_else(invalid)?;
+        let relay_deadline = Duration::from_millis(command_ms) + Duration::from_secs(11);
         let mut payload = frame.to_string().into_bytes();
         payload.push(b'\n');
         #[cfg(windows)]
@@ -105,6 +112,7 @@ impl TaskShell {
                 "import sys; exec(sys.argv[1])",
                 WORKER,
                 DRIVE_HELPER,
+                &(command_ms.div_ceil(1000) + 3).to_string(),
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -135,7 +143,7 @@ impl TaskShell {
             }
             serde_json::from_slice::<T>(&data).map_err(|_| unavailable())
         };
-        let result = tokio::time::timeout(Duration::from_secs(16), exchange).await;
+        let result = tokio::time::timeout(relay_deadline, exchange).await;
         self.close().await?;
         result.map_err(|_| unavailable())?
     }

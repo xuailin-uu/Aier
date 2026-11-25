@@ -3,6 +3,8 @@ import { z } from "zod";
 
 export const FRAME_LIMIT = 64 * 1024 * 1024;
 export const RESULT_LIMIT = 10 * 1024 * 1024;
+// Includes the project shell's 60 s command, WSL collection and NTFS readback.
+export const EXECUTE_REPLY_MS = 95_000;
 export const TOOL_RETRY = "Tool result exceeds the available size budget. Narrow the query, request fewer fields or use pagination, then retry. Do not repeat the same arguments. Do not replay operations with side effects; explain the limitation if a safe retry is unavailable.";
 
 const contentBlock = z.discriminatedUnion("type", [
@@ -215,7 +217,8 @@ export class RunControl {
     this.pending = { id, resolve };
     const cancel = () => reject(signal.reason);
     signal.addEventListener("abort", cancel, { once: true });
-    const timer = setTimeout(() => reject(new AgentFailure("ai.agent_timeout")), type === "sandboxRequest" ? 22000 : 9500);
+    const replyMs = type === "mcpRequest" ? 9500 : name === "execute" || name === "run_script" ? EXECUTE_REPLY_MS : 22000;
+    const timer = setTimeout(() => reject(new AgentFailure("ai.agent_timeout")), replyMs);
     try {
       const [, result] = await Promise.all([this.emit({ type, id, callId, name, arguments: args }), promise]);
       return result;

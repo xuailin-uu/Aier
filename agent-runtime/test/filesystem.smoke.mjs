@@ -55,6 +55,24 @@ for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
     }
   });
 }
+test("project creation passes the host writeback receipt to the next model call", async t => {
+  const path = "/project/static/index.html";
+  const receipt = { status: "written_and_verified", operations: [{ operation: "create", path }], exitCode: 0 };
+  const server = await provider((_request, n) => sse("chatCompletions", n === 1
+    ? { calls: [{ id: "create-page", name: "write_file", args: { file_path: path, content: "ready" } }] }
+    : { text: "done" }));
+  t.after(() => server.close());
+  const project = { context: "Current project at /project", timezone: null, tempDirectory: tmpdir(), writable: true };
+  const { frames } = await runSidecar(config(server.url, { project }), { frame(event, { write }) {
+    if (event.type !== "sandboxRequest") return;
+    const result = event.arguments.operation === "download" ? { error: "file_not_found" } : { error: null, receipt };
+    write({ sandboxResult: { id: event.id, output: JSON.stringify(result), isError: false } });
+  } });
+  assert.equal(frames.at(-1).type, "done");
+  const reply = server.requests[1].body.messages.find(m => m.tool_call_id === "create-page");
+  assert.ok(reply.content.includes("Verified project writeback: " + JSON.stringify(receipt.operations)), reply.content);
+});
+
 test("read-only scope advertises only the four native readers plus time and TODOs", async t => {
   const server=await provider(()=>sse("chatCompletions",{text:"ok"}));
   t.after(()=>server.close());

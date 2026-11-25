@@ -65,7 +65,7 @@ try {
   // Reuse the same module instance once Rust assigns this child to the first send.
   const preloaded = preparation ? await import("./agent.js") : undefined;
   const assembled = preloaded && preparation
-    ? preloaded.assemble(projectPreparation.parse(await preparation.promise), control)
+    ? preloaded.assemble(projectPreparation.parse(await preparation.promise), control, true)
     : undefined;
   if (assembled) await emit({ prepared: true });
   const value = configuration.safeParse(await initial.promise);

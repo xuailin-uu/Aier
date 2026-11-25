@@ -602,9 +602,12 @@ async fn gated_provider(
                 ),
                 (
                     "write_file",
-                    json!({"file_path":"/work/verify.sh","content":"test \"$(cat /project/nested/formatter.py)\" = after && echo checked"}),
+                    json!({"file_path":"/work/verify.js","content":"const assert = require('node:assert/strict'); assert.equal(require('node:fs').readFileSync('nested/formatter.py','utf8').trim(), 'after'); assert.equal(process.argv[2], 'a;b'); console.log('checked');"}),
                 ),
-                ("execute", json!({"command":"bash /work/verify.sh"})),
+                (
+                    "run_script",
+                    json!({"runtime":"node","file_path":"/work/verify.js","args":["a;b"]}),
+                ),
             ];
             let delta = if fs_fixture {
                 match fs_calls.get(fs_step) {

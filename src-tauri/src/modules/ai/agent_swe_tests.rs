@@ -309,8 +309,10 @@ async fn live_t08_verified_repair() {
         "files":{"/project/formatter.py":STANDARD.encode(saved.as_bytes())},
         "command":"python3 -c \"from formatter import first_word as f; assert f('   ') == '' and f(' tab x') == 'tab' and f('') == ''\""})).await.unwrap();
     let written = message.tool_calls.iter().any(|c| {
-        c.name == "execute"
-            && c.status == AgentToolStatus::Completed
+        matches!(
+            c.name.as_str(),
+            "write_file" | "edit_file" | "execute" | "run_script"
+        ) && c.status == AgentToolStatus::Completed
             && c.output
                 .as_ref()
                 .and_then(|s| serde_json::from_str::<Value>(s).ok())
@@ -569,7 +571,92 @@ PYTHON"#;
 #[cfg(windows)]
 #[tokio::test]
 #[ignore = "WSL task environment and local NTFS required"]
-async fn t08_verification_budget_and_interrupted_receipt() {
+async fn new_project_files_survive_setup_failures_and_can_start_a_web_app() {
+    use crate::modules::ai::sandbox::{Sandbox, Scope};
+    let (dir, project, store) = writeback_fixture().await;
+    let root = dir.path().join("project");
+    let scope = Scope {
+        project: Some(&project),
+        store: &store,
+        slots: Arc::new(Semaphore::new(4)),
+        cancellation: &CancellationToken::new(),
+    };
+    let mut sandbox = Sandbox::default();
+    let page = json!({"operation":"upload","path":"/project/static/index.html","data":STANDARD.encode("blog ready")});
+    let created = sandbox
+        .call(&scope, "write_file", "page", page.clone())
+        .await
+        .unwrap();
+    assert_eq!(created["receipt"]["status"], "written_and_verified");
+    assert_eq!(
+        std::fs::read(root.join("static/index.html")).unwrap(),
+        b"blog ready"
+    );
+    let mut resumed = Sandbox::default();
+    assert_eq!(
+        resumed
+            .call(&scope, "write_file", "page", page)
+            .await
+            .unwrap(),
+        created
+    );
+
+    for i in 0..4 {
+        let failed = resumed.call(&scope, "execute", &format!("setup-{i}"),
+            json!({"operation":"run","command":"mkdir -p static/vendor && touch static/vendor/incomplete && exit 2"})).await.unwrap();
+        assert_eq!(failed["exitCode"], 2);
+    }
+    assert!(!root.join("static/vendor").exists());
+    assert_eq!(store.operation_count("sandbox.verify").await.unwrap(), 0);
+    let check = r#"set -e
+mkdir -p static/vendor
+echo ready > static/vendor/asset.txt
+python3 - <<'PY'
+from http.server import SimpleHTTPRequestHandler, HTTPServer
+from threading import Thread
+from urllib.request import urlopen
+with HTTPServer(('127.0.0.1', 0), SimpleHTTPRequestHandler) as server:
+    handler = Thread(target=server.handle_request)
+    handler.start()
+    with urlopen(f'http://127.0.0.1:{server.server_port}/static/index.html', timeout=3) as r:
+        assert r.status == 200 and r.read() == b'blog ready'
+    handler.join()
+PY"#;
+    let result = resumed
+        .call(
+            &scope,
+            "execute",
+            "launch",
+            json!({"operation":"run","command":check}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["exitCode"], 0, "{result}");
+    assert_eq!(result["receipt"]["status"], "written_and_verified");
+    assert_eq!(
+        std::fs::read(root.join("static/vendor/asset.txt")).unwrap(),
+        b"ready\n"
+    );
+
+    let edited = resumed.call(&scope, "edit_file", "edit", json!({"operation":"upload","path":"/project/data.py","data":STANDARD.encode("print('edited')")})).await.unwrap();
+    assert_eq!(edited["receipt"]["operations"][0]["operation"], "modify");
+    assert_eq!(
+        std::fs::read(root.join("data.py")).unwrap(),
+        b"print('edited')"
+    );
+    std::fs::write(root.join("data.py"), "concurrent change").unwrap();
+    let conflict = resumed.call(&scope, "edit_file", "stale", json!({"operation":"upload","path":"/project/data.py","data":STANDARD.encode("stale edit")})).await.unwrap_err();
+    assert_eq!(conflict.code, "ai.task_writeback_conflict");
+    assert_eq!(
+        std::fs::read(root.join("data.py")).unwrap(),
+        b"concurrent change"
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "WSL task environment and local NTFS required"]
+async fn legacy_staged_edits_keep_verification_budget_and_interrupted_receipt() {
     use crate::modules::ai::sandbox::{Sandbox, Scope};
     use sha2::{Digest, Sha256};
     let (dir, project, store) = writeback_fixture().await;
@@ -582,13 +669,20 @@ async fn t08_verification_budget_and_interrupted_receipt() {
         cancellation: &token,
     };
     let mut sandbox = Sandbox::default();
-    let upload =
-        json!({"operation":"upload","path":"/project/data.py","data":STANDARD.encode("new")});
-    let ok = sandbox
-        .call(&scope, "write_file", "a", upload)
-        .await
-        .unwrap();
-    assert!(ok["error"].is_null());
+    // Earlier releases acknowledged uploads with only a task delta and no disk effects.
+    async fn legacy_upload(store: &AgentJournal, id: &str, text: &str) {
+        store
+            .begin_operation(id, "sandbox.change", &json!({}))
+            .await
+            .unwrap();
+        let record =
+            json!({"result":{"error":null},"delta":{"/project/data.py":STANDARD.encode(text)}});
+        store
+            .finish_operation(id, &record.to_string(), false)
+            .await
+            .unwrap();
+    }
+    legacy_upload(&store, "old-edit", "new").await;
     for id in ["try1", "try2", "try3"] {
         let r = sandbox
             .call(
@@ -646,7 +740,8 @@ async fn t08_verification_budget_and_interrupted_receipt() {
             .is_none()
     );
     drop(reader);
-    recovered.call(&scope,"write_file","new-draft",json!({"operation":"upload","path":"/project/data.py","data":STANDARD.encode("another")})).await.unwrap();
+    legacy_upload(&store, "another-old-edit", "another").await;
+    let mut recovered = Sandbox::default();
     assert_eq!(
         recovered
             .call(&scope, "execute", "try5", verify)
@@ -716,9 +811,10 @@ async fn native_filesystem_tools_share_the_verified_project_copy() {
         std::fs::read(project.join("nested/formatter.py")).unwrap(),
         b"after\n"
     );
-    assert!(!project.join("verify.sh").exists());
+    assert!(!project.join("verify.js").exists());
+    let edited: Value = serde_json::from_str(calls[5].output.as_ref().unwrap()).unwrap();
+    assert_eq!(edited["status"], "written_and_verified");
     let result: Value = serde_json::from_str(calls[7].output.as_ref().unwrap()).unwrap();
-    assert_eq!(result["status"], "written_and_verified");
     assert_eq!(result["stdout"], "checked\n");
 }
 

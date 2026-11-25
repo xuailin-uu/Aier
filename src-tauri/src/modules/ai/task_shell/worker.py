@@ -3,6 +3,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import selectors
 import stat
@@ -13,13 +14,26 @@ import time
 
 def launch():
     # Keep the supervisor in the same bounded service as every sandbox child.
+    service_seconds = int(sys.argv.pop())
+    if not 1 <= service_seconds <= 63:
+        raise ValueError("service deadline")
     manager = ["--user"] if os.geteuid() else ["-p", "DynamicUser=yes"]
+    # Resolve the caller's WSL installation before systemd switches to DynamicUser.
+    # Only the Linux executable is mounted into the unit, never the nvm home.
+    node_bind = []
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    for binary in (Path("/usr/bin/node"), Path("/usr/local/bin/node"),
+                   home / ".nvm/versions/node/v24.18.0/bin/node"):
+        if binary.is_file() and os.access(binary, os.X_OK) and ":" not in str(binary):
+            node_bind = ["-p", f"BindReadOnlyPaths={binary}:/run/tools-desktop-node"]
+            break
     args = ["/usr/bin/systemd-run", *manager, "--quiet", "--pipe", "--wait",
             "--collect", "--service-type=exec", "-p", "TasksMax=32",
+            *node_bind,
             "-p", "MemoryMax=256M", "-p", "MemorySwapMax=0", "-p", "CPUQuota=100%",
-            "-p", "RuntimeMaxSec=8", "-p", "TimeoutStopSec=1", "-p", "LimitCORE=0",
+            "-p", f"RuntimeMaxSec={service_seconds}", "-p", "TimeoutStopSec=1", "-p", "LimitCORE=0",
             "-p", "NoNewPrivileges=yes", "-p", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6",
-            "-p", "SystemCallFilter=~io_uring_setup", "/usr/bin/unshare", "--user",
+            "-p", "SystemCallFilter=~io_uring_setup:ENOSYS", "/usr/bin/unshare", "--user",
             "--map-root-user", "--mount", "--propagation", "private",
             "/usr/bin/python3", "-I", "-c", *sys.argv[1:]]
     os.execv(args[0], args)
@@ -103,6 +117,11 @@ def command(request):
     working_dir = "/project" if request["project"] else "/work"
     scratch = Path("/tmp/scratch")
     scratch.mkdir()
+    if request["project"] and request["capture"]:
+        # Dependencies and caches live only for this command. Keep them off the
+        # smaller filesystem whose project and work trees are exported.
+        subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", "size=64m,nr_inodes=4096,nodev,nosuid",
+                        "tmpfs", str(scratch)], check=True)
     network = []
     if request.get("network"):
         # Share WSL routes (including loopback) and only the public resolver/trust files.
@@ -117,9 +136,15 @@ def command(request):
     drives = []
     for letter, source in drive_mounts().items():
         drives.extend(["--ro-bind", source, "/mnt/" + letter])
+    node = []
+    if Path("/run/tools-desktop-node").is_file():
+        node = ["--ro-bind", "/run/tools-desktop-node", "/usr/local/bin/node",
+                "--symlink", "node", "/usr/local/bin/nodejs",
+                "--ro-bind-try", "/usr/share/nodejs", "/usr/share/nodejs"]
     args = ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session",
             "--cap-drop", "ALL", "--clearenv", *network, "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
             "--setenv", "HOME", "/work", "--setenv", "LC_ALL", "C.UTF-8",
+            "--setenv", "XDG_CACHE_HOME", "/tmp/cache",
             "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
             "--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",
             "--ro-bind-try", "/usr/lib64", "/usr/lib64", "--symlink", "usr/lib", "/lib",
@@ -133,13 +158,22 @@ def command(request):
             "--dev-bind", "/dev/urandom", "/dev/urandom",
             "--symlink", "/proc/self/fd", "/dev/fd", "--symlink", "/proc/self/fd/0", "/dev/stdin",
             "--symlink", "/proc/self/fd/1", "/dev/stdout", "--symlink", "/proc/self/fd/2", "/dev/stderr",
-            "--ro-bind", str(helper), "/usr/local/bin/wslpath", "--remount-ro", "/", "--chdir", working_dir]
+            "--ro-bind", str(helper), "/usr/local/bin/wslpath", *node,
+            "--symlink", "/usr/bin/python3", "/usr/local/bin/python",
+            "--remount-ro", "/", "--chdir", working_dir]
     download = request.get("download")
     lookup = request.get("driveGlob")
     if download:
         args.extend(["/usr/bin/python3", "-I", "/inputs/drive_files.py", "read", download])
     elif lookup:
         args.extend(["/usr/bin/python3", "-I", "/inputs/drive_files.py", "glob", json.dumps(lookup)])
+    elif isinstance(request["command"], dict):
+        script = request["command"]
+        if script["runtime"] == "node" and not node:
+            return {"error": "ai.task_runtime_unavailable", "exitCode": None, "stdout": "",
+                    "stderr": "Node.js is unavailable in this WSL distribution."}
+        program = {"python": "/usr/bin/python3", "node": "/usr/local/bin/node"}[script["runtime"]]
+        args.extend([program, "--", script["file_path"], *script["args"]])
     else:
         args.extend(["/bin/bash", "--noprofile", "--norc", "-o", "pipefail", "-c", request["command"]])
     logs = {"stdout": bytearray(), "stderr": bytearray()}
@@ -235,7 +269,7 @@ def command(request):
 
 
 def main():
-    if len(sys.argv) == 3:
+    if len(sys.argv) == 4:
         launch()
     try:
         check_limits()

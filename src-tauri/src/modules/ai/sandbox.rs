@@ -86,7 +86,7 @@ pub(super) struct Scope<'a> {
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Primitive {
     Run {
-        command: String,
+        command: Invocation,
     },
     Download {
         path: String,
@@ -103,10 +103,34 @@ pub(super) enum Primitive {
     },
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum Invocation {
+    Shell(String),
+    Script {
+        runtime: Interpreter,
+        file_path: String,
+        args: Vec<String>,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Interpreter {
+    Python,
+    Node,
+}
+
 pub(super) fn native(name: &str) -> bool {
     matches!(
         name,
-        "ls" | "glob" | "grep" | "read_file" | "write_file" | "edit_file" | "execute"
+        "ls" | "glob"
+            | "grep"
+            | "read_file"
+            | "write_file"
+            | "edit_file"
+            | "execute"
+            | "run_script"
     )
 }
 fn invalid() -> AppErrorDto {
@@ -378,8 +402,17 @@ impl Sandbox {
         let writable = scope.project.is_none_or(|p| p.writable());
         let mutation = matches!(
             (&op, tool),
-            (Primitive::Run { .. }, "execute")
-                | (Primitive::Upload { .. }, "write_file" | "edit_file")
+            (
+                Primitive::Run {
+                    command: Invocation::Shell(_)
+                },
+                "execute"
+            ) | (
+                Primitive::Run {
+                    command: Invocation::Script { .. }
+                },
+                "run_script"
+            ) | (Primitive::Upload { .. }, "write_file" | "edit_file")
         );
         if !native(tool) || (!writable && mutation) {
             return Err(invalid());
@@ -499,6 +532,7 @@ impl Sandbox {
         }
         if !mutation {
             if let Primitive::Run { command } = op
+                && matches!(command, Invocation::Shell(_))
                 && matches!(tool, "ls" | "read_file" | "glob" | "grep")
             {
                 let run = self.run(scope, command, true, false).await?;
@@ -576,12 +610,28 @@ impl Sandbox {
     async fn run(
         &mut self,
         scope: &Scope<'_>,
-        command: String,
+        command: Invocation,
         verify: bool,
         is_execute: bool,
     ) -> AppResult<Run> {
-        if command.trim().is_empty() || command.contains('\0') || command.len() > 16384 {
-            return Err(invalid());
+        match &command {
+            Invocation::Shell(text)
+                if text.trim().is_empty() || text.contains('\0') || text.len() > 16384 =>
+            {
+                return Err(invalid());
+            }
+            Invocation::Script {
+                file_path, args, ..
+            } => {
+                path_scope(file_path)?;
+                if args.len() > 64
+                    || args.iter().any(|s| s.contains('\0'))
+                    || args.iter().map(String::len).sum::<usize>() > 16384
+                {
+                    return Err(invalid());
+                }
+            }
+            _ => {}
         }
         let catalog = self
             .catalog
@@ -591,7 +641,8 @@ impl Sandbox {
         let frame = json!({"native":true,"catalog":catalog,"files":self.files,"layout":self.layout,"project":scope.project.is_some(),"external":scope.project.is_some_and(|p| p.has_additional()),
             "projectWritable":scope.project.is_some_and(|p| p.writable_mount("project")),
             "externalWritable":scope.project.is_some_and(|p| p.writable_mount("external")),"verify":verify,
-            "capture":is_execute,"network":is_execute,"command":command,"timeoutMs":5000});
+            "capture":is_execute,"network":is_execute,"command":command,
+            "timeoutMs":if is_execute && scope.project.is_some() { 60_000 } else { 5_000 }});
         self.shell.exchange(frame).await
     }
     async fn change(&mut self, scope: &Scope<'_>, op: Primitive, id: &str) -> AppResult<Record> {
@@ -602,7 +653,7 @@ impl Sandbox {
         #[cfg(windows)]
         let _guard = token.clone().drop_guard();
         #[cfg(windows)]
-        let mut budget = None;
+        let mut writeback_budget = None;
         let next = match op {
             Primitive::Upload { path, data } => {
                 if self.catalog.contains_key(&path) {
@@ -616,8 +667,28 @@ impl Sandbox {
                     return Err(invalid());
                 }
                 let mut next = self.files.clone();
-                next.insert(path, data);
+                next.insert(path.clone(), data);
                 record.result = json!({"error":null});
+                // An upload commits exactly this path and missing ancestors. Older
+                // task journals can also contain unrelated, still-staged changes.
+                if root != "work" {
+                    let after = project_tree(&next, &self.layout)?;
+                    for (name, entry) in after {
+                        if name == path
+                            || (!self.baseline.contains_key(&name)
+                                && std::path::Path::new(&path).starts_with(&name))
+                        {
+                            record.effects.push(Change {
+                                before: self.baseline.get(&name).cloned(),
+                                after: Some(entry),
+                                path: name,
+                                moved_from: None,
+                                copied_from: None,
+                                bytes: Vec::new(),
+                            });
+                        }
+                    }
+                }
                 next
             }
             Primitive::Run { command } => {
@@ -664,7 +735,7 @@ impl Sandbox {
                     return Err(catalog_error());
                 }
                 #[cfg(windows)]
-                let budget = budget.insert(WritebackBudget::new(token));
+                let budget = writeback_budget.insert(WritebackBudget::new(token.clone()));
                 #[cfg(windows)]
                 if !run.operations.is_empty() {
                     if verifying {
@@ -685,14 +756,8 @@ impl Sandbox {
                         ));
                     }
                 }
-                if !record.effects.is_empty() && !task_shell::writeback_qualified() {
-                    return Err(AppErrorDto::new(
-                        "ai.task_writeback_unavailable",
-                        "此构建未放行项目写回",
-                    ));
-                }
                 #[cfg(not(windows))]
-                if !record.effects.is_empty() || !run.operations.is_empty() {
+                if !run.operations.is_empty() {
                     return Err(AppErrorDto::new(
                         "ai.task_writeback_unavailable",
                         "项目写回需要本地 NTFS 事务",
@@ -710,6 +775,19 @@ impl Sandbox {
             _ => return Err(invalid()),
         };
         validate(&next)?;
+        if !record.effects.is_empty() {
+            if !task_shell::writeback_qualified() {
+                return Err(AppErrorDto::new(
+                    "ai.task_writeback_unavailable",
+                    "此构建未放行项目写回",
+                ));
+            }
+            #[cfg(not(windows))]
+            return Err(AppErrorDto::new(
+                "ai.task_writeback_unavailable",
+                "项目写回需要本地 NTFS 事务",
+            ));
+        }
         for (p, d) in &next {
             if self.files.get(p) != Some(d) {
                 record.delta.insert(p.clone(), Some(d.clone()));
@@ -774,7 +852,7 @@ impl Sandbox {
             ));
             record.result["receipt"] = ui;
             scope.store.prepare_writeback(id, &json!(record)).await?;
-            let budget = budget.ok_or_else(invalid)?;
+            let budget = writeback_budget.unwrap_or_else(|| WritebackBudget::new(token));
             if let Err(error) = project
                 .commit(scope.slots.clone(), changes, budget.clone())
                 .await
