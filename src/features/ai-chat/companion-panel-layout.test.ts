@@ -65,25 +65,25 @@ describe("文本对话辅助面板布局", () => {
     );
   });
 
-  it("使用 AI SDK Elements WebPreview 在标签容器内嵌网页", () => {
+  it("复用 WebPreview 地址栏并为桌面浏览器提供独立的内容区域", () => {
     expect(appCss).toMatch(
       /\.ai-chat-companion__tab-content\s*\{[^}]*position: absolute;[^}]*inset: 0;/s,
     );
     expect(panelSource).toContain("<WebPreview");
     expect(panelSource).toContain("<WebPreviewNavigation");
     expect(panelSource).toContain("<WebPreviewBody");
-    expect(webPreviewSource).toContain("<iframe");
-    expect(webPreviewSource).toContain("allow-scripts allow-same-origin allow-forms");
+    expect(webPreviewSource).not.toContain("<iframe");
+    expect(panelSource).toContain("ref={browser.host}");
+    expect(panelSource).toContain("active={visible && tab.id === activeTabId}");
   });
 
-  it("网页 iframe 随容器和分割面板自适应宽高", () => {
+  it("浏览器宿主随分割面板自适应宽高", () => {
     expect(appCss).toMatch(/\.ai-chat-browser\s*\{[^}]*height: 100%;[^}]*flex-direction: column;/s);
     expect(appCss).toMatch(/\.ai-element-web-preview__body\s*\{[^}]*min-height: 0;[^}]*flex: 1 1 0;/s);
-    expect(appCss).toMatch(/\.ai-element-web-preview__frame\s*\{[^}]*width: 100%;[^}]*height: 100%;/s);
     expect(panelSource).toContain("tab.browser.reloadKey");
   });
 
-  it("不再创建原生子 WebView 或保留其权限", () => {
+  it("仅主视图可调用桌面命令，远程页不获得通用 WebView 管理权限", () => {
     expect(panelSource).not.toMatch(/@tauri-apps\/api\/(webview|window|dpi)/);
     expect(panelSource).not.toContain("new Webview");
     expect(mainCapabilitySource).toContain('"webviews": ["main"]');

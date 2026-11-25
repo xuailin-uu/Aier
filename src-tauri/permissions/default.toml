@@ -207,6 +207,7 @@ permissions = [
   "allow-cancel-ai-chat-task",
   "allow-control-ai-agent-task",
   "allow-open-ai-message-link",
+  "allow-update-ai-side-browser",
   "allow-start-ai-transient-chat",
   "allow-cancel-ai-transient-chat",
   "allow-list-terminal-profiles",

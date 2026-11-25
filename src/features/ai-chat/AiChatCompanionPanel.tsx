@@ -35,6 +35,7 @@ import {
 import type { AiModel } from "../../lib/ipc/bindings";
 import type { ReplyContextActions } from "./ReplyContextMenu";
 import { AiTransientSideChat } from "./AiTransientSideChat";
+import { useSideBrowser } from "./use-side-browser";
 import {
   commitBrowserAddress,
   createCompanionTab,
@@ -235,7 +236,7 @@ export function AiChatCompanionPanel({
             value={tab.id}
           >
             {tab.kind === "browser" ? (
-              <BrowserTab tab={tab} onChange={onUpdateTab} />
+              <BrowserTab active={visible && tab.id === activeTabId} tab={tab} onChange={onUpdateTab} />
             ) : (
               <AiTransientSideChat models={models} sessionId={tab.id}
                 active={visible && tab.id === activeTabId}
@@ -252,14 +253,17 @@ export function AiChatCompanionPanel({
 }
 
 function BrowserTab({
+  active,
   tab,
   onChange,
 }: {
+  active: boolean;
   tab: BrowserCompanionTab;
   onChange: (tab: CompanionTab) => void;
 }) {
   const canGoBack = tab.browser.historyIndex > 0;
   const canGoForward = tab.browser.historyIndex < tab.browser.history.length - 1;
+  const browser = useSideBrowser(tab.id, active, tab.browser.currentUrl, tab.browser.reloadKey);
 
   const submitAddress = (event: FormEvent) => {
     event.preventDefault();
@@ -315,13 +319,12 @@ function BrowserTab({
         <p className="ai-chat-browser__error" role="alert">{tab.browser.error}</p>
       )}
       {tab.browser.currentUrl ? (
-        <WebPreviewBody
-          className="ai-chat-browser__frame"
-          key={`${tab.browser.currentUrl}:${tab.browser.reloadKey}`}
-          referrerPolicy="no-referrer"
-          src={tab.browser.currentUrl}
-          title={`${tab.title}网页预览`}
-        />
+        <WebPreviewBody ref={browser.host} aria-label={`${tab.title}网页预览`}>
+          {browser.error && <p className="ai-chat-browser__error" role="alert">{browser.error}</p>}
+          {!browser.desktop && <div className="ai-chat-browser__empty">
+            <a href={tab.browser.currentUrl} target="_blank" rel="noreferrer">在浏览器中打开 {tab.title}</a>
+          </div>}
+        </WebPreviewBody>
       ) : (
         <div className="ai-chat-browser__viewport">
           <div className="ai-chat-browser__empty">

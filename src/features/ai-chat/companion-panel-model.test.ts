@@ -21,6 +21,8 @@ describe("文本对话辅助面板模型", () => {
     const next = commitBrowserAddress(tab, "file:///C:/secret.txt");
     expect(next.browser.currentUrl).toBe("");
     expect(next.browser.error).toBe("请输入有效的 HTTP 或 HTTPS 地址。");
+    expect(normalizeBrowserAddress("https://user:pass@example.com")).toBeNull();
+    expect(normalizeBrowserAddress("mailto:user@example.com")).toBeNull();
   });
 
   it("截断前进历史并支持后退和前进", () => {

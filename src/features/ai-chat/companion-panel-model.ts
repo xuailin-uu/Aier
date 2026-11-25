@@ -1,3 +1,5 @@
+import { replyLinkUrl } from "./message-context-actions";
+
 export type CompanionTabKind = "browser" | "chat";
 
 export type BrowserTabState = {
@@ -55,13 +57,7 @@ export function normalizeBrowserAddress(input: string): string | null {
   const hasScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(value);
   const localAddress = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?(?:[/#?]|$)/i.test(value);
   const candidate = hasScheme ? value : `${localAddress ? "http" : "https"}://${value}`;
-  try {
-    const url = new URL(candidate);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return url.toString();
-  } catch {
-    return null;
-  }
+  return replyLinkUrl(candidate);
 }
 
 export function browserAddressTitle(address: string): string {

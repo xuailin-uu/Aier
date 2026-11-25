@@ -40,7 +40,8 @@ use commands::ai_chat::{
     remove_ai_chat_attachment, rename_ai_chat_conversation, rename_ai_chat_group,
     search_ai_chat_conversations, set_ai_chat_conversation_mode, set_ai_chat_conversation_model,
     set_ai_chat_conversation_pinned, set_ai_chat_work_directory, start_ai_chat_generation,
-    start_ai_transient_chat, subscribe_ai_chat_task, upload_ai_chat_attachment,
+    start_ai_transient_chat, subscribe_ai_chat_task, update_ai_side_browser,
+    upload_ai_chat_attachment,
 };
 use commands::api_capture::{
     acknowledge_api_capture, clear_api_capture, disconnect_api_capture, export_api_capture_curl,
@@ -373,6 +374,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             cancel_ai_chat_task,
             control_ai_agent_task,
             open_ai_message_link::<CommandMetadataRuntime>,
+            update_ai_side_browser::<CommandMetadataRuntime>,
             start_ai_transient_chat,
             cancel_ai_transient_chat,
             list_environment_variables,
@@ -569,7 +571,15 @@ pub fn run() -> tauri::Result<()> {
     let bindings = specta_builder::<tauri::Wry>();
     let bindings_duration = bindings_started.elapsed();
     let event_bindings = bindings.clone();
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.on_page_load(|view, page| {
+        if view.label() == "main" && matches!(page.event(), tauri::webview::PageLoadEvent::Started)
+        {
+            infrastructure::platform::windows::side_browser::native::clear();
+        }
+    });
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(bindings.invoke_handler())
         .setup(move |app| {
@@ -642,6 +652,8 @@ pub fn run() -> tauri::Result<()> {
             _ => false,
         };
         if should_shutdown {
+            #[cfg(windows)]
+            infrastructure::platform::windows::side_browser::native::clear();
             let state = handle.state::<AppState>();
             state.shutdown();
         }

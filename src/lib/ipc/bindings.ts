@@ -205,6 +205,7 @@ export const commands = {
 	cancelAiChatTask: (request: CancelAiChatTaskRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("cancel_ai_chat_task", { request })),
 	controlAiAgentTask: (request: ControlAgentRequest) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("control_ai_agent_task", { request })),
 	openAiMessageLink: (url: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_ai_message_link", { url })),
+	updateAiSideBrowser: (tabId: string, action: SideBrowserAction) => typedError<null, AppErrorDto>(__TAURI_INVOKE("update_ai_side_browser", { tabId, action })),
 	startAiTransientChat: (request: StartAiTransientChatRequest, onEvent: Channel<AiTransientChatStreamEvent>) => typedError<AiTransientChatTask, AppErrorDto>(__TAURI_INVOKE("start_ai_transient_chat", { request, onEvent })),
 	cancelAiTransientChat: (request: CancelAiTransientChatRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("cancel_ai_transient_chat", { request })),
 	listEnvironmentVariables: () => typedError<EnvironmentVariableSnapshot, AppErrorDto>(__TAURI_INVOKE("list_environment_variables")),
@@ -4066,6 +4067,8 @@ export type ShowWifiPasswordRequest = {
 	profileId: string,
 	acknowledged: boolean,
 };
+
+export type SideBrowserAction = { kind: "show"; url: string; revision: number; x: number; y: number; width: number; height: number } | { kind: "hide" } | { kind: "close" };
 
 export type SourceHealth = {
 	kind: SystemSourceKind,

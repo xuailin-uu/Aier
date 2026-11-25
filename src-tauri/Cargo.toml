@@ -23,7 +23,7 @@ required-features = ["binding-export"]
 [features]
 default = ["desktop"]
 binding-export = ["tauri/test"]
-desktop = ["tauri/wry", "tauri/compression", "tauri/common-controls-v6", "tauri/dynamic-acl"]
+desktop = ["tauri/wry", "tauri/compression", "tauri/common-controls-v6", "tauri/dynamic-acl", "dep:wry"]
 
 [build-dependencies]
 tauri-build = { version = "=2.6.3", features = [] }
@@ -94,6 +94,7 @@ redis = { version = "=1.7.1", default-features = false, features = ["tokio-rustl
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 
 [target.'cfg(windows)'.dependencies]
+wry = { version = "=0.55.1", default-features = false, optional = true }
 sysinfo = { version = "=0.39.6", default-features = false, features = ["network", "system"] }
 winreg = "=0.55.0"
 windows-core = "=0.62.2"

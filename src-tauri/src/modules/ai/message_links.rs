@@ -4,7 +4,7 @@ use tokio::sync::Semaphore;
 
 use crate::error::{AppErrorDto, AppResult};
 
-fn validate_link(value: &str) -> AppResult<reqwest::Url> {
+pub(crate) fn validate_link(value: &str) -> AppResult<reqwest::Url> {
     let invalid = || {
         AppErrorDto::new(
             "ai.invalid_message_link",

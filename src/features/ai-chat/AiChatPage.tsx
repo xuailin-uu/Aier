@@ -3230,7 +3230,7 @@ export function AiChatPage() {
               <ResizablePanel defaultSize="38%" minSize={companionSplit ? chatPaneMinSize : 0} hidden={!companionOpen} disabled={!companionSplit}>
                 <AiChatCompanionPanel
                   {...replyContextActions}
-                  visible={companionOpen}
+                  visible={companionOpen && pathname === "/ai/chat"}
                   expanded={companionExpanded}
                   onToggleExpanded={() => setCompanionView(companionExpanded ? "split" : "expanded")}
                   sidebarToggle={companionOpen && sidebarToggle}

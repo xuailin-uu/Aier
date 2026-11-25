@@ -2,7 +2,6 @@ import type {
   ChangeEvent,
   ComponentProps,
   KeyboardEvent,
-  ReactNode,
 } from "react";
 import {
   createContext,
@@ -138,30 +137,8 @@ export function WebPreviewUrl({
   );
 }
 
-export type WebPreviewBodyProps = ComponentProps<"iframe"> & {
-  loading?: ReactNode;
-};
-
-export function WebPreviewBody({
-  className,
-  loading,
-  sandbox = "allow-scripts allow-same-origin allow-forms allow-popups allow-presentation",
-  src,
-  title = "Preview",
-  ...props
-}: WebPreviewBodyProps) {
-  const { url } = useWebPreview();
-
+export function WebPreviewBody({ className, ...props }: ComponentProps<"div">) {
   return (
-    <div className="ai-element-web-preview__body">
-      <iframe
-        className={cn("ai-element-web-preview__frame", className)}
-        sandbox={sandbox}
-        src={(src ?? url) || undefined}
-        title={title}
-        {...props}
-      />
-      {loading}
-    </div>
+    <div className={cn("ai-element-web-preview__body", className)} {...props} />
   );
 }

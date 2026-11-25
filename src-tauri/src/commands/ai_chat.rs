@@ -373,6 +373,16 @@ pub async fn set_ai_chat_conversation_mode(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn update_ai_side_browser<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    tab_id: String,
+    action: crate::infrastructure::platform::windows::side_browser::SideBrowserAction,
+) -> AppResult<()> {
+    crate::infrastructure::platform::windows::side_browser::update(window, tab_id, action).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn open_ai_message_link<R: tauri::Runtime>(
     window: tauri::Window<R>,
     state: State<'_, AppState>,
