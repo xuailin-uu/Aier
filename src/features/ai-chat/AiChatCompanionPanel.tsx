@@ -2,7 +2,9 @@ import {
   ChevronLeft,
   ArrowRight,
   Globe2,
+  Maximize2,
   MessageSquareText,
+  Minimize2,
   Plus,
   RotateCw,
   X,
@@ -10,6 +12,7 @@ import {
 import * as Tabs from "radix-ui/tabs";
 import {
   type FormEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useRef,
@@ -100,6 +103,10 @@ export function useAiChatCompanionTabs() {
 
 type AiChatCompanionPanelProps = ReplyContextActions & {
   activeTabId: string;
+  visible: boolean;
+  expanded: boolean;
+  onToggleExpanded: () => void;
+  sidebarToggle: ReactNode;
   models: AiModel[];
   tabs: CompanionTab[];
   onActiveTabChange: (tabId: string) => void;
@@ -110,6 +117,10 @@ type AiChatCompanionPanelProps = ReplyContextActions & {
 
 export function AiChatCompanionPanel({
   activeTabId,
+  visible,
+  expanded,
+  onToggleExpanded,
+  sidebarToggle,
   models,
   tabs,
   onActiveTabChange,
@@ -123,6 +134,7 @@ export function AiChatCompanionPanel({
   const tabListRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (!visible) return;
     const frame = window.requestAnimationFrame(() => {
       const list = tabListRef.current;
       const activeTab = list?.querySelector<HTMLElement>('[data-active="true"]');
@@ -136,7 +148,7 @@ export function AiChatCompanionPanel({
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [activeTabId, tabs.length]);
+  }, [activeTabId, tabs.length, visible, expanded]);
 
   return (
     <Tabs.Root
@@ -199,6 +211,19 @@ export function AiChatCompanionPanel({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        <div className="ai-chat-companion__actions">
+          <button
+            aria-label={expanded ? "退出侧边栏全屏" : "全屏侧边栏"}
+            aria-pressed={expanded}
+            className="icon-button ai-chat-companion-action"
+            onClick={onToggleExpanded}
+            title={expanded ? "退出侧边栏全屏" : "全屏侧边栏"}
+            type="button"
+          >
+            {expanded ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}
+          </button>
+          {sidebarToggle}
+        </div>
       </header>
 
       <div className="ai-chat-companion__content">
@@ -213,7 +238,7 @@ export function AiChatCompanionPanel({
               <BrowserTab tab={tab} onChange={onUpdateTab} />
             ) : (
               <AiTransientSideChat models={models} sessionId={tab.id}
-                active={tab.id === activeTabId}
+                active={visible && tab.id === activeTabId}
                 draftRequest={tab.draftRequest}
                 onAppendToComposer={onAppendToComposer}
                 onOpenSideBrowser={onOpenSideBrowser}

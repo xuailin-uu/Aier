@@ -90,7 +90,7 @@ describe("AI 会话侧栏操作样式", () => {
   });
 
   it("创建分组按钮移入时保持透明背景", () => {
-    expect(appCss).toContain(".ai-chat-groups-heading > .icon-button:hover { background:transparent; }");
+    expect(appCss).toContain(".ai-chat-section-row > .icon-button:hover { background:transparent; }");
   });
 
   it("深色模式使用共享布局的独立悬停和选中表面", () => {

@@ -51,6 +51,7 @@ import {
   useState,
   type CSSProperties,
   type FormEvent,
+  type ReactNode,
   type UIEvent,
 } from "react";
 import { AlertDialog, Dialog } from "radix-ui";
@@ -100,17 +101,12 @@ import { GeneratedImageSidebarSection } from "./GeneratedImageHistory";
 import { menuColorOptions } from "../../lib/menu-colors";
 
 type SidebarRow =
-  | { kind: "groupsHeading"; id: string }
   | {
       kind: "section";
       id: string;
       title: string;
-      count: number;
-      showCount: boolean;
       expanded: boolean;
-      dateSectionId: string;
-      toggleable: boolean;
-      dropGroupId?: string | null;
+      acceptsUngroupedDrop: boolean;
     }
   | {
       kind: "group";
@@ -382,21 +378,32 @@ export function AiChatSidebar({
   useEffect(() => {
     if (!selectedId) return;
     if (expandedForSelectionRef.current === selectedId) return;
-    expandedForSelectionRef.current = selectedId;
     const selected = conversationsById.get(selectedId);
-    if (!selected || selected.isPinned) return;
+    if (!selected) return;
+    expandedForSelectionRef.current = selectedId;
+    if (selected.isPinned) {
+      setDateExpanded("pinned", true);
+      return;
+    }
     if (selected.groupId) {
+      setDateExpanded(pinnedGroupIds.has(selected.groupId) ? "pinned" : "projects", true);
       setGroupExpanded(selected.groupId, true);
       return;
     }
     const section = groupConversationDates([selected], new Date())[0];
     if (section) {
+      setDateExpanded("recent", true);
       setDateExpanded(section.id, true);
     }
-  }, [conversationsById, selectedId, setDateExpanded, setGroupExpanded]);
+  }, [conversationsById, pinnedGroupIds, selectedId, setDateExpanded, setGroupExpanded]);
 
   const rows = useMemo<SidebarRow[]>(() => {
     const result: SidebarRow[] = [];
+    const appendConversations = (items: AiChatConversation[], depth: 0 | 1) => {
+      for (const conversation of items) {
+        result.push({ kind: "conversation", id: `conversation:${conversation.id}`, conversation, depth });
+      }
+    };
     if (searchMode) {
       const ungrouped: AiChatConversation[] = [];
       const byGroup = new Map<string, AiChatConversation[]>();
@@ -409,46 +416,50 @@ export function AiChatSidebar({
         values.push(conversation);
         byGroup.set(conversation.groupId, values);
       }
-      result.push(...ungrouped.map((conversation) => ({ kind: "conversation" as const, id: `conversation:${conversation.id}`, conversation, depth: 0 as const })));
+      appendConversations(ungrouped, 0);
       for (const group of sortedGroups) {
         const values = byGroup.get(group.id) ?? [];
         if (!values.length) continue;
         result.push({ kind: "group", id: `search-group:${group.id}`, group, expanded: true, searchContext: true });
-        result.push(...values.map((conversation) => ({ kind: "conversation" as const, id: `conversation:${conversation.id}`, conversation, depth: 1 as const })));
+        appendConversations(values, 1);
       }
       if (!result.length) result.push({ kind: "empty", id: "search-empty", message: backendSearch.isFetching ? "正在搜索会话…" : "没有匹配的会话" });
       return result;
     }
 
-    const ungrouped = orderConversations(
-      conversationBuckets.ungrouped,
-      conversationOrders[ungroupedContainerId],
-    );
-    if (draggedId) result.push({ kind: "ungroupedDrop", id: "ungrouped-drop" });
-    for (const section of groupConversationDates(ungrouped, new Date())) {
-      const expanded = expandedDates[section.id] ?? section.defaultExpanded;
-      result.push({ kind: "section", id: section.id, title: section.label, count: section.sessions.length, showCount: false, expanded, dateSectionId: section.id, toggleable: true, dropGroupId: null });
-      if (expanded) result.push(...section.sessions.map((conversation) => ({ kind: "conversation" as const, id: `conversation:${conversation.id}`, conversation, depth: 0 as const })));
-    }
-    const pinned = conversationBuckets.pinned;
-    if (pinned.length) {
-      const expanded = expandedDates.pinned ?? true;
-      result.push({ kind: "section", id: "section:pinned", title: "置顶", count: pinned.length, showCount: true, expanded, dateSectionId: "pinned", toggleable: true });
-      if (expanded) result.push(...pinned.map((conversation) => ({ kind: "conversation" as const, id: `conversation:${conversation.id}`, conversation, depth: 0 as const })));
-    }
-    result.push({ kind: "groupsHeading", id: "groups-heading" });
-    for (const group of sortedGroups) {
-      const values = orderConversations(
-        conversationBuckets.byGroup.get(group.id) ?? [],
-        conversationOrders[group.id],
-      );
+    const appendSection = (id: string, title: string, defaultExpanded = true, acceptsUngroupedDrop = false) => {
+      const expanded = expandedDates[id] ?? defaultExpanded;
+      result.push({ kind: "section", id, title, expanded, acceptsUngroupedDrop });
+      return expanded;
+    };
+    const appendGroup = (group: AiChatGroup) => {
       const expanded = expandedGroups[group.id] ?? false;
       result.push({ kind: "group", id: `group:${group.id}`, group, expanded, searchContext: false });
-      if (expanded) result.push(...values.map((conversation) => ({ kind: "conversation" as const, id: `conversation:${conversation.id}`, conversation, depth: 1 as const })));
+      if (expanded) {
+        appendConversations(orderConversations(conversationBuckets.byGroup.get(group.id) ?? [], conversationOrders[group.id]), 1);
+      }
+    };
+
+    if (appendSection("pinned", "置顶")) {
+      sortedGroups.filter((group) => pinnedGroupIds.has(group.id)).forEach(appendGroup);
+      appendConversations(conversationBuckets.pinned, 0);
     }
-    if (!conversations.length) result.push({ kind: "empty", id: "conversation-empty", message: "还没有会话" });
+    if (appendSection("projects", "项目")) {
+      sortedGroups.filter((group) => !pinnedGroupIds.has(group.id)).forEach(appendGroup);
+    }
+    const recentExpanded = appendSection("recent", "最近", true, true);
+    if (draggedId) result.push({ kind: "ungroupedDrop", id: "ungrouped-drop" });
+    if (recentExpanded) {
+      const ungrouped = orderConversations(conversationBuckets.ungrouped, conversationOrders[ungroupedContainerId]);
+      for (const section of groupConversationDates(ungrouped, new Date())) {
+        if (appendSection(section.id, section.label, section.defaultExpanded, true)) {
+          appendConversations(section.sessions, 0);
+        }
+      }
+      if (!conversations.length) result.push({ kind: "empty", id: "conversation-empty", message: "还没有会话" });
+    }
     return result;
-  }, [backendSearch.isFetching, conversationBuckets, conversationOrders, conversations.length, draggedId, expandedDates, expandedGroups, searchMode, searchResults, sortedGroups]);
+  }, [backendSearch.isFetching, conversationBuckets, conversationOrders, conversations.length, draggedId, expandedDates, expandedGroups, pinnedGroupIds, searchMode, searchResults, sortedGroups]);
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -683,6 +694,7 @@ export function AiChatSidebar({
     try {
       const created = await onCreateGroup({ name: name.trim(), parentDirectory, existingGroupId: excludedId ?? null });
       if (groupDialog.mode === "create") setGroupColor(created.id, color);
+      setDateExpanded(pinnedGroupIds.has(created.id) ? "pinned" : "projects", true);
       setGroupExpanded(created.id, true);
       onOpenProject(created);
       showSaveSuccessToast(groupDialog.mode === "create" ? "项目已创建" : "项目目录已设置");
@@ -759,6 +771,7 @@ export function AiChatSidebar({
               key={group.id}
               onClick={() => {
                 setSearch("");
+                setDateExpanded(pinnedGroupIds.has(group.id) ? "pinned" : "projects", true);
                 setGroupExpanded(group.id, true);
                 setCollapsed(false);
                 onOpenProject(group);
@@ -843,10 +856,12 @@ export function AiChatSidebar({
                         ref={virtualizer.measureElement}
                         style={{ transform: `translateY(${virtualRow.start}px)` }}
                       >
-                        {row.kind === "groupsHeading" ? (
-                          <div className="ai-chat-groups-heading"><span>项目</span><button ref={newProjectTriggerRef} className="icon-button" type="button" onClick={() => { setDialogError(null); setGroupDialog({ mode: "create" }); }} aria-label="新建项目" title="新建项目"><FolderPlus size={14} /></button></div>
-                        ) : row.kind === "section" ? (
-                          <SectionRow row={row} onToggle={() => setDateExpanded(row.dateSectionId, !row.expanded)} />
+                        {row.kind === "section" ? (
+                          <SectionRow row={row} onToggle={() => setDateExpanded(row.id, !row.expanded)}>
+                            {row.id === "projects" && (
+                              <button ref={newProjectTriggerRef} className="icon-button" type="button" onClick={() => { setDialogError(null); setGroupDialog({ mode: "create" }); }} aria-label="新建项目" title="新建项目"><FolderPlus size={14} /></button>
+                            )}
+                          </SectionRow>
                         ) : row.kind === "group" ? (
                           <GroupRow row={row} color={groupColors[row.group.id] ?? "none"} pinned={Boolean(pinnedGroups[row.group.id])} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={groupMenu(row.group)} onToggle={() => {
                             if (!row.searchContext) setGroupExpanded(row.group.id, !row.expanded);
@@ -923,14 +938,15 @@ export function AiChatSidebar({
   );
 }
 
-function SectionRow({ row, onToggle }: { row: Extract<SidebarRow, { kind: "section" }>; onToggle: () => void }) {
-  const droppable = useDroppable({ id: `container:${row.id}`, data: { kind: "container", groupId: row.dropGroupId }, disabled: row.dropGroupId === undefined });
+function SectionRow({ row, onToggle, children }: { row: Extract<SidebarRow, { kind: "section" }>; onToggle: () => void; children?: ReactNode }) {
+  const droppable = useDroppable({ id: `container:${row.id}`, data: { kind: "container", groupId: null }, disabled: !row.acceptsUngroupedDrop });
   return (
     <div ref={droppable.setNodeRef} className={`ai-chat-section-row${droppable.isOver ? " is-drop-target" : ""}`}>
-      <button type="button" onClick={onToggle} aria-expanded={row.expanded} disabled={!row.toggleable}>
-        <span>{row.title}</span>{row.showCount && <small>{row.count}</small>}
-        {row.toggleable && <ChevronRight className={`ai-chat-expand-icon${row.expanded ? " is-expanded" : ""}`} size={13} aria-hidden="true" />}
+      <button className="ai-chat-section-row__toggle" type="button" onClick={onToggle} aria-expanded={row.expanded}>
+        <span>{row.title}</span>
+        <ChevronRight className={`ai-chat-expand-icon${row.expanded ? " is-expanded" : ""}`} size={13} aria-hidden="true" />
       </button>
+      {children}
       {droppable.isOver && <span className="ai-chat-drop-label">按日期归档</span>}
     </div>
   );

@@ -43,8 +43,17 @@ const appCss = readFileSync(new URL("../../styles/app.css", import.meta.url), "u
 
 describe("文本对话辅助面板布局", () => {
   it("主对话区与侧边聊天区都保留折叠参数工具栏的单行下限", () => {
-    expect(pageSource).toContain('<ResizablePanel defaultSize="62%" minSize="28.25rem">');
-    expect(pageSource).toContain('<ResizablePanel defaultSize="38%" minSize="28.25rem">');
+    expect(pageSource).toContain('const chatPaneMinSize = "28.25rem"');
+    expect(pageSource).toContain('<ResizablePanel defaultSize="62%" minSize={companionSplit ? chatPaneMinSize : 0}');
+    expect(pageSource).toContain('<ResizablePanel defaultSize="38%" minSize={companionSplit ? chatPaneMinSize : 0}');
+  });
+
+  it("双栏最小宽度仅由聊天区域承担，切换全屏保持会话列表的宽度约束", () => {
+    const workspace = pageSource.slice(pageSource.indexOf("function AiChatWorkspace"), pageSource.indexOf("export function AiChatPage"));
+    expect(workspace).toContain('<ResizablePanel minSize={chatPaneMinSize}>');
+    expect(workspace).not.toMatch(/companionView|companionSplit|hasCompanion/);
+    expect(pageSource).toContain('minWidth: companionSplit ? `calc(${chatPaneMinSize} * 2 + 1px)`');
+    expect(appCss).toMatch(/\.ai-chat-main \{[^}]*overflow-x:auto/);
   });
 
   it("限制模型选择器宽度并截断过长模型名称", () => {

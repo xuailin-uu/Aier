@@ -75,6 +75,7 @@
   --cloud-batch-control-gap: var(--cloud-list-inner-gap);
   --ai-chat-search-font-size: var(--text-sm);
   --ai-chat-search-icon-size: var(--space-4);
+  --ai-chat-companion-action-gap: var(--space-1);
   --cloud-search-font-size: var(--feature-sidebar-search-font-size);
   --cloud-search-icon-size: var(--feature-sidebar-search-icon-size);
   --cloud-list-row-height: 36px;
@@ -270,6 +271,8 @@
   --split-pane-item-hover: #eeeeee;
   --split-pane-muted-foreground: #666d76;
   --split-pane-content-background: #ffffff;
+  --ai-chat-divider: #00000014;
+  --ai-chat-divider-emphasis: #d4d4d4;
   --split-pane-button-hover: #e9ebf1;
   --conversation-list-background: var(--split-pane-sidebar-background);
   --conversation-list-item-hover: var(--split-pane-item-hover);
@@ -350,6 +353,7 @@
   --radius-lg: 0.75rem;
   --radius-full: 9999px;
   --feature-list-width: 18rem;
+  --ai-chat-divider-grip-width: 3px;
   --sidebar-width: 15.5rem;
   --sidebar-collapsed-width: 2.8125rem;
   --statusbar-height: 1.75rem;
@@ -474,6 +478,8 @@
   --split-pane-item-hover: #2c2c2c;
   --split-pane-muted-foreground: #a1a7b0;
   --split-pane-content-background: #181818;
+  --ai-chat-divider: #ffffff1a;
+  --ai-chat-divider-emphasis: #525252;
   --split-pane-button-hover: #33363e;
   --conversation-list-background: var(--split-pane-sidebar-background);
   --conversation-list-item-hover: var(--split-pane-item-hover);

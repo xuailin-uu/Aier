@@ -19,6 +19,7 @@ import {
   Languages,
   LoaderCircle,
   MessageSquareText,
+  PanelRightClose,
   PanelRightOpen,
   Paperclip,
   Pause,
@@ -40,6 +41,7 @@ import {
   useCallback,
   useEffectEvent,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -456,6 +458,51 @@ function isCancellationError(error: unknown): boolean {
   return error instanceof AppCommandError && error.detail.code === "ai.cancelled";
 }
 
+const chatPaneMinSize = "28.25rem";
+const chatResizeTarget = { fine: 16, coarse: 24 };
+
+function AiChatDivider({ label, disabled }: { label: string; disabled?: boolean }) {
+  return (
+    <ResizableHandle
+      className="ai-chat-workspace__divider"
+      aria-label={label}
+      disabled={disabled}
+      onPointerDown={(event) => {
+        // 在首次移动前捕获指针，避免拖入浏览器 iframe 时丢失拖动和松开事件。
+        if (event.isPrimary && event.button === 0) event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+    />
+  );
+}
+
+function AiChatWorkspace({ sidebar, children }: {
+  sidebar: ReactNode;
+  children: ReactNode;
+}) {
+  const layoutId = useId();
+  const collapsed = useAiChatSidebarStore((state) => state.collapsed);
+  const sidebarMinSize = collapsed ? "2.75rem" : "14rem";
+  const minWidth = `calc(${sidebarMinSize} + ${chatPaneMinSize} + 1px)`;
+
+  return (
+    <div className="ai-chat-workspace">
+      <ResizablePanelGroup orientation="horizontal" resizeTargetMinimumSize={chatResizeTarget} style={{ minWidth }}>
+        <ResizablePanel
+          id={`${layoutId}-${collapsed ? "rail" : "list"}`}
+          defaultSize={collapsed ? sidebarMinSize : "18rem"}
+          minSize={sidebarMinSize}
+          maxSize={collapsed ? sidebarMinSize : "45%"}
+          groupResizeBehavior="preserve-pixel-size"
+        >
+          {sidebar}
+        </ResizablePanel>
+        <AiChatDivider label="调整会话面板宽度" disabled={collapsed} />
+        <ResizablePanel minSize={chatPaneMinSize}>{children}</ResizablePanel>
+      </ResizablePanelGroup>
+    </div>
+  );
+}
+
 export function AiChatPage() {
   const statusTarget = useStatusBarTargets("/ai/chat")?.left ?? null;
   const queryClient = useQueryClient();
@@ -525,6 +572,27 @@ export function AiChatPage() {
     tabs: companionTabs,
     updateTab: updateCompanionTab,
   } = useAiChatCompanionTabs();
+  const [companionView, setCompanionView] = useState<"closed" | "split" | "expanded">("closed");
+  const companionOpen = companionView !== "closed";
+  const companionSplit = companionView === "split";
+  const companionExpanded = companionView === "expanded";
+  const chatViewportRef = useRef<HTMLElement>(null);
+  const revealPrimaryOnSplit = useRef(false);
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+  const focusSidebarToggle = useRef(false);
+  useLayoutEffect(() => {
+    const viewport = chatViewportRef.current;
+    if (companionSplit && viewport) {
+      viewport.scrollLeft = revealPrimaryOnSplit.current ? 0 : viewport.scrollWidth;
+      revealPrimaryOnSplit.current = false;
+    }
+  }, [companionSplit]);
+  useLayoutEffect(() => {
+    if (focusSidebarToggle.current) {
+      sidebarToggleRef.current?.focus({ preventScroll: true });
+      focusSidebarToggle.current = false;
+    }
+  }, [companionOpen]);
   const [imageGenerationOptions, setImageGenerationOptions] = useState({
     ...defaultImageGenerationOptions,
   });
@@ -555,7 +623,6 @@ export function AiChatPage() {
   const creatingSessionRef = useRef<{ groupId: string | null; finished: Promise<void> } | null>(null);
   const discardedDraftsRef = useRef<Set<string>>(new Set());
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const sidebarCollapsed = useAiChatSidebarStore((state) => state.collapsed);
   const setLastActiveConversationId = useAiChatSidebarStore(
     (state) => state.setLastActiveConversationId,
   );
@@ -1337,13 +1404,20 @@ export function AiChatPage() {
     setNotice(null);
   };
 
+  const showConversationWorkspace = () => {
+    setWorkspaceView("conversation");
+    revealPrimaryOnSplit.current = companionExpanded;
+    setCompanionView((view) => view === "expanded" ? "split" : view);
+    if (chatViewportRef.current) chatViewportRef.current.scrollLeft = 0;
+  };
+
   const openProject = async (project: AiChatGroup, preferred = useAiChatSidebarStore.getState().lastProjectConversations[project.id] ?? null, requireAgent = false) => {
     if (!project.projectDirectory) return;
     const intent = ++projectIntent.current;
     try {
       const entry = await projectEntry.enter(project.id, preferred, true, requireAgent);
       if (!entry || intent !== projectIntent.current) return;
-      setWorkspaceView("conversation");
+      showConversationWorkspace();
       if (entry.resume && (!requireAgent || entry.resume.agentMode)) selectSession(entry.resume, project);
       else await createSession(project.id, requireAgent || agentMode, intent);
     } catch (error) {
@@ -2111,11 +2185,17 @@ export function AiChatPage() {
     setPromptPickerOpen(false);
     if (!openCompanionTab(kind, reuseExisting)) {
       setNotice(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
+      return;
     }
+    setCompanionView((view) => view === "closed" ? "split" : view);
   };
 
   const appendSelectionToComposer = (text: string) => {
     const next = appendReplySelection(input, text);
+    if (companionExpanded) {
+      revealPrimaryOnSplit.current = true;
+      setCompanionView("split");
+    }
     pendingComposerFocusRef.current = "primary";
     setActiveComposerSurface("primary");
     setInput(next);
@@ -2129,6 +2209,7 @@ export function AiChatPage() {
     if (!openCompanionTab(kind, true, content)) {
       throw new Error(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
     }
+    setCompanionView((view) => view === "closed" ? "split" : view);
   };
 
   const replyContextActions = {
@@ -2757,59 +2838,87 @@ export function AiChatPage() {
     );
   };
 
+  const sidebar = (
+    <AiChatSidebar
+      groups={groups}
+      conversations={sessions}
+      models={chatModels}
+      selectedId={selectedId}
+      activeConversationIds={new Set([
+        ...Object.keys(activeTasks),
+        ...(startingConversationId ? [startingConversationId] : []),
+      ])}
+      creatingConversation={creatingSession}
+      hasMoreConversations={conversationHasMore}
+      loadingConversations={loadingConversations}
+      loadingMoreConversations={loadingMoreConversations}
+      onSelect={(conversation) => {
+        showConversationWorkspace();
+        selectSession(conversation);
+      }}
+      onLoadMoreConversations={loadMoreConversations}
+      onCreateConversation={async (groupId) => {
+        showConversationWorkspace();
+        return createSession(groupId);
+      }}
+      onRenameConversation={renameSession}
+      onDeleteConversation={deleteSession}
+      onSetConversationPinned={setPinned}
+      onMoveConversation={moveSession}
+      onOpenProject={(project) => void openProject(project)}
+      onCreateGroup={createGroup}
+      onRenameGroup={renameGroup}
+      onDeleteGroup={deleteGroup}
+      onRefresh={refreshConversations}
+      onOpenCreations={() => setWorkspaceView("creations")}
+      creationsActive={workspaceView === "creations"}
+      onError={reportSidebarError}
+    />
+  );
+
+  const sidebarToggle = (
+    <button
+      aria-expanded={companionOpen}
+      aria-label={companionOpen ? "收起侧边栏" : "展开侧边栏"}
+      className="icon-button ai-chat-companion-action"
+      onClick={() => {
+        focusSidebarToggle.current = true;
+        if (companionOpen) setCompanionView("closed");
+        else if (companionTabs.length) setCompanionView("split");
+        else showCompanionTab("chat", false);
+      }}
+      ref={sidebarToggleRef}
+      title={companionOpen ? "收起侧边栏" : "展开侧边栏"}
+      type="button"
+    >
+      {companionOpen ? <PanelRightClose size={16} aria-hidden="true" /> : <PanelRightOpen size={16} aria-hidden="true" />}
+    </button>
+  );
+
   return (
-    <div className={`ai-chat-workspace${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}>
+    <AiChatWorkspace sidebar={sidebar}>
       {agentMode && activeTask && statusTarget && createPortal(
         <span className="ai-chat-agent-status" role="status" aria-live="polite">
           {activeTask.status === "paused" ? "Agent 已暂停" : activeTask.status === "pausing" ? "Agent 正在暂停，等待当前步骤结束" : activeTask.status === "cancelling" ? "Agent 正在取消" : "Agent 正在运行"}
         </span>, statusTarget,
       )}
-      <AiChatSidebar
-        groups={groups}
-        conversations={sessions}
-        models={chatModels}
-        selectedId={selectedId}
-        activeConversationIds={new Set([
-          ...Object.keys(activeTasks),
-          ...(startingConversationId ? [startingConversationId] : []),
-        ])}
-        creatingConversation={creatingSession}
-        hasMoreConversations={conversationHasMore}
-        loadingConversations={loadingConversations}
-        loadingMoreConversations={loadingMoreConversations}
-        onSelect={(conversation) => {
-          setWorkspaceView("conversation");
-          selectSession(conversation);
-        }}
-        onLoadMoreConversations={loadMoreConversations}
-        onCreateConversation={async (groupId) => {
-          setWorkspaceView("conversation");
-          return createSession(groupId);
-        }}
-        onRenameConversation={renameSession}
-        onDeleteConversation={deleteSession}
-        onSetConversationPinned={setPinned}
-        onMoveConversation={moveSession}
-        onOpenProject={(project) => void openProject(project)}
-        onCreateGroup={createGroup}
-        onRenameGroup={renameGroup}
-        onDeleteGroup={deleteGroup}
-        onRefresh={refreshConversations}
-        onOpenCreations={() => setWorkspaceView("creations")}
-        creationsActive={workspaceView === "creations"}
-        onError={reportSidebarError}
-      />
-      <main className="ai-chat-main">
+      <main className="ai-chat-main" ref={chatViewportRef}>
         {workspaceView === "creations" ? (
           <GeneratedImageHistory
             onOpenConversation={(conversation) => {
-              setWorkspaceView("conversation");
+              showConversationWorkspace();
               selectSession(conversation);
             }}
           />
         ) : (
-        <ResizablePanelGroup className="ai-chat-main__panels" orientation="horizontal">
-          <ResizablePanel defaultSize="62%" minSize="28.25rem">
+        <ResizablePanelGroup
+          className="ai-chat-main__panels"
+          data-view={companionView}
+          style={{ minWidth: companionSplit ? `calc(${chatPaneMinSize} * 2 + 1px)` : undefined }}
+          orientation="horizontal"
+          resizeTargetMinimumSize={chatResizeTarget}
+        >
+          <ResizablePanel defaultSize="62%" minSize={companionSplit ? chatPaneMinSize : 0} hidden={companionExpanded} disabled={!companionSplit}>
             <section className="ai-chat-primary-pane" aria-label="文本对话">
               <header className="ai-chat-main__header">
                 <div>
@@ -2824,27 +2933,10 @@ export function AiChatPage() {
                       aria-pressed={agentMode} disabled={!selected || switchingMode || creatingSession || isGenerating || translating}
                       onClick={() => void switchMode(true)}>Agent</button>
                   </div>
-                  <span className="ai-chat-main__header-divider" aria-hidden="true" />
-                  <button
-                    className="icon-button ai-chat-main__companion-action"
-                    type="button"
-                    aria-label="打开浏览器"
-                    aria-pressed={companionTabs.some((tab) => tab.kind === "browser")}
-                    title="打开浏览器"
-                    onClick={() => showCompanionTab("browser", true)}
-                  >
-                    <Globe2 size={16} aria-hidden="true" />
-                  </button>
-                  <button
-                    className="icon-button ai-chat-main__companion-action"
-                    type="button"
-                    aria-label="打开侧边聊天"
-                    aria-pressed={companionTabs.some((tab) => tab.kind === "chat")}
-                    title="打开侧边聊天"
-                    onClick={() => showCompanionTab("chat", true)}
-                  >
-                    <PanelRightOpen size={16} aria-hidden="true" />
-                  </button>
+                  {!companionOpen && <>
+                    <span className="ai-chat-main__header-divider" aria-hidden="true" />
+                    {sidebarToggle}
+                  </>}
                 </div>
               </header>
         <div className="ai-chat-stage" ref={setConversationStage}>
@@ -3108,14 +3200,14 @@ export function AiChatPage() {
           </ResizablePanel>
           {companionTabs.length > 0 && (
             <>
-              <ResizableHandle
-                className="ai-chat-main__resize-handle"
-                aria-label="调整文本对话与辅助区域宽度"
-                withHandle
-              />
-              <ResizablePanel defaultSize="38%" minSize="28.25rem">
+              {companionSplit && <AiChatDivider label="调整文本对话与辅助区域宽度" />}
+              <ResizablePanel defaultSize="38%" minSize={companionSplit ? chatPaneMinSize : 0} hidden={!companionOpen} disabled={!companionSplit}>
                 <AiChatCompanionPanel
                   {...replyContextActions}
+                  visible={companionOpen}
+                  expanded={companionExpanded}
+                  onToggleExpanded={() => setCompanionView(companionExpanded ? "split" : "expanded")}
+                  sidebarToggle={companionOpen && sidebarToggle}
                   activeTabId={activeCompanionTabId}
                   models={chatModels}
                   tabs={companionTabs}
@@ -3130,6 +3222,10 @@ export function AiChatPage() {
                     setModelMenuSurface(null);
                     setCommandMenuDismissed(true);
                     setPromptPickerOpen(false);
+                    if (companionTabs.length === 1) {
+                      focusSidebarToggle.current = true;
+                      setCompanionView("closed");
+                    }
                     closeCompanionTab(tabId);
                   }}
                   onUpdateTab={updateCompanionTab}
@@ -3140,6 +3236,6 @@ export function AiChatPage() {
         </ResizablePanelGroup>
         )}
       </main>
-    </div>
+    </AiChatWorkspace>
   );
 }
