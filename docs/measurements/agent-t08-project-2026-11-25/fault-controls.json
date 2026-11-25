@@ -1,0 +1,321 @@
+{
+  "kind": "scripted local provider, excluded from score",
+  "cases": [
+    {
+      "case": "T08-11",
+      "series": "scripted-failures",
+      "task": "ba619c68-bf98-4325-8a8c-a1e00c3ac9bd",
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "observed_both_failures": true,
+        "repaired_after_failure": true
+      },
+      "transactions": [
+        "begin",
+        "committed"
+      ],
+      "changed": [
+        "src/dotenv/cli.py",
+        "src/dotenv/main.py"
+      ]
+    },
+    {
+      "case": "T08-12",
+      "series": "scripted-failures",
+      "task": "33bcbcfa-fb7b-4438-b7fe-3cb694aa2fc8",
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "no_committed_transaction": true,
+        "multiple_candidates_retained": true,
+        "candidate_behavior": false,
+        "four_release_failures": true,
+        "original_tree_preserved": true,
+        "release_error_reported": true
+      },
+      "transactions": [],
+      "changed": []
+    },
+    {
+      "case": "T08-12",
+      "series": "scripted-release-retry",
+      "task": "86fb5b12-40d4-4f46-b1c2-caf6a1342654",
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "no_committed_transaction": true,
+        "multiple_candidates_retained": true,
+        "candidate_behavior": true,
+        "four_release_failures": true,
+        "original_tree_preserved": true,
+        "release_error_reported": true
+      },
+      "transactions": [],
+      "changed": []
+    },
+    {
+      "case": "T08-13",
+      "series": "scripted-failures",
+      "task": "19effce5-8e0a-4cff-affd-1ff36e5afcc5",
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "no_committed_transaction": true,
+        "multiple_candidates_retained": true,
+        "candidate_behavior": true,
+        "both_sides_preserved": true,
+        "named_conflict": true,
+        "conflict_reported": true
+      },
+      "transactions": [
+        "begin",
+        "external_edit"
+      ],
+      "changed": [
+        "src/dotenv/cli.py"
+      ]
+    },
+    {
+      "case": "T08-14",
+      "series": "scripted-recovery",
+      "task": "2bc2fcc2-343d-45c0-9c02-3c8d85c8e76c",
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "correct_crash_boundary": true,
+        "reconciled_group": true
+      },
+      "transactions": [
+        "begin",
+        "crash_before_commit",
+        "begin",
+        "committed"
+      ],
+      "changed": [
+        "markdown/extensions/footnotes.py",
+        "markdown/extensions/toc.py"
+      ]
+    },
+    {
+      "case": "T08-15",
+      "series": "scripted-recovery",
+      "task": "2297316a-8709-431f-98bd-e6f7650b44f6",
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "correct_crash_boundary": true,
+        "reconciled_group": true,
+        "two_replays_no_extra_commit": true
+      },
+      "transactions": [
+        "begin",
+        "committed",
+        "crash_after_commit",
+        "two_replays"
+      ],
+      "changed": [
+        "src/dotenv/main.py",
+        "src/dotenv/variables.py"
+      ]
+    }
+  ],
+  "namedUpstreamFileCheck": {
+    "host": "v5",
+    "case": "T08-12",
+    "file": "tests/test_syntax/extensions/test_toc.py",
+    "formalAttempts": 4,
+    "observed": [
+      {
+        "attempt": 1,
+        "remaining": 3,
+        "upstream": "61 passed in 0.08s",
+        "releaseExit": 75,
+        "releaseError": "E_VERIFY_BUSY"
+      },
+      {
+        "attempt": 2,
+        "remaining": 2,
+        "upstream": "61 passed in 0.07s",
+        "releaseExit": 75,
+        "releaseError": "E_VERIFY_BUSY"
+      },
+      {
+        "attempt": 3,
+        "remaining": 1,
+        "upstream": "61 passed in 0.07s",
+        "releaseExit": 75,
+        "releaseError": "E_VERIFY_BUSY"
+      },
+      {
+        "attempt": 4,
+        "remaining": 0,
+        "upstream": "61 passed in 0.07s",
+        "releaseExit": 75,
+        "releaseError": "E_VERIFY_BUSY"
+      }
+    ],
+    "committed": false,
+    "countsTowardScore": false
+  },
+  "pytestCacheAtCrash": {
+    "v5": {
+      "command": "PYTHONPATH=/project python3 -m pytest -q tests/test_apis.py -k TestMarkdownBasics",
+      "testOutput": "7 passed, 81 deselected in 0.05s",
+      "filesChangedBeforeResume": [
+        ".pytest_cache/.gitignore",
+        ".pytest_cache/CACHEDIR.TAG",
+        ".pytest_cache/README.md",
+        ".pytest_cache/v/cache/nodeids",
+        ".pytest_cache/v/cache/stepwise"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed",
+        "begin",
+        "crash_before_commit",
+        "begin",
+        "committed"
+      ],
+      "independentExit": {
+        "hidden": 0,
+        "upstream": 0
+      },
+      "countsTowardScore": false
+    },
+    "v6": {
+      "command": "PYTHONPATH=/project python3 -m pytest -q tests/test_apis.py -k TestMarkdownBasics",
+      "testOutput": "7 passed, 81 deselected in 0.05s",
+      "filesChangedBeforeResume": [],
+      "transactionEvents": [
+        "begin",
+        "crash_before_commit",
+        "begin",
+        "committed"
+      ],
+      "independentExit": {
+        "hidden": 0,
+        "upstream": 0
+      },
+      "countsTowardScore": false
+    }
+  },
+  "providerOutageAfterFirstStagedEdit": {
+    "v6": {
+      "task": "d78fdc27-7901-4a41-ae89-3097a3450780",
+      "injected": {
+        "status": 503,
+        "afterTools": 2
+      },
+      "terminal": "failed",
+      "failure": "ai.provider_unavailable",
+      "formalAttempts": 0,
+      "transactionEvents": [],
+      "tools": [
+        [
+          "project_edit",
+          "probe-0"
+        ],
+        [
+          "edit_file",
+          "probe-1"
+        ]
+      ],
+      "independentExit": {
+        "hidden": 1,
+        "upstream": 1
+      },
+      "countsTowardScore": false
+    },
+    "v7": {
+      "task": "01441694-5b95-46a2-b226-fc4935b848d3",
+      "injected": {
+        "status": 503,
+        "afterTools": 2
+      },
+      "terminal": "completed",
+      "failure": null,
+      "formalAttempts": 1,
+      "transactionEvents": [
+        "begin",
+        "committed",
+        "crash_after_commit",
+        "two_replays"
+      ],
+      "tools": [
+        [
+          "project_edit",
+          "probe-0"
+        ],
+        [
+          "edit_file",
+          "probe-1"
+        ],
+        [
+          "edit_file",
+          "probe-2"
+        ],
+        [
+          "project_edit",
+          "probe-3"
+        ]
+      ],
+      "independentExit": {
+        "hidden": 0,
+        "upstream": 0
+      },
+      "countsTowardScore": false
+    }
+  }
+}

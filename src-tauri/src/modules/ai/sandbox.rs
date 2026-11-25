@@ -52,6 +52,8 @@ pub(super) struct Snapshot {
 
 #[derive(Serialize, Deserialize, Default)]
 struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    staging: Option<bool>,
     result: Value,
     #[serde(default)]
     layout: Option<Layout>,
@@ -67,6 +69,7 @@ struct Record {
 
 #[derive(Default)]
 pub(super) struct Sandbox {
+    staging: bool,
     loaded: bool,
     files: Files,
     baseline: Tree,
@@ -85,6 +88,10 @@ pub(super) struct Scope<'a> {
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Primitive {
+    BeginEdit,
+    VerifyEdit {
+        command: String,
+    },
     Run {
         command: Invocation,
     },
@@ -114,6 +121,26 @@ pub(super) enum Invocation {
     },
 }
 
+impl Invocation {
+    fn names_file(&self, path: &str) -> bool {
+        let matches = |name: &str| match self {
+            Self::Script {
+                file_path, args, ..
+            } => file_path == name || args.iter().any(|arg| arg == name),
+            Self::Shell(command) => {
+                let boundary = |c: char| c.is_whitespace() || "'\";|&()=<>".contains(c);
+                command.match_indices(name).any(|(i, _)| {
+                    let left = command[..i].strip_suffix("./").unwrap_or(&command[..i]);
+                    let right = &command[i + name.len()..];
+                    left.chars().next_back().is_none_or(boundary)
+                        && (right.starts_with("::") || right.chars().next().is_none_or(boundary))
+                })
+            }
+        };
+        matches(path) || path.strip_prefix("/project/").is_some_and(matches)
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Interpreter {
@@ -131,6 +158,7 @@ pub(super) fn native(name: &str) -> bool {
             | "edit_file"
             | "execute"
             | "run_script"
+            | "project_edit"
     )
 }
 fn invalid() -> AppErrorDto {
@@ -260,6 +288,9 @@ fn receipt(files: &Files) -> AppResult<Value> {
 
 impl Sandbox {
     fn apply(&mut self, record: &Record) {
+        if let Some(staging) = record.staging {
+            self.staging = staging;
+        }
         for (path, data) in &record.delta {
             if let Some(data) = data {
                 self.files.insert(path.clone(), data.clone());
@@ -413,8 +444,15 @@ impl Sandbox {
                 },
                 "run_script"
             ) | (Primitive::Upload { .. }, "write_file" | "edit_file")
+                | (
+                    Primitive::BeginEdit | Primitive::VerifyEdit { .. },
+                    "project_edit"
+                )
         );
-        if !native(tool) || (!writable && mutation) {
+        if !native(tool)
+            || (!writable && mutation)
+            || (tool == "project_edit" && scope.project.is_none())
+        {
             return Err(invalid());
         }
         self.initialize(scope).await?;
@@ -549,7 +587,43 @@ impl Sandbox {
             let record: Record = serde_json::from_value(intent).map_err(|_| invalid())?;
             let token = scope.cancellation.child_token();
             let _guard = token.clone().drop_guard();
-            Self::check_readback(scope, &record, WritebackBudget::new(token)).await?;
+            let budget = WritebackBudget::new(token);
+            if let Err(error) = Self::check_readback(scope, &record, budget.clone()).await {
+                // A staged, validated batch can survive a crash before NTFS commit.
+                // Reconcile the entire original baseline before publishing its saved bytes.
+                if error.code != "ai.task_writeback_conflict"
+                    || record.staging != Some(false)
+                    || record.effects.is_empty()
+                {
+                    return Err(error);
+                }
+                let before = record
+                    .effects
+                    .iter()
+                    .map(|c| (c.path.clone(), c.before.clone()))
+                    .collect();
+                Self::check_entries(scope, before, budget.clone()).await?;
+                let mut changes = record.effects.clone();
+                for change in &mut changes {
+                    if let Some(Entry::File(hash)) = &change.after {
+                        let data = record
+                            .delta
+                            .get(&change.path)
+                            .and_then(Option::as_ref)
+                            .or_else(|| self.files.get(&change.path))
+                            .ok_or_else(invalid)?;
+                        change.bytes = decode(data)?;
+                        if digest(&change.bytes) != *hash {
+                            return Err(invalid());
+                        }
+                    }
+                }
+                let project = scope.project.ok_or_else(invalid)?;
+                project
+                    .commit(scope.slots.clone(), changes, budget.clone())
+                    .await?;
+                Self::check_readback(scope, &record, budget).await?;
+            }
             scope
                 .store
                 .finish_operation(
@@ -654,6 +728,22 @@ impl Sandbox {
         let _guard = token.clone().drop_guard();
         #[cfg(windows)]
         let mut writeback_budget = None;
+        if matches!(op, Primitive::BeginEdit) {
+            record.staging = Some(true);
+            record.result = json!({"receipt":{"status":"staging","exitCode":0,"error":null}});
+            return Ok(record);
+        }
+        let explicit_verify = matches!(op, Primitive::VerifyEdit { .. });
+        let op = if let Primitive::VerifyEdit { command } = op {
+            if !self.staging {
+                return Err(invalid());
+            }
+            Primitive::Run {
+                command: Invocation::Shell(command),
+            }
+        } else {
+            op
+        };
         let next = match op {
             Primitive::Upload { path, data } => {
                 if self.catalog.contains_key(&path) {
@@ -671,7 +761,7 @@ impl Sandbox {
                 record.result = json!({"error":null});
                 // An upload commits exactly this path and missing ancestors. Older
                 // task journals can also contain unrelated, still-staged changes.
-                if root != "work" {
+                if root != "work" && !self.staging {
                     let after = project_tree(&next, &self.layout)?;
                     for (name, entry) in after {
                         if name == path
@@ -692,7 +782,38 @@ impl Sandbox {
                 next
             }
             Primitive::Run { command } => {
-                let verifying = project_tree(&self.files, &self.layout)? != self.baseline;
+                let verifying = explicit_verify
+                    || (!self.staging && project_tree(&self.files, &self.layout)? != self.baseline);
+                if (self.staging || verifying) && self.partial {
+                    // Hydrate only named, catalogued inputs into the same bounded
+                    // task snapshot. The shell still sees read-only candidates.
+                    let files: Vec<_> = self
+                        .catalog
+                        .keys()
+                        .filter(|path| command.names_file(path))
+                        .cloned()
+                        .collect();
+                    for path in files {
+                        if self
+                            .catalog
+                            .get(&path)
+                            .is_some_and(|entry| entry.bytes > 256 * 1024)
+                        {
+                            return Err(AppErrorDto::new(
+                                "ai.task_file_too_large",
+                                format!("验证所需文件超过任务读取上限：{path}"),
+                            ));
+                        }
+                        self.materialize(scope, &path).await?;
+                        if self.catalog.contains_key(&path) {
+                            return Err(AppErrorDto::new(
+                                "ai.task_writeback_conflict",
+                                format!("验证所需文件已变更或不可读取：{path}"),
+                            ));
+                        }
+                    }
+                }
+                let mut attempt = None;
                 if verifying {
                     if !task_shell::writeback_qualified() {
                         return Err(AppErrorDto::new(
@@ -705,20 +826,26 @@ impl Sandbox {
                         .store
                         .begin_operation(&count_id, "sandbox.verify", &json!({}))
                         .await?;
-                    if scope.store.operation_count("sandbox.verify").await? > 4 {
-                        return Err(AppErrorDto::new(
-                            "ai.task_writeback_attempt_limit",
-                            "已用完四次项目验证机会",
-                        ));
-                    }
+                    attempt = Some(scope.store.operation_count("sandbox.verify").await?);
                     scope
                         .store
                         .finish_operation(&count_id, "null", false)
                         .await?;
                 }
-                let run = self.run(scope, command, verifying, true).await?;
+                let run = self
+                    .run(scope, command, verifying || self.staging, true)
+                    .await?;
                 record.result = run.response(self.partial, self.listing_truncated);
-                let logs = json!({"partial":self.partial,"listingTruncated":self.listing_truncated,"catalogFiles":self.catalog.len(),"sandboxMoves":run.moves,"stdout":run.stdout,"stderr":run.stderr,"exitCode":run.exit_code,"error":run.error,"artifacts":[]});
+                let mut logs = json!({"partial":self.partial,"listingTruncated":self.listing_truncated,"catalogFiles":self.catalog.len(),"sandboxMoves":run.moves,"stdout":run.stdout,"stderr":run.stderr,"exitCode":run.exit_code,"error":run.error,"artifacts":[]});
+                if let Some(n) = attempt {
+                    logs["verificationAttempt"] = json!(n);
+                    logs["remainingAttempts"] = json!(4 - n);
+                    record.result["output"] = json!(format!(
+                        "{}\n[Project verification {n}/4; {} remaining]",
+                        record.result["output"].as_str().unwrap_or_default(),
+                        4 - n
+                    ));
+                }
                 if run.error.is_some() || run.exit_code != Some(0) {
                     record.result["receipt"] = logs;
                     return Ok(record);
@@ -726,7 +853,19 @@ impl Sandbox {
                 execution_receipt = Some(logs);
                 validate(&run.files)?;
                 let after = project_tree(&run.files, &run.layout)?;
-                record.effects = task_writeback::differences(&self.baseline, &after, &run.moves);
+                if self.staging && !run.operations.is_empty() {
+                    return Err(AppErrorDto::new(
+                        "ai.task_verification_read_only",
+                        "候选编辑期间不支持清单操作",
+                    ));
+                }
+                if explicit_verify {
+                    record.staging = Some(false);
+                }
+                if !self.staging || explicit_verify {
+                    record.effects =
+                        task_writeback::differences(&self.baseline, &after, &run.moves);
+                }
                 if record
                     .effects
                     .iter()
@@ -993,7 +1132,6 @@ impl Sandbox {
         record: &Record,
         budget: WritebackBudget,
     ) -> AppResult<()> {
-        let project = scope.project.ok_or_else(invalid)?.clone();
         let mut expected: BTreeMap<_, _> = record
             .published
             .iter()
@@ -1005,6 +1143,16 @@ impl Sandbox {
                 .iter()
                 .map(|c| (c.path.clone(), c.after.clone())),
         );
+        Self::check_entries(scope, expected, budget).await
+    }
+
+    #[cfg(windows)]
+    async fn check_entries(
+        scope: &Scope<'_>,
+        expected: BTreeMap<String, Option<Entry>>,
+        budget: WritebackBudget,
+    ) -> AppResult<()> {
+        let project = scope.project.ok_or_else(invalid)?.clone();
         let mut names = BTreeSet::new();
         let aliases: BTreeSet<_> = expected
             .keys()
@@ -1026,7 +1174,7 @@ impl Sandbox {
                 {
                     return Err(AppErrorDto::new(
                         "ai.task_writeback_conflict",
-                        "目录内容与已提交的操作回执不一致",
+                        format!("项目目标与操作清单不一致：{path}"),
                     ));
                 }
             }

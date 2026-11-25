@@ -73,6 +73,35 @@ test("project creation passes the host writeback receipt to the next model call"
   assert.ok(reply.content.includes("Verified project writeback: " + JSON.stringify(receipt.operations)), reply.content);
 });
 
+for (const [state, persistent] of [["staging", false], ["staging", true], ["written_and_verified", false]]) {
+  test(`temporary provider failure after ${state} retries only the model request (persistent=${persistent})`, async t => {
+    const path = "/project/result.txt";
+    const call = state === "staging"
+      ? { id: "begin-changes", name: "project_edit", args: { action: "begin" } }
+      : { id: "create-result", name: "write_file", args: { file_path: path, content: "ready" } };
+    const receipt = { status: state, operations: [{ operation: "create", path }], exitCode: 0 };
+    const server = await provider((_request, n) => {
+      if (n === 1) return sse("chatCompletions", { calls: [call] });
+      if (n === 2 || persistent) return { status: 503, data: JSON.stringify({ error: { message: "unavailable" } }) };
+      return sse("chatCompletions", { text: "done" });
+    });
+    t.after(() => server.close());
+    const project = { context: "Current project at /project", timezone: null, tempDirectory: tmpdir(), writable: true };
+    let hostChanges = 0;
+    const { frames } = await runSidecar(config(server.url, { project }), { frame(event, { write }) {
+      if (event.type !== "sandboxRequest") return;
+      const reading = event.arguments.operation === "download";
+      if (!reading) hostChanges++;
+      const result = reading ? { error: "file_not_found" } : { error: null, receipt };
+      write({ sandboxResult: { id: event.id, output: JSON.stringify(result), isError: false } });
+    } });
+    assert.equal(frames.at(-1).type, persistent ? "error" : "done");
+    assert.equal(server.requests.length, 3);
+    assert.deepEqual(server.requests[1].body.messages, server.requests[2].body.messages);
+    assert.equal(hostChanges, 1);
+  });
+}
+
 test("read-only scope advertises only the four native readers plus time and TODOs", async t => {
   const server=await provider(()=>sse("chatCompletions",{text:"ok"}));
   t.after(()=>server.close());

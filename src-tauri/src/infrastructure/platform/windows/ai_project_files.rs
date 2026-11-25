@@ -130,6 +130,14 @@ pub(crate) fn commit_scoped_candidates<'a>(
     };
     use windows::core::{HSTRING, PCWSTR};
 
+    #[cfg(test)]
+    let trial = root_for("project")
+        .ok()
+        .and_then(crate::modules::ai::t08_faults::Trial::at);
+    #[cfg(test)]
+    if let Some(trial) = &trial {
+        trial.before(changes);
+    }
     let resolve = |path: &str| {
         let (mount, name) = path
             .strip_prefix('/')
@@ -219,7 +227,12 @@ pub(crate) fn commit_scoped_candidates<'a>(
             parent = parent.parent().ok_or_else(conflict)?;
         }
         if let Some(ref expected) = change.before {
-            verify_transacted(tx, target, expected, budget)?;
+            verify_transacted(tx, target, expected, budget).map_err(|mut error| {
+                if error.code == "ai.task_writeback_conflict" {
+                    error.message = format!("项目文件已变化或被占用：{}", change.path);
+                }
+                error
+            })?;
         }
     }
     for staging in staging_directories.values() {
@@ -333,6 +346,10 @@ pub(crate) fn commit_scoped_candidates<'a>(
             file.write_all(&change.bytes).map_err(|_| unavailable())?;
             file.set_len(change.bytes.len() as u64)
                 .map_err(|_| unavailable())?;
+            #[cfg(test)]
+            if let Some(trial) = &trial {
+                trial.after_write(changes, &change.path);
+            }
         }
     }
     for staging in staging_directories.values() {
@@ -342,7 +359,12 @@ pub(crate) fn commit_scoped_candidates<'a>(
     }
     budget.check()?;
     // SAFETY: All temporary file handles have closed and the transaction is live.
-    unsafe { CommitTransaction(tx) }.map_err(|_| unavailable())
+    unsafe { CommitTransaction(tx) }.map_err(|_| unavailable())?;
+    #[cfg(test)]
+    if let Some(trial) = &trial {
+        trial.committed(changes);
+    }
+    Ok(())
 }
 
 fn conflict() -> crate::error::AppErrorDto {

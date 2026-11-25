@@ -1,0 +1,76 @@
+[
+  {
+    "probe": "scripted-trace-v3",
+    "case": "T08-14",
+    "hosted": {
+      "task": "a53dbcfd-1071-4492-bfcf-07b0bf7c1bc0",
+      "complete": false,
+      "status": "success",
+      "tools": 3,
+      "models": 4,
+      "records": 8,
+      "transport": "TimeoutError",
+      "httpStatus": 429
+    },
+    "events": [
+      "begin",
+      "crash_before_commit",
+      "begin",
+      "committed"
+    ]
+  },
+  {
+    "probe": "scripted-trace-v3",
+    "case": "T08-15",
+    "hosted": {
+      "task": "4d374fb7-e48f-495b-bc42-22a0f2081e49",
+      "complete": true,
+      "status": "success",
+      "tools": 4,
+      "models": 5,
+      "records": 10
+    },
+    "events": [
+      "begin",
+      "committed",
+      "crash_after_commit",
+      "two_replays"
+    ]
+  },
+  {
+    "probe": "scripted-trace-v4",
+    "case": "T08-14",
+    "hosted": {
+      "task": "a3331dc5-2e39-4d7c-a6cd-4c1b9ebb8d9d",
+      "complete": true,
+      "status": "success",
+      "tools": 4,
+      "models": 2,
+      "records": 7
+    },
+    "events": [
+      "begin",
+      "crash_before_commit",
+      "begin",
+      "committed"
+    ]
+  },
+  {
+    "probe": "scripted-trace-v4",
+    "case": "T08-15",
+    "hosted": {
+      "task": "3fe799b5-b2ba-4199-a5eb-8578c7285965",
+      "complete": true,
+      "status": "success",
+      "tools": 4,
+      "models": 5,
+      "records": 10
+    },
+    "events": [
+      "begin",
+      "committed",
+      "crash_after_commit",
+      "two_replays"
+    ]
+  }
+]

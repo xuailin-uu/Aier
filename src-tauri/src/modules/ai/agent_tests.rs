@@ -40,6 +40,24 @@ async fn model_fixture(
     AiModel,
     AiModel,
 ) {
+    project_model_fixture(base_url, api_key, model_name, format, protector, 16384, 512).await
+}
+
+async fn project_model_fixture(
+    base_url: &str,
+    api_key: &str,
+    model_name: &str,
+    format: AiApiFormat,
+    protector: Arc<dyn crate::infrastructure::protection::DataProtector>,
+    context_window: u32,
+    max_tokens: u32,
+) -> (
+    tempfile::TempDir,
+    AiChatService,
+    Arc<AiService>,
+    AiModel,
+    AiModel,
+) {
     let directory = tempfile::tempdir().expect("temporary directory");
     let persistence =
         Persistence::for_test(&directory.path().join("agent.sqlite"), protector).await;
@@ -49,9 +67,9 @@ async fn model_fixture(
         .await
         .expect("provider");
     let mut config = AiModelConfig {
-        context_window: Some(16384),
+        context_window: Some(context_window),
         generation: GenerationDefaults {
-            max_tokens: Some(512),
+            max_tokens: Some(max_tokens),
             temperature: Some(0.2),
             ..GenerationDefaults::default()
         },
@@ -1951,6 +1969,7 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
     let options = RunOptions {
         directories: None,
         trace_order: None,
+        recover_tool_traces: false,
         model: model.id,
         group: None,
         plugins: vec![],

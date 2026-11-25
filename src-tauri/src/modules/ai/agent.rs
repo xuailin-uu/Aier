@@ -456,6 +456,22 @@ where
         }
     };
     let mut sandbox = super::sandbox::Sandbox::default();
+    #[cfg(all(test, windows))]
+    if let (Some(project), Some(store)) = (&project, journal)
+        && let Some(trial) = super::t08_faults::Trial::at(project.directory())
+    {
+        trial
+            .seed(
+                &mut sandbox,
+                &super::sandbox::Scope {
+                    project: Some(project),
+                    store,
+                    slots: blocking_slots.clone(),
+                    cancellation,
+                },
+            )
+            .await?;
+    }
     let mut active_tool: Option<(String, String, Option<String>)> = None;
     let mut backend_requests = 0;
     let child = &mut worker.child;
@@ -695,6 +711,23 @@ where
                     let (output, is_error) = match async {
                         if let Some((_, _, Some(path))) = &active_tool {
                             sandbox.materialize(&scope, path).await?;
+                        }
+                        #[cfg(all(test, windows))]
+                        if let Some(project) = &project
+                            && let Some(trial) = super::t08_faults::Trial::at(project.directory())
+                            && trial.replay_postcommit(&name, &arguments)
+                        {
+                            let initial = sandbox
+                                .call(&scope, &name, &call_id, arguments.clone())
+                                .await?;
+                            for _ in 0..2 {
+                                let repeated = sandbox
+                                    .call(&scope, &name, &call_id, arguments.clone())
+                                    .await?;
+                                assert_eq!(initial, repeated);
+                            }
+                            trial.replayed(&call_id);
+                            return Ok(initial);
                         }
                         sandbox.call(&scope, &name, &call_id, arguments).await
                     }

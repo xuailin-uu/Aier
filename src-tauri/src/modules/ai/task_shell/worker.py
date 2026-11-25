@@ -134,8 +134,14 @@ def command(request):
                 network.extend(["--ro-bind", bundle, bundle, "--setenv", "SSL_CERT_FILE", bundle])
                 break
     drives = []
-    for letter, source in drive_mounts().items():
-        drives.extend(["--ro-bind", source, "/mnt/" + letter])
+    if "acceptancePython" in request:
+        # Only the test build sets this private frame field. The grader and its
+        # hidden examples live outside both the project and the dependency mount.
+        import sysconfig
+        drives.extend(["--ro-bind", request["acceptancePython"], sysconfig.get_path("purelib")])
+    else:
+        for letter, source in drive_mounts().items():
+            drives.extend(["--ro-bind", source, "/mnt/" + letter])
     node = []
     if Path("/run/tools-desktop-node").is_file():
         node = ["--ro-bind", "/run/tools-desktop-node", "/usr/local/bin/node",
@@ -146,6 +152,7 @@ def command(request):
             "--setenv", "HOME", "/work", "--setenv", "LC_ALL", "C.UTF-8",
             "--setenv", "XDG_CACHE_HOME", "/tmp/cache",
             "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
+            "--setenv", "PYTEST_ADDOPTS", "-o cache_dir=/tmp/cache/pytest",
             "--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",
             "--ro-bind-try", "/usr/lib64", "/usr/lib64", "--symlink", "usr/lib", "/lib",
             "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin",

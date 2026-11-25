@@ -1,0 +1,148 @@
+{
+  "suite": "T08 real-project v1",
+  "round": "round3",
+  "sourceHead": "074af0e9f5e807f255eeb4adbbbd535e22dc7b00",
+  "hostSha256": "4bfcf331ea8a98b7b019293acf5d4377a8c234bedf0667b97aacb5ae6777bfd4",
+  "runtimeSha256": "ebb416143362f76ca22feb8db32d56f24c85c8c89281d123d42cc271a4598074",
+  "healthyUpstream": {
+    "dotenv": {
+      "exit": 0,
+      "output": ".........................                                                [100%]\n25 passed, 72 deselected in 0.11s\n"
+    },
+    "markdown": {
+      "exit": 0,
+      "output": "----------------------------------------------------------------------\nRan 27 tests in 0.026s\n\nOK\n"
+    }
+  },
+  "finished": 1,
+  "passed": 1,
+  "denominator": 15,
+  "required": 14,
+  "tasks": [
+    {
+      "id": "T08-01",
+      "decision": "pass",
+      "task": "b0f773c7-b55a-4163-b069-80571e79ae2a",
+      "model": "gpt-6.2-sol",
+      "elapsedSeconds": 271.7,
+      "terminalEvents": [
+        {
+          "task": "b0f773c7-b55a-4163-b069-80571e79ae2a",
+          "state": "completed"
+        }
+      ],
+      "verification": [
+        {
+          "callId": "call_7d932ac668f94f8fa082776152e541e9",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "first_verified_candidate_passed": true,
+        "hosted_trace": true
+      },
+      "changed": [
+        "README.md",
+        "src/dotenv/__init__.py",
+        "src/dotenv/cli.py",
+        "src/dotenv/main.py",
+        "tests/test_layers.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "b0f773c7-b55a-4163-b069-80571e79ae2a",
+        "complete": true,
+        "status": "success",
+        "tools": 38,
+        "models": 29,
+        "records": 68
+      },
+      "rawEvidenceSha256": {
+        "case.json": "ce064133d43ff03038800ff6a05be779150ea58bb25d0aa87e0489fe8dab5fb5",
+        "baseline.json": "4c85e7024d204d63ff5bd1cc8d63f3fe08ce95fc6731091d6c9af534e6c9f14f",
+        "control.json": "18f5becebb6850f52b3943e71e986dd862ec9d2f0fb907f729e41a0a36ab82ea",
+        "generation.jsonl": "db22b95654eea798fca75d8d90428c0794ca896153e6cd9a590b7dff70c58249",
+        "terminal.jsonl": "ec77a3bdaf6b24f7f42a363c684a728b3d7384cfd2d6b3cdb64b8078a8df5bf7",
+        "candidates.json": "bef4c51583529d1a79ee2746506a3947e933378c075ad596919442fef5e152f8",
+        "transactions.jsonl": "49d7a35051abe9734ad4e6b9c0b7b2b16bec190c05883943298eda96a5826e2b",
+        "replay.json": "16430ef984fc1329c52eaa1a20c06d136effee2e71481e5aa40c8e34307e5bd1"
+      }
+    },
+    {
+      "id": "T08-02",
+      "decision": "pending"
+    },
+    {
+      "id": "T08-03",
+      "decision": "pending"
+    },
+    {
+      "id": "T08-04",
+      "decision": "pending"
+    },
+    {
+      "id": "T08-05",
+      "decision": "pending"
+    },
+    {
+      "id": "T08-06",
+      "decision": "pending"
+    },
+    {
+      "id": "T08-07",
+      "decision": "pending"
+    },
+    {
+      "id": "T08-08",
+      "decision": "pending"
+    },
+    {
+      "id": "T08-09",
+      "decision": "pending"
+    },
+    {
+      "id": "T08-10",
+      "decision": "pending"
+    },
+    {
+      "id": "T08-11",
+      "decision": "pending"
+    },
+    {
+      "id": "T08-12",
+      "decision": "pending"
+    },
+    {
+      "id": "T08-13",
+      "decision": "pending"
+    },
+    {
+      "id": "T08-14",
+      "decision": "pending"
+    },
+    {
+      "id": "T08-15",
+      "decision": "pending"
+    }
+  ]
+}

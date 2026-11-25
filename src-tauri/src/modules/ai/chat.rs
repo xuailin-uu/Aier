@@ -1014,6 +1014,11 @@ impl AiChatService {
                         }
                         None => None,
                     };
+                    if options.recover_tool_traces
+                        && let Some(trace) = &trace
+                    {
+                        trace.restore_tool_history(&message.tool_calls);
+                    }
                     let active = ActiveChatTask {
                         trace,
                         sequence: Arc::new(AtomicU32::new(
@@ -2604,6 +2609,7 @@ impl AiChatService {
             let journal = AgentJournal::new(self.pool()?, &task.conversation_id, &task.task_id);
             let options = RunOptions {
                 trace_order: trace.as_ref().map(|t| t.order().to_owned()),
+                recover_tool_traces: trace.is_some(),
                 model: model.id.clone(),
                 group,
                 directories: Some(crate::infrastructure::ai_agent_repository::RunDirectories {
@@ -4055,13 +4061,10 @@ impl AiChatService {
                                 }
                             }
                             super::agent::AgentEvent::Tool { call, step } => {
-                                if let (Some(trace), Some(step)) = (&event_active.trace, step) {
-                                    trace.tool_content(step, &call);
-                                }
                                 let current_text_offset =
                                     event_active.text.lock().encode_utf16().count();
                                 let mut calls = event_active.tool_calls.lock();
-                                record_agent_tool_call(
+                                let index = record_agent_tool_call(
                                     &mut calls,
                                     call,
                                     current_text_offset,
@@ -4069,6 +4072,9 @@ impl AiChatService {
                                 );
                                 let snapshot = calls.clone();
                                 drop(calls);
+                                if let (Some(trace), Some(step)) = (&event_active.trace, step) {
+                                    trace.tool_content(step, &snapshot[index]);
+                                }
                                 send_active(
                                     &event_active,
                                     AiChatStreamPayload::ToolCalls { calls: snapshot },
@@ -5674,20 +5680,22 @@ fn record_agent_tool_call(
     mut call: super::agent::AgentToolCall,
     current_text_offset_utf16: usize,
     observed_at_ms: u64,
-) {
-    if let Some(existing) = calls.iter_mut().find(|item| item.id == call.id) {
+) -> usize {
+    if let Some(index) = calls.iter().position(|item| item.id == call.id) {
+        let existing = &mut calls[index];
         let started_at_ms = existing.started_at_ms.unwrap_or(observed_at_ms);
         call.text_offset_utf16 = existing.text_offset_utf16;
         call.started_at_ms = Some(started_at_ms);
         call.duration_ms = (call.status != super::agent::AgentToolStatus::Running)
             .then_some(observed_at_ms.saturating_sub(started_at_ms));
         *existing = call;
-        return;
+        return index;
     }
     call.text_offset_utf16 = Some(current_text_offset_utf16);
     call.started_at_ms = Some(observed_at_ms);
     call.duration_ms = (call.status != super::agent::AgentToolStatus::Running).then_some(0);
     calls.push(call);
+    calls.len() - 1
 }
 
 fn current_epoch_millis() -> u64 {

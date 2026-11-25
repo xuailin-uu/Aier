@@ -85,6 +85,7 @@ const knownToolNames: Readonly<Record<string, string>> = {
   current_datetime: "日期时间查询",
   ls: "列出文件", read_file: "读取文件", write_file: "写入文件", edit_file: "编辑文件",
   glob: "匹配文件路径", grep: "搜索文件内容", execute: "沙盒执行", run_script: "运行脚本",
+  project_edit: "整组编辑与验证",
   mcp__task_bash: "任务命令",
   mcp__task_writeback: "验证与写回",
 };

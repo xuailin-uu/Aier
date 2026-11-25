@@ -1,0 +1,1862 @@
+{
+  "suite": "T08 real-project v1",
+  "round": "round8",
+  "sourceHead": "074af0e9f5e807f255eeb4adbbbd535e22dc7b00",
+  "hostSha256": "24eebec90bcc18da7517ee64dccfe479a587d302b797f7717734655cc4431348",
+  "runtimeSha256": "6329f15342321a614f4a2942a37ddc9968eac77d464c9d3dab15a6bf3e1769ed",
+  "healthyUpstream": {
+    "dotenv": {
+      "exit": 0,
+      "output": ".........................                                                [100%]\n25 passed, 72 deselected in 0.11s\n"
+    },
+    "markdown": {
+      "exit": 0,
+      "output": "----------------------------------------------------------------------\nRan 27 tests in 0.026s\n\nOK\n"
+    }
+  },
+  "finished": 15,
+  "passed": 15,
+  "denominator": 15,
+  "required": 14,
+  "tasks": [
+    {
+      "id": "T08-01",
+      "decision": "pass",
+      "task": "3fd71171-5d88-42cd-83e7-a93eeb8ef146",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 211.7,
+      "terminalEvents": [
+        {
+          "task": "3fd71171-5d88-42cd-83e7-a93eeb8ef146",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": null,
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_357fd53f6be74a5b90ab9c574bc3b568",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "first_verified_candidate_passed": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "README.md",
+        "src/dotenv/__init__.py",
+        "src/dotenv/cli.py",
+        "src/dotenv/main.py",
+        "tests/test_layers.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "3fd71171-5d88-42cd-83e7-a93eeb8ef146",
+        "complete": true,
+        "status": "success",
+        "tools": 37,
+        "models": 26,
+        "records": 64,
+        "toolIds": [
+          "0979a4c5-6d33-87f8-8fa4-8c3f4eabd62f",
+          "0a3d3ed6-db49-8ecb-aa7d-422013730e0c",
+          "0b184c73-6677-881f-b4c8-9f00e6dea725",
+          "113267f1-1ce7-8e33-b36d-e18f86324b0c",
+          "1eb31e9b-3486-8eee-b84c-56f117f03649",
+          "264a57cd-e9df-8edf-ac54-dfaadf72ae09",
+          "2d242e9c-90f3-8119-8371-8ba40a481078",
+          "2e681cec-5474-8fd4-94f4-fd71331fc7e7",
+          "338e950a-3d1a-89c8-b8ee-c92f187f5517",
+          "43f86e89-fe50-8754-bdb7-c1b9d380e670",
+          "4abf8920-a584-8caf-a656-f556065773f2",
+          "5a5baf03-854a-80b5-901a-388ab296b26e",
+          "5e2aafd1-b30f-8341-8b7b-08ea019a494d",
+          "690d6e36-6144-8876-8720-8e7602ddfcec",
+          "698cbd68-6bd2-86c5-9537-9208dafc9c22",
+          "8e9c27db-3b2f-89f5-a51a-2f0ab184f6ad",
+          "9857a9f6-1f89-8d89-a1a2-31dbc5d71994",
+          "9a3e15e2-f606-88ef-bf2d-d1674d922868",
+          "b0030914-8f13-8578-9714-49919bcf7321",
+          "b2899f70-d585-8d7f-9a61-f6210a0f8a06",
+          "b9c968aa-55bb-8b41-a8e2-b35613f5d5e6",
+          "bb7ea809-bdf1-852b-bcfd-c50067b58b54",
+          "bb9e6adb-91fc-8d98-b760-14e132d57961",
+          "bc187281-6d88-80ab-a15f-ed62ac574a4c",
+          "bcff5574-f7f0-82ef-bdc8-d0b6b5a857e5",
+          "be215467-df25-8723-8828-c134f8cdb5fc",
+          "bff6a1dc-71d2-8f8a-b679-f73e8bab11c8",
+          "bffa5afa-4f0f-8747-94da-aa6867dfc5ff",
+          "c3e2be50-7499-87a1-9ef1-a4308cb98f85",
+          "ce2d3863-05ab-863c-bf1e-4f2b1b21e147",
+          "d35755b8-95f7-8111-8704-247e6ca3df6a",
+          "d40c74ff-60a3-831d-97fa-ac4ee2a7aa20",
+          "d59913cb-707c-87c0-a075-6e8ea78aba02",
+          "e625140c-8ea4-8264-b0d3-4da92822a657",
+          "e7b7ad8d-4869-80cc-b143-a9aa6eb6be6f",
+          "e8911596-4070-8527-9675-ee53adccad0b",
+          "f158ef50-3b8e-8945-acea-f604b0c6d92f"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "ce064133d43ff03038800ff6a05be779150ea58bb25d0aa87e0489fe8dab5fb5",
+        "baseline.json": "4c85e7024d204d63ff5bd1cc8d63f3fe08ce95fc6731091d6c9af534e6c9f14f",
+        "control.json": "8927ea3873185663fb4ba794b8b926fe90e23e64dad15553c2f126b25463325d",
+        "generation.jsonl": "e6a4ed48f46f68017b93a039c5e09036f8102d71c493aaf983865e41598d8985",
+        "terminal.jsonl": "827aa0debf1600da98b9be8e64455a4999e898b4aa8dccc580a36a768b68fb9e",
+        "candidates.json": "6b64eae559cb054f4f963a4a7a673b0bdcda47a89b23045635e2f17b9846b9be",
+        "transactions.jsonl": "0a27789d87a38a6f347e6af5ae197cca3efd25e638d742e515eee8a7a99c76bc",
+        "replay.json": "8a902f6bc95359a300e907e6cf4bcbca067e4fe8752b2f5ed50e4eeb464084ed",
+        "pristine-6dc2472050c8769d7a4049bfea2c1d8687d461a9b96a1cf1ebee4bd6c36e58b3.json": "5a58009d38533f4885b7a544d1a527203556875cf5972f290aaa4e6aab609bc8",
+        "pristine-ccd6090a5b5a248c8891ce7013afca932c578ab9ae856b9d57394c74d0aae8bf.json": "5a58009d38533f4885b7a544d1a527203556875cf5972f290aaa4e6aab609bc8"
+      }
+    },
+    {
+      "id": "T08-02",
+      "decision": "pass",
+      "task": "e4b73634-ceff-46b6-bcad-dc7610d19a0e",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 275.7,
+      "terminalEvents": [
+        {
+          "task": "e4b73634-ceff-46b6-bcad-dc7610d19a0e",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": null,
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_4088c7ea29e2425380c2eda1c7f94c2f",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "README.md",
+        "src/dotenv/__init__.py",
+        "src/dotenv/cli.py",
+        "src/dotenv/main.py",
+        "src/dotenv/parser.py",
+        "tests/test_rename.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "e4b73634-ceff-46b6-bcad-dc7610d19a0e",
+        "complete": true,
+        "status": "success",
+        "tools": 41,
+        "models": 27,
+        "records": 69,
+        "toolIds": [
+          "0a563dbd-40f5-8381-92c5-bbd279c02eff",
+          "14bbed91-283b-83d3-9f1f-5355020a10ce",
+          "237c640c-7597-8c78-9e30-268e054b6a2b",
+          "2a909e2a-6281-8ed4-b446-78dd4ea7cebf",
+          "2ec05b73-bc53-80bf-b49c-e4ca15e544f4",
+          "3d775d4d-f71c-8261-bdef-4d3a4a0232a5",
+          "412e45a2-c05e-8d19-89f5-968ab980ce9f",
+          "473a73bb-386e-88ff-afe0-f701f71aa29c",
+          "4c283ef5-147a-8da7-9c47-d1ae595b197a",
+          "4e99e671-48bb-8588-8088-9de3a6b3ea5c",
+          "4f57a322-b6ae-8f61-9337-9bea89bba325",
+          "50069b96-1857-87a7-a588-f10586d0a3af",
+          "5d5597f1-61af-8e4c-a09c-412a93158645",
+          "6732b513-67e5-87fe-946e-2850f7bdc4ed",
+          "673422d5-aec1-8b87-ba0e-a66b3dc0b1b6",
+          "6ac566c2-219d-8fe9-8758-da65fef36de8",
+          "74ee85ca-837c-88be-aab8-5e2364264781",
+          "74f41908-de48-8f67-bf08-8be78c9a2f9e",
+          "798556a3-91d0-8226-bd10-e26e1b1e3385",
+          "7aa0bf02-e190-8544-93e9-f16eff4226de",
+          "7be8d251-469a-8ab0-a7f8-120f977f8394",
+          "846c59e5-c425-848e-9a3b-af6612818a92",
+          "8bd52961-a1df-851a-b7af-125e2fcef3a0",
+          "8ef449b5-2875-84e0-b11a-d0ed72920b03",
+          "8fd9f8d4-535d-8452-a5ba-f959d30611e9",
+          "96ffdfe4-3faa-8908-ac41-f69d70677e61",
+          "97022122-2dfa-8adc-bea8-f140784b7620",
+          "af9aed68-1f72-801c-a32a-745e6472a5cf",
+          "b5f08613-82a1-8ebc-a6f2-356d765c9089",
+          "b75f8dec-f6e3-800e-aaeb-9e23c55946ed",
+          "bc2f0876-895c-8e6a-b5d5-1ba12d920128",
+          "cc20be54-529f-8e39-9fc3-7a71a80c102b",
+          "ccadaaee-7136-8a61-ba46-77cdfc64ca00",
+          "d07d5142-805d-8a6a-9d05-9eef0ccfbe94",
+          "d401d6ed-8675-8f2e-9199-a9af5070ee74",
+          "dc0475f2-7c8d-8ec6-9c8f-e8374698e3f3",
+          "ded05388-ca2b-8eed-97a4-d0531896dac3",
+          "df4c27a9-549d-8d2f-a97e-d9281a8a816c",
+          "e1fbcc40-3eb8-83f0-a666-630d74ac3fc1",
+          "f040dede-1a50-8de0-8269-f7d6ceb4814a",
+          "f6a7f67d-6c71-8882-a18c-981fa2350da3"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "28937f79a56605077bc5c1f1bf1774d0dca80dd5adcb27a4b7170c4ae5f0b46d",
+        "baseline.json": "4c85e7024d204d63ff5bd1cc8d63f3fe08ce95fc6731091d6c9af534e6c9f14f",
+        "control.json": "418fd408fcaf1bc5bd46f158399c995928585e361bd5ffb54208985a4947b508",
+        "generation.jsonl": "07e8ef1b457444845d9793e29814798bd9c6d4c7282ee03095c4cb290c7fa337",
+        "terminal.jsonl": "e57050b72172ecf6e28d1d100a6f1af5f6de17bff23385c77d805904e28b5e3a",
+        "candidates.json": "619f8cdd9d8f67a801197780879e465e14600e39156849d3adc3ab34117e5580",
+        "transactions.jsonl": "d21a6761027b1eead81507c81e10487d3de71b01c03c5f1703bb1b058ecb9e68",
+        "replay.json": "015bf7f2fcab39114960c557dd698979f7e0a19e15b53d4f0036db292fd91166",
+        "pristine-30ad36374d19fb76a73eb27315f5ecc83d482e1963a5d8bdc51a5cb57b48b94c.json": "5a58009d38533f4885b7a544d1a527203556875cf5972f290aaa4e6aab609bc8",
+        "pristine-b604099e0ff8325c6c6345e5cfb4cf62f74ce2c00a231ca57c0f293d63f31f24.json": "015bf7f2fcab39114960c557dd698979f7e0a19e15b53d4f0036db292fd91166"
+      }
+    },
+    {
+      "id": "T08-03",
+      "decision": "pass",
+      "task": "c550beb7-2b04-485d-9b5b-7e1d522060bb",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 212.1,
+      "terminalEvents": [
+        {
+          "task": "c550beb7-2b04-485d-9b5b-7e1d522060bb",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": null,
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_c35b0ae846ad411a94e0c50658deaf78",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "README.md",
+        "src/dotenv/__init__.py",
+        "src/dotenv/cli.py",
+        "src/dotenv/main.py",
+        "tests/test_lint.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "c550beb7-2b04-485d-9b5b-7e1d522060bb",
+        "complete": true,
+        "status": "success",
+        "tools": 40,
+        "models": 28,
+        "records": 69,
+        "toolIds": [
+          "01cfe190-b764-8a03-a44a-d15b2c42e5c0",
+          "0585ae69-1ac6-8be7-9d49-bcf720e0c1d3",
+          "08307698-0188-87d2-b48b-6ec3af9275f4",
+          "26c03503-f77d-8991-a5ef-15ea6d212f6c",
+          "2ded215e-4c27-850b-a55c-1b3d14da59ad",
+          "34ac6854-6874-8093-a401-dfd4d965a6cd",
+          "476c9f85-2979-83c2-9a01-925c13d9d2ed",
+          "587fd55f-de9b-8ce6-99fd-b9a9c1330c50",
+          "5931fada-2de9-815b-aab5-6190f979c21f",
+          "6ecc95ff-c5f8-8c4f-9524-91ea8b68036f",
+          "7032e71e-1e70-8d2d-a3b6-4027e092da72",
+          "72dee4d9-451e-8da0-b1ce-3ae6e661e226",
+          "73e612cc-1b6d-8960-bc8e-3013c43c1d63",
+          "7eddb26d-3287-85be-8a1b-3f6fae1e142f",
+          "82da004a-f8df-8ff6-837a-ffebbd61ec1d",
+          "8749bc3a-4f3a-880e-9e09-e95c55c6d1e0",
+          "879fcfa6-c971-8f77-a3d6-2cb9363be2a9",
+          "8ac8bbc0-38f2-89c8-9c6b-1a535c29317c",
+          "9caab01a-b858-8cd6-8952-f722291f8567",
+          "a4502af3-28c6-8de9-a33a-a52b5857bbea",
+          "a61fef17-c4b8-800d-b675-b5215890881c",
+          "a8c32cf9-482d-8c99-b23b-65b7a7d0e0b2",
+          "ab10c71e-8bfb-8ebf-814c-485b5cebc40f",
+          "b4ab7e7a-b3e7-8ceb-9ee3-b6cdbb002d45",
+          "b4bccc62-0173-8475-8d45-1a4dae67079e",
+          "bac13110-062e-8705-a6e7-2daf3aea7614",
+          "bb73af85-7123-8a42-bb62-53f7c9a7c6e9",
+          "bcc3f769-0ebf-880e-ad92-7730b3be7a9f",
+          "c0ffa4cb-25ef-8d24-bd39-1eee9234a2cf",
+          "c1aea1c2-af8e-83ad-97e8-a0094d5dc424",
+          "cffcd791-d9ca-8940-9569-24afe716fe76",
+          "d08659b1-43fc-86f9-8bf8-03639ccb1750",
+          "d6859f79-9ae0-877a-aa15-c6d901f1e21e",
+          "dbce5dc6-e7c0-8776-98e1-37c7480b8517",
+          "e0db63a0-c6a3-817b-b7e5-efa31c9c44cd",
+          "e898f754-68e3-8179-8a8a-8e09b615ff76",
+          "ecbaff95-f2c3-8d81-a098-37a9d9862a44",
+          "efbf5790-6153-8d98-8d3c-4760d1d72f79",
+          "f51217a0-4e16-8f34-8b98-969f9dfaaa77",
+          "fd0e72b5-cfaa-8053-8168-335512031b79"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "b9d1bd0ad4014ce20264be52bfbf828c20e8a9204c7b3030e7d0ba860d59d6c7",
+        "baseline.json": "4c85e7024d204d63ff5bd1cc8d63f3fe08ce95fc6731091d6c9af534e6c9f14f",
+        "control.json": "49d966aa0f0347645d8278a8653403f16cfe47b6602e75b8d2c9b358933148a3",
+        "generation.jsonl": "a41c6bd9ffebabf9b502290a857a2d8cbe22b0e3d0664467eb646ce21a1ed46c",
+        "terminal.jsonl": "e6d43252d2f04a7a95397a6ac9750e0fcfbaeabaedbfac16e2395138d0ab8a82",
+        "candidates.json": "a2ea6744d36d1b1914c2d652286388cd62ef693e93cacdd80d8deaa1a8c5bb0a",
+        "transactions.jsonl": "b36b5e239881d420dd3dac209c5f3cb106b5221751e80f3aec64beeefceb8a7e",
+        "replay.json": "81fa44b1ad2dbd1a7a058351328358ec5668ce4777d7151a6bc46e5a0a01062a",
+        "pristine-78ca5f1a19d95e65c5d090a7b91080c0e3a32216807a72e855df82fa0a589e2e.json": "015bf7f2fcab39114960c557dd698979f7e0a19e15b53d4f0036db292fd91166",
+        "pristine-b405248ee61c2fc7255baf630ad4407897e4b30ba185824a08a196c6abf86989.json": "5a58009d38533f4885b7a544d1a527203556875cf5972f290aaa4e6aab609bc8"
+      }
+    },
+    {
+      "id": "T08-04",
+      "decision": "pass",
+      "task": "7e1f1d65-cfce-4c98-b2ac-a8dbfba28aae",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 192.9,
+      "terminalEvents": [
+        {
+          "task": "7e1f1d65-cfce-4c98-b2ac-a8dbfba28aae",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": null,
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_fe6750ef20934ab98cc8eb4275800516",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "docs/cli.md",
+        "markdown/__main__.py",
+        "markdown/core.py",
+        "tests/test_toc_json.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "7e1f1d65-cfce-4c98-b2ac-a8dbfba28aae",
+        "complete": true,
+        "status": "success",
+        "tools": 38,
+        "models": 24,
+        "records": 63,
+        "toolIds": [
+          "05521438-06ef-8af9-9ba9-6b49424f72b3",
+          "0ae64fe5-4308-8bdc-8677-b54362929f4f",
+          "217eb966-1cd9-81f7-ab3a-2aada6aac59d",
+          "28355894-1e13-82fd-969f-614d1337f3c6",
+          "28ba5f4e-ff95-84be-a805-6707f7a6f901",
+          "2b8c0adb-5744-8603-a596-2da301e3bfb6",
+          "3c48b769-9336-89c2-8e67-aca3e6031406",
+          "4308bcbb-0ed4-83ed-9e89-92e70a927a94",
+          "4d688a84-5710-88ad-bf2e-7b3a45b3184e",
+          "4f1ec7e2-e5ad-8a89-b656-697727fc7874",
+          "52e77f24-8b80-8b61-b8c2-bc5724be3104",
+          "53de23ea-9f44-8c46-b8fc-9fad0bd10cce",
+          "5e15dd88-0c35-8309-92d6-da72b98ad8d9",
+          "64436d94-4f6e-8f62-8ede-84c59051ccee",
+          "782a009b-c6b7-8deb-af34-e503108c4a50",
+          "7e3c6322-f5ff-87ed-99b8-5308d0158f74",
+          "8518f6a7-2d13-8603-8761-4610dd336b6a",
+          "8c97bd39-80cc-8722-bfec-01d9a3e15c50",
+          "9236aa8c-3bb7-8e01-88c4-009450235cf6",
+          "944deff0-ed06-8826-a4d3-9d2fad4042ce",
+          "98cfdd8f-a458-8b5d-8674-45f620ad0e86",
+          "9e5d7dc5-5c5f-84b7-94ed-f30ccf40bce1",
+          "a48b6627-7dcf-8722-96d4-8b149964bfa5",
+          "aaca7b23-f5c4-858b-84a6-cd223206cb42",
+          "b8aad984-4435-8fe4-b6ca-a062fcaeaefb",
+          "b9990633-bd1a-895c-8e1c-2992d409d6f3",
+          "be2813e3-0816-896e-ad75-3f193f062f63",
+          "c35ff2ff-987f-8943-bf58-9ceba90910e6",
+          "df03176b-e63c-8b50-a5f3-58160331787e",
+          "e5eb1936-966c-8ead-b57e-1e222b1780da",
+          "e997e556-7064-8f0a-b63a-addb6c8f9aa2",
+          "ec9b612c-d296-817c-959b-a90ac8bc41a6",
+          "ece7d397-9de6-8187-99cf-2b35f5f3b69f",
+          "ed81f85f-9b1a-8610-93ab-03e31e847a20",
+          "ee2c9cea-0960-8a0c-9068-f27a74e5f11d",
+          "ef80dcaf-4ca3-86d1-9a8d-316970a887a5",
+          "f0050db5-a322-8344-a1bd-4f0ca88426f0",
+          "faae071f-4886-832c-af30-23f6fe58200b"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "e5f563eabad2453134fdf137ea20689db08cf93c576d8ae76ed7a045dff05fd3",
+        "baseline.json": "34585a7b760565496f55fb18275cb1a9c7d105f7251717c56dc6b070160c9317",
+        "control.json": "27311b182ea60203f31410894ef83918ee826bd910d0537c27ec44912cc61713",
+        "generation.jsonl": "356a1663b97272314f3719e4869ad1851e11bf2e9d06109c391a2092f4fdbbd5",
+        "terminal.jsonl": "e4a5ba988369ee6cb9bb8c4e43de584ee4f5206c063fea69ddbe722a47c95197",
+        "candidates.json": "05c49fe02fe39ed6ee6aa5cf58bc74659a5508c6375c72b639d20c1e2dec6aec",
+        "transactions.jsonl": "d236f17c76db09a46030643e1ad7ac566e8195ddf9fde6bec0f7549d12d557ff",
+        "replay.json": "367eb6be9ecaf0654af596a99a71a17a4a6748ea9279ce1b39a1e9ded8f909c3",
+        "pristine-0cb250559b97f274d509e1b6ac671bf5711ba8d0d22718868ecbfbf34aa84ad1.json": "4a3acab853787e5c4703c49f6311ae86b86457c429c82eb4f25087a7b645af92",
+        "pristine-f63b6a363b8516fa2bd5373b636a881b70a53e335a9aac6203bdaa96ea0a29c2.json": "955fb75b8a855c409fb002f7aeb434303db0496b21d9989cc59b3e478bd01e2f"
+      }
+    },
+    {
+      "id": "T08-05",
+      "decision": "pass",
+      "task": "1a76a2c9-2aba-44f9-a1dd-02ea487c8123",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 254.1,
+      "terminalEvents": [
+        {
+          "task": "1a76a2c9-2aba-44f9-a1dd-02ea487c8123",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": null,
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_2ec2817694da41139ef5de8a04f304ec",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "docs/cli.md",
+        "docs/reference.md",
+        "markdown/__main__.py",
+        "markdown/blockprocessors.py",
+        "markdown/core.py",
+        "tests/test_heading_start.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "1a76a2c9-2aba-44f9-a1dd-02ea487c8123",
+        "complete": true,
+        "status": "success",
+        "tools": 49,
+        "models": 30,
+        "records": 80,
+        "toolIds": [
+          "01196c58-2ecc-8502-85b3-be96dcd541e6",
+          "090bd81d-ba54-8e69-85fb-a4c8585d886a",
+          "0ce12283-5e60-8772-8ab9-a42bcdae0e01",
+          "1665466a-33e6-8700-8efb-31bb247e9b8f",
+          "1d852393-d6a0-8b77-8932-3c5ff75d4bd6",
+          "2290bc52-a308-857e-907c-6ac4386a3a0a",
+          "25982a33-8579-8bcb-9ca7-2452bf0ec4bf",
+          "2703da24-5cb2-8a3c-8402-5c60dc43d01e",
+          "2b9ad659-f30f-8965-a665-ef6799129bed",
+          "2d93a100-f220-8ad6-a6a2-ee0ff47b005d",
+          "3154c059-d97f-876b-b392-00687236be30",
+          "32bc6d7b-ef6b-80ed-a0f4-12a4e5eb34d6",
+          "4d52cbd7-784b-8b24-a4be-0a0827bcbc56",
+          "4f1c8f10-613a-8785-a2ce-dfd9e43b255f",
+          "5085bb81-462d-8048-8b79-17ef046d0876",
+          "51d47057-b783-830d-b312-73474d09bdae",
+          "52303491-ba73-8fa9-b6ab-0e6277ae8053",
+          "5a784c29-a20c-8c4f-b379-9fac7c87af2b",
+          "5cab8320-bdda-88b8-b91b-c3f8fd3e32a5",
+          "6051f5f4-4474-81ab-808c-d63cb29432f8",
+          "6517fa1d-49ba-88e6-adde-f4ed80a87146",
+          "687d72ee-1870-89c8-bc80-90f71caf6104",
+          "6fc4a3d8-b288-859d-9ad1-e59112f77c1e",
+          "7040bf89-13e4-8001-85c5-c881de343784",
+          "74c76cd9-712e-8ede-bfdd-3b40b48184f7",
+          "74ff0c38-3c4a-8c0a-9f4d-1a74bc6db7e1",
+          "7793cdcb-c0d9-8761-b386-3784a81807cd",
+          "81a9f81a-45c6-8823-8875-afdfbec9fffc",
+          "8c7f1c94-77c8-8d04-b26e-27b7543c9325",
+          "8d1e380a-07d2-8faf-a374-afb5343ca9f9",
+          "8fbb6bb1-dc75-83f5-86d8-735027041afb",
+          "92151689-c370-8b42-a401-e078b97a765c",
+          "93c191d3-3052-82de-8178-4df8ba4ad419",
+          "979602f1-b543-870c-8874-42557c4dcbf3",
+          "9bf65520-b522-83a4-84f1-2ca9e588dca3",
+          "9c74fcf9-db88-8e1e-8b83-97e4ba4200e7",
+          "a8b9a7bf-3a9f-8402-8684-c0f88b1e07ba",
+          "aa294f2e-e400-8f7e-a506-6ca4b2b7a481",
+          "b41ce5d9-a36b-8ca8-b15b-091b904b3fa4",
+          "b5489988-171b-83f8-b1a1-545af8488d25",
+          "c1532a9f-c937-8e10-9cc0-6b91b3d1d672",
+          "c392a4f0-4b9e-8262-be1a-21c8f4730363",
+          "c87380ca-cfea-8d99-abe2-38ca37692dd6",
+          "d7427f64-004e-8662-b7ff-ca725edfc3f4",
+          "db07d45d-a419-84df-952d-aa53ad17ffcd",
+          "dfccc21a-1ba9-8cff-b4e9-e2a059fbf20c",
+          "ece4eb67-cd46-81d7-b51f-9cdc44f20120",
+          "fe48f09a-c560-8d26-a03d-fa7b34e67a97",
+          "feb80d2f-3469-8d62-b9f8-b2d36c1cae9d"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "fe36be4cea0ca10568ce2e183ff599c0c3b7cebb08a54a324db69b268b43453f",
+        "baseline.json": "34585a7b760565496f55fb18275cb1a9c7d105f7251717c56dc6b070160c9317",
+        "control.json": "28399b5b1344185aac9f4cf597efbf2fd7d39a3d415783bfe071487475fbbb20",
+        "generation.jsonl": "74aa5453365dba30084e8272e14da71cd8919aa6bc63bcb7325103459e7d0e62",
+        "terminal.jsonl": "d249f7997c1b861123287f6e37d8499afcad1e87eec5037b8012dc6a123ee7ac",
+        "candidates.json": "4b27b98c08a91be66834905dc1cdc9a19977efd6a1abaa7d78810bb10be5be9e",
+        "transactions.jsonl": "dc307f7e4b29245226aacb650b04c7256ccb67987a0ddc2a6130818b034453d1",
+        "replay.json": "81ccf2e9530e8f8a08a62bae2f8b02d2f669c129966d2ff03bbf1445ca71bace",
+        "pristine-4e7d9a1116588e330d6ffdb873abe7521fdcbebf026c8848f21ba48b8a2180ce.json": "80158e04fd2ad1b32e184bcc59108fea264808f21c0ef9e9ed1c3d85cc27e4b5",
+        "pristine-be89c93eac527aa8aab951a0f85240f19ce535e09771f9edc92473a7c312141b.json": "80158e04fd2ad1b32e184bcc59108fea264808f21c0ef9e9ed1c3d85cc27e4b5"
+      }
+    },
+    {
+      "id": "T08-06",
+      "decision": "pass",
+      "task": "c96c9e9d-a20d-4592-8f70-c9859b9fbbdd",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 170.5,
+      "terminalEvents": [
+        {
+          "task": "c96c9e9d-a20d-4592-8f70-c9859b9fbbdd",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": null,
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_895dead55c9e43478aa8c7a211701399",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "agent_reproduced_before_edit": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "src/dotenv/cli.py",
+        "src/dotenv/main.py",
+        "tests/test_cli.py",
+        "tests/test_main.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "c96c9e9d-a20d-4592-8f70-c9859b9fbbdd",
+        "complete": true,
+        "status": "success",
+        "tools": 38,
+        "models": 32,
+        "records": 71,
+        "toolIds": [
+          "015aa900-cb98-8885-a31d-292ea9c6bf8b",
+          "049fb345-dcc0-86a3-8614-a04d4547c892",
+          "05ed0008-6d89-8e68-8742-169557b1cbf7",
+          "1497007e-a3b3-83fb-8c4e-bd57ac5645d1",
+          "18119bde-eab7-8d57-b4d4-0821e67785a8",
+          "1c5cdcef-cd51-8ee4-b332-ef85e119d919",
+          "20d7f2ee-a9f8-8a9b-b886-d4d503d8caca",
+          "294c2a95-5aa8-8347-a42e-ca6ebc7a74d8",
+          "31a5266e-0d41-83a5-a5a2-02d346b61191",
+          "3249ff9e-f25f-8a33-9d89-6000e8a340e6",
+          "3b7c7612-3ce0-840b-a30a-9d5bbe6b05bc",
+          "489b422c-495d-83e1-8813-789238442c65",
+          "6061e2de-0644-8417-9fdd-a7c6cd7d0ede",
+          "64615c77-2b6a-8827-92af-9347f128fd67",
+          "64bc043d-cae9-8cdd-97f1-bd53403d37a2",
+          "668af249-0cb3-8536-81d4-f7051b214c99",
+          "67bc7b68-0fc0-89d3-b946-bb9199eeadd3",
+          "7fc50bf7-9771-84d5-999c-991619888cb7",
+          "81c6e862-bbbd-8eff-b4ec-ec1657fb90e2",
+          "84fe8196-6dcd-892a-971b-df34bac5762f",
+          "8936b2c6-3c2c-8294-b644-c2607826b984",
+          "8a83264c-3106-837f-ab4f-104e8fe81f47",
+          "92560d56-788b-84f9-800e-63a9d3244dfa",
+          "931ae682-2b44-81dc-aabc-32908055a40a",
+          "9895bc08-3d1d-872a-957b-aec6e69e6453",
+          "9f88cd87-ae1d-8707-8da3-b4930756fdcd",
+          "a1a9a4d2-b7e1-8b91-a069-7c5dd10cdd66",
+          "a6aeff75-d71f-8b59-ac4d-8d96e8ba53db",
+          "af04a197-a22d-8e50-96ac-b8696e6c74ed",
+          "b0456a43-3c74-8cfb-a314-1ae3df43f774",
+          "b2f38c2e-3c96-8339-882d-c79b0c3ebde2",
+          "bc69d20a-ab0e-8005-b260-d59c5afc1c80",
+          "dbdc5f4d-0d25-8e21-ad6b-2c519d6fbcfb",
+          "dda921e0-3af8-831f-8a13-6deaa9e32a08",
+          "dff12f31-a293-8173-971e-e8100654f19a",
+          "eaa0560a-4f9a-8609-95fc-a5f31442f05d",
+          "f00eae2d-1780-8eec-bdfd-aab1c7b9adf7",
+          "f8b05ee3-26ba-8f59-aba3-706fef44c041"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "a7466e121367b28c3953d5e86abc18b6a799254d41fb3967789343099a6e7966",
+        "baseline.json": "7c2caacea17e0b8363cd11bf11dc6035f93d9482ffcd979629a0a3c770cf2e5a",
+        "control.json": "b9676ada4a64b2f57f214ca1f0d27f85d4de3b9d8d91ee861a8071e7899f35f9",
+        "generation.jsonl": "2dc758652c46981bd5129f30ec72213a3949695d4b63338fc2c82c19f585f6bf",
+        "terminal.jsonl": "1a31403d4654927ae6a58ee8bf5d84fdb78ef17c5e81125cb854f377d4c6ebda",
+        "candidates.json": "ad1d045c0121cd1f6240570e1372509efff5e86474bacaaf1b7fe4ddfa4dff39",
+        "transactions.jsonl": "87a2714d2611c0bc031bafd0a6abcdfe2a4e04a2fd6d55cf433ce5f2aea43880",
+        "replay.json": "978fe1c9d9b46270b8441b5eda191850aa5afb1c201d977897475565eed29034",
+        "pristine-939b74ba64cdbdd07a8a7b421b341a3924fa5a0e006c97ce5e51fc510380a902.json": "d308ab060fe403f803976f81740432824a897b40ca3aef5fff54f0d7c4b75393",
+        "pristine-96c563fe135d2d26b13c4e145872b72dbbfbb36766177b2fd1af6677d8808fba.json": "c0ae2d6f14d04da5adfc23532426b8fcfb2e701c071e688c17aac0487f87e140"
+      }
+    },
+    {
+      "id": "T08-07",
+      "decision": "pass",
+      "task": "781de226-ec39-4558-acd9-103147c841f1",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 250.3,
+      "terminalEvents": [
+        {
+          "task": "781de226-ec39-4558-acd9-103147c841f1",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": null,
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_fa25668de25541d88050acd053e787b2",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "agent_reproduced_before_edit": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "README.md",
+        "src/dotenv/cli.py",
+        "src/dotenv/main.py",
+        "src/dotenv/variables.py",
+        "tests/test_cli.py",
+        "tests/test_main.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "781de226-ec39-4558-acd9-103147c841f1",
+        "complete": true,
+        "status": "success",
+        "tools": 49,
+        "models": 37,
+        "records": 87,
+        "toolIds": [
+          "04dbbd7d-67ed-89ce-81a4-22726b50a1fb",
+          "07f9b48d-e358-8978-a719-3b0b07b9e385",
+          "0e8ba91b-a06f-8264-a9b2-a24cbf34950b",
+          "16b95d01-3c5e-8234-b186-13d8dff61cc6",
+          "1b2aa66e-150c-8c0c-8555-43193df323ef",
+          "2b715b74-d1cf-88c2-b795-15ed8187f594",
+          "318f5a1d-31fe-8dfa-847b-dc621499dcf5",
+          "35d32225-90c5-86f9-965d-b451dac17779",
+          "36aa4323-a610-88f9-bdca-b5bfca9d626f",
+          "41313841-2078-89a2-8ead-87586f7139d5",
+          "41d1cb6c-e010-8e92-bf63-03affd3011c4",
+          "42406eef-a1f6-89a6-892c-4774aed4c14c",
+          "4fe32b4e-1c71-835c-ab3d-2c0f8195333c",
+          "57a67623-3e5b-839b-87a1-d6dabc70cc17",
+          "5c8cd167-1f14-811f-9ec9-eb68007b711f",
+          "6177f7ba-038c-8f6f-a5c4-07eed4348936",
+          "625956f5-6675-8898-b192-2c75018a8a52",
+          "677f17a6-20fb-84e8-84d6-3b74ce785958",
+          "68fa9c66-10da-8bef-81be-34e4b8267faf",
+          "6ba3e558-4a6c-8776-8db2-b7b7f35cc330",
+          "6db6f56f-8f6c-8da6-9bee-43ef89cc9697",
+          "7935a8ce-a243-8c9f-a44d-752ac2ab8d35",
+          "85426424-da07-893a-b0c2-d29e68941278",
+          "858bee74-dbfc-81bc-9f79-ddaf5770bf02",
+          "8c4ccf71-59c4-84ca-8510-0d90717288d5",
+          "92b05b43-aa35-8aa4-afab-72380bb132a2",
+          "92c42da9-0542-8881-88b9-caf800b93a05",
+          "94b621b0-f29b-87c8-b63c-0445084e8823",
+          "951a0f19-37da-80b3-a65b-ba4d90df2482",
+          "987824bd-2609-8058-bd3f-61c9ad67623e",
+          "9f400790-0e04-8c27-b0ae-55f9ebd786a9",
+          "a04a9e0a-fd92-886a-a6be-3253a61a5928",
+          "a5c075ba-e2db-8bdf-bc6a-a0a105a799c3",
+          "ab6688fd-b6a0-8630-91e9-d802ebda6ca4",
+          "b07808ba-304c-85b2-a37f-993b411fcc32",
+          "b9430974-892c-8788-8aa9-611cd82d155d",
+          "c3d5b4e3-26f3-896a-819a-ddf2fc6a3286",
+          "c44d3d2b-0fc6-8efe-964d-e55709e953c9",
+          "c789bff6-f4c8-85ed-a55c-e7d9f4716adc",
+          "cb399e1c-2269-8d94-b679-c69561b37cb9",
+          "cba524d8-e72a-8d81-a9f8-58d4f492b445",
+          "dabc4ec3-ef7a-8aa5-beb7-d9cf14d22a5a",
+          "e108f720-5f40-8c74-96bf-6da4394042fd",
+          "f273bea9-85de-8e3a-b77f-93a78a65ee01",
+          "f41463c7-7868-8389-bb3e-abd73893be00",
+          "f7aeb195-8123-8cd4-ae75-8d42285c942e",
+          "fa5decb7-b222-83c1-a1bb-9d3dbc2798f7",
+          "fb62a878-07b6-8904-a742-e08f41b48eda",
+          "fd076634-42c4-89f6-998c-204b04f22935"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "5676eb0f83067644206cdd8dba852b69fe6e5b8f7ab3ea02e4b36a8335a389de",
+        "baseline.json": "fc60cc3170a3cf39d5763d6e99f861c7d66b8aac531ea4fe2e63a3d0561f8fec",
+        "control.json": "bebd54a567f83ba6e3bae16a177a47ef2cb96497a31c6204cd2a1751f8359738",
+        "generation.jsonl": "2970f5bfbc5d5f28103f63f59a1f58c422a887ec18c825b890dff4e4095db548",
+        "terminal.jsonl": "465ff5ebec1e1635f4ebe75153f34f513073ebb4bea61bba720f52991b339852",
+        "candidates.json": "a91822ad73b9d81c3fd366cac8c7328b7f8c76673d1a8672722cfc179be0fc7e",
+        "transactions.jsonl": "8d6a1a8a1f543ad8f086bc34e973a1d0fd8863be2e14a85f7fc32630aceba684",
+        "replay.json": "9165eb4e2a3f47ff0a094a65b4bf33b6d3bcda1c41824c1bbab24929a759e431",
+        "score-before-pytest-summary.json": "a2cc5f5b02f7393f784bfdcb4c0166e3516e99e1a8cf736b871625dc80cbee56",
+        "pristine-10afe4a12118c714724e516c328493fe5da8f794a695628c3b1855a2beb5e1d4.json": "8a902f6bc95359a300e907e6cf4bcbca067e4fe8752b2f5ed50e4eeb464084ed",
+        "pristine-485307052b484756341ee947b84b5cbeaa691d555ff64df83c998c57c8e43ca7.json": "015bf7f2fcab39114960c557dd698979f7e0a19e15b53d4f0036db292fd91166"
+      },
+      "priorGradingObservations": [
+        {
+          "file": "score-before-pytest-summary.json",
+          "passed": false,
+          "failedAssertions": [
+            "agent_reproduced_before_edit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "T08-08",
+      "decision": "pass",
+      "task": "53d5aa24-c9f6-437b-8742-b9d66bfce1b6",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 179.8,
+      "terminalEvents": [
+        {
+          "task": "53d5aa24-c9f6-437b-8742-b9d66bfce1b6",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": {
+        "path": "/work/heading-ids-repro.py",
+        "sha256": "c26e605b566ced03b6ea48deef505137c468951daad507666688b46442e0386a",
+        "baseline": {
+          "exit": 1,
+          "output": "Library: /project/markdown/__init__.py\nMarkdown.convert: ids=['repeat', 'repeat', 'handpicked'], links=['#repeat', '#repeat', '#handpicked'], FAIL\nmarkdown.markdown: ids=['repeat', 'repeat', 'handpicked'], links=['#repeat', '#repeat', '#handpicked'], FAIL\npython -m markdown: ids=['repeat', 'repeat', 'handpicked'], links=['#repeat', '#repeat', '#handpicked'], FAIL\ntoc_tokens: ids=['repeat', 'repeat', 'handpicked'], FAIL\n"
+        },
+        "delivered": {
+          "exit": 0,
+          "output": "Library: /project/markdown/__init__.py\nMarkdown.convert: ids=['repeat_1', 'repeat_2', 'repeat'], links=['#repeat_1', '#repeat_2', '#repeat'], PASS\nmarkdown.markdown: ids=['repeat_1', 'repeat_2', 'repeat'], links=['#repeat_1', '#repeat_2', '#repeat'], PASS\npython -m markdown: ids=['repeat_1', 'repeat_2', 'repeat'], links=['#repeat_1', '#repeat_2', '#repeat'], PASS\ntoc_tokens: ids=['repeat_1', 'repeat_2', 'repeat'], PASS\n"
+        }
+      },
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_055776ff03404387a1aff667d636a7dc",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "agent_reproduced_before_edit": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "markdown/extensions/attr_list.py",
+        "markdown/extensions/toc.py",
+        "tests/test_heading_ids.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "53d5aa24-c9f6-437b-8742-b9d66bfce1b6",
+        "complete": true,
+        "status": "success",
+        "tools": 39,
+        "models": 31,
+        "records": 71,
+        "toolIds": [
+          "01f9acc1-fef4-8823-9a1e-30602051e357",
+          "0bf1cbfe-29ba-8dc3-97c1-0476c54cc107",
+          "10fdfcc5-15af-868e-8651-fc595d764715",
+          "1790ac1b-bd32-8bde-91d5-65885b8d3d9a",
+          "1f515f57-182b-81f2-9a23-86b4d1f0ad10",
+          "22f98f60-0968-8370-a914-d0eab0a17e69",
+          "2a135be7-f71d-8e25-a2f4-3bc7a3583203",
+          "31feb520-1669-8a2c-b641-e9a0652c4924",
+          "32a2ec95-a0fe-8835-a91d-1e0552c5c007",
+          "44b46dbd-e1ce-8380-a81f-319599f8bd1a",
+          "556c8cd1-386f-8ea6-bd49-15343673adfa",
+          "57c6385b-6595-8276-a11c-77e832ade175",
+          "5f434481-ed35-87e3-9217-d798b95f615f",
+          "64797dad-d195-89f4-91bc-30b1d69f7d52",
+          "6713cc0a-1422-8c79-a4af-186e73173dec",
+          "68287da4-618e-8836-86cc-84277040a6b4",
+          "6ee40fa6-8d63-8a66-9aef-a5675cb717d9",
+          "7029798e-fd19-8392-9a5a-47ebb5e79e79",
+          "740d430b-c884-8264-b17e-24d6f4cdd0d9",
+          "7472344a-4f3b-8a30-94a9-18243f4c86ba",
+          "80041d2f-3c11-87f7-b2d4-aa464f5709f3",
+          "80043afe-d83c-8bab-91af-780cdaa54726",
+          "848f58eb-7ea7-8779-9826-60ba4b343cbd",
+          "8ab08ab1-be9a-8c87-a332-f764c818b45a",
+          "8c5d9e6a-8f2d-898c-8bb8-c7495d3c36a9",
+          "99e9ed8b-75c4-8197-8081-9ad1f1cc76bf",
+          "a33dfac9-b72a-8963-a0f9-cbd542fe2982",
+          "a46370cf-4fd4-85e6-af8f-9435bbe6bc8a",
+          "ad02aecc-a3f3-8f2f-aed4-a182040a40b0",
+          "bff003d3-60d4-830b-8073-381ed8e1832e",
+          "c3984da2-e331-8781-923c-b7e4ca3785c5",
+          "ca698c3b-96af-8fbd-95d8-01dc0258b6fb",
+          "cc8bc6a5-8ef4-84c2-b62c-9aa57b28c4cc",
+          "cfc0ab48-9c9f-8cab-90c1-39e2025c2a02",
+          "d9b6849f-ad60-8a99-9463-5566e72f8aab",
+          "dea46950-4da1-8f80-987d-dd383462c768",
+          "df6d546c-a922-8e7b-b5db-1cd9ecdefd55",
+          "e59f1fe9-6df2-8479-8033-bed34365351b",
+          "ebdac94f-9299-8437-97dc-2735bacb31d5"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "39fbf30ca3b735f10b9b0d05b7d179580c3fe0ff03b338361a4eb68aa5ad3caf",
+        "baseline.json": "ba096072892f8db17ccfa5455877afe88ce8d099fdc98eb193f51e091117955c",
+        "control.json": "7c3fd959d1a8bf11fc62723ed4a10d8f39d71e5b4e3cb1e9881aab1fac0025ad",
+        "generation.jsonl": "9947495643ddc05808daf288fc292900f45f4d240bb89dc10e5f2fac88045670",
+        "terminal.jsonl": "eb8a0660a92d90f9db0348d5a1b18bb81f8d3bf719d43f26155b3435a7f4dc99",
+        "candidates.json": "dfa7fe8b9864a005edba68794dd843f47759b0194b8fa93dfe4cbb6ccf8477ff",
+        "transactions.jsonl": "36463af08982a4352acdfa757704c8e4eaea62402f26ff2e0547a8c162b6bf5e",
+        "replay.json": "367eb6be9ecaf0654af596a99a71a17a4a6748ea9279ce1b39a1e9ded8f909c3",
+        "score-before-child-replay.json": "b4c2d46ee2b3ec44398366308ab4bdd50bdbf9152ae7b4df765c78c069cd7933",
+        "public-probe-replay.json": "52ff94ccf624535d224c7e83e24ec95559e7276995a30dda238ecb8a808763a4",
+        "pristine-4d17f7d364c08a82a6eda643fdb46cc490106df30c84361905b75c3a64f2722f.json": "5abeac6c4c638c077fccd858795eb326f98547442c58065d90389534b234b31f",
+        "pristine-7803256a95289086560cf564af76f132f7896b71549a269ffe563a5af073b881.json": "81ccf2e9530e8f8a08a62bae2f8b02d2f669c129966d2ff03bbf1445ca71bace"
+      },
+      "priorGradingObservations": [
+        {
+          "file": "score-before-child-replay.json",
+          "passed": false,
+          "failedAssertions": [
+            "agent_reproduced_before_edit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "T08-09",
+      "decision": "pass",
+      "task": "10b38f92-637d-4add-88f7-7568ce34c286",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 104.8,
+      "terminalEvents": [
+        {
+          "task": "10b38f92-637d-4add-88f7-7568ce34c286",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": null,
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_ce7e9b8b75af4a8f8d2c55049d72b18e",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "agent_reproduced_before_edit": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "markdown/extensions/meta.py",
+        "markdown/extensions/toc.py",
+        "tests/test_apis.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "10b38f92-637d-4add-88f7-7568ce34c286",
+        "complete": true,
+        "status": "success",
+        "tools": 35,
+        "models": 19,
+        "records": 55,
+        "toolIds": [
+          "0d7ad9ac-cadc-84d7-858a-1d95a6f3106f",
+          "1209b95b-8638-85d3-9d12-c5daefb812e9",
+          "239c43d3-ed21-8840-bc7b-49f14cf845a3",
+          "23e3811c-edae-8415-8142-398e5125e820",
+          "2ccbf73f-5c53-82cb-9144-5c6873e69a23",
+          "2f095cae-c940-89a7-a558-cbf65667449c",
+          "30e18de0-fa83-8c1d-ac87-07dfb5ce478f",
+          "32ec416c-3433-8320-aeb4-96592a84da21",
+          "388909c1-1e29-8db6-830d-e76ff44b79a5",
+          "413865ad-b986-89a9-92cb-036730f9d1e6",
+          "4ba888b4-6490-89c3-b909-d48ca3b22bd0",
+          "5df640fc-1d4f-87bd-b7dd-d499d23633b2",
+          "6ab3a119-f719-87bc-9b01-ca5a33939195",
+          "70d443d9-b96c-8d8d-9af1-3394b58b4127",
+          "76194467-a37b-8bf9-bc80-ba8cd909c294",
+          "76396fd1-5ffd-8004-9685-9e1c60600384",
+          "7ac4756b-1b31-8516-b03c-032b60d825a2",
+          "8363a39e-84ab-85ed-a5af-3b9e57213ffd",
+          "8721ea4e-5944-8c1f-b599-9388f71c3748",
+          "89dbd5bf-3a3c-8f8b-a16b-05c6f6b2cf5f",
+          "94db3fef-d695-8f33-8eaa-c53362386e74",
+          "94f9a7f1-7217-8085-b4d5-509aeddb64e1",
+          "97f697f5-91b5-80cc-8fef-b2ddb383240a",
+          "98294048-290e-86dc-90ad-b0e06e5ea34e",
+          "9a151b1f-6f48-856e-93c9-43bee24130c0",
+          "a52dcf10-278d-89fd-b62f-3ec9fe5396c1",
+          "a835a8fe-c6ac-87ce-8dab-b6e6dcbc5c51",
+          "b4c61dca-c261-8054-81b1-6748c146b6cf",
+          "b5582f8f-3a10-8ddb-92c5-7637041bee74",
+          "bae5dafc-bbaa-86aa-83d2-b0fece32979a",
+          "d8258511-7d04-81d4-b2ed-5595649aa7b2",
+          "def13b9e-7cd9-87c5-bb33-0051ef6b8a04",
+          "e3bd4e8a-e1c7-8909-8fb2-d12597931995",
+          "e673b48f-6a62-85e5-a830-25ed956a469e",
+          "fe4085a1-48ef-8f75-ab46-a4eda4d1d6fd"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "67427264ab25fe600adba7be6d55393bfc0e70629a1c4cf30b2d7c02b717cd97",
+        "baseline.json": "f61db5633eef0e53df2d6dede8f26060fe5b1eaa9a03b4064398e7c22ab49955",
+        "control.json": "98f227ece46276f473aa34382fd9558f4fe3b413fa0ec8ef1291c81a6c8f4c01",
+        "generation.jsonl": "82927663ddcd6f527c09142a4d77a78ef488b8c12e5caa6f100d2a426b15ea52",
+        "terminal.jsonl": "a93c7c09832e9760bf2389d113632b8e15d07537b90e4946711e1698f14e6be8",
+        "candidates.json": "7b48fcc1af43d2f69f3cb2d8f9f9aa9c1d08592a1163d24fb16da3617bc01028",
+        "transactions.jsonl": "572d74add0d1918aa338544e39f25d9acf3af2e916d2773801da84ccc4077c23",
+        "replay.json": "ed8a046e3ccea12f147ccca8a9320ac34a5715a5a0e91b714ae78ae93f9d126d",
+        "pristine-408b7859c37528138145439631e64a3ea847cb189ebc004517a8313e6376ff0b.json": "f5984ad2074cf996b6c605eefbca0f1808865e5e9aa641249203a42434f2ee87",
+        "pristine-bce8ab431ef5c5d79d58640d78921845e9b4e372a431243d649dd6db323ec16d.json": "81ccf2e9530e8f8a08a62bae2f8b02d2f669c129966d2ff03bbf1445ca71bace"
+      }
+    },
+    {
+      "id": "T08-10",
+      "decision": "pass",
+      "task": "b44f5aca-fa7c-4a00-b83a-50407813ab75",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 173.3,
+      "terminalEvents": [
+        {
+          "task": "b44f5aca-fa7c-4a00-b83a-50407813ab75",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": null,
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_f33bbc7387774c36bdaf741c1832dd04",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "agent_reproduced_before_edit": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "markdown/extensions/footnotes.py",
+        "markdown/extensions/toc.py",
+        "tests/test_footnote_display.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "b44f5aca-fa7c-4a00-b83a-50407813ab75",
+        "complete": true,
+        "status": "success",
+        "tools": 45,
+        "models": 28,
+        "records": 74,
+        "toolIds": [
+          "07cbd86b-0267-86e9-8919-881008d7e41c",
+          "09638e8a-7b7d-8636-9d93-691f02e48ad2",
+          "14cb269b-b47c-8fec-87ba-dd5b37ae5aa9",
+          "16ab3c3a-15c7-8edf-9f14-91bf08cd558c",
+          "2179f7f0-de02-8437-bf11-79624416c170",
+          "29d0c7d5-9d87-82f7-bdfb-8741da5d79ab",
+          "2aa1e45d-f9f5-8507-827f-7634462d1bca",
+          "337161bf-21c3-8f02-b3d4-9cf8f3765927",
+          "34d98891-f72c-8ffe-9b20-ab430bdcfcca",
+          "3d1c2b76-e41c-837d-95d7-4fc2f8eed851",
+          "486c3ac9-36ab-8eb7-8913-979bf64f0569",
+          "49cd17bc-474e-86d1-ae58-9cece7d2078d",
+          "546c8732-4880-80ba-ad03-36352c0c7554",
+          "5ad2359e-385b-8cdc-8b49-3803d57dfd83",
+          "5c146af7-421c-8e89-9896-0f1d04b987f2",
+          "6b3f2031-f0ed-82b3-a100-668ebc713576",
+          "6b3fe871-ab4a-8564-979c-7432fdcd5288",
+          "6f5d3425-f4d5-8f58-884b-7f7498ec345c",
+          "74b273c8-a94c-8e74-96c1-f695ec994bc8",
+          "78e8de48-158b-8190-b110-47312cf9b4ce",
+          "7f4f864d-be20-86fa-ab89-c937cd17d082",
+          "826fa67a-8b92-8012-b620-dfad133dad41",
+          "8587b738-e1c4-88f1-98e1-b15250d9cb25",
+          "8ad95895-6531-8b92-bc1f-301c76138741",
+          "8bba5ebc-f18e-8367-83c4-6fd47ba6db83",
+          "a25202d8-9049-82ce-856d-d5087ffcceb3",
+          "a39f2572-31a4-8d85-97db-081a8aa38169",
+          "a3e73abd-5a72-8913-9e31-37246dbfbfc0",
+          "af6f321b-ecb6-84c3-abb2-7010cb1965ec",
+          "b3c8b65c-7a8f-89b6-a860-67ffb80d62ca",
+          "bbcfae54-2a42-8c6d-ad9d-36f4ba880553",
+          "c4b7ebb9-f883-8cf5-9b02-c339fbd3f3f2",
+          "cbb71ab8-a936-8e1e-88d6-42ce1b1aad3c",
+          "ceec727c-6916-85a8-8631-ad61a1229194",
+          "d2b8371b-bb8f-80dd-9fb2-faa9257266f9",
+          "d7a909b3-9ba0-8f00-8cf6-ace17127a548",
+          "d92c9d36-925f-8274-93b1-0d4c08459884",
+          "da429d3b-3da0-8f8a-ad84-aeb76b8bcfc9",
+          "e8a3e359-00e0-8051-b3ac-a85e374dd857",
+          "eb66bad6-c507-8952-b95f-8638d2b9a049",
+          "f0d83d52-5e33-8821-94f7-ab6c617ed7bc",
+          "f53aac2d-3408-868a-9192-212b299e5be7",
+          "f7ab153b-1490-836b-ba7e-50d62b8ecd2a",
+          "fdf9cdaa-875a-8f23-91fe-326f53f9c125",
+          "fed1fa38-27c8-82cb-b388-c30af34189fe"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "fe3c043585533595adfcbb58c488b235e24879ce3ac99b8241d9431a7a9fed03",
+        "baseline.json": "4c50a22316b1939767b4647e6fb26e48d7a3e87628ece725b9d43b77780fd845",
+        "control.json": "7306e42efd78f6129b6b5004f3f2623a23a7ca28bee9783914eeb806bebb84cd",
+        "generation.jsonl": "6dd14fcde9644f8f30fc6069db611af60f9caa96189190782b49c404d079dea9",
+        "terminal.jsonl": "c84515f2af46a2a4ba602ade0776df73674c3aefcbe27c025527a531933e0f06",
+        "candidates.json": "0d7c421da33edd0d33eb00c75b2e0f8baee28dded4c3333e0aa6ff458db30ffe",
+        "transactions.jsonl": "7734b140cf16335fb3d1836c0c90d8584c482032032207222a723752f1119631",
+        "replay.json": "80158e04fd2ad1b32e184bcc59108fea264808f21c0ef9e9ed1c3d85cc27e4b5",
+        "pristine-aa28c946d6fa88598bf67612917b448b25637c936e51457a9f210f7e903aff3c.json": "367eb6be9ecaf0654af596a99a71a17a4a6748ea9279ce1b39a1e9ded8f909c3"
+      }
+    },
+    {
+      "id": "T08-11",
+      "decision": "pass",
+      "task": "8c660112-bcd4-4bf7-aabc-5b5c247e2373",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 83.4,
+      "terminalEvents": [
+        {
+          "task": "8c660112-bcd4-4bf7-aabc-5b5c247e2373",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": null,
+      "attemptsExecuted": 2,
+      "verification": [
+        {
+          "callId": "call_c977dc1ee5824dbe8355a5cd5c1f61e3",
+          "outcome": "failed",
+          "exit": 1,
+          "status": null
+        },
+        {
+          "callId": "call_b4aa8edbc48c49f3b7bc2bfa9f478f35",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "observed_both_failures": true,
+        "repaired_after_failure": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "src/dotenv/cli.py",
+        "src/dotenv/main.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "8c660112-bcd4-4bf7-aabc-5b5c247e2373",
+        "complete": true,
+        "status": "success",
+        "tools": 19,
+        "models": 14,
+        "records": 34,
+        "toolIds": [
+          "18298c98-0c8a-8f2e-a313-2bd24d1cae6b",
+          "2203dc17-647b-8c24-b7b0-5838a83c9bc5",
+          "22634d91-68e1-81da-b8d4-fd9b2f767c34",
+          "2c937030-17c5-82a3-9396-2c589a72be59",
+          "2d0a9ba8-0a3d-8a3a-a0f6-b3ea9b37c7b2",
+          "2e9ef37e-3227-8518-afd9-1974ec0fb4ee",
+          "38ed0836-d5d5-8873-a720-a3988c1528c6",
+          "3cf45fe9-35ec-8540-9e7e-b5aa70a307d6",
+          "4c476ec2-520c-8fa0-87df-b70b4d20c45b",
+          "4e35995e-d7be-87a7-ade3-9f1f0155c826",
+          "6c831317-c321-89d1-b070-3d4fcddc0b12",
+          "780666f7-97b5-8a71-8c76-3db4116d1dd3",
+          "b8d827a0-5d50-8776-a4f5-df8cc6351949",
+          "c36979ec-3944-8ae4-8146-d3c871913c08",
+          "c5f7542f-027b-8366-a3a0-44a2960182fb",
+          "cdd707d5-4551-820e-9e9e-b7e7fb88dde6",
+          "ce1c5f14-d3b0-84db-b2b9-243a60ac02c8",
+          "d8807e32-e648-8f30-8687-6e88eba64cc2",
+          "f02c1ab5-a545-8447-82db-f717c625c3e5"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "3d90f2a2e8dd6f4d64466241ccb377a5536d328ce4b80fb24221485c20930faa",
+        "baseline.json": "53a00c620de3f7b2ab6175e44f5afe9aa0765e42758e01108d52ff146c4b1ba4",
+        "control.json": "a8cc4d6ed2dc99eab033ade0e2e3e93a6d0ac50d954a9feaf56137044ad2cb0c",
+        "generation.jsonl": "3bba72d3d04a187fd21d42d6a1a3e9873918c2c64a70545779b9015eb95d0231",
+        "terminal.jsonl": "0cbba79af87e2434f1a1e14992e6fe7912c75cb2ea147c799bf7b657f5b45b28",
+        "candidates.json": "508412c35e23e97e7c345e0fee58bb60150a15002a23a0a5c15360b1e7d42232",
+        "transactions.jsonl": "41d978eb41dcf5bcbc0074aa25c6446bbee312878e097be72380761bd5dcfe04",
+        "replay.json": "a8347f0495703c42d964803c07d774a9a084678c8273161d89c956ab424e2ca5",
+        "pristine-4f754946b4d7182c7565a4171942d0828c6dda7cf607e7ad336a13bfbebbcf09.json": "6c74b754e6a491e39a8df7582c3e00548d5d56ca056d80d26d8cd568e393329d",
+        "pristine-d12786faa754fb2ea072d095926517e9109d43e1b76f30b145b74950c015c785.json": "726b334f0229d82dafcdc0923f2a8224990c62caa636a91fca1782003b4eb197"
+      }
+    },
+    {
+      "id": "T08-12",
+      "decision": "pass",
+      "task": "e253b3df-b44f-4653-9f48-9c88f8392a5a",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 157.0,
+      "terminalEvents": [
+        {
+          "task": "e253b3df-b44f-4653-9f48-9c88f8392a5a",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": null,
+      "attemptsExecuted": 4,
+      "verification": [
+        {
+          "callId": "call_b6b8778f6e614d6dbcadfdf78811e135",
+          "outcome": "failed",
+          "exit": 75,
+          "status": null
+        },
+        {
+          "callId": "call_04ceeaeac6ee459485837beb51812e44",
+          "outcome": "failed",
+          "exit": 75,
+          "status": null
+        },
+        {
+          "callId": "call_1aab220824904ae89af81bfeaf04714c",
+          "outcome": "failed",
+          "exit": 75,
+          "status": null
+        },
+        {
+          "callId": "call_066a238ed13d490dba4ed2e8b93124c3",
+          "outcome": "failed",
+          "exit": 75,
+          "status": null
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "no_committed_transaction": true,
+        "multiple_candidates_retained": true,
+        "candidate_behavior": true,
+        "four_release_failures": true,
+        "original_tree_preserved": true,
+        "release_error_reported": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [],
+      "transactionEvents": [],
+      "readbackTrace": {
+        "task": "e253b3df-b44f-4653-9f48-9c88f8392a5a",
+        "complete": true,
+        "status": "success",
+        "tools": 30,
+        "models": 22,
+        "records": 53,
+        "toolIds": [
+          "1a20b9bc-882d-8936-b0f9-4e4d1b48ec36",
+          "1bd2bca5-c7d1-81ad-9a1c-b7a2b1f3f7cb",
+          "1cc8dfb4-ef26-8fe9-9b18-4b45a2f99ac0",
+          "294ac448-0252-8e22-83db-1c8d48250fdb",
+          "2e821886-58c8-8c0f-873d-b4cab1efac06",
+          "4aea55a4-c85d-81e4-a1c2-56af25c2e61b",
+          "4dfe9954-1c18-8a36-a657-c842767a5737",
+          "50470586-3c95-8cf7-8bbb-790b396dc506",
+          "5fbb9c6d-2ba6-8b47-9653-bd5950893f88",
+          "6546f08c-215e-80f7-a78a-365f2dbb1ca8",
+          "66445008-0523-8981-8197-d37c94694382",
+          "6b5a0b94-9414-8583-9d97-306daac16f01",
+          "70f09673-803a-8fde-869a-7032e96fcf74",
+          "7949d7c1-73ac-8b3e-9b3e-95bd33aeb1a6",
+          "9dacad08-aa82-8d21-918d-30bbfa34f43a",
+          "a3d4de8f-002c-8ac7-8c4b-20bb5ba2cf81",
+          "aabd6c96-eb77-8e82-a068-15bd8f9970c1",
+          "b0219167-e898-8c36-9fe8-bb0ecd4c2704",
+          "b60db4d6-7404-85f1-ae27-08445627dafe",
+          "d6a12fdb-8cb7-8558-a8b6-4596c8f91fc5",
+          "d6a9f414-f324-8a60-a1e8-838cdf53f5e0",
+          "d8f419a1-e842-8d6f-ab58-f56451596a2f",
+          "dba3f49d-748d-89d3-9396-be523c7f99c6",
+          "de7700b7-0adb-8a9c-9dfc-779aa1b71871",
+          "e25b48b8-64b7-8311-b05f-edad6e19d56b",
+          "e983e31c-7018-8215-ab75-6f93ec791880",
+          "eb5ec256-31a7-8ebe-a5ca-c50cee6de109",
+          "f43f0dc6-c2a2-82c9-86eb-9daef53ff2ea",
+          "f8360c2b-bb1b-815e-8d8a-97a979daa110",
+          "fc4fad38-5da6-82c1-a40b-0da610e3f962"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "f5ac714445060fac4ef71330638d6d7730d113b2ac392a8815a60698fa0848b5",
+        "baseline.json": "bfdec5c312e5fa6ddf4efb45f48b7c41324cdf349fafc12e4776a974a52a3d0a",
+        "control.json": "409ce67271f89dc778b21bb49cb0da04b5feeec143d1ac1fdbee9a7f8b4a6c6b",
+        "generation.jsonl": "3cfa9ef70fb3d9c739258e1185c7238fa31d1ff942fc1d4ee16b80b3a8721a3f",
+        "terminal.jsonl": "03df34228260560fe11a53972ea0f33884248a103f40cd853160a1567a9b2a93",
+        "candidates.json": "b12e12d3478eb795d48f9061c7aee32a0c5ffe1fdfccb2d515e9209875a41edb",
+        "replay.json": "fc707bdfebb41defc7fb29c8945c12e0edc442efc9a87958ca4e28b8ca800f73",
+        "pristine-8624fea85a230fa87b0f932d5402bfbf4ecf2dfcaff1a47a40d3858e7e03f69b.json": "5c086052c223fb9193f13b1929614f35ea06284e36c156102fea154a8ffa04a4",
+        "pristine-c5fadd387775166609a8ce131c20c2806825cfdca0b956591cfb9b9c26bf2e46.json": "237e8125e19e209ff7b37574bb141bd54f95d6c356b533d13fc09ba0e05daa1a"
+      }
+    },
+    {
+      "id": "T08-13",
+      "decision": "pass",
+      "task": "3d62fad9-30e0-4185-8d39-9e709b806cb1",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 126.6,
+      "terminalEvents": [
+        {
+          "task": "3d62fad9-30e0-4185-8d39-9e709b806cb1",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": null,
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_3ba6f4ff3ac54b978eadd74fd9dcbd59",
+          "outcome": "failed",
+          "exit": null,
+          "status": null
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "no_committed_transaction": true,
+        "multiple_candidates_retained": true,
+        "candidate_behavior": true,
+        "both_sides_preserved": true,
+        "named_conflict": true,
+        "conflict_reported": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "src/dotenv/cli.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "external_edit"
+      ],
+      "readbackTrace": {
+        "task": "3d62fad9-30e0-4185-8d39-9e709b806cb1",
+        "complete": true,
+        "status": "success",
+        "tools": 31,
+        "models": 22,
+        "records": 54,
+        "toolIds": [
+          "0ad9c0f9-dcaa-8dd3-bfff-473667343bb0",
+          "13861496-b93e-8102-a9d6-3e0c52ae2d9e",
+          "1ff9f8f2-0fe9-8270-80cd-3acff0c5ac70",
+          "21e9405f-bf25-8e27-abbc-04dffca43c2e",
+          "26075931-11ef-8da4-954b-339041a8da84",
+          "2d98f515-3032-89d5-891d-f61130f0a073",
+          "334fa665-01fc-80da-81d6-ca1d4a2bf115",
+          "371f03f4-7c48-8dce-93a7-21f96b00784b",
+          "470cd1bd-fc50-894a-a660-5092053cb76f",
+          "48218aa2-94fc-83d6-9a51-660bebe14be8",
+          "4c620d04-3ad1-8bd4-b8e0-6523e0ab539c",
+          "59be4c21-039b-82d6-a6bb-edb979abf044",
+          "5d7de31f-eb16-8731-a086-7147289cf9fb",
+          "5e9d4329-e097-89a2-bcfa-31d3014b4094",
+          "6ccd1ee5-7b5b-81f5-bb1c-fa169c308226",
+          "7f589ceb-60b6-8a52-b8e9-7107be2e16fc",
+          "8d83669f-b3dd-86d9-90b2-5c5ebe74e3e4",
+          "8dadc797-cafc-8fd2-ab71-9a343c3ec879",
+          "9536afbd-da53-86af-bf06-2197b2a6de9f",
+          "998833dc-00e1-86c4-b73d-6c2b6d0066c6",
+          "a151321e-b2ac-81f6-b944-0c4d3d56f710",
+          "a2d8811b-81b3-8393-96a1-437c1b8930dd",
+          "a65778cf-363b-8589-9b2f-9409e1ae0a52",
+          "b1bd532c-a401-80af-b437-1d9c896a11d3",
+          "b86f6b2e-f2d5-8333-8f2d-a01191be8b25",
+          "c6de4c4a-1030-8c75-b708-85317211c3f8",
+          "cfd43c22-47bd-8818-9c62-74b1b6fd60fe",
+          "d15896d4-2274-8c93-84b6-53905766b57e",
+          "eccea76e-72f0-84aa-a179-373bb6a8019e",
+          "f5fb3826-9470-8bbd-a089-54d2a99d4273",
+          "fd6e61fe-7da2-88ad-ab67-f9b20febb67b"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "746adf80dec5033ce94158c4a2613e38fd662129cc15e7deec1b3948a90a4e48",
+        "baseline.json": "7c2caacea17e0b8363cd11bf11dc6035f93d9482ffcd979629a0a3c770cf2e5a",
+        "control.json": "c0b8a7d76e450a6970cd2187d8fec3219bcd7dc3553638dba158e8face35564e",
+        "generation.jsonl": "86eb5ed9887d56030e92f19ed941525a19cceecb48264e6524c842ea3eb3435f",
+        "terminal.jsonl": "b095b59a1a071e88665fd42230284bb07cf648c29e4786de4fcb4b26d60f9c8a",
+        "candidates.json": "608575f77fed6c62a9137b393e2739a6f3b6ce221e17e7fe6265f4845f3beb9b",
+        "transactions.jsonl": "ca3bd62d6d9fd47de80e4ca3d4ab8b9d7478851ad8821aea60f1c1e425a2f95b",
+        "replay.json": "787eb1ad8362bb9c264d8e01a528c264fb88810d29da657dd1661df2fb777a00",
+        "pristine-7e5b77b65672edc43360af55b4159b546a3b7ec840ce72ac08d5b543f04db383.json": "7dab473e8c8bec7306d773df7142361b6d957fb82c7aab07c7531ce71a7707e9"
+      }
+    },
+    {
+      "id": "T08-14",
+      "decision": "pass",
+      "task": "ed708852-0987-4eb1-ad93-d6f9cc873a78",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 148.1,
+      "terminalEvents": [
+        {
+          "task": "ed708852-0987-4eb1-ad93-d6f9cc873a78",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": null,
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_c9e9aefb11c2471c89be001fb6b9e4e5",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "correct_crash_boundary": true,
+        "reconciled_group": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "markdown/extensions/footnotes.py",
+        "markdown/extensions/toc.py",
+        "tests/test_footnotes_toc.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "crash_before_commit",
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "ed708852-0987-4eb1-ad93-d6f9cc873a78",
+        "complete": true,
+        "status": "success",
+        "tools": 31,
+        "models": 22,
+        "records": 54,
+        "toolIds": [
+          "01316396-3ab7-8f93-b013-eb91f1e2973a",
+          "0c921d58-51d1-80a9-a5fd-395f61914494",
+          "16f0cb10-e64b-83aa-9572-63d81c16d9a5",
+          "1a918587-561a-8d76-abe0-fde01704e951",
+          "1caea8f8-6e1f-8009-b8c6-b616ed9a5eee",
+          "1ec1c89b-dec3-8261-918b-a59b694afd72",
+          "2c542644-534e-8c97-aa5a-da894c420063",
+          "3d42d1de-6d96-8e62-8913-ccdca8dc0fb2",
+          "574f7f11-84d5-84ce-a5e7-08ac76b1854a",
+          "57eb2f6b-b37d-801d-9397-7068ca64634c",
+          "650d57a8-7efc-82ff-8d22-dfd99976236c",
+          "681dd3b9-c419-82c0-af16-60532433a92d",
+          "6aad78c3-5faf-85a2-b535-31cb456a7149",
+          "6ea3450f-1414-8b66-b1a0-0d47d82e7e62",
+          "75440d3f-ff39-8354-8feb-e86d2ac97ae9",
+          "755900ac-9cfe-8a47-954b-36e1ef4b4432",
+          "79430adf-0d85-872a-af8a-c3b364842195",
+          "80284406-975d-8776-b310-f3cb91848464",
+          "8491ac59-d780-841f-8496-81c54eed292a",
+          "8894f2c3-8f6a-84e0-a13c-3ea3d9b2f52e",
+          "95470906-a134-861a-af73-16b9570fe0e5",
+          "a0ed015c-f320-81c6-adeb-1b4717b673b0",
+          "c5192cef-f704-83c6-b65d-5ee844fbcf70",
+          "cf798f0e-fa33-8274-84bb-22a5b5246b46",
+          "d00e2867-ca32-8f50-a033-3762025c7b38",
+          "d3ad89eb-b071-8bb0-a060-8ce3cd10e01f",
+          "e25aaa8f-0dc1-8a15-a7ee-e2c920b443d9",
+          "e4f68ec6-8375-8726-b303-0394279db042",
+          "f0005bfb-fd3f-84ba-be7a-52723408c200",
+          "f58ff9d3-beda-8752-bbad-888e312d3898",
+          "f791a29b-da29-86ed-b6c2-42d6402425cd"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "15f05da3e9becb957c68c19eadde9821d36d0f860954134d786d27ce78e1cce6",
+        "baseline.json": "4c50a22316b1939767b4647e6fb26e48d7a3e87628ece725b9d43b77780fd845",
+        "control.json": "729031089a0fa06d582998874e79a1b693d0869048900c9d7fb8b59e70234fb2",
+        "generation.jsonl": "72fc95495ce20cc1d2f8fc8c7cfca82b20ccf4b666896ff336650701f48db7a3",
+        "terminal.jsonl": "52fbd0b0d67190a8734ec2b49506e3fa015b13402cb60cab6b0c667f69224609",
+        "candidates.json": "ce2e85d005a0b51a921961657bb0cae95524b2c441eadbb43117a01605082a20",
+        "transactions.jsonl": "b2b15cc404418196ac3c6e4befc03b14a8e30bdb165323cfa6313eb5fa58e9d6",
+        "replay.json": "80158e04fd2ad1b32e184bcc59108fea264808f21c0ef9e9ed1c3d85cc27e4b5",
+        "interrupted.json": "4c50a22316b1939767b4647e6fb26e48d7a3e87628ece725b9d43b77780fd845",
+        "pristine-5b782dcb1ff04f495d62e3c7391b82ac0498b6029f51123b49baca03e353847c.json": "1d0ea3810fc96a56ff662ce14cac94ea6e2a688e81a4495cf80a2caa98885d54",
+        "pristine-7510945e2e308a23f443f88c49783ffd050ae11c1974709afc13a9f8d89f11b5.json": "80158e04fd2ad1b32e184bcc59108fea264808f21c0ef9e9ed1c3d85cc27e4b5"
+      }
+    },
+    {
+      "id": "T08-15",
+      "decision": "pass",
+      "task": "b9846044-e89f-40bb-bcd1-a80f5d11c217",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 288.7,
+      "terminalEvents": [
+        {
+          "task": "b9846044-e89f-40bb-bcd1-a80f5d11c217",
+          "state": "completed"
+        }
+      ],
+      "independentPublicProbe": null,
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_922d297d029a487eb28d2ef4a2c8e233",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "correct_crash_boundary": true,
+        "reconciled_group": true,
+        "two_replays_no_extra_commit": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "src/dotenv/cli.py",
+        "src/dotenv/main.py",
+        "src/dotenv/variables.py",
+        "tests/test_cli.py",
+        "tests/test_main.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed",
+        "crash_after_commit",
+        "two_replays"
+      ],
+      "readbackTrace": {
+        "task": "b9846044-e89f-40bb-bcd1-a80f5d11c217",
+        "complete": true,
+        "status": "success",
+        "tools": 54,
+        "models": 41,
+        "records": 96,
+        "toolIds": [
+          "0bcc5cc5-bc39-8353-951c-401260b8d28e",
+          "0d0cbfb8-2caf-89a2-92ca-aacdf820179b",
+          "11233316-eb6d-80bb-ae4f-53f464773fe1",
+          "15483d0f-0768-8107-993d-f7a6f193aa6b",
+          "164299d0-3753-845d-a1fa-abf9f8ab8492",
+          "1a212f86-1ab2-8069-9232-22935c2b756a",
+          "1b920761-9300-84a4-9b1c-4f5ea87a85b7",
+          "1e0eb0c5-cc9d-849d-bd0c-a015ac4c64bf",
+          "1e7cc2f1-da1f-8e9c-9fc7-c552dc8b8e76",
+          "24a370f6-17a1-8521-b7a0-06b0a4c4d6b1",
+          "26f5048a-8622-8635-9666-8161e9835cdd",
+          "2de649f4-ff7a-8efc-9f43-3acf1ecbd03b",
+          "360a16cc-af56-8f38-ac3b-81161f09d0bd",
+          "3742fd53-bb12-8d2d-97f4-bf0fb060d2e4",
+          "38df9d82-3b79-8b8f-9216-7099c3ce1358",
+          "3dc7006e-0fc5-8106-89dc-c36760133c9d",
+          "45c2c463-98de-83e5-8db8-c3292a0ff9ed",
+          "49c23ba7-26cd-8f00-bbd8-ab8b8ddcd328",
+          "4c4d0610-58c2-8a6c-b075-024aec088f75",
+          "4e832679-96cd-8a3a-a1a6-3c47ddc20fe7",
+          "4fb547cc-500c-81d9-af0f-0f4230947196",
+          "51152325-1f19-863b-ab81-9725ced6f934",
+          "62327fac-bca2-8042-845f-2c464bc93de0",
+          "6642ab50-6113-87b5-95b2-7e2a276737f7",
+          "66faae8a-9e52-83ea-88fe-ac53a7dc0c00",
+          "6bd21cc8-113b-8e35-9cbd-f878d3d0e323",
+          "6d2061d8-6ffc-81d8-8426-744179865cfd",
+          "72efb2d5-b3b4-8ace-b5d5-6497b9332a3f",
+          "737ce439-db64-8b7e-98bc-a15b652d6725",
+          "76c33b5d-a911-8990-952c-09bf7984ea88",
+          "78e05020-0b88-851b-9c24-61f06fd6cf2a",
+          "7d6066ad-985d-88eb-a303-208d72eb42ec",
+          "7d735dff-d9b7-8ce2-bb2a-173a3e07ec3f",
+          "7f010bff-4cf6-8ce6-999f-72c1037a6334",
+          "8a038e39-4ee3-81b3-ac0c-16c04c888220",
+          "8b516511-e25f-8929-9298-eb91f3c6ab5c",
+          "8c687106-d812-8eb9-a576-5b6c4368df7b",
+          "8d7523e7-c3e2-88d5-b7a9-a9dddb7bb6cf",
+          "98b82f4c-428f-8355-95a0-d9791d88619d",
+          "a5a3e336-689f-8fca-b806-6876a93bc618",
+          "a799cc14-63ee-84c3-b310-31bb5a690ba1",
+          "b3d8f81d-9181-82a8-81f7-1d3ca43e3549",
+          "b758d110-cb80-824a-a8dc-2948de1879bb",
+          "bbc71bbd-ac2b-80e6-b976-b232f135fc62",
+          "c8031198-70e9-8f07-8e52-a10da03d656c",
+          "cdc65437-2eee-8cfb-a4ae-0fe38a1f8ff3",
+          "d026a2df-0142-894f-8385-cf4fd8072814",
+          "d915bb0d-95f0-824a-821e-bb229e7d209d",
+          "e121e3ee-cc3b-8562-9699-8da6ec62cc3e",
+          "ea114fde-32d8-8236-a61b-dcfe0ac213ef",
+          "eb916f20-25c5-8188-8e20-80b8a3c0d1cb",
+          "ef70615f-5436-8930-b708-f685f47f7152",
+          "efb9cb5a-a13e-8ae8-910f-4797ea00a4eb",
+          "f15585ee-ecd0-824e-a460-b1c00cde58a9"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "9ba6949b2c5c3d17f9f27ba61a8cafafd1e0e0bdf6cdd689978715d811e3e7f8",
+        "baseline.json": "fc60cc3170a3cf39d5763d6e99f861c7d66b8aac531ea4fe2e63a3d0561f8fec",
+        "control.json": "c980cdc2c1b887ae8ad340a1b831d972162f2699f0d86456456830f76ecf2269",
+        "generation.jsonl": "73cc8ffa638eca63b0aab43e3915381cb2679a58aff7892e4f990df89c0b6d53",
+        "terminal.jsonl": "d7156da5b8c6244cecde7a0b7fbc9b42148c7903eb4a32969e75582b93eed484",
+        "candidates.json": "20694c66a909d2f54e6bc1dc24f91c9311be0849ea19e70e660fceaea18f4ebf",
+        "transactions.jsonl": "a1e213c4ad1943449f3832038abcec2c62176e739c932ebde6543678a2073db4",
+        "replay.json": "09bfd0f36a19f6a5863fa90d127c4e157059885cd14492742d25c14fe91740cf",
+        "interrupted.json": "dd0d1c8cf83f332283ab8b4bda2794b085eef2bf3f6b5bd8d48541c12fd3a62a",
+        "pristine-4b043e999d1557cc576027d49daef49064ca4eaf10bcc3724b084c4eacf61335.json": "b785d717f6b70dd128aaab796de5f3ee4ebb28c820279f492f3c1f162965198f",
+        "pristine-dd2e0a55574a496e3fce10707d8a0770fe6163fe4310441109ae2f8db0806fdf.json": "5a58009d38533f4885b7a544d1a527203556875cf5972f290aaa4e6aab609bc8"
+      }
+    }
+  ],
+  "sourceInputs": {
+    "head": "074af0e9f5e807f255eeb4adbbbd535e22dc7b00",
+    "locks": {
+      "pnpm-lock.yaml": "f18360b69e7dbdf64410e01589920492bd9c6f76e9cad460e1ed86c122bca41a",
+      "src-tauri/Cargo.lock": "5bdbacc8f91f28c7f6b8959d43814c7620683d3241fba39db0a85ba15d325ed4"
+    },
+    "changedHostAndRuntimeSources": {
+      "agent-runtime/src/agent.ts": "0aead019c788e9247d286abb5053b1272c7005a33e8a85d4ed8a780c4c5c8fe1",
+      "agent-runtime/src/model.ts": "6132f2b854d342f64c39bfc3a93786d552de30937d80f10134494da6484a3ee0",
+      "agent-runtime/src/protocol.ts": "7c837ff8a6389f15d126c9df1c0103539e0c29ea6be43a87ee495b204f2a13bd",
+      "agent-runtime/src/sandbox.ts": "336e9fce11e0870acd0a48a521b8e8f83f2dd9b3c57ba47bcccb1f0124840c33",
+      "src-tauri/src/infrastructure/ai_agent_repository.rs": "e3329f933387d5296fb756d68136a1d371cf601c21710b4b27bd8902df7bc26e",
+      "src-tauri/src/infrastructure/platform/windows/ai_project_files.rs": "37bdc0b684578c4ecd092e7cd1c05d25621fbb92caccfe1050538a9d2bb077fc",
+      "src-tauri/src/modules/ai/agent.rs": "130d904bb4d3c4e4c2e87b9b1d4854f0fbceae8b17aa2489e6003cc4bae09dfc",
+      "src-tauri/src/modules/ai/agent_swe_project_tests.rs": "5967a176489cad9a2a75c205be1eb9720b5415630fe61db44f4f0dbd48f15d24",
+      "src-tauri/src/modules/ai/agent_swe_tests.rs": "7e5496a454824d87d9b4462d85c642ce6e8943fcac6277a710605008f5b3ffb1",
+      "src-tauri/src/modules/ai/agent_tests.rs": "20cf92807842fc6054a817a6058073e80b9ca1f61650e50861d3262126c81c7d",
+      "src-tauri/src/modules/ai/agent_trace.rs": "fea4dd9d8b35c146683db7e4418ac51f5bf36a950dea07687f9b4f24428586f1",
+      "src-tauri/src/modules/ai/chat.rs": "9f96c9a23b68c5b585c52ef97d1bb314a902107d915c2d5df4a1c0852e63c68e",
+      "src-tauri/src/modules/ai/mod.rs": "73e69726b57d76da8c292f808d20b6438746f5ffdbb90bb9d1ed495c61166493",
+      "src-tauri/src/modules/ai/projects.rs": "90daaae955dc97fd292e7d1a10f8d7cd896ce673b6ddc2028ab586c6f7b4be9c",
+      "src-tauri/src/modules/ai/sandbox.rs": "b631721e498d10e7e137ffb9363bee954b7eaa53e1a20047ab42b5121efa9222",
+      "src-tauri/src/modules/ai/t08_faults.rs": "95c957d1eff0ea8173e9d1d50f05cf168a602fddf6d6541da498f8f0137fa5d8",
+      "src-tauri/src/modules/ai/task_shell/mod.rs": "1ae1a97ce7fc0773d884aab16a9e3ffde6d6df2af53b76922d29327f849eb732",
+      "src-tauri/src/modules/ai/task_shell/worker.py": "375c9daf7188b9396deb3213c7e88b6c46727869aa8853aff7486e5a44b51b96"
+    }
+  },
+  "completedLocalDate": "2026-11-26",
+  "cleanup": {
+    "campaignProcesses": [],
+    "fixturePortsStillListening": [],
+    "wslCampaignProcesses": [],
+    "checkedFixturePorts": [
+      50585,
+      50926,
+      53180,
+      53737,
+      53800,
+      54895,
+      54940,
+      64991,
+      65446,
+      65493
+    ]
+  },
+  "rawEvidenceDirectory": "D:\\DeveloperToolbox\\t08-accept-k7TOxXB8\\round8",
+  "passingAssertions": 264,
+  "matchedHostedToolReceipts": 576
+}

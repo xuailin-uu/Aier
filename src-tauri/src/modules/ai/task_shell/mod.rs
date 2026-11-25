@@ -92,6 +92,16 @@ impl TaskShell {
             .filter(|ms| (1..=60_000).contains(ms))
             .ok_or_else(invalid)?;
         let relay_deadline = Duration::from_millis(command_ms) + Duration::from_secs(11);
+        // The live benchmark has an offline dependency set and no access to the host drives.
+        #[cfg(test)]
+        let frame = {
+            let mut frame = frame;
+            if let Ok(deps) = std::env::var("TOOLBOX_T08_PYTHON_DEPS") {
+                frame["acceptancePython"] = serde_json::json!(deps);
+                frame["network"] = serde_json::json!(false);
+            }
+            frame
+        };
         let mut payload = frame.to_string().into_bytes();
         payload.push(b'\n');
         #[cfg(windows)]

@@ -724,8 +724,16 @@ impl ProjectRun {
     ) -> AppResult<()> {
         use base64::{Engine, engine::general_purpose::STANDARD};
         use std::collections::VecDeque;
-        let mut queue = VecDeque::from([String::new()]);
-        while let Some(folder) = queue.pop_front() {
+        // Read importable packages and their test entry points before spending
+        // the bounded initial view on documentation and generated examples.
+        let mut packages = VecDeque::from([String::new()]);
+        let mut tests = VecDeque::new();
+        let mut other = VecDeque::new();
+        while let Some(folder) = packages
+            .pop_front()
+            .or_else(|| tests.pop_front())
+            .or_else(|| other.pop_front())
+        {
             let dir = Directory::open(&root.path.join(&folder))?;
             let listing = fs::read_dir(dir.base()).map_err(|_| invalid_directory())?;
             for entry in listing {
@@ -757,7 +765,22 @@ impl ProjectRun {
                         } else {
                             snapshot.partial = true;
                         }
-                        queue.push_back(relative);
+                        let first = relative.split('/').next().unwrap_or_default();
+                        if matches!(first, "tests" | "test") {
+                            tests.push_back(relative);
+                        } else if matches!(leaf.as_str(), "src" | "lib")
+                            || leaf.ends_with(".dist-info")
+                            || dir
+                                .base()
+                                .join(&leaf)
+                                .join("__init__.py")
+                                .symlink_metadata()
+                                .is_ok_and(|m| m.file_type().is_file())
+                        {
+                            packages.push_back(relative);
+                        } else {
+                            other.push_back(relative);
+                        }
                     }
                 } else if kind.is_file() {
                     let meta = entry.metadata().map_err(|_| invalid_directory())?;

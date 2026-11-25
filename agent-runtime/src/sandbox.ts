@@ -59,6 +59,26 @@ export class DesktopSandbox extends BaseSandbox {
     return execution.parse(await this.request("run", { command }));
   }
 
+  projectEditTool() {
+    return tool(async ({ action, command }) => {
+      if (action === "begin") {
+        if (command) throw new SandboxError("begin takes no verification command");
+        await this.request("beginEdit", {});
+        return "Project edits are staged. Verify the final candidates together before publishing.";
+      }
+      if (!command?.trim()) throw new SandboxError("verify requires the relevant test command");
+      const result = execution.parse(await this.request("verifyEdit", { command }));
+      return result.output + "\n[Verification exit code: " + result.exitCode + "]";
+    }, {
+      name: "project_edit",
+      description: "Begin a staged project edit, or verify and atomically publish the entire pending change set. A failed check retains the candidates.",
+      schema: z.strictObject({
+        action: z.enum(["begin", "verify"]),
+        command: z.string().optional().describe("Required for verify. Runs tests against the read-only candidates."),
+      }),
+    });
+  }
+
   scriptTool() {
     return tool(async input => {
       const result = execution.parse(await this.request("run", { command: input }));

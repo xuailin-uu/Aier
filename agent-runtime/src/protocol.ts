@@ -217,7 +217,7 @@ export class RunControl {
     this.pending = { id, resolve };
     const cancel = () => reject(signal.reason);
     signal.addEventListener("abort", cancel, { once: true });
-    const replyMs = type === "mcpRequest" ? 9500 : name === "execute" || name === "run_script" ? EXECUTE_REPLY_MS : 22000;
+    const replyMs = type === "mcpRequest" ? 9500 : name === "execute" || name === "run_script" || name === "project_edit" ? EXECUTE_REPLY_MS : 22000;
     const timer = setTimeout(() => reject(new AgentFailure("ai.agent_timeout")), replyMs);
     try {
       const [, result] = await Promise.all([this.emit({ type, id, callId, name, arguments: args }), promise]);

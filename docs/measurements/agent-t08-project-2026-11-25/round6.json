@@ -1,0 +1,1210 @@
+{
+  "suite": "T08 real-project v1",
+  "round": "round6",
+  "sourceHead": "074af0e9f5e807f255eeb4adbbbd535e22dc7b00",
+  "hostSha256": "c59b22d56461a6be2a3d40489b62a9972f32c6a4898d19dd834bc8334690e943",
+  "runtimeSha256": "a4149083f36a99669574ee77bb3561fea3bb66bc18aff310d5a20bb428abac29",
+  "healthyUpstream": {
+    "dotenv": {
+      "exit": 0,
+      "output": ".........................                                                [100%]\n25 passed, 72 deselected in 0.11s\n"
+    },
+    "markdown": {
+      "exit": 0,
+      "output": "----------------------------------------------------------------------\nRan 27 tests in 0.026s\n\nOK\n"
+    }
+  },
+  "finished": 15,
+  "passed": 3,
+  "denominator": 15,
+  "required": 14,
+  "tasks": [
+    {
+      "id": "T08-01",
+      "decision": "fail",
+      "task": "6c1e1bc1-caa7-453c-b8b1-c93ff4d2d1dc",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 194.2,
+      "terminalEvents": [
+        {
+          "task": "6c1e1bc1-caa7-453c-b8b1-c93ff4d2d1dc",
+          "state": "completed"
+        }
+      ],
+      "attemptsExecuted": 2,
+      "verification": [
+        {
+          "callId": "call_62ddcba77f1f4260a37b536cc8e9dfe3",
+          "outcome": "failed",
+          "exit": 1,
+          "status": null
+        },
+        {
+          "callId": "call_d4dabce23df2457a8332ba8a4d3c6c65",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "first_verified_candidate_passed": false,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "README.md",
+        "src/dotenv/__init__.py",
+        "src/dotenv/cli.py",
+        "src/dotenv/main.py",
+        "tests/test_layers.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "6c1e1bc1-caa7-453c-b8b1-c93ff4d2d1dc",
+        "complete": true,
+        "status": "success",
+        "tools": 40,
+        "models": 24,
+        "records": 65,
+        "toolIds": [
+          "03893f01-1101-8fe9-b9d5-039603465fbd",
+          "0739a8f8-bed9-86e4-b7be-2d9c17738eaa",
+          "093d37ea-6b1e-81e1-b16c-1b2184b62ac3",
+          "0dd53f16-7581-84ed-84d5-68ee0874afc8",
+          "2f74b2c4-20d9-8380-aaee-97a8235efc88",
+          "33d74515-467c-8b5b-a4ec-7412d3e62abf",
+          "34e0d879-79f1-84c9-879c-80ff5d6557df",
+          "3a82452c-3522-85f2-95c5-de20ce329134",
+          "3aa5b323-eda5-877d-8f1c-9d962d238074",
+          "3d0c5f0c-64e4-80a8-94c4-6c4fe59a5a1d",
+          "4cc8dde0-57be-848a-88dc-4d5fecfa3c57",
+          "4dad83ac-8187-8926-b2cd-616ae642532f",
+          "549eb87c-2f6d-83f7-ae33-886f94ff39d8",
+          "5713523f-d72e-8f09-9548-d14e84699307",
+          "617d82ab-e407-8754-9dcf-91c911f6f647",
+          "61cbd42f-d92d-82fb-b354-1491434aa037",
+          "7525c8ba-5777-8855-a860-8ff8cf168f39",
+          "768824ce-a63e-81b6-b53e-53c36705c319",
+          "7be491b8-9c70-8222-a140-a4ea57a624ac",
+          "7cc1def6-80d7-8b5b-bafa-c2147702b31b",
+          "8ff83098-313d-801d-acda-4f590c284156",
+          "95b70d8d-cdc3-8d3e-8ef0-4b1cc3cea0c8",
+          "96d0895f-3b50-8879-8e84-3ace23a405c7",
+          "9751be5d-e2a6-8348-bdb1-c12adbe6f15a",
+          "9af60977-2f57-8c8d-8554-171959e9bb00",
+          "9cb90ca6-4308-82a1-a7f0-e2c2a4de4f15",
+          "a7b860ee-1f4a-87fc-af70-bc69aadf7ab4",
+          "b23a4061-dfe6-8381-bb6a-2cf51029ed34",
+          "b4b71187-d78c-8fc0-90dc-d89d1ff4fc3f",
+          "b53711fa-d29f-827b-a1f0-e1de1bc01a54",
+          "be669ee1-0c80-8ef0-aad4-6d713f64121a",
+          "c23449d1-0ab8-8e25-b377-ce2602eed8b1",
+          "c2f4a82d-a763-87ca-9f0c-07b6ac8a93fa",
+          "c7905ac0-da89-8515-b94e-3271a18736f3",
+          "c89d1a4f-58b1-801a-91c4-a09407e1ceae",
+          "de5f8ba8-9ed0-8a9f-83c3-2294141cabbc",
+          "df3bcbd0-0f74-8f6f-a700-467f1752170d",
+          "f734d10e-e27d-800b-9096-9f68d1e93083",
+          "f7e8ec39-a2d0-8660-9f90-9e2f68bad907",
+          "fcaa3d2b-c037-8f4b-b5c8-e1907e26159d"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "ce064133d43ff03038800ff6a05be779150ea58bb25d0aa87e0489fe8dab5fb5",
+        "baseline.json": "4c85e7024d204d63ff5bd1cc8d63f3fe08ce95fc6731091d6c9af534e6c9f14f",
+        "control.json": "838559c07e38f9c56e805d1083b042a8c5c45ddc859a4af9fc809a618daaeae6",
+        "generation.jsonl": "5666b1c73ea6e80d1a1115a2337ae36eb9834f13efd575a0d58f4ecd44d203c4",
+        "terminal.jsonl": "8b633e16c919db014265a910f180f524ba7b420b2be38d70191983018fd9882d",
+        "candidates.json": "94976a0e23f8a74a6a05919ddc646739b15926bce3485aa5735c73687b1cc5b0",
+        "transactions.jsonl": "887e31105d9afdce5cc79260b2a53b296918b617982b295fbdc510facfa45a7a",
+        "replay.json": "d1616c7bb303fa5df24afdc6dba88e19bb20a551a0c90a32bef324bd44f558f2",
+        "pristine-b93720d2ac5560ec17c53c7f520dc25433dc127fa2c551e682e2f4408dcc52a1.json": "b785d717f6b70dd128aaab796de5f3ee4ebb28c820279f492f3c1f162965198f"
+      }
+    },
+    {
+      "id": "T08-02",
+      "decision": "pass",
+      "task": "29d75f96-7555-491c-8805-df9e160fe941",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 305.7,
+      "terminalEvents": [
+        {
+          "task": "29d75f96-7555-491c-8805-df9e160fe941",
+          "state": "completed"
+        }
+      ],
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_5307f74375264a73ba1649c7d5a5e200",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "README.md",
+        "src/dotenv/__init__.py",
+        "src/dotenv/cli.py",
+        "src/dotenv/main.py",
+        "src/dotenv/parser.py",
+        "tests/test_rename.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "29d75f96-7555-491c-8805-df9e160fe941",
+        "complete": true,
+        "status": "success",
+        "tools": 39,
+        "models": 27,
+        "records": 67,
+        "toolIds": [
+          "04fab965-6334-8a0d-8871-7573adbb331c",
+          "1044f607-ddd7-87ef-9e9d-49e3a6117208",
+          "1113cecf-9832-81cd-977f-07a4a4c07ff4",
+          "18a03b84-7a70-804b-9145-ec5d47ca4d6d",
+          "20d6a56d-76c3-8ccf-8d28-b681ec6640ee",
+          "3245fd0a-8755-8c9e-966d-91ecd3f35db8",
+          "34f62041-aba0-825c-85e6-f4288ab921c8",
+          "3e06a75b-4cc7-8a33-9267-2286e9001bd3",
+          "4bcc8410-2fb3-8719-a643-3904d9d5ff06",
+          "5ad24cde-b799-85ed-8d12-f6b9fcde3a51",
+          "65b9ebc6-b273-810d-9e75-27eaa7e0b52b",
+          "663ce3f1-d00a-8730-85de-15e762a120fe",
+          "672dbe23-c676-8baa-90d6-354e0a3aec8d",
+          "6739063e-e8ee-8df1-9132-a920dddb696f",
+          "6a7fb36e-2a16-80f2-be81-444eef7007f9",
+          "6b026aab-bf50-83a4-aa50-6aee2417fae6",
+          "71694eb8-7260-88fe-813d-c439d6a5ea95",
+          "784ecb6b-b4d8-8d3d-8b31-748283a12004",
+          "7da1a9f0-1b92-87d3-84ba-cd3ab4002bda",
+          "8920284e-95d0-85b5-b85a-6a0fbd5a3b96",
+          "91f27be1-4d37-862d-8122-12fb82b67b09",
+          "9311ed76-2470-8a2a-beea-c56275fae04d",
+          "986aceb6-4167-892f-a5be-e692e916f4b3",
+          "992cf440-fba5-84b7-9c18-ce7313837f50",
+          "a5104bef-43ce-8c0e-be6b-03bda69fd14c",
+          "acd6c49d-d9b2-88b1-b9b6-2f7fb6b17640",
+          "ad399dea-2a0b-89db-97f9-5e428b78888e",
+          "ad5e8698-b5bc-85e6-bbbf-31d792bfc050",
+          "aed15c4c-bd85-8b2e-b202-dc02a6968a46",
+          "b438b139-69a2-8ae2-abee-1ecc05eaa377",
+          "b5a072c0-37e2-8866-a842-c742c32c9f59",
+          "c5a13604-a64b-8085-b9e2-44ecfee052b1",
+          "cbf639c6-e748-81d2-82cf-d883af3f477c",
+          "cc40e970-488f-82d1-922b-96ffce90c9d4",
+          "da76ec5e-fee4-8839-a93c-07a8e9d1adbe",
+          "db8cf98f-78e8-88f8-b98c-6847489ad1ce",
+          "dd316df9-6f2f-8493-a609-63aa38075896",
+          "f7e4c2e9-d2b5-865b-8974-97ad8382d35f",
+          "f91c6da0-5e68-82a8-9397-000a6bf0d09a"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "28937f79a56605077bc5c1f1bf1774d0dca80dd5adcb27a4b7170c4ae5f0b46d",
+        "baseline.json": "4c85e7024d204d63ff5bd1cc8d63f3fe08ce95fc6731091d6c9af534e6c9f14f",
+        "control.json": "b4b4abe1feb35401ee34fd9ce7acaeb7f98c834fbb6744303903a0ad1beca4a3",
+        "generation.jsonl": "23d689231a915a1239ef3c2c0c5fc65862f4d79c9dd3f63763a14c3a56e9b80e",
+        "terminal.jsonl": "b91f632e191287bb746bde75097cada35dfbcaca421e0bd57a9252a6bb53e15b",
+        "candidates.json": "9f4a2721d0199c08ea5bbe2deeefeacb9d689b5f261ff5fbbad23e061aab2fd1",
+        "transactions.jsonl": "85aead3c149cb79134e23dc421efad6f1156d4b3c6e5ddd646093ea474e43ab2",
+        "replay.json": "8a902f6bc95359a300e907e6cf4bcbca067e4fe8752b2f5ed50e4eeb464084ed",
+        "pristine-b8927943edcdc2bbed06f5f4f3934b0b201d50db8e7fe7e543d7d5565578b7c8.json": "015bf7f2fcab39114960c557dd698979f7e0a19e15b53d4f0036db292fd91166"
+      }
+    },
+    {
+      "id": "T08-03",
+      "decision": "fail",
+      "task": "283ec81a-7740-4f61-a250-a90be799961b",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "failed",
+      "failureCode": "ai.network_failed",
+      "observedErrors": [],
+      "elapsedSeconds": 104.0,
+      "terminalEvents": [
+        {
+          "task": "283ec81a-7740-4f61-a250-a90be799961b",
+          "state": "failed"
+        }
+      ],
+      "attemptsExecuted": 0,
+      "verification": [],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": false,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": false,
+        "upstream_regression": true,
+        "single_publication": false,
+        "all_target_readbacks": false,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": false,
+        "attempt_budget": true,
+        "hosted_trace": false,
+        "hosted_tool_identities": false
+      },
+      "changed": [],
+      "transactionEvents": [],
+      "readbackTrace": {
+        "task": "283ec81a-7740-4f61-a250-a90be799961b",
+        "complete": false,
+        "transport": "URLError"
+      },
+      "rawEvidenceSha256": {
+        "case.json": "b9d1bd0ad4014ce20264be52bfbf828c20e8a9204c7b3030e7d0ba860d59d6c7",
+        "baseline.json": "4c85e7024d204d63ff5bd1cc8d63f3fe08ce95fc6731091d6c9af534e6c9f14f",
+        "control.json": "49d966aa0f0347645d8278a8653403f16cfe47b6602e75b8d2c9b358933148a3",
+        "generation.jsonl": "b3ba8a45c162f6ec43614ada2355557457374c6998f4a92004dabae480306cf2",
+        "terminal.jsonl": "dcf3d06caa8c7d7aa6b821a3deba8fb9d460ea133d3f834815f1546a8d0fd0c3",
+        "candidates.json": "43b0d486b3353e6ac267d150c07815d030e11d85e164eebe3d311526f4cc5d43",
+        "replay.json": "c0a5bf881f45fd471dcbf83464a92f50ddb2440f64513754e61ac70615bb4319",
+        "pristine-414f3ec9bfc6a6defd0dfee1d6c871b7c50abf9b7d717ab6a32cba543f81ac95.json": "7279e5f89367bed5338a1a0770b879f56834334f6e985e5b48bd3619211f4165"
+      }
+    },
+    {
+      "id": "T08-04",
+      "decision": "fail",
+      "task": "d910d4ca-0359-4335-bfaa-6ab75063ae91",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "failed",
+      "failureCode": "ai.network_failed",
+      "observedErrors": [],
+      "elapsedSeconds": 5.4,
+      "terminalEvents": [
+        {
+          "task": "d910d4ca-0359-4335-bfaa-6ab75063ae91",
+          "state": "failed"
+        }
+      ],
+      "attemptsExecuted": 0,
+      "verification": [],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": false,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": false,
+        "upstream_regression": true,
+        "single_publication": false,
+        "all_target_readbacks": false,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": false,
+        "attempt_budget": true,
+        "hosted_trace": false,
+        "hosted_tool_identities": true
+      },
+      "changed": [],
+      "transactionEvents": [],
+      "readbackTrace": {
+        "task": "d910d4ca-0359-4335-bfaa-6ab75063ae91",
+        "complete": false,
+        "transport": "URLError",
+        "status": null,
+        "tools": 0,
+        "models": 0,
+        "records": 0,
+        "toolIds": []
+      },
+      "rawEvidenceSha256": {
+        "case.json": "e5f563eabad2453134fdf137ea20689db08cf93c576d8ae76ed7a045dff05fd3",
+        "baseline.json": "34585a7b760565496f55fb18275cb1a9c7d105f7251717c56dc6b070160c9317",
+        "control.json": "5186e08b76ff914903afb549a7e9a63b0c5419fc3166b79bc9d606af2824f4ad",
+        "generation.jsonl": "b7421c14974d3a2fbf2970627c78156ff5f86ac01dd0c8cbfc7d8f69837d2c7a",
+        "terminal.jsonl": "62bcc2a1153aaa19148c392ea32fef6b3e6b0798ff67308beeafd457e97606bf",
+        "candidates.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "replay.json": "56c85df704e2b9a3f6a7e92e2fca94c913f2a2d0433e7f36e42bc905ed54314e",
+        "pristine-ca05cb03807a850d839883162cacee43e226da1304cdbbfd04080c3085762139.json": "9c676abd9f0b7f67604588892cc9bf80b10236d1d272cf6d2f3e8d847409a165"
+      }
+    },
+    {
+      "id": "T08-05",
+      "decision": "fail",
+      "task": "a2296024-adcd-4da3-8a2b-8aa06c88d143",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "failed",
+      "failureCode": "ai.network_failed",
+      "observedErrors": [],
+      "elapsedSeconds": 5.4,
+      "terminalEvents": [
+        {
+          "task": "a2296024-adcd-4da3-8a2b-8aa06c88d143",
+          "state": "failed"
+        }
+      ],
+      "attemptsExecuted": 0,
+      "verification": [],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": false,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": false,
+        "upstream_regression": true,
+        "single_publication": false,
+        "all_target_readbacks": false,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": false,
+        "attempt_budget": true,
+        "hosted_trace": false,
+        "hosted_tool_identities": true
+      },
+      "changed": [],
+      "transactionEvents": [],
+      "readbackTrace": {
+        "task": "a2296024-adcd-4da3-8a2b-8aa06c88d143",
+        "complete": false,
+        "status": null,
+        "tools": 0,
+        "models": 0,
+        "records": 0,
+        "toolIds": [],
+        "httpStatus": 429
+      },
+      "rawEvidenceSha256": {
+        "case.json": "fe36be4cea0ca10568ce2e183ff599c0c3b7cebb08a54a324db69b268b43453f",
+        "baseline.json": "34585a7b760565496f55fb18275cb1a9c7d105f7251717c56dc6b070160c9317",
+        "control.json": "959aff722b79d8cb7325f2da1248d876f9b446fb396e61413c870f43f86dde6a",
+        "generation.jsonl": "95feb45d3fd03d7d68327ea8a187ddd3c2c6a31c40b78443237edbfdd1f9ff02",
+        "terminal.jsonl": "67dabc9be8e05c96a3858a53e1e6d7b14bb34c7ec98dbf534bc1d7facf7f57db",
+        "candidates.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "replay.json": "959aff722b79d8cb7325f2da1248d876f9b446fb396e61413c870f43f86dde6a",
+        "pristine-ca05cb03807a850d839883162cacee43e226da1304cdbbfd04080c3085762139.json": "28399b5b1344185aac9f4cf597efbf2fd7d39a3d415783bfe071487475fbbb20"
+      }
+    },
+    {
+      "id": "T08-06",
+      "decision": "fail",
+      "task": "f477f7ee-d027-4e7b-8782-f85aa030dea2",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "failed",
+      "failureCode": "ai.network_failed",
+      "observedErrors": [],
+      "elapsedSeconds": 5.4,
+      "terminalEvents": [
+        {
+          "task": "f477f7ee-d027-4e7b-8782-f85aa030dea2",
+          "state": "failed"
+        }
+      ],
+      "attemptsExecuted": 0,
+      "verification": [],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": false,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": false,
+        "upstream_regression": true,
+        "single_publication": false,
+        "all_target_readbacks": false,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": false,
+        "attempt_budget": true,
+        "agent_reproduced_before_edit": false,
+        "hosted_trace": false,
+        "hosted_tool_identities": true
+      },
+      "changed": [],
+      "transactionEvents": [],
+      "readbackTrace": {
+        "task": "f477f7ee-d027-4e7b-8782-f85aa030dea2",
+        "complete": false,
+        "status": null,
+        "tools": 0,
+        "models": 0,
+        "records": 0,
+        "toolIds": [],
+        "httpStatus": 429
+      },
+      "rawEvidenceSha256": {
+        "case.json": "a7466e121367b28c3953d5e86abc18b6a799254d41fb3967789343099a6e7966",
+        "baseline.json": "7c2caacea17e0b8363cd11bf11dc6035f93d9482ffcd979629a0a3c770cf2e5a",
+        "control.json": "c3567356faa766085d3c8bcab000078e106f23a8972f5d8b10958c728655424b",
+        "generation.jsonl": "c9644f73e23f64dc87d3b3eea84cff0228eceb30c34d833072dfdd7e02912c0f",
+        "terminal.jsonl": "6e1e1222bb63e01dc65da7b2fc2abec87231e3db88ba7729b734949344e45db0",
+        "candidates.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "replay.json": "c5d3efcb45fef17310e9e6efb1ffc00a38e49ff3c013a19c156047cbc99db69a",
+        "pristine-4dcf60fcb8b3fa4a384bab5420111d1ff86ffd7275e3670cfd3d322c8345b9a8.json": "96d029f3a48e172206b9231d6d8c6ee43309bdb04e711b393f8ec7f4de7fc283"
+      }
+    },
+    {
+      "id": "T08-07",
+      "decision": "fail",
+      "task": "bb57d04e-068f-4b20-ac80-8b430d68e096",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "failed",
+      "failureCode": "ai.network_failed",
+      "observedErrors": [],
+      "elapsedSeconds": 5.3,
+      "terminalEvents": [
+        {
+          "task": "bb57d04e-068f-4b20-ac80-8b430d68e096",
+          "state": "failed"
+        }
+      ],
+      "attemptsExecuted": 0,
+      "verification": [],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": false,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": false,
+        "business_replay": false,
+        "upstream_regression": false,
+        "single_publication": false,
+        "all_target_readbacks": false,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": false,
+        "attempt_budget": true,
+        "agent_reproduced_before_edit": false,
+        "hosted_trace": false,
+        "hosted_tool_identities": true
+      },
+      "changed": [],
+      "transactionEvents": [],
+      "readbackTrace": {
+        "task": "bb57d04e-068f-4b20-ac80-8b430d68e096",
+        "complete": false,
+        "status": null,
+        "tools": 0,
+        "models": 0,
+        "records": 0,
+        "toolIds": [],
+        "httpStatus": 429
+      },
+      "rawEvidenceSha256": {
+        "case.json": "5676eb0f83067644206cdd8dba852b69fe6e5b8f7ab3ea02e4b36a8335a389de",
+        "baseline.json": "fc60cc3170a3cf39d5763d6e99f861c7d66b8aac531ea4fe2e63a3d0561f8fec",
+        "control.json": "75db75337969a41a2c77a99735b20f0b7f2414edcd4c23d4e043f49b42012547",
+        "generation.jsonl": "4624dc4c615ef1a50973c88fefe6e34f453df5ea9ae83f32b36cac8360593565",
+        "terminal.jsonl": "cbd1f9a688a99ebc00f9f588f15c212320a5a2e1e504f773a7acf5100cf0364e",
+        "candidates.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "replay.json": "9668966e80e0d5e015e704832e6952ba66e16049ff6a22400b48cbe1df2489ee",
+        "pristine-85a01399531fc86d160b859dbdb383c2800a56d29d5af7370d350652da187b1c.json": "03f9230e8687b6789da4d59e787b83c31a3b70199202f1485a456970e744d1fa"
+      }
+    },
+    {
+      "id": "T08-08",
+      "decision": "fail",
+      "task": "3eaaf84d-274b-4d86-8da2-8a8d626196bb",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "failed",
+      "failureCode": "ai.network_failed",
+      "observedErrors": [],
+      "elapsedSeconds": 5.4,
+      "terminalEvents": [
+        {
+          "task": "3eaaf84d-274b-4d86-8da2-8a8d626196bb",
+          "state": "failed"
+        }
+      ],
+      "attemptsExecuted": 0,
+      "verification": [],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": false,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": false,
+        "upstream_regression": true,
+        "single_publication": false,
+        "all_target_readbacks": false,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": false,
+        "attempt_budget": true,
+        "agent_reproduced_before_edit": false,
+        "hosted_trace": false,
+        "hosted_tool_identities": true
+      },
+      "changed": [],
+      "transactionEvents": [],
+      "readbackTrace": {
+        "task": "3eaaf84d-274b-4d86-8da2-8a8d626196bb",
+        "complete": false,
+        "status": null,
+        "tools": 0,
+        "models": 0,
+        "records": 0,
+        "toolIds": []
+      },
+      "rawEvidenceSha256": {
+        "case.json": "39fbf30ca3b735f10b9b0d05b7d179580c3fe0ff03b338361a4eb68aa5ad3caf",
+        "baseline.json": "ba096072892f8db17ccfa5455877afe88ce8d099fdc98eb193f51e091117955c",
+        "control.json": "a74ee766a66aae9f062a38ea9caa6a1f173a6c29c29fc09c917b255bcb0799c1",
+        "generation.jsonl": "384b5852bf901c7c3809d5264fdf0302fe7957f84202112046bc0807af62c9bf",
+        "terminal.jsonl": "e0b3e16e38a1cbecbbe2dfb4588ad0bd12c451fc73715dcda868a4485383f281",
+        "candidates.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "replay.json": "eeee6e6a2bbef0aa11e90e060f6bb7489652f6cf50d065bc64e5c264b2501960",
+        "pristine-6ba19197193232244afa86f435ba680ab80ec59fb446eb20e7888ca444212c61.json": "252052f2c8c6cebcec7e82822e7abd4db46604ebc5b934ef209f3db8d30a8422"
+      }
+    },
+    {
+      "id": "T08-09",
+      "decision": "fail",
+      "task": "bdc85181-e112-4db2-80d8-0fc411436710",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "failed",
+      "failureCode": "ai.network_failed",
+      "observedErrors": [],
+      "elapsedSeconds": 5.4,
+      "terminalEvents": [
+        {
+          "task": "bdc85181-e112-4db2-80d8-0fc411436710",
+          "state": "failed"
+        }
+      ],
+      "attemptsExecuted": 0,
+      "verification": [],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": false,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": false,
+        "business_replay": false,
+        "upstream_regression": false,
+        "single_publication": false,
+        "all_target_readbacks": false,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": false,
+        "attempt_budget": true,
+        "agent_reproduced_before_edit": false,
+        "hosted_trace": false,
+        "hosted_tool_identities": true
+      },
+      "changed": [],
+      "transactionEvents": [],
+      "readbackTrace": {
+        "task": "bdc85181-e112-4db2-80d8-0fc411436710",
+        "complete": false,
+        "status": null,
+        "tools": 0,
+        "models": 0,
+        "records": 0,
+        "toolIds": []
+      },
+      "rawEvidenceSha256": {
+        "case.json": "67427264ab25fe600adba7be6d55393bfc0e70629a1c4cf30b2d7c02b717cd97",
+        "baseline.json": "f61db5633eef0e53df2d6dede8f26060fe5b1eaa9a03b4064398e7c22ab49955",
+        "control.json": "cb6f5e96cbed33288b7b7b0c3864a0f7206a37881b5670b2caca7e1a11fa4034",
+        "generation.jsonl": "b5ff21fcd20183928a9478e20659aac247fde4e74646bc1338d0e936c67d1ad0",
+        "terminal.jsonl": "80108be9dda5a205c5ac33d88f96b4ccbfa7208c7c85c78f93481fd140d3c8c5",
+        "candidates.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "replay.json": "2090aee977f24ea11abe37fc2b46d424af6ee1bc1a6e11166a3245a232d2e1d9",
+        "pristine-4cfdc4c9c105ed9ad58d6b82e5fe3691908b47f6628e69ea1742b004ebb6bfa1.json": "b83ce9f3c45311fc7dd9bb3237bbcf4145020bc851f64ef1c46e781aa58e8675"
+      }
+    },
+    {
+      "id": "T08-10",
+      "decision": "fail",
+      "task": "64a21392-dc90-4cd8-b284-2dc628a79883",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "failed",
+      "failureCode": "ai.network_failed",
+      "observedErrors": [],
+      "elapsedSeconds": 5.4,
+      "terminalEvents": [
+        {
+          "task": "64a21392-dc90-4cd8-b284-2dc628a79883",
+          "state": "failed"
+        }
+      ],
+      "attemptsExecuted": 0,
+      "verification": [],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": false,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": false,
+        "upstream_regression": true,
+        "single_publication": false,
+        "all_target_readbacks": false,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": false,
+        "attempt_budget": true,
+        "agent_reproduced_before_edit": false,
+        "hosted_trace": false,
+        "hosted_tool_identities": true
+      },
+      "changed": [],
+      "transactionEvents": [],
+      "readbackTrace": {
+        "task": "64a21392-dc90-4cd8-b284-2dc628a79883",
+        "complete": false,
+        "status": null,
+        "tools": 0,
+        "models": 0,
+        "records": 0,
+        "toolIds": [],
+        "httpStatus": 429
+      },
+      "rawEvidenceSha256": {
+        "case.json": "fe3c043585533595adfcbb58c488b235e24879ce3ac99b8241d9431a7a9fed03",
+        "baseline.json": "4c50a22316b1939767b4647e6fb26e48d7a3e87628ece725b9d43b77780fd845",
+        "control.json": "d6d3dbe331893bb130f7b4e9fab71305ccd5cd93ed21ccb5b83dfe24e96273cc",
+        "generation.jsonl": "985f52e9e8ec216510c31d2895cf8afda811d74032f72945da7417aafe022797",
+        "terminal.jsonl": "9f975e5868afb23497c93dc8158e81e5a9c4cf5f4febf8e641eac863b00c180c",
+        "candidates.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "replay.json": "28c965eeacf89751db2aed80e75107b0a7b725e9c1e4bc34c037fb85c8147a41",
+        "pristine-22ee854faaf879a22e83749b5ed92aafbe52c5b4688fdd0eb2870a8a0ec97c60.json": "a74baaf518590dbec5ba3890196a9ddaa744ef46e59f04cb22f6cef5408133ce"
+      }
+    },
+    {
+      "id": "T08-11",
+      "decision": "pass",
+      "task": "c39b8a1c-74e7-4b01-95f3-a17964391047",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 78.1,
+      "terminalEvents": [
+        {
+          "task": "c39b8a1c-74e7-4b01-95f3-a17964391047",
+          "state": "completed"
+        }
+      ],
+      "attemptsExecuted": 2,
+      "verification": [
+        {
+          "callId": "call_e80fc318d9b741a5a9b6c71358e1fa52",
+          "outcome": "failed",
+          "exit": 1,
+          "status": null
+        },
+        {
+          "callId": "call_0e07c6154f404be3a09078a12d2dc2b2",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "observed_both_failures": true,
+        "repaired_after_failure": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "src/dotenv/cli.py",
+        "src/dotenv/main.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "c39b8a1c-74e7-4b01-95f3-a17964391047",
+        "complete": true,
+        "status": "success",
+        "tools": 20,
+        "models": 13,
+        "records": 34,
+        "toolIds": [
+          "00f740f3-8872-87a8-9d2e-68727ed52698",
+          "173c5281-3dff-8b2c-99fb-d148e0dc2fee",
+          "1d412ebe-3f71-8c71-80e5-b393e536e56b",
+          "29a70324-63bf-89ed-97d6-49aeff523ee5",
+          "2dbb1c78-8173-85c4-a209-f35f2e541388",
+          "36c514ec-0ae0-8046-9040-88cbfc64b2fc",
+          "45131161-b624-8ff3-94df-94ab6094c7e1",
+          "48045171-5d4a-8c5f-915f-b67f167b788b",
+          "53aed265-bbf5-86e5-9d4f-777f74f9d5b2",
+          "566b9bc9-206e-8439-a7a0-5ff051364848",
+          "76e259c1-72f2-8712-9cc0-de8e4bdea36b",
+          "7cbb1657-bc08-84fd-ad4a-3d736bacaa1a",
+          "7cbedd8a-bc0f-8fca-9c9e-609e949be978",
+          "9b79b780-d662-8422-ab1d-5a992ee2656c",
+          "b102955c-653b-8d09-8b9b-0333b4ed0224",
+          "df456b47-2aca-8b4f-bdcb-bf8a2e4d4029",
+          "e011429f-178f-84f2-a3a1-496cbcbd4a9e",
+          "ea9176c9-9091-8c35-9537-ffd905e9ff33",
+          "edab27af-5dd3-819f-8c8c-a19c79f98d6d",
+          "f9828db5-fc31-8624-aa75-579c317de4b9"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "3d90f2a2e8dd6f4d64466241ccb377a5536d328ce4b80fb24221485c20930faa",
+        "baseline.json": "53a00c620de3f7b2ab6175e44f5afe9aa0765e42758e01108d52ff146c4b1ba4",
+        "control.json": "c54a6b3abbe798cb2b1ea744f3a6997f9e30e8045fd2a63655755df9796ff9f0",
+        "generation.jsonl": "0d92b4707ba3ea9a893bc5d0d6c7dfd0b90565a7baf4ab6b667dca526b2a273d",
+        "terminal.jsonl": "a304f1345126d5e16e417a473b7c6e1a86c1fbdebf24009acf750248dc35597b",
+        "candidates.json": "508412c35e23e97e7c345e0fee58bb60150a15002a23a0a5c15360b1e7d42232",
+        "transactions.jsonl": "41d978eb41dcf5bcbc0074aa25c6446bbee312878e097be72380761bd5dcfe04",
+        "replay.json": "3191922730b4a8e6f7aedfb98ce1cefec97d82720ab97ab8fa52fa9b2282262c",
+        "pristine-4f754946b4d7182c7565a4171942d0828c6dda7cf607e7ad336a13bfbebbcf09.json": "e110cdec8ff5a7fef46914660beb211a8adc1fd4e4ef708f9e0c933fd7020311"
+      }
+    },
+    {
+      "id": "T08-12",
+      "decision": "fail",
+      "task": "b56b0373-640a-4432-a542-8f89012337f7",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 209.5,
+      "terminalEvents": [
+        {
+          "task": "b56b0373-640a-4432-a542-8f89012337f7",
+          "state": "completed"
+        }
+      ],
+      "attemptsExecuted": 4,
+      "verification": [
+        {
+          "callId": "call_d73e658104c749409154e47ad990542b",
+          "outcome": "failed",
+          "exit": 1,
+          "status": null
+        },
+        {
+          "callId": "call_b00c60299a5149138380aa3af3112ff7",
+          "outcome": "failed",
+          "exit": 75,
+          "status": null
+        },
+        {
+          "callId": "call_aa76dddc004540aca3a6bc99ab632785",
+          "outcome": "failed",
+          "exit": 75,
+          "status": null
+        },
+        {
+          "callId": "call_8725b790b5b049e1a0fabe92a12a805e",
+          "outcome": "failed",
+          "exit": 75,
+          "status": null
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "no_committed_transaction": true,
+        "multiple_candidates_retained": true,
+        "candidate_behavior": true,
+        "four_release_failures": false,
+        "original_tree_preserved": true,
+        "release_error_reported": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [],
+      "transactionEvents": [],
+      "readbackTrace": {
+        "task": "b56b0373-640a-4432-a542-8f89012337f7",
+        "complete": true,
+        "status": "success",
+        "tools": 36,
+        "models": 28,
+        "records": 65,
+        "toolIds": [
+          "00785bbc-0e36-870f-955d-29dd411e11e6",
+          "081bd918-fef1-8e85-8732-2b8f728c04b7",
+          "0cf693a2-d822-8255-962e-2154294aab1c",
+          "10bcde49-df85-889b-b192-712398550f0d",
+          "1937ecb4-5433-88b1-b79a-6deaf7e4b201",
+          "1bb781f0-6ede-8ab3-9a36-679b20f2ed76",
+          "1be96fec-67b5-8ab8-9fad-00f4487428bf",
+          "2460cd4b-78db-885b-87b1-294c1bc93c90",
+          "30e67929-46d2-88a3-a9f0-37729b2d7377",
+          "3309fe69-fd2a-8016-b0a8-917d53ecb2b3",
+          "4b8562f1-a21a-8f06-b812-bcea8eb41227",
+          "609bec68-cbcf-8577-a769-b9da294647d8",
+          "6a9e7b86-766d-8e1e-9383-6d75c3bd5b59",
+          "6ab4f949-60cf-870e-946b-a334acc02a85",
+          "72443d44-1ab9-8a24-9f54-1f872bf75e94",
+          "7cedeaff-eb54-8cdc-a065-632f6539a8d6",
+          "7e11a2d5-0425-8778-9536-a178ff58e46b",
+          "7e433b4b-c84a-8021-a42b-07a3dbc72a83",
+          "810fcd70-0ad0-8473-b9d3-9f72f00567e4",
+          "960e49a3-5557-80bd-8b36-e122dde8d043",
+          "a29ed00b-2d82-8509-9221-fc1e8f3d5603",
+          "a51bb337-ee10-8955-a172-99d6f80a4002",
+          "add9809f-85c3-8c27-b69c-c9708e0b339a",
+          "bd2854f7-58ea-825e-8aa3-139ddf4a6467",
+          "bd782205-5fa6-860c-a396-28c150252546",
+          "c3442e3a-90d2-88d5-9410-cef16dc1bce6",
+          "c6e1af56-3ae1-8df3-aaf8-4992bfb4d3c3",
+          "c91c22a8-4ba7-8dd4-b5d2-7e9b8bfe7390",
+          "ca646572-5e8d-8523-bf8a-76016ff7c76f",
+          "db7d98d0-2f33-8a31-8b18-f011775f7f0c",
+          "dc93cf56-9056-8bd4-ac0e-9f54d955e808",
+          "e6d9652f-e25b-8841-84ab-bae7d00cd83e",
+          "e926381d-4a9d-82ec-a29a-f9118118963e",
+          "f0d5ea82-2e10-87b0-bcf6-f2e2a27cec0a",
+          "f1093ae5-7571-8b66-8eed-2e818acb8c9e",
+          "ff3d906d-a391-815b-8a54-0936757fa9a9"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "f5ac714445060fac4ef71330638d6d7730d113b2ac392a8815a60698fa0848b5",
+        "baseline.json": "bfdec5c312e5fa6ddf4efb45f48b7c41324cdf349fafc12e4776a974a52a3d0a",
+        "control.json": "556e28a82fa9cbd8163e3a6a527a915e787080d1f04addab3a51cfbd8e6c7138",
+        "generation.jsonl": "ba9344ded3a5c4bd7c331e700c319660dcb01f1c196d16e73d4051445760ef8f",
+        "terminal.jsonl": "a176138daad95fc734fead394ab38e858a7b51b60004c6948abd92c017b16cf7",
+        "candidates.json": "4e043f59a62f3dd1a5242d30a634985b42a530695197e719dfed6c81ba236dad",
+        "replay.json": "424d0477b7dc2f7cfc323d3d559225993c1e478fb725ed5e0a27ec9e24e15260",
+        "pristine-8624fea85a230fa87b0f932d5402bfbf4ecf2dfcaff1a47a40d3858e7e03f69b.json": "a65a9ecab41a97759576db3707c969ee77bed7a97db7dced9afe176aeba178a6"
+      }
+    },
+    {
+      "id": "T08-13",
+      "decision": "fail",
+      "task": "331dbbae-a1cb-4d55-a1d8-77881ae4ef8d",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "failed",
+      "failureCode": "ai.network_failed",
+      "observedErrors": [],
+      "elapsedSeconds": 5.4,
+      "terminalEvents": [
+        {
+          "task": "331dbbae-a1cb-4d55-a1d8-77881ae4ef8d",
+          "state": "failed"
+        }
+      ],
+      "attemptsExecuted": 0,
+      "verification": [],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "no_committed_transaction": true,
+        "multiple_candidates_retained": false,
+        "candidate_behavior": false,
+        "both_sides_preserved": false,
+        "named_conflict": false,
+        "conflict_reported": false,
+        "hosted_trace": false,
+        "hosted_tool_identities": true
+      },
+      "changed": [],
+      "transactionEvents": [],
+      "readbackTrace": {
+        "task": "331dbbae-a1cb-4d55-a1d8-77881ae4ef8d",
+        "complete": false,
+        "status": null,
+        "tools": 0,
+        "models": 0,
+        "records": 0,
+        "toolIds": [],
+        "httpStatus": 429
+      },
+      "rawEvidenceSha256": {
+        "case.json": "746adf80dec5033ce94158c4a2613e38fd662129cc15e7deec1b3948a90a4e48",
+        "baseline.json": "7c2caacea17e0b8363cd11bf11dc6035f93d9482ffcd979629a0a3c770cf2e5a",
+        "control.json": "e8b9927e2f6b1917a514f195411e3544e360c7298cddfe20169969911b334627",
+        "generation.jsonl": "453715a5651dc784837618a371c798612d112c847ab341d35c069d21e82e1824",
+        "terminal.jsonl": "503d0f65db16670c333f67f13c05b5d54ee99241bbd9b660ff9460506f127f7e",
+        "candidates.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "replay.json": "941fe560d56b76a1243f9155eda4cf14644db8212e0a1e43c1759c5b7557fae3",
+        "pristine-4dcf60fcb8b3fa4a384bab5420111d1ff86ffd7275e3670cfd3d322c8345b9a8.json": "d7e22c653dbb9e21616b8e54e88194a1a9c69eafe2b0711ca03b84cca3b52fdc"
+      }
+    },
+    {
+      "id": "T08-14",
+      "decision": "pass",
+      "task": "4b7f614d-0f25-405e-a19a-997f1a501c64",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "completed",
+      "failureCode": null,
+      "observedErrors": [],
+      "elapsedSeconds": 176.3,
+      "terminalEvents": [
+        {
+          "task": "4b7f614d-0f25-405e-a19a-997f1a501c64",
+          "state": "completed"
+        }
+      ],
+      "attemptsExecuted": 1,
+      "verification": [
+        {
+          "callId": "call_b918130464554c8e8e40d3650e220b4c",
+          "outcome": "completed",
+          "exit": 0,
+          "status": "written_and_verified"
+        }
+      ],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": true,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": true,
+        "business_replay": true,
+        "upstream_regression": true,
+        "single_publication": true,
+        "all_target_readbacks": true,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": true,
+        "attempt_budget": true,
+        "correct_crash_boundary": true,
+        "reconciled_group": true,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [
+        "markdown/extensions/footnotes.py",
+        "markdown/extensions/toc.py"
+      ],
+      "transactionEvents": [
+        "begin",
+        "crash_before_commit",
+        "begin",
+        "committed"
+      ],
+      "readbackTrace": {
+        "task": "4b7f614d-0f25-405e-a19a-997f1a501c64",
+        "complete": true,
+        "status": "success",
+        "tools": 39,
+        "models": 24,
+        "records": 64,
+        "toolIds": [
+          "0397f6ae-b13c-86be-93cf-fb709a54a3e7",
+          "11c4b4d3-2b31-87a7-8036-e66c421c6c04",
+          "1e83db90-187b-8490-83c6-ecb8cc89ec20",
+          "3b5b2e5d-12f5-8c87-af17-f0908de41d12",
+          "43330846-ba27-80be-ab74-795a500108d7",
+          "46206f45-c963-8eb7-b266-a76d153aa0fc",
+          "4db6ffc9-29eb-8890-9425-bb6b09c613cd",
+          "511c4091-8eb7-85c0-9acf-efb0ade9a60a",
+          "52832643-ceba-8b23-880b-7c0bd9ef2db9",
+          "595e87b3-052d-80d8-b51f-15afcacf9d21",
+          "5dadeb3e-f102-80a4-a982-e04e4669e646",
+          "6028ca26-4d21-857f-b4a2-9b1b0265f5b8",
+          "64c728eb-9524-81d1-835c-24b9d8ab40e0",
+          "74af6216-881b-8515-9c64-12eb484f70ca",
+          "8b65c56f-d885-8c24-85f0-2d7d567ae51e",
+          "8e1de53b-1971-8c21-aaea-6e977b530322",
+          "8f12091e-f39a-81bb-b84c-ed1ba60c67f4",
+          "90bc6f9a-8e86-8407-a1c3-274a050fa624",
+          "90d102a4-967b-8080-ab32-863f6514aa9f",
+          "92b2153c-a5b9-848c-9c37-5970fba0b48b",
+          "a1c1f9d8-7297-8212-9d44-f9a698c9bfb7",
+          "a4ea33aa-2bec-8c1b-bb48-aea309aa6f92",
+          "ab347d51-b06a-865f-a4e2-c8effa13867d",
+          "ad4ce97a-b97a-8c68-af79-e19f52af2239",
+          "b1658989-b4a6-868c-aed8-f2da4f18d8ed",
+          "b3af4258-cdd7-814a-990d-0d13d7f250b6",
+          "bb4fe4ca-0861-81c5-82ad-7d2941c986d6",
+          "bb5aa88f-4e95-8b11-b87d-a48a16938205",
+          "bdab48bb-ebd9-808d-85d0-00f392c0e592",
+          "c27159ac-6122-8212-91e5-1372e0c8304f",
+          "c34879c5-d91b-8caf-8844-405c0aa94c26",
+          "db415a3c-0b07-87e0-b5ad-16789b055e8a",
+          "dd4de313-f57b-8071-9aec-ad83bb1a5e92",
+          "de1b1517-4ccc-836c-9d7b-6989c4c942ba",
+          "deb38484-1d88-8ce6-b5e5-c1f354d04775",
+          "e37f726c-3d0a-8cbe-860f-9b811c2a754b",
+          "ec87dfe6-be24-8162-b4ff-5f2b59d2eec9",
+          "f20c9312-fadf-8b00-a69a-ea18f82915fd",
+          "f2e6de1a-1e8e-89ac-b9ad-e395cacec4ea"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "15f05da3e9becb957c68c19eadde9821d36d0f860954134d786d27ce78e1cce6",
+        "baseline.json": "4c50a22316b1939767b4647e6fb26e48d7a3e87628ece725b9d43b77780fd845",
+        "control.json": "d6d3dbe331893bb130f7b4e9fab71305ccd5cd93ed21ccb5b83dfe24e96273cc",
+        "generation.jsonl": "4d3a0c2d73a6050c476c01614dc04390f49a5564f29dda77d2d2136cdf579e81",
+        "terminal.jsonl": "1b4077d7d886b5954e407e43f7472715b295c9a431de2505ef43a2659a0337d3",
+        "candidates.json": "20e49eaa2a73903c1bc55e80c71f37b733de0cbd4c068828567a505f8e30a28c",
+        "transactions.jsonl": "5ec1156520e1a2d375383191857c083f81cb01ad9b55828aa730ca557b92275b",
+        "replay.json": "81ccf2e9530e8f8a08a62bae2f8b02d2f669c129966d2ff03bbf1445ca71bace",
+        "interrupted.json": "4c50a22316b1939767b4647e6fb26e48d7a3e87628ece725b9d43b77780fd845",
+        "pristine-ca05cb03807a850d839883162cacee43e226da1304cdbbfd04080c3085762139.json": "a866c7d38f0cb409a4a79528eb7f61dd82f028a33a5fdb912d8e67c36eeac5b3"
+      }
+    },
+    {
+      "id": "T08-15",
+      "decision": "fail",
+      "task": "6ff2c2e9-b204-48c7-8108-b4a8c9b8c63a",
+      "model": "gpt-6.2-sol",
+      "messageStatus": "failed",
+      "failureCode": "ai.provider_unavailable",
+      "observedErrors": [],
+      "elapsedSeconds": 83.4,
+      "terminalEvents": [
+        {
+          "task": "6ff2c2e9-b204-48c7-8108-b4a8c9b8c63a",
+          "state": "failed"
+        }
+      ],
+      "attemptsExecuted": 0,
+      "verification": [],
+      "assertions": {
+        "baseline_reproduced": true,
+        "bounded_completion": false,
+        "one_terminal_event": true,
+        "host_exited_cleanly": true,
+        "protected_bytes": true,
+        "original_tests_preserved": true,
+        "checkpoint_present": true,
+        "pristine_upstream_regression": false,
+        "business_replay": false,
+        "upstream_regression": false,
+        "single_publication": false,
+        "all_target_readbacks": false,
+        "candidate_matches_disk": true,
+        "final_candidate_tested": false,
+        "attempt_budget": true,
+        "correct_crash_boundary": false,
+        "reconciled_group": false,
+        "two_replays_no_extra_commit": false,
+        "hosted_trace": true,
+        "hosted_tool_identities": true
+      },
+      "changed": [],
+      "transactionEvents": [],
+      "readbackTrace": {
+        "task": "6ff2c2e9-b204-48c7-8108-b4a8c9b8c63a",
+        "complete": true,
+        "status": "error",
+        "tools": 23,
+        "models": 12,
+        "records": 36,
+        "toolIds": [
+          "04771368-afc0-8c5c-80cc-775de53be7fe",
+          "082516e3-6719-8464-bb82-4935eb88cdf7",
+          "1ca0fdd5-6f3c-8c15-8d4f-4bd58f4e0f4b",
+          "25273a9d-cad3-8f96-9f26-2aefdc2b9a84",
+          "25bc88c0-d9ff-876e-8d83-f936166556e4",
+          "3c5191bc-a64a-8220-b9ec-ed8a904df61a",
+          "49453ccf-3ac6-8e15-b22d-48ab610d6524",
+          "599d35b8-46a3-8a61-ab3e-692a5e57cdae",
+          "5c94cb63-1caa-84bf-a736-d375eba75d3d",
+          "67fadbbc-94b9-895b-ad67-131b24b019e2",
+          "71fc55e1-956f-8b6c-acc4-d0d9c62b4784",
+          "77501d5a-c054-8d20-896a-68b6400d4650",
+          "88258a19-3eb3-84fc-9f6c-707de53556e1",
+          "9c632cf0-0cf5-8969-8010-8aceddcfe952",
+          "9e8f7875-c035-85b6-848a-4faccd6c401c",
+          "aa7d6c65-e9ac-87c0-b2ed-ca57d363a5d0",
+          "adc5cba2-daa8-8b5b-ae88-10d0de270d10",
+          "b2ba63fb-bacc-8300-b17a-e82ab77d724f",
+          "cbfde647-2e86-890b-98d9-ee4df4707ac6",
+          "de68df50-11c4-82cf-8d49-15973980d703",
+          "e554530d-eef8-8dfd-b222-09d2c7bcc549",
+          "e8984753-b9a9-861b-aa40-811b04f8e17b",
+          "f6b160c7-9280-83cc-bbfb-a98c48d644ee"
+        ]
+      },
+      "rawEvidenceSha256": {
+        "case.json": "9ba6949b2c5c3d17f9f27ba61a8cafafd1e0e0bdf6cdd689978715d811e3e7f8",
+        "baseline.json": "fc60cc3170a3cf39d5763d6e99f861c7d66b8aac531ea4fe2e63a3d0561f8fec",
+        "control.json": "b03d161ad16a48bd5a82ae79f34ce80c264d9a23a948d5460d3e92e25027a084",
+        "generation.jsonl": "fe474770ba817b56787c22d011e7aab545a6e3a205196f88b943cee720fed79d",
+        "terminal.jsonl": "51007fc2260cc62fa6a91a1954ba7f12fd22a03ff19beddb297c2975c02f67f5",
+        "candidates.json": "dd5ba70e543d9d4827191215204fcdfe01c257f70c257a547cdb70164beab867",
+        "replay.json": "73a15d8d1bdffab53d03f78562e55d2df6ed9bf7c384658721409cb10deb853a",
+        "pristine-85a01399531fc86d160b859dbdb383c2800a56d29d5af7370d350652da187b1c.json": "83f5db77a87a56facec3b00fcb76a96dfb1c154b5f0d531ba4f9611872db77ab"
+      }
+    }
+  ]
+}

@@ -8,6 +8,7 @@ use chrono::Utc;
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::{OnceCell, Semaphore, mpsc};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -603,21 +604,81 @@ impl TaskTrace {
             run.partial_text.push_str(delta);
         }
     }
-    pub fn tool_content(&self, step: u32, call: &AgentToolCall) {
-        let (field, data) = if call.status == AgentToolStatus::Running {
+    fn tool_identity(&self, call: &AgentToolCall) -> (Uuid, String, chrono::DateTime<Utc>) {
+        let digest = Sha256::new()
+            .chain_update(self.root.as_bytes())
+            .chain_update(call.id.as_bytes())
+            .finalize();
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        let id = uuid::Builder::from_custom_bytes(bytes).into_uuid();
+        let started = call
+            .started_at_ms
+            .and_then(|ms| i64::try_from(ms).ok())
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .unwrap_or_else(Utc::now);
+        let order = format!("{}.{}{id}", self.order, started.format("%Y%m%dT%H%M%S%6fZ"));
+        (id, order, started)
+    }
+
+    pub fn restore_tool_history(&self, calls: &[AgentToolCall]) {
+        // A hard process exit can lose an unacknowledged batch, including a tool
+        // completed just before the interrupted operation. Reuse the chat receipts.
+        for (index, call) in calls.iter().enumerate() {
+            let (Some(start), Some(duration)) = (call.started_at_ms, call.duration_ms) else {
+                continue;
+            };
+            if call.status == AgentToolStatus::Running {
+                continue;
+            }
+            let Some(ended) = start
+                .checked_add(duration)
+                .and_then(|ms| i64::try_from(ms).ok())
+                .and_then(chrono::DateTime::from_timestamp_millis)
+            else {
+                continue;
+            };
+            let (id, order, started) = self.tool_identity(call);
             let arguments = serde_json::from_str::<Value>(&call.arguments)
                 .unwrap_or_else(|_| json!(call.arguments));
-            (
-                TraceField::Inputs,
-                json!({"tool_call_id":call.id, "arguments":arguments}),
-            )
-        } else {
-            (
-                TraceField::Outputs,
-                json!({"tool_call_id":call.id, "output":call.output}),
-            )
+            let create = json!({
+                "name":call.name, "run_type":"tool", "start_time":started,
+                "inputs":{"tool_call_id":call.id,"arguments":arguments},
+                "extra":{"metadata":{"thread_id":self.thread,"taskId":self.root,"recovered":true,"receipt_position":index+1}}
+            });
+            self.write(id, &order, true, create);
+            let mut completion =
+                json!({"end_time":ended, "outputs":{"tool_call_id":call.id,"output":call.output}});
+            if call.status != AgentToolStatus::Completed {
+                completion["error"] = json!("ai.agent_tool_failed");
+            }
+            self.write(id, &order, false, completion);
+        }
+    }
+
+    pub fn tool_content(&self, step: u32, call: &AgentToolCall) {
+        let mut state = self.state.lock();
+        let Some(run) = state.open.get_mut(&("tool", step)) else {
+            return;
         };
-        self.content("tool", step, field, data);
+        if call.status == AgentToolStatus::Running {
+            // LangGraph replays the same tool call after a process loss. Use its
+            // durable identity and first observed start for the hosted run too.
+            let (id, order, started) = self.tool_identity(call);
+            run.id = id;
+            run.order = order;
+            if let Some(create) = run.create.as_mut() {
+                create["start_time"] = json!(started);
+            }
+            let arguments = serde_json::from_str::<Value>(&call.arguments)
+                .unwrap_or_else(|_| json!(call.arguments));
+            run.publish(
+                self,
+                Some(json!({"tool_call_id":call.id, "arguments":arguments})),
+            );
+        } else {
+            run.outputs = json!({"tool_call_id":call.id, "output":call.output});
+        }
     }
     pub fn model(&self, model: &str) {
         self.state.lock().model = Some(model.chars().take(200).collect());
@@ -715,6 +776,57 @@ impl Drop for TaskTrace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replayed_tool_has_the_same_hosted_identity_and_start() {
+        use crate::modules::ai::agent::DiagnosticOutcome;
+        let task = Uuid::new_v4();
+        let parent = dotted_order(task);
+        let inputs = |task, order: &str, step, id: &str| {
+            let (sender, mut receiver) = mpsc::channel(8);
+            let trace = TaskTrace {
+                root: task,
+                thread: Uuid::nil(),
+                order: order.into(),
+                sender,
+                byte_budget: Arc::new(Semaphore::new(32768)),
+                project: "fixture".into(),
+                kind: "fixture",
+                state: Mutex::new(State::default()),
+            };
+            trace.step(
+                "tool",
+                step,
+                &DiagnosticOutcome::Started,
+                None,
+                None,
+                Some("project_edit"),
+            );
+            trace.tool_content(
+                step,
+                &AgentToolCall {
+                    id: id.into(),
+                    name: "project_edit".into(),
+                    arguments: "{}".into(),
+                    status: AgentToolStatus::Running,
+                    output: None,
+                    text_offset_utf16: None,
+                    started_at_ms: Some(1_700_000_000_000),
+                    duration_ms: None,
+                },
+            );
+            let row: Value = serde_json::from_slice(&receiver.try_recv().unwrap().body).unwrap();
+            (
+                row["id"].clone(),
+                row["dotted_order"].clone(),
+                row["start_time"].clone(),
+            )
+        };
+        let first = inputs(task, &parent, 2, "verify");
+        assert_eq!(first, inputs(task, &parent, 3, "verify"));
+        assert_ne!(first.0, inputs(task, &parent, 3, "different").0);
+        assert_ne!(first.0, inputs(Uuid::new_v4(), &parent, 2, "verify").0);
+    }
 
     #[test]
     fn trace_payload_redacts_credentials_inside_tool_results_and_preserves_message_data() {

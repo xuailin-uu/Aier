@@ -357,6 +357,7 @@ async fn writeback_fixture() -> (tempfile::TempDir, Arc<ProjectRun>, AgentJourna
             &RunOptions {
                 directories: None,
                 trace_order: None,
+                recover_tool_traces: false,
                 model: model.id,
                 group: None,
                 plugins: vec![],
@@ -656,6 +657,88 @@ PY"#;
 #[cfg(windows)]
 #[tokio::test]
 #[ignore = "WSL task environment and local NTFS required"]
+async fn explicit_batch_keeps_both_candidates_until_a_successful_retry() {
+    use crate::modules::ai::sandbox::{Sandbox, Scope};
+    let (dir, project, store) = writeback_fixture().await;
+    let root = dir.path().join("project");
+    std::fs::create_dir(root.join("tests")).unwrap();
+    std::fs::write(
+        root.join("tests/late check.py"),
+        "assert open('data.py').read() == 'updated'",
+    )
+    .unwrap();
+    for n in 0..100 {
+        std::fs::write(root.join(format!("zz-{n}.txt")), "").unwrap();
+    }
+    assert!(
+        project
+            .sandbox_snapshot()
+            .unwrap()
+            .catalog
+            .contains_key("/project/tests/late check.py")
+    );
+    let token = CancellationToken::new();
+    let scope = Scope {
+        project: Some(&project),
+        store: &store,
+        slots: Arc::new(Semaphore::new(4)),
+        cancellation: &token,
+    };
+    let mut sandbox = Sandbox::default();
+    sandbox
+        .call(
+            &scope,
+            "project_edit",
+            "batch",
+            json!({"operation":"beginEdit"}),
+        )
+        .await
+        .unwrap();
+    for (name, contents) in [("data.py", "updated"), ("extra.txt", "created")] {
+        sandbox
+            .call(&scope, "write_file", name, json!({
+                "operation":"upload","path":format!("/project/{name}"),"data":STANDARD.encode(contents)
+            }))
+            .await
+            .unwrap();
+    }
+    let read = "test \"$(cat data.py)\" = updated && test \"$(cat extra.txt)\" = created";
+    for (tool, operation, command, success) in [
+        ("execute", "run", read.to_owned(), true),
+        (
+            "project_edit",
+            "verifyEdit",
+            format!("{read} && exit 7"),
+            false,
+        ),
+    ] {
+        let call = json!({"operation":operation,"command":command});
+        let record = sandbox.call(&scope, tool, operation, call).await.unwrap();
+        assert_eq!(record["exitCode"] == 0, success);
+        assert_eq!(std::fs::read(root.join("data.py")).unwrap(), b"old");
+        assert!(!root.join("extra.txt").exists());
+    }
+    let verify = json!({"operation":"verifyEdit","command":format!("{read} && python3 'tests/late check.py'")});
+    let mut recovered = Sandbox::default();
+    let result = recovered
+        .call(&scope, "project_edit", "retry", verify.clone())
+        .await
+        .unwrap();
+    assert_eq!(result["receipt"]["status"], "written_and_verified");
+    assert_eq!(result["receipt"]["remainingAttempts"], 2);
+    assert_eq!(std::fs::read(root.join("data.py")).unwrap(), b"updated");
+    assert_eq!(std::fs::read(root.join("extra.txt")).unwrap(), b"created");
+    let replay = recovered
+        .call(&scope, "project_edit", "retry", verify)
+        .await
+        .unwrap();
+    assert_eq!(result, replay);
+    assert_eq!(store.operation_count("sandbox.verify").await.unwrap(), 2);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "WSL task environment and local NTFS required"]
 async fn legacy_staged_edits_keep_verification_budget_and_interrupted_receipt() {
     use crate::modules::ai::sandbox::{Sandbox, Scope};
     use sha2::{Digest, Sha256};
@@ -750,6 +833,7 @@ async fn legacy_staged_edits_keep_verification_budget_and_interrupted_receipt() 
             .code,
         "ai.task_writeback_attempt_limit"
     );
+    assert_eq!(store.operation_count("sandbox.verify").await.unwrap(), 4);
 }
 
 #[cfg(windows)]
@@ -888,3 +972,7 @@ async fn windows_drive_lookup_reads_a_pdf_outside_the_selected_project() {
     assert!(denied.is_err());
     assert_eq!(std::fs::read(pdf).unwrap(), b"%PDF-1.4\nfixture\n%%EOF");
 }
+
+#[cfg(windows)]
+#[path = "agent_swe_project_tests.rs"]
+mod real_project;

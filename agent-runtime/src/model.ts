@@ -6,6 +6,7 @@ import { AgentFailure, errorCode, type Configuration, type RunControl } from "./
 export class ModelStream extends BaseCallbackHandler {
   name = "desktop_model_stream";
   private providerBytes = 0;
+  get receivedBytes(): number { return this.providerBytes; }
   textBytes = 0;
   step = 0;
   private lastTextStep = 0;

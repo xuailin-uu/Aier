@@ -7,6 +7,8 @@ mod project_startup;
 pub(super) mod projects;
 mod sandbox;
 pub mod service;
+#[cfg(all(test, windows))]
+pub(crate) mod t08_faults;
 pub(crate) mod task_shell;
 pub(crate) mod task_writeback;
 pub mod transient_chat;

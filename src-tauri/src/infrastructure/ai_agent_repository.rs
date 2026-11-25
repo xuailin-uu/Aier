@@ -12,6 +12,8 @@ pub(crate) struct RunOptions {
     #[serde(default)]
     pub directories: Option<RunDirectories>,
     pub trace_order: Option<String>,
+    #[serde(default)]
+    pub recover_tool_traces: bool,
     pub plugins: Vec<String>,
     pub selections: Vec<ExtraBodySelection>,
 }
@@ -498,6 +500,22 @@ impl AgentJournal {
         .await
         .app_error("ai.chat_write_failed", "无法登记工具操作")?;
         if inserted.rows_affected() == 1 {
+            if name == "sandbox.verify" {
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM ai_agent_operations WHERE task_id=? AND name=?",
+                )
+                .bind(&self.task)
+                .bind(name)
+                .fetch_one(&mut *tx)
+                .await
+                .app_error("ai.chat_read_failed", "无法读取验证次数")?;
+                if count > 4 {
+                    return Err(AppErrorDto::new(
+                        "ai.task_writeback_attempt_limit",
+                        "已用完四次项目验证机会",
+                    ));
+                }
+            }
             self.reserve_bytes(&mut tx, args.len() + name.len() + id.len())
                 .await?;
             let prior = sqlx::query(
