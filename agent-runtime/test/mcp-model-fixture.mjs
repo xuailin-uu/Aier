@@ -1,13 +1,19 @@
 // Local provider used by the Windows Rust integration test. Only tool replies carry the markers.
 import { provider, sse } from "./fixture.mjs";
 
-const server = await provider(({body}, turn) => {
+const server = await provider(({body}) => {
   const remote = body.tools.filter(def => def.function.name.startsWith("mcp__"));
-  if (turn === 1) {
-    return sse("chatCompletions", {calls: remote.map(({function: tool}, index) =>
-      ({id: "probe-" + index, name: tool.name, args: {value: 21}}))});
+  const results = body.messages.filter(m => m.role === "tool");
+  if (!results.length) {
+    const calls = remote.map(({function: tool}, index) =>
+      ({id: "probe-" + index, name: tool.name, args: {value: 21}}));
+    if (body.messages.some(m => m.role === "user" && JSON.stringify(m.content).includes("/project/source.txt"))) {
+      calls.unshift({id: "project-file", name: "execute", args: {command: "cat /project/source.txt"}});
+    }
+    return sse("chatCompletions", {calls});
   }
-  const values = body.messages.filter(m => m.role === "tool").map(m => {
+  const values = results.map(m => {
+    if (m.tool_call_id === "project-file") return m.content;
     const envelope = JSON.parse(m.content);
     const reply = JSON.parse(envelope.content[0].text);
     return reply.marker + "=" + reply.value;

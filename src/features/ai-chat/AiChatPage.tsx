@@ -651,7 +651,6 @@ export function AiChatPage() {
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
   const agentMode = selected?.agentMode ?? false;
   const selectedGroup = groups.find(group => group.id === selected?.groupId);
-  const hasLocalDirectory = Boolean(selectedGroup?.projectDirectory || selected?.additionalDirectory);
   const activeProject = pathname === "/ai/chat" && workspaceView === "conversation"
     ? selectedGroup?.id
     : undefined;
@@ -710,8 +709,8 @@ export function AiChatPage() {
   const isImageCommand = activeCommand?.generationKind === "imageGeneration";
   const commandQuery = activeCommand || translationMode ? null : composerCommandQuery(input);
   const commandMatches = useMemo(
-    () => matchingComposerCommands(commandQuery ?? "").filter((command) => command.id === "mcp" ? !hasLocalDirectory : !agentMode),
-    [agentMode, commandQuery, hasLocalDirectory],
+    () => matchingComposerCommands(commandQuery ?? "").filter((command) => !agentMode || command.id === "mcp"),
+    [agentMode, commandQuery],
   );
   const extraBodySelectionScope = selected && model ? `${selected.id}:${model.id}` : null;
   const extraBodySelectionState = extraBodySelectionScope
@@ -1813,7 +1812,7 @@ export function AiChatPage() {
         webSearchEnabled: generationKind === "chat" && message.webSearch !== null,
         generationKind,
         contextCompression: false,
-        mcpPluginIds: agentMode && !hasLocalDirectory && generationKind === "chat" ? selectedMcpPluginIds : [],
+        mcpPluginIds: agentMode && generationKind === "chat" ? selectedMcpPluginIds : [],
         extraBodySelections: generationKind === "chat"
           ? buildExtraBodySelections(extraBodyControls, extraBodySelectionState)
           : [],
@@ -1891,7 +1890,7 @@ export function AiChatPage() {
       setSelectedCommandId(null);
       setInput("");
       setPromptPickerOpen(false);
-      setMcpPickerOpen(!hasLocalDirectory);
+      setMcpPickerOpen(true);
       setNotice(null);
       return;
     }
@@ -2138,7 +2137,7 @@ export function AiChatPage() {
             webSearchEnabled,
             generationKind,
             contextCompression,
-            mcpPluginIds: agentMode && !hasLocalDirectory && !contextCompression ? selectedMcpPluginIds : [],
+            mcpPluginIds: agentMode && generationKind === "chat" && !contextCompression ? selectedMcpPluginIds : [],
             extraBodySelections,
             imageGenerationOptions:
               generationKind === "imageGeneration" ? imageGenerationOptions : null,
@@ -2307,7 +2306,7 @@ export function AiChatPage() {
       commandMenuOpen && activeComposerSurface === surface;
     const surfacePromptPickerOpen =
       !agentMode && promptPickerOpen && activeComposerSurface === surface;
-    const surfaceMcpPickerOpen = !hasLocalDirectory && mcpPickerOpen && activeComposerSurface === surface;
+    const surfaceMcpPickerOpen = mcpPickerOpen && activeComposerSurface === surface;
     const surfaceComposerMenuOpen = surfaceCommandMenuOpen || surfacePromptPickerOpen || surfaceMcpPickerOpen;
     const commandMenuListId = `ai-chat-command-menu-list-${surface}`;
     const surfaceFileInputRef = primaryFileInputRef;
@@ -2488,13 +2487,13 @@ export function AiChatPage() {
             <button
               type="button"
               className="ai-chat-mcp-selection"
-              aria-label={hasLocalDirectory ? "已选择本地目录，使用宿主文件工具" : `选择 MCP 服务，已选 ${selectedMcpPluginIds.length} 个`}
-              title={hasLocalDirectory ? "已选择本地目录，使用宿主文件工具" : `已选 ${selectedMcpPluginIds.length} 个 MCP 服务${agentMode ? "" : "（仅 Agent 模式使用）"}`}
+              aria-label={`选择 MCP 服务，已选 ${selectedMcpPluginIds.length} 个`}
+              title={`已选 ${selectedMcpPluginIds.length} 个 MCP 服务${agentMode ? "" : "（仅 Agent 模式使用）"}`}
               aria-haspopup="dialog"
               aria-expanded={surfaceMcpPickerOpen}
               aria-controls={surfaceMcpPickerOpen ? commandMenuListId : undefined}
               data-state={surfaceMcpPickerOpen ? "open" : "closed"}
-              disabled={hasLocalDirectory || isGenerating || switchingMode || !selected}
+              disabled={isGenerating || switchingMode || !selected}
               onClick={() => {
                 setActiveComposerSurface(surface);
                 setPromptPickerOpen(false);
@@ -2503,7 +2502,7 @@ export function AiChatPage() {
               }}
             >
               <ComposerCommandIcon id="mcp" />
-              <span aria-live="polite">{hasLocalDirectory ? 0 : selectedMcpPluginIds.length}</span>
+              <span aria-live="polite">{selectedMcpPluginIds.length}</span>
             </button>
             <div className={translationMode ? "ai-chat-translation-controls" : "ai-chat-model"}>
               {translationMode ? (

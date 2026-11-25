@@ -38,7 +38,7 @@ use crate::tasks::{TaskRegistration, TaskRegistry, TaskState};
 
 #[cfg(test)]
 #[path = "agent_tests.rs"]
-mod agent_tests;
+pub(crate) mod agent_tests;
 
 const MAX_GROUPS: i64 = 64;
 const MAX_CONVERSATIONS: i64 = 2_000;
@@ -2456,12 +2456,6 @@ impl AiChatService {
             } else {
                 None
             };
-            if (project.is_some() || additional.is_some()) && !request.mcp_plugin_ids.is_empty() {
-                return Err(AppErrorDto::new(
-                    "ai.project_external_tool",
-                    "使用本地目录时仅启用宿主文件工具",
-                ));
-            }
             let model = match request.generation_kind {
                 AiChatGenerationKind::ImageGeneration => ai.resolve_image_model(None).await?,
                 AiChatGenerationKind::Chat => match ai

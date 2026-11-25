@@ -977,10 +977,6 @@ impl AiInvocationService {
             "timezone": run.assembly.timezone,
             "tempDirectory": run.temp_directory(), "writable": run.writable(),
         }));
-        let tools = match project {
-            Some(project) => super::agent::AgentTools::Project(project),
-            None => super::agent::AgentTools::External(mcp_session.as_ref()),
-        };
         let mut configuration = json!({
             "model": model.model_id,
             "baseUrl": credentials.provider.base_url,
@@ -988,7 +984,7 @@ impl AiInvocationService {
             "format": credentials.provider.api_format,
             "parameters": body,
             "contextLimit": model.config.context_window.unwrap_or(128_000),
-            "mcpTools": tools.definitions(),
+            "mcpTools": mcp_session.as_ref().map(|session| session.tools()).unwrap_or_default(),
             "messages": messages.iter().map(|message| render_chat_request_message(AiApiFormat::ChatCompletions, message)).collect::<AppResult<Vec<_>>>()?,
         });
         configuration["session"] = json!({ "thread": journal.thread, "resume": resume });
@@ -1012,7 +1008,7 @@ impl AiInvocationService {
             encoded,
             cancellation,
             control,
-            super::agent::RuntimeLaunch { journal: Some((journal,tool_calls)), blocking_slots, tools, prepared: worker.take() },
+            super::agent::RuntimeLaunch { journal: Some((journal,tool_calls)), blocking_slots, project, mcp_session: mcp_session.as_ref(), prepared: worker.take() },
             on_delta,
             on_event,
         )

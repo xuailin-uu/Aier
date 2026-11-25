@@ -140,6 +140,60 @@ async fn terminal_message(chat: &AiChatService, task: &AiChatTask) -> AiChatMess
     .expect("task must reach a terminal state")
 }
 
+#[cfg(windows)]
+pub(crate) async fn project_mcp_roundtrip(
+    base_url: &str,
+    services: McpPluginService,
+    selected: Vec<String>,
+) -> AiChatMessage {
+    let (directory, mut chat, ai, model, _) = fixture(base_url).await;
+    Arc::get_mut(&mut chat.inner).unwrap().mcp_plugins = Some(services);
+    let group = chat
+        .create_group(CreateAiChatGroupRequest {
+            existing_directory: None,
+            create_directory: true,
+            parent_directory: chat
+                .select_project_parent(directory.path().to_owned())
+                .unwrap(),
+            name: "Project".into(),
+            existing_group_id: None,
+        })
+        .await
+        .unwrap();
+    std::fs::write(
+        directory.path().join("Project/source.txt"),
+        "project fixture",
+    )
+    .unwrap();
+    let conversation = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: true,
+            title: None,
+            group_id: Some(group.id),
+            model_config_id: Some(model.id),
+        })
+        .await
+        .unwrap();
+    let mut request = request(
+        &conversation.id,
+        "Read /project/source.txt and use both selected services",
+    );
+    request.mcp_plugin_ids = selected;
+    let task = chat
+        .start_generation(ai, None, request, Channel::new(|_| Ok(())))
+        .await
+        .unwrap();
+    let message = terminal_message(&chat, &task).await;
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    assert_eq!(
+        message.status,
+        AiChatMessageStatus::Completed,
+        "{message:?}"
+    );
+    message
+}
+
 #[tokio::test]
 async fn conversation_mode_switch_preserves_identity_metadata_and_history() {
     let (_directory, chat, _ai, model, _) = fixture("http://127.0.0.1:1/v1").await;

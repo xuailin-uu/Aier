@@ -204,34 +204,6 @@ fn diagnostic_exception_kind(value: &str) -> &'static str {
         .unwrap_or("unknown")
 }
 
-pub(crate) enum AgentTools<'a> {
-    External(Option<&'a crate::modules::mcp_plugins::AgentMcpSession>),
-    Project(Arc<super::projects::ProjectRun>),
-}
-
-impl AgentTools<'_> {
-    pub(super) fn definitions(&self) -> &[crate::modules::mcp_plugins::AgentMcpTool] {
-        match self {
-            Self::External(session) => session.map(|s| s.tools()).unwrap_or_default(),
-            Self::Project(_) => &[],
-        }
-    }
-
-    async fn call(
-        &self,
-        name: &str,
-        arguments: serde_json::Value,
-    ) -> AppResult<crate::modules::mcp_plugins::McpToolReply> {
-        match self {
-            Self::External(Some(session)) => session.call(name, arguments).await,
-            _ => Err(AppErrorDto::new(
-                "ai.agent_tool_not_allowed",
-                "本轮未选择该 MCP 工具",
-            )),
-        }
-    }
-}
-
 async fn runtime_command(
     scope: Option<(&std::path::Path, &std::path::Path)>,
 ) -> AppResult<tokio::process::Command> {
@@ -436,7 +408,8 @@ impl RuntimeWorker {
 pub(crate) struct RuntimeLaunch<'a> {
     pub journal: Option<(&'a AgentJournal, &'a parking_lot::Mutex<Vec<AgentToolCall>>)>,
     pub blocking_slots: Arc<Semaphore>,
-    pub tools: AgentTools<'a>,
+    pub project: Option<Arc<super::projects::ProjectRun>>,
+    pub mcp_session: Option<&'a crate::modules::mcp_plugins::AgentMcpSession>,
     pub prepared: Option<RuntimeWorker>,
 }
 
@@ -455,7 +428,8 @@ where
     let RuntimeLaunch {
         journal,
         blocking_slots,
-        tools,
+        project,
+        mcp_session,
         prepared,
     } = launch;
     let calls = journal.map(|(_, calls)| calls);
@@ -475,10 +449,9 @@ where
     let mut worker = match prepared {
         Some(worker) => worker,
         None => {
-            let scope = match &tools {
-                AgentTools::Project(run) => Some((run.directory(), run.temp_directory())),
-                AgentTools::External(_) => None,
-            };
+            let scope = project
+                .as_ref()
+                .map(|run| (run.directory(), run.temp_directory()));
             RuntimeWorker::spawn(scope, false, blocking_slots.clone()).await?
         }
     };
@@ -682,7 +655,8 @@ where
                         name == "current_datetime"
                             || name == "write_todos"
                             || super::sandbox::native(name)
-                            || tools.definitions().iter().any(|tool| tool.name == *name)
+                            || mcp_session
+                                .is_some_and(|s| s.tools().iter().any(|tool| tool.name == *name))
                     });
                     on_event(AgentEvent::Diagnostic {
                         stage,
@@ -715,10 +689,7 @@ where
                         ));
                     }
                     let scope = super::sandbox::Scope {
-                        project: match &tools {
-                            AgentTools::Project(project) => Some(project),
-                            _ => None,
-                        },
+                        project: project.as_ref(),
                         store: journal.ok_or_else(|| {
                             AppErrorDto::new("ai.agent_checkpoint_invalid", "文件沙盒需要任务存储")
                         })?,
@@ -749,8 +720,11 @@ where
                     name,
                     arguments,
                 } => {
-                    if !tools
-                        .definitions()
+                    let session = mcp_session.ok_or_else(|| {
+                        AppErrorDto::new("ai.agent_tool_not_allowed", "本轮未选择 MCP 服务")
+                    })?;
+                    if !session
+                        .tools()
                         .iter()
                         .any(|definition| definition.name == name)
                         || id.is_empty()
@@ -777,7 +751,7 @@ where
                     } else {
                         let reply = tokio::time::timeout(
                             Duration::from_secs(9),
-                            tools.call(&name, arguments),
+                            session.call(&name, arguments),
                         )
                         .await
                         .unwrap_or_else(|_| {

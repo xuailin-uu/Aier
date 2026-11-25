@@ -425,6 +425,31 @@ async fn mcp_agent_windows_local_model_roundtrip() {
         .unwrap();
     assert!(base.starts_with("http://127.0.0.1:"));
     verify_model_roundtrip("fixture", &base, "fixture").await;
+    let fixture = InstalledFixture::new().await;
+    fixture.enable_all().await;
+    let message = crate::modules::ai::chat::agent_tests::project_mcp_roundtrip(
+        &base,
+        fixture.service.clone(),
+        fixture.ids.clone(),
+    )
+    .await;
+    assert!(message.content.contains("project fixture"), "{message:?}");
+    for marker in &fixture.markers {
+        assert!(
+            message.content.contains(&format!("{marker}=42")),
+            "{message:?}"
+        );
+        let reply = message
+            .tool_calls
+            .iter()
+            .filter(|call| call.name.starts_with("mcp__"))
+            .filter_map(|call| call.output.as_deref())
+            .map(reply_value)
+            .find(|reply| reply["marker"] == *marker)
+            .expect("expected service receipt");
+        assert_process_exited(reply["pid"].as_u64().unwrap() as u32);
+    }
+    fixture.close().await;
     drop(model.stdin.take());
     assert!(
         tokio::time::timeout(Duration::from_secs(5), model.wait())
@@ -464,7 +489,8 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
         crate::modules::ai::agent::RuntimeLaunch {
             journal: None,
             blocking_slots: fixture.blocking_slots.clone(),
-            tools: crate::modules::ai::agent::AgentTools::External(Some(&session)),
+            project: None,
+            mcp_session: Some(&session),
             prepared: None,
         },
         |_| Ok(()),
