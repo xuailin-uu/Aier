@@ -67,42 +67,51 @@ export function registerTools(definitions: Configuration["mcpTools"], timezoneDe
 
 function bytes(message: BaseMessage) {
   if (ToolMessage.isInstance(message) && message.name === "read_file" && Array.isArray(message.content)) {
-    // The transports decode the image. Size the prompt using a bounded image allowance
-    // (up to 4096 estimated tokens per image) rather than tokenizing its base64 envelope.
+    // Provider transports decode inline attachments. Base64 length is not the
+    // token count for an image or a rendered PDF.
     return message.content.reduce((size, block) => {
       const encoded = Buffer.byteLength(JSON.stringify(block));
-      return size + (block.type === "image" && typeof block.data === "string" ? Math.min(8192, encoded) : encoded);
+      return size + ((block.type === "image" || (block.type === "file" && block.mimeType === "application/pdf")) && typeof block.data === "string" ? Math.min(8192, encoded) : encoded);
     }, 0);
   }
   return Buffer.byteLength(typeof message.content === "string" ? message.content : JSON.stringify(message.content));
 }
 
-// Chat Completions accepts images on user messages. Acknowledge every tool ID before
-// relaying those images, including when the model issued several calls in one batch.
-export function chatCompletionImages(messages: BaseMessage[]) {
+// Chat Completions accepts inline attachments on user messages. Acknowledge
+// every tool ID before relaying attachments from the same batch.
+export function chatCompletionAttachments(messages: BaseMessage[]) {
   const output: BaseMessage[] = [];
-  let images: Array<{ type: "image_url"; image_url: { url: string } }> = [];
+  let attachments: Exclude<ToolMessage["content"], string> = [];
   let ids: string[] = [];
   const flush = () => {
-    if (images.length) {
+    if (attachments.length) {
       output.push(new HumanMessage({ content: [
-        { type: "text", text: "Image data returned by read_file calls: " + ids.join(", ") }, ...images,
+        { type: "text", text: "Attachments returned by read_file calls: " + ids.join(", ") }, ...attachments,
       ] }));
-      images = [];
+      attachments = [];
       ids = [];
     }
   };
   for (const message of messages) {
     if (!ToolMessage.isInstance(message)) flush();
     if (ToolMessage.isInstance(message) && message.name === "read_file" && Array.isArray(message.content)) {
-      const blocks = message.content.flatMap(block => block.type === "image" &&
-        typeof block.mimeType === "string" && typeof block.data === "string"
-        ? [{ type: "image_url" as const, image_url: { url: "data:" + block.mimeType + ";base64," + block.data } }] : []);
+      const blocks = message.content.filter(block =>
+        (block.type === "image" || (block.type === "file" && block.mimeType === "application/pdf"))
+        && typeof block.data === "string");
       if (blocks.length) {
-        images.push(...blocks);
+        for (const block of blocks) {
+          const data = "data:" + block.mimeType + ";base64," + block.data;
+          if (block.type === "image") {
+            attachments.push({ type: "image_url", image_url: { url: data } });
+          } else {
+            const meta = block.metadata;
+            const filename = meta && typeof meta === "object" && "filename" in meta ? meta.filename : "document.pdf";
+            attachments.push({ type: "file", file: { filename, file_data: data } });
+          }
+        }
         ids.push(message.tool_call_id);
         output.push(new ToolMessage({ id: message.id, tool_call_id: message.tool_call_id,
-          name: message.name, status: message.status, content: "Image data follows the tool results." }));
+          name: message.name, status: message.status, content: "Attachment data follows the tool results." }));
         continue;
       }
     }

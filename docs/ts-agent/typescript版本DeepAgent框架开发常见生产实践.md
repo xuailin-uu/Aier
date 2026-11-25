@@ -54,7 +54,9 @@ async function authorizeProfileRead(auth: Client, verifiedUserId: string) {
 
 ## 3. 隔离代码执行，控制文件写回
 
-桌面编程图的实现采用本节的任务隔离和宿主接管方案。Node 复用 Deep Agents 的文件系统中间件与 BaseSandbox 接口。Rust 负责 SDK 未提供的本地目录授权、快照、事务写回和读回对账，并回收 WSL 执行进程。用户选定目录后，成功的沙盒命令可以直接提交目录内普通文件和目录的净变化。通过文件编辑工具暂存的候选仍由后续命令验证。远程 Agent Server、Agent Auth、跨会话 store 与子 Agent 保持各自的接入阶段。[桌面宿主实现](../../src-tauri/src/modules/ai/sandbox.rs) · [接口与预算](../06-ai-agent-mode.md#工具接口与预算)
+桌面编程图的实现采用本节的任务隔离和宿主接管方案。Node 复用 Deep Agents 的文件系统中间件与 BaseSandbox 接口。Rust 负责 SDK 未提供的本地目录授权、快照、事务写回和读回对账，并回收 WSL 执行进程。用户选定目录后，成功的沙盒命令可以直接提交目录内普通文件和目录的净变化。项目文件的新建和编辑由 Rust 在本次工具调用中直接提交并读回，核对目标和基线后返回回执。运行命令或通过 Python、Node.js 执行脚本时才启动沙盒，临时依赖安装与启动探测在同一次调用中完成。远程 Agent Server、Agent Auth、跨会话 store 与子 Agent 保持各自的接入阶段。[桌面宿主实现](../../src-tauri/src/modules/ai/sandbox.rs) · [接口与预算](../06-ai-agent-mode.md#工具接口与预算)
+
+Windows 磁盘读取复用锁定的 Deep Agents 1.17.0 文件系统中间件、`BaseSandbox.read` 和 `downloadFiles`。宿主负责 SDK 未提供的盘符转换、WSL 挂载和跨磁盘文件名查询。绝对路径直达目标；默认文件名查询先匹配任务文件，项目快照未收录的内容可通过项目清单或磁盘视图读取。查询复用现有的 `glob` 工具，PDF 使用 SDK 的文件内容块返回。[文件后端](../../agent-runtime/src/sandbox.ts) · [Windows 盘符与只读磁盘工具](../../src-tauri/src/modules/ai/task_shell/drive_files.py)
 
 读取代码只需将用户选定项目的已批准文件交给工具。需要运行测试或生成文件时，再按 thread 分配沙盒，设置运行时限、磁盘配额和出站目标。使用按 assistant 复用的沙盒意味着多个对话会看到同一份文件和已安装依赖，只有这些对话本就允许共享数据时才适用。[执行环境与沙盒](https://langchain-zh.cn/oss/javascript/deepagents/going-to-production)
 

@@ -8,13 +8,30 @@ export class SandboxError extends Error {}
 export const filesystemTools = ["ls", "read_file", "write_file", "edit_file", "glob", "grep", "execute"] as const;
 export const readTools = ["ls", "read_file", "glob", "grep"] as const;
 
+// Normalize structured tool arguments before the SDK validates absolute paths.
+// Shell source is code and must retain the user's quoting and escape sequences.
+export function wslPath(value: string) {
+  const drive = /^(?:\\\\\?\\)?([a-z]):[\\/](.*)$/is.exec(value);
+  if (drive) return "/mnt/" + drive[1].toLowerCase() + "/" + drive[2].replaceAll("\\", "/");
+  return value.replace(/^\/mnt\/([A-Z])(?=\/|$)/, (_, letter: string) => "/mnt/" + letter.toLowerCase());
+}
+
+export function filesystemArgs(name: string, args: Record<string, unknown>) {
+  if (!readTools.some(tool => tool === name)) return args;
+  const next = { ...args };
+  for (const key of ["path", "file_path", "filePath", ...(name === "glob" ? ["pattern"] : [])]) {
+    if (typeof next[key] === "string") next[key] = wslPath(next[key]);
+  }
+  return next;
+}
+
 const execution = z.object({ output: z.string(), exitCode: z.number().nullable(), truncated: z.boolean() });
 const transfer = z.object({ error: z.enum(["file_not_found", "invalid_path", "is_directory", "permission_denied"]).nullable(),
   data: z.string().optional() });
 const activeCall = new AsyncLocalStorage<{ id: string; name: string; receipt?: string }>();
 
-// The SDK owns the seven tools and their schemas. Only the three backend primitives
-// cross the private desktop pipe. Each request stays bound to its originating tool call.
+// The SDK owns the seven tools and their schemas. Each private backend request
+// stays bound to its originating desktop tool call.
 export class DesktopSandbox extends BaseSandbox {
   readonly id = "desktop-task";
   constructor(private readonly control: RunControl, private readonly project: boolean) { super(); }
@@ -60,14 +77,41 @@ export class DesktopSandbox extends BaseSandbox {
   }
 
   partial = false;
+  driveSearchTruncated = false;
   override async ls(path: string) {
     const result = await super.ls(path);
-    if (path === "/" && result.files) result.files = result.files.filter(file => file.path === "/work/" || (this.project && (file.path === "/project/" || file.path === "/external/")));
+    if (path === "/" && result.files) result.files = result.files.filter(file => file.path === "/work/" || file.path === "/mnt/" || (this.project && (file.path === "/project/" || file.path === "/external/")));
     return result;
   }
 
   // Searches without a path target the working tree instead of the Linux toolchain.
-  override glob(pattern: string, path = "/") { return super.glob(pattern, path === "/" ? this.root : path); }
+  override async glob(pattern: string, path = "/") {
+    this.driveSearchTruncated = false;
+    // An absolute drive glob carries its own search root, including a literal
+    // filename supplied as the entire pattern.
+    const absolute = /^(\/mnt\/[a-z])\/(.+)$/s.exec(pattern);
+    if (absolute) {
+      path = absolute[1];
+      const segments = absolute[2].split("/");
+      while (segments.length > 1 && !/[*?\[]/.test(segments[0])) path += "/" + segments.shift();
+      pattern = segments.join("/");
+    }
+    const projectFirst = path === "/";
+    if (!projectFirst && path !== "/mnt" && !/^\/mnt\/[a-z](?:\/|$)/.test(path)) return super.glob(pattern, path);
+    if (projectFirst) {
+      if (!pattern.includes("/")) pattern = "**/" + pattern;
+      const local = await super.glob(pattern, this.root);
+      if (local.error || local.files?.length) {
+        return { ...local, files: local.files?.map(file => ({ ...file, path: this.root + "/" + file.path })) };
+      }
+      path = "/mnt";
+    }
+    const found = z.object({ paths: z.array(z.string()), truncated: z.boolean() })
+      .parse(await this.request("driveGlob", { path, pattern, projectFirst }));
+    this.driveSearchTruncated = found.truncated;
+    if (!found.paths.length && found.truncated) return { error: "Drive search incomplete. Narrow the directory or use an absolute drive path." };
+    return { files: found.paths.map(path => ({ path })) };
+  }
   override grep(pattern: string, path = "/", glob: string | null = null, maxCount: number | null = null) {
     return super.grep(pattern, path === "/" ? this.root : path, glob, maxCount);
   }

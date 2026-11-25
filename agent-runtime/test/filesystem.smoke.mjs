@@ -62,3 +62,48 @@ test("read-only scope advertises only the four native readers plus time and TODO
   assert.deepEqual(server.requests[0].body.tools.map(t=>t.function.name).sort(),
     ["ls","read_file","glob","grep","current_datetime","write_todos"].sort());
 });
+
+for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
+  test(format + " reads the supplied Windows PDF path and relays its contents", async t => {
+    const windowsPath = String.raw`C:\Users\Ada\Desktop\示例 statement.pdf`;
+    const mounted = "/mnt/c/Users/Ada/Desktop/示例 statement.pdf";
+    const data = Buffer.from("%PDF-1.4\n" + " ".repeat(180000) + "\n%%EOF").toString("base64");
+    const calls = [{ id: "pdf", name: "read_file", args: { file_path: windowsPath } }];
+    const server = await provider((_request, n) => sse(format, n === 1 ? { calls } : { text: "done" }));
+    t.after(() => server.close());
+    const { frames } = await runSidecar(config(server.url, { format }), { frame(event, { write }) {
+      if (event.type !== "sandboxRequest") return;
+      assert.deepEqual(event.arguments, { operation: "download", path: mounted });
+      write({ sandboxResult: { id: event.id, output: JSON.stringify({ error: null, data }), isError: false } });
+    } });
+    assert.equal(frames.at(-1).type, "done");
+    const body = server.requests[1].body;
+    if (format === "chatCompletions") {
+      const file = body.messages.at(-1).content.find(block => block.type === "file").file;
+      assert.equal(file.filename, "示例 statement.pdf");
+      assert.equal(file.file_data, "data:application/pdf;base64," + data);
+    } else {
+      assert.ok(JSON.stringify(body).includes(data), "PDF bytes reach the provider");
+    }
+  });
+}
+
+test("unscoped glob searches the workspace before falling back to mounted drives", async t => {
+  const server = await provider((_request, n) => sse("chatCompletions", n === 1 ? {
+    calls: [{ id: "locate", name: "glob", args: { pattern: "statement.pdf" } }],
+  } : { text: "done" }));
+  t.after(() => server.close());
+  const operations = [];
+  const { frames } = await runSidecar(config(server.url), { frame(event, { write }) {
+    if (event.type !== "sandboxRequest") return;
+    operations.push(event.arguments.operation);
+    if (event.arguments.operation === "driveGlob") assert.deepEqual(event.arguments, {
+      operation: "driveGlob", path: "/mnt", pattern: "**/statement.pdf", projectFirst: true,
+    });
+    const output = event.arguments.operation === "run" ? { output: "", exitCode: 0, truncated: false }
+      : { paths: ["/mnt/d/docs/statement.pdf"], truncated: true };
+    write({ sandboxResult: { id: event.id, output: JSON.stringify(output), isError: false } });
+  } });
+  assert.deepEqual(operations, ["run", "driveGlob"]);
+  assert.match(frames.find(f => f.type === "tool" && f.call.status === "completed").call.output, /\/mnt\/d\/docs\/statement\.pdf/);
+});

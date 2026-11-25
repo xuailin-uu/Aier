@@ -2,13 +2,14 @@
 import base64
 import json
 from pathlib import Path
+import socket
 import subprocess
 import unittest
 
 WORKER = (Path(__file__).resolve().parents[3] / "src-tauri/src/modules/ai/task_shell/worker.py").read_text()
 
 def start(command, **changes):
-    request = dict(command=command, project=False, capture=True, verify=False, files={}, timeoutMs=3000)
+    request = dict(command=command, project=False, capture=True, network=True, verify=False, files={}, timeoutMs=3000)
     request.update(changes)
     child = subprocess.Popen(["/usr/bin/python3", "-I", "-c", "import sys;exec(sys.argv[1])", WORKER],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -65,8 +66,24 @@ class TaskShell(unittest.TestCase):
         for command in ["ln -s /usr/bin/bash link", "touch a && ln a b"]:
             self.assertEqual(run(command)["error"],"ai.task_shell_artifact_invalid")
 
-    def test_no_network(self):
-        self.assertNotEqual(run("python3 -c 'import socket; socket.socket()'")["exitCode"],0)
+    def test_execute_uses_wsl_network(self):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(3)
+            port = listener.getsockname()[1]
+            command = f"printf 'from execute' >/dev/tcp/localhost/{port}"
+            result = run(command, project=True)
+            self.assertEqual(result["exitCode"], 0, result)
+            with listener.accept()[0] as client:
+                with client.makefile("rb") as stream:
+                    self.assertEqual(stream.read(), b"from execute")
+            isolated = run(command, network=False, capture=False)
+            self.assertNotEqual(isolated["exitCode"], 0, isolated)
+
+    def test_execute_trusts_wsl_certificates(self):
+        result = run("python3 -c 'import ssl; assert ssl.create_default_context().get_ca_certs()'")
+        self.assertEqual(result["exitCode"], 0, result)
 
     def test_timeout(self):
         self.assertEqual(run("sleep 30 & wait", timeoutMs=80)["error"],"ai.task_shell_timeout")

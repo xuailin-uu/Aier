@@ -85,9 +85,22 @@ pub(super) struct Scope<'a> {
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Primitive {
-    Run { command: String },
-    Download { path: String },
-    Upload { path: String, data: String },
+    Run {
+        command: String,
+    },
+    Download {
+        path: String,
+    },
+    DriveGlob {
+        path: String,
+        pattern: String,
+        #[serde(rename = "projectFirst")]
+        project_first: bool,
+    },
+    Upload {
+        path: String,
+        data: String,
+    },
 }
 
 pub(super) fn native(name: &str) -> bool {
@@ -124,6 +137,18 @@ fn path_scope(path: &str) -> AppResult<(&str, &str)> {
     }
     task_shell::validate_path(name)?;
     Ok((root, name))
+}
+
+fn drive_path(path: &str) -> bool {
+    let Some(relative) = path.strip_prefix("/mnt/") else {
+        return false;
+    };
+    let mut parts = relative.trim_end_matches('/').split('/');
+    parts
+        .next()
+        .is_some_and(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_lowercase())
+        && path.len() <= 4096
+        && parts.all(|s| !s.is_empty() && s != "." && s != ".." && !s.contains(['\\', ':', '\0']))
 }
 fn validate(files: &Files) -> AppResult<()> {
     let mut bytes = 0;
@@ -360,7 +385,106 @@ impl Sandbox {
             return Err(invalid());
         }
         self.initialize(scope).await?;
+        if let Primitive::DriveGlob {
+            path,
+            pattern,
+            project_first,
+        } = op
+        {
+            if tool != "glob"
+                || !(path == "/mnt" || drive_path(&path))
+                || pattern.is_empty()
+                || pattern.len() > 1024
+                || pattern.contains(['\0', '\\', ':'])
+                || pattern
+                    .split('/')
+                    .any(|part| matches!(part, "" | "." | ".."))
+            {
+                return Err(invalid());
+            }
+            let name = pattern.strip_prefix("**/").unwrap_or(&pattern);
+            let exact_name = !name.contains(['/', '*', '?', '[']);
+            if project_first && exact_name {
+                // The SDK shell search sees only the materialized project snapshot.
+                // Include catalogued files as well before leaving the workspace.
+                for root in ["/project/", "/external/", "/work/"] {
+                    let matches: Vec<_> = self
+                        .files
+                        .keys()
+                        .chain(self.catalog.keys())
+                        .filter(|p| {
+                            p.starts_with(root)
+                                && p.rsplit('/')
+                                    .next()
+                                    .is_some_and(|s| s.eq_ignore_ascii_case(name))
+                        })
+                        .take(129)
+                        .collect();
+                    if !matches.is_empty() {
+                        return Ok(
+                            json!({"paths":matches.iter().take(128).collect::<Vec<_>>(),"truncated":matches.len() > 128}),
+                        );
+                    }
+                }
+            }
+            let indexed: Vec<String> = Vec::new();
+            #[cfg(windows)]
+            let indexed = if path == "/mnt"
+                && exact_name
+                && super::projects::validate_leaf(name).is_ok()
+            {
+                let name = name.to_owned();
+                projects::blocking(scope.slots.clone(), move || {
+                    use crate::infrastructure::platform::windows::everything;
+                    let mut paths = Vec::new();
+                    if let Ok(found) =
+                        everything::search(&format!("file: \"{name}\""), 0, 128, Default::default())
+                    {
+                        for item in found.results {
+                            if !item.name.eq_ignore_ascii_case(&name) {
+                                continue;
+                            }
+                            if let Some((drive, rest)) = item.display_path.split_once(":\\")
+                                && drive.len() == 1
+                                && drive.as_bytes()[0].is_ascii_alphabetic()
+                            {
+                                paths.push(format!(
+                                    "/mnt/{}/{}",
+                                    drive.to_ascii_lowercase(),
+                                    rest.replace('\\', "/")
+                                ));
+                            }
+                        }
+                    }
+                    Ok(paths)
+                })
+                .await?
+            } else {
+                indexed
+            };
+            return self
+                .shell
+                .exchange(
+                    json!({"project":false,"capture":false,"files":{},"timeoutMs":5000,
+                "driveGlob":{"path":path,"pattern":pattern,"indexed":indexed}}),
+                )
+                .await;
+        }
         if let Primitive::Download { path } = op {
+            if tool == "read_file" && drive_path(&path) {
+                let result: Value = self
+                    .shell
+                    .exchange(json!({"project":false,"capture":false,
+                    "files":{},"timeoutMs":5000,"download":path}))
+                    .await?;
+                if result["error"] == "too_large" {
+                    return Err(AppErrorDto::new(
+                        "ai.task_file_content_limit",
+                        "二进制文件超过单次 2 MiB 读取上限，可通过 execute 分段读取",
+                    ));
+                }
+                return Ok(result);
+            }
             if self.catalog.contains_key(&path) {
                 return Err(AppErrorDto::new(
                     "ai.task_file_content_limit",
@@ -454,7 +578,7 @@ impl Sandbox {
         scope: &Scope<'_>,
         command: String,
         verify: bool,
-        capture: bool,
+        is_execute: bool,
     ) -> AppResult<Run> {
         if command.trim().is_empty() || command.contains('\0') || command.len() > 16384 {
             return Err(invalid());
@@ -467,7 +591,7 @@ impl Sandbox {
         let frame = json!({"native":true,"catalog":catalog,"files":self.files,"layout":self.layout,"project":scope.project.is_some(),"external":scope.project.is_some_and(|p| p.has_additional()),
             "projectWritable":scope.project.is_some_and(|p| p.writable_mount("project")),
             "externalWritable":scope.project.is_some_and(|p| p.writable_mount("external")),"verify":verify,
-            "capture":capture,"command":command,"timeoutMs":5000});
+            "capture":is_execute,"network":is_execute,"command":command,"timeoutMs":5000});
         self.shell.exchange(frame).await
     }
     async fn change(&mut self, scope: &Scope<'_>, op: Primitive, id: &str) -> AppResult<Record> {

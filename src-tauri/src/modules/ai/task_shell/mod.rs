@@ -1,4 +1,4 @@
-//! Task-owned Bash executor. The WSL process receives only named material and prior artifacts.
+//! Task-owned Bash executor with scoped writeback and read-only WSL drive mounts.
 use std::{process::Stdio, time::Duration};
 
 use crate::error::{AppErrorDto, AppResult, ResultExt};
@@ -10,6 +10,7 @@ use tokio::{
 };
 
 const WORKER: &str = include_str!("worker.py");
+const DRIVE_HELPER: &str = include_str!("drive_files.py");
 const MAX_FRAME: u64 = 4 * 1024 * 1024;
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
@@ -98,7 +99,13 @@ impl TaskShell {
         let mut command = Command::new("/usr/bin/python3");
         command
             .env_remove("WSLENV")
-            .args(["-I", "-c", "import sys; exec(sys.argv[1])", WORKER])
+            .args([
+                "-I",
+                "-c",
+                "import sys; exec(sys.argv[1])",
+                WORKER,
+                DRIVE_HELPER,
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

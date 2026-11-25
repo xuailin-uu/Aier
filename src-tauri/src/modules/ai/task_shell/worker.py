@@ -1,11 +1,10 @@
 """One WSL task command. Only the trusted supervisor sees the request/receipt pipe."""
 import base64
-import errno
 import json
 import os
 from pathlib import Path
+import re
 import selectors
-import socket
 import stat
 import subprocess
 import sys
@@ -19,10 +18,10 @@ def launch():
             "--collect", "--service-type=exec", "-p", "TasksMax=32",
             "-p", "MemoryMax=256M", "-p", "MemorySwapMax=0", "-p", "CPUQuota=100%",
             "-p", "RuntimeMaxSec=8", "-p", "TimeoutStopSec=1", "-p", "LimitCORE=0",
-            "-p", "NoNewPrivileges=yes", "-p", "RestrictAddressFamilies=AF_UNIX AF_NETLINK",
+            "-p", "NoNewPrivileges=yes", "-p", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6",
             "-p", "SystemCallFilter=~io_uring_setup", "/usr/bin/unshare", "--user",
             "--map-root-user", "--mount", "--propagation", "private",
-            "/usr/bin/python3", "-I", "-c", sys.argv[1]]
+            "/usr/bin/python3", "-I", "-c", *sys.argv[1:]]
     os.execv(args[0], args)
 
 
@@ -31,12 +30,6 @@ def check_limits():
     group = Path("/sys/fs/cgroup") / relative
     if int((group / "pids.max").read_text()) > 32 or int((group / "memory.max").read_text()) > 256 << 20:
         raise ValueError("cgroup")
-    try:
-        with socket.socket(socket.AF_INET):
-            raise ValueError("network")
-    except OSError as error:
-        if error.errno not in (errno.EAFNOSUPPORT, errno.EPERM):
-            raise
     subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", "size=4m,nr_inodes=256,nodev,nosuid",
                     "tmpfs", "/tmp"], check=True)
     quota = os.statvfs("/tmp")
@@ -51,11 +44,29 @@ def relative_path(value):
     return Path(*parts)
 
 
+def drive_mounts():
+    # Identify actual WSL drive roots, including installations with a custom
+    # automount root. /mnt also contains WSL system mounts that are not drives.
+    mounts = {}
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        fields, detail = line.split(" - ", 1)
+        _, _, _, root, mountpoint, *_ = fields.split()
+        kind, source, options = detail.split()
+        drive = re.fullmatch(r"([A-Za-z]):(?:\\134)?", source)
+        if root == "/" and drive and (kind == "drvfs" or kind == "9p" and "aname=drvfs" in options):
+            path = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), mountpoint)
+            mounts.setdefault(drive[1].lower(), path)
+    return mounts
+
+
 def command(request):
     work, inputs = Path("/tmp/work"), Path("/tmp/inputs")
     work.mkdir()
     inputs.mkdir()
     (inputs / "project-files.json").write_text(json.dumps(request.get("catalog", {}), ensure_ascii=False), encoding="utf-8")
+    helper = inputs / "drive_files.py"
+    helper.write_text(sys.argv[1], encoding="utf-8")
+    helper.chmod(0o555)
     project = Path("/tmp/project")
     project.mkdir()
     roots = {"work": work, "project": project}
@@ -92,24 +103,45 @@ def command(request):
     working_dir = "/project" if request["project"] else "/work"
     scratch = Path("/tmp/scratch")
     scratch.mkdir()
+    network = []
+    if request.get("network"):
+        # Share WSL routes (including loopback) and only the public resolver/trust files.
+        network.append("--share-net")
+        for path in ("/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"):
+            network.extend(["--ro-bind-try", path, path])
+        for bundle in ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+                       "/etc/ssl/cert.pem"):
+            if os.path.isfile(bundle):
+                network.extend(["--ro-bind", bundle, bundle, "--setenv", "SSL_CERT_FILE", bundle])
+                break
+    drives = []
+    for letter, source in drive_mounts().items():
+        drives.extend(["--ro-bind", source, "/mnt/" + letter])
     args = ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session",
-            "--cap-drop", "ALL", "--clearenv", "--setenv", "PATH", "/usr/bin:/bin",
+            "--cap-drop", "ALL", "--clearenv", *network, "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
             "--setenv", "HOME", "/work", "--setenv", "LC_ALL", "C.UTF-8",
             "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
             "--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",
             "--ro-bind-try", "/usr/lib64", "/usr/lib64", "--symlink", "usr/lib", "/lib",
             "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin",
             "--ro-bind-try", "/usr/bin/awk", "/etc/alternatives/awk",
-            "--proc", "/proc", "--remount-ro", "/proc",
+            "--proc", "/proc", "--remount-ro", "/proc", "--dir", "/mnt", *drives,
             "--bind" if request["capture"] else "--ro-bind", str(work), "/work", "--ro-bind", str(inputs), "/inputs",
             "--ro-bind" if request.get("verify") or not request.get("projectWritable", request.get("project")) else "--bind", str(project), "/project",
             *(["--ro-bind" if request.get("verify") or not request.get("externalWritable") else "--bind", str(roots["external"]), "/external"] if "external" in roots else []),
             "--bind", str(scratch), "/tmp", "--dir", "/dev", "--dev-bind", "/dev/null", "/dev/null",
             "--dev-bind", "/dev/urandom", "/dev/urandom",
             "--symlink", "/proc/self/fd", "/dev/fd", "--symlink", "/proc/self/fd/0", "/dev/stdin",
-            "--symlink", "/proc/self/fd/1", "/dev/stdout", "--symlink", "/proc/self/fd/2", "/dev/stderr", "--remount-ro", "/",
-            "--chdir", working_dir, "/bin/bash", "--noprofile", "--norc",
-            "-o", "pipefail", "-c", request["command"]]
+            "--symlink", "/proc/self/fd/1", "/dev/stdout", "--symlink", "/proc/self/fd/2", "/dev/stderr",
+            "--ro-bind", str(helper), "/usr/local/bin/wslpath", "--remount-ro", "/", "--chdir", working_dir]
+    download = request.get("download")
+    lookup = request.get("driveGlob")
+    if download:
+        args.extend(["/usr/bin/python3", "-I", "/inputs/drive_files.py", "read", download])
+    elif lookup:
+        args.extend(["/usr/bin/python3", "-I", "/inputs/drive_files.py", "glob", json.dumps(lookup)])
+    else:
+        args.extend(["/bin/bash", "--noprofile", "--norc", "-o", "pipefail", "-c", request["command"]])
     logs = {"stdout": bytearray(), "stderr": bytearray()}
     failure = None
     until = time.monotonic() + request["timeoutMs"] / 1000
@@ -132,11 +164,12 @@ def command(request):
                         chunk = os.read(key.fd, 8192)
                         if not chunk:
                             poll.unregister(key.fd)
-                        elif len(logs[key.data]) + len(chunk) > 32768:
-                            logs[key.data].extend(chunk[:32768 - len(logs[key.data])])
-                            failure = "ai.task_shell_output_limit"
-                            break
                         else:
+                            limit = 3 << 20 if download and key.data == "stdout" else 32768
+                            if len(logs[key.data]) + len(chunk) > limit:
+                                logs[key.data].extend(chunk[:limit - len(logs[key.data])])
+                                failure = "ai.task_shell_output_limit"
+                                break
                             logs[key.data].extend(chunk)
             if not failure:
                 try:
@@ -147,6 +180,10 @@ def command(request):
             if child.poll() is None:
                 child.kill()
             child.wait()
+    if download or lookup:
+        if failure or child.returncode != 0:
+            return {"error": failure or "ai.task_shell_failed"}
+        return json.loads(logs["stdout"])
     files, layout, moves = {}, {}, {}
     if not failure and child.returncode == 0 and request["capture"]:
         # The PID namespace is gone before exporting the inert tree.
@@ -198,7 +235,7 @@ def command(request):
 
 
 def main():
-    if len(sys.argv) == 2:
+    if len(sys.argv) == 3:
         launch()
     try:
         check_limits()

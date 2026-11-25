@@ -721,3 +721,74 @@ async fn native_filesystem_tools_share_the_verified_project_copy() {
     assert_eq!(result["status"], "written_and_verified");
     assert_eq!(result["stdout"], "checked\n");
 }
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "uses a real WSL distribution and a mounted Windows drive"]
+async fn windows_drive_lookup_reads_a_pdf_outside_the_selected_project() {
+    use crate::modules::ai::sandbox::{Sandbox, Scope};
+    let (dir, project, store) = writeback_fixture().await;
+    let folder = dir.path().join("outside 文档");
+    std::fs::create_dir(&folder).unwrap();
+    let pdf = folder.join("statement.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\nfixture\n%%EOF").unwrap();
+    std::fs::write(dir.path().join("project/statement.pdf"), b"project").unwrap();
+    let windows = pdf.to_str().unwrap().trim_start_matches(r"\\?\");
+    let (drive, rest) = windows.split_once(":\\").unwrap();
+    let mounted = format!(
+        "/mnt/{}/{}",
+        drive.to_ascii_lowercase(),
+        rest.replace('\\', "/")
+    );
+    let scope = Scope {
+        project: Some(&project),
+        store: &store,
+        slots: Arc::new(Semaphore::new(4)),
+        cancellation: &CancellationToken::new(),
+    };
+    let mut sandbox = Sandbox::default();
+    let project_hit = sandbox.call(&scope, "glob", "project", json!({
+        "operation":"driveGlob", "path":"/mnt", "pattern":"**/statement.pdf", "projectFirst":true,
+    })).await.unwrap();
+    assert_eq!(project_hit["paths"], json!(["/project/statement.pdf"]));
+    let disk_hit = sandbox
+        .call(
+            &scope,
+            "glob",
+            "disk",
+            json!({
+                "operation":"driveGlob", "path":mounted.rsplit_once('/').unwrap().0,
+                "pattern":"statement.pdf", "projectFirst":false,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(disk_hit["paths"], json!([mounted]));
+    let downloaded = sandbox
+        .call(
+            &scope,
+            "read_file",
+            "pdf",
+            json!({
+                "operation":"download", "path":mounted
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        downloaded["data"],
+        STANDARD.encode(std::fs::read(&pdf).unwrap())
+    );
+    let denied = sandbox
+        .call(
+            &scope,
+            "write_file",
+            "drive-write",
+            json!({
+                "operation":"upload", "path":mounted, "data":STANDARD.encode(b"overwrite")
+            }),
+        )
+        .await;
+    assert!(denied.is_err());
+    assert_eq!(std::fs::read(pdf).unwrap(), b"%PDF-1.4\nfixture\n%%EOF");
+}
