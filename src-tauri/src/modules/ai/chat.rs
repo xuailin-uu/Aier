@@ -311,6 +311,8 @@ pub struct AiChatWebSearch {
 pub struct AiChatMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_failure_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_failure_message: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<super::agent::AgentTodo>,
     pub tool_calls: Vec<super::agent::AgentToolCall>,
@@ -1035,7 +1037,7 @@ impl AiChatService {
             if let Err(error) = result {
                 tracing::warn!(code=%error.code,"Agent task could not resume");
                 AgentJournal::new(self.pool()?, row.get("thread_id"), row.get("task_id"))
-                    .fail(&error.code)
+                    .fail(row.get("assistant_id"), &error)
                     .await?;
             }
         }
@@ -1798,7 +1800,7 @@ impl AiChatService {
             return Err(AppErrorDto::new("ai.chat_not_found", "会话不存在"));
         }
         let limit = usize::from(request.limit.clamp(1, 100));
-        let rows = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,agent_failure_code,input_tokens,output_tokens,context_limit,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?")
+        let rows = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,agent_failure_code,agent_failure_message,input_tokens,output_tokens,context_limit,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?")
             .bind(&request.conversation_id).bind(i64::from(request.before_sequence.unwrap_or(u32::MAX)))
             .bind(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)).fetch_all(self.pool()?).await
             .app_error("ai.chat_read_failed", "无法读取消息")?;
@@ -2615,8 +2617,7 @@ impl AiChatService {
                 .start(&task.user_message_id, &task.assistant_message_id, &options)
                 .await
             {
-                self.finish_assistant(&task.assistant_message_id, "", "failed")
-                    .await?;
+                journal.fail(&task.assistant_message_id, &error).await?;
                 return Err(error);
             }
         }
@@ -3487,7 +3488,7 @@ impl AiChatService {
                     &active.task.conversation_id,
                     &active.task.task_id,
                 )
-                .fail(&error.code)
+                .fail(&active.task.assistant_message_id, &error)
                 .await
             }
             .await;
@@ -3964,6 +3965,8 @@ impl AiChatService {
                                 outcome,
                                 step,
                                 error_code,
+                                exception_kind,
+                                http_status,
                                 input_tokens,
                                 output_tokens,
                                 tool_name,
@@ -3975,12 +3978,22 @@ impl AiChatService {
                                     _ => return Ok(()),
                                 };
                                 if let Some(trace) = &event_active.trace {
+                                    let failure = error_code.as_deref().map(|code| {
+                                        let error = super::agent::step_error(
+                                            code,
+                                            &stage,
+                                            step,
+                                            http_status,
+                                            &exception_kind,
+                                        );
+                                        format!("{} · {}", error.code, error.message)
+                                    });
                                     trace.step(
                                         kind,
                                         step,
                                         &outcome,
                                         input_tokens.zip(output_tokens),
-                                        error_code.as_deref(),
+                                        failure.as_deref(),
                                         tool_name.as_deref(),
                                     );
                                 }
@@ -4729,7 +4742,7 @@ impl AiChatService {
         }
         let now = Utc::now().to_rfc3339();
         sqlx::query(
-            "UPDATE ai_chat_messages SET status = 'streaming', content = '', tool_calls_json = '[]', todos_json='[]', agent_task_id=NULL, agent_failure_code=NULL, model_snapshot = NULL, \
+            "UPDATE ai_chat_messages SET status = 'streaming', content = '', tool_calls_json = '[]', todos_json='[]', agent_task_id=NULL, agent_failure_code=NULL, agent_failure_message=NULL, model_snapshot = NULL, \
              input_tokens = NULL, output_tokens = NULL, context_limit = NULL, trimmed_turns = 0, \
              updated_at = ? WHERE id = ?",
         )
@@ -4798,7 +4811,7 @@ impl AiChatService {
     }
 
     async fn message(&self, id: &str) -> AppResult<AiChatMessage> {
-        let row = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,agent_failure_code,input_tokens,output_tokens,context_limit,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE id=?")
+        let row = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,agent_failure_code,agent_failure_message,input_tokens,output_tokens,context_limit,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE id=?")
             .bind(id).fetch_optional(self.pool()?).await.app_error("ai.chat_read_failed", "无法读取消息")?
             .ok_or_else(|| AppErrorDto::new("ai.chat_message_not_found", "聊天消息不存在"))?;
         self.message_from_row(&row).await
@@ -6138,6 +6151,9 @@ fn message_from_row_with_attachments(
         .transpose()
         .app_error("ai.chat_invalid_data", "消息联网搜索信息无效")?;
     Ok(AiChatMessage {
+        agent_failure_message: row
+            .try_get("agent_failure_message")
+            .app_error("ai.chat_invalid_data", "无法读取任务失败说明")?,
         agent_failure_code: row
             .try_get("agent_failure_code")
             .app_error("ai.chat_invalid_data", "无法读取任务结束原因")?,

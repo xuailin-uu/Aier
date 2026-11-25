@@ -1,7 +1,7 @@
-import { ChatOpenAICompletions, ChatOpenAIResponses } from "@langchain/openai";
+import { ChatOpenAICompletions, ChatOpenAIResponses, type OpenAIClient } from "@langchain/openai";
 import { ChatAnthropic } from "@langchain/anthropic";
 import { BaseCallbackHandler, type HandleLLMNewTokenCallbackFields, type NewTokenIndices } from "@langchain/core/callbacks/base";
-import { AgentFailure, type Configuration, type RunControl } from "./protocol.js";
+import { AgentFailure, errorCode, type Configuration, type RunControl } from "./protocol.js";
 
 export class ModelStream extends BaseCallbackHandler {
   name = "desktop_model_stream";
@@ -39,6 +39,29 @@ export class ModelStream extends BaseCallbackHandler {
   }
 }
 
+// The pinned LangChain chunk converter skips response.failed and error events.
+// Inspect terminal events after the SDK decodes SSE and before it converts successful chunks.
+class AgentResponsesModel extends ChatOpenAIResponses {
+  override completionWithRetry(request: OpenAIClient.Responses.ResponseCreateParamsStreaming, options?: OpenAIClient.RequestOptions):
+    Promise<AsyncIterable<OpenAIClient.Responses.ResponseStreamEvent>>;
+  override completionWithRetry(request: OpenAIClient.Responses.ResponseCreateParamsNonStreaming, options?: OpenAIClient.RequestOptions):
+    Promise<OpenAIClient.Responses.Response>;
+  override async completionWithRetry(request: OpenAIClient.Responses.ResponseCreateParams, options?: OpenAIClient.RequestOptions):
+    Promise<OpenAIClient.Responses.Response | AsyncIterable<OpenAIClient.Responses.ResponseStreamEvent>> {
+    if (!request.stream) return super.completionWithRetry(request, options);
+    const events = await super.completionWithRetry(request, options);
+    return (async function* () {
+      for await (const event of events) {
+        if (event.type === "response.failed" || event.type === "error") {
+          const reason = errorCode(event.type === "error" ? event : event.response.error);
+          throw new AgentFailure(reason === "ai.agent_generation_failed" ? "ai.provider_stream_failed" : reason);
+        }
+        yield event;
+      }
+    })();
+  }
+}
+
 export function createModel(config: Configuration, stream: ModelStream, systemPrompt: string) {
   const params = { ...config.parameters };
   for (const key of ["model", "messages", "input", "stream", "stream_options", "tools"]) delete params[key];
@@ -72,7 +95,7 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
     const extra = params.instructions;
     if (extra != null && typeof extra !== "string") throw new AgentFailure("ai.agent_invalid_request");
     const instructions = extra ? extra + "\n\n" + systemPrompt : systemPrompt;
-    return { output, model: new ChatOpenAIResponses({ ...options, modelKwargs: { ...params, instructions } }) };
+    return { output, model: new AgentResponsesModel({ ...options, modelKwargs: { ...params, instructions } }) };
   }
   return { output, model: new ChatOpenAICompletions(options) };
 }

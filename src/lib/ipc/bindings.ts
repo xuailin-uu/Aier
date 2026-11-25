@@ -583,6 +583,7 @@ export type AiChatMessageStatus = "streaming" | "completed" | "cancelled" | "fai
 
 export type AiChatMessage_Deserialize = {
 	agentFailureCode: string | null,
+	agentFailureMessage: string | null,
 	todos: AgentTodo[],
 	toolCalls: AgentToolCall[],
 	id: string,
@@ -602,6 +603,7 @@ export type AiChatMessage_Deserialize = {
 
 export type AiChatMessage_Serialize = {
 	agentFailureCode?: string | null,
+	agentFailureMessage?: string | null,
 	todos?: AgentTodo[],
 	toolCalls: AgentToolCall[],
 	id: string,

@@ -183,7 +183,7 @@ import {
   appendTranslationExchange,
   resolveTranslationRegenerationConfig,
 } from "./translation-conversation";
-import { showAiTextGenerationFailureToast } from "./generation-failure-toast";
+import { messageFailureReason, showAiTextGenerationFailureToast } from "./generation-failure-toast";
 import { AppCommandError, commandData, errorMessage } from "../local-terminal/ipc";
 import {
   commands,
@@ -1216,7 +1216,8 @@ export function AiChatPage() {
         regeneratingMessageIdsRef.current.delete(failedAssistantId);
       }
       mapCachedMessages(queryClient, conversationId, (message) =>
-        message.id === failedAssistantId ? { ...message, status: "failed", agentFailureCode: payload.code, updatedAt: new Date().toISOString(),
+        message.id === failedAssistantId ? { ...message, status: "failed", agentFailureCode: payload.code,
+          agentFailureMessage: payload.message, updatedAt: new Date().toISOString(),
           toolCalls: message.toolCalls.map((call) => call.status === "running" ? { ...call, status: "interrupted" } : call),
         } : message,
       );
@@ -1792,6 +1793,7 @@ export function AiChatPage() {
             ...candidate,
             todos: [],
             agentFailureCode: null,
+            agentFailureMessage: null,
             content: "",
             toolCalls: [],
             attachments: generationKind === "imageGeneration" ? [] : candidate.attachments,
@@ -3108,7 +3110,8 @@ export function AiChatPage() {
                             ? "ai-chat-message__status ai-chat-message__status--cancelled"
                             : "ai-chat-message__status"}
                           >
-                            {message.status === "cancelled" ? "本次回复已终止" : "生成失败"}
+                            {message.status === "cancelled" ? "本次回复已终止"
+                              : messageFailureReason(message.agentFailureCode, message.agentFailureMessage)}
                           </small>
                           <time dateTime={message.updatedAt}>
                             {formatMessageDateTime(message.updatedAt)}

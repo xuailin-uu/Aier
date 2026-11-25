@@ -43,36 +43,77 @@ export class AgentFailure extends Error {
   constructor(readonly code: string) { super(code); }
 }
 
-export function errorCode(error: unknown): string {
-  if (error instanceof AgentFailure) return error.code;
-  const { status, code, name } = errorInfo(error);
-  if (status === 401 || status === 403) return "ai.authentication_failed";
-  if (status === 429) return "ai.rate_limited";
-  if (status !== undefined && status >= 500) return "ai.provider_unavailable";
-  if (code === "context_length_exceeded" || code === "context_window_exceeded") return "ai.context_length_exceeded";
-  if (name === "GraphRecursionError") return "ai.agent_step_limit";
-  if (name === "TimeoutError" || name === "APIConnectionTimeoutError") return "ai.agent_timeout";
-  if (name === "APIConnectionError" || name === "FetchError") return "ai.network_failed";
-  if (status !== undefined && status >= 400) return "ai.request_rejected";
-  return "ai.agent_generation_failed";
+// SDKs may wrap an HTTP error, use a provider code as Error.name, or nest it in error/cause.
+const providerReasons = new Map<string, string>([
+  ["context_length_exceeded", "ai.context_length_exceeded"], ["context_window_exceeded", "ai.context_length_exceeded"],
+  ["ContextOverflowError", "ai.context_length_exceeded"], ["MODEL_NOT_FOUND", "ai.model_not_found"],
+  ["model_not_found", "ai.model_not_found"], ["insufficient_quota", "ai.insufficient_quota"],
+  ["unsupported_file_type", "ai.unsupported_media"], ["unsupported_image", "ai.unsupported_media"],
+  ["content_filter", "ai.content_filtered"], ["content_policy_violation", "ai.content_filtered"],
+  ["unsupported_parameter", "ai.unsupported_parameter"], ["unsupported_value", "ai.unsupported_parameter"],
+  ["invalid_api_key", "ai.authentication_failed"], ["authentication_error", "ai.authentication_failed"],
+  ["rate_limit_exceeded", "ai.rate_limited"], ["rate_limit_error", "ai.rate_limited"],
+  ["server_error", "ai.provider_unavailable"], ["overloaded_error", "ai.provider_unavailable"],
+  ["INVALID_TOOL_RESULTS", "ai.agent_tool_result_invalid"], ["GraphRecursionError", "ai.agent_step_limit"],
+  ["TimeoutError", "ai.agent_timeout"], ["APIConnectionTimeoutError", "ai.agent_timeout"],
+  ["ETIMEDOUT", "ai.agent_timeout"], ["ECONNRESET", "ai.network_failed"], ["ENOTFOUND", "ai.model_dns_failed"],
+  ["EAI_AGAIN", "ai.model_dns_failed"], ["ECONNREFUSED", "ai.network_failed"], ["UND_ERR_SOCKET", "ai.network_failed"],
+]);
+const exceptionKinds = new Set(["TimeoutError", "APIConnectionTimeoutError", "APIConnectionError", "BadRequestError",
+  "AuthenticationError", "PermissionDeniedError", "RateLimitError", "InternalServerError", "SyntaxError", "TypeError",
+  "GraphRecursionError", "ContextOverflowError", "FetchError"]);
+
+// Some compatible providers return only a message. Recognize known wording locally and emit a stable code.
+function messageReason(message: unknown) {
+  if (typeof message !== "string") return undefined;
+  const prefix = message.slice(0, 512);
+  if (/you exceeded your current quota|insufficient (?:quota|credits)|credit balance is too low/i.test(prefix)) return "ai.insufficient_quota";
+  if (/maximum context length|exceeds the context window|input tokens exceed the configured limit/i.test(prefix)) return "ai.context_length_exceeded";
+  if (/unsupported (?:file type|media type|image format)|does not support (?:image|file|pdf) inputs/i.test(prefix)) return "ai.unsupported_media";
+  if (/unsupported parameter|does not support (?:the |this )?parameter/i.test(prefix)) return "ai.unsupported_parameter";
+  return undefined;
 }
 
 function errorInfo(value: unknown) {
-  const error = value && typeof value === "object" ? value : {};
-  return {
-    status: "status" in error && typeof error.status === "number" && Number.isInteger(error.status)
-      && error.status >= 100 && error.status < 600 ? error.status : undefined,
-    name: error instanceof Error ? error.name : "unknown",
-    code: "code" in error && typeof error.code === "string" ? error.code : undefined,
-  };
+  const seen = new Set<object>();
+  const pending = [value];
+  let status: number | undefined, reason: string | undefined, knownMessage: string | undefined;
+  let name = "unknown", network = false;
+  // Inspect only standard error fields. Never serialize arbitrary names, messages, stacks or response bodies.
+  while (pending.length && seen.size < 8) {
+    const item = pending.shift();
+    if (!item || typeof item !== "object" || seen.has(item)) continue;
+    seen.add(item);
+    const fields = item as Record<string, unknown>;
+    const http = fields.status ?? fields.statusCode;
+    if (typeof http === "number" && Number.isInteger(http) && http >= 100 && http < 600) status ??= http;
+    for (const key of [fields.code, fields.type, fields.name, fields.lc_error_code]) {
+      if (typeof key === "string") reason ??= providerReasons.get(key);
+    }
+    if (typeof fields.name === "string" && exceptionKinds.has(fields.name) && name === "unknown") name = fields.name;
+    network ||= fields.name === "APIConnectionError" || fields.name === "FetchError" || fields.message === "fetch failed";
+    knownMessage ??= messageReason(fields.message);
+    pending.push(fields.error, fields.cause);
+  }
+  return { status, reason: reason ?? knownMessage, name, network };
+}
+
+export function errorCode(error: unknown): string {
+  if (error instanceof AgentFailure) return error.code;
+  const { status, reason, network } = errorInfo(error);
+  if (reason) return reason;
+  if (status === 401 || status === 403) return "ai.authentication_failed";
+  if (status === 429) return "ai.rate_limited";
+  if (status !== undefined && status >= 500) return "ai.provider_unavailable";
+  if (status !== undefined && status >= 400) return "ai.request_rejected";
+  if (network) return "ai.network_failed";
+  return "ai.agent_generation_failed";
 }
 
 export async function diagnostic(emit: Emit, stage: string, outcome: string, step = 0,
   started = performance.now(), error?: unknown, details?: { input_tokens?: number; output_tokens?: number; tool_name?: string }) {
   const info = errorInfo(error);
-  const kinds = ["TimeoutError", "APIConnectionError", "BadRequestError", "AuthenticationError",
-    "PermissionDeniedError", "RateLimitError", "InternalServerError", "TypeError", "GraphRecursionError"];
-  const kind = error instanceof AgentFailure ? "AgentFailure" : kinds.includes(info.name) ? info.name : "unknown";
+  const kind = error instanceof AgentFailure ? "AgentFailure" : info.name;
   await emit({ type: "diagnostic", stage, outcome, step, ...details, elapsed_ms: Math.max(0, Math.round(performance.now() - started)),
     error_code: error ? errorCode(error) : null, exception_kind: error ? kind : "none", http_status: info.status ?? null });
 }

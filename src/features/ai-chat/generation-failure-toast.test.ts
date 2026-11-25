@@ -14,6 +14,7 @@ vi.mock("sonner", () => ({
 import {
   aiTextGenerationFailurePresentation,
   showAiTextGenerationFailureToast,
+  messageFailureReason,
 } from "./generation-failure-toast";
 
 const pageSource = readFileSync(new URL("./AiChatPage.tsx", import.meta.url), "utf8");
@@ -22,6 +23,14 @@ describe("AI 文本生成失败 Toast", () => {
   beforeEach(() => {
     error.mockReset();
     warning.mockReset();
+  });
+
+  it("消息优先显示已保存的失败说明，并兼容只有错误码的历史记录", () => {
+    expect(messageFailureReason("ai.insufficient_quota", "第 6 次模型调用失败：额度不足（HTTP 429）"))
+      .toBe("第 6 次模型调用失败：额度不足（HTTP 429）");
+    expect(messageFailureReason("ai.agent_step_limit", null)).toBe("Agent 已达到执行步数上限");
+    expect(messageFailureReason("ai.agent_generation_failed", null)).toContain("具体原因未知");
+    expect(messageFailureReason(null, null)).toBe("生成失败");
   });
 
   it("按可恢复原因显示不同的警告用语", () => {

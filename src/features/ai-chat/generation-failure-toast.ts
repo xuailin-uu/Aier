@@ -35,6 +35,8 @@ const failureTitles: Readonly<Record<string, string>> = {
   "ai.agent_cleanup_timeout": "Agent 退出超时",
   "ai.agent_cleanup_failed": "Agent 资源回收失败",
   "ai.agent_busy": "Agent 任务已达到并发上限",
+  "ai.agent_tool_limit": "Agent 注册的工具数量超过上限",
+  "ai.agent_tool_batch_limit": "单次模型响应请求的工具调用过多",
   "ai.agent_step_limit": "Agent 已达到执行步数上限",
   "ai.agent_tool_not_allowed": "Agent 工具未注册",
   "mcp_plugin.disabled": "所选 MCP 服务已关闭",
@@ -51,6 +53,16 @@ const failureTitles: Readonly<Record<string, string>> = {
   "mcp_plugin.cleanup_timeout": "MCP 服务退出超时",
   "mcp_plugin.cleanup_failed": "MCP 服务资源回收失败",
   "mcp_plugin.process_cleanup_failed": "MCP 服务进程回收失败",
+  "ai.agent_invalid_request": "Agent 请求参数无效",
+  "ai.agent_tool_arguments_invalid": "工具调用参数无效",
+  "ai.agent_tool_result_invalid": "工具返回格式无效",
+  "ai.agent_tool_result_too_large": "工具返回结果过大",
+  "ai.unsupported_media": "模型不支持该媒体格式",
+  "ai.model_dns_failed": "模型服务域名解析失败",
+  "ai.insufficient_quota": "模型服务额度不足",
+  "ai.content_filtered": "模型服务已过滤内容",
+  "ai.unsupported_parameter": "模型不支持请求参数",
+  "ai.model_not_found": "所选模型不可用",
   "ai.authentication_failed": "模型鉴权失败",
   "ai.background_request_deferred": "模型服务繁忙",
   "ai.client_unavailable": "模型服务尚未就绪",
@@ -74,6 +86,13 @@ function fallbackFailureTitle(code: string): string {
   if (code.startsWith("web_search.")) return "联网搜索失败";
   if (code.includes("context_compression")) return "对话上下文处理失败";
   return "AI 回复生成失败";
+}
+
+export function messageFailureReason(code: string | null | undefined, message: string | null | undefined): string {
+  if (message) return message;
+  if (!code) return "生成失败";
+  if (code === "ai.agent_generation_failed") return "这条记录只保存了通用错误码，具体原因未知";
+  return failureTitles[code] ?? code;
 }
 
 export function aiTextGenerationFailurePresentation(

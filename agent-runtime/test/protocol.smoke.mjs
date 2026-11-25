@@ -47,6 +47,32 @@ test("private diagnostics retain only allowed fields", async () => {
   assert.doesNotMatch(JSON.stringify(frames),/secret/);
   assert.equal(errorCode(Object.assign(new Error(), { code:"context_length_exceeded"})), "ai.context_length_exceeded");
 });
+test("wrapped SDK failures preserve the specific reason and HTTP status without the provider body", async () => {
+  const outer = new Error("private prompt", { cause: { status: 429, error: { code: "insufficient_quota", message: "secret" } } });
+  const frames = [];
+  await diagnostic(async f => frames.push(f), "model", "failed", 6, performance.now(), outer);
+  assert.equal(frames[0].error_code, "ai.insufficient_quota");
+  assert.equal(frames[0].http_status, 429);
+  assert.equal(frames[0].step, 6);
+  assert.doesNotMatch(JSON.stringify(frames), /secret|private prompt/);
+  assert.equal(errorCode(Object.assign(new Error(), { name: "context_length_exceeded" })), "ai.context_length_exceeded");
+  assert.equal(errorCode({ error: { message: "Unsupported file type: secret.pdf" } }), "ai.unsupported_media");
+  assert.equal(errorCode({ cause: { code: "ENOTFOUND" } }), "ai.model_dns_failed");
+  const cycle = { cause: null, name: "APIConnectionError" };
+  cycle.cause = cycle;
+  assert.equal(errorCode(cycle), "ai.network_failed");
+});
+
+for (const type of ["response.failed", "error"]) test("Responses " + type + " preserves the provider failure", async t => {
+  const failure = { code: "insufficient_quota", message: "private provider body" };
+  const event = type === "error" ? { type, ...failure } : { type, response: { status: "failed", error: failure } };
+  const server = await provider(() => ({ data: "event: " + type + "\ndata: " + JSON.stringify(event) + "\n\n" }));
+  t.after(() => server.close());
+  const { frames } = await runSidecar(config(server.url, { format: "responses" }));
+  assert.deepEqual(frames.at(-1), { type: "error", code: "ai.insufficient_quota" });
+  assert.ok(frames.some(f => f.stage === "model" && f.outcome === "failed" && f.step === 1 && f.error_code === "ai.insufficient_quota"));
+  assert.doesNotMatch(JSON.stringify(frames), /private provider body/);
+});
 test("aborting a paused boundary uses its original timeout", async () => {
   const paused = Promise.withResolvers(), control = new RunControl(async () => paused.resolve());
   control.receive({paused:true});

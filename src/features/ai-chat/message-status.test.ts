@@ -17,7 +17,8 @@ describe("文本对话消息状态", () => {
   });
 
   it("继续以失败状态样式显示生成失败", () => {
-    expect(pageSource).toContain('message.status === "cancelled" ? "本次回复已终止" : "生成失败"');
+    expect(pageSource).toContain("messageFailureReason(message.agentFailureCode, message.agentFailureMessage)");
+    expect(pageSource).toContain("agentFailureMessage: payload.message");
   });
 
   it("只为已有最终结果的完成消息展示操作工具栏", () => {

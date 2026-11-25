@@ -78,7 +78,10 @@ export async function run(config: Configuration, control: RunControl, prepared?:
         const stopReason = meta.stop_reason ?? response.additional_kwargs.stop_reason;
         const finished = config.format === "anthropicMessages" ? stopReason :
           config.format === "responses" ? meta.status === "completed" : meta.finish_reason;
-        if (!finished || ["length", "max_tokens", "content_filter"].includes(String(meta.finish_reason)) || stopReason === "max_tokens") {
+        const incomplete = meta.incomplete_details;
+        if (meta.finish_reason === "content_filter" || (incomplete && typeof incomplete === "object"
+          && "reason" in incomplete && incomplete.reason === "content_filter")) throw new AgentFailure("ai.content_filtered");
+        if (!finished || ["length", "max_tokens"].includes(String(meta.finish_reason)) || stopReason === "max_tokens") {
           throw new AgentFailure("ai.agent_incomplete_response");
         }
         if (response.invalid_tool_calls?.length) throw new AgentFailure("ai.agent_tool_arguments_invalid");
@@ -107,17 +110,19 @@ export async function run(config: Configuration, control: RunControl, prepared?:
       const turn = Promise.withResolvers<void>();
       queue = turn.promise;
       await previous;
+      let admittedStep: number | undefined;
+      const started = performance.now();
       try {
         await control.boundary();
         const { name, id } = request.toolCall;
         const args = filesystemArgs(name, request.toolCall.args);
         if (!allowed.has(name)) throw new AgentFailure("ai.agent_tool_not_allowed");
         calls = config.session ? z.int().positive().parse(await control.storage({ op: "admit", kind: "tool" })) : calls + 1;
+        admittedStep = calls;
+        await diagnostic(control.emit, "tool", "started", calls, started, undefined, { tool_name: name });
         const serialized = JSON.stringify(args);
         if (!id || id.length > 128 || Buffer.byteLength(serialized) > 16384) throw new AgentFailure("ai.agent_tool_arguments_invalid");
         const record = { id, name, arguments: serialized };
-        const started = performance.now();
-        await diagnostic(control.emit, "tool", "started", calls, started, undefined, { tool_name: name });
         const traceStep = stream.traceContents ? { step: calls } : {};
         await control.emit({ type: "tool", ...traceStep, call: { ...record, status: "running", output: null } });
         let result: ToolMessage;
@@ -162,7 +167,6 @@ export async function run(config: Configuration, control: RunControl, prepared?:
           control.abort.signal.throwIfAborted();
           if (error instanceof AgentFailure && error.code !== "ai.agent_timeout") {
             await control.emit({ type: "tool", ...traceStep, call: { ...record, output: "工具执行失败", status: "failed" } });
-            await diagnostic(control.emit, "tool", "failed", calls, started, error);
             throw error;
           }
           result = new ToolMessage({ tool_call_id: id, content: error instanceof SandboxError ? error.message : "Tool failed", status: "error" });
@@ -180,6 +184,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
         await diagnostic(control.emit, "tool", status, calls, started);
         return result;
       } catch (error) {
+        if (admittedStep !== undefined) await diagnostic(control.emit, "tool", "failed", admittedStep, started, error);
         control.stop(error);
         throw error;
       } finally {

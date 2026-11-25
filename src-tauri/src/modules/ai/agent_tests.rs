@@ -429,6 +429,16 @@ async fn gated_provider(
                 }
             };
             captured.lock().push(body.clone());
+            if body["messages"]
+                .as_array()
+                .and_then(|messages| messages.last())
+                .is_some_and(|message| message["content"] == "quota failure fixture")
+            {
+                let error =
+                    r#"{"error":{"code":"insufficient_quota","message":"private-provider-text"}}"#;
+                stream.write_all(format!("HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{error}", error.len()).as_bytes()).await.unwrap();
+                continue;
+            }
             let model = body["model"].as_str().expect("model");
             let has_tool_result = body["messages"]
                 .as_array()
@@ -1779,6 +1789,65 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
     fresh.wait_for_shutdown().await;
     server.abort();
     let _ = server.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "bundled agent and loopback provider, isolated SQLite"]
+async fn agent_failure_reason_survives_delivery_history_and_regeneration() {
+    let (base, _requests, provider) = mock_provider().await;
+    let (_dir, chat, ai, model, _) = fixture(&base).await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let sink = Channel::new(move |body| {
+        if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+            let event: Value = serde_json::from_str(&raw).unwrap();
+            if event["payload"]["type"] == "failed" {
+                tx.try_send(event["payload"].clone()).unwrap();
+            }
+        }
+        Ok(())
+    });
+    let task = chat
+        .start_generation(ai, None, request(&conv.id, "quota failure fixture"), sink)
+        .await
+        .unwrap();
+    let live = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    provider.abort();
+    let _ = provider.await;
+    assert_eq!(live["code"], "ai.insufficient_quota");
+    let detail = live["message"].as_str().unwrap();
+    assert!(
+        detail.contains("第 1 次模型调用失败")
+            && detail.contains("额度不足")
+            && detail.contains("HTTP 429"),
+        "{detail}"
+    );
+    assert!(!detail.contains("private-provider-text"));
+    let history = chat
+        .messages(ListAiChatMessagesRequest {
+            conversation_id: conv.id.clone(),
+            before_sequence: None,
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    let saved = history
+        .items
+        .iter()
+        .find(|item| item.id == task.assistant_message_id)
+        .unwrap();
+    assert_eq!(saved.agent_failure_message.as_deref(), Some(detail));
+    assert_eq!(saved.agent_failure_code.as_deref(), live["code"].as_str());
+    let (_, retry) = chat
+        .prepare_regeneration_message(&conv.id, &saved.id, AiChatGenerationKind::Chat)
+        .await
+        .unwrap();
+    assert!(retry.agent_failure_message.is_none() && retry.agent_failure_code.is_none());
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
 }
 
 #[tokio::test]

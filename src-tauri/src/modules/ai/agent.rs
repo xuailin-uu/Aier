@@ -183,6 +183,10 @@ fn diagnostic_exception_kind(value: &str) -> &'static str {
         "AgentFailure",
         "TimeoutError",
         "APITimeoutError",
+        "APIConnectionTimeoutError",
+        "ContextOverflowError",
+        "FetchError",
+        "SyntaxError",
         "APIConnectionError",
         "BadRequestError",
         "AuthenticationError",
@@ -481,6 +485,7 @@ where
         let mut bytes = 0_usize;
         let mut trace_parts = String::new();
         let mut next_trace_part = 0_u32;
+        let mut failed_step: Option<AppErrorDto> = None;
         let mut mcp_request_ids = std::collections::HashSet::new();
         let mut idle = tokio::time::Instant::now() + Duration::from_secs(90);
         let mut line = Vec::new();
@@ -621,11 +626,26 @@ where
                     output_tokens,
                     tool_name,
                 } => {
-                    let code = error_code.as_deref().map(runtime_error);
+                    let http_status = http_status.filter(|status| (100..=599).contains(status));
+                    let exception_kind = diagnostic_exception_kind(&exception_kind);
+                    let code = error_code
+                        .as_deref()
+                        .map(|code| step_error(code, &stage, step, http_status, exception_kind));
+                    match outcome {
+                        DiagnosticOutcome::Failed
+                            if failed_step.is_none()
+                                || !matches!(stage, DiagnosticStage::Runtime) =>
+                        {
+                            failed_step.clone_from(&code);
+                        }
+                        DiagnosticOutcome::Started | DiagnosticOutcome::Completed => {
+                            failed_step = None
+                        }
+                        _ => {}
+                    }
                     tracing::info!(target: "ai_agent::diagnostics", ?stage, ?outcome, step,
                         elapsed_ms, error_code = code.as_ref().map(|error| error.code.as_str()),
-                        exception_kind = diagnostic_exception_kind(&exception_kind),
-                        http_status = http_status.filter(|status| (100..=599).contains(status)),
+                        exception_kind, http_status,
                         "Agent runtime step");
                     let tool_name = tool_name.filter(|name| {
                         name == "current_datetime"
@@ -640,7 +660,7 @@ where
                         step,
                         elapsed_ms,
                         error_code: code.map(|e| e.code),
-                        exception_kind: diagnostic_exception_kind(&exception_kind).into(),
+                        exception_kind: exception_kind.into(),
                         http_status,
                         input_tokens,
                         output_tokens,
@@ -823,7 +843,11 @@ where
                         },
                     ));
                 }
-                AgentEvent::Error { code } => return Err(runtime_error(&code)),
+                AgentEvent::Error { code } => {
+                    return Err(failed_step
+                        .filter(|error| error.code == code)
+                        .unwrap_or_else(|| runtime_error(&code)));
+                }
                 event => on_event(event)?,
             }
         }
@@ -843,11 +867,58 @@ where
     result
 }
 
+pub(super) fn step_error(
+    code: &str,
+    stage: &DiagnosticStage,
+    step: u32,
+    http_status: Option<u16>,
+    exception_kind: &str,
+) -> AppErrorDto {
+    let mut error = runtime_error(code);
+    let phase = match stage {
+        DiagnosticStage::Model => format!("第 {step} 次模型调用失败"),
+        DiagnosticStage::Tool => format!("第 {step} 次工具调用失败"),
+        DiagnosticStage::Runtime => "Agent 运行失败".into(),
+    };
+    let mut clues = Vec::new();
+    if let Some(status) = http_status.filter(|status| (100..=599).contains(status)) {
+        clues.push(format!("HTTP {status}"));
+    }
+    match diagnostic_exception_kind(exception_kind) {
+        "unknown" | "none" | "AgentFailure" => {}
+        kind => clues.push(kind.to_owned()),
+    }
+    error.message = format!("{phase}：{}", error.message);
+    if !clues.is_empty() {
+        error.message.push_str(&format!("（{}）", clues.join("，")));
+    }
+    error
+}
+
 fn runtime_error(code: &str) -> AppErrorDto {
     let (code, message) = match code {
         "ai.agent_checkpoint_missing" => ("ai.agent_checkpoint_missing", "缺少本轮已提交的检查点"),
         "ai.agent_checkpoint_invalid" => ("ai.agent_checkpoint_invalid", "检查点格式或版本不兼容"),
         "ai.authentication_failed" => ("ai.authentication_failed", "模型鉴权失败，请检查 API Key"),
+        "ai.model_dns_failed" => ("ai.model_dns_failed", "无法通过 DNS 解析模型服务的地址"),
+        "ai.unsupported_media" => (
+            "ai.unsupported_media",
+            "所选模型不接受请求中的文件或媒体格式",
+        ),
+        "ai.insufficient_quota" => ("ai.insufficient_quota", "模型服务账户的可用额度不足"),
+        "ai.model_not_found" => ("ai.model_not_found", "模型不存在或当前账户无权使用"),
+        "ai.content_filtered" => (
+            "ai.content_filtered",
+            "模型服务的内容过滤规则阻止了本次生成",
+        ),
+        "ai.unsupported_parameter" => (
+            "ai.unsupported_parameter",
+            "所选模型不支持请求中的参数或参数值",
+        ),
+        "ai.provider_stream_failed" => {
+            ("ai.provider_stream_failed", "模型服务在响应流中报告了失败")
+        }
+        "ai.agent_invalid_request" => ("ai.agent_invalid_request", "Agent 请求的配置或参数无效"),
         "ai.rate_limited" => ("ai.rate_limited", "模型请求频率受限"),
         "ai.provider_unavailable" => ("ai.provider_unavailable", "模型服务暂不可用"),
         "ai.network_failed" => ("ai.network_failed", "无法连接模型服务"),
@@ -861,9 +932,12 @@ fn runtime_error(code: &str) -> AppErrorDto {
             "ai.context_length_exceeded",
             "Agent 工具与当前消息超过上下文窗口",
         ),
-        "ai.agent_tool_limit" | "ai.agent_step_limit" => {
-            ("ai.agent_step_limit", "Agent 已达到执行步数上限")
-        }
+        "ai.agent_tool_limit" => ("ai.agent_tool_limit", "Agent 注册的工具数量超过上限"),
+        "ai.agent_tool_batch_limit" => (
+            "ai.agent_tool_batch_limit",
+            "单次模型响应最多可请求 32 个工具调用",
+        ),
+        "ai.agent_step_limit" => ("ai.agent_step_limit", "Agent 已达到执行步数上限"),
         "ai.agent_incomplete_response" => (
             "ai.agent_incomplete_response",
             "模型响应被截断，请调整输出参数后重试",
@@ -882,15 +956,17 @@ fn runtime_error(code: &str) -> AppErrorDto {
             "Agent 工具结果超过 10 MiB 上限",
         ),
         "ai.agent_empty_response" => ("ai.agent_empty_response", "Agent 未返回文本"),
-        _ => (
-            "ai.agent_generation_failed",
-            "Agent 生成失败，请检查模型协议、工具调用能力和参数",
-        ),
+        _ => ("ai.agent_generation_failed", "运行时未提供可识别的具体原因"),
     };
     let error = AppErrorDto::new(code, message);
     if matches!(
         code,
-        "ai.agent_timeout" | "ai.rate_limited" | "ai.provider_unavailable" | "ai.network_failed"
+        "ai.agent_timeout"
+            | "ai.rate_limited"
+            | "ai.provider_unavailable"
+            | "ai.model_dns_failed"
+            | "ai.network_failed"
+            | "ai.provider_stream_failed"
     ) {
         error.retryable()
     } else {

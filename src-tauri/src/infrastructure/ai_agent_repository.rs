@@ -197,15 +197,17 @@ impl AgentJournal {
         Ok(())
     }
 
-    pub async fn fail(&self, code: &str) -> AppResult<()> {
-        sqlx::query("UPDATE ai_chat_messages SET status = 'failed', agent_failure_code = ?, updated_at = ?,
+    pub async fn fail(&self, assistant: &str, error: &AppErrorDto) -> AppResult<()> {
+        sqlx::query("UPDATE ai_chat_messages SET status = 'failed', agent_failure_code = ?, agent_failure_message = ?, updated_at = ?,
                 tool_calls_json = (
                     SELECT json_group_array(json(CASE WHEN json_extract(value, '$.status') = 'running'
                         THEN json_set(value, '$.status', 'interrupted') ELSE value END))
                     FROM json_each(tool_calls_json)
                 )
-            WHERE agent_task_id = ? AND status = 'streaming'")
-            .bind(code).bind(chrono::Utc::now().to_rfc3339()).bind(&self.task).execute(&self.pool).await.app_error("ai.chat_write_failed","无法保存 Agent 失败状态")?;
+            WHERE id = ? AND conversation_id = ? AND role = 'assistant' AND status = 'streaming'
+              AND agent_task_id IS (SELECT task_id FROM ai_agent_runs WHERE task_id = ?)")
+            .bind(&error.code).bind(&error.message).bind(chrono::Utc::now().to_rfc3339())
+            .bind(assistant).bind(&self.thread).bind(&self.task).execute(&self.pool).await.app_error("ai.chat_write_failed","无法保存 Agent 失败状态")?;
         Ok(())
     }
 
