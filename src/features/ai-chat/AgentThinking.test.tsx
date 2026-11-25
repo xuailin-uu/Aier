@@ -9,6 +9,7 @@ vi.mock("../../components/ai-elements", () => ({
   Shimmer: ({ children }: { children: ReactNode }) => <span data-shimmer="true">{children}</span>,
 }));
 
+import { AgentTodoProgress } from "./AgentTodoProgress";
 import { AgentExecution } from "./AgentThinking";
 
 const call: AgentToolCall = {
@@ -17,15 +18,31 @@ const call: AgentToolCall = {
 };
 
 describe("Agent 文本展示顺序", () => {
-  it("展示同轮已提交的待办，完成计划后仍继续显示正文", () => {
-    const html = renderToStaticMarkup(<AgentExecution calls={[]} content="后续正文" status="streaming"
-      todos={[{ content: "核对记录", status: "completed" }]} />);
-    expect(html).toContain("本轮待办");
-    expect(html).toContain("1/1（100%）");
-    expect(html).toContain("核对记录");
-    expect(html).toContain("后续正文");
-    expect(html).toContain('aria-expanded="true"');
-    expect(renderToStaticMarkup(<AgentExecution calls={[]} content="回答" status="completed" />)).not.toContain("本轮待办");
+  it("待办调用不截断正文，也不作为工具行显示", () => {
+    const planning = { ...call, name: "write_todos", status: "running" as const };
+    const html = renderToStaticMarkup(<AgentExecution calls={[planning]} content="过程说明后续正文" status="streaming" />);
+    expect(html).toContain("过程说明后续正文");
+    expect(html).not.toContain("ai-chat-agent-tool__trigger");
+    expect(html).not.toContain("本轮待办");
+    const mixed = renderToStaticMarkup(<AgentExecution calls={[planning, call]} content="过程说明后续正文" status="completed" />);
+    expect(mixed.match(/ai-chat-agent-tool__trigger/g)).toHaveLength(1);
+    expect(mixed).toContain("日期时间查询");
+  });
+
+  it("收起时仅显示一条当前待办，完成后保留进度，清空快照后隐藏入口", () => {
+    const html = renderToStaticMarkup(<AgentTodoProgress running todos={[
+      { content: "准备", status: "completed" }, { content: "核对", status: "in_progress" },
+      { content: "编译", status: "in_progress" }, { content: "交付", status: "pending" },
+    ]} />);
+    expect(html).toContain("1/4");
+    expect(html).toContain("编译");
+    expect(html).not.toContain("核对");
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain("is-spinning");
+    const done = renderToStaticMarkup(<AgentTodoProgress running={false} todos={[{ content: "交付", status: "completed" }]} />);
+    expect(done).toContain("1/1");
+    expect(done).not.toContain("is-spinning");
+    expect(renderToStaticMarkup(<AgentTodoProgress running todos={[]} />)).toBe("");
   });
   it("连续输出的文字保持原有顺序且不显示正在思考", () => {
     const html = renderToStaticMarkup(

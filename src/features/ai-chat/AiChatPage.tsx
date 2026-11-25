@@ -102,6 +102,8 @@ import { ProjectEntry } from "./project-entry";
 import { AiChatSidebar } from "./AiChatSidebar";
 import { ReplyContextMenu } from "./ReplyContextMenu";
 import { appendReplySelection } from "./message-context-actions";
+import { AgentTodoProgress } from "./AgentTodoProgress";
+import { isVisibleAgentTool } from "./agent-execution-model";
 import { AgentExecution } from "./AgentThinking";
 import { ChatStreamSequence } from "./chat-stream-sequence";
 import { useAgentPreferences } from "../../stores/agent-preferences";
@@ -2251,8 +2253,8 @@ export function AiChatPage() {
     : undefined;
   const usedTokens = usageMessage ? usedMessageTokens(usageMessage) ?? 0 : 0;
   const contextLimit = model?.config.contextWindow ?? usageMessage?.usage.contextLimit ?? null;
-  const latestAssistantMessageId = selected
-    ? [...selectedMessages].reverse().find((message) => message.role === "assistant")?.id ?? null
+  const latestAssistantMessage = selected
+    ? [...selectedMessages].reverse().find((message) => message.role === "assistant") ?? null
     : null;
   const conversationViewport = conversationStage?.querySelector<HTMLElement>(
     ".ai-element-conversation__viewport",
@@ -2316,7 +2318,7 @@ export function AiChatPage() {
     const translationTargetLanguages =
       selectedTranslationConfig?.capabilities.targetLanguages ?? [];
     const commandLabel = translationMode ? "翻译" : activeCommand?.label ?? null;
-    return (
+    const form = (
       <form
         className="ai-chat-composer"
         ref={surface === "primary" ? primaryComposerRef : sideComposerRef}
@@ -2458,19 +2460,6 @@ export function AiChatPage() {
         </ComposerCommandMenu>
         <footer>
           <div className="ai-chat-composer__tools">
-            {agentMode && <Select value={selected?.groupId ?? "machine"} onValueChange={value => void changeAgentScope(value)}
-              disabled={isGenerating || switchingMode || creatingSession}>
-              <SelectTrigger aria-label="Agent 工作范围" size="sm" className="ai-chat-translation-select">
-                <SelectValue placeholder="工作范围" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="machine">本机</SelectItem>
-                {groups.filter(group => group.projectDirectory).map(group =>
-                  <SelectItem key={group.id} value={group.id} title={group.projectDirectory ?? undefined}>{group.name}</SelectItem>
-                )}
-                <SelectItem value="pick">选择已有目录…</SelectItem>
-              </SelectContent>
-            </Select>}
             <button
               type="button"
               className="icon-button"
@@ -2836,6 +2825,34 @@ export function AiChatPage() {
         </footer>
       </form>
     );
+    if (!agentMode) return form;
+    const planMessage = selected && startingConversationId !== selected.id
+      && (!activeTask || activeTask.assistantMessageId === latestAssistantMessage?.id)
+      ? latestAssistantMessage : null;
+    return (
+      <div className="ai-chat-agent-composer">
+        <div className="ai-chat-agent-dock">
+          <Select value={selected?.groupId ?? "machine"} onValueChange={value => void changeAgentScope(value)}
+            disabled={isGenerating || switchingMode || creatingSession}>
+            <SelectTrigger aria-label="Agent 工作范围" size="sm" className="ai-chat-agent-dock__scope">
+              <SelectValue placeholder="工作范围" />
+            </SelectTrigger>
+            <SelectContent side="top">
+              <SelectItem value="machine">本机</SelectItem>
+              {groups.filter(group => group.projectDirectory).map(group =>
+                <SelectItem key={group.id} value={group.id} title={group.projectDirectory ?? undefined}>{group.name}</SelectItem>
+              )}
+              <SelectItem value="pick">选择已有目录…</SelectItem>
+            </SelectContent>
+          </Select>
+          {planMessage?.todos?.length ? (
+            <AgentTodoProgress key={planMessage.id} todos={planMessage.todos}
+              running={planMessage.status === "streaming" && (!activeTask || activeTask.status === "running")} />
+          ) : null}
+        </div>
+        {form}
+      </div>
+    );
   };
 
   const sidebar = (
@@ -2997,7 +3014,7 @@ export function AiChatPage() {
                     message.generationKind === "imageGeneration";
                   const showAgentExecution = message.role === "assistant"
                     && !message.contextCompression && !generatedImage
-                    && (Boolean(message.agentFailureCode) || Boolean(message.todos?.length) || message.toolCalls.length > 0
+                    && (Boolean(message.agentFailureCode) || message.toolCalls.some(isVisibleAgentTool)
                       || generationStartsRef.current.has(message.id)
                       || (agentMode && message.status === "streaming"));
                   const hasResult = message.content.length > 0 || message.attachments.length > 0;
@@ -3031,7 +3048,6 @@ export function AiChatPage() {
                             <AgentExecution
                               key={generationStartsRef.current.get(message.id) ?? message.id}
                               failureCode={message.agentFailureCode}
-                              todos={message.todos}
                               calls={message.toolCalls}
                               content={message.content}
                               status={message.status}
@@ -3102,7 +3118,7 @@ export function AiChatPage() {
                             {copiedMessageId === message.id ? <Check size={14} /> : <Copy size={14} />}
                           </MessageAction>
                           {message.role === "assistant"
-                          && message.id === latestAssistantMessageId && (
+                          && message.id === latestAssistantMessage?.id && (
                             <MessageAction
                               disabled={
                                 isGenerating ||

@@ -81,7 +81,6 @@ export function formatToolPayload(value: string): { language: "json" | "text"; c
 }
 
 const knownToolNames: Readonly<Record<string, string>> = {
-  write_todos: "更新待办",
   selected_mcp: "调用所选 MCP 工具",
   current_datetime: "日期时间查询",
 };
@@ -120,6 +119,11 @@ export function presentAgentTool(name: string): AgentToolPresentation {
   return { kind: "tool", toolName: knownToolNames[name] ?? readableIdentifier(name) };
 }
 
+// Planning calls update the composer through committed todo snapshots.
+export function isVisibleAgentTool(call: AgentToolCall): boolean {
+  return call.name !== "write_todos";
+}
+
 export function buildAgentExecutionStages(
   calls: AgentToolCall[],
   status: AiChatMessageStatus,
@@ -137,7 +141,8 @@ export function buildAgentExecutionLayout(
   const stages: AgentExecutionStage[] = [];
   let contentOffset = 0;
 
-  for (const call of calls) {
+  const visibleCalls = calls.filter(isVisibleAgentTool);
+  for (const call of visibleCalls) {
     const requestedOffset = typeof call.textOffsetUtf16 === "number"
       && Number.isSafeInteger(call.textOffsetUtf16)
       ? call.textOffsetUtf16
@@ -163,7 +168,7 @@ export function buildAgentExecutionLayout(
   if (status === "cancelled") {
     return { stages: [...stages, { kind: "current", state: "cancelled" }], result };
   }
-  if (status !== "streaming" || calls.some((call) => call.status === "running")) {
+  if (status !== "streaming" || visibleCalls.some((call) => call.status === "running")) {
     return { stages, result };
   }
 

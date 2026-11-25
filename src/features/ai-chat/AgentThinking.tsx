@@ -12,7 +12,7 @@ import { useEffect, useState } from "react";
 
 import { aiTextGenerationFailurePresentation } from "./generation-failure-toast";
 import { MessageResponse, Shimmer } from "../../components/ai-elements";
-import type { AgentTodo, AgentToolCall, AiChatMessageStatus, AiChatTaskStatus } from "../../lib/ipc/bindings";
+import type { AgentToolCall, AiChatMessageStatus, AiChatTaskStatus } from "../../lib/ipc/bindings";
 import {
   formatToolPayload,
   groupAgentExecutionStages,
@@ -31,7 +31,6 @@ import {
 
 type AgentExecutionProps = {
   failureCode?: string | null | undefined;
-  todos?: AgentTodo[] | undefined;
   calls: AgentToolCall[];
   content: string;
   status: AiChatMessageStatus;
@@ -221,7 +220,6 @@ function AgentResult({ content, streaming }: { content: string; streaming: boole
 
 export function AgentExecution({
   calls,
-  todos = [],
   failureCode,
   content,
   status,
@@ -230,7 +228,6 @@ export function AgentExecution({
   createdAt,
   updatedAt,
 }: AgentExecutionProps) {
-  const completedTodos = todos.filter(todo => todo.status === "completed").length;
   const running = status === "streaming";
   const now = useProcessingNow(running);
   const duration = formatProcessingDuration({
@@ -245,23 +242,6 @@ export function AgentExecution({
   return (
     <section aria-label="任务执行" className="ai-chat-agent-thinking">
       <ProcessingDuration duration={duration} />
-      {todos.length > 0 && (
-        <Collapsible.Root className="ai-chat-agent-tool" defaultOpen>
-          <Collapsible.Trigger className="ai-chat-agent-thinking__summary">
-            待办 · 已完成 {completedTodos}/{todos.length}（{Math.round(completedTodos * 100 / todos.length)}%）
-            <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
-          </Collapsible.Trigger>
-          <Collapsible.Content>
-            <ol aria-label="本轮待办" className="ai-chat-agent-tool__children">
-              {todos.map((todo, position) => (
-                <li key={position} className="ai-chat-agent-thinking__text whitespace-pre-wrap wrap-anywhere">
-                  {{ pending: "待处理", in_progress: "进行中", completed: "已完成" }[todo.status]} · {todo.content}
-                </li>
-              ))}
-            </ol>
-          </Collapsible.Content>
-        </Collapsible.Root>
-      )}
       <ExecutionStages failureCode={failureCode} now={now} stages={stages} streaming={running} />
       <AgentResult content={result} streaming={running} />
     </section>
