@@ -1,4 +1,5 @@
 //! Pin the ancestry for absolute Windows paths used by the project file broker.
+use crate::modules::ai::task_writeback::WritebackBudget;
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -30,6 +31,28 @@ pub(crate) fn lock_directory(path: &Path) -> io::Result<(PathBuf, Vec<File>)> {
         handles.push(handle);
     }
     Ok((path, handles))
+}
+
+pub(crate) fn matches_spelling(path: &Path, expected: &str) -> io::Result<bool> {
+    use windows::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+    let mut data = WIN32_FIND_DATAW::default();
+    // SAFETY: The validated path contains no wildcard; the API fills one owned structure.
+    match unsafe { FindFirstFileW(&windows::core::HSTRING::from(path.as_os_str()), &mut data) } {
+        Ok(handle) => {
+            // SAFETY: This is the search handle returned by the immediately preceding call.
+            unsafe { FindClose(handle) }?;
+            Ok(data
+                .cFileName
+                .split(|c| *c == 0)
+                .next()
+                .unwrap_or_default()
+                .iter()
+                .copied()
+                .eq(expected.encode_utf16()))
+        }
+        Err(e) if matches!(e.code().0 as u32 & 0xffff, 2 | 3 | 267) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub(crate) fn open_marker(path: &Path) -> io::Result<File> {
@@ -82,143 +105,340 @@ pub(crate) fn commit_candidates(
     root: &Path,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> crate::error::AppResult<()> {
-    commit_scoped_candidates(changes, |_| Ok(root), cancellation)
+    commit_scoped_candidates(
+        changes,
+        |_| Ok(root),
+        &WritebackBudget::new(cancellation.clone()),
+    )
 }
 
 pub(crate) fn commit_scoped_candidates<'a>(
     changes: &[crate::modules::ai::task_writeback::Change],
-    root_for: impl Fn(&crate::modules::ai::task_writeback::Change) -> crate::error::AppResult<&'a Path>,
-    cancellation: &tokio_util::sync::CancellationToken,
+    root_for: impl Fn(&str) -> crate::error::AppResult<&'a Path>,
+    budget: &WritebackBudget,
 ) -> crate::error::AppResult<()> {
-    use crate::error::AppErrorDto;
-    use sha2::{Digest, Sha256};
-    use std::io::{Read, Seek, Write};
+    use crate::modules::ai::task_writeback::Entry;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows::Win32::{
-        Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE},
+        Foundation::HANDLE,
         Storage::FileSystem::{
-            CREATE_NEW, CommitTransaction, CreateDirectoryTransactedW, CreateFileTransactedW,
-            CreateTransaction, OPEN_EXISTING,
+            CommitTransaction, CreateDirectoryTransactedW, CreateTransaction,
+            DeleteFileTransactedW, MOVE_FILE_FLAGS, MoveFileTransactedW,
+            RemoveDirectoryTransactedW,
         },
     };
     use windows::core::{HSTRING, PCWSTR};
-    let failed = || {
-        AppErrorDto::new(
-            "ai.task_writeback_unavailable",
-            "目标卷不支持事务写入或文件不可写",
-        )
+
+    let resolve = |path: &str| {
+        let (mount, name) = path
+            .strip_prefix('/')
+            .and_then(|p| p.split_once('/'))
+            .ok_or_else(conflict)?;
+        crate::modules::ai::task_shell::validate_path(name)?;
+        Ok::<_, crate::error::AppErrorDto>((root_for(mount)?, name.to_owned()))
     };
-    let conflict = || {
-        AppErrorDto::new(
-            "ai.task_writeback_conflict",
-            "目标文件的基线、链接或占用状态已变化",
-        )
-    };
-    // SAFETY: default security, no caller-owned pointers; the returned transaction
-    // is exclusively owned. Closing its last handle rolls back uncommitted writes.
-    let transaction = unsafe {
+    // SAFETY: The returned handle is exclusively owned; dropping an uncommitted
+    // transaction rolls back every operation, including temporary rename targets.
+    let tx = unsafe {
         CreateTransaction(
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             0,
             0,
             0,
-            3000,
+            5000,
             PCWSTR::null(),
         )
     }
-    .map_err(|_| failed())?;
-    let owned = unsafe { OwnedHandle::from_raw_handle(transaction.0) };
-    let transaction = HANDLE(owned.as_raw_handle());
-    let mut ancestors = Vec::new();
-    let mut created = std::collections::BTreeSet::new();
+    .map_err(|_| unavailable())?;
+    let owned = unsafe { OwnedHandle::from_raw_handle(tx.0) };
+    let tx = HANDLE(owned.as_raw_handle());
+    let mut locations = BTreeMap::new();
+    let mut directories_to_remove = BTreeSet::new();
+    let mut staged = BTreeMap::new();
+    let mut staging_directories = BTreeMap::new();
     for change in changes {
-        let root = root_for(change)?;
-        let target = root.join(&change.path);
-        let mut parent = target.parent().ok_or_else(failed)?;
-        let mut missing = Vec::new();
-        // Pin the nearest existing ancestor. Children created inside this transaction
-        // are private until commit; an external occupant makes creation fail.
-        while parent != root {
+        budget.check()?;
+        let (root, name) = resolve(&change.path)?;
+        let target = root.join(name);
+        if change.before == Some(Entry::Directory) {
+            directories_to_remove.insert(target.clone());
+        }
+        if let Some(from) = &change.moved_from {
+            let (source_root, _) = resolve(from)?;
+            let staging = staging_directories
+                .entry(source_root.to_owned())
+                .or_insert_with(|| {
+                    source_root.join(format!(".toolbox-move-{}", uuid::Uuid::new_v4()))
+                });
+            staged.insert(from.clone(), staging.join(staged.len().to_string()));
+        }
+        locations.insert(change.path.clone(), target);
+    }
+    // Pin the existing directory chains through commit. Directories scheduled for
+    // removal are unpinned only immediately before their own transacted removal.
+    let mut pins = BTreeMap::new();
+    for change in changes {
+        budget.check()?;
+        let target = &locations[&change.path];
+        let mut parent = target.parent().ok_or_else(conflict)?;
+        loop {
+            if pins.contains_key(parent) {
+                break;
+            }
             match std::fs::symlink_metadata(parent) {
-                Ok(_) => break,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    missing.push(parent.to_owned());
+                Ok(meta) if meta.is_dir() => {
+                    let (_, chain) = lock_directory(parent).map_err(|_| conflict())?;
+                    let paths = parent
+                        .ancestors()
+                        .filter(|p| p.parent().is_some())
+                        .collect::<Vec<_>>();
+                    for (path, handle) in paths.into_iter().rev().zip(chain) {
+                        pins.entry(path.to_owned()).or_insert(handle);
+                    }
+                    break;
                 }
-                Err(_) => return Err(conflict()),
-            }
-            parent = parent.parent().ok_or_else(failed)?;
-        }
-        ancestors.push(lock_directory(parent).map_err(|_| conflict())?.1);
-        for directory in missing.into_iter().rev() {
-            if created.insert(directory.clone()) {
-                // SAFETY: the transaction owns these directories; the path lives for the call.
-                unsafe {
-                    CreateDirectoryTransactedW(
-                        PCWSTR::null(),
-                        &HSTRING::from(directory.as_os_str()),
-                        None,
-                        transaction,
-                    )
+                Ok(_)
+                    if changes.iter().any(|c| {
+                        locations[&c.path] == parent && c.after == Some(Entry::Directory)
+                    }) =>
+                {
+                    ()
                 }
-                .map_err(|_| conflict())?;
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    ()
+                }
+                _ => return Err(conflict()),
             }
+            parent = parent.parent().ok_or_else(conflict)?;
         }
-        let filename = HSTRING::from(target.as_os_str());
-        // SAFETY: filename lives throughout the call, no template or extended
-        // parameters. OPEN_REPARSE_POINT prevents a final symlink traversal.
-        let handle = unsafe {
-            CreateFileTransactedW(
-                &filename,
-                GENERIC_READ.0 | GENERIC_WRITE.0,
-                FILE_SHARE_READ,
+        if let Some(ref expected) = change.before {
+            verify_transacted(tx, target, expected, budget)?;
+        }
+    }
+    for staging in staging_directories.values() {
+        // SAFETY: CREATE_NEW semantics keep this transaction-private directory disjoint from user files.
+        unsafe {
+            CreateDirectoryTransactedW(
+                PCWSTR::null(),
+                &HSTRING::from(staging.as_os_str()),
                 None,
-                if change.baseline.is_some() {
-                    OPEN_EXISTING
-                } else {
-                    CREATE_NEW
-                },
-                FILE_FLAG_OPEN_REPARSE_POINT,
-                None,
-                transaction,
-                None,
-                None,
+                tx,
             )
         }
-        .map_err(|error| match error.code().0 as u32 & 0xffff {
-            2 | 3 | 32 | 33 | 80 | 183 | 6800 => conflict(),
-            _ => failed(),
-        })?;
-        // SAFETY: ownership of precisely this valid, fresh handle moves to File.
-        let mut file = unsafe { File::from_raw_handle(handle.0) };
-        let meta = file.metadata().map_err(|_| failed())?;
-        if !meta.is_file()
-            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-            || !single_link(&file).map_err(|_| failed())?
-            || meta.len() > 32768
-        {
-            return Err(conflict());
-        }
-        if let Some(expected) = &change.baseline {
-            let mut before = Vec::new();
-            (&mut file)
-                .take(32769)
-                .read_to_end(&mut before)
-                .map_err(|_| failed())?;
-            if format!("{:x}", Sha256::digest(&before)) != *expected {
-                return Err(conflict());
+        .map_err(|e| windows_conflict("准备移动", e))?;
+    }
+    let move_path = |from: &Path, to: &Path| {
+        use windows::Win32::Storage::FileSystem::{COPY_FILE_FAIL_IF_EXISTS, CopyFileTransactedW};
+        let from = HSTRING::from(from.as_os_str());
+        let to = HSTRING::from(to.as_os_str());
+        // SAFETY: Both validated paths and the live transaction outlast these calls.
+        match unsafe { MoveFileTransactedW(&from, &to, None, None, MOVE_FILE_FLAGS(0), tx) } {
+            Ok(()) => Ok(()),
+            // A pre-existing destination directory may be pinned against writes to
+            // its reparse metadata. Preserve that pin and transfer the file atomically.
+            Err(e) if matches!(e.code().0 as u32 & 0xffff, 17 | 32) => unsafe {
+                CopyFileTransactedW(&from, &to, None, None, None, COPY_FILE_FAIL_IF_EXISTS.0, tx)
+                    .and_then(|()| DeleteFileTransactedW(&from, tx))
             }
+            .map_err(|e| windows_conflict("移动", e)),
+            Err(e) => Err(windows_conflict("移动", e)),
         }
-        file.rewind().map_err(|_| failed())?;
-        file.write_all(change.text.as_bytes())
-            .map_err(|_| failed())?;
-        file.set_len(change.text.len() as u64)
-            .map_err(|_| failed())?;
+    };
+    for (from, temp) in &staged {
+        budget.check()?;
+        move_path(locations.get(from).ok_or_else(conflict)?, temp)?;
     }
-    if cancellation.is_cancelled() {
-        return Err(AppErrorDto::new("ai.cancelled", "写回前任务已取消"));
+    for change in changes {
+        budget.check()?;
+        if matches!(change.before, Some(Entry::File(_)))
+            && !matches!(change.after, Some(Entry::File(_)))
+            && !staged.contains_key(&change.path)
+        {
+            // SAFETY: The verified regular file and its parent belong to this transaction.
+            unsafe {
+                DeleteFileTransactedW(&HSTRING::from(locations[&change.path].as_os_str()), tx)
+            }
+            .map_err(|e| windows_conflict("删除文件", e))?;
+        }
     }
-    // SAFETY: the transaction and pinned directories are live, all transacted
-    // file handles are closed. NTFS publishes the complete set or rolls it back.
-    unsafe { CommitTransaction(transaction) }.map_err(|_| failed())
+    for target in directories_to_remove.iter().rev() {
+        budget.check()?;
+        pins.remove(target);
+        // SAFETY: Only an empty directory can be removed. An unobserved child aborts the batch.
+        unsafe { RemoveDirectoryTransactedW(&HSTRING::from(target.as_os_str()), tx) }
+            .map_err(|e| windows_conflict("删除目录", e))?;
+    }
+    for change in changes.iter().filter(|c| c.after == Some(Entry::Directory)) {
+        budget.check()?;
+        // SAFETY: Parents precede children in the virtual-path ordering; an existing target is a conflict.
+        unsafe {
+            CreateDirectoryTransactedW(
+                PCWSTR::null(),
+                &HSTRING::from(locations[&change.path].as_os_str()),
+                None,
+                tx,
+            )
+        }
+        .map_err(|e| windows_conflict("创建目录", e))?;
+    }
+    for change in changes {
+        budget.check()?;
+        if let Some(from) = &change.moved_from {
+            move_path(
+                staged.get(from).ok_or_else(conflict)?,
+                &locations[&change.path],
+            )?;
+        } else if let Some(from) = &change.copied_from {
+            use windows::Win32::Storage::FileSystem::{
+                COPY_FILE_FAIL_IF_EXISTS, CopyFileTransactedW,
+            };
+            let (root, leaf) = resolve(from)?;
+            let source = root.join(leaf);
+            let _pin =
+                lock_directory(source.parent().ok_or_else(conflict)?).map_err(|_| conflict())?;
+            verify_transacted(
+                tx,
+                &source,
+                change.after.as_ref().ok_or_else(conflict)?,
+                budget,
+            )?;
+            // SAFETY: The source has just been verified in this transaction; destination is exclusive.
+            unsafe {
+                CopyFileTransactedW(
+                    &HSTRING::from(source.as_os_str()),
+                    &HSTRING::from(locations[&change.path].as_os_str()),
+                    None,
+                    None,
+                    None,
+                    COPY_FILE_FAIL_IF_EXISTS.0,
+                    tx,
+                )
+            }
+            .map_err(|e| windows_conflict("复制", e))?;
+        } else if matches!(change.after, Some(Entry::File(_))) {
+            use std::io::{Seek, Write};
+            let existing = matches!(change.before, Some(Entry::File(_)));
+            let mut file = transacted_file(tx, &locations[&change.path], existing, false)?;
+            if let Some(Entry::File(hash)) = &change.before {
+                verify_bytes(&mut file, hash, budget)?;
+            }
+            file.rewind().map_err(|_| unavailable())?;
+            file.write_all(&change.bytes).map_err(|_| unavailable())?;
+            file.set_len(change.bytes.len() as u64)
+                .map_err(|_| unavailable())?;
+        }
+    }
+    for staging in staging_directories.values() {
+        // SAFETY: The temporary directory belongs to this transaction and is now empty.
+        unsafe { RemoveDirectoryTransactedW(&HSTRING::from(staging.as_os_str()), tx) }
+            .map_err(|e| windows_conflict("收尾移动", e))?;
+    }
+    budget.check()?;
+    // SAFETY: All temporary file handles have closed and the transaction is live.
+    unsafe { CommitTransaction(tx) }.map_err(|_| unavailable())
+}
+
+fn conflict() -> crate::error::AppErrorDto {
+    crate::error::AppErrorDto::new(
+        "ai.task_writeback_conflict",
+        "文件或目录的基线、目标位置或占用状态已变化，本批操作已停止",
+    )
+}
+fn windows_conflict(operation: &str, error: windows::core::Error) -> crate::error::AppErrorDto {
+    crate::error::AppErrorDto::new(
+        "ai.task_writeback_conflict",
+        format!(
+            "{operation}未完成（Windows 错误 {}），本批事务已回滚",
+            error.code().0 as u32 & 0xffff
+        ),
+    )
+}
+fn unavailable() -> crate::error::AppErrorDto {
+    crate::error::AppErrorDto::new(
+        "ai.task_writeback_unavailable",
+        "目标卷不支持事务写入或文件不可写",
+    )
+}
+fn transacted_file(
+    tx: windows::Win32::Foundation::HANDLE,
+    path: &Path,
+    existing: bool,
+    directory: bool,
+) -> crate::error::AppResult<File> {
+    use std::os::windows::io::FromRawHandle;
+    use windows::Win32::{
+        Foundation::{GENERIC_READ, GENERIC_WRITE},
+        Storage::FileSystem::{
+            CREATE_NEW, CreateFileTransactedW, FILE_SHARE_DELETE, FILE_SHARE_WRITE, OPEN_EXISTING,
+        },
+    };
+    use windows::core::HSTRING;
+    let (access, share, flags) = if directory {
+        (
+            GENERIC_READ.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+    } else {
+        (
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            FILE_SHARE_READ,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+    };
+    // SAFETY: Path and transaction are live. The fresh handle is transferred exactly once.
+    let raw = unsafe {
+        CreateFileTransactedW(
+            &HSTRING::from(path.as_os_str()),
+            access,
+            share,
+            None,
+            if existing { OPEN_EXISTING } else { CREATE_NEW },
+            flags,
+            None,
+            tx,
+            None,
+            None,
+        )
+    }
+    .map_err(|e| windows_conflict("打开事务文件", e))?;
+    let file = unsafe { File::from_raw_handle(raw.0) };
+    let meta = file.metadata().map_err(|_| unavailable())?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+        || meta.is_dir() != directory
+        || (!directory && (!meta.is_file() || !single_link(&file).map_err(|_| unavailable())?))
+    {
+        return Err(conflict());
+    }
+    Ok(file)
+}
+fn verify_bytes(
+    file: &mut File,
+    expected: &str,
+    budget: &WritebackBudget,
+) -> crate::error::AppResult<()> {
+    if budget.digest(file)? != expected {
+        return Err(conflict());
+    }
+    Ok(())
+}
+fn verify_transacted(
+    tx: windows::Win32::Foundation::HANDLE,
+    path: &Path,
+    expected: &crate::modules::ai::task_writeback::Entry,
+    budget: &WritebackBudget,
+) -> crate::error::AppResult<()> {
+    use crate::modules::ai::task_writeback::Entry;
+    let mut file = transacted_file(tx, path, true, *expected == Entry::Directory)?;
+    if let Entry::File(hash) = expected {
+        verify_bytes(&mut file, hash, budget)?;
+    }
+    Ok(())
 }

@@ -336,11 +336,7 @@ async fn live_t08_verified_repair() {
 }
 
 #[cfg(windows)]
-#[tokio::test]
-#[ignore = "WSL task environment and local NTFS required"]
-async fn t08_verification_budget_and_interrupted_receipt() {
-    use crate::modules::ai::sandbox::{Sandbox, Scope};
-    use sha2::{Digest, Sha256};
+async fn writeback_fixture() -> (tempfile::TempDir, Arc<ProjectRun>, AgentJournal) {
     let (dir, chat, _ai, model, _) = fixture("http://127.0.0.1:1").await;
     let conv = conversation(&chat, true, &model.id).await;
     let (human, assistant) = chat
@@ -372,6 +368,212 @@ async fn t08_verification_budget_and_interrupted_receipt() {
     std::fs::write(root.join(".toolbox-project"), "test").unwrap();
     std::fs::write(root.join("data.py"), "old").unwrap();
     let project = Arc::new(ProjectRun::open(&root, "test").unwrap());
+    (dir, project, store)
+}
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "WSL task environment and local NTFS required"]
+async fn trusted_directory_organizes_replays_and_removes_binary_files() {
+    use crate::modules::ai::sandbox::{Sandbox, Scope};
+    let (dir, project, store) = writeback_fixture().await;
+    let root = dir.path().join("project");
+    let token = CancellationToken::new();
+    let scope = Scope {
+        project: Some(&project),
+        store: &store,
+        slots: Arc::new(Semaphore::new(4)),
+        cancellation: &token,
+    };
+    let mut sandbox = Sandbox::default();
+    // One successful shell call publishes its own structural changes. Exercise
+    // real Python renames, including non-UTF-8 content, then replay the same ID.
+    let media = vec![0xff; 48 * 1024];
+    std::fs::write(root.join("photo.bin"), &media).unwrap();
+    std::fs::write(root.join("notes.txt"), b"notes").unwrap();
+    std::fs::write(root.join(".env"), b"example").unwrap();
+    let large = vec![0x81; 512 * 1024];
+    std::fs::write(root.join("large.bin"), &large).unwrap();
+    let outside = dir.path().join("keep.txt");
+    std::fs::write(&outside, b"unchanged").unwrap();
+    let escape = json!({"operation":"run","command":r#"touch do-not-publish && printf '%s' '[{"operation":"move","from":"/project/large.bin","path":"/project/../keep.txt"}]' >/tmp/project-operations.json"#});
+    assert!(
+        sandbox
+            .call(&scope, "execute", "out-of-scope", escape)
+            .await
+            .is_err()
+    );
+    assert!(!root.join("do-not-publish").exists());
+    assert_eq!(std::fs::read(outside).unwrap(), b"unchanged");
+    let organize = json!({"operation":"run","command":r#"python3 - <<'PYTHON'
+from pathlib import Path
+root = Path('/project')
+for source in [p for p in root.iterdir() if p.is_file()]:
+    target = root / 'all' / (source.suffix[1:] or '无扩展名') / source.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source.rename(target)
+(root / 'empty').mkdir()
+import json
+catalog=json.loads(Path('/inputs/project-files.json').read_text())
+assert catalog['/project/large.bin']==524288
+Path('/tmp/project-operations.json').write_text(json.dumps([{'operation':'move','from':'/project/large.bin','path':'/project/all/bin/large.bin'}]))
+PYTHON"#});
+    let first = sandbox
+        .call(&scope, "execute", "organize", organize.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        first["receipt"]["status"], "written_and_verified",
+        "{first}"
+    );
+    assert_eq!(
+        first["receipt"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| op["operation"] == "move")
+            .count(),
+        5
+    );
+    assert_eq!(
+        std::fs::read(root.join("all/bin/photo.bin")).unwrap(),
+        media
+    );
+    assert!(root.join("all/无扩展名/.env").is_file() && root.join("empty").is_dir());
+    assert!(!root.join("photo.bin").exists());
+    let mut resumed = Sandbox::default();
+    assert_eq!(
+        resumed
+            .call(&scope, "execute", "organize", organize)
+            .await
+            .unwrap(),
+        first
+    );
+    assert!(!root.join("large.bin").exists());
+    assert_eq!(
+        std::fs::read(root.join("all/bin/large.bin")).unwrap(),
+        large
+    );
+    let copy = json!({"operation":"run","command":r#"printf '%s' '[{"operation":"copy","from":"/project/all/bin/large.bin","path":"/project/large-copy.bin"}]' >/tmp/project-operations.json"#});
+    let copied = resumed
+        .call(&scope, "execute", "large-copy", copy)
+        .await
+        .unwrap();
+    assert_eq!(copied["receipt"]["operations"][0]["operation"], "copy");
+    assert_eq!(std::fs::read(root.join("large-copy.bin")).unwrap(), large);
+    let cleanup = json!({"operation":"run","command":r#"mv all/py/data.py data.py && rm -r all empty && printf '%s' '[{"operation":"delete","path":"/project/all/bin/large.bin"},{"operation":"delete","path":"/project/large-copy.bin"}]' >/tmp/project-operations.json"#});
+    let r = resumed
+        .call(&scope, "execute", "remove", cleanup)
+        .await
+        .unwrap();
+    assert_eq!(r["receipt"]["status"], "written_and_verified", "{r}");
+    assert_eq!(std::fs::read(root.join("data.py")).unwrap(), b"old");
+    assert!(!root.join("all").exists() && !root.join("empty").exists());
+    let case_change = json!({"operation":"run","command":"mv data.py DATA.py"});
+    let result = resumed
+        .call(&scope, "execute", "case", case_change)
+        .await
+        .unwrap();
+    assert_eq!(result["receipt"]["operations"][0]["operation"], "move");
+    let names = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"DATA.py".into()) && !names.contains(&"data.py".into()));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "WSL task environment and local NTFS required"]
+async fn trusted_directory_organizes_files_beyond_the_initial_snapshot() {
+    use crate::modules::ai::sandbox::{Sandbox, Scope};
+    let (_dir, project, store) = writeback_fixture().await;
+    let root = project.directory();
+    for i in 0..135 {
+        std::fs::write(root.join(format!("{i}.txt")), i.to_string()).unwrap();
+    }
+    let token = CancellationToken::new();
+    let scope = Scope {
+        project: Some(&project),
+        store: &store,
+        slots: Arc::new(Semaphore::new(4)),
+        cancellation: &token,
+    };
+    let command = r#"python3 - <<'PYTHON'
+import json
+from pathlib import Path
+root = Path('/project')
+dest = root / 'all' / 'txt'
+dest.mkdir(parents=True)
+for path in root.glob('*.txt'):
+    path.rename(dest / path.name)
+catalog = json.loads(Path('/inputs/project-files.json').read_text())
+ops = [{'operation':'move','from':name,'path':str(dest / Path(name).name)}
+       for name in catalog if name.endswith('.txt')]
+assert ops
+Path('/tmp/project-operations.json').write_text(json.dumps(ops))
+PYTHON"#;
+    let mut sandbox = Sandbox::default();
+    let result = sandbox
+        .call(
+            &scope,
+            "execute",
+            "organize-many",
+            json!({"operation":"run","command":command}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result["receipt"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| op["operation"] == "move")
+            .count(),
+        135,
+        "{result}"
+    );
+    for i in 0..135 {
+        assert!(!root.join(format!("{i}.txt")).exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join(format!("all/txt/{i}.txt"))).unwrap(),
+            i.to_string()
+        );
+    }
+    // On-demand reads of small, deferred files after a move must survive journal replay.
+    let deferred = sandbox
+        .call(
+            &scope,
+            "execute",
+            "catalog",
+            json!({"operation":"run","command":"cat /inputs/project-files.json"}),
+        )
+        .await
+        .unwrap();
+    let listing = deferred["receipt"]["stdout"].as_str().unwrap();
+    let catalog: std::collections::BTreeMap<String, u64> = serde_json::from_str(listing).unwrap();
+    let name = catalog.keys().find(|k| k.ends_with(".txt")).unwrap();
+    sandbox.materialize(&scope, name).await.unwrap();
+    let mut resumed = Sandbox::default();
+    let file = resumed
+        .call(
+            &scope,
+            "read_file",
+            "download",
+            json!({"operation":"download","path":name}),
+        )
+        .await
+        .unwrap();
+    assert!(file["data"].is_string(), "{file}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "WSL task environment and local NTFS required"]
+async fn t08_verification_budget_and_interrupted_receipt() {
+    use crate::modules::ai::sandbox::{Sandbox, Scope};
+    use sha2::{Digest, Sha256};
+    let (dir, project, store) = writeback_fixture().await;
+    let root = dir.path().join("project");
     let token = CancellationToken::new();
     let scope = Scope {
         project: Some(&project),

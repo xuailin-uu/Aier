@@ -59,7 +59,7 @@ LangGraph 使用会话 ID 作为 thread，宿主按 task ID 隔离每轮检查�
 
 文件系统接口由 `deepagents@1.17.0` 的 `createFilesystemMiddleware` 按后端能力注册。可写任务提供 `ls`、`read_file`、`write_file`、`edit_file`、`glob`、`grep` 和 `execute`。只读项目提供其中四项读取与搜索工具。`read_file` 保留 SDK 提供的多模态图片块。外部 MCP 服务通过独立的 MCP 调度器调用。[图装配](../agent-runtime/src/agent.ts) · [桌面 BaseSandbox 实现](../agent-runtime/src/sandbox.ts)
 
-初始化项目副本时，最多扫描 2,048 个目录项，初始装入不超过 96 个文件或目录项、768 KiB 文件内容。超过初始容量时，列表与搜索结果会标注范围不完整，仍可按已知路径读取单个文件。任务持有的常规文件共用 128 个文件、1 MiB 的上限，单文件最多 256 KiB。单次事务最多写回 16 个 UTF-8 文本文件，每个最多 32 KiB。
+用户选定的项目目录和会话操作目录默认可信，分别映射到 `/project` 和 `/external`。Agent 可以在任务要求的范围内创建、编辑、移动、重命名和删除普通文件及目录，文本和二进制文件采用相同的路径校验。已有的显式只读项目配置继续生效。宿主保护项目标记，拒绝越界路径、重解析点和多链接文件。`/work` 保存本轮交付物。
 
 `/work` 保存本轮交付物。选定目录后，`/project` 保存获准的项目副本。每次 `execute` 从同一份任务文件及权限恢复，命令在隔离的 WSL 2 沙盒执行。新增或修改项目文件后，下一次 `execute` 从只读候选运行验证；验证成功由 Rust 比较基线、在本地 NTFS 提交并逐文件读回。最多四次验证。任务模式、命令退出码、工作文件差异与读回回执保存在原有生命周期内。[宿主沙盒](../src-tauri/src/modules/ai/sandbox.rs)
 

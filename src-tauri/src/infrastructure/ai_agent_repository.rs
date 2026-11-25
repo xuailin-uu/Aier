@@ -462,23 +462,23 @@ impl AgentJournal {
             .transpose()
     }
 
-    pub async fn successful_receipts(&self, name: &str) -> AppResult<Vec<String>> {
+    pub async fn sandbox_receipts(&self) -> AppResult<Vec<(String, String)>> {
         self.verify_owner(true).await?;
-        let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT receipt FROM ai_agent_operations
-            WHERE task_id=? AND name=? AND json_type(receipt)='array' ORDER BY rowid LIMIT 32",
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT name,receipt FROM ai_agent_operations
+            WHERE task_id=? AND name IN ('sandbox.source','sandbox.change')
+            AND json_type(receipt)='array' ORDER BY rowid",
         )
         .bind(&self.task)
-        .bind(name)
         .fetch_all(&self.pool)
         .await
         .app_error("ai.chat_read_failed", "无法读取任务文件回执")?;
         let mut results = Vec::new();
-        for row in rows {
+        for (name, row) in rows {
             let (output, failed): (String, bool) =
                 serde_json::from_str(&row).map_err(|_| invalid())?;
             if !failed {
-                results.push(output);
+                results.push((name, output));
             }
         }
         Ok(results)
@@ -585,17 +585,19 @@ impl AgentJournal {
             .begin()
             .await
             .app_error("ai.chat_write_failed", "无法保存工具回执")?;
-        self.reserve_bytes(&mut tx, receipt.len()).await?;
-        sqlx::query(
+        let changed = sqlx::query(
             "UPDATE ai_agent_operations SET receipt=? WHERE task_id=? AND call_id=?
              AND (receipt IS NULL OR (name='sandbox.change' AND json_type(receipt)='object'))",
         )
-        .bind(receipt)
+        .bind(&receipt)
         .bind(&self.task)
         .bind(id)
         .execute(&mut *tx)
         .await
         .app_error("ai.chat_write_failed", "无法保存工具回执")?;
+        if changed.rows_affected() != 0 {
+            self.reserve_bytes(&mut tx, receipt.len()).await?;
+        }
         tx.commit()
             .await
             .app_error("ai.chat_write_failed", "无法提交工具回执")

@@ -63,14 +63,11 @@ fn unavailable() -> AppErrorDto {
         "WSL 任务环境不可用，请检查默认 WSL 2 发行版、Python 3、systemd、cgroup v2 与 bubblewrap",
     )
 }
-pub(super) fn validate_path(path: &str) -> AppResult<()> {
+pub(crate) fn validate_path(path: &str) -> AppResult<()> {
     if path.len() > 240 || path.split('/').count() > 16 {
         return Err(invalid());
     }
     for part in path.split('/') {
-        if part.starts_with('.') {
-            return Err(invalid());
-        }
         super::projects::validate_leaf(part).map_err(|_| invalid())?;
     }
     Ok(())

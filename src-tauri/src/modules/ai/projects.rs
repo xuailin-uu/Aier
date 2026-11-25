@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::project_startup::ProjectAssembly;
+#[cfg(windows)]
+use super::task_writeback::WritebackBudget;
 use tokio::sync::Semaphore;
 
 use crate::error::{AppErrorDto, AppResult};
@@ -564,10 +566,92 @@ impl ProjectRun {
         &self.scratch.path
     }
 
-    pub(super) fn target_text(&self, mount: &str, name: &str) -> AppResult<Option<String>> {
-        self.target_bytes(mount, name, 32768)?
-            .map(|data| String::from_utf8(data).map_err(|_| invalid_directory()))
-            .transpose()
+    #[cfg(windows)]
+    pub(super) fn catalog_digest(
+        &self,
+        mount: &str,
+        name: &str,
+        expected: &super::sandbox::DeferredFile,
+        budget: &WritebackBudget,
+    ) -> AppResult<String> {
+        super::task_shell::validate_path(name)?;
+        let path = self.local_root(mount)?.path.join(name);
+        let dir = Directory::open(path.parent().ok_or_else(invalid_directory)?)?;
+        let leaf = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(invalid_directory)?;
+        let mut file = dir.open_input(leaf).map_err(|_| invalid_directory())?;
+        let actual = catalog_file(&file)?;
+        if actual.bytes != expected.bytes
+            || (expected.version.starts_with("win:") && expected.version != actual.version)
+        {
+            return Err(stale_file());
+        }
+        let hash = budget.digest(&mut file)?;
+        if !expected.version.starts_with("win:") && expected.version != hash {
+            return Err(stale_file());
+        }
+        Ok(hash)
+    }
+    #[cfg(windows)]
+    pub(super) fn readback_entry(
+        &self,
+        mount: &str,
+        name: &str,
+        exact_case: bool,
+        budget: &WritebackBudget,
+    ) -> AppResult<Option<super::task_writeback::Entry>> {
+        use super::task_writeback::Entry;
+        super::task_shell::validate_path(name)?;
+        let root = self.local_root(mount)?;
+        // Validate each existing parent while pinned. A removed ancestor makes all
+        // its descendants absent; never traverse a replacement junction for readback.
+        let mut pin = None;
+        let mut parts = name.split('/').peekable();
+        let path = loop {
+            let part = parts.next().ok_or_else(invalid_directory)?;
+            let parent = pin.as_ref().unwrap_or(root);
+            let path = parent.path.join(part);
+            if exact_case
+                && !crate::infrastructure::platform::windows::ai_project_files::matches_spelling(
+                    &path, part,
+                )
+                .map_err(|_| invalid_directory())?
+            {
+                return Ok(None);
+            }
+            if parts.peek().is_none() {
+                break path;
+            }
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => pin = Some(Directory::open(&path)?),
+                Ok(meta) if meta.is_file() => return Ok(None),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                _ => return Err(invalid_directory()),
+            }
+        };
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(invalid_directory()),
+        };
+        if meta.is_dir() {
+            Directory::open(&path)?;
+            Ok(Some(Entry::Directory))
+        } else {
+            let leaf = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(invalid_directory)?;
+            let mut file = pin
+                .as_ref()
+                .unwrap_or(root)
+                .open_input(leaf)
+                .map_err(|_| invalid_directory())?;
+            catalog_file(&file)?;
+            Ok(Some(Entry::File(budget.digest(&mut file)?)))
+        }
     }
     pub(super) fn target_bytes(
         &self,
@@ -594,7 +678,7 @@ impl ProjectRun {
         self: &Arc<Self>,
         slots: Arc<Semaphore>,
         files: Vec<super::task_writeback::Change>,
-        cancellation: tokio_util::sync::CancellationToken,
+        budget: WritebackBudget,
     ) -> AppResult<()> {
         let writing = self
             .write_slot
@@ -606,8 +690,8 @@ impl ProjectRun {
             let result =
                 crate::infrastructure::platform::windows::ai_project_files::commit_scoped_candidates(
                     &files,
-                    |file| Ok(run.local_root(&file.mount)?.path.as_path()),
-                    &cancellation,
+                    |mount| Ok(run.local_root(mount)?.path.as_path()),
+                    &budget,
                 );
             drop(run);
             drop(writing);
@@ -646,7 +730,8 @@ impl ProjectRun {
             let listing = fs::read_dir(dir.base()).map_err(|_| invalid_directory())?;
             for entry in listing {
                 *entries += 1;
-                if *entries > 2048 || snapshot.files.len() + snapshot.layout.len() >= 96 {
+                if *entries > 2048 {
+                    snapshot.listing_truncated = true;
                     snapshot.partial = true;
                     return Ok(());
                 }
@@ -659,34 +744,39 @@ impl ProjectRun {
                 } else {
                     format!("{folder}/{leaf}")
                 };
-                if super::task_shell::validate_path(&relative).is_err()
-                    || matches!(
-                        leaf.as_str(),
-                        "node_modules" | "target" | "dist" | "__pycache__"
-                    )
-                {
+                if super::task_shell::validate_path(&relative).is_err() {
                     continue;
                 }
                 let kind = entry.file_type().map_err(|_| invalid_directory())?;
+                let virtual_path = format!("/{mount}/{relative}");
+                let room = snapshot.files.len() + snapshot.layout.len() < 96;
                 if kind.is_dir() {
                     if Directory::open(&root.path.join(&relative)).is_ok() {
-                        snapshot
-                            .layout
-                            .insert(format!("/{mount}/{relative}"), 0o755);
-                        queue.push_back(relative);
-                    }
-                } else if kind.is_file() {
-                    if let Ok(Some(data)) = dir.read_bytes(&leaf, 256 * 1024) {
-                        if *bytes + data.len() <= 768 * 1024 {
-                            *bytes += data.len();
-                            snapshot
-                                .files
-                                .insert(format!("/{mount}/{relative}"), STANDARD.encode(data));
+                        if room {
+                            snapshot.layout.insert(virtual_path, 0o755);
                         } else {
                             snapshot.partial = true;
                         }
+                        queue.push_back(relative);
+                    }
+                } else if kind.is_file() {
+                    let meta = entry.metadata().map_err(|_| invalid_directory())?;
+                    if room
+                        && meta.len() <= 256 * 1024
+                        && meta.len() <= (768 * 1024 - *bytes) as u64
+                        && let Ok(Some(data)) = dir.read_bytes(&leaf, 256 * 1024)
+                        && *bytes + data.len() <= 768 * 1024
+                    {
+                        *bytes += data.len();
+                        snapshot.files.insert(virtual_path, STANDARD.encode(data));
                     } else {
                         snapshot.partial = true;
+                        #[cfg(windows)]
+                        if let Ok(file) = dir.open_input(&leaf)
+                            && let Ok(info) = catalog_file(&file)
+                        {
+                            snapshot.catalog.insert(virtual_path, info);
+                        }
                     }
                 }
             }
@@ -713,6 +803,32 @@ impl ProjectRun {
     }
 }
 
+#[cfg(windows)]
+fn stale_file() -> AppErrorDto {
+    AppErrorDto::new(
+        "ai.task_writeback_conflict",
+        "清单中的文件已变化，请重新读取目录",
+    )
+}
+#[cfg(windows)]
+fn catalog_file(file: &File) -> AppResult<super::sandbox::DeferredFile> {
+    use crate::infrastructure::platform::windows::ai_project_files::{
+        directory_identity, single_link,
+    };
+    use std::os::windows::fs::MetadataExt;
+    let meta = file.metadata().map_err(|_| invalid_directory())?;
+    if !meta.is_file() || !single_link(file).map_err(|_| invalid_directory())? {
+        return Err(invalid_directory());
+    }
+    Ok(super::sandbox::DeferredFile {
+        bytes: meta.len(),
+        version: format!(
+            "{}:{}",
+            directory_identity(file).map_err(|_| invalid_directory())?,
+            meta.last_write_time()
+        ),
+    })
+}
 fn cleanup_failed() -> AppErrorDto {
     AppErrorDto::new("ai.agent_cleanup_failed", "无法清理项目临时目录")
 }

@@ -30,6 +30,26 @@ class TaskShell(unittest.TestCase):
         second = run("test -d /work/empty && /work/go", files=first["files"], layout=first["layout"], project=True)
         self.assertEqual(second["stdout"], "ok\n")
 
+    def test_move_receipts_use_file_identity_even_for_identical_bytes(self):
+        files = {"/project/a.txt": "eA==", "/project/b.txt": "eA=="}
+        result = run("mkdir all && mv b.txt all/b && rm a.txt && printf x > all/a",
+                     project=True, files=files)
+        self.assertEqual(result["exitCode"], 0)
+        self.assertEqual(result["moves"], {"/project/all/b": "/project/b.txt"})
+        self.assertEqual(result["files"], {"/project/all/a": "eA==", "/project/all/b": "eA=="})
+
+    def test_catalog_is_readonly_and_rejects_malformed_operation_lists(self):
+        catalog = {"/project/media.bin": 987654}
+        read = run("cat /inputs/project-files.json", project=True, catalog=catalog)
+        self.assertEqual(json.loads(read["stdout"]), catalog)
+        denied = run("echo x >/inputs/project-files.json", project=True, catalog=catalog)
+        self.assertNotEqual(denied["exitCode"], 0)
+        for manifest in ["{}", '[{"operation":"delete","path":42}]']:
+            result = run(f"echo '{manifest}' >/tmp/project-operations.json", project=True)
+            self.assertEqual(result["error"], "ai.task_file_operation_invalid")
+        linked = run("ln -s /inputs/project-files.json /tmp/project-operations.json", project=True)
+        self.assertEqual(linked["error"], "ai.task_file_operation_invalid")
+
     def test_scoped_mounts(self):
         self.assertEqual(run("test ! -e /mnt/c && test ! -e /etc/passwd && test ! -e /init && ! touch /project/forbidden")["exitCode"],0)
 

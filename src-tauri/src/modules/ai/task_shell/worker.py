@@ -55,6 +55,7 @@ def command(request):
     work, inputs = Path("/tmp/work"), Path("/tmp/inputs")
     work.mkdir()
     inputs.mkdir()
+    (inputs / "project-files.json").write_text(json.dumps(request.get("catalog", {}), ensure_ascii=False), encoding="utf-8")
     project = Path("/tmp/project")
     project.mkdir()
     roots = {"work": work, "project": project}
@@ -76,6 +77,18 @@ def command(request):
         if virtual not in request["files"]:
             path.mkdir(parents=True, exist_ok=True)
         path.chmod(mode & 0o777)
+    # Pin original inodes through collection so unlink/create cannot reuse an inode
+    # and be misreported as a rename. FDs are private to this short-lived supervisor.
+    origins = {}
+    if request["capture"] and not request.get("verify"):
+        for mount, directory in roots.items():
+            if mount == "work":
+                continue
+            for path in directory.rglob("*"):
+                name = "/" + mount + "/" + str(path.relative_to(directory))
+                fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+                meta = os.fstat(fd)
+                origins[(meta.st_dev, meta.st_ino)] = (name, fd)
     working_dir = "/project" if request["project"] else "/work"
     scratch = Path("/tmp/scratch")
     scratch.mkdir()
@@ -134,7 +147,7 @@ def command(request):
             if child.poll() is None:
                 child.kill()
             child.wait()
-    files, layout = {}, {}
+    files, layout, moves = {}, {}, {}
     if not failure and child.returncode == 0 and request["capture"]:
         # The PID namespace is gone before exporting the inert tree.
         try:
@@ -143,6 +156,9 @@ def command(request):
                 for path in root.rglob("*"):
                     meta = path.lstat()
                     name = "/" + root.name + "/" + str(path.relative_to(root))
+                    original = origins.get((meta.st_dev, meta.st_ino))
+                    if original and original[0] != name:
+                        moves[name] = original[0]
                     if stat.S_ISDIR(meta.st_mode):
                         layout[name] = stat.S_IMODE(meta.st_mode)
                         continue
@@ -157,7 +173,27 @@ def command(request):
         except (OSError, ValueError):
             failure = "ai.task_shell_artifact_invalid"
             files, layout = {}, {}
-    return {"exitCode": child.returncode, "error": failure, "files": files, "layout": layout,
+    operations = []
+    manifest = scratch / "project-operations.json"
+    if not failure and child.returncode == 0 and request["capture"] and os.path.lexists(manifest):
+        try:
+            fd = os.open(manifest, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as source:
+                meta = os.fstat(source.fileno())
+                if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_size > 128 * 1024:
+                    raise ValueError("manifest")
+                operations = json.loads(source.read(128 * 1024 + 1))
+                if not isinstance(operations, list) or len(operations) > 128 or any(
+                    not isinstance(op, dict) or op.get("operation") not in ("copy", "move", "delete")
+                    or set(op) != ({"operation", "path"} if op["operation"] == "delete" else {"operation", "from", "path"})
+                    or any(not isinstance(value, str) for value in op.values()) for op in operations
+                ):
+                    raise ValueError("operations")
+        except (OSError, ValueError, UnicodeError):
+            failure, operations = "ai.task_file_operation_invalid", []
+    for _, fd in origins.values():
+        os.close(fd)
+    return {"operations": operations, "moves": moves if not failure else {}, "exitCode": child.returncode, "error": failure, "files": files, "layout": layout,
             "stdout": logs["stdout"].decode(errors="replace"), "stderr": logs["stderr"].decode(errors="replace")}
 
 

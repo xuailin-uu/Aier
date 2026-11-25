@@ -8,7 +8,6 @@ pub(super) mod projects;
 mod sandbox;
 pub mod service;
 pub(crate) mod task_shell;
-#[cfg(windows)]
 pub(crate) mod task_writeback;
 pub mod transient_chat;
 mod warm_agent;
