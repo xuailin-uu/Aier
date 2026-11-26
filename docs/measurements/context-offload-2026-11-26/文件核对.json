@@ -1,0 +1,65 @@
+[
+  {
+    "index": 0,
+    "root": "scope-Ixxqt3",
+    "files": [
+      {
+        "path": "/large_tool_results/batch-1.txt",
+        "bytes": 3704,
+        "sha256": "342e57d8c884ddf01b0befe3ff9dab76ae2a08adc3e370ce432447b57718f6c0",
+        "previewBytes": 1268
+      },
+      {
+        "path": "/large_tool_results/batch-2.txt",
+        "bytes": 3680,
+        "sha256": "c8513046a5678793633e1fff283d39cfb953179ac6726ad040c4664b5940c8a9",
+        "previewBytes": 1244
+      }
+    ],
+    "declinedCalls": 4,
+    "checkpointsChecked": true,
+    "setupMs": 779
+  },
+  {
+    "index": 1,
+    "root": "scope-l7eUPN",
+    "files": [
+      {
+        "path": "/large_tool_results/batch-1.txt",
+        "bytes": 3704,
+        "sha256": "f3928e6f89a8c6808070a8e1f1ae68222493ebef4df4ecf7e9790fcf05169ebd",
+        "previewBytes": 1268
+      },
+      {
+        "path": "/large_tool_results/batch-2.txt",
+        "bytes": 3680,
+        "sha256": "3d3d0a281feffaa4d6abbf7398502f9bc44ebb5000e98ed0e867de975568587a",
+        "previewBytes": 1244
+      }
+    ],
+    "declinedCalls": 4,
+    "checkpointsChecked": true,
+    "setupMs": 76
+  },
+  {
+    "index": 2,
+    "root": "scope-C1okMW",
+    "files": [
+      {
+        "path": "/large_tool_results/batch-1.txt",
+        "bytes": 3704,
+        "sha256": "6db35ab7c566f9bf748f4e9c26f08c7746ddc13fc28966ccccf6c1f1251ac9b5",
+        "previewBytes": 1268
+      },
+      {
+        "path": "/large_tool_results/batch-2.txt",
+        "bytes": 3680,
+        "sha256": "2a6e707c2f5907a8c8c12cffc0e6d8dbbdd52d56a14f8f9556e8c91414c9ed54",
+        "previewBytes": 1244
+      }
+    ],
+    "declinedCalls": 4,
+    "checkpointsChecked": true,
+    "setupMs": 44
+  }
+]

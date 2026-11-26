@@ -1,0 +1,42 @@
+{
+  "cases": [
+    {
+      "case": "归档",
+      "history": "e91bb5b0fb4d899fb8597d9177084a4fdb5004aa4ebbfcd7903d1303f9037570",
+      "key": "78b4a36d17efeadb8ed898a24a57c91b1910d08c4d57d586b878715974a9e643",
+      "receipts": [
+        "8359ba418984b04129eac251c68bf5509c7408fb875008fcb44f664950d2437b",
+        "15acd37633bcfe96d5f47326a6898c1bb40b63060d2b5d616d5f664064a8d4ef"
+      ]
+    },
+    {
+      "case": "索引",
+      "history": "22fda8ae1330dff2ebb42d19705a05cb4ffa8fa5e8357a95b9bcbe96623ab649",
+      "key": "3af3e09eff3f14a8374222b7bc6ce7df14f7b5419b8c01a91e807ecb0bf000f1",
+      "receipts": [
+        "fee83ab853ce1dc0ca507bd0cab000a69868fa2a10985cead0a54378326ceefe",
+        "9fedf3f3e65e51cdeeaf988155b382ccd26ce692443d876dfdc47e7bb3c3d081"
+      ]
+    },
+    {
+      "case": "对账",
+      "history": "4bc78a32741d01ec925fbf0eba3cc2fe5f18d93416f7b168353921ed20482b06",
+      "key": "c8d72dd788fe65f354ee29341e3439891084f09e653addbca08787562c4233d9",
+      "receipts": [
+        "7fbc06a0378f9b0725cff53d803caf9626c57da26049069b6fb37d651161f98f",
+        "ea6fc425b9c54ab5886038362f1906c85db524b116b8511820c95701b0efcd59"
+      ]
+    }
+  ],
+  "prompts": "7019bac3ce1c848549a7754e92b1922da1042358c74dc8f80edda4ce74f55108",
+  "scripts": {
+    "comparison_cases.py": "3bcfd2933055276ded007247a8cb09741941421fe6b4c0fd42a154ebc9a595f0",
+    "compare_prompts.py": "507ec3273aab1d15697d29aa20172a06aee3bea7de585cbeac890fd193f3af0e"
+  },
+  "questions": [
+    "8293275a72c26d7aab3d7ac00fb5e421b834c5f705be43335c1b6c3295cb0c61",
+    "d664f14e620ceb1dae4123610e6298a1d47b317488f9d7517a0e84fab0e46e15",
+    "7428d5c32c2a0ce2a0f316db9ee7f30a82c597a8be828c65bb76b99491405e81"
+  ],
+  "holdoutScript": "66ca7d14d4466b6002c00422332aecaa91bd57eebc2d97d188cd5344a0e14a4f"
+}

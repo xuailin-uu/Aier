@@ -1,0 +1,245 @@
+{
+  "agent": {
+    "full": {
+      "fields": 18,
+      "unknown": 0,
+      "proof": 0,
+      "runs": 6,
+      "llm": 6,
+      "tools": 0,
+      "input": 19668,
+      "output": 186,
+      "total": 19854,
+      "standardUsd": 0.041196,
+      "medianSeconds": 2.1485,
+      "worstSeconds": 3.023
+    },
+    "current": {
+      "fields": 0,
+      "unknown": 18,
+      "proof": 0,
+      "runs": 6,
+      "llm": 6,
+      "tools": 0,
+      "input": 4426,
+      "output": 137,
+      "total": 4563,
+      "standardUsd": 0.010222,
+      "medianSeconds": 1.9835,
+      "worstSeconds": 2.588
+    },
+    "bare-file": {
+      "fields": 18,
+      "unknown": 0,
+      "proof": 6,
+      "runs": 6,
+      "llm": 18,
+      "tools": 12,
+      "input": 22430,
+      "output": 599,
+      "total": 23029,
+      "standardUsd": 0.05085,
+      "medianSeconds": 7.122,
+      "worstSeconds": 7.461
+    },
+    "legacy-file": {
+      "fields": 18,
+      "unknown": 0,
+      "proof": 6,
+      "runs": 6,
+      "llm": 18,
+      "tools": 12,
+      "input": 23745,
+      "output": 591,
+      "total": 24336,
+      "standardUsd": 0.0534,
+      "medianSeconds": 7.202,
+      "worstSeconds": 10.802
+    },
+    "current-file": {
+      "fields": 18,
+      "unknown": 0,
+      "proof": 6,
+      "runs": 6,
+      "llm": 18,
+      "tools": 12,
+      "input": 27630,
+      "output": 615,
+      "total": 28245,
+      "standardUsd": 0.06141,
+      "medianSeconds": 6.9035,
+      "worstSeconds": 7.484
+    }
+  },
+  "chat": {
+    "full": {
+      "fields": 9,
+      "unknown": 0,
+      "proof": 0,
+      "runs": 3,
+      "llm": 3,
+      "tools": 0,
+      "input": 9834,
+      "output": 114,
+      "total": 9948,
+      "standardUsd": 0.020808,
+      "medianSeconds": 2.551,
+      "worstSeconds": 3.586
+    },
+    "current": {
+      "fields": 0,
+      "unknown": 9,
+      "proof": 0,
+      "runs": 3,
+      "llm": 3,
+      "tools": 0,
+      "input": 2309,
+      "output": 72,
+      "total": 2381,
+      "standardUsd": 0.005338,
+      "medianSeconds": 2.145,
+      "worstSeconds": 2.925
+    }
+  },
+  "currentFileComparedWith": {
+    "full": {
+      "totalTokenChangePct": 42.3,
+      "costChangePct": 49.1,
+      "pairedTimeChangePct": 222.0
+    },
+    "current": {
+      "totalTokenChangePct": 519.0,
+      "costChangePct": 500.8,
+      "pairedTimeChangePct": 245.2
+    },
+    "bare-file": {
+      "totalTokenChangePct": 22.6,
+      "costChangePct": 20.8,
+      "pairedTimeChangePct": -1.5
+    },
+    "legacy-file": {
+      "totalTokenChangePct": 16.1,
+      "costChangePct": 15.0,
+      "pairedTimeChangePct": -1.7
+    }
+  },
+  "all": {
+    "fields": 81,
+    "unknown": 27,
+    "proof": 18,
+    "runs": 36,
+    "llm": 72,
+    "tools": 36,
+    "input": 110042,
+    "output": 2314,
+    "total": 112356,
+    "standardUsd": 0.243224,
+    "medianSeconds": 4.9205,
+    "worstSeconds": 10.802
+  },
+  "fourQuestionAgent": {
+    "full": {
+      "total": 116320,
+      "standardUsd": 0.245536,
+      "medianSeconds": 15.231,
+      "pairedMs": [
+        16907,
+        14962,
+        15211,
+        14865,
+        15251,
+        15307
+      ]
+    },
+    "current": {
+      "total": 67940,
+      "standardUsd": 0.201896,
+      "medianSeconds": 42.1355,
+      "pairedMs": [
+        41515,
+        42756,
+        38032,
+        43717,
+        40248,
+        43184
+      ]
+    },
+    "bare-file": {
+      "total": 67577,
+      "standardUsd": 0.177954,
+      "medianSeconds": 35.2025,
+      "pairedMs": [
+        35029,
+        36043,
+        34195,
+        34396,
+        37204,
+        35376
+      ]
+    },
+    "legacy-file": {
+      "total": 73603,
+      "standardUsd": 0.19547,
+      "medianSeconds": 37.381,
+      "pairedMs": [
+        40270,
+        40374,
+        36735,
+        37660,
+        35890,
+        37102
+      ]
+    },
+    "current-file": {
+      "total": 91622,
+      "standardUsd": 0.253084,
+      "medianSeconds": 46.9655,
+      "pairedMs": [
+        46279,
+        47652,
+        42665,
+        49124,
+        45109,
+        48123
+      ]
+    }
+  },
+  "hosted": {
+    "f2073af0-de77-4a0f-941c-b224db2bb6ce": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/f2073af0-de77-4a0f-941c-b224db2bb6ce?trace_id=f2073af0-de77-4a0f-941c-b224db2bb6ce&start_time=2026-11-26T03:09:59.279000",
+    "0be62458-40a8-4a8a-80ed-99125cc51b9a": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/0be62458-40a8-4a8a-80ed-99125cc51b9a?trace_id=0be62458-40a8-4a8a-80ed-99125cc51b9a&start_time=2026-11-26T03:10:02.866000",
+    "3a99e61c-be13-4935-ba2b-21408df62ede": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/3a99e61c-be13-4935-ba2b-21408df62ede?trace_id=3a99e61c-be13-4935-ba2b-21408df62ede&start_time=2026-11-26T03:10:05.018000",
+    "f6a264e7-8baa-4d4b-8f8f-5f051242d26e": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/f6a264e7-8baa-4d4b-8f8f-5f051242d26e?trace_id=f6a264e7-8baa-4d4b-8f8f-5f051242d26e&start_time=2026-11-26T03:10:07.620000",
+    "1c3e91f3-6542-448b-befa-5444dbe387ef": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/1c3e91f3-6542-448b-befa-5444dbe387ef?trace_id=1c3e91f3-6542-448b-befa-5444dbe387ef&start_time=2026-11-26T03:10:14.595000",
+    "c3a3de1d-97ac-4292-9c2b-060f7bd2102d": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/c3a3de1d-97ac-4292-9c2b-060f7bd2102d?trace_id=c3a3de1d-97ac-4292-9c2b-060f7bd2102d&start_time=2026-11-26T03:10:21.993000",
+    "93a10df7-3b59-4465-9886-17b938d61514": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/93a10df7-3b59-4465-9886-17b938d61514?trace_id=93a10df7-3b59-4465-9886-17b938d61514&start_time=2026-11-26T03:10:29.480000",
+    "d4692f4c-5a27-4915-bb1d-54071dad9ebe": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/d4692f4c-5a27-4915-bb1d-54071dad9ebe?trace_id=d4692f4c-5a27-4915-bb1d-54071dad9ebe&start_time=2026-11-26T03:10:31.439000",
+    "d25ab99d-4780-444e-95bf-e2a646cf61b5": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/d25ab99d-4780-444e-95bf-e2a646cf61b5?trace_id=d25ab99d-4780-444e-95bf-e2a646cf61b5&start_time=2026-11-26T03:10:38.676000",
+    "73454b56-b7f3-419b-86c6-6c95ef6f02a6": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/73454b56-b7f3-419b-86c6-6c95ef6f02a6?trace_id=73454b56-b7f3-419b-86c6-6c95ef6f02a6&start_time=2026-11-26T03:10:49.489000",
+    "d38a67b9-095f-4844-89fc-24b4a80b277d": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/d38a67b9-095f-4844-89fc-24b4a80b277d?trace_id=d38a67b9-095f-4844-89fc-24b4a80b277d&start_time=2026-11-26T03:10:56.100000",
+    "5aa33d6a-9ae9-4636-a14a-6e4161e85b9b": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/5aa33d6a-9ae9-4636-a14a-6e4161e85b9b?trace_id=5aa33d6a-9ae9-4636-a14a-6e4161e85b9b&start_time=2026-11-26T03:10:59.126000",
+    "07e470d5-f495-4e46-b808-7798fb273671": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/07e470d5-f495-4e46-b808-7798fb273671?trace_id=07e470d5-f495-4e46-b808-7798fb273671&start_time=2026-11-26T03:11:00.972000",
+    "e4ad6d0c-b724-4ee2-80fc-c11327944231": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/e4ad6d0c-b724-4ee2-80fc-c11327944231?trace_id=e4ad6d0c-b724-4ee2-80fc-c11327944231&start_time=2026-11-26T03:11:02.885000",
+    "d912c285-7b72-4285-95b6-76d64c5b003d": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/d912c285-7b72-4285-95b6-76d64c5b003d?trace_id=d912c285-7b72-4285-95b6-76d64c5b003d&start_time=2026-11-26T03:11:09.907000",
+    "c332895f-b2f6-4be0-8996-a56e8ba4e00b": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/c332895f-b2f6-4be0-8996-a56e8ba4e00b?trace_id=c332895f-b2f6-4be0-8996-a56e8ba4e00b&start_time=2026-11-26T03:11:16.616000",
+    "4d27dd82-4f14-45ec-96f5-0f09d9ddd868": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/4d27dd82-4f14-45ec-96f5-0f09d9ddd868?trace_id=4d27dd82-4f14-45ec-96f5-0f09d9ddd868&start_time=2026-11-26T03:11:23.936000",
+    "50d78f01-31af-40b2-af83-32fff2863a11": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/50d78f01-31af-40b2-af83-32fff2863a11?trace_id=50d78f01-31af-40b2-af83-32fff2863a11&start_time=2026-11-26T03:11:26.019000",
+    "a8616e36-0731-4474-bf88-8b375f666db4": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/a8616e36-0731-4474-bf88-8b375f666db4?trace_id=a8616e36-0731-4474-bf88-8b375f666db4&start_time=2026-11-26T03:11:33.486000",
+    "44132eb4-872f-4dd4-b854-263f61bddd27": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/44132eb4-872f-4dd4-b854-263f61bddd27?trace_id=44132eb4-872f-4dd4-b854-263f61bddd27&start_time=2026-11-26T03:11:40.511000",
+    "ad70de70-0545-43ce-8577-687c3a58b410": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/ad70de70-0545-43ce-8577-687c3a58b410?trace_id=ad70de70-0545-43ce-8577-687c3a58b410&start_time=2026-11-26T03:11:47.203000",
+    "219230d6-09d7-4a1f-b11d-3bc64882ec3f": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/219230d6-09d7-4a1f-b11d-3bc64882ec3f?trace_id=219230d6-09d7-4a1f-b11d-3bc64882ec3f&start_time=2026-11-26T03:11:49.689000",
+    "5694cc10-3669-4303-9830-f686ae73d8a1": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/5694cc10-3669-4303-9830-f686ae73d8a1?trace_id=5694cc10-3669-4303-9830-f686ae73d8a1&start_time=2026-11-26T03:11:51.749000",
+    "bd30aba3-a164-4da7-97ee-ced0d2fbf2d1": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/bd30aba3-a164-4da7-97ee-ced0d2fbf2d1?trace_id=bd30aba3-a164-4da7-97ee-ced0d2fbf2d1&start_time=2026-11-26T03:11:54.675000",
+    "f3dcab88-cb64-4806-8217-c96f7fd5144d": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/f3dcab88-cb64-4806-8217-c96f7fd5144d?trace_id=f3dcab88-cb64-4806-8217-c96f7fd5144d&start_time=2026-11-26T03:11:57.233000",
+    "330e24f0-a566-44fd-b210-0cbb1dbaaf84": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/330e24f0-a566-44fd-b210-0cbb1dbaaf84?trace_id=330e24f0-a566-44fd-b210-0cbb1dbaaf84&start_time=2026-11-26T03:12:04.536000",
+    "69b65a6d-9011-4cbf-a397-1703fa2b9b28": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/69b65a6d-9011-4cbf-a397-1703fa2b9b28?trace_id=69b65a6d-9011-4cbf-a397-1703fa2b9b28&start_time=2026-11-26T03:12:10.798000",
+    "69e66a6b-2a25-42a6-82b2-b048c1045cbf": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/69e66a6b-2a25-42a6-82b2-b048c1045cbf?trace_id=69e66a6b-2a25-42a6-82b2-b048c1045cbf&start_time=2026-11-26T03:12:17.559000",
+    "0c01bc49-8844-4725-b86b-5ed50d51a751": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/0c01bc49-8844-4725-b86b-5ed50d51a751?trace_id=0c01bc49-8844-4725-b86b-5ed50d51a751&start_time=2026-11-26T03:12:19.633000",
+    "1d548bcf-bb9b-4332-a2e9-6303b8fafef1": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/1d548bcf-bb9b-4332-a2e9-6303b8fafef1?trace_id=1d548bcf-bb9b-4332-a2e9-6303b8fafef1&start_time=2026-11-26T03:12:21.532000",
+    "7f886c15-b840-4e29-9c27-323e31da6d8d": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/7f886c15-b840-4e29-9c27-323e31da6d8d?trace_id=7f886c15-b840-4e29-9c27-323e31da6d8d&start_time=2026-11-26T03:12:23.575000",
+    "04576f7a-4232-4c00-9c2b-e7f095101f6b": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/04576f7a-4232-4c00-9c2b-e7f095101f6b?trace_id=04576f7a-4232-4c00-9c2b-e7f095101f6b&start_time=2026-11-26T03:12:25.960000",
+    "59a37e67-993d-4616-a423-b445d483b82b": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/59a37e67-993d-4616-a423-b445d483b82b?trace_id=59a37e67-993d-4616-a423-b445d483b82b&start_time=2026-11-26T03:12:33.015000",
+    "58d1ebb1-396f-452a-b2ef-5a0b0f81b6c5": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/58d1ebb1-396f-452a-b2ef-5a0b0f81b6c5?trace_id=58d1ebb1-396f-452a-b2ef-5a0b0f81b6c5&start_time=2026-11-26T03:12:35.238000",
+    "3b61b76a-c041-4fd8-a5ee-85acfe4a794b": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/3b61b76a-c041-4fd8-a5ee-85acfe4a794b?trace_id=3b61b76a-c041-4fd8-a5ee-85acfe4a794b&start_time=2026-11-26T03:12:37.356000",
+    "2350b5de-add5-42ae-afe8-51c905f46557": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/2350b5de-add5-42ae-afe8-51c905f46557?trace_id=2350b5de-add5-42ae-afe8-51c905f46557&start_time=2026-11-26T03:12:43.770000"
+  }
+}

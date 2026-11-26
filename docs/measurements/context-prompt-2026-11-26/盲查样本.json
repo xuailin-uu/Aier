@@ -1,0 +1,1382 @@
+[
+  {
+    "index": 2,
+    "case": "对账",
+    "lane": "agent_host",
+    "group": "legacy",
+    "model": "gpt-6.2-sol",
+    "id": "8f03caa5-3b76-4332-b705-0debc29de8ea",
+    "sourceRun": "4c0eff88-b02e-4eb0-a127-b79921b7bc84",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:25.421272+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:38:28.363572+00:00",
+    "ms": 2942,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/8f03caa5-3b76-4332-b705-0debc29de8ea?trace_id=8f03caa5-3b76-4332-b705-0debc29de8ea&start_time=2026-11-26T02:38:25.421272",
+    "providerId": "resp_04cf5ae8a79df1cc016b079ba339ac87d286cb99f0a004e25e",
+    "usage": {
+      "prompt_tokens": 497,
+      "completion_tokens": 24,
+      "total_tokens": 521
+    },
+    "hostedUsd": 0.001234,
+    "inputSha256": "6e778dfbb938a7e557442db7cf3a30ee761a31e97a01e9833e534b104ce501e8",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 2,
+    "case": "对账",
+    "lane": "agent_host",
+    "group": "bare",
+    "model": "gpt-6.2-sol",
+    "id": "4cca1826-0b8d-4ea3-83a4-9d0d9ddb3341",
+    "sourceRun": "64f4c398-47b2-42d5-8159-35f8e2487516",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:28.364591+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:38:30.484519+00:00",
+    "ms": 2119,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/4cca1826-0b8d-4ea3-83a4-9d0d9ddb3341?trace_id=4cca1826-0b8d-4ea3-83a4-9d0d9ddb3341&start_time=2026-11-26T02:38:28.364591",
+    "providerId": "resp_0149fa055771921e016b079ba640b887d2b7f3793cf35935cf",
+    "usage": {
+      "prompt_tokens": 447,
+      "completion_tokens": 24,
+      "total_tokens": 471
+    },
+    "hostedUsd": 0.001134,
+    "inputSha256": "8c6c7482b9fae88fad6f1af6d11cb5cb715866372389dbabeaed44d2df6189a7",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 2,
+    "case": "对账",
+    "lane": "agent_host",
+    "group": "full",
+    "model": "gpt-6.2-sol",
+    "id": "8b7aa481-9b36-4e93-93c4-899e1ae1af48",
+    "sourceRun": "2ab01580-043e-4494-a7d0-8d22127dd5ee",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:30.485029+00:00",
+    "answers": [
+      {
+        "tag": "5c4dfaf",
+        "worker": "w2",
+        "ticks": "330"
+      }
+    ],
+    "end": "2026-11-26T02:38:32.758099+00:00",
+    "ms": 2272,
+    "score": {
+      "tag": "hit",
+      "worker": "hit",
+      "ticks": "hit"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/8b7aa481-9b36-4e93-93c4-899e1ae1af48?trace_id=8b7aa481-9b36-4e93-93c4-899e1ae1af48&start_time=2026-11-26T02:38:30.485029",
+    "providerId": "resp_020d0d781869263f016b079ba8659087d2b1dc3b7c90f38286",
+    "usage": {
+      "prompt_tokens": 3237,
+      "completion_tokens": 32,
+      "total_tokens": 3269
+    },
+    "hostedUsd": 0.006794,
+    "inputSha256": "2a1d873ecb4ea9c9b63b27236c2cf24ea9f8c32a0eff8e81a7485a4f100dabc3",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": \"5c4dfaf\",\n  \"worker\": \"w2\",\n  \"ticks\": \"330\"\n}"
+    }
+  },
+  {
+    "index": 2,
+    "case": "对账",
+    "lane": "agent_host",
+    "group": "current",
+    "model": "gpt-6.2-sol",
+    "id": "5852c31c-b16b-474c-a67f-4af4b0814ccc",
+    "sourceRun": "f2555cae-3a27-4fc0-950c-3dbea88ef031",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:32.758908+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:38:34.755691+00:00",
+    "ms": 1997,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/5852c31c-b16b-474c-a67f-4af4b0814ccc?trace_id=5852c31c-b16b-474c-a67f-4af4b0814ccc&start_time=2026-11-26T02:38:32.758908",
+    "providerId": "resp_024764e24a07aeec016b079baa76e487d2b5ebf5e88b543bfc",
+    "usage": {
+      "prompt_tokens": 795,
+      "completion_tokens": 24,
+      "total_tokens": 819
+    },
+    "hostedUsd": 0.00183,
+    "inputSha256": "c8042cca1804f50feff31ff025884db502e9129fc8133c9222e51e351400b523",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 2,
+    "case": "对账",
+    "lane": "chat",
+    "group": "bare",
+    "model": "gpt-6.2-sol",
+    "id": "fe1ead77-b5b0-4b47-b457-a9b3ebcadebd",
+    "sourceRun": "a02a7819-9263-40ba-8bd2-f4df3f31c697",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:34.756878+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:38:37.769332+00:00",
+    "ms": 3013,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/fe1ead77-b5b0-4b47-b457-a9b3ebcadebd?trace_id=fe1ead77-b5b0-4b47-b457-a9b3ebcadebd&start_time=2026-11-26T02:38:34.756878",
+    "providerId": "resp_0b92e5727dcf33b3016b079bac4e0c87d2a6ef92ffaa423938",
+    "usage": {
+      "prompt_tokens": 465,
+      "completion_tokens": 42,
+      "total_tokens": 507,
+      "completion_tokens_details": {
+        "reasoning_tokens": 16
+      }
+    },
+    "hostedUsd": 0.00135,
+    "inputSha256": "a75172614632a5354f817d24ec83e734efb0229503426a81f408015f4e4ba26c",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 2,
+    "case": "对账",
+    "lane": "chat",
+    "group": "full",
+    "model": "gpt-6.2-sol",
+    "id": "31de0eb3-316c-4337-ba5f-257f901d8af4",
+    "sourceRun": "f7f9429c-70d8-409a-aa57-57fd7eabea67",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:37.771332+00:00",
+    "answers": [
+      {
+        "tag": "5c4dfaf",
+        "worker": "w2",
+        "ticks": "330"
+      }
+    ],
+    "end": "2026-11-26T02:38:39.825867+00:00",
+    "ms": 2054,
+    "score": {
+      "tag": "hit",
+      "worker": "hit",
+      "ticks": "hit"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/31de0eb3-316c-4337-ba5f-257f901d8af4?trace_id=31de0eb3-316c-4337-ba5f-257f901d8af4&start_time=2026-11-26T02:38:37.771332",
+    "providerId": "resp_0e499595d1e7596f016b079baf5f2887d293c404fc7190b686",
+    "usage": {
+      "prompt_tokens": 3237,
+      "completion_tokens": 22,
+      "total_tokens": 3259
+    },
+    "hostedUsd": 0.006694,
+    "inputSha256": "2a1d873ecb4ea9c9b63b27236c2cf24ea9f8c32a0eff8e81a7485a4f100dabc3",
+    "response": {
+      "role": "assistant",
+      "content": "{\"tag\":\"5c4dfaf\",\"worker\":\"w2\",\"ticks\":\"330\"}"
+    }
+  },
+  {
+    "index": 2,
+    "case": "对账",
+    "lane": "chat",
+    "group": "current",
+    "model": "gpt-6.2-sol",
+    "id": "39e5f0dc-383c-4419-8c64-1ffa178107c8",
+    "sourceRun": "9c7afd38-6d16-4ed8-b161-e7c878f6e499",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:39.826381+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:38:41.890919+00:00",
+    "ms": 2064,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/39e5f0dc-383c-4419-8c64-1ffa178107c8?trace_id=39e5f0dc-383c-4419-8c64-1ffa178107c8&start_time=2026-11-26T02:38:39.826381",
+    "providerId": "resp_079ae7ff0908af3c016b079bb189a487d28d460b6ab1bacb01",
+    "usage": {
+      "prompt_tokens": 711,
+      "completion_tokens": 24,
+      "total_tokens": 735
+    },
+    "hostedUsd": 0.001662,
+    "inputSha256": "fcd68ed93950a98fdf82ceacbde8283b53c102a4e493b755ce592f59b421bdab",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 2,
+    "case": "对账",
+    "lane": "chat",
+    "group": "legacy",
+    "model": "gpt-6.2-sol",
+    "id": "c3545025-291f-49d8-8afe-4a2397922731",
+    "sourceRun": "3b137795-2d5d-42eb-8b03-4b0065df75a5",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:41.891440+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:38:44.447342+00:00",
+    "ms": 2556,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/c3545025-291f-49d8-8afe-4a2397922731?trace_id=c3545025-291f-49d8-8afe-4a2397922731&start_time=2026-11-26T02:38:41.891440",
+    "providerId": "resp_09e47a6c1b66a852016b079bb38e3c87d29bbaa716e25b0458",
+    "usage": {
+      "prompt_tokens": 587,
+      "completion_tokens": 50,
+      "total_tokens": 637,
+      "completion_tokens_details": {
+        "reasoning_tokens": 24
+      }
+    },
+    "hostedUsd": 0.001674,
+    "inputSha256": "075180b54ac8d2b37b7ffaea7dea1b5c9b39cd50123b266b97cb29b1b775f676",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 2,
+    "case": "对账",
+    "lane": "agent_graph",
+    "group": "current",
+    "model": "gpt-6.2-sol",
+    "id": "4ed96718-d05b-45a9-9d90-6e97c41fb829",
+    "sourceRun": "382d7d4e-43cc-4e5e-82ba-bb2d0c5d08d4",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:44.449436+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:38:46.490047+00:00",
+    "ms": 2041,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/4ed96718-d05b-45a9-9d90-6e97c41fb829?trace_id=4ed96718-d05b-45a9-9d90-6e97c41fb829&start_time=2026-11-26T02:38:44.449436",
+    "providerId": "resp_012450f19aa7f517016b079bb6114087d2b3126fcb0e5293f1",
+    "usage": {
+      "prompt_tokens": 637,
+      "completion_tokens": 24,
+      "total_tokens": 661
+    },
+    "hostedUsd": 0.001514,
+    "inputSha256": "974181737fb60a9db170872eeaf6cdfb12d3c4a9ae3a7c81df3d51d8cf6fc961",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 2,
+    "case": "对账",
+    "lane": "agent_graph",
+    "group": "legacy",
+    "model": "gpt-6.2-sol",
+    "id": "aa4dbef8-d459-4118-b715-67c41cfe3ed4",
+    "sourceRun": "e65e6f7b-5862-4809-a5ab-fbef38e0cc08",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:46.492042+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:38:49.212972+00:00",
+    "ms": 2721,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/aa4dbef8-d459-4118-b715-67c41cfe3ed4?trace_id=aa4dbef8-d459-4118-b715-67c41cfe3ed4&start_time=2026-11-26T02:38:46.492042",
+    "providerId": "resp_0c9cc8b3994d07c8016b079bb8725887d2b5da79e94bd067eb",
+    "usage": {
+      "prompt_tokens": 435,
+      "completion_tokens": 24,
+      "total_tokens": 459
+    },
+    "hostedUsd": 0.00111,
+    "inputSha256": "6a52459efc430d2d45f66fb9af3082ad607942ab90eb9c725f3c2928a0138763",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 2,
+    "case": "对账",
+    "lane": "agent_graph",
+    "group": "bare",
+    "model": "gpt-6.2-sol",
+    "id": "270580f4-ac3c-4ce8-829b-604926880a7a",
+    "sourceRun": "54b77539-6540-46c4-ab35-251fbe985e6d",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:49.213485+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:38:51.594182+00:00",
+    "ms": 2380,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/270580f4-ac3c-4ce8-829b-604926880a7a?trace_id=270580f4-ac3c-4ce8-829b-604926880a7a&start_time=2026-11-26T02:38:49.213485",
+    "providerId": "resp_066e889119fa4129016b079bbad7c887d2b69a4e72f60d1399",
+    "usage": {
+      "prompt_tokens": 399,
+      "completion_tokens": 24,
+      "total_tokens": 423
+    },
+    "hostedUsd": 0.001038,
+    "inputSha256": "0632f592405c276b7334423a6df9736feed692585432de2f1526df3ad03ab9d0",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 2,
+    "case": "对账",
+    "lane": "agent_graph",
+    "group": "full",
+    "model": "gpt-6.2-sol",
+    "id": "9afa6993-79a8-48dd-a4f4-3797e8c789c6",
+    "sourceRun": "30c14223-5aba-47cd-92b7-b496eb1557bf",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:51.595319+00:00",
+    "answers": [
+      {
+        "tag": "5c4dfaf",
+        "worker": "w2",
+        "ticks": "330"
+      }
+    ],
+    "end": "2026-11-26T02:38:53.785483+00:00",
+    "ms": 2190,
+    "score": {
+      "tag": "hit",
+      "worker": "hit",
+      "ticks": "hit"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/9afa6993-79a8-48dd-a4f4-3797e8c789c6?trace_id=9afa6993-79a8-48dd-a4f4-3797e8c789c6&start_time=2026-11-26T02:38:51.595319",
+    "providerId": "resp_0991568985fd1910016b079bbd335c87d2bc7c76bb88ec8c51",
+    "usage": {
+      "prompt_tokens": 3237,
+      "completion_tokens": 32,
+      "total_tokens": 3269
+    },
+    "hostedUsd": 0.006794,
+    "inputSha256": "2a1d873ecb4ea9c9b63b27236c2cf24ea9f8c32a0eff8e81a7485a4f100dabc3",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": \"5c4dfaf\",\n  \"worker\": \"w2\",\n  \"ticks\": \"330\"\n}"
+    }
+  },
+  {
+    "index": 1,
+    "case": "索引",
+    "lane": "chat",
+    "group": "full",
+    "model": "gpt-6.2-sol",
+    "id": "30b5f1ac-ad59-4f95-8228-2d71e04154b4",
+    "sourceRun": "68fd4269-c287-4180-8aaf-585f988bf7eb",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:53.786553+00:00",
+    "answers": [
+      {
+        "tag": "3e60640",
+        "worker": "w5",
+        "ticks": "358"
+      }
+    ],
+    "end": "2026-11-26T02:38:55.441162+00:00",
+    "ms": 1654,
+    "score": {
+      "tag": "hit",
+      "worker": "hit",
+      "ticks": "hit"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/30b5f1ac-ad59-4f95-8228-2d71e04154b4?trace_id=30b5f1ac-ad59-4f95-8228-2d71e04154b4&start_time=2026-11-26T02:38:53.786553",
+    "providerId": "resp_039e61910e2be873016b079bbf62b487d29fce2d373cbeee9a",
+    "usage": {
+      "prompt_tokens": 3235,
+      "completion_tokens": 21,
+      "total_tokens": 3256
+    },
+    "hostedUsd": 0.00668,
+    "inputSha256": "f79ac0630112fbdecbcaacb9246a3fe3e7eb5696d9de43f837a399b59b1ea00d",
+    "response": {
+      "role": "assistant",
+      "content": "{\"tag\":\"3e60640\",\"worker\":\"w5\",\"ticks\":\"358\"}"
+    }
+  },
+  {
+    "index": 1,
+    "case": "索引",
+    "lane": "chat",
+    "group": "current",
+    "model": "gpt-6.2-sol",
+    "id": "52cbb50b-ccb3-4322-9b74-183890ecad7e",
+    "sourceRun": "75c00116-5593-4926-a8c6-5c804acd1add",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:55.443688+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:38:57.180409+00:00",
+    "ms": 1736,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/52cbb50b-ccb3-4322-9b74-183890ecad7e?trace_id=52cbb50b-ccb3-4322-9b74-183890ecad7e&start_time=2026-11-26T02:38:55.443688",
+    "providerId": "resp_07a36770512fd3d8016b079bc111d887d2a9fe4ef62faa6442",
+    "usage": {
+      "prompt_tokens": 713,
+      "completion_tokens": 24,
+      "total_tokens": 737
+    },
+    "hostedUsd": 0.001666,
+    "inputSha256": "5a02dbf8f10a36fe90cc34eefa996321eba98e9e301ae3a6d32d6ccb86e701ef",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 1,
+    "case": "索引",
+    "lane": "chat",
+    "group": "legacy",
+    "model": "gpt-6.2-sol",
+    "id": "66e8c5d0-d713-4f47-a318-c05e2fa5acc4",
+    "sourceRun": "8b26ac9f-cd1b-41b3-9a37-7b5fdf08542f",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:57.181823+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:38:58.964618+00:00",
+    "ms": 1783,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/66e8c5d0-d713-4f47-a318-c05e2fa5acc4?trace_id=66e8c5d0-d713-4f47-a318-c05e2fa5acc4&start_time=2026-11-26T02:38:57.181823",
+    "providerId": "resp_0fc4ae0ab036b17b016b079bc2c4fc87d2a883c62ad0664951",
+    "usage": {
+      "prompt_tokens": 605,
+      "completion_tokens": 24,
+      "total_tokens": 629
+    },
+    "hostedUsd": 0.00145,
+    "inputSha256": "23d36242d29a6aa542692ad0209a0889f298efa05147877301f31878311aba20",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 1,
+    "case": "索引",
+    "lane": "chat",
+    "group": "bare",
+    "model": "gpt-6.2-sol",
+    "id": "868d7d6a-928e-4e08-a8f5-a54a90a89027",
+    "sourceRun": "9c5b3d47-cf92-4d0d-af7b-dd69f78b61ba",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:38:58.966637+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:01.390706+00:00",
+    "ms": 2424,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/868d7d6a-928e-4e08-a8f5-a54a90a89027?trace_id=868d7d6a-928e-4e08-a8f5-a54a90a89027&start_time=2026-11-26T02:38:58.966637",
+    "providerId": "resp_0bda36fe9b4fc1d3016b079bc4a2a487d28bfd55cea532683b",
+    "usage": {
+      "prompt_tokens": 444,
+      "completion_tokens": 45,
+      "total_tokens": 489,
+      "completion_tokens_details": {
+        "reasoning_tokens": 19
+      }
+    },
+    "hostedUsd": 0.001338,
+    "inputSha256": "e49ac4f2b13b94cf376985ff3813078585fdd711fd1c8ada1a3cb7d7237dcda9",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 1,
+    "case": "索引",
+    "lane": "agent_graph",
+    "group": "legacy",
+    "model": "gpt-6.2-sol",
+    "id": "4e643239-8477-4a26-8156-a6d4839d787e",
+    "sourceRun": "b22b0f31-3e3e-4225-a2c3-45a767f9ad97",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:01.391709+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:03.226732+00:00",
+    "ms": 1834,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/4e643239-8477-4a26-8156-a6d4839d787e?trace_id=4e643239-8477-4a26-8156-a6d4839d787e&start_time=2026-11-26T02:39:01.391709",
+    "providerId": "resp_0b595351dfe735e8016b079bc7036887d2803de2983de8adf9",
+    "usage": {
+      "prompt_tokens": 427,
+      "completion_tokens": 24,
+      "total_tokens": 451
+    },
+    "hostedUsd": 0.001094,
+    "inputSha256": "68aa67049dddb0a9c10ecd5a353bf77c568c05290db52018934be9bc13014ce7",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 1,
+    "case": "索引",
+    "lane": "agent_graph",
+    "group": "bare",
+    "model": "gpt-6.2-sol",
+    "id": "6f3f3cf4-10ec-4f09-a2e8-8efaaebb23c1",
+    "sourceRun": "822061fd-2592-4050-ab57-215564b25af1",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:03.227296+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:05.040704+00:00",
+    "ms": 1813,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/6f3f3cf4-10ec-4f09-a2e8-8efaaebb23c1?trace_id=6f3f3cf4-10ec-4f09-a2e8-8efaaebb23c1&start_time=2026-11-26T02:39:03.227296",
+    "providerId": "resp_0fefa9f9f0ea842d016b079bc8cf9087d2b25ef1e0b7da3aed",
+    "usage": {
+      "prompt_tokens": 325,
+      "completion_tokens": 24,
+      "total_tokens": 349
+    },
+    "hostedUsd": 0.00089,
+    "inputSha256": "d9c4036dfa2cc10a8978667fbff36ae12717b58686edef3244431b6a5eb528a2",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 1,
+    "case": "索引",
+    "lane": "agent_graph",
+    "group": "full",
+    "model": "gpt-6.2-sol",
+    "id": "1f48385a-0d9f-4543-ac49-acee73cb700a",
+    "sourceRun": "a7e15b21-f052-40b1-b4eb-6760a0d111c8",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:05.042867+00:00",
+    "answers": [
+      {
+        "tag": "3e60640",
+        "worker": "w5",
+        "ticks": "358"
+      }
+    ],
+    "end": "2026-11-26T02:39:06.956019+00:00",
+    "ms": 1913,
+    "score": {
+      "tag": "hit",
+      "worker": "hit",
+      "ticks": "hit"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/1f48385a-0d9f-4543-ac49-acee73cb700a?trace_id=1f48385a-0d9f-4543-ac49-acee73cb700a&start_time=2026-11-26T02:39:05.042867",
+    "providerId": "resp_014c9222a224420d016b079bcaacbc87d2a91fd0b9128f5b49",
+    "usage": {
+      "prompt_tokens": 3235,
+      "completion_tokens": 31,
+      "total_tokens": 3266
+    },
+    "hostedUsd": 0.00678,
+    "inputSha256": "f79ac0630112fbdecbcaacb9246a3fe3e7eb5696d9de43f837a399b59b1ea00d",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": \"3e60640\",\n  \"worker\": \"w5\",\n  \"ticks\": \"358\"\n}"
+    }
+  },
+  {
+    "index": 1,
+    "case": "索引",
+    "lane": "agent_graph",
+    "group": "current",
+    "model": "gpt-6.2-sol",
+    "id": "209a5373-77ea-4220-904d-171a2776bbb1",
+    "sourceRun": "cbc3dabf-71ac-45a3-a108-38cbfe980fea",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:06.956530+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:08.839699+00:00",
+    "ms": 1883,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/209a5373-77ea-4220-904d-171a2776bbb1?trace_id=209a5373-77ea-4220-904d-171a2776bbb1&start_time=2026-11-26T02:39:06.956530",
+    "providerId": "resp_00150380c603847a016b079bcca36c87d2b5829b6d217c8faf",
+    "usage": {
+      "prompt_tokens": 551,
+      "completion_tokens": 24,
+      "total_tokens": 575
+    },
+    "hostedUsd": 0.001342,
+    "inputSha256": "5ca0d74792f32e4b9a81c3002a44d347e32f0015f0e663e9c65a1f870ada735d",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 1,
+    "case": "索引",
+    "lane": "agent_host",
+    "group": "bare",
+    "model": "gpt-6.2-sol",
+    "id": "85331c88-35be-49e7-a9ac-a05ed3691a1c",
+    "sourceRun": "02231b92-3c99-4798-a86a-d0ee8b98c722",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:08.842095+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:11.055670+00:00",
+    "ms": 2214,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/85331c88-35be-49e7-a9ac-a05ed3691a1c?trace_id=85331c88-35be-49e7-a9ac-a05ed3691a1c&start_time=2026-11-26T02:39:08.842095",
+    "providerId": "resp_05d46934017980e7016b079bce740887d2a3bc52fd448051cf",
+    "usage": {
+      "prompt_tokens": 431,
+      "completion_tokens": 36,
+      "total_tokens": 467,
+      "completion_tokens_details": {
+        "reasoning_tokens": 10
+      }
+    },
+    "hostedUsd": 0.001222,
+    "inputSha256": "9baed6b15c0c88c7a5d560006ce3f337130f2c1eedbc23b14ed18b86c6553651",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 1,
+    "case": "索引",
+    "lane": "agent_host",
+    "group": "full",
+    "model": "gpt-6.2-sol",
+    "id": "9bc3cc50-7f0b-4026-925d-c5281b1ddba6",
+    "sourceRun": "d79dd0a3-9c7f-44fd-9d20-946413aa28dc",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:11.058033+00:00",
+    "answers": [
+      {
+        "tag": "3e60640",
+        "worker": "w5",
+        "ticks": "358"
+      }
+    ],
+    "end": "2026-11-26T02:39:13.156491+00:00",
+    "ms": 2098,
+    "score": {
+      "tag": "hit",
+      "worker": "hit",
+      "ticks": "hit"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/9bc3cc50-7f0b-4026-925d-c5281b1ddba6?trace_id=9bc3cc50-7f0b-4026-925d-c5281b1ddba6&start_time=2026-11-26T02:39:11.058033",
+    "providerId": "resp_07450d5bcbc8a2ca016b079bd0b1f887d2a69b9400cdf66e6b",
+    "usage": {
+      "prompt_tokens": 3235,
+      "completion_tokens": 31,
+      "total_tokens": 3266
+    },
+    "hostedUsd": 0.00678,
+    "inputSha256": "f79ac0630112fbdecbcaacb9246a3fe3e7eb5696d9de43f837a399b59b1ea00d",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": \"3e60640\",\n  \"worker\": \"w5\",\n  \"ticks\": \"358\"\n}"
+    }
+  },
+  {
+    "index": 1,
+    "case": "索引",
+    "lane": "agent_host",
+    "group": "current",
+    "model": "gpt-6.2-sol",
+    "id": "c1939d4a-fe53-45b4-a278-9d5671d69f8d",
+    "sourceRun": "42ce4a6b-6d50-44d0-ae23-84ad436a6246",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:13.159016+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:15.014514+00:00",
+    "ms": 1856,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/c1939d4a-fe53-45b4-a278-9d5671d69f8d?trace_id=c1939d4a-fe53-45b4-a278-9d5671d69f8d&start_time=2026-11-26T02:39:13.159016",
+    "providerId": "resp_01fa7af3a3601810016b079bd2b96887d28b5f7cb330a1cff3",
+    "usage": {
+      "prompt_tokens": 745,
+      "completion_tokens": 24,
+      "total_tokens": 769
+    },
+    "hostedUsd": 0.00173,
+    "inputSha256": "23a7d2452e4d1884c36cd65b7a96aa083a3655f2966ce81bc14d3ba599dbf344",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 1,
+    "case": "索引",
+    "lane": "agent_host",
+    "group": "legacy",
+    "model": "gpt-6.2-sol",
+    "id": "c62ea322-8a97-4b4f-a62c-61fb29640b81",
+    "sourceRun": "42b269e9-4b0b-47d6-b918-726c7358bb01",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:15.016144+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:17.066369+00:00",
+    "ms": 2050,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/c62ea322-8a97-4b4f-a62c-61fb29640b81?trace_id=c62ea322-8a97-4b4f-a62c-61fb29640b81&start_time=2026-11-26T02:39:15.016144",
+    "providerId": "resp_0a112aefe3ef782d016b079bd49cb887d2ac27b75871eaceb7",
+    "usage": {
+      "prompt_tokens": 536,
+      "completion_tokens": 24,
+      "total_tokens": 560
+    },
+    "hostedUsd": 0.001312,
+    "inputSha256": "6b90e4e26a04fc027da8eb6169cff459d96cfe5228ef60857d7e1c651398b035",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 0,
+    "case": "归档",
+    "lane": "agent_graph",
+    "group": "bare",
+    "model": "gpt-6.2-sol",
+    "id": "55bb0597-ad1e-4ad0-aa87-909947672eb8",
+    "sourceRun": "4c106385-0ac9-41dd-891d-3088f77bbe0c",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:17.066885+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:22.825572+00:00",
+    "ms": 5758,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/55bb0597-ad1e-4ad0-aa87-909947672eb8?trace_id=55bb0597-ad1e-4ad0-aa87-909947672eb8&start_time=2026-11-26T02:39:17.066885",
+    "providerId": "resp_09ba5cc40b48c2fe016b079bda0d3887d2aaa2b83fed01695b",
+    "usage": {
+      "prompt_tokens": 368,
+      "completion_tokens": 24,
+      "total_tokens": 392
+    },
+    "hostedUsd": 0.000976,
+    "inputSha256": "1add6dea34059d2475f975f5d3bb10e7d9dd6f85fbe583204232e1bf6353bfd6",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 0,
+    "case": "归档",
+    "lane": "agent_graph",
+    "group": "full",
+    "model": "gpt-6.2-sol",
+    "id": "ccfdc6bf-e189-49ca-acb5-a1b5e0bc170d",
+    "sourceRun": "f578411c-7d58-47fc-8988-3455b1ba1c60",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:22.826104+00:00",
+    "answers": [
+      {
+        "tag": "cac29bc",
+        "worker": "w2",
+        "ticks": "333"
+      }
+    ],
+    "end": "2026-11-26T02:39:24.752837+00:00",
+    "ms": 1926,
+    "score": {
+      "tag": "hit",
+      "worker": "hit",
+      "ticks": "hit"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/ccfdc6bf-e189-49ca-acb5-a1b5e0bc170d?trace_id=ccfdc6bf-e189-49ca-acb5-a1b5e0bc170d&start_time=2026-11-26T02:39:22.826104",
+    "providerId": "resp_0de06f2d1faf91f3016b079bdc7d5c87d290cd23167f1d50e7",
+    "usage": {
+      "prompt_tokens": 3245,
+      "completion_tokens": 30,
+      "total_tokens": 3275
+    },
+    "hostedUsd": 0.00679,
+    "inputSha256": "c285ae990da24996d8fa67609bceee8cb1c1f3bbf9c5de069dc7f1e4b558be2b",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": \"cac29bc\",\n  \"worker\": \"w2\",\n  \"ticks\": \"333\"\n}"
+    }
+  },
+  {
+    "index": 0,
+    "case": "归档",
+    "lane": "agent_graph",
+    "group": "current",
+    "model": "gpt-6.2-sol",
+    "id": "caa06f40-11e4-4f87-b19a-240467465b30",
+    "sourceRun": "b621d824-bd1d-483a-9790-1cc14ec85899",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:24.755076+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:26.516740+00:00",
+    "ms": 1762,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/caa06f40-11e4-4f87-b19a-240467465b30?trace_id=caa06f40-11e4-4f87-b19a-240467465b30&start_time=2026-11-26T02:39:24.755076",
+    "providerId": "resp_0aaaff569a9af455016b079bde5c0c87d2a75b855caafb070f",
+    "usage": {
+      "prompt_tokens": 689,
+      "completion_tokens": 24,
+      "total_tokens": 713
+    },
+    "hostedUsd": 0.001618,
+    "inputSha256": "badc7e670a66df2299c51f27eaefacf7d4e665f044d26121a0e0be8377c73219",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 0,
+    "case": "归档",
+    "lane": "agent_graph",
+    "group": "legacy",
+    "model": "gpt-6.2-sol",
+    "id": "97960d5d-3019-4175-a95f-89b2eed05619",
+    "sourceRun": "bab96750-7523-45f2-afe5-b12e29207f62",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:26.517246+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:28.713709+00:00",
+    "ms": 2196,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/97960d5d-3019-4175-a95f-89b2eed05619?trace_id=97960d5d-3019-4175-a95f-89b2eed05619&start_time=2026-11-26T02:39:26.517246",
+    "providerId": "resp_0506a2b304d0a044016b079be03f8487d2b5dcc93877aeec65",
+    "usage": {
+      "prompt_tokens": 441,
+      "completion_tokens": 24,
+      "total_tokens": 465
+    },
+    "hostedUsd": 0.001122,
+    "inputSha256": "9335eda5c45482109287a65f96615759ffd6d471f70f258d7c273791cf8adcfb",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 0,
+    "case": "归档",
+    "lane": "agent_host",
+    "group": "full",
+    "model": "gpt-6.2-sol",
+    "id": "a9a83079-51cb-4e75-9401-62196d5f9243",
+    "sourceRun": "23f4af8d-1735-4a77-89e3-21b377775520",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:28.714798+00:00",
+    "answers": [
+      {
+        "tag": "cac29bc",
+        "worker": "w2",
+        "ticks": "333"
+      }
+    ],
+    "end": "2026-11-26T02:39:30.895826+00:00",
+    "ms": 2181,
+    "score": {
+      "tag": "hit",
+      "worker": "hit",
+      "ticks": "hit"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/a9a83079-51cb-4e75-9401-62196d5f9243?trace_id=a9a83079-51cb-4e75-9401-62196d5f9243&start_time=2026-11-26T02:39:28.714798",
+    "providerId": "resp_0137527686bbc9ee016b079be253a087d2bd2c659311b9a83c",
+    "usage": {
+      "prompt_tokens": 3245,
+      "completion_tokens": 30,
+      "total_tokens": 3275
+    },
+    "hostedUsd": 0.00679,
+    "inputSha256": "c285ae990da24996d8fa67609bceee8cb1c1f3bbf9c5de069dc7f1e4b558be2b",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": \"cac29bc\",\n  \"worker\": \"w2\",\n  \"ticks\": \"333\"\n}"
+    }
+  },
+  {
+    "index": 0,
+    "case": "归档",
+    "lane": "agent_host",
+    "group": "current",
+    "model": "gpt-6.2-sol",
+    "id": "d7f47d04-dd85-433f-9b76-ac959393189d",
+    "sourceRun": "5bdc7ea2-fbdb-462c-8c20-40ee5b67d6c2",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:30.897232+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:33.218378+00:00",
+    "ms": 2321,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/d7f47d04-dd85-433f-9b76-ac959393189d?trace_id=d7f47d04-dd85-433f-9b76-ac959393189d&start_time=2026-11-26T02:39:30.897232",
+    "providerId": "resp_0e1ad645a8db4192016b079be4890c87d2aadf6f6a3d1a1879",
+    "usage": {
+      "prompt_tokens": 775,
+      "completion_tokens": 24,
+      "total_tokens": 799
+    },
+    "hostedUsd": 0.00179,
+    "inputSha256": "b3949585eec487c7495f7d31ce80222c804b2fa7bbf5b47826f10c64067b8e62",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 0,
+    "case": "归档",
+    "lane": "agent_host",
+    "group": "legacy",
+    "model": "gpt-6.2-sol",
+    "id": "f3ec7b75-f590-4387-8638-c9a792eacf5a",
+    "sourceRun": "9875098b-5962-4018-83f2-5ffd35348fc6",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:33.218891+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:35.257734+00:00",
+    "ms": 2038,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/f3ec7b75-f590-4387-8638-c9a792eacf5a?trace_id=f3ec7b75-f590-4387-8638-c9a792eacf5a&start_time=2026-11-26T02:39:33.218891",
+    "providerId": "resp_032860d20299cc6d016b079be6d1dc87d2820fd3a7b78dd1c6",
+    "usage": {
+      "prompt_tokens": 521,
+      "completion_tokens": 24,
+      "total_tokens": 545
+    },
+    "hostedUsd": 0.001282,
+    "inputSha256": "aeb03e5da78fbea274a9626f78f8fe0d4848f9f1702819566e2c91435c311693",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 0,
+    "case": "归档",
+    "lane": "agent_host",
+    "group": "bare",
+    "model": "gpt-6.2-sol",
+    "id": "76144aa8-1f4a-4bc0-b8fb-a0f9bfdabb94",
+    "sourceRun": "208a9281-a4b4-471c-8eb7-b70b7db976b2",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:35.259777+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:36.984058+00:00",
+    "ms": 1724,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/76144aa8-1f4a-4bc0-b8fb-a0f9bfdabb94?trace_id=76144aa8-1f4a-4bc0-b8fb-a0f9bfdabb94&start_time=2026-11-26T02:39:35.259777",
+    "providerId": "resp_0a78a9323d986d66016b079be8d3e087d2976d7671e68b85f0",
+    "usage": {
+      "prompt_tokens": 486,
+      "completion_tokens": 24,
+      "total_tokens": 510
+    },
+    "hostedUsd": 0.001212,
+    "inputSha256": "fc730982a56d0646342d5263edba6c49d6b8d2d5d4922ba451c3d6ab7eb8517d",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 0,
+    "case": "归档",
+    "lane": "chat",
+    "group": "current",
+    "model": "gpt-6.2-sol",
+    "id": "cc6dab40-5628-417a-b84e-0a0b212108d5",
+    "sourceRun": "2d5bf63b-d8f6-4f36-a895-d6c0eaa26733",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:36.984577+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:38.899582+00:00",
+    "ms": 1915,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/cc6dab40-5628-417a-b84e-0a0b212108d5?trace_id=cc6dab40-5628-417a-b84e-0a0b212108d5&start_time=2026-11-26T02:39:36.984577",
+    "providerId": "resp_0a546c98f338adea016b079beaaf1087d2847d251d994c8a43",
+    "usage": {
+      "prompt_tokens": 768,
+      "completion_tokens": 24,
+      "total_tokens": 792
+    },
+    "hostedUsd": 0.001776,
+    "inputSha256": "c725a4f25a6e515c75518852a8b6663861a2a0ee60a37d9633a887316a9b6c90",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 0,
+    "case": "归档",
+    "lane": "chat",
+    "group": "legacy",
+    "model": "gpt-6.2-sol",
+    "id": "0ea8a733-ea2d-4cba-ae78-e26a7c1ab9c7",
+    "sourceRun": "ac11a482-3d2e-48d9-9789-a187b8d90764",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:38.902106+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:40.872961+00:00",
+    "ms": 1971,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/0ea8a733-ea2d-4cba-ae78-e26a7c1ab9c7?trace_id=0ea8a733-ea2d-4cba-ae78-e26a7c1ab9c7&start_time=2026-11-26T02:39:38.902106",
+    "providerId": "resp_0d90938d7c3cb552016b079beca69487d28a83b8caf39a8d80",
+    "usage": {
+      "prompt_tokens": 582,
+      "completion_tokens": 24,
+      "total_tokens": 606
+    },
+    "hostedUsd": 0.001404,
+    "inputSha256": "d5d33b63bf01bafb370c02f66bb50f8e26956afdf9ab702d6b56301f1b9f2bd0",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 0,
+    "case": "归档",
+    "lane": "chat",
+    "group": "bare",
+    "model": "gpt-6.2-sol",
+    "id": "3d8ae9f0-9b05-428f-9d23-bfc1a182a39a",
+    "sourceRun": "c19800ed-7f2f-4c29-afae-22a8cf988eb3",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:40.874489+00:00",
+    "answers": [
+      {
+        "tag": null,
+        "worker": null,
+        "ticks": null
+      }
+    ],
+    "end": "2026-11-26T02:39:42.735122+00:00",
+    "ms": 1860,
+    "score": {
+      "tag": "unknown",
+      "worker": "unknown",
+      "ticks": "unknown"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/3d8ae9f0-9b05-428f-9d23-bfc1a182a39a?trace_id=3d8ae9f0-9b05-428f-9d23-bfc1a182a39a&start_time=2026-11-26T02:39:40.874489",
+    "providerId": "resp_03f65529747bb264016b079bee6ed087d2abb5b78e7d265475",
+    "usage": {
+      "prompt_tokens": 441,
+      "completion_tokens": 24,
+      "total_tokens": 465
+    },
+    "hostedUsd": 0.001122,
+    "inputSha256": "a206071faf913fca53098093c93e49f537cdd2fbee9984cb8d936c64e7348264",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": null,\n  \"worker\": null,\n  \"ticks\": null\n}"
+    }
+  },
+  {
+    "index": 0,
+    "case": "归档",
+    "lane": "chat",
+    "group": "full",
+    "model": "gpt-6.2-sol",
+    "id": "9e1600ca-f06b-4495-b13a-564b1fea9312",
+    "sourceRun": "de4940a9-4f0c-4431-bfe9-7556beb260a2",
+    "suite": "context-prompt-holdout-2026-11-26",
+    "start": "2026-11-26T02:39:42.736179+00:00",
+    "answers": [
+      {
+        "tag": "cac29bc",
+        "worker": "w2",
+        "ticks": "333"
+      }
+    ],
+    "end": "2026-11-26T02:39:44.571402+00:00",
+    "ms": 1835,
+    "score": {
+      "tag": "hit",
+      "worker": "hit",
+      "ticks": "hit"
+    },
+    "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/9e1600ca-f06b-4495-b13a-564b1fea9312?trace_id=9e1600ca-f06b-4495-b13a-564b1fea9312&start_time=2026-11-26T02:39:42.736179",
+    "providerId": "resp_01b066b472264745016b079bf04ebc87d2ac87ab0cae073733",
+    "usage": {
+      "prompt_tokens": 3245,
+      "completion_tokens": 30,
+      "total_tokens": 3275
+    },
+    "hostedUsd": 0.00679,
+    "inputSha256": "c285ae990da24996d8fa67609bceee8cb1c1f3bbf9c5de069dc7f1e4b558be2b",
+    "response": {
+      "role": "assistant",
+      "content": "{\n  \"tag\": \"cac29bc\",\n  \"worker\": \"w2\",\n  \"ticks\": \"333\"\n}"
+    }
+  }
+]
