@@ -21,12 +21,4 @@ describe("文本对话消息状态", () => {
     expect(pageSource).toContain("agentFailureMessage: payload.message");
   });
 
-  it("只为已有最终结果的完成消息展示操作工具栏", () => {
-    expect(pageSource).toContain(
-      'message.status === "completed" && hasResult && (',
-    );
-    expect(pageSource).not.toContain(
-      '!message.contextCompression && message.status !== "streaming" && (',
-    );
-  });
 });

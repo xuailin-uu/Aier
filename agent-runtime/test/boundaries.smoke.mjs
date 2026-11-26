@@ -37,11 +37,14 @@ for (const format of ["chatCompletions", "responses", "anthropicMessages"]) test
   assert.ok(!result.frames.some(f => f.type === "done"));
 });
 for (const [status, expected] of [[401, "authentication_failed"], [403, "authentication_failed"], [429, "rate_limited"],
-  [500, "provider_unavailable"], [400, "request_rejected"]]) test("HTTP " + status + " is sanitized without retries", async t => {
+  [500, "provider_unavailable"], [400, "request_rejected"]]) test("HTTP " + status + " is sanitized and uses its retry policy", async t => {
   const server = await fixture(t, () => ({ status, data: JSON.stringify({ error: { message: "provider-secret-marker" } }) }));
   const { frames } = await runSidecar(config(server.url));
   assert.equal(errorIn(frames), "ai." + expected);
-  assert.equal(server.requests.length, 1);
+  const retry = status === 429 || status === 500;
+  assert.equal(server.requests.length, retry ? 6 : 1);
+  assert.deepEqual(frames.filter(f => f.type === "reconnecting").map(f => f.attempt), retry ? [1,2,3,4,5,0] : []);
+  assert.equal(frames.filter(f => f.type === "error" || f.type === "done").length, 1);
   assert.ok(frames.some(f => f.type === "diagnostic" && f.http_status === status && f.outcome === "failed"));
   assert.doesNotMatch(JSON.stringify(frames), /test-secret|provider-secret-marker/);
 });

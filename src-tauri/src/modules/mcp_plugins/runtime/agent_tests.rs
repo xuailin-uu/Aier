@@ -21,6 +21,14 @@ struct Fixture {
 
 impl Fixture {
     async fn new(tools: Vec<serde_json::Value>, result: serde_json::Value) -> Self {
+        Self::with_pages(tools, result, false).await
+    }
+
+    async fn with_pages(
+        tools: Vec<serde_json::Value>,
+        result: serde_json::Value,
+        empty_first: bool,
+    ) -> Self {
         let (client, server) = tokio::io::duplex(128 * 1024);
         let calls = Arc::new(AtomicUsize::new(0));
         let observed = calls.clone();
@@ -38,6 +46,12 @@ impl Fixture {
                                            "serverInfo": {"name": "fixture", "version": "1"}})
                     }
                     "ping" => json!({}),
+                    "tools/list" if empty_first && request["params"]["cursor"].is_null() => {
+                        json!({"tools": [], "nextCursor": "p2"})
+                    }
+                    "tools/list" if empty_first && request["params"]["cursor"] != "p2" => {
+                        panic!("wrong cursor")
+                    }
                     "tools/list" => json!({"tools": tools}),
                     "tools/call" => {
                         observed.fetch_add(1, Ordering::SeqCst);
@@ -245,4 +259,21 @@ async fn mcp_agent_accepts_results_above_old_limit_and_at_new_boundary() {
         assert_eq!(reply.output.len(), size);
         fixture.close().await;
     }
+}
+
+#[tokio::test]
+async fn t11_f8_empty_page_with_cursor_continues_to_registered_tool() {
+    let mut fixture = Fixture::with_pages(vec![probe()], json!({"content":[]}), true).await;
+    let tools = (&mut fixture.ready).await.unwrap().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, "probe");
+    assert!(
+        !fixture
+            .call("probe", json!({"value":1}))
+            .await
+            .unwrap()
+            .is_error
+    );
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
+    fixture.close().await;
 }

@@ -370,6 +370,9 @@ pub struct AiChatTask {
     rename_all_fields = "camelCase"
 )]
 pub enum AiChatStreamPayload {
+    Reconnecting {
+        attempt: u8,
+    },
     TodoSnapshot {
         todos: Vec<super::agent::AgentTodo>,
     },
@@ -774,6 +777,7 @@ struct AiChatInner {
 
 #[derive(Clone)]
 struct ActiveChatTask {
+    reconnect_attempt: Arc<Mutex<u8>>,
     sequence: Arc<AtomicU32>,
     todos: Arc<Mutex<Vec<super::agent::AgentTodo>>>,
     resume: bool,
@@ -808,6 +812,7 @@ impl ActiveChatTask {
         channel: Option<Channel<AiChatStreamEvent>>,
     ) -> Self {
         Self {
+            reconnect_attempt: Default::default(),
             generation_kind: task.generation_kind,
             task,
             cancellation,
@@ -2518,10 +2523,7 @@ impl AiChatService {
                     )
                     .await;
             }
-            if conversation.agent_mode
-                && (request.generation_kind != AiChatGenerationKind::Chat
-                    || request.web_search_enabled)
-            {
+            if conversation.agent_mode && request.generation_kind != AiChatGenerationKind::Chat {
                 return Err(AppErrorDto::new(
                     "ai.agent_invalid_request",
                     "Agent 模式暂不支持命令菜单",
@@ -2815,6 +2817,8 @@ impl AiChatService {
             );
         }
         if active.agent_mode {
+            let attempt = *active.reconnect_attempt.lock();
+            send_active_unlocked(&active, AiChatStreamPayload::Reconnecting { attempt });
             send_active_unlocked(
                 &active,
                 AiChatStreamPayload::TodoSnapshot {
@@ -3918,13 +3922,29 @@ impl AiChatService {
                         deep_search = plan.deep,
                         "web search queries planned"
                     );
-                    service
-                        .search_queries_with_sources(
+                    let search = || {
+                        service.search_queries_with_sources(
                             &plan.queries,
                             Some(&active.task.task_id),
                             plan.deep,
                         )
+                    };
+                    if active.agent_mode {
+                        super::agent_retry::read(
+                            &active.cancellation,
+                            |attempt| report_reconnecting(active, attempt),
+                            |deadline| async move {
+                                tokio::select! {
+                                    biased;
+                                    _ = active.cancellation.cancelled() => Err(chat_cancelled_error()),
+                                    result = tokio::time::timeout_at(deadline, search()) => result.unwrap_or_else(|_| Err(super::agent_retry::timeout())),
+                                }
+                            },
+                        )
                         .await
+                    } else {
+                        search().await
+                    }
                 }
                 None => Err(AppErrorDto::new(
                     "web_search.unavailable",
@@ -4011,6 +4031,9 @@ impl AiChatService {
                     );
                     let failed = failed_web_search(query);
                     self.publish_web_search(active, &failed).await;
+                    if active.agent_mode {
+                        return Err(error);
+                    }
                 }
             }
         }
@@ -4161,6 +4184,9 @@ impl AiChatService {
                                         automatic: true,
                                     },
                                 );
+                            }
+                            super::agent::AgentEvent::Reconnecting { attempt } => {
+                                report_reconnecting(&event_active, attempt)?;
                             }
                             super::agent::AgentEvent::State { paused } => {
                                 let status = if paused {
@@ -6040,6 +6066,16 @@ fn send_active(active: &ActiveChatTask, payload: AiChatStreamPayload) {
     send_active_unlocked(active, payload);
 }
 
+fn report_reconnecting(active: &ActiveChatTask, attempt: u8) -> AppResult<()> {
+    let _guard = active.event_lock.lock();
+    if active.cancellation.is_cancelled() {
+        return Err(chat_cancelled_error());
+    }
+    *active.reconnect_attempt.lock() = attempt;
+    send_active_unlocked(active, AiChatStreamPayload::Reconnecting { attempt });
+    Ok(())
+}
+
 fn send_active_unlocked(active: &ActiveChatTask, mut payload: AiChatStreamPayload) {
     let calls = match &mut payload {
         AiChatStreamPayload::ToolCalls { calls } => Some(calls),
@@ -7167,6 +7203,7 @@ mod tests {
             .register(conversation.id.clone(), "ai-chat");
         let (status, _) = watch::channel(AiChatTaskStatus::Running);
         let active = ActiveChatTask {
+            reconnect_attempt: Default::default(),
             sequence: Default::default(),
             todos: Default::default(),
             resume: false,
@@ -8406,6 +8443,7 @@ mod tests {
             status: AiChatTaskStatus::Running,
         };
         let active = ActiveChatTask {
+            reconnect_attempt: Default::default(),
             sequence: Default::default(),
             todos: Default::default(),
             resume: false,

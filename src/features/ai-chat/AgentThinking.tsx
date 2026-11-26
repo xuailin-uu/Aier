@@ -9,6 +9,7 @@ import {
   CircleStop,
   CircleX,
   Wrench,
+  Wifi,
 } from "lucide-react";
 import { Collapsible } from "radix-ui";
 import { useQuery } from "@tanstack/react-query";
@@ -35,6 +36,7 @@ import {
 } from "./message-time";
 
 type AgentExecutionProps = {
+  reconnectAttempt?: number | undefined;
   failureCode?: string | null | undefined;
   calls: AgentToolCall[];
   content: string;
@@ -280,6 +282,7 @@ function AgentResult({ content, streaming }: { content: string; streaming: boole
 }
 
 export function AgentExecution({
+  reconnectAttempt,
   calls,
   failureCode,
   content,
@@ -300,10 +303,18 @@ export function AgentExecution({
   });
   const { stages, result } = buildAgentExecutionLayout(calls, content, status, taskStatus);
 
+  const reconnecting = running && !!reconnectAttempt && (!taskStatus || taskStatus === "running");
   return (
     <section aria-label="任务执行" className="ai-chat-agent-thinking">
       <ProcessingDuration duration={duration} />
-      <ExecutionStages failureCode={failureCode} now={now} stages={stages} streaming={running} />
+      <ExecutionStages failureCode={failureCode} now={now} stages={reconnecting
+        ? stages.filter(stage => stage.kind !== "current") : stages} streaming={running} />
+      {reconnecting && (
+        <div className="ai-chat-agent-current-stage" role="status">
+          <Wifi aria-hidden="true" size={14} />
+          <span>正在重连（{reconnectAttempt}/5）</span>
+        </div>
+      )}
       <AgentResult content={result} streaming={running} />
     </section>
   );

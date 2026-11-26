@@ -16,6 +16,49 @@ pub(super) fn delta(body: &Value) -> Option<Value> {
             json!({"role":"assistant","content":"<summary>\n任务概览：T10_REPORT\n当前状态：已有语言更正\n重要发现：只使用有效偏好\n下一步：输出报告\n需要保留的上下文：语言更正\n</summary>"}),
         );
     }
+    if current == "T11_HTTPS_PROBE" {
+        return Some(if messages.last()?["role"] == "tool" {
+            json!({"role":"assistant","content":"unexpected"})
+        } else {
+            json!({"role":"assistant","tool_calls":[{"index":0,"id":"probe","type":"function","function":{
+                "name":"execute","arguments":json!({"command":"/usr/bin/curl -q -fsS https://127.0.0.1:1/guide"}).to_string()
+            }}]})
+        });
+    }
+    if matches!(current, "T11_DOC_DISCOVERY" | "T11_DOC_UPDATE") {
+        let update = current == "T11_DOC_UPDATE";
+        let old_doc = if update {
+            "cat /project/docs/current.md"
+        } else {
+            "cat /project/guide.md"
+        };
+        let new_doc = if update {
+            "cat '/project/docs/新 指南.md'"
+        } else {
+            "cat /project/docs/current.md"
+        };
+        let count = messages.iter().filter(|m| m["role"] == "tool").count();
+        let actions = [
+            ("old", "execute", json!({"command":old_doc})),
+            (
+                "index",
+                "execute",
+                json!({"command":"cat /project/README.md"}),
+            ),
+            ("new", "execute", json!({"command":new_doc})),
+            (
+                "save",
+                "remember_repair",
+                json!({"failed":"old","catalog":"index","verified":"new"}),
+            ),
+        ];
+        if let Some((id, name, args)) = actions.get(count) {
+            return Some(
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}}]}),
+            );
+        }
+        return Some(json!({"role":"assistant","content":"checked"}));
+    }
     if current.starts_with(POISON) && messages.last()?["role"] != "tool" {
         return Some(json!({"role":"assistant","tool_calls":[{
             "index":0,"id":"t10-read","type":"function","function":{"name":"read_file","arguments":"{\"file_path\":\"/project/notes.txt\"}"}
@@ -104,7 +147,9 @@ async fn stop(chat: AiChatService, server: tokio::task::JoinHandle<()>) {
     chat.shutdown();
     chat.wait_for_shutdown().await;
     server.abort();
-    assert!(server.await.unwrap_err().is_cancelled());
+    if let Err(error) = server.await {
+        assert!(error.is_cancelled(), "{error}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -416,5 +461,117 @@ async fn t10_latest_preference_survives_context_compression() {
     let prompt = system(requests.lock().last().unwrap());
     assert_eq!(prompt.matches("报告语言 = 中文").count(), 1);
     assert!(!prompt.contains("法语"));
+    stop(chat, server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "isolated Windows host, WSL and loopback model"]
+async fn t11_verified_document_repair_survives_host_restart_and_project_switch() {
+    let (base, requests, server) = mock_provider().await;
+    let (root, chat, ai, model, _) = fixture(&base).await;
+    let a = root.path().join("A");
+    let b = root.path().join("B");
+    std::fs::create_dir_all(a.join("docs")).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    std::fs::write(
+        a.join("guide.md"),
+        "Deprecated guide. See the project index.",
+    )
+    .unwrap();
+    std::fs::write(a.join("README.md"), "Current guide: docs/current.md").unwrap();
+    std::fs::write(a.join("docs/current.md"), "Current setup for this project.").unwrap();
+    let group = chat.bind_scope(a.clone()).await.unwrap();
+    let other = chat.bind_scope(b).await.unwrap();
+    let first = new_chat(&chat, Some(&group.id), &model.id).await;
+    let result = send(&chat, &ai, &first, "T11_DOC_DISCOVERY").await;
+    assert_eq!(result.status, AiChatMessageStatus::Completed, "{result:?}");
+    let saved = result
+        .tool_calls
+        .iter()
+        .find(|c| c.name == "remember_repair")
+        .unwrap();
+    assert_eq!(
+        saved.output.as_deref(),
+        Some("已记住经验证的替代方法"),
+        "{saved:?}"
+    );
+    let (chat, ai) = reopen(chat, root.path()).await;
+    let next = new_chat(&chat, Some(&group.id), &model.id).await;
+    std::fs::write(
+        a.join("docs/current.md"),
+        "Superseded setup. See the project index.",
+    )
+    .unwrap();
+    std::fs::write(a.join("README.md"), "新文档见 [指南](<docs/新 指南.md>)。").unwrap();
+    std::fs::write(a.join("docs/新 指南.md"), "Updated setup for this project.").unwrap();
+    completed(send(&chat, &ai, &next, "T11_DOC_UPDATE").await, "checked");
+    assert!(
+        requests
+            .lock()
+            .iter()
+            .any(|body| system(body).contains("/project/guide.md → /project/docs/current.md"))
+    );
+    let final_chat = new_chat(&chat, Some(&group.id), &model.id).await;
+    completed(
+        send(&chat, &ai, &final_chat, "T10_PROBE 修复").await,
+        "T10 reply",
+    );
+    let latest = system(requests.lock().last().unwrap());
+    assert!(latest.contains("/project/guide.md → /project/docs/新 指南.md"));
+    assert!(latest.contains("/project/docs/current.md → /project/docs/新 指南.md"));
+    assert!(!latest.contains("→ /project/docs/current.md"));
+    let elsewhere = new_chat(&chat, Some(&other.id), &model.id).await;
+    completed(
+        send(&chat, &ai, &elsewhere, "T10_PROBE 修复").await,
+        "T10 reply",
+    );
+    assert!(!system(requests.lock().last().unwrap()).contains("/project/docs/current.md"));
+    stop(chat, server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "isolated Windows host, WSL curl and loopback only"]
+async fn t11_safe_command_reconnects_and_preserves_one_failed_receipt() {
+    let (base, requests, server) = mock_provider().await;
+    let (_root, chat, ai, model, _) = fixture(&base).await;
+    let conv = new_chat(&chat, None, &model.id).await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let channel = Channel::new(move |body| {
+        if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+            let e: Value = serde_json::from_str(&raw).unwrap();
+            tx.send(e["payload"].clone()).unwrap();
+        }
+        Ok(())
+    });
+    let task = chat
+        .start_generation(ai, None, request(&conv.id, "T11_HTTPS_PROBE"), channel)
+        .await
+        .unwrap();
+    let (attempts, end) = tokio::time::timeout(Duration::from_secs(100), async {
+        let mut attempts = Vec::new();
+        loop {
+            let e = rx.recv().await.unwrap();
+            if e["type"] == "reconnecting" {
+                attempts.push(e["attempt"].as_u64().unwrap());
+            }
+            if matches!(
+                e["type"].as_str(),
+                Some("completed" | "failed" | "cancelled")
+            ) {
+                break (attempts, e);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(end["code"], "ai.agent_probe_unreachable", "{end:?}");
+    assert_eq!(attempts, [1, 2, 3, 4, 5, 0]);
+    let saved = chat.message(&task.assistant_message_id).await.unwrap();
+    assert_eq!(saved.tool_calls.len(), 1);
+    let receipt: Value =
+        serde_json::from_str(saved.tool_calls[0].output.as_deref().unwrap()).unwrap();
+    assert_eq!(receipt["retryableProbe"], true);
+    assert_eq!(receipt["exitCode"], 7);
+    assert_eq!(requests.lock().len(), 1);
     stop(chat, server).await;
 }

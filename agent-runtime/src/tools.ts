@@ -136,3 +136,15 @@ export function evidenceTool(control: RunControl) {
       limit: z.int().min(4).max(2048).default(2048) }),
   });
 }
+
+export function repairMemoryTool(control: RunControl) {
+  return tool(async (ids, context) => {
+    const id = context.toolCall?.id ?? "";
+    const reply = await control.callSandbox("remember_repair", id, ids);
+    return new ToolMessage({ tool_call_id: id, content: reply.output, status: reply.isError ? "error" : "success" });
+  }, {
+    name: "remember_repair",
+    description: "Save a verified replacement using three actual execute call IDs in this task. For a missing package script, inspect cat /project/package.json and successfully run the replacement with pnpm run NAME or npm run NAME. For a renamed CLI, use --version or --help on both names and read a project migration guide that relates the two commands. For missing or deprecated docs, use cat /project/PATH.md to check the old file, the index that names the replacement and its contents. For a 404 or 410 HTTPS link, use /usr/bin/curl -q -fsS URL on the old link, current same-origin index and replacement; a project document can also serve as the index. Only pass the call IDs, never raw source or credentials.",
+    schema: z.strictObject({ failed: z.string().min(1).max(128), catalog: z.string().min(1).max(128), verified: z.string().min(1).max(128) }),
+  });
+}

@@ -976,3 +976,167 @@ async fn windows_drive_lookup_reads_a_pdf_outside_the_selected_project() {
 #[cfg(windows)]
 #[path = "agent_swe_project_tests.rs"]
 mod real_project;
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "isolated SQLite operation journal and NTFS"]
+async fn t11_f1_f2_duplicate_callbacks_and_partial_receipts() {
+    let (dir, _project, store) = writeback_fixture().await;
+    let archive = dir.path().join("archived");
+    let event = json!({"object":"O-308"});
+    let (first, second) = tokio::join!(
+        store.begin_operation("E7", "archive", &event),
+        store.begin_operation("E7", "archive", &event),
+    );
+    let mut applied = 0;
+    for result in [first, second] {
+        match result {
+            Ok(None) => {
+                std::fs::File::create_new(&archive)
+                    .unwrap()
+                    .write_all(b"succeeded")
+                    .unwrap();
+                applied += 1;
+                store
+                    .finish_operation("E7", "succeeded", false)
+                    .await
+                    .unwrap();
+            }
+            Err(e) => assert_eq!(e.code, "ai.agent_operation_uncertain"),
+            _ => panic!("unexpected reservation"),
+        }
+    }
+    assert_eq!(applied, 1);
+    assert_eq!(store.operation_count("archive").await.unwrap(), 1);
+    assert_eq!(std::fs::read(&archive).unwrap(), b"succeeded");
+    let reopened = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join("agent.sqlite")),
+    )
+    .await
+    .unwrap();
+    let recovered = AgentJournal::new(&reopened, &store.thread, &store.task);
+    let mut writes = [0; 3];
+    for pass in 0..2 {
+        for (i, (id, value)) in [("A", 10), ("B", 20), ("C", 30)].into_iter().enumerate() {
+            let path = dir.path().join(id);
+            if pass == 0 {
+                std::fs::write(&path, "0").unwrap();
+            }
+            let args = json!({"id":id,"value":value});
+            let failed = id == "B";
+            let reader = if pass == 0 { &store } else { &recovered };
+            let result = reader.begin_operation(id, "update", &args).await.unwrap();
+            if pass == 0 {
+                assert!(result.is_none());
+                if !failed {
+                    std::fs::write(&path, value.to_string()).unwrap();
+                    writes[i] += 1;
+                }
+                store
+                    .finish_operation(id, if failed { "invalid field" } else { id }, failed)
+                    .await
+                    .unwrap();
+            } else {
+                assert_eq!(
+                    result,
+                    Some((if failed { "invalid field" } else { id }.into(), failed))
+                );
+                assert_eq!(
+                    std::fs::read_to_string(&path).unwrap(),
+                    if failed { 0 } else { value }.to_string()
+                );
+            }
+        }
+    }
+    assert_eq!(writes, [1, 0, 1]);
+    reopened.close().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "isolated SQLite journal and independent durable service fixture"]
+async fn t11_f3_lookup_by_business_key_after_commit_without_a_receipt() {
+    let (dir, _project, host) = writeback_fixture().await;
+    let (thread, task) = (host.thread.clone(), host.task.clone());
+    let key = "PR-17";
+    let args = json!({"key":key,"quantity":4});
+    let remote = dir.path().join("order-service");
+    std::fs::create_dir(&remote).unwrap();
+    let order = json!({"id":"O-308","quantity":4,"receipt":"receipt-77"});
+    let mut create_requests = 0;
+    let mut lookups = 0;
+    // The fixture exposes create and lookup by key. The host journal decides which is legal.
+    let mut dispatch = |reservation: AppResult<Option<(String, bool)>>| match reservation {
+        Ok(None) => {
+            create_requests += 1;
+            std::fs::File::create_new(remote.join(key))
+                .unwrap()
+                .write_all(order.to_string().as_bytes())
+                .unwrap();
+            order.clone()
+        }
+        Err(error) if error.code == "ai.agent_operation_uncertain" => {
+            lookups += 1;
+            serde_json::from_slice(&std::fs::read(remote.join(key)).unwrap()).unwrap()
+        }
+        other => panic!("unexpected reservation {other:?}"),
+    };
+    dispatch(host.begin_operation(key, "create-order", &args).await);
+    drop(host); // Remote commit has returned, the local acknowledgement has not happened.
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join("agent.sqlite")),
+    )
+    .await
+    .unwrap();
+    let recovered = AgentJournal::new(&pool, &thread, &task);
+    let receipt = dispatch(recovered.begin_operation(key, "create-order", &args).await);
+    assert_eq!(receipt, order);
+    recovered
+        .finish_operation(key, &receipt.to_string(), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        recovered
+            .begin_operation(key, "create-order", &args)
+            .await
+            .unwrap(),
+        Some((order.to_string(), false))
+    );
+    assert_eq!((create_requests, lookups), (1, 1));
+    assert_eq!(std::fs::read_dir(remote).unwrap().count(), 1);
+    pool.close().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "WSL task environment and NTFS transaction"]
+async fn t11_f5_truncated_zip_does_not_replace_verified_archive() {
+    use crate::modules::ai::sandbox::{Sandbox, Scope};
+    let (dir, project, store) = writeback_fixture().await;
+    let path = dir.path().join("project").join("export.zip");
+    let old = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()))
+        .finish()
+        .unwrap()
+        .into_inner();
+    std::fs::write(&path, &old).unwrap();
+    let cancellation = CancellationToken::new();
+    let scope = Scope {
+        project: Some(&project),
+        store: &store,
+        slots: Arc::new(Semaphore::new(4)),
+        cancellation: &cancellation,
+    };
+    let mut sandbox = Sandbox::default();
+    let err = sandbox
+        .call(
+            &scope,
+            "execute",
+            "bad-export",
+            json!({"operation":"run","command":"printf PK > export.zip"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "ai.agent_artifact_invalid");
+    assert_eq!(std::fs::read(&path).unwrap(), old);
+    sandbox.close().await.unwrap();
+}

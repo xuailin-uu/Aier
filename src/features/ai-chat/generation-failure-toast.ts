@@ -29,9 +29,11 @@ const failureTitles: Readonly<Record<string, string>> = {
   "ai.agent_recovery_unavailable": "任务无法继续恢复",
   "ai.agent_process_lost": "Agent 进程恢复后再次中断",
   "ai.agent_operation_uncertain": "工具执行结果待核对",
+  "ai.agent_model_interrupted": "模型调用意外中断",
+  "ai.agent_runtime_interrupted": "运行时在提交结果前中断",
   "ai.agent_runtime_missing": "Agent 运行时未安装",
   "ai.agent_runtime_failed": "Agent 运行时异常",
-  "ai.agent_generation_failed": "Agent 生成失败",
+  "ai.agent_generation_failed": "运行时中断，原因未记录",
   "ai.agent_protocol_error": "Agent 消息格式无效",
   "ai.agent_incomplete_response": "Agent 响应未完成",
   "ai.agent_empty_response": "Agent 未返回内容",
@@ -57,6 +59,15 @@ const failureTitles: Readonly<Record<string, string>> = {
   "mcp_plugin.cleanup_timeout": "MCP 服务退出超时",
   "mcp_plugin.cleanup_failed": "MCP 服务资源回收失败",
   "mcp_plugin.process_cleanup_failed": "MCP 服务进程回收失败",
+  "ai.agent_probe_unreachable": "无法连接链接目标",
+  "ai.agent_command_network_interrupted": "命令的网络连接中断",
+  "ai.agent_dependency_timeout": "等待网络服务恢复超时",
+  "ai.agent_artifact_invalid": "产物未通过校验",
+  "ai.agent_no_new_evidence": "重复读取未获得新证据",
+  "web_search.network_failed": "无法连接联网搜索服务",
+  "web_search.timeout": "联网搜索请求超时",
+  "web_search.response_read_failed": "搜索服务响应中断",
+  "web_search.provider_unavailable": "搜索服务暂不可用",
   "ai.agent_invalid_request": "Agent 请求参数无效",
   "ai.agent_tool_arguments_invalid": "工具调用参数无效",
   "ai.agent_tool_result_invalid": "工具返回格式无效",
@@ -89,12 +100,12 @@ function fallbackFailureTitle(code: string): string {
   if (code.startsWith("mcp_plugin.")) return "MCP 服务调用失败";
   if (code.startsWith("web_search.")) return "联网搜索失败";
   if (code.includes("context_compression")) return "对话上下文处理失败";
-  return "AI 回复生成失败";
+  return "本轮回复已中断";
 }
 
 export function messageFailureReason(code: string | null | undefined, message: string | null | undefined): string {
-  if (message) return message;
-  if (!code) return "生成失败";
+  if (message && !/^(?:(?:Agent|智能体|任务)\s*执行失败|(?:(?:Agent|AI|智能体)\s*)?(?:回复)?生成失败)[。！!]?$/i.test(message.trim())) return message;
+  if (!code) return "本轮回复已中断，具体原因未记录";
   if (code === "ai.agent_generation_failed") return "这条记录只保存了通用错误码，具体原因未知";
   return failureTitles[code] ?? code;
 }
@@ -110,7 +121,7 @@ export function aiTextGenerationFailurePresentation(
 
 export function showAiTextGenerationFailureToast(failure: AiTextGenerationFailure) {
   const presentation = aiTextGenerationFailurePresentation(failure);
-  const options = { description: failure.message };
+  const options = { description: messageFailureReason(failure.code, failure.message) };
   if (presentation.tone === "warning") {
     return toast.warning(presentation.title, options);
   }

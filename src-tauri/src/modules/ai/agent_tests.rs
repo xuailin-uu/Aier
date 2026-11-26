@@ -539,6 +539,14 @@ async fn bounded_provider(
                 }
             };
             captured.lock().push(body.clone());
+            let offline = body["messages"]
+                .as_array()
+                .and_then(|m| m.last())
+                .is_some_and(|m| m["content"] == "t11 offline fixture");
+            if offline && captured.lock().len() <= 6 {
+                // Accept the request and drop the connection before sending any response byte.
+                continue;
+            }
             if body["messages"]
                 .as_array()
                 .and_then(|messages| messages.last())
@@ -555,10 +563,13 @@ async fn bounded_provider(
                 .expect("messages")
                 .last()
                 .is_some_and(|message| message["role"] == "tool");
-            let plain = body["messages"]
-                .as_array()
-                .and_then(|messages| messages.last())
-                .is_some_and(|last| last["content"].as_str() == Some("plain benchmark fixture"));
+            let plain = offline
+                || body["messages"]
+                    .as_array()
+                    .and_then(|messages| messages.last())
+                    .is_some_and(|last| {
+                        last["content"].as_str() == Some("plain benchmark fixture")
+                    });
             let recovery = body["messages"]
                 .as_array()
                 .unwrap()
@@ -1967,6 +1978,72 @@ async fn agent_failure_reason_survives_delivery_history_and_regeneration() {
     assert!(retry.agent_failure_message.is_none() && retry.agent_failure_code.is_none());
     chat.shutdown();
     chat.wait_for_shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "bundled sidecar and isolated loopback model"]
+async fn t11_network_exhaustion_releases_task_and_regenerates_empty_reply() {
+    let (base, requests, server) = mock_provider().await;
+    let (_dir, chat, ai, model, _) = fixture(&base).await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let sink = Channel::new(move |body| {
+        if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+            let event: Value = serde_json::from_str(&raw).unwrap();
+            tx.send(event["payload"].clone()).unwrap();
+        }
+        Ok(())
+    });
+    let task = chat
+        .start_generation(
+            ai.clone(),
+            None,
+            request(&conv.id, "t11 offline fixture"),
+            sink,
+        )
+        .await
+        .unwrap();
+    let (attempts, failure) = tokio::time::timeout(Duration::from_secs(45), async {
+        let mut attempts = Vec::new();
+        loop {
+            let frame = rx.recv().await.unwrap();
+            if frame["type"] == "reconnecting" {
+                attempts.push(frame["attempt"].as_u64().unwrap());
+            }
+            if frame["type"] == "failed" {
+                break (attempts, frame);
+            }
+            assert_ne!(frame["type"], "completed");
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(attempts, [1, 2, 3, 4, 5, 0]);
+    assert_eq!(failure["code"], "ai.network_failed");
+    assert_eq!(requests.lock().len(), 6);
+    let saved = chat.message(&task.assistant_message_id).await.unwrap();
+    assert_eq!(saved.status, AiChatMessageStatus::Failed);
+    assert!(saved.content.is_empty());
+    assert_eq!(
+        saved.agent_failure_message.as_deref(),
+        failure["message"].as_str()
+    );
+    let mut retry = request(&conv.id, "");
+    retry.regenerate_assistant_message_id = Some(saved.id.clone());
+    let next = chat
+        .start_generation(ai, None, retry, Channel::new(|_| Ok(())))
+        .await
+        .unwrap();
+    assert_ne!(next.task_id, task.task_id);
+    assert_eq!(next.assistant_message_id, saved.id);
+    let recovered = terminal_message(&chat, &next).await;
+    assert_eq!(recovered.status, AiChatMessageStatus::Completed);
+    assert!(recovered.agent_failure_code.is_none() && !recovered.content.is_empty());
+    assert_eq!(requests.lock().len(), 7);
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
 }
 
 #[tokio::test]

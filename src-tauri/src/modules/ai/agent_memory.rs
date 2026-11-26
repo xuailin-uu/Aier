@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+use super::agent_repair::{MAX_REPAIRS, Method, Repair};
 use super::projects::{self, ProjectRun};
 use crate::error::{AppErrorDto, AppResult};
+use sha2::{Digest, Sha256};
 
 pub(super) const RULE_FILE_BYTES: u64 = 64 * 1024;
 const PROJECT_BYTES: usize = 4096;
@@ -336,6 +338,13 @@ struct PersonalFile {
     entries: Entries,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Repairs {
+    version: u8,
+    entries: Vec<Repair>,
+}
+
 #[derive(Clone)]
 pub(crate) struct Memory {
     private_root: PathBuf,
@@ -482,11 +491,97 @@ impl Memory {
                 entries,
             })
             .map_err(|_| unavailable())?;
-            private_lock
-                .ok_or_else(unavailable)?
-                .replace(source, bytes, cancellation)?;
+            private_lock.ok_or_else(unavailable)?.replace(
+                "preferences.json",
+                source,
+                bytes,
+                cancellation,
+            )?;
         }
         Ok(message)
+    }
+
+    fn repair_file(&self) -> AppResult<String> {
+        let identity = self
+            .project
+            .as_ref()
+            .map(|p| p.memory_identity())
+            .transpose()?;
+        Ok(match identity {
+            Some(id) => format!("repairs-{:x}.json", Sha256::digest(id.as_bytes())),
+            None => "repairs-machine.json".into(),
+        })
+    }
+
+    fn repairs(&self, name: &str) -> AppResult<(Option<String>, Repairs)> {
+        let source = projects::memory_file(&self.private_root, name, 16384)?;
+        let list: Repairs = match source.as_ref() {
+            Some(text) => serde_json::from_str(text).map_err(|_| unavailable())?,
+            None => Repairs {
+                version: 1,
+                entries: Vec::new(),
+            },
+        };
+        if list.version != 1
+            || list.entries.len() > MAX_REPAIRS
+            || !list
+                .entries
+                .iter()
+                .all(|r| r.old.valid() && r.current.valid() && r.source.valid())
+        {
+            return Err(unavailable());
+        }
+        Ok((source, list))
+    }
+
+    pub(super) fn save_repair(
+        &self,
+        repair: Repair,
+        cancel: &CancellationToken,
+    ) -> AppResult<String> {
+        if self
+            .project
+            .as_ref()
+            .is_some_and(|p| !p.writable_mount("project"))
+            || (self.project.is_none() && !matches!(repair.current, Method::Link(_)))
+        {
+            return Err(AppErrorDto::new(
+                "ai.agent_memory_read_only",
+                "该范围不能保存此类修复",
+            ));
+        }
+        let name = self.repair_file()?;
+        let lock = projects::lock_memory_directory(&self.private_root)?;
+        let (source, mut file) = self.repairs(&name)?;
+        if let Some(entry) = file.entries.iter().find(|r| r.old == repair.old) {
+            return if entry.current == repair.current {
+                Ok("已记住此验证结果".into())
+            } else {
+                Err(conflict())
+            };
+        }
+        if file.entries.iter().any(|r| r.old == repair.current) {
+            return Err(conflict());
+        }
+        for r in &mut file.entries {
+            if r.current == repair.old {
+                r.current = repair.current.clone();
+                r.source = repair.source.clone();
+                r.task = repair.task;
+                r.verified_call_sha256
+                    .clone_from(&repair.verified_call_sha256);
+            }
+        }
+        if file.entries.len() == MAX_REPAIRS {
+            file.entries.remove(0);
+        }
+        file.entries.push(repair);
+        let bytes = serde_json::to_vec(&file).map_err(|_| unavailable())?;
+        if bytes.len() > 16384 {
+            return Err(unavailable());
+        }
+        lock.replace(&name, source, bytes, cancel)?;
+        Ok("已记住经验证的替代方法".into())
     }
 
     pub fn snapshot(&self) -> String {
@@ -538,6 +633,18 @@ impl Memory {
                         push(&format!("/{mount}/{path} {} = {value}\n", key.label()));
                     }
                 }
+            }
+        }
+        if let Ok(name) = self.repair_file()
+            && let Ok((_, list)) = self.repairs(&name)
+        {
+            for r in list.entries.iter().rev() {
+                push(&format!(
+                    "已验证的替代方法（使用前复核） {} → {}，依据 {}\n",
+                    r.old.value(),
+                    r.current.value(),
+                    r.source.value()
+                ));
             }
         }
         text

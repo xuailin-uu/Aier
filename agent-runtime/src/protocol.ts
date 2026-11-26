@@ -51,7 +51,7 @@ export class AgentFailure extends Error {
 const providerReasons = new Map<string, string>([
   ["context_length_exceeded", "ai.context_length_exceeded"], ["context_window_exceeded", "ai.context_length_exceeded"],
   ["ContextOverflowError", "ai.context_length_exceeded"], ["MODEL_NOT_FOUND", "ai.model_not_found"],
-  ["model_not_found", "ai.model_not_found"], ["insufficient_quota", "ai.insufficient_quota"],
+  ["model_not_found", "ai.model_not_found"], ["insufficient_quota", "ai.insufficient_quota"], ["organization_spend_limit_exceeded", "ai.insufficient_quota"],
   ["unsupported_file_type", "ai.unsupported_media"], ["unsupported_image", "ai.unsupported_media"],
   ["content_filter", "ai.content_filtered"], ["content_policy_violation", "ai.content_filtered"],
   ["unsupported_parameter", "ai.unsupported_parameter"], ["unsupported_value", "ai.unsupported_parameter"],
@@ -62,6 +62,7 @@ const providerReasons = new Map<string, string>([
   ["TimeoutError", "ai.agent_timeout"], ["APIConnectionTimeoutError", "ai.agent_timeout"],
   ["ETIMEDOUT", "ai.agent_timeout"], ["ECONNRESET", "ai.network_failed"], ["ENOTFOUND", "ai.model_dns_failed"],
   ["EAI_AGAIN", "ai.model_dns_failed"], ["ECONNREFUSED", "ai.network_failed"], ["UND_ERR_SOCKET", "ai.network_failed"],
+  ["ENETUNREACH", "ai.network_failed"], ["EHOSTUNREACH", "ai.network_failed"], ["UND_ERR_CONNECT_TIMEOUT", "ai.agent_timeout"],
 ]);
 const exceptionKinds = new Set(["TimeoutError", "APIConnectionTimeoutError", "APIConnectionError", "BadRequestError",
   "AuthenticationError", "PermissionDeniedError", "RateLimitError", "InternalServerError", "SyntaxError", "TypeError",
@@ -108,11 +109,12 @@ export function errorCode(error: unknown): string {
   const { status, reason, network } = errorInfo(error);
   if (reason) return reason;
   if (status === 401 || status === 403) return "ai.authentication_failed";
+  if (status === 408) return "ai.agent_timeout";
   if (status === 429) return "ai.rate_limited";
   if (status !== undefined && status >= 500) return "ai.provider_unavailable";
   if (status !== undefined && status >= 400) return "ai.request_rejected";
   if (network) return "ai.network_failed";
-  return "ai.agent_generation_failed";
+  return "ai.agent_runtime_interrupted";
 }
 
 export async function diagnostic(emit: Emit, stage: string, outcome: string, step = 0,

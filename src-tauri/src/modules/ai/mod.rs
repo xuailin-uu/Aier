@@ -1,5 +1,7 @@
 pub mod agent;
 pub(crate) mod agent_memory;
+mod agent_repair;
+mod agent_retry;
 mod agent_trace;
 pub mod chat;
 mod context_files;

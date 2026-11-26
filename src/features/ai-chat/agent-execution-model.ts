@@ -87,6 +87,7 @@ const knownToolNames: Readonly<Record<string, string>> = {
   ls: "列出文件", read_file: "读取文件", write_file: "写入文件", edit_file: "编辑文件",
   glob: "匹配文件路径", grep: "搜索文件内容", execute: "沙盒执行", run_script: "运行脚本",
   project_edit: "整组编辑与验证",
+  remember_repair: "保存已验证的替代方法",
   mcp__task_bash: "任务命令",
   mcp__task_writeback: "验证与写回",
 };
@@ -211,7 +212,7 @@ export function currentStageLabel(stage: Extract<AgentExecutionStage, { kind: "c
     pausing: "正在暂停，等待当前步骤结束…",
     paused: "Agent 已暂停",
     cancelling: "正在终止…",
-    failed: "任务执行失败",
+    failed: "本轮执行已中断",
     cancelled: "任务已终止",
   }[stage.state];
 }

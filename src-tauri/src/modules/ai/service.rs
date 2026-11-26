@@ -893,7 +893,7 @@ impl AiInvocationService {
         &self,
         request: AgentInvocation<'_>,
         on_delta: F,
-        on_event: E,
+        mut on_event: E,
     ) -> AppResult<AiStreamResult>
     where
         F: FnMut(&str) -> AppResult<()> + Send,
@@ -972,9 +972,19 @@ impl AiInvocationService {
             let service = mcp_plugins
                 .ok_or_else(|| AppErrorDto::new("mcp_plugin.unavailable", "MCP 服务尚未初始化"))?;
             Some(
-                service
-                    .open_agent_session(mcp_plugin_ids, blocking_slots.clone(), cancellation)
-                    .await?,
+                super::agent_retry::read(
+                    cancellation,
+                    |attempt| on_event(super::agent::AgentEvent::Reconnecting { attempt }),
+                    |deadline| {
+                        service.open_agent_session_until(
+                            mcp_plugin_ids,
+                            blocking_slots.clone(),
+                            cancellation,
+                            deadline,
+                        )
+                    },
+                )
+                .await?,
             )
         };
         let result = async {

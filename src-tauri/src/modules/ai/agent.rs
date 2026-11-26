@@ -204,6 +204,9 @@ pub(crate) enum AgentEvent {
         text: String,
     },
     Activity,
+    Reconnecting {
+        attempt: u8,
+    },
     State {
         paused: bool,
     },
@@ -541,6 +544,7 @@ where
             )
             .await?;
     }
+    let mut repair_probes = super::agent_repair::Probes::default();
     let mut active_tool: Option<(String, String, Option<String>)> = None;
     let mut last_terminal_call = None;
     let mut backend_requests = 0;
@@ -763,6 +767,12 @@ where
                         .await
                         .app_error("ai.agent_process_lost", "检查点已提交，Agent 已断开")?;
                 }
+                AgentEvent::Reconnecting { attempt } if attempt > 5 => {
+                    return Err(AppErrorDto::new(
+                        "ai.agent_protocol_error",
+                        "重连次数超出上限",
+                    ));
+                }
                 event @ AgentEvent::ContextCompressed { .. } => on_event(event)?,
                 AgentEvent::TodoSnapshot { todos } => {
                     if journal.is_none()
@@ -889,6 +899,21 @@ where
                         cancellation,
                     };
                     let (output, is_error) = match async {
+                        if name == "remember_repair" {
+                            scope.store.verify_owner(true).await?;
+                            let memory = memory.cloned().ok_or_else(|| {
+                                AppErrorDto::new("ai.agent_memory_unavailable", "本轮无法写入记忆")
+                            })?;
+                            let repair =
+                                repair_probes.verified(arguments.clone(), &scope.store.task)?;
+                            let token = cancellation.clone();
+                            let message =
+                                super::projects::blocking(scope.slots.clone(), move || {
+                                    memory.save_repair(repair, &token)
+                                })
+                                .await?;
+                            return Ok::<_, AppErrorDto>(serde_json::Value::String(message));
+                        }
                         if let Some((_, _, Some(path))) = &active_tool {
                             sandbox.materialize(&scope, path).await?;
                         }
@@ -909,11 +934,21 @@ where
                             trial.replayed(&call_id);
                             return Ok(initial);
                         }
-                        sandbox.call(&scope, &name, &call_id, arguments).await
+                        let result = sandbox
+                            .call(&scope, &name, &call_id, arguments.clone())
+                            .await?;
+                        if name == "execute" && memory.is_some() {
+                            repair_probes.observe(&call_id, &arguments, &result);
+                        }
+                        Ok(result)
                     }
                     .await
                     {
+                        Ok(serde_json::Value::String(text)) if name == "remember_repair" => {
+                            (text, false)
+                        }
                         Ok(v) => (v.to_string(), false),
+                        Err(e) if e.code == "ai.agent_artifact_invalid" => return Err(e),
                         Err(e) => (format!("{}: {}", e.code, e.message), true),
                     };
                     let mut response=serde_json::json!({"sandboxResult":{"id":id,"output":output,"isError":is_error}}).to_string();
@@ -975,6 +1010,19 @@ where
                         "Agent MCP call finished");
                         let (output, is_error) = match reply {
                             Ok(reply) => (reply.output, reply.is_error),
+                            // Keep the operation intent without a receipt. Regeneration consults
+                            // this same journal before it can dispatch another write.
+                            Err(error)
+                                if matches!(
+                                    error.code.as_str(),
+                                    "mcp_plugin.connection_closed" | "mcp_plugin.tool_timeout"
+                                ) =>
+                            {
+                                return Err(AppErrorDto::new(
+                                    "ai.agent_operation_uncertain",
+                                    "MCP 连接中断，已发出的工具操作结果待核对。请先检查目标状态",
+                                ));
+                            }
                             Err(error) => (format!("{}: {}", error.code, error.message), true),
                         };
                         if let Some(store) = journal {
@@ -1141,6 +1189,18 @@ fn runtime_error(code: &str) -> AppErrorDto {
             ("ai.provider_stream_failed", "模型服务在响应流中报告了失败")
         }
         "ai.agent_invalid_request" => ("ai.agent_invalid_request", "Agent 请求的配置或参数无效"),
+        "ai.agent_probe_unreachable" => (
+            "ai.agent_probe_unreachable",
+            "无法连接该链接，请检查网络或服务地址后重新生成",
+        ),
+        "ai.agent_command_network_interrupted" => (
+            "ai.agent_command_network_interrupted",
+            "命令因网络连接中断而停止，请核对已执行的操作后再继续",
+        ),
+        "ai.agent_no_new_evidence" => (
+            "ai.agent_no_new_evidence",
+            "重复读取未获得新证据，请补充文件位置或缩小查询范围",
+        ),
         "ai.rate_limited" => ("ai.rate_limited", "模型请求频率受限"),
         "ai.provider_unavailable" => ("ai.provider_unavailable", "模型服务暂不可用"),
         "ai.network_failed" => ("ai.network_failed", "无法连接模型服务"),
@@ -1182,7 +1242,14 @@ fn runtime_error(code: &str) -> AppErrorDto {
             "Agent 工具结果超过 10 MiB 上限",
         ),
         "ai.agent_empty_response" => ("ai.agent_empty_response", "Agent 未返回文本"),
-        _ => ("ai.agent_generation_failed", "运行时未提供可识别的具体原因"),
+        "ai.agent_model_interrupted" => (
+            "ai.agent_model_interrupted",
+            "模型调用意外中断，供应商未返回可识别的原因",
+        ),
+        _ => (
+            "ai.agent_runtime_interrupted",
+            "运行时在提交结果前中断，具体原因未记录",
+        ),
     };
     let error = AppErrorDto::new(code, message);
     if matches!(
@@ -1191,6 +1258,7 @@ fn runtime_error(code: &str) -> AppErrorDto {
             | "ai.rate_limited"
             | "ai.provider_unavailable"
             | "ai.model_dns_failed"
+            | "ai.agent_probe_unreachable"
             | "ai.network_failed"
             | "ai.provider_stream_failed"
     ) {
@@ -1232,7 +1300,7 @@ mod runtime_path_tests {
         );
         assert_eq!(
             super::runtime_error("SECRET").code,
-            "ai.agent_generation_failed"
+            "ai.agent_runtime_interrupted"
         );
         for code in [
             "ai.agent_tool_arguments_invalid",

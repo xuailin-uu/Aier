@@ -7,6 +7,8 @@ export class ModelStream extends BaseCallbackHandler {
   name = "desktop_model_stream";
   private providerBytes = 0;
   get receivedBytes(): number { return this.providerBytes; }
+  requestSignal: AbortSignal | undefined;
+  retryAfter: string | null = null;
   textBytes = 0;
   step = 0;
   private lastTextStep = 0;
@@ -61,7 +63,7 @@ class AgentResponsesModel extends ChatOpenAIResponses {
       for await (const event of events) {
         if (event.type === "response.failed" || event.type === "error") {
           const reason = errorCode(event.type === "error" ? event : event.response.error);
-          throw new AgentFailure(reason === "ai.agent_generation_failed" ? "ai.provider_stream_failed" : reason);
+          throw new AgentFailure(reason === "ai.agent_runtime_interrupted" ? "ai.provider_stream_failed" : reason);
         }
         yield event;
       }
@@ -90,7 +92,14 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
       const body = typeof init?.body === "string" ? init.body : input instanceof Request ? await input.clone().text() : undefined;
       if (body) await stream.trace("inputs", JSON.parse(body));
     }
-    return fetch(url, { ...init, redirect: "error" });
+    const signals = [init?.signal, stream.requestSignal].filter((signal): signal is AbortSignal => !!signal);
+    const response = await fetch(url, { ...init, signal: AbortSignal.any(signals), redirect: "manual" });
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel();
+      throw new AgentFailure("ai.request_rejected");
+    }
+    if (!response.ok) stream.retryAfter = response.headers.get("retry-after");
+    return response;
   };
   const client = { baseURL, timeout, maxRetries: 0, fetch: transport };
   if (config.format === "anthropicMessages") {

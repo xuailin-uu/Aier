@@ -78,6 +78,7 @@ pub(super) struct MemoryDirectory {
 impl MemoryDirectory {
     pub(super) fn replace(
         &self,
+        name: &str,
         source: Option<String>,
         bytes: Vec<u8>,
         cancellation: &tokio_util::sync::CancellationToken,
@@ -86,13 +87,7 @@ impl MemoryDirectory {
         {
             // MoveFileEx cannot replace a file while we pin its parent without
             // delete sharing. Use the same verified transaction as project rules.
-            write_memory_file(
-                &self.directory,
-                "preferences.json",
-                source,
-                bytes,
-                cancellation,
-            )
+            write_memory_file(&self.directory, name, source, bytes, cancellation)
         }
         #[cfg(not(windows))]
         {
@@ -106,7 +101,7 @@ impl MemoryDirectory {
             if cancellation.is_cancelled() {
                 return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
             }
-            temp.persist(self.directory.base().join("preferences.json"))
+            temp.persist(self.directory.base().join(name))
                 .map_err(|_| error())?;
             Ok(())
         }
@@ -685,6 +680,10 @@ impl ProjectRun {
                 .ok_or_else(invalid_directory),
             _ => Err(invalid_directory()),
         }
+    }
+
+    pub(super) fn memory_identity(&self) -> AppResult<String> {
+        self.root.identity()
     }
 
     pub fn directory(&self) -> &Path {

@@ -489,6 +489,42 @@ impl Sandbox {
             _ => (),
         }
         self.initialize(scope).await?;
+        // Only this fixed HTTPS GET is replayable. It runs with read-only project mounts;
+        // its returned files and manifest are never applied to the sandbox or project.
+        if tool == "execute"
+            && let Primitive::Run {
+                command: Invocation::Shell(text),
+            } = &op
+            && let Some(super::agent_repair::Method::Link(url)) =
+                super::agent_repair::Method::from_command(text)
+        {
+            scope.store.verify_owner(true).await?;
+            let command = format!(
+                "/usr/bin/curl -q -fsS --max-time 8 --write-out '\\n%{{http_code}}' -- '{url}'"
+            );
+            let mut run = self
+                .run(scope, Invocation::Shell(command), true, true)
+                .await?;
+            let http = run
+                .stdout
+                .rsplit_once('\n')
+                .and_then(|(_, status)| status.parse::<u16>().ok());
+            if http.is_some() {
+                run.stdout
+                    .truncate(run.stdout.rfind('\n').unwrap_or(run.stdout.len()));
+            }
+            if run.exit_code == Some(0) && !http.is_some_and(|s| (200..300).contains(&s)) {
+                run.error = Some("ai.agent_http_probe_incomplete".into());
+            }
+            let mut result = run.response(self.partial, self.listing_truncated);
+            result["retryableProbe"] = json!(
+                run.error.is_none()
+                    && run.stdout.is_empty()
+                    && matches!(run.exit_code, Some(6 | 7 | 28 | 52 | 56))
+            );
+            result["receipt"] = json!({"stdout":run.stdout,"stderr":run.stderr,"exitCode":run.exit_code,"error":run.error,"httpStatus":http,"retryableProbe":result["retryableProbe"]});
+            return Ok(result);
+        }
         if let Primitive::DriveGlob {
             path,
             pattern,
@@ -885,6 +921,32 @@ impl Sandbox {
                 }
                 execution_receipt = Some(logs);
                 validate(&run.files)?;
+                // Validate newly produced archives before any workspace delta or NTFS commit.
+                // The existing snapshot budget bounds both the candidate count and compressed bytes.
+                let archives: Vec<_> = run
+                    .files
+                    .iter()
+                    .filter(|(path, data)| {
+                        path.to_ascii_lowercase().ends_with(".zip")
+                            && self.files.get(*path) != Some(data)
+                    })
+                    .map(|(_, data)| data.clone())
+                    .collect();
+                if !archives.is_empty() {
+                    projects::blocking(scope.slots.clone(), move || {
+                        for archive in archives {
+                            let data = decode(&archive)?;
+                            zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|_| {
+                                AppErrorDto::new(
+                                    "ai.agent_artifact_invalid",
+                                    "命令输出的 ZIP 目录损坏，已保留原文件",
+                                )
+                            })?;
+                        }
+                        Ok(())
+                    })
+                    .await?;
+                }
                 let after = project_tree(&run.files, &run.layout)?;
                 if self.staging && !run.operations.is_empty() {
                     return Err(AppErrorDto::new(

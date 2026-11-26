@@ -278,7 +278,13 @@ async fn call_tool(
     let result = service
         .call_tool(CallToolRequestParams::new(name.to_owned()).with_arguments(arguments))
         .await
-        .map_err(|_| runtime_error("tool_call_failed", "MCP 工具调用失败"))?;
+        .map_err(|error| match error {
+            ServiceError::TransportClosed | ServiceError::TransportSend(_) => {
+                runtime_error("connection_closed", "MCP 工具连接已中断")
+            }
+            ServiceError::Timeout { .. } => runtime_error("tool_timeout", "MCP 工具响应超时"),
+            _ => runtime_error("tool_call_failed", "MCP 工具调用失败"),
+        })?;
     let is_error = result.is_error.unwrap_or(false);
     let mut output = serde_json::to_string(&result)
         .map_err(|_| runtime_error("tool_result_invalid", "MCP 工具结果格式无效"))?;

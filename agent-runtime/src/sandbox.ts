@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { retryDelay } from "./network-retry.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { BaseSandbox, type ExecuteResponse, type FileDownloadResponse, type FileUploadResponse } from "deepagents";
 import { tool } from "langchain";
@@ -45,14 +47,32 @@ export class DesktopSandbox extends BaseSandbox {
   private async request(operation: string, args: Record<string, unknown>) {
     const call = activeCall.getStore();
     if (!call) throw new AgentFailure("ai.agent_tool_not_allowed");
-    const reply = await this.control.callSandbox(call.name, call.id, { operation, ...args });
-    if (reply.isError) throw new SandboxError(reply.output);
-    const result: unknown = JSON.parse(reply.output);
-    if (result && typeof result === "object") {
-      if ("receipt" in result) call.receipt = JSON.stringify(result.receipt);
-      if ("partial" in result && result.partial === true) this.partial = true;
+    const request = async () => {
+      const reply = await this.control.callSandbox(call.name, call.id, { operation, ...args });
+      if (reply.isError) throw new SandboxError(reply.output);
+      const result: unknown = JSON.parse(reply.output);
+      if (result && typeof result === "object") {
+        if ("receipt" in result) call.receipt = JSON.stringify(result.receipt);
+        if ("partial" in result && result.partial === true) this.partial = true;
+      }
+      return result;
+    };
+    const deadline = performance.now() + 75_000;
+    let attempt = 0;
+    try {
+      for (;;) {
+        const result = await request();
+        if (!result || typeof result !== "object" || !("retryableProbe" in result) || result.retryableProbe !== true) return result;
+        const delay = retryDelay(attempt + 1, null, deadline - performance.now() - 8000);
+        if (delay === null) return result;
+        await this.control.emit({ type: "reconnecting", attempt: ++attempt });
+        await sleep(delay, undefined, { signal: this.control.abort.signal });
+        await this.control.boundary();
+        if (performance.now() + 8000 >= deadline) return result;
+      }
+    } finally {
+      if (attempt && !this.control.abort.signal.aborted) await this.control.emit({ type: "reconnecting", attempt: 0 });
     }
-    return result;
   }
 
   async execute(command: string): Promise<ExecuteResponse> {

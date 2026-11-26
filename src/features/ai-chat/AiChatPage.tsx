@@ -11,7 +11,6 @@ import {
   Braces,
   Check,
   ChevronDown,
-  Copy,
   Code2,
   FileArchive,
   Globe2,
@@ -24,7 +23,6 @@ import {
   Paperclip,
   Pause,
   Play,
-  RotateCcw,
   ScanEye,
   SendHorizontal,
   Sparkles,
@@ -80,11 +78,8 @@ import {
   ContextOutputUsage,
   ContextTrigger,
   Message,
-  MessageAction,
-  MessageActions,
   MessageContent,
   MessageResponse,
-  MessageToolbar,
   ModelSelector,
   ModelSelectorCapability,
   ModelSelectorContent,
@@ -104,6 +99,7 @@ import { ReplyContextMenu } from "./ReplyContextMenu";
 import { appendReplySelection } from "./message-context-actions";
 import { AgentTodoProgress } from "./AgentTodoProgress";
 import { isVisibleAgentTool } from "./agent-execution-model";
+import { ChatMessageToolbar } from "./ChatMessageToolbar";
 import { AgentExecution } from "./AgentThinking";
 import { ChatStreamSequence } from "./chat-stream-sequence";
 import { useAgentPreferences } from "../../stores/agent-preferences";
@@ -543,6 +539,7 @@ export function AiChatPage() {
   const setSelectedMcpPluginIds = useAgentPreferences((state) => state.setMcpPluginIds);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [activeTasks, setActiveTasks] = useState<Record<string, AiChatTask>>({});
+  const [reconnections, setReconnections] = useState<Record<string, number>>({});
   const [creatingSession, setCreatingSession] = useState(false);
   const [startingConversationId, setStartingConversationId] = useState<string | null>(null);
   // UI timing for the latest 60 generations; never infer regeneration time from message creation.
@@ -711,7 +708,7 @@ export function AiChatPage() {
   const isImageCommand = activeCommand?.generationKind === "imageGeneration";
   const commandQuery = activeCommand || translationMode ? null : composerCommandQuery(input);
   const commandMatches = useMemo(
-    () => matchingComposerCommands(commandQuery ?? "").filter((command) => !agentMode || command.id === "mcp"),
+    () => matchingComposerCommands(commandQuery ?? "").filter((command) => !agentMode || command.id === "mcp" || command.id === "webSearch"),
     [agentMode, commandQuery],
   );
   const extraBodySelectionScope = selected && model ? `${selected.id}:${model.id}` : null;
@@ -923,6 +920,12 @@ export function AiChatPage() {
       delete next[conversationId];
       return next;
     });
+    setReconnections(current => {
+      if (!(conversationId in current)) return current;
+      const next = { ...current };
+      delete next[conversationId];
+      return next;
+    });
     delete activeTasksRef.current[conversationId];
     setStartingConversationId((current) => (current === conversationId ? null : current));
   }, []);
@@ -1100,6 +1103,12 @@ export function AiChatPage() {
             : session,
         ),
       );
+      return;
+    }
+    if (payload.type === "reconnecting") {
+      if (activeTasksRef.current[conversationId]?.taskId === event.taskId) {
+        setReconnections(current => ({ ...current, [conversationId]: payload.attempt }));
+      }
       return;
     }
     if (payload.type === "agentState") {
@@ -1708,11 +1717,10 @@ export function AiChatPage() {
     }
   };
 
-  const copyMessage = async (message: AiChatMessage) => {
-    if (!message.content) return;
+  const copyMessage = async (id: string, text: string) => {
     try {
-      await navigator.clipboard.writeText(message.content);
-      setCopiedMessageId(message.id);
+      await navigator.clipboard.writeText(text);
+      setCopiedMessageId(id);
       if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
       copyResetTimerRef.current = setTimeout(() => {
         setCopiedMessageId(null);
@@ -2096,7 +2104,7 @@ export function AiChatPage() {
     }
     const commandInput = contextCompression
       ? { content: "/压缩", webSearchEnabled: false }
-      : generationKind === "chat" && !agentMode
+      : generationKind === "chat"
         ? webSearchCommandInput(input)
         : { content: input.trim(), webSearchEnabled: false };
     const webSearchEnabled = !contextCompression && generationKind === "chat"
@@ -3030,7 +3038,6 @@ export function AiChatPage() {
                     && (Boolean(message.agentFailureCode) || message.toolCalls.some(isVisibleAgentTool)
                       || generationStartsRef.current.has(message.id)
                       || (agentMode && message.status === "streaming"));
-                  const hasResult = message.content.length > 0 || message.attachments.length > 0;
                   return (
                     <Message from={message.role} id={messageAnchorId(message.id)} key={message.id}>
                       {generatedImage &&
@@ -3060,6 +3067,7 @@ export function AiChatPage() {
                           {showAgentExecution ? (
                             <AgentExecution
                               key={generationStartsRef.current.get(message.id) ?? message.id}
+                              reconnectAttempt={activeTask?.assistantMessageId === message.id ? reconnections[selected.id] : undefined}
                               failureCode={message.agentFailureCode}
                               calls={message.toolCalls}
                               content={message.content}
@@ -3120,55 +3128,15 @@ export function AiChatPage() {
                           </time>
                         </div>
                       )}
-                      {!message.contextCompression && message.status === "completed" && hasResult && (
-                      <MessageToolbar>
-                        <MessageActions>
-                          <MessageAction
-                            disabled={!message.content}
-                            label={copiedMessageId === message.id ? "已复制消息" : "复制消息"}
-                            onClick={() => void copyMessage(message)}
-                            tooltip={copiedMessageId === message.id ? "已复制" : "复制"}
-                          >
-                            {copiedMessageId === message.id ? <Check size={14} /> : <Copy size={14} />}
-                          </MessageAction>
-                          {message.role === "assistant"
-                          && message.id === latestAssistantMessage?.id && (
-                            <MessageAction
-                              disabled={
-                                isGenerating ||
-                                translating ||
-                                (message.generationKind === "imageGeneration"
-                                  ? message.attachments.length === 0
-                                  : !message.content)
-                              }
-                              label={message.generationKind === "translation"
-                                ? "重新翻译消息"
-                                : message.generationKind === "imageGeneration"
-                                  ? "重新生成图片"
-                                  : "重新生成消息"}
-                              onClick={() => void regenerateMessage(message)}
-                              tooltip={message.generationKind === "translation"
-                                ? "重新翻译"
-                                : message.generationKind === "imageGeneration"
-                                  ? "重新生图"
-                                  : "重新生成"}
-                            >
-                              <RotateCcw
-                                className={regeneratingTranslationMessageId === message.id
-                                  ? "is-spinning"
-                                  : undefined}
-                                size={14}
-                              />
-                            </MessageAction>
-                          )}
-                        </MessageActions>
-                        <div className="ai-chat-message__meta">
-                          <time dateTime={message.updatedAt}>
-                            {formatMessageDateTime(message.updatedAt)}
-                          </time>
-                        </div>
-                      </MessageToolbar>
-                      )}
+                      <ChatMessageToolbar
+                        message={message}
+                        latest={message.id === latestAssistantMessage?.id}
+                        busy={isGenerating || translating}
+                        copied={copiedMessageId === message.id}
+                        retranslating={regeneratingTranslationMessageId === message.id}
+                        onCopy={text => void copyMessage(message.id, text)}
+                        onRegenerate={() => void regenerateMessage(message)}
+                      />
                     </Message>
                   );
                 })

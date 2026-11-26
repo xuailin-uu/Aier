@@ -44,6 +44,16 @@ describe("Agent 文本展示顺序", () => {
     expect(done).not.toContain("is-spinning");
     expect(renderToStaticMarkup(<AgentTodoProgress running todos={[]} />)).toBe("");
   });
+  it("重连序号来自任务事件，终态清除 Wi-Fi 提示", () => {
+    const view = (status: "streaming" | "failed", attempt: number) =>
+      renderToStaticMarkup(<AgentExecution calls={[]} content="" status={status} reconnectAttempt={attempt} />);
+    for (const attempt of [1, 5]) {
+      expect(view("streaming", attempt)).toContain(`正在重连（${attempt}/5）`);
+      expect(view("streaming", attempt)).toContain("lucide-wifi");
+      expect(view("streaming", attempt)).not.toContain("正在思考");
+    }
+    expect(view("failed", 5)).not.toContain("正在重连");
+  });
   it("连续输出的文字保持原有顺序且不显示正在思考", () => {
     const html = renderToStaticMarkup(
       <AgentExecution calls={[call]} content="过程说明最新输出" status="streaming" />,

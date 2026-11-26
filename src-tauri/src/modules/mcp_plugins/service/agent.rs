@@ -141,11 +141,28 @@ impl McpPluginService {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) async fn open_agent_session(
         &self,
         ids: &[String],
         blocking_slots: Arc<Semaphore>,
         cancellation: &CancellationToken,
+    ) -> AppResult<AgentMcpSession> {
+        self.open_agent_session_until(
+            ids,
+            blocking_slots,
+            cancellation,
+            tokio::time::Instant::now() + SESSION_STARTUP_TIMEOUT,
+        )
+        .await
+    }
+
+    pub(crate) async fn open_agent_session_until(
+        &self,
+        ids: &[String],
+        blocking_slots: Arc<Semaphore>,
+        cancellation: &CancellationToken,
+        deadline: tokio::time::Instant,
     ) -> AppResult<AgentMcpSession> {
         self.validate_agent_selection(ids).await?;
         // Reserve persistent connections atomically, separately from the two
@@ -167,7 +184,7 @@ impl McpPluginService {
             routes: HashMap::new(),
         };
         let result = async {
-            let startup_deadline = tokio::time::Instant::now() + SESSION_STARTUP_TIMEOUT;
+            let startup_deadline = deadline.min(tokio::time::Instant::now() + SESSION_STARTUP_TIMEOUT);
             for id in ids {
                 let step_deadline = startup_deadline.min(tokio::time::Instant::now() + STARTUP_TIMEOUT);
                 let startup_permit = tokio::select! {

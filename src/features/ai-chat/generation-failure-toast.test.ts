@@ -30,7 +30,9 @@ describe("AI 文本生成失败 Toast", () => {
       .toBe("第 6 次模型调用失败：额度不足（HTTP 429）");
     expect(messageFailureReason("ai.agent_step_limit", null)).toBe("Agent 已达到执行步数上限");
     expect(messageFailureReason("ai.agent_generation_failed", null)).toContain("具体原因未知");
-    expect(messageFailureReason(null, null)).toBe("生成失败");
+    expect(messageFailureReason("ai.network_failed", "Agent 执行失败")).toBe("模型服务连接失败");
+    expect(messageFailureReason("ai.network_failed", "AI 回复生成失败。")).toBe("模型服务连接失败");
+    expect(messageFailureReason(null, null)).toContain("具体原因未记录");
   });
 
   it("按可恢复原因显示不同的警告用语", () => {

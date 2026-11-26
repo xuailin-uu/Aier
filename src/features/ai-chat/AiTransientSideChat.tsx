@@ -564,7 +564,7 @@ export function AiTransientSideChat({
                   <Shimmer as="span" className="ai-chat-thinking">正在思考…</Shimmer>
                 ) : null}
                 {message.status === "failed" && (
-                  <small className="ai-chat-message__status">生成失败</small>
+                  <small className="ai-chat-message__status">本轮回复已中断</small>
                 )}
                 {message.status === "cancelled" && (
                   <small className="ai-chat-message__status ai-chat-message__status--cancelled">
