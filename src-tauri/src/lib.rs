@@ -199,6 +199,10 @@ type CommandMetadataRuntime = tauri::test::MockRuntime;
 
 pub fn specta_builder<R: Runtime>() -> Builder<R> {
     Builder::<R>::new()
+        .constant(
+            "DEFAULT_CHAT_CONTEXT_WINDOW",
+            modules::ai::domain::DEFAULT_CHAT_CONTEXT_WINDOW,
+        )
         .events(collect_events![
             EverythingStatusChanged,
             CloudDocumentsAutoSynced

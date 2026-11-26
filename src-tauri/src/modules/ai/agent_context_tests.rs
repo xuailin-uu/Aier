@@ -11,6 +11,14 @@ pub(super) fn delta(body: &Value) -> Option<Value> {
     let last = messages.last()?;
     let content = last["content"].as_str().unwrap_or("");
     let text = |s: String| json!({"role":"assistant","content":s});
+    if wire.contains("WINDOW_POLICY") {
+        let answer = if wire.contains("END_DATA_JSON") {
+            "<summary>\n任务概览：WINDOW_POLICY\n当前状态：已登记\n重要发现：E4\n下一步：继续\n需要保留的上下文：原证据\n</summary>"
+        } else {
+            "WINDOW_POLICY ok"
+        };
+        return Some(text(answer.into()));
+    }
     let call = |id: &str, name: &str, args: Value| {
         json!({"role":"assistant","tool_calls":[
         {"index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}}]})
@@ -467,4 +475,103 @@ async fn live_agent_long_context() {
             .iter()
             .all(|r| r.2 == "completed" && r.3.is_some() && r.4.is_some())
     );
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "uses the bundled desktop runtime, isolated SQLite and a loopback provider"]
+async fn chat_and_agent_manual_and_automatic_context_match() {
+    for agent in [false, true] {
+        for configured in [None, Some(16_384_u32)] {
+            let (base, captured, server) = bounded_provider(None, 2 * 1024 * 1024).await;
+            let (_root, chat, ai, model, _) = fixture(&base).await;
+            sqlx::query("UPDATE ai_models SET config_json=json_set(config_json,'$.contextWindow',?) WHERE id=?")
+                .bind(configured).bind(&model.id).execute(chat.pool().unwrap()).await.unwrap();
+            let limit = configured.unwrap_or(1_000_000);
+            let mut initial_prompts = Vec::new();
+            for manual in [true, false] {
+                let thread = conversation(&chat, agent, &model.id).await;
+                let old = "旧".repeat((limit / 2) as usize);
+                for (role, body) in [
+                    (AiChatRole::User, "WINDOW_POLICY E4"),
+                    (AiChatRole::Assistant, &old),
+                    (AiChatRole::User, "保留最近原文"),
+                    (AiChatRole::Assistant, "最近的答复"),
+                ] {
+                    chat.insert_message(
+                        &thread.id,
+                        role,
+                        AiChatGenerationKind::Chat,
+                        body,
+                        "completed",
+                    )
+                    .await
+                    .unwrap();
+                }
+                let send = |explicit| {
+                    let mut req = request(
+                        &thread.id,
+                        if explicit {
+                            "/压缩"
+                        } else {
+                            "WINDOW_POLICY 继续"
+                        },
+                    );
+                    req.context_compression = explicit;
+                    chat.start_generation(ai.clone(), None, req, Channel::new(|_| Ok(())))
+                };
+                let start = captured.lock().len();
+                let msg = terminal_message(&chat, &send(manual).await.unwrap()).await;
+                assert_eq!(
+                    msg.status,
+                    AiChatMessageStatus::Completed,
+                    "{:?}",
+                    msg.agent_failure_code
+                );
+                assert_eq!(msg.usage.context_limit, Some(limit));
+                let saved = chat.context_summary(&thread.id).await.unwrap().unwrap();
+                assert_eq!(saved.through_sequence, 1);
+                let prompts: Vec<String> = captured.lock()[start..]
+                    .iter()
+                    .filter_map(|b| b["messages"][0]["content"].as_str())
+                    .filter(|s| s.contains("END_DATA_JSON"))
+                    .map(str::to_owned)
+                    .collect();
+                assert!(!prompts.is_empty());
+                let instructions = SummaryInstructions::load().unwrap();
+                for (i, prompt) in prompts.iter().enumerate() {
+                    assert!(prompt.starts_with(&instructions.common));
+                    assert!(prompt.contains(if i == 0 {
+                        &instructions.initial
+                    } else {
+                        &instructions.incremental
+                    }));
+                    assert!(!prompt.contains("保留最近原文"));
+                }
+                initial_prompts.push(prompts);
+                if manual {
+                    let history = chat.request_history(&thread.id).await.unwrap();
+                    let estimate = history.iter().map(|m| m.token_estimate).sum::<u64>() as u32;
+                    assert_eq!(msg.usage.retained_context_tokens, Some(estimate));
+                    let count = captured.lock().len();
+                    let reuse = terminal_message(&chat, &send(true).await.unwrap()).await;
+                    assert_eq!(reuse.usage.input_tokens, Some(0));
+                    assert_eq!(reuse.usage.retained_context_tokens, Some(estimate));
+                    assert_eq!(count, captured.lock().len());
+                } else {
+                    let last = captured.lock().last().unwrap().to_string();
+                    assert!(last.contains("保留最近原文") && last.contains("最近的答复"));
+                    assert!(!last.contains("旧旧旧"));
+                }
+            }
+            assert!(
+                initial_prompts[0] == initial_prompts[1],
+                "manual and automatic requests differ for agent={agent}, limit={limit}"
+            );
+            chat.shutdown();
+            chat.wait_for_shutdown().await;
+            server.abort();
+            let _ = server.await;
+        }
+    }
 }

@@ -85,6 +85,7 @@ import {
   type ExtraBodySelectionState,
 } from "./extra-body-controls";
 import {
+  chatContextLimit,
   groupModelsByProvider,
   modelCapabilityKinds,
   type ModelCapabilityKind,
@@ -289,7 +290,7 @@ export function AiTransientSideChat({
     (message) => message.role === "assistant" && usedTokens(message.usage) !== null,
   );
   const used = usageMessage ? usedTokens(usageMessage.usage) ?? 0 : 0;
-  const contextLimit = model?.config.contextWindow ?? usageMessage?.usage.contextLimit ?? null;
+  const contextLimit = chatContextLimit(model, usageMessage?.usage.contextLimit);
   const latestMessageKey = messages.at(-1)?.content ?? "";
 
   useEffect(() => {

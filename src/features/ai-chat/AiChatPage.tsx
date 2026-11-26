@@ -166,6 +166,7 @@ import {
   type ExtraBodySelectionState,
 } from "./extra-body-controls";
 import {
+  chatContextLimit,
   groupModelsByProvider,
   modelCapabilityKinds,
   type ModelCapabilityKind,
@@ -451,6 +452,7 @@ function emptyUsage() {
 }
 
 function usedMessageTokens(message: AiChatMessage): number | null {
+  if (message.contextCompression) return message.usage.retainedContextTokens ?? null;
   const { inputTokens, outputTokens } = message.usage;
   if (inputTokens === null && outputTokens === null) return null;
   return (inputTokens ?? 0) + (outputTokens ?? 0);
@@ -1982,7 +1984,8 @@ export function AiChatPage() {
   ) => {
     event?.preventDefault?.();
     if (switchingModeRef.current) return;
-    if (translationMode) {
+    const forcedCompression = override?.forceContextCompression === true;
+    if (translationMode && !forcedCompression) {
       if (!selected) {
         void createSession(null);
         setNotice("正在创建会话，请稍后再次翻译。");
@@ -2054,12 +2057,11 @@ export function AiChatPage() {
       if (!selected) void createSession(null);
       return;
     }
-    const forcedCompression = override?.forceContextCompression === true;
     const generationKind: AiChatGenerationKind = forcedCompression
       ? "chat"
       : activeCommand?.generationKind ?? "chat";
     const contextCompression = forcedCompression || activeCommand?.id === "contextCompression";
-    if (contextCompression && attachments.length > 0) {
+    if (contextCompression && !forcedCompression && attachments.length > 0) {
       setNotice("压缩上下文时不能附带文件，请先移除当前附件。");
       return;
     }
@@ -2071,7 +2073,7 @@ export function AiChatPage() {
       setNotice("请先在模型池中配置一个图像生成模型。");
       return;
     }
-    if (attachmentLimitExceeded) {
+    if (!contextCompression && attachmentLimitExceeded) {
       setNotice(
         generationKind === "imageGeneration"
           ? "图片编辑最多上传 4 张参考图，总容量不能超过 20MB。"
@@ -2088,7 +2090,7 @@ export function AiChatPage() {
       setNotice("图片编辑仅支持 PNG、JPEG、WebP 或 GIF 图片。");
       return;
     }
-    if (hasUnsupportedImage) {
+    if (!contextCompression && hasUnsupportedImage) {
       setNotice("当前模型不支持图片，请更换多模态模型或移除图片附件。");
       return;
     }
@@ -2097,10 +2099,10 @@ export function AiChatPage() {
       : generationKind === "chat" && !agentMode
         ? webSearchCommandInput(input)
         : { content: input.trim(), webSearchEnabled: false };
-    const webSearchEnabled = generationKind === "chat"
+    const webSearchEnabled = !contextCompression && generationKind === "chat"
       && (activeCommand?.id === "webSearch" || commandInput.webSearchEnabled);
     const content = commandInput.content;
-    const remoteAttachments = attachments.flatMap((item) => (item.remote ? [item.remote] : []));
+    const remoteAttachments = contextCompression ? [] : attachments.flatMap((item) => (item.remote ? [item.remote] : []));
     if (webSearchEnabled && !content) {
       setNotice("请在网络搜索命令后补充问题。");
       return;
@@ -2120,9 +2122,9 @@ export function AiChatPage() {
     if (!forcedCompression) {
       setInput("");
       clearDraftAttachments(false);
+      setActiveCommandId(null);
+      setTranslationMode(false);
     }
-    setActiveCommandId(null);
-    setTranslationMode(false);
     setNotice(null);
     keepConversationAtBottomAfterSend(conversationScrollContextRef.current);
     try {
@@ -2252,7 +2254,7 @@ export function AiChatPage() {
       )
     : undefined;
   const usedTokens = usageMessage ? usedMessageTokens(usageMessage) ?? 0 : 0;
-  const contextLimit = model?.config.contextWindow ?? usageMessage?.usage.contextLimit ?? null;
+  const contextLimit = chatContextLimit(model, usageMessage?.usage.contextLimit);
   const latestAssistantMessage = selected
     ? [...selectedMessages].reverse().find((message) => message.role === "assistant") ?? null
     : null;
@@ -2742,8 +2744,8 @@ export function AiChatPage() {
               >
                 <ContextTrigger aria-label="查看当前上下文用量" />
                 <ContextContent align="end">
-                  <ContextContentHeader />
-                  {usageMessage && (
+                  <ContextContentHeader title={usageMessage?.contextCompression ? "压缩后保留的摘要和对话原文的估算用量" : undefined} />
+                  {usageMessage && !usageMessage.contextCompression && (
                     <ContextContentBody>
                       <ContextInputUsage />
                       <ContextOutputUsage />

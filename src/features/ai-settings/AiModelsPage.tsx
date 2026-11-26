@@ -77,6 +77,7 @@ import {
 } from "../../components/ui";
 import {
   commands,
+  DEFAULT_CHAT_CONTEXT_WINDOW,
   type AiApiFormat,
   type AiModel,
   type AiModelCapabilities,
@@ -1469,7 +1470,7 @@ function ContextWindowField({ value, unit, onChange, onUnitChange }: { value: st
           </SelectContent>
         </Select>
       </div>
-      <small>K = 1,000；M = 1,000,000。</small>
+      <small>K = 1,000，M = 1,000,000。留空时，Chat 和 Agent 默认使用 {DEFAULT_CHAT_CONTEXT_WINDOW.toLocaleString("zh-CN")} token。</small>
     </div>
   );
 }

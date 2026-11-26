@@ -1,4 +1,4 @@
-import type { AiModel } from "../../lib/ipc/bindings";
+import { DEFAULT_CHAT_CONTEXT_WINDOW, type AiModel } from "../../lib/ipc/bindings";
 
 type SelectableModelFields = Pick<AiModel, "category" | "providerName">;
 type ModelCapabilities = AiModel["config"]["capabilities"];
@@ -35,4 +35,8 @@ export function groupModelsByProvider<T extends SelectableModelFields>(
     groups.set(model.providerName, values);
   }
   return [...groups.entries()];
+}
+
+export function chatContextLimit(model: { config: Pick<AiModel["config"], "contextWindow"> } | null | undefined, historical?: number | null) {
+  return model ? model.config.contextWindow ?? DEFAULT_CHAT_CONTEXT_WINDOW : historical ?? null;
 }

@@ -525,6 +525,14 @@ pub struct AiModelConfig {
     pub extra_body_parameters: Vec<ExtraBodyParameter>,
 }
 
+pub const DEFAULT_CHAT_CONTEXT_WINDOW: u32 = 1_000_000;
+
+impl AiModelConfig {
+    pub fn effective_chat_context_window(&self) -> u32 {
+        self.context_window.unwrap_or(DEFAULT_CHAT_CONTEXT_WINDOW)
+    }
+}
+
 impl Default for AiModelConfig {
     fn default() -> Self {
         Self {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  chatContextLimit,
   groupModelsByProvider,
   modelCapabilityKinds,
   selectableChatModels,
@@ -15,6 +16,13 @@ const models = [
 ];
 
 describe("聊天模型选择器选项", () => {
+  it("已选择的模型按显式窗口或一百万计算，旧消息的窗口只用于无模型的历史", () => {
+    expect(chatContextLimit({ config: { contextWindow: null } }, 32768)).toBe(1_000_000);
+    expect(chatContextLimit({ config: { contextWindow: 64000 } })).toBe(64000);
+    expect(chatContextLimit(null, 32768)).toBe(32768);
+    expect(chatContextLimit(null)).toBeNull();
+  });
+
   it("只保留文本和多模态模型", () => {
     expect(selectableChatModels(models).map((model) => model.id)).toEqual([
       "text-a",

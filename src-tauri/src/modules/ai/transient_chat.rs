@@ -328,7 +328,8 @@ impl AiTransientChatService {
                 let usage = AiChatUsage {
                     input_tokens: result.usage.input_tokens,
                     output_tokens: result.usage.output_tokens,
-                    context_limit: result.model.config.context_window,
+                    context_limit: Some(result.model.config.effective_chat_context_window()),
+                    retained_context_tokens: None,
                     trimmed_turns,
                 };
                 self.finish_task(&active, AiChatTaskStatus::Completed);

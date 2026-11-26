@@ -75,6 +75,7 @@ pub(super) struct AgentInvocation<'a> {
     pub mcp_plugin_ids: &'a [String],
     pub model_id: &'a str,
     pub messages: &'a [AiChatRequestMessage],
+    pub has_conversation_summary: bool,
     pub selections: &'a [ExtraBodySelection],
     pub cancellation: &'a CancellationToken,
     pub control: tokio::sync::watch::Receiver<bool>,
@@ -191,6 +192,7 @@ pub struct AiStreamUsage {
 
 #[derive(Debug, Clone)]
 pub struct AiStreamResult {
+    pub retained_context_tokens: Option<u32>,
     pub model: AiModel,
     pub text: String,
     pub evidence: Option<AiProviderTestEvidence>,
@@ -906,6 +908,7 @@ impl AiInvocationService {
             mcp_plugin_ids,
             model_id,
             messages,
+            has_conversation_summary,
             selections,
             cancellation,
             control,
@@ -983,7 +986,8 @@ impl AiInvocationService {
             "apiKey": credentials.api_key.as_str(),
             "format": credentials.provider.api_format,
             "parameters": body,
-            "contextLimit": model.config.context_window.unwrap_or(128_000),
+            "contextLimit": model.config.effective_chat_context_window(),
+            "hasConversationSummary": has_conversation_summary,
             "mcpTools": mcp_session.as_ref().map(|session| session.tools()).unwrap_or_default(),
             "messages": messages.iter().map(|message| render_chat_request_message(AiApiFormat::ChatCompletions, message)).collect::<AppResult<Vec<_>>>()?,
         });
@@ -1021,6 +1025,7 @@ impl AiInvocationService {
         }
         let (text, usage) = result?;
         Ok(AiStreamResult {
+            retained_context_tokens: None,
             model,
             text,
             usage,
@@ -1400,6 +1405,7 @@ impl AiInvocationService {
             "AI streaming response completed"
         );
         Ok(AiStreamResult {
+            retained_context_tokens: None,
             model: prepared.model,
             text: output,
             evidence: first_evidence,

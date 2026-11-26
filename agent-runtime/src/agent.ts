@@ -12,7 +12,7 @@ import { AgentFailure, diagnostic, errorCode, EXECUTE_REPLY_MS, RESULT_LIMIT, Ru
 import { DesktopSandbox, SandboxError, filesystemArgs, filesystemTools, readTools } from "./sandbox.js";
 import { chatCompletionAttachments, evidenceTool, registerTools } from "./tools.js";
 
-import { contextMiddleware, summaryInstruction } from "./context.js";
+import { contextMiddleware } from "./context.js";
 
 const basePrompt = [
   "Desktop Agent instructions v1.",
@@ -75,7 +75,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
   const context = contextMiddleware({
     systemText: systemPrompt + (config.format === "responses" ? String(config.parameters.instructions ?? "") : ""),
     limit: config.contextLimit, output, allowed,
-    async summarize(data) {
+    async summarize(data, summaryInstruction) {
       const summaryModel = createModel({ ...config, parameters: { max_tokens: output } }, summaryStream, summaryInstruction).model;
       const started = await beginModelAttempt(summaryStream);
       try {
@@ -287,11 +287,22 @@ export async function run(config: Configuration, control: RunControl, prepared?:
   const options = { signal: control.abort.signal, recursionLimit: Number.POSITIVE_INFINITY, maxConcurrency: 32,
     streamMode: "values" as const, durability: "sync" as const,
     configurable: { thread_id: config.session?.thread } };
-  let lastCutoff = 0;
+  // The host supplies its summary and acknowledgement as the first two history messages.
+  // Seed only fresh graphs; recovery uses the summary saved with that graph's checkpoints.
+  let initialSummary;
+  if (config.hasConversationSummary && !config.session?.resume) {
+    const [memory, acknowledgement] = messages;
+    if (!HumanMessage.isInstance(memory) || !acknowledgement || !AIMessage.isInstance(acknowledgement)) {
+      throw new AgentFailure("ai.agent_invalid_request");
+    }
+    acknowledgement.id = randomUUID();
+    initialSummary = { version: 1 as const, through: 2, lastId: acknowledgement.id, text: memory.text };
+  }
+  let lastCutoff = initialSummary?.through ?? 0;
   let lastTodos: unknown = [];
   let recoveredText = "";
   if (config.session?.resume && !(await saver?.getTuple(options))) throw new AgentFailure("ai.agent_checkpoint_missing");
-  const states = await graph.stream(config.session?.resume ? null : { messages }, options);
+  const states = await graph.stream(config.session?.resume ? null : { messages, ...(initialSummary && { desktopSummary: initialSummary }) }, options);
   for await (const state of states) {
     const summary = state.desktopSummary;
     if (summary && summary.through > lastCutoff) {

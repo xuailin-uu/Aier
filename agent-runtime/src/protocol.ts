@@ -28,6 +28,7 @@ export const configuration = z.strictObject({
   session: z.strictObject({ thread: z.uuid(), task: z.uuid().optional(), resume: z.boolean() }).optional(),
   traceContents: z.boolean().optional(),
   contextLimit: z.int().positive(),
+  hasConversationSummary: z.boolean().optional(),
   messages: z.array(z.object({
     role: z.enum(["user", "assistant", "system"]),
     content: z.union([z.string(), z.array(contentBlock)]),

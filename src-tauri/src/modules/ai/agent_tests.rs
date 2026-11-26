@@ -480,7 +480,14 @@ async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHa
 
 // Hold the final model response after the host has committed the project operation.
 async fn gated_provider(
+    gate: Option<(Arc<Notify>, Arc<Notify>)>,
+) -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    bounded_provider(gate, 128 * 1024).await
+}
+
+async fn bounded_provider(
     mut gate: Option<(Arc<Notify>, Arc<Notify>)>,
+    max_request_bytes: usize,
 ) -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -507,7 +514,7 @@ async fn gated_provider(
                     return;
                 }
                 bytes.extend_from_slice(&buffer[..size]);
-                assert!(bytes.len() < 128 * 1024);
+                assert!(bytes.len() < max_request_bytes);
                 if let Some(header_end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
                     let headers = String::from_utf8_lossy(&bytes[..header_end]);
                     let length: usize = headers

@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { config, provider, runSidecar, sse, toolDef } from "./fixture.mjs";
+
+const reference = readFileSync(new URL("../../docs/ts-agent/Claudecode可迁移至该项目本地编程智能体核心系统提示词.md", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+const sections = [1, 2, 3].map(n => reference.split("### 11." + n + " ")[1].split("```text\n")[1].split("\n```")[0]);
+
+function checkInstructions(instruction, incremental) {
+  assert.ok(instruction.includes(sections[0]));
+  assert.ok(instruction.includes(sections[incremental ? 2 : 1]));
+  assert.ok(!instruction.includes(sections[incremental ? 1 : 2]));
+}
 
 const summary = "<summary>\n任务概览：审查日志\n当前状态：有证据 E4\n重要发现：item_date 为空\n下一步：回答\n需要保留的上下文：E4\n</summary>";
 const latest = "只用单行给出字段和证据编号";
@@ -8,10 +18,25 @@ const history = [{ role: "user", content: "E4 item_date 为空" }, { role: "assi
   { role: "user", content: latest }];
 const format = "chatCompletions";
 
+for (const api of ["responses", "anthropicMessages"]) {
+  test(`${api} sends the supplied summary instructions to the provider`, async t => {
+    const server = await provider(({ body }) => sse(api, { text: body.tools?.length ? "done" : summary }));
+    t.after(() => server.close());
+    const result = await runSidecar(config(server.url, { format: api, contextLimit: 11000, messages: history }));
+    assert.equal(result.text, "done");
+    const summaries = server.requests.filter(({ body }) => !body.tools?.length);
+    assert.equal(summaries.length, 1);
+    const { instructions, system } = summaries[0].body;
+    const instruction = api === "responses" ? instructions : system;
+    checkInstructions(Array.isArray(instruction) ? instruction.map(item => item.text).join("\n") : instruction, false);
+  });
+}
+
 test("T09 preserves the latest request, early evidence and a complete tool batch across compression", async t => {
   const server = await provider(({ body }) => {
     const messages = body.messages;
     if (!body.tools?.length) {
+      checkInstructions(messages[0].content, false);
       assert.match(messages.at(-1).content, /E4/);
       assert.match(messages.at(-1).content, /item_date/);
       return sse(format, { text: summary });
@@ -55,6 +80,7 @@ test("T09 summarizes retired batches within one user turn and never replays thei
   const summaries = [];
   const server = await provider(({ body }) => {
     if (!body.tools?.length) {
+      checkInstructions(body.messages[0].content, summaries.length > 0);
       summaries.push(body.messages.at(-1).content);
       return sse(format, { text: summary });
     }
@@ -85,4 +111,20 @@ test("T09 summarizes retired batches within one user turn and never replays thei
   assert.ok(summaries.length >= 2);
   assert.match(summaries[0], /E4 item_date/);
   assert.ok(summaries.slice(1).every(s => s.includes(summary) && !s.includes("log-1")));
+});
+
+test("a host conversation summary uses the incremental instructions on the first graph compaction", async t => {
+  const server = await provider(({ body }) => {
+    if (body.tools?.length) return sse(format, { text: "done" });
+    checkInstructions(body.messages[0].content, true);
+    const [prior, records] = body.messages.at(-1).content.split("New records:\n");
+    assert.ok(prior.includes("host-summary-marker"));
+    assert.ok(!records.includes("host-summary-marker"));
+    return sse(format, { text: summary });
+  });
+  t.after(() => server.close());
+  const result = await runSidecar(config(server.url, { hasConversationSummary: true, contextLimit: 11000,
+    messages: [{ role: "user", content: "host-summary-marker" }, { role: "assistant", content: "Loaded." }, ...history] }));
+  assert.equal(result.text, "done");
+  assert.ok(server.requests.length >= 2);
 });
