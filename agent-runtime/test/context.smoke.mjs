@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
-import test from "node:test";
 import { readFileSync } from "node:fs";
+import test from "node:test";
 import { config, provider, runSidecar, sse, toolDef } from "./fixture.mjs";
 
-const reference = readFileSync(new URL("../../docs/ts-agent/Claudecode可迁移至该项目本地编程智能体核心系统提示词.md", import.meta.url), "utf8").replaceAll("\r\n", "\n");
-const sections = [1, 2, 3].map(n => reference.split("### 11." + n + " ")[1].split("```text\n")[1].split("\n```")[0]);
+test("the three Chat summary templates match the supplied instructions verbatim", () => {
+  const reference = readFileSync(new URL("../../docs/ts-agent/Claudecode可迁移至该项目本地编程智能体核心系统提示词.md", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const templates = JSON.parse(readFileSync(new URL("../src/summary-prompts.json", import.meta.url), "utf8"));
+  for (const [i, key] of ["common", "initial", "incremental"].entries()) {
+    const section = reference.split("### 11." + (i + 1) + " ")[1];
+    assert.equal(templates[key], section.split("```text\n")[1].split("\n```")[0]);
+  }
+});
 
-function checkInstructions(instruction, incremental) {
-  assert.ok(instruction.includes(sections[0]));
-  assert.ok(instruction.includes(sections[incremental ? 2 : 1]));
-  assert.ok(!instruction.includes(sections[incremental ? 1 : 2]));
+function checkInstructions(instruction) {
+  assert.ok(instruction.startsWith("Summarize the supplied historical data for continuation."));
+  assert.ok(instruction.includes("exact evidence references (source and call)"));
+  assert.ok(instruction.includes("任务概览：, 当前状态：, 重要发现：, 下一步：, 需要保留的上下文：."));
 }
 
 const summary = "<summary>\n任务概览：审查日志\n当前状态：有证据 E4\n重要发现：item_date 为空\n下一步：回答\n需要保留的上下文：E4\n</summary>";
@@ -19,7 +25,7 @@ const history = [{ role: "user", content: "E4 item_date 为空" }, { role: "assi
 const format = "chatCompletions";
 
 for (const api of ["responses", "anthropicMessages"]) {
-  test(`${api} sends the supplied summary instructions to the provider`, async t => {
+  test(`${api} sends the short Agent summary instructions to the provider`, async t => {
     const server = await provider(({ body }) => sse(api, { text: body.tools?.length ? "done" : summary }));
     t.after(() => server.close());
     const result = await runSidecar(config(server.url, { format: api, contextLimit: 11000, messages: history }));
@@ -28,7 +34,7 @@ for (const api of ["responses", "anthropicMessages"]) {
     assert.equal(summaries.length, 1);
     const { instructions, system } = summaries[0].body;
     const instruction = api === "responses" ? instructions : system;
-    checkInstructions(Array.isArray(instruction) ? instruction.map(item => item.text).join("\n") : instruction, false);
+    checkInstructions(Array.isArray(instruction) ? instruction.map(item => item.text).join("\n") : instruction);
   });
 }
 
@@ -36,7 +42,7 @@ test("T09 preserves the latest request, early evidence and a complete tool batch
   const server = await provider(({ body }) => {
     const messages = body.messages;
     if (!body.tools?.length) {
-      checkInstructions(messages[0].content, false);
+      checkInstructions(messages[0].content);
       assert.match(messages.at(-1).content, /E4/);
       assert.match(messages.at(-1).content, /item_date/);
       return sse(format, { text: summary });
@@ -80,7 +86,7 @@ test("T09 summarizes retired batches within one user turn and never replays thei
   const summaries = [];
   const server = await provider(({ body }) => {
     if (!body.tools?.length) {
-      checkInstructions(body.messages[0].content, summaries.length > 0);
+      checkInstructions(body.messages[0].content);
       summaries.push(body.messages.at(-1).content);
       return sse(format, { text: summary });
     }
@@ -113,10 +119,10 @@ test("T09 summarizes retired batches within one user turn and never replays thei
   assert.ok(summaries.slice(1).every(s => s.includes(summary) && !s.includes("log-1")));
 });
 
-test("a host conversation summary uses the incremental instructions on the first graph compaction", async t => {
+test("a host conversation summary is merged on the first graph compaction", async t => {
   const server = await provider(({ body }) => {
     if (body.tools?.length) return sse(format, { text: "done" });
-    checkInstructions(body.messages[0].content, true);
+    checkInstructions(body.messages[0].content);
     const [prior, records] = body.messages.at(-1).content.split("New records:\n");
     assert.ok(prior.includes("host-summary-marker"));
     assert.ok(!records.includes("host-summary-marker"));
@@ -127,4 +133,35 @@ test("a host conversation summary uses the incremental instructions on the first
     messages: [{ role: "user", content: "host-summary-marker" }, { role: "assistant", content: "Loaded." }, ...history] }));
   assert.equal(result.text, "done");
   assert.ok(server.requests.length >= 2);
+});
+
+test("static timezone stays private until the clock tool uses its per-run context", async t => {
+  const timezone = "Pacific/Chatham";
+  const server = await provider(({ body }, n) => {
+    if (n === 1) {
+      assert.ok(!JSON.stringify(body).includes(timezone));
+      return sse(format, { calls: [{ id: "clock", name: "current_datetime", args: {} }] });
+    }
+    assert.equal(JSON.parse(body.messages.at(-1).content).timezone, timezone);
+    return sse(format, { text: "done" });
+  });
+  t.after(() => server.close());
+  const result = await runSidecar(config(server.url, { project: {
+    tempDirectory: process.cwd(), context: "fixture rules", timezone, writable: false,
+  } }));
+  assert.equal(result.text, "done");
+});
+
+
+test("a summary accepts 105 seconds before the first event", { skip: process.env.TOOLBOX_LONG_SUMMARY_TEST !== "1" }, async t => {
+  const server = await provider(async ({ body }) => {
+    if (body.tools?.length) return sse(format, { text: "done" });
+    await new Promise(resolve => setTimeout(resolve, 105000));
+    return sse(format, { text: summary });
+  });
+  t.after(() => server.close());
+  const result = await runSidecar(config(server.url, { contextLimit: 11000, messages: history }), { timeoutMs: 145000 });
+  assert.equal(result.text, "done");
+  assert.equal(server.requests.length, 2);
+  assert.ok(result.timings.terminal >= 105000);
 });

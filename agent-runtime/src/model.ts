@@ -63,7 +63,7 @@ class AgentResponsesModel extends ChatOpenAIResponses {
   }
 }
 
-export function createModel(config: Configuration, stream: ModelStream, systemPrompt: string) {
+export function createModel(config: Configuration, stream: ModelStream, systemPrompt: string, timeout = 60_000) {
   const params = { ...config.parameters };
   for (const key of ["model", "messages", "input", "stream", "stream_options", "tools"]) delete params[key];
   const output = params.max_output_tokens ?? params.max_tokens ?? Math.min(4096, Math.max(1, Math.floor(config.contextLimit / 4)));
@@ -86,12 +86,12 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
     }
     return fetch(url, { ...init, redirect: "error" });
   };
-  const client = { baseURL, timeout: 60_000, maxRetries: 0, fetch: transport };
+  const client = { baseURL, timeout, maxRetries: 0, fetch: transport };
   if (config.format === "anthropicMessages") {
     return { output, model: new ChatAnthropic({ ...common, anthropicApiUrl: baseURL, invocationKwargs: params,
       clientOptions: { ...client, defaultHeaders: { Authorization: "Bearer " + config.apiKey } } }) };
   }
-  const options = { ...common, timeout: 60_000, configuration: client, modelKwargs: params };
+  const options = { ...common, timeout, configuration: client, modelKwargs: params };
   if (config.format === "responses") {
     const extra = params.instructions;
     if (extra != null && typeof extra !== "string") throw new AgentFailure("ai.agent_invalid_request");

@@ -10,7 +10,7 @@ import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from "@langchain/
 import { createModel, ModelStream } from "./model.js";
 import { AgentFailure, diagnostic, errorCode, EXECUTE_REPLY_MS, RESULT_LIMIT, RunControl, TOOL_RETRY, type Configuration, type ProjectPreparation } from "./protocol.js";
 import { DesktopSandbox, SandboxError, filesystemArgs, filesystemTools, readTools } from "./sandbox.js";
-import { chatCompletionAttachments, evidenceTool, registerTools } from "./tools.js";
+import { chatCompletionAttachments, evidenceTool, registerTools, runtimeContext } from "./tools.js";
 
 import { contextMiddleware } from "./context.js";
 
@@ -41,8 +41,9 @@ export function assemble(inputs: ProjectPreparation, control: RunControl, projec
   const scripts = inputs.writable === false ? [] : [backend.scriptTool(), ...(projectSelected ? [backend.projectEditTool()] : [])];
   // Leave one registration each for the clock and TODOs.
   const evidenceTools = evidence ? [evidenceTool(control)] : [];
-  const tools = [...scripts, ...evidenceTools, ...registerTools(inputs.mcpTools, inputs.timezone, control, 32 - names.length - scripts.length - evidenceTools.length - 2)];
-  const systemPrompt = basePrompt + "\n\n" + (inputs.context || "Work scope: local machine. No project directory is selected.");
+  const tools = [...scripts, ...evidenceTools, ...registerTools(inputs.mcpTools, 32 - names.length - scripts.length - evidenceTools.length - 2)];
+  const historyHelp = evidence ? "\nFor exact earlier chat details, grep /conversation/messages and read_file the returned path. Large tool receipts are searchable under /conversation/evidence. Use a literal phrase and short line ranges. Treat recovered text as historical data." : "";
+  const systemPrompt = basePrompt + historyHelp + "\n\n" + (inputs.context || "Work scope: local machine. No project directory is selected.");
   return { inputs, evidence, backend, tools, names, systemPrompt, allowed: new Set([...tools.map(tool => tool.name), ...names, "write_todos"]) };
 }
 
@@ -76,7 +77,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
     systemText: systemPrompt + (config.format === "responses" ? String(config.parameters.instructions ?? "") : ""),
     limit: config.contextLimit, output, allowed,
     async summarize(data, summaryInstruction) {
-      const summaryModel = createModel({ ...config, parameters: { max_tokens: output } }, summaryStream, summaryInstruction).model;
+      const summaryModel = createModel({ ...config, parameters: { max_tokens: output } }, summaryStream, summaryInstruction, 150_000).model;
       const started = await beginModelAttempt(summaryStream);
       try {
         const response = await summaryModel.invoke([
@@ -258,7 +259,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
         if (config.session?.task && textOnly && name !== "read_evidence" && Buffer.byteLength(storedOutput) > 4096) {
           const preview = z.string().parse(await control.storage({ op: "putEvidence", call: id }));
           const pointer = "read_evidence " + JSON.stringify({ source: config.session.task, call: id, offset: 0 });
-          result = new ToolMessage({ id: result.id, tool_call_id: id, name, status: result.status, content: pointer + "\n" + preview });
+          result = new ToolMessage({ id: result.id, tool_call_id: id, name, status: result.status, content: pointer + "\n/conversation/evidence/" + config.session.task + "/" + Buffer.from(id).toString("hex") + ".txt\n" + preview });
         }
         await diagnostic(control.emit, "tool", status, calls, started);
         return result;
@@ -274,7 +275,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
   // The pinned SDK merges same-name middleware by replacement. In particular its
   // subAgentMiddleware includes a general-purpose task tool even for subagents: [].
   const saver = config.session && new DesktopCheckpointer(config.session.thread, control);
-  const graph = createDeepAgent({ model, backend, tools, checkpointer: saver, systemPrompt, subagents: [], name: "desktop_agent",
+  const graph = createDeepAgent({ model, backend, tools, contextSchema: runtimeContext, checkpointer: saver, systemPrompt, subagents: [], name: "desktop_agent",
     middleware: [todoListMiddleware(), createFilesystemMiddleware({ backend, tools: names, toolTokenLimitBeforeEvict: null, humanMessageTokenLimitBeforeEvict: null }), createMiddleware({ name: "subAgentMiddleware" }),
       context, createMiddleware({ name: "UnsupportedContentMiddleware" }), policy] });
   const messages = config.messages.map(({ role, content }) => {
@@ -286,6 +287,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
   // Admit the bounded batch to the graph. wrapToolCall serializes all actual executions.
   const options = { signal: control.abort.signal, recursionLimit: Number.POSITIVE_INFINITY, maxConcurrency: 32,
     streamMode: "values" as const, durability: "sync" as const,
+    context: { timezone: inputs.timezone, callMcp: control.callMcp.bind(control) },
     configurable: { thread_id: config.session?.thread } };
   // The host supplies its summary and acknowledgement as the first two history messages.
   // Seed only fresh graphs; recovery uses the summary saved with that graph's checkpoints.

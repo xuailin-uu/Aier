@@ -1,0 +1,235 @@
+{
+  "specifiedTools": {
+    "model": "gpt-6.2-sol",
+    "phase": [
+      "capture",
+      "summary",
+      "recall"
+    ],
+    "summaryExcludedBothTags": true,
+    "firstRecallRequestExcludedBothTags": true,
+    "fieldsCorrect": 2,
+    "stages": [
+      {
+        "task": "51179647-72ef-477e-8697-6b59f864f3e0",
+        "ms": 6505,
+        "status": "success",
+        "input": 7260,
+        "output": 37,
+        "hostedUsd": 0.01489,
+        "steps": [
+          {
+            "id": "1f43d0cf-03d6-45a6-bfee-0d14b90013a1",
+            "name": "llm",
+            "input": 3432,
+            "output": 31,
+            "usd": 0.007174
+          },
+          {
+            "id": "e72ce81a-3924-8d70-9e7e-0e6d741e161d",
+            "name": "read_file",
+            "input": null,
+            "output": null,
+            "usd": null
+          },
+          {
+            "id": "53cac484-3b3e-491d-8f13-624751ca98e9",
+            "name": "llm",
+            "input": 3828,
+            "output": 6,
+            "usd": 0.007716
+          }
+        ]
+      },
+      {
+        "task": "dcc1e422-bfc7-4f68-854d-ba822e5a6baf",
+        "ms": 11236,
+        "status": "success",
+        "input": 3750,
+        "output": 454,
+        "hostedUsd": 0.01204,
+        "steps": [
+          {
+            "id": "6bfa9f55-4d5c-4609-a907-9a3c4c812e0c",
+            "name": "context_summary",
+            "input": 3750,
+            "output": 454,
+            "usd": 0.01204
+          }
+        ]
+      },
+      {
+        "task": "94a1e5f2-4ff1-4ab4-a938-df2449bd3a5f",
+        "ms": 14743,
+        "status": "success",
+        "input": 17453,
+        "output": 302,
+        "hostedUsd": 0.037926,
+        "steps": [
+          {
+            "id": "290d8804-71e5-4e8e-9de0-daecccb86eb5",
+            "name": "llm",
+            "input": 3972,
+            "output": 81,
+            "usd": 0.008754
+          },
+          {
+            "id": "6aadc1b4-2bd7-8572-bdab-14349cb7704a",
+            "name": "grep",
+            "input": null,
+            "output": null,
+            "usd": null
+          },
+          {
+            "id": "77b24abf-ca69-8a23-a918-f94d55880447",
+            "name": "grep",
+            "input": null,
+            "output": null,
+            "usd": null
+          },
+          {
+            "id": "95e2ea12-ad52-4821-bff9-db7eb8797628",
+            "name": "llm",
+            "input": 4137,
+            "output": 83,
+            "usd": 0.009104
+          },
+          {
+            "id": "a2eb6c7b-15d0-85bd-a8fb-0de6d8712bf7",
+            "name": "read_file",
+            "input": null,
+            "output": null,
+            "usd": null
+          },
+          {
+            "id": "1e5737ea-5c04-80dc-878e-440f2de9b1e5",
+            "name": "grep",
+            "input": null,
+            "output": null,
+            "usd": null
+          },
+          {
+            "id": "9305f8dc-e54b-4fa1-91c9-60bfbdd4363b",
+            "name": "llm",
+            "input": 4598,
+            "output": 84,
+            "usd": 0.010036
+          },
+          {
+            "id": "e4fe7f90-3eef-8ba6-84be-45b1b03920e7",
+            "name": "read_file",
+            "input": null,
+            "output": null,
+            "usd": null
+          },
+          {
+            "id": "85a68015-2033-4aba-9a81-0ba5e45c4ff8",
+            "name": "llm",
+            "input": 4746,
+            "output": 54,
+            "usd": 0.010032
+          }
+        ]
+      }
+    ]
+  },
+  "unspecifiedTools": {
+    "model": "gpt-6.2-sol",
+    "phase": [
+      "capture",
+      "summary",
+      "recall"
+    ],
+    "summaryExcludedBothTags": true,
+    "firstRecallRequestExcludedBothTags": true,
+    "fieldsCorrect": 2,
+    "stages": [
+      {
+        "task": "0ab2f4aa-b1aa-46b6-969d-18e289ad16dc",
+        "ms": 6208,
+        "status": "success",
+        "input": 7263,
+        "output": 38,
+        "hostedUsd": 0.014906,
+        "steps": [
+          {
+            "id": "b1fa52e6-a120-4ef3-95d8-cff87ca7f3f3",
+            "name": "llm",
+            "input": 3432,
+            "output": 31,
+            "usd": 0.007174
+          },
+          {
+            "id": "9e51eca6-89b9-85ee-a266-a1c585248d62",
+            "name": "read_file",
+            "input": null,
+            "output": null,
+            "usd": null
+          },
+          {
+            "id": "acdfda83-5ef3-4d1f-9d73-78951f13ff37",
+            "name": "llm",
+            "input": 3831,
+            "output": 7,
+            "usd": 0.007732
+          }
+        ]
+      },
+      {
+        "task": "52fabc05-8f4e-467f-816a-7362eceaf33a",
+        "ms": 11992,
+        "status": "success",
+        "input": 3732,
+        "output": 481,
+        "hostedUsd": 0.012274,
+        "steps": [
+          {
+            "id": "f52a07ee-12a7-4a54-ad22-549e516b8cfa",
+            "name": "context_summary",
+            "input": 3732,
+            "output": 481,
+            "usd": 0.012274
+          }
+        ]
+      },
+      {
+        "task": "4fd8b9da-f095-43a2-a5ef-020d49e6bda0",
+        "ms": 7281,
+        "status": "success",
+        "input": 8242,
+        "output": 143,
+        "hostedUsd": 0.0135364,
+        "steps": [
+          {
+            "id": "d4f23108-bbdf-44b8-9a78-ec5e025377ce",
+            "name": "llm",
+            "input": 3996,
+            "output": 87,
+            "usd": 0.0044844
+          },
+          {
+            "id": "f2c346d7-4c6f-8f2e-bcac-d1429d5f3e18",
+            "name": "grep",
+            "input": null,
+            "output": null,
+            "usd": null
+          },
+          {
+            "id": "20cfe361-4bd6-8622-aedc-aeb73654bf53",
+            "name": "grep",
+            "input": null,
+            "output": null,
+            "usd": null
+          },
+          {
+            "id": "769a0f5f-d0ca-48c3-bb93-9bc535a54517",
+            "name": "llm",
+            "input": 4246,
+            "output": 56,
+            "usd": 0.009052
+          }
+        ]
+      }
+    ]
+  }
+}

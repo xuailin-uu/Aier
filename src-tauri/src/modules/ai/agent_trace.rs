@@ -192,12 +192,12 @@ pub(super) fn redact_credentials(value: &mut Value, encoded_depth: u8) -> bool {
             if encoded_depth < 3
                 && text.trim_start().starts_with(['{', '['])
                 && let Ok(mut embedded) = serde_json::from_str::<Value>(text)
+                && redact_credentials(&mut embedded, encoded_depth + 1)
             {
-                if redact_credentials(&mut embedded, encoded_depth + 1) {
-                    *text = embedded.to_string();
-                    return true;
-                }
-            } else if let Some(cleaned) = redact_assignments(text) {
+                *text = embedded.to_string();
+                return true;
+            }
+            if let Some(cleaned) = redact_assignments(text) {
                 *text = cleaned;
                 return true;
             }

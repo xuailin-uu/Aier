@@ -36,7 +36,7 @@ export async function provider(respond) {
     async close() { const closed = once(server, "close"); server.close(); server.closeAllConnections(); await closed; } };
 }
 
-export async function runSidecar(payload, { command = bundled, cwd, frame, initial = [], expectCrash = false, writeInitial, onSpawn, environment = process.env } = {}) {
+export async function runSidecar(payload, { command = bundled, cwd, frame, initial = [], expectCrash = false, writeInitial, onSpawn, timeoutMs = 25000, environment = process.env } = {}) {
   const start = performance.now();
   const child = spawn(command[0], command.slice(1), { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     env: { ...environment, NODE_OPTIONS: "", NODE_PATH: "", NODE_DISABLE_COMPILE_CACHE: "1", UV_THREADPOOL_SIZE: "2",
@@ -47,7 +47,7 @@ export async function runSidecar(payload, { command = bundled, cwd, frame, initi
   child.stdin.on("error", () => {});
   const closed = once(child, "close");
   const write = value => child.stdin.write(JSON.stringify(value) + "\n");
-  const timeout = setTimeout(() => child.kill(), 25000);
+  const timeout = setTimeout(() => child.kill(), timeoutMs);
   const cancel = () => child.stdin.end();
   const lines = createInterface({ input: child.stdout });
   try {

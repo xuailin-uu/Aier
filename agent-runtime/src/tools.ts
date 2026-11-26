@@ -25,10 +25,16 @@ export function currentDatetime(timezone = "Asia/Shanghai", now = new Date()) {
   }
 }
 
-export function registerTools(definitions: Configuration["mcpTools"], timezoneDefault: string | null, control: RunControl, remoteSlots: number) {
-  const clock = tool(({ timezone }) => JSON.stringify(currentDatetime(timezone)), {
+// Only the host-bound capability crosses into the tool runtime. MCP credentials stay in Rust.
+export const runtimeContext = z.object({
+  timezone: z.string().nullable(),
+  callMcp: z.custom<RunControl["callMcp"]>(value => typeof value === "function"),
+});
+
+export function registerTools(definitions: Configuration["mcpTools"], remoteSlots: number) {
+  const clock = tool(({ timezone }, runtime) => JSON.stringify(currentDatetime(timezone ?? runtimeContext.parse(runtime.context).timezone ?? "Asia/Shanghai")), {
     name: "current_datetime", description: "Query the current date and time in an IANA timezone. Use for current time/date questions.",
-    schema: z.strictObject({ timezone: z.string().max(64).default(timezoneDefault ?? "Asia/Shanghai") }),
+    schema: z.strictObject({ timezone: z.string().max(64).optional() }),
   });
   const names = new Set<string>([clock.name]);
   const sorted = [...definitions].sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
@@ -37,7 +43,7 @@ export function registerTools(definitions: Configuration["mcpTools"], timezoneDe
     names.add(def.name);
     return tool(async (args, context) => {
       if (!args || typeof args !== "object" || Array.isArray(args)) throw new AgentFailure("ai.agent_tool_arguments_invalid");
-      const result = await control.callMcp(def.name, Object.fromEntries(Object.entries(args)), context.toolCall?.id ?? "");
+      const result = await runtimeContext.parse(context.context).callMcp(def.name, Object.fromEntries(Object.entries(args)), context.toolCall?.id ?? "");
       let content = result.output;
       if (result.isError && content.startsWith("mcp_plugin.tool_result_too_large:")) content += "\n" + TOOL_RETRY;
       return new ToolMessage({ tool_call_id: context.toolCall?.id ?? "", name: def.name,
@@ -55,7 +61,7 @@ export function registerTools(definitions: Configuration["mcpTools"], timezoneDe
   const dispatch = tool(async (args, context) => {
     const { request: parsed } = z.strictObject({ request: z.strictObject({ target: z.string(), input: z.record(z.string(), z.unknown()) }) }).parse(args);
     if (!overflow.some(def => def.name === parsed.target)) throw new AgentFailure("ai.agent_tool_not_allowed");
-    const result = await control.callMcp(parsed.target, parsed.input, context.toolCall?.id ?? "");
+    const result = await runtimeContext.parse(context.context).callMcp(parsed.target, parsed.input, context.toolCall?.id ?? "");
     const advice = result.isError && result.output.startsWith("mcp_plugin.tool_result_too_large:") ? "\n" + TOOL_RETRY : "";
     return new ToolMessage({ tool_call_id: context.toolCall?.id ?? "", name: "selected_mcp",
       content: result.output + advice, status: result.isError ? "error" : "success" });

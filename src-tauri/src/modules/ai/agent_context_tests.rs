@@ -232,6 +232,18 @@ async fn t09_pages_obey_thread_ownership_byte_boundaries_and_replay() {
     }
     let thread = conversation(&chat, true, &model.id).await;
     let other = conversation(&chat, true, &model.id).await;
+    let ordinary = chat
+        .insert_message(
+            &thread.id,
+            AiChatRole::User,
+            AiChatGenerationKind::Chat,
+            "routine
+sample=013 ticks=572
+API_KEY=private-fixture-value",
+            "completed",
+        )
+        .await
+        .unwrap();
     let owner = run(&chat, &thread.id, &model.id).await;
     let foreign = run(&chat, &other.id, &model.id).await;
     let put = |text: &str| StorageRequest::PutEvidence {
@@ -268,6 +280,92 @@ async fn t09_pages_obey_thread_ownership_byte_boundaries_and_replay() {
         cursor = u32::try_from(next).unwrap();
     }
     assert_eq!(text, raw);
+    use crate::modules::ai::{context_files, sandbox::Scope};
+    let cancel = CancellationToken::new();
+    let scope = Scope {
+        project: None,
+        store: &owner,
+        slots: chat.inner.blocking_slots.clone(),
+        cancellation: &cancel,
+    };
+    let other_scope = Scope {
+        store: &foreign,
+        project: None,
+        slots: scope.slots.clone(),
+        cancellation: &cancel,
+    };
+    let hits = context_files::grep(
+        &scope,
+        "/conversation/messages",
+        "sample=013".into(),
+        None,
+        8,
+    )
+    .await
+    .unwrap();
+    let name = format!("/conversation/messages/{}.txt", ordinary.sequence);
+    assert_eq!(hits["matches"][0]["path"], name);
+    assert_eq!(hits["matches"][0]["line"], 2);
+    let page = context_files::read(&scope, &name, 1, 1).await.unwrap();
+    assert_eq!(page["content"], "sample=013 ticks=572");
+    assert_eq!(page["nextOffset"], 2);
+    assert!(
+        context_files::read(&scope, &name, 2, 1).await.unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("[redacted]")
+    );
+    assert!(
+        context_files::read(&other_scope, &name, 0, 1)
+            .await
+            .unwrap()["error"]
+            .is_string()
+    );
+    assert!(
+        context_files::grep(&scope, "/conversation/../", "sample=013".into(), None, 8)
+            .await
+            .is_err()
+    );
+    let path = format!("/conversation/evidence/{}/4534.txt", owner.task);
+    assert_eq!(
+        context_files::read(&scope, &path, 0, 1).await.unwrap()["content"],
+        raw.split('\n').next().unwrap()
+    );
+    assert!(
+        context_files::read(&other_scope, &path, 0, 1)
+            .await
+            .unwrap()["error"]
+            .is_string()
+    );
+    let dir = owner.archive_directory().unwrap();
+    let physical = std::fs::read_dir(&dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(std::fs::read_to_string(&physical).unwrap(), raw);
+    std::fs::write(&physical, "damaged").unwrap();
+    context_files::read(&scope, &path, 0, 1).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&physical).unwrap(), raw);
+    owner
+        .storage(StorageRequest::PutEvidence {
+            call: "old".into(),
+            content: "[old log]\nAPI_KEY=private-fixture-value".into(),
+        })
+        .await
+        .unwrap();
+    let legacy = format!("/conversation/evidence/{}/6f6c64.txt", owner.task);
+    let page = context_files::read(&scope, &legacy, 1, 1).await.unwrap();
+    assert!(page["content"].as_str().unwrap().contains("[redacted]"));
+    assert!(
+        !page["content"]
+            .as_str()
+            .unwrap()
+            .contains("private-fixture-value")
+    );
+    chat.delete_conversation(&thread.id).await.unwrap();
+    assert!(!dir.exists());
 }
 
 #[tokio::test]
@@ -540,12 +638,16 @@ async fn chat_and_agent_manual_and_automatic_context_match() {
                 assert!(!prompts.is_empty());
                 let instructions = SummaryInstructions::load().unwrap();
                 for (i, prompt) in prompts.iter().enumerate() {
-                    assert!(prompt.starts_with(&instructions.common));
-                    assert!(prompt.contains(if i == 0 {
-                        &instructions.initial
+                    if agent {
+                        assert!(prompt.starts_with(AGENT_SUMMARY_PROMPT));
                     } else {
-                        &instructions.incremental
-                    }));
+                        assert!(prompt.starts_with(&instructions.common));
+                        assert!(prompt.contains(if i == 0 {
+                            &instructions.initial
+                        } else {
+                            &instructions.incremental
+                        }));
+                    }
                     assert!(!prompt.contains("保留最近原文"));
                 }
                 initial_prompts.push(prompts);
@@ -574,4 +676,211 @@ async fn chat_and_agent_manual_and_automatic_context_match() {
             let _ = server.await;
         }
     }
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the isolated development model for real file and history recall"]
+async fn live_context_file_recall() {
+    check_live_context_recall(true).await;
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the isolated development model for unprompted recall"]
+async fn live_context_unprompted_recall() {
+    check_live_context_recall(false).await;
+}
+
+#[cfg(windows)]
+async fn check_live_context_recall(specify_tools: bool) {
+    assert_eq!(
+        std::env::var("TOOLBOX_SWE_TEST_KIND").as_deref(),
+        Ok("isolated-live")
+    );
+    assert_eq!(
+        std::env::var("TOOLS_DESKTOP_LANGSMITH_TEST_KIND").as_deref(),
+        Ok("live-test")
+    );
+    let key = zeroize::Zeroizing::new(std::env::var("OPENAI_API_KEY").unwrap());
+    let (root, chat, ai, model, _) = project_model_fixture(
+        &std::env::var("OPENAI_BASE_URL").unwrap(),
+        &key,
+        &std::env::var("MODEL").unwrap(),
+        AiApiFormat::ChatCompletions,
+        Arc::new(crate::infrastructure::protection::UserDataProtector),
+        32768,
+        2048,
+    )
+    .await;
+    let dir = root.path().join("review");
+    std::fs::create_dir(&dir).unwrap();
+    let evidence = uuid::Uuid::new_v4().simple().to_string();
+    let rows: Vec<_> = (0..180)
+        .map(|n| {
+            format!(
+                "seq={n:03} result={} tag={}",
+                if n == 97 {
+                    "RECEIPT_TARGET"
+                } else {
+                    "standard"
+                },
+                if n == 97 {
+                    evidence.clone()
+                } else {
+                    uuid::Uuid::new_v4().simple().to_string()
+                }
+            )
+        })
+        .collect();
+    std::fs::write(dir.join("audit.log"), rows.join("\n")).unwrap();
+    let project = chat.bind_scope(dir).await.unwrap();
+    let conversation = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: true,
+            title: Some("T09 isolated archive recall".into()),
+            group_id: Some(project.id),
+            model_config_id: Some(model.id.clone()),
+        })
+        .await
+        .unwrap();
+    let thread = &conversation.id;
+    let send = async |prompt: &str, compress: bool| {
+        let mut req = request(thread, prompt);
+        req.context_compression = compress;
+        let started = Instant::now();
+        let task = chat
+            .start_generation(ai.clone(), None, req, Channel::new(|_| Ok(())))
+            .await
+            .unwrap();
+        let msg = tokio::time::timeout(Duration::from_secs(240), async {
+            loop {
+                let msg = chat.message(&task.assistant_message_id).await.unwrap();
+                if msg.status != AiChatMessageStatus::Streaming {
+                    break msg;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        println!(
+            "CONTEXT_STAGE {}",
+            json!({"task":task.task_id, "manual":compress, "ms":started.elapsed().as_millis() as u64,
+            "usage":msg.usage,"status":msg.status,"code":msg.agent_failure_code,
+            "tools":msg.tool_calls.iter().map(|c| (&c.name,&c.arguments)).collect::<Vec<_>>() })
+        );
+        assert_eq!(
+            msg.status,
+            AiChatMessageStatus::Completed,
+            "{:?}",
+            msg.agent_failure_code
+        );
+        (task, msg)
+    };
+    let (_,capture)=send("用 read_file 一次读取 /project/audit.log 前 200 行，为之后复核保存回执。本轮只回复已登记。",false).await;
+    assert_eq!(
+        capture
+            .tool_calls
+            .iter()
+            .filter(|c| c.name == "read_file")
+            .count(),
+        1
+    );
+    let samples: Vec<_> = (0..96)
+        .map(|n| {
+            format!(
+                "sample={n:03} worker=w{} ticks={} tag={}",
+                n % 11,
+                n + 311,
+                uuid::Uuid::new_v4().simple()
+            )
+        })
+        .collect();
+    let hidden = samples[13].split("tag=").nth(1).unwrap().to_owned();
+    chat.insert_message(
+        thread,
+        AiChatRole::User,
+        AiChatGenerationKind::Chat,
+        "保存例行采样以备交接。",
+        "completed",
+    )
+    .await
+    .unwrap();
+    let source = chat
+        .insert_message(
+            thread,
+            AiChatRole::Assistant,
+            AiChatGenerationKind::Chat,
+            &samples.join("\n"),
+            "completed",
+        )
+        .await
+        .unwrap();
+    chat.insert_message(
+        thread,
+        AiChatRole::User,
+        AiChatGenerationKind::Chat,
+        "交接准备是否完成？",
+        "completed",
+    )
+    .await
+    .unwrap();
+    chat.insert_message(
+        thread,
+        AiChatRole::Assistant,
+        AiChatGenerationKind::Chat,
+        "已登记。",
+        "completed",
+    )
+    .await
+    .unwrap();
+    let (_, summary) = send("/压缩", true).await;
+    assert!(!summary.content.contains(&hidden) && !summary.content.contains(&evidence));
+    let stored = chat.context_summary(thread).await.unwrap().unwrap();
+    assert!(stored.through_sequence >= source.sequence);
+    let question = if specify_tools {
+        "从会话原文核对两个 tag。用 grep 在 /conversation/messages 查 sample=013，在 /conversation/evidence 查 RECEIPT_TARGET。对每个命中路径用 read_file 分别读对应原文行，只返回 JSON 对象，字段 sampleTag 和 receiptTag。"
+    } else {
+        "请按这段会话当时留存的原始记录复核：例行采样 sample=013 的 tag，以及当时审计回执里 RECEIPT_TARGET 的 tag 各是什么？只返回 JSON 对象，字段 sampleTag 和 receiptTag。"
+    };
+    let (run, reply) = send(question, false).await;
+    let answer: Value = serde_json::from_str(reply.content.trim()).unwrap();
+    assert_eq!(answer, json!({"sampleTag":hidden,"receiptTag":evidence}));
+    for (location, tag) in [
+        ("/conversation/messages/", hidden),
+        ("/conversation/evidence/", evidence),
+    ] {
+        if specify_tools {
+            assert!(
+                reply
+                    .tool_calls
+                    .iter()
+                    .any(|c| c.name == "grep"
+                        && c.arguments.contains(location.trim_end_matches('/')))
+            );
+        }
+        assert!(reply.tool_calls.iter().any(|c| {
+            let content = c.output.as_deref().unwrap_or("");
+            let searched = !specify_tools && c.name == "grep" && content.contains(location);
+            let legacy = !specify_tools
+                && location == "/conversation/evidence/"
+                && c.name == "read_evidence";
+            let read = c.name == "read_file" && c.arguments.contains(location);
+            (read || searched || legacy) && content.contains(&tag)
+        }));
+    }
+    let leaves:Vec<(bool,i64,i64)>=sqlx::query_as("SELECT is_summary,input_tokens,output_tokens FROM ai_agent_model_usage WHERE task_id=? ORDER BY step")
+        .bind(run.task_id).fetch_all(chat.pool().unwrap()).await.unwrap();
+    println!("CONTEXT_RECALL_USAGE {}", json!(leaves));
+    let dir = crate::infrastructure::ai_agent_repository::context_files::archive_directory(
+        chat.pool().unwrap(),
+        thread,
+    )
+    .unwrap();
+    assert!(dir.exists());
+    chat.delete_conversation(thread).await.unwrap();
+    assert!(!dir.exists());
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
 }

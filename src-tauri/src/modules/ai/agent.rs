@@ -571,7 +571,8 @@ where
         let mut next_trace_part = 0_u32;
         let mut failed_step: Option<AppErrorDto> = None;
         let mut mcp_request_ids = std::collections::HashSet::new();
-        let mut idle = tokio::time::Instant::now() + Duration::from_secs(90);
+        let mut idle_window = Duration::from_secs(90);
+        let mut idle = tokio::time::Instant::now() + idle_window;
         let mut line = Vec::new();
         loop {
             // take() bounds allocation even if a broken runtime never sends a newline.
@@ -585,12 +586,12 @@ where
                     let paused = *control.borrow_and_update();
                     input.write_all(if paused { b"{\"paused\":true}\n" } else { b"{\"paused\":false}\n" }).await
                         .app_error("ai.agent_runtime_failed", "无法控制 Agent")?;
-                    idle = tokio::time::Instant::now() + Duration::from_secs(90);
+                    idle = tokio::time::Instant::now() + idle_window;
                     continue;
                 }
                 _ = tokio::time::sleep_until(idle), if !*control.borrow() => {
                     tracing::warn!(target: "ai_agent::diagnostics", timeout_kind = "protocol_idle",
-                        limit_seconds = 90, "Agent timed out");
+                        limit_seconds = idle_window.as_secs(), "Agent timed out");
                     return Err(AppErrorDto::new("ai.agent_timeout", "Agent 响应超时"));
                 }
                 result = bounded.read_until(b'\n', &mut line) => result.app_error("ai.agent_runtime_failed", "Agent 流读取失败")?,
@@ -609,7 +610,7 @@ where
                     "Agent 响应未完整结束",
                 ));
             }
-            idle = tokio::time::Instant::now() + Duration::from_secs(90);
+            idle = tokio::time::Instant::now() + idle_window;
             let event: AgentEvent = serde_json::from_slice(&line)
                 .app_error("ai.agent_protocol_error", "Agent 流格式无效")?;
             line.clear();
@@ -657,6 +658,7 @@ where
                     let store = journal.ok_or_else(|| {
                         AppErrorDto::new("ai.agent_protocol_error", "本轮无检查点存储")
                     })?;
+                    let mut archive = None;
                     let request = match request {
                         StorageRequest::PutEvidence { call, .. } => {
                             let unavailable = || {
@@ -700,6 +702,7 @@ where
                                     }
                                 })
                                 .await?;
+                            archive = Some((call.clone(), content.clone()));
                             StorageRequest::PutEvidence { call, content }
                         }
                         StorageRequest::ReadEvidence { .. }
@@ -715,6 +718,13 @@ where
                         other => other,
                     };
                     let committed = store.storage(request).await?;
+                    if let Some((call, content)) = archive {
+                        let dir = store.archive_directory()?;
+                        let task = store.task.clone();
+                        super::projects::blocking(blocking_slots.clone(), move || {
+                            crate::infrastructure::ai_agent_repository::context_files::evidence_file(&dir,&task,&call,content).map(drop)
+                        }).await?;
+                    }
                     if let Some(todos) = committed.todos {
                         on_event(AgentEvent::TodoSnapshot {
                             todos: serde_json::json!(todos),
@@ -791,6 +801,15 @@ where
                         "Agent runtime step");
                     let summary = matches!(stage, DiagnosticStage::Model)
                         && tool_name.as_deref() == Some("context_summary");
+                    if summary {
+                        idle_window =
+                            Duration::from_secs(if matches!(outcome, DiagnosticOutcome::Started) {
+                                165
+                            } else {
+                                90
+                            });
+                        idle = tokio::time::Instant::now() + idle_window;
+                    }
                     if let Some(store) = journal
                         && matches!(stage, DiagnosticStage::Model)
                         && !matches!(outcome, DiagnosticOutcome::Started)

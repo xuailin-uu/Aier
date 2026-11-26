@@ -1,3 +1,4 @@
+pub(crate) mod context_files;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::modules::ai::{agent::AgentTodo, domain::ExtraBodySelection};
 use serde::{Deserialize, Serialize};

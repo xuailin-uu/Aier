@@ -148,7 +148,20 @@ export class DesktopSandbox extends BaseSandbox {
     if (!found.paths.length && found.truncated) return { error: "Drive search incomplete. Narrow the directory or use an absolute drive path." };
     return { files: found.paths.map(path => ({ path })) };
   }
-  override grep(pattern: string, path = "/", glob: string | null = null, maxCount: number | null = null) {
+  override async read(filePath: string, offset = 0, limit = 100) {
+    if (!filePath.startsWith("/conversation/")) return super.read(filePath, offset, limit);
+    return z.object({ content: z.string().optional(), error: z.string().optional(), totalLines: z.number().optional(),
+      startLine: z.number().optional(), endLine: z.number().optional(), nextOffset: z.number().optional() })
+      .parse(await this.request("contextRead", { path: filePath, offset, limit: Math.min(limit, 8) }));
+  }
+
+  override async grep(pattern: string, path = "/", glob: string | null = null, maxCount: number | null = null) {
+    if (path === "/conversation" || path.startsWith("/conversation/")) {
+      return z.object({ matches: z.array(z.object({ path: z.string(), line: z.number(), text: z.string() })),
+        truncated: z.boolean() }).parse(await this.request("contextGrep", {
+        path, pattern, glob, limit: Math.min(maxCount ?? 8, 8),
+      }));
+    }
     return super.grep(pattern, path === "/" ? this.root : path, glob, maxCount);
   }
   private get root() { return this.project ? "/project" : "/work"; }

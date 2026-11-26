@@ -88,6 +88,17 @@ pub(super) struct Scope<'a> {
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Primitive {
+    ContextRead {
+        path: String,
+        offset: u32,
+        limit: u32,
+    },
+    ContextGrep {
+        path: String,
+        pattern: String,
+        glob: Option<String>,
+        limit: u32,
+    },
     BeginEdit,
     VerifyEdit {
         command: String,
@@ -373,6 +384,9 @@ impl Sandbox {
         Ok(())
     }
     pub(super) async fn materialize(&mut self, scope: &Scope<'_>, path: &str) -> AppResult<()> {
+        if path.starts_with("/conversation/") {
+            return Ok(());
+        }
         self.initialize(scope).await?;
         let Ok((mount @ ("project" | "external"), name)) = path_scope(path) else {
             return Ok(());
@@ -454,6 +468,25 @@ impl Sandbox {
             || (tool == "project_edit" && scope.project.is_none())
         {
             return Err(invalid());
+        }
+        match op {
+            Primitive::ContextRead {
+                path,
+                offset,
+                limit,
+            } if tool == "read_file" => {
+                return super::context_files::read(scope, &path, offset, limit).await;
+            }
+            Primitive::ContextGrep {
+                path,
+                pattern,
+                glob,
+                limit,
+            } if tool == "grep" => {
+                return super::context_files::grep(scope, &path, pattern, glob, limit).await;
+            }
+            Primitive::ContextRead { .. } | Primitive::ContextGrep { .. } => return Err(invalid()),
+            _ => (),
         }
         self.initialize(scope).await?;
         if let Primitive::DriveGlob {

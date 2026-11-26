@@ -32,6 +32,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(15);
 const MODEL_TEST_TIMEOUT: Duration = Duration::from_secs(4);
 const STREAM_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(60);
+const SUMMARY_ACTIVITY_TIMEOUT: Duration = Duration::from_secs(150);
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const TITLE_STREAM_TIMEOUT: Duration = Duration::from_secs(20);
 const ERROR_BODY_LOG_TIMEOUT: Duration = Duration::from_millis(250);
@@ -1162,6 +1163,11 @@ impl AiInvocationService {
         let queued_at = Instant::now();
         // Emit the request before any semaphore wait so a saturated or stalled queue is
         // observable immediately from the parent CMD log.
+        let (first_event_timeout, idle_timeout) = if action == "summarize_chat_context" {
+            (SUMMARY_ACTIVITY_TIMEOUT, SUMMARY_ACTIVITY_TIMEOUT)
+        } else {
+            (STREAM_FIRST_TOKEN_TIMEOUT, STREAM_IDLE_TIMEOUT)
+        };
         let request_id =
             log_stream_request_body(&prepared.model, prepared.format, &prepared.body, action);
         let _background_permit = match slot_policy {
@@ -1239,7 +1245,7 @@ impl AiInvocationService {
             _ = cancellation.cancelled() => {
                 return Err(with_request_id(cancelled_error(), &request_id));
             }
-            result = tokio::time::timeout(STREAM_FIRST_TOKEN_TIMEOUT, request.send()) => {
+            result = tokio::time::timeout(first_event_timeout, request.send()) => {
                 result
                     .map_err(|_| {
                         log_http_timeout(&request_id, action, request_started, "response_headers");
@@ -1303,7 +1309,7 @@ impl AiInvocationService {
         let mut finish_reason = None;
         let mut first_evidence = None;
         let mut first_evidence_logged = false;
-        let mut activity_deadline = tokio::time::Instant::now() + STREAM_FIRST_TOKEN_TIMEOUT;
+        let mut activity_deadline = tokio::time::Instant::now() + first_event_timeout;
         loop {
             let chunk = tokio::select! {
                 _ = self.shutdown.cancelled() => {
@@ -1345,7 +1351,7 @@ impl AiInvocationService {
             )
             .map_err(|error| with_request_id(error, &request_id))?;
             if progress.activity {
-                activity_deadline = tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT;
+                activity_deadline = tokio::time::Instant::now() + idle_timeout;
             }
             if first_evidence.is_none() {
                 first_evidence = progress.evidence;
@@ -3718,6 +3724,34 @@ mod tests {
             assert_eq!(progress.evidence, Some(AiProviderTestEvidence::Reasoning));
             assert!(output.is_empty());
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "waits 105 seconds for the loopback summary provider"]
+    async fn summary_accepts_delayed_provider_headers() {
+        let (url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"accepted\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            ).into(),
+            headers: vec![("Content-Type".into(), "text/event-stream".into())],
+            delay: Duration::from_secs(105),
+        })
+        .await;
+        let (_dir, service, _, model) =
+            test_service(&url, AiApiFormat::ChatCompletions, AiModelConfig::default()).await;
+        let result = service
+            .summarize_chat_context(
+                &model.id,
+                "Summarize the fixture.",
+                256,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.text, "accepted");
+        request.await.unwrap();
     }
 
     #[tokio::test]
