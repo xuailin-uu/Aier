@@ -987,7 +987,7 @@ impl AiInvocationService {
             "mcpTools": mcp_session.as_ref().map(|session| session.tools()).unwrap_or_default(),
             "messages": messages.iter().map(|message| render_chat_request_message(AiApiFormat::ChatCompletions, message)).collect::<AppResult<Vec<_>>>()?,
         });
-        configuration["session"] = json!({ "thread": journal.thread, "resume": resume });
+        configuration["session"] = json!({ "thread": journal.thread, "task": journal.task, "resume": resume });
         if trace_contents { configuration["traceContents"] = json!(true); }
         if let Some(context) = project_context {
             configuration["project"] = context;
@@ -2143,13 +2143,12 @@ where
     F: FnMut(&str) -> AppResult<()>,
 {
     let mut progress = SseEventProgress::default();
-    while let Some(end) = find_sse_boundary(raw) {
-        let event = raw.drain(..end).collect::<Vec<_>>();
-        let boundary = if raw.starts_with(b"\r\n\r\n") { 4 } else { 2 };
-        raw.drain(..boundary.min(raw.len()));
+    while let Some((end, separator)) = find_sse_boundary(raw) {
+        let packet = raw.drain(..end + separator).collect::<Vec<_>>();
+        let event = &packet[..end];
         progress.merge(parse_sse_event(
             format,
-            &event,
+            event,
             output,
             usage,
             finish_reason,
@@ -2181,11 +2180,25 @@ where
     parse_sse_event(format, &tail, output, usage, finish_reason, on_delta)
 }
 
-fn find_sse_boundary(bytes: &[u8]) -> Option<usize> {
-    bytes
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .or_else(|| bytes.windows(2).position(|window| window == b"\n\n"))
+fn find_sse_boundary(bytes: &[u8]) -> Option<(usize, usize)> {
+    // SSE lines can end in CR, LF or CRLF, even within the same network packet.
+    let line_end = |at: usize| match bytes.get(at) {
+        Some(b'\r') if bytes.get(at + 1) == Some(&b'\n') => 2,
+        Some(b'\r' | b'\n') => 1,
+        _ => 0,
+    };
+    let mut index = 0;
+    while index < bytes.len() {
+        let first = line_end(index);
+        if first != 0 {
+            let second = line_end(index + first);
+            if second != 0 {
+                return Some((index, first + second));
+            }
+        }
+        index += first.max(1);
+    }
+    None
 }
 
 fn parse_sse_event<F>(
@@ -2202,7 +2215,7 @@ where
     let text = std::str::from_utf8(event)
         .map_err(|_| AppErrorDto::new("ai.invalid_response", "供应商返回了无效 UTF-8 流"))?;
     let data = text
-        .lines()
+        .split(['\r', '\n'])
         .filter_map(|line| line.strip_prefix("data:"))
         .map(str::trim_start)
         .collect::<Vec<_>>()
@@ -2333,9 +2346,9 @@ where
     usage.input_tokens = current.input_tokens.or(usage.input_tokens);
     usage.output_tokens = current.output_tokens.or(usage.output_tokens);
     let terminal = match format {
-        AiApiFormat::ChatCompletions => value
-            .pointer("/choices/0/finish_reason")
-            .is_some_and(|reason| !reason.is_null()),
+        // finish_reason closes the choice; include_usage can arrive in the next SSE event.
+        // [DONE] or transport EOF closes a Chat Completions stream.
+        AiApiFormat::ChatCompletions => false,
         AiApiFormat::Responses => {
             matches!(event_type, "response.completed" | "response.incomplete")
         }
@@ -3558,6 +3571,7 @@ mod tests {
         let body = [
             "data: {\"choices\":[{\"delta\":{\"content\":\"你\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\n",
             "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":2}}\n\n",
             "data: [DONE]\n\n",
         ]

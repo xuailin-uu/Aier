@@ -61,6 +61,8 @@ for (const name of ["task", "delete", "mcp__unselected", "mcp__task_bash", "mcp_
   const server = await fixture(t, () => sse("chatCompletions", { calls: [{ id: "denied", name, args: {} }] }));
   const { frames } = await runSidecar(config(server.url));
   assert.equal(errorIn(frames), "ai.agent_tool_not_allowed");
+  const leaf = frames.find(frame => frame.stage === "model" && frame.outcome === "failed");
+  assert.deepEqual([leaf.input_tokens, leaf.output_tokens], [12, 3]);
   assert.ok(!frames.some(f => f.type === "mcpRequest" || f.type === "tool"));
 });
 test("time zones and serial calls in a single model step", async t => {
@@ -142,16 +144,17 @@ test("oversized MCP arguments are refused before dispatch", async t => {
   const { frames } = await runSidecar(config(server.url, { mcpTools: [toolDef(mcp)] }));
   assert.equal(errorIn(frames), "ai.agent_tool_arguments_invalid"); assert.ok(!frames.some(f => f.type === "mcpRequest"));
 });
-test("trim whole old turns, reject an oversized current turn", async t => {
-  const server = await fixture(t, () => sse("chatCompletions", { text: "ok" }));
-  const huge = "x".repeat(9000);
-  const small = { role: "user", content: "next" };
-  const old = { role: "user", content: huge };
-  const args = { contextLimit: 2048, messages: [old, { role: "assistant", content: "old answer" }, small] };
-  assert.equal((await runSidecar(config(server.url, args))).frames.at(-1).type, "done");
-  assert.ok(!JSON.stringify(server.requests[0].body).includes("old answer"));
-  assert.equal(errorIn((await runSidecar(config(server.url, { ...args, messages: [old] }))).frames), "ai.context_length_exceeded");
-  assert.equal(server.requests.length, 1);
+test("the complete request reserves system, tool and output tokens before dispatch", async t => {
+  const server = await fixture(t, () => sse("chatCompletions", { text: "unexpected" }));
+  for (const options of [
+    { contextLimit: 2048 },
+    { project: { context: "项".repeat(16000), timezone: null, tempDirectory: process.cwd() } },
+    { mcpTools: [{ ...toolDef(mcp), description: "规则".repeat(9000) }] },
+    { messages: [{ role: "user", content: "x".repeat(40000) }] },
+  ]) {
+    assert.equal(errorIn((await runSidecar(config(server.url, options))).frames), "ai.context_length_exceeded");
+  }
+  assert.equal(server.requests.length, 0);
 });
 for (const [label, defs, expected] of [["duplicate", [toolDef(mcp),toolDef(mcp)],"ai.agent_protocol_error"],
   ["out of namespace", [toolDef("execute")],"ai.agent_protocol_error"],

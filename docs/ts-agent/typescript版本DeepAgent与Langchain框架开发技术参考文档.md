@@ -218,11 +218,11 @@ export function askAboutSnapshot(
 }
 ```
 
-例如读取长日志时，先保留命中的错误、相对路径及范围，再按引用读邻近行。当前 `fitMessages` 先给输出和安全余量留空间，再按用户轮次裁剪，按需把大工具结果替换为保留 ID 的缩小查询提示。后续若采用框架卸载，把内容放入该项目的任务临时后端，摘要记下目标、已批准动作、已读版本和未决事项。只选择一个组件负责同一段历史的自动摘要，否则会重复花费 token 并丢失溯源。[现有裁剪实现](../../agent-runtime/src/tools.ts) · [官方上下文管理](https://docs.langchain.com/oss/javascript/deepagents/context-engineering)
+例如读取长日志时，先保留命中的错误、相对路径及范围，再按引用读邻近行。T09 将大文本回执保存在当前会话所属任务的证据表里，给模型返回预览与只读分页引用。模型派发前为系统规则、工具声明和输出留出预算；已覆盖部分以版本化摘要代替。只选择一个组件负责同一段历史的自动摘要，否则会重复花费 token 并丢失溯源。[摘要与窗口实现](../../agent-runtime/src/context.ts) · [官方上下文管理](https://docs.langchain.com/oss/javascript/deepagents/context-engineering)
 
 ### 7.1 编程任务的压缩与恢复
 
-当前桌面由 Rust 准备会话历史并处理压缩。Node 图显式关闭 SDK 自动摘要，调用模型前仍用 `fitMessages` 控制输入大小。编程模式建议沿用 Rust 作为摘要的唯一写入方，在现有预算内采用 Deep Agents 的大结果卸载、旧消息摘要和最近原文保留机制。摘要内容使用[上下文管理提示词 11.1–11.3](./Claudecode可迁移至该项目本地编程智能体核心系统提示词.md#十一上下文管理)。[桌面运行现状](../06-ai-agent-mode.md) · [现有图装配](../../agent-runtime/src/agent.ts) · [Deep Agents 官方上下文工程](https://docs.langchain.com/oss/javascript/deepagents/context-engineering)
+桌面由 Rust 准备跨任务会话摘要并校验覆盖水位。Node 在同一任务内通过 LangChain 摘要中间件压缩工具循环，将版本、消息边界和摘要写入由 Rust 持久化的图检查点。恢复任务时从检查点继续，新任务从宿主给出的会话历史开始。摘要内容使用[上下文管理提示词 11.1–11.3](./Claudecode可迁移至该项目本地编程智能体核心系统提示词.md#十一上下文管理)。[桌面运行现状](../06-ai-agent-mode.md) · [现有图装配](../../agent-runtime/src/agent.ts) · [Deep Agents 官方上下文工程](https://docs.langchain.com/oss/javascript/deepagents/context-engineering)
 
 1. **确定压缩范围。** 用户手动压缩，或模型输入在预留工具说明、输出和安全余量后接近上限时，先将过大的工具结果缩为短预览与可回读引用。引用须能在当前项目和会话内取回已脱敏的原文。仍需压缩时，保留最新用户轮及其后续消息。工具调用和同批结果一起保留或一起移出，在途调用留在窗口内。
 2. **生成一份可替换的摘要。** 首次把待移出的完整历史交给 11.1 和 11.2。后续把旧摘要与上次边界之后、本次即将移出的消息交给 11.1 和 11.3。没有新增可移出的消息时沿用旧摘要。锁定版 SDK 用 `trigger` 选触发点、`keep` 留出最近消息、`summaryPrompt` 定义摘要内容，模板中的 `{conversation}` 接收本次待摘要文本。这些选项可供宿主切分和组装提示时对照。[Deep Agents 1.17.0 摘要中间件源码](https://github.com/langchain-ai/deepagentsjs/blob/67d83a25ac29617c46e71a0e1f749f12a1dc53f6/libs/deepagents/src/middleware/summarization.ts)

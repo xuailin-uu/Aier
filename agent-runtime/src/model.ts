@@ -10,7 +10,7 @@ export class ModelStream extends BaseCallbackHandler {
   textBytes = 0;
   step = 0;
   private lastTextStep = 0;
-  constructor(private readonly control: RunControl, readonly traceContents = false) {
+  constructor(private readonly control: RunControl, readonly traceContents = false, private readonly visible = true) {
     super({ _awaitHandler: true, raiseError: true });
   }
   async trace(field: "inputs" | "outputs", content: unknown) {
@@ -33,7 +33,7 @@ export class ModelStream extends BaseCallbackHandler {
       throw error;
     }
     await this.control.emit({ type: "activity" });
-    if (delta) {
+    if (delta && this.visible) {
       this.lastTextStep = this.step;
       await this.control.emit({ type: "delta", text: delta });
     }

@@ -471,6 +471,9 @@ async fn historical_media_keeps_the_previous_answer_in_the_followup_context() {
     );
 }
 
+#[path = "agent_context_tests.rs"]
+mod context;
+
 async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
     gated_provider(None).await
 }
@@ -627,7 +630,9 @@ async fn gated_provider(
                     json!({"runtime":"node","file_path":"/work/verify.js","args":["a;b"]}),
                 ),
             ];
-            let delta = if fs_fixture {
+            let delta = if let Some(delta) = context::delta(&body) {
+                delta
+            } else if fs_fixture {
                 match fs_calls.get(fs_step) {
                     Some((name, args)) => {
                         json!({"role":"assistant","tool_calls":[{"index":0,"id":format!("fs-{fs_step}"),"type":"function","function":{"name":name,"arguments":args.to_string()}}]})
@@ -655,7 +660,7 @@ async fn gated_provider(
                 json!({"role":"assistant", "content":format!("Reply from {model}")})
             };
             let first = json!({"id":"mock","object":"chat.completion.chunk","created":1,"model":model,"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
-            let last = json!({"id":"mock","object":"chat.completion.chunk","created":1,"model":model,"choices":[{"index":0,"delta":{},"finish_reason":if (fs_fixture && fs_step<fs_calls.len()) || (!fs_fixture && (tool || verify)) {"tool_calls"} else {"stop"}}],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110}});
+            let last = json!({"id":"mock","object":"chat.completion.chunk","created":1,"model":model,"choices":[{"index":0,"delta":{},"finish_reason":if delta.get("tool_calls").is_some() {"tool_calls"} else {"stop"}}],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110}});
             let response = format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n");
             let headers = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

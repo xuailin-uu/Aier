@@ -118,7 +118,7 @@ for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["re
     t.after(() => server.close());
     const result = await runSidecar(config(server.url, { format, traceContents: true, mcpTools: withTool ? [toolDef(otherTool), toolDef(name)] : [] }), {
       frame(f, { write }) { if (f.type === "mcpRequest") write({ mcpResult: { id: f.id, output: marker + " " + quotedInstruction, isError: false } }); } });
-    assert.deepEqual(result.frames.at(-1), { type: "done", input_tokens: 12, output_tokens: 3 }, JSON.stringify(result.frames.slice(-4)));
+    assert.deepEqual(result.frames.at(-1), { type: "done", input_tokens: withTool ? 24 : 12, output_tokens: withTool ? 6 : 3 }, JSON.stringify(result.frames.slice(-4)));
     assert.equal(result.text, (withTool ? "查询\n\n" : "") + "结果" + marker);
     assert.equal(server.requests.length, withTool ? 2 : 1);
     const captures = result.frames.filter(frame => frame.type === "modelTrace");

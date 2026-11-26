@@ -36,6 +36,17 @@ type Packed = (String, String);
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum StorageRequest {
+    PutEvidence {
+        call: String,
+        #[serde(skip)]
+        content: String,
+    },
+    ReadEvidence {
+        source: uuid::Uuid,
+        call: String,
+        offset: u32,
+        limit: u32,
+    },
     Admit {
         kind: StepKind,
     },
@@ -185,6 +196,59 @@ impl AgentJournal {
         Ok(())
     }
 
+    pub async fn model_usage(
+        &self,
+        step: u32,
+        summary: bool,
+        completed: bool,
+        input: Option<u32>,
+        output: Option<u32>,
+    ) -> AppResult<()> {
+        sqlx::query(
+            "UPDATE ai_agent_model_usage SET is_summary=?,outcome=?,input_tokens=?,output_tokens=?
+                     WHERE task_id=? AND step=? AND outcome='started'",
+        )
+        .bind(summary)
+        .bind(if completed { "completed" } else { "failed" })
+        .bind(input)
+        .bind(output)
+        .bind(&self.task)
+        .bind(step)
+        .execute(&self.pool)
+        .await
+        .app_error("ai.chat_write_failed", "无法保存模型用量")?;
+        Ok(())
+    }
+
+    pub async fn latest_context_usage(&self) -> AppResult<Option<(Option<u32>, Option<u32>)>> {
+        sqlx::query_as("SELECT input_tokens,output_tokens FROM ai_agent_model_usage
+                        WHERE task_id=? AND is_summary=0 AND outcome='completed' ORDER BY step DESC LIMIT 1")
+            .bind(&self.task).fetch_optional(&self.pool).await.app_error("ai.chat_read_failed", "无法读取上下文用量")
+    }
+
+    pub async fn admit_model(&self) -> AppResult<u32> {
+        let result = self
+            .storage(StorageRequest::Admit {
+                kind: StepKind::Model,
+            })
+            .await?;
+        serde_json::from_value(result.reply).map_err(|_| invalid())
+    }
+
+    pub async fn evidence_previews(
+        pool: &SqlitePool,
+        message: &str,
+    ) -> AppResult<Vec<(String, String, String)>> {
+        sqlx::query_as(
+            "SELECT e.task_id,e.call_id,substr(e.content,1,512) FROM ai_agent_evidence e
+                        JOIN ai_chat_messages m ON e.task_id=m.agent_task_id WHERE m.id=?",
+        )
+        .bind(message)
+        .fetch_all(pool)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取历史证据引用")
+    }
+
     pub async fn persist_tools(&self, calls: String, text: &str) -> AppResult<()> {
         sqlx::query(
             "UPDATE ai_chat_messages SET tool_calls_json = ?, content = ?
@@ -232,6 +296,86 @@ impl AgentJournal {
             todos: None,
         };
         match request {
+            StorageRequest::PutEvidence { call, content } => {
+                if call.is_empty()
+                    || call.len() > 128
+                    || content.len() > crate::modules::mcp_plugins::MAX_TOOL_RESULT_BYTES
+                {
+                    return Err(invalid());
+                }
+                let mut tx = self
+                    .pool
+                    .begin()
+                    .await
+                    .app_error("ai.chat_write_failed", "无法创建证据事务")?;
+                let inserted = sqlx::query("INSERT INTO ai_agent_evidence(task_id,call_id,content) VALUES(?,?,?) ON CONFLICT DO NOTHING")
+                    .bind(&self.task).bind(&call).bind(&content).execute(&mut *tx).await
+                    .app_error("ai.chat_write_failed", "无法写入工具证据")?;
+                if inserted.rows_affected() == 1 {
+                    self.reserve_bytes(&mut tx, content.len() + call.len())
+                        .await?;
+                } else {
+                    let same: bool = sqlx::query_scalar(
+                        "SELECT content=? FROM ai_agent_evidence WHERE task_id=? AND call_id=?",
+                    )
+                    .bind(&content)
+                    .bind(&self.task)
+                    .bind(&call)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .app_error("ai.chat_read_failed", "无法核对工具证据")?;
+                    if !same {
+                        return Err(invalid());
+                    }
+                }
+                tx.commit()
+                    .await
+                    .app_error("ai.chat_write_failed", "无法提交工具证据")?;
+                commit.reply = json!(content.chars().take(512).collect::<String>());
+            }
+            StorageRequest::ReadEvidence {
+                source,
+                call,
+                offset,
+                limit,
+            } => {
+                if call.is_empty() || call.len() > 128 || !(4..=2048).contains(&limit) {
+                    return Err(invalid());
+                }
+                // Only the current version of an assistant message is visible after regeneration.
+                let page: Option<Vec<u8>> = sqlx::query_scalar(
+                    "SELECT substr(CAST(e.content AS BLOB),?,?) FROM ai_agent_evidence e
+                    JOIN ai_chat_messages m ON m.agent_task_id=e.task_id
+                    WHERE m.conversation_id=? AND e.task_id=? AND e.call_id=?",
+                )
+                .bind(i64::from(offset) + 1)
+                .bind(limit + 1)
+                .bind(&self.thread)
+                .bind(source.to_string())
+                .bind(&call)
+                .fetch_optional(&self.pool)
+                .await
+                .app_error("ai.chat_read_failed", "无法读取工具证据")?;
+                commit.reply = match page {
+                    None => json!({"error":"ai.agent_evidence_unavailable"}),
+                    Some(page) => {
+                        let bytes = &page[..page.len().min(limit as usize)];
+                        match std::str::from_utf8(bytes) {
+                            Err(e) if e.error_len().is_some() => {
+                                json!({"error":"ai.agent_evidence_invalid_offset"})
+                            }
+                            result => {
+                                let end = result.err().map_or(bytes.len(), |e| e.valid_up_to());
+                                let text =
+                                    std::str::from_utf8(&bytes[..end]).map_err(|_| invalid())?;
+                                let next =
+                                    (end < page.len()).then_some(u64::from(offset) + end as u64);
+                                json!({"source":source,"call":call,"offset":offset,"text":text,"next":next})
+                            }
+                        }
+                    }
+                };
+            }
             StorageRequest::Admit { kind } => {
                 let sql = match kind {
                     StepKind::Model => {
@@ -241,11 +385,28 @@ impl AgentJournal {
                         "UPDATE ai_agent_runs SET tool_calls=tool_calls+1 WHERE task_id=? RETURNING tool_calls"
                     }
                 };
-                let count: i64 = sqlx::query_scalar(sql)
-                    .bind(&self.task)
-                    .fetch_one(&self.pool)
+                let mut tx = self
+                    .pool
+                    .begin()
                     .await
                     .app_error("ai.chat_write_failed", "无法登记运行步骤")?;
+                let count: i64 = sqlx::query_scalar(sql)
+                    .bind(&self.task)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .app_error("ai.chat_write_failed", "无法登记运行步骤")?;
+                if matches!(kind, StepKind::Model) {
+                    sqlx::query("INSERT INTO ai_agent_model_usage(task_id,step) VALUES(?,?)")
+                        .bind(&self.task)
+                        .bind(count)
+                        .execute(&mut *tx)
+                        .await
+                        .app_error("ai.chat_write_failed", "无法登记模型用量")?;
+                    self.reserve_bytes(&mut tx, 64).await?;
+                }
+                tx.commit()
+                    .await
+                    .app_error("ai.chat_write_failed", "无法提交运行步骤")?;
                 commit.reply = json!(count);
             }
             StorageRequest::Get { id } => {

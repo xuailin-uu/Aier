@@ -43,6 +43,18 @@ impl AgentTodo {
     }
 }
 
+pub const OUTPUT_PAGE_BYTES: usize = 4096;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentOutputRef {
+    pub conversation_id: String,
+    pub message_id: String,
+    pub call_id: String,
+    pub started_at_ms: Option<u64>,
+    pub pages: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentToolCall {
@@ -51,12 +63,64 @@ pub struct AgentToolCall {
     pub arguments: String,
     pub status: AgentToolStatus,
     pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub output_ref: Option<AgentOutputRef>,
     /// Position in the accumulated text, matching JavaScript String indices.
     pub text_offset_utf16: Option<usize>,
     /// Wall-clock start used for the live duration shown by the WebView.
     pub started_at_ms: Option<u64>,
     /// Final observed duration; kept in the existing persisted tool-call JSON.
     pub duration_ms: Option<u64>,
+}
+
+impl AgentToolCall {
+    pub(crate) fn project_output(&mut self, conversation: &str, message: &str) {
+        let Some(raw) = &self.output else { return };
+        if raw.len() <= OUTPUT_PAGE_BYTES {
+            return;
+        }
+        self.output_ref = Some(AgentOutputRef {
+            conversation_id: conversation.into(),
+            message_id: message.into(),
+            call_id: self.id.clone(),
+            started_at_ms: self.started_at_ms,
+            pages: raw.len().div_ceil(OUTPUT_PAGE_BYTES) as u32,
+        });
+        self.output = match self.name.as_str() {
+            "execute" | "run_script" | "edit_file" | "write_file" | "mcp__task_bash"
+                if self.status == AgentToolStatus::Completed =>
+            {
+                download_artifacts(raw)
+            }
+            _ => None,
+        };
+    }
+}
+
+// Retain only the fields the download controls consume; the full shell receipt stays pageable.
+fn download_artifacts(raw: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if value["exitCode"].as_i64() != Some(0) || !value.get("error")?.is_null() {
+        return None;
+    }
+    let files: Vec<_> = value["artifacts"]
+        .as_array()?
+        .iter()
+        .take(16)
+        .filter_map(|file| {
+            let path = file["path"].as_str()?;
+            let text = file["text"].as_str()?;
+            let role = file["role"].as_str()?;
+            (!path.is_empty()
+                && path.len() <= 4096
+                && text.encode_utf16().count() <= 32768
+                && matches!(role, "script" | "deliverable"))
+            .then(|| serde_json::json!({ "path":path, "text":text, "role":role }))
+        })
+        .collect();
+    (!files.is_empty())
+        .then(|| serde_json::json!({"exitCode":0,"error":null,"artifacts":files}).to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -90,6 +154,9 @@ pub(crate) enum AgentEvent {
     Storage {
         id: uuid::Uuid,
         request: StorageRequest,
+    },
+    ContextCompressed {
+        messages: u32,
     },
     TodoSnapshot {
         todos: serde_json::Value,
@@ -473,6 +540,7 @@ where
             .await?;
     }
     let mut active_tool: Option<(String, String, Option<String>)> = None;
+    let mut last_terminal_call = None;
     let mut backend_requests = 0;
     let child = &mut worker.child;
     let work = async {
@@ -589,6 +657,63 @@ where
                     let store = journal.ok_or_else(|| {
                         AppErrorDto::new("ai.agent_protocol_error", "本轮无检查点存储")
                     })?;
+                    let request = match request {
+                        StorageRequest::PutEvidence { call, .. } => {
+                            let unavailable = || {
+                                AppErrorDto::new(
+                                    "ai.agent_protocol_error",
+                                    "证据不属于刚完成的工具",
+                                )
+                            };
+                            if last_terminal_call.take().as_ref() != Some(&call) {
+                                return Err(unavailable());
+                            }
+                            let (name, output) = calls
+                                .and_then(|calls| {
+                                    let calls = calls.lock();
+                                    let item = calls.iter().find(|c| c.id == call)?;
+                                    Some((item.name.clone(), item.output.clone()?))
+                                })
+                                .ok_or_else(unavailable)?;
+                            let content =
+                                super::projects::blocking(blocking_slots.clone(), move || {
+                                    let text = if name == "read_file"
+                                        && let Ok(blocks) =
+                                            serde_json::from_str::<Vec<serde_json::Value>>(&output)
+                                    {
+                                        blocks
+                                            .iter()
+                                            .map(|b| {
+                                                b["text"].as_str().filter(|_| b["type"] == "text")
+                                            })
+                                            .collect::<Option<Vec<_>>>()
+                                            .ok_or_else(unavailable)?
+                                            .join("\n")
+                                    } else {
+                                        output
+                                    };
+                                    let mut value = serde_json::Value::String(text);
+                                    super::agent_trace::redact_credentials(&mut value, 0);
+                                    match value {
+                                        serde_json::Value::String(s) => Ok(s),
+                                        _ => Err(unavailable()),
+                                    }
+                                })
+                                .await?;
+                            StorageRequest::PutEvidence { call, content }
+                        }
+                        StorageRequest::ReadEvidence { .. }
+                            if !active_tool
+                                .as_ref()
+                                .is_some_and(|(_, tool, _)| tool == "read_evidence") =>
+                        {
+                            return Err(AppErrorDto::new(
+                                "ai.agent_protocol_error",
+                                "分页请求不属于当前工具",
+                            ));
+                        }
+                        other => other,
+                    };
                     let committed = store.storage(request).await?;
                     if let Some(todos) = committed.todos {
                         on_event(AgentEvent::TodoSnapshot {
@@ -611,6 +736,7 @@ where
                         .await
                         .app_error("ai.agent_process_lost", "检查点已提交，Agent 已断开")?;
                 }
+                event @ AgentEvent::ContextCompressed { .. } => on_event(event)?,
                 AgentEvent::TodoSnapshot { todos } => {
                     if journal.is_none()
                         && let Some(items) = AgentTodo::validated(todos)
@@ -663,8 +789,26 @@ where
                         elapsed_ms, error_code = code.as_ref().map(|error| error.code.as_str()),
                         exception_kind, http_status,
                         "Agent runtime step");
+                    let summary = matches!(stage, DiagnosticStage::Model)
+                        && tool_name.as_deref() == Some("context_summary");
+                    if let Some(store) = journal
+                        && matches!(stage, DiagnosticStage::Model)
+                        && !matches!(outcome, DiagnosticOutcome::Started)
+                    {
+                        store
+                            .model_usage(
+                                step,
+                                summary,
+                                matches!(outcome, DiagnosticOutcome::Completed),
+                                input_tokens,
+                                output_tokens,
+                            )
+                            .await?;
+                    }
                     let tool_name = tool_name.filter(|name| {
-                        name == "current_datetime"
+                        summary
+                            || name == "current_datetime"
+                            || name == "read_evidence"
                             || name == "write_todos"
                             || super::sandbox::native(name)
                             || mcp_session
@@ -826,8 +970,11 @@ where
                         "工具记录超出上限",
                     ));
                 }
-                event @ AgentEvent::Tool { .. } => {
-                    if let AgentEvent::Tool { call, .. } = &event {
+                mut event @ AgentEvent::Tool { .. } => {
+                    if let AgentEvent::Tool { call, .. } = &mut event {
+                        call.output_ref = None;
+                        last_terminal_call =
+                            (call.status != AgentToolStatus::Running).then(|| call.id.clone());
                         active_tool = if matches!(call.status, AgentToolStatus::Running) {
                             backend_requests = 0;
                             Some((
@@ -868,11 +1015,17 @@ where
                             "Agent 未返回文本",
                         ));
                     }
+                    // Chat's context indicator measures the most recent request. Billing uses the per-step journal.
+                    let (input_tokens, output_tokens) = match journal {
+                        Some(store) => store.latest_context_usage().await?,
+                        None => None,
+                    }
+                    .unwrap_or((Some(input_tokens), Some(output_tokens)));
                     return Ok((
                         text,
                         AiStreamUsage {
-                            input_tokens: Some(input_tokens),
-                            output_tokens: Some(output_tokens),
+                            input_tokens,
+                            output_tokens,
                         },
                     ));
                 }
@@ -961,6 +1114,10 @@ fn runtime_error(code: &str) -> AppErrorDto {
         ),
         "ai.response_too_large" => ("ai.response_too_large", "Agent 回复超过大小上限"),
         "ai.agent_timeout" => ("ai.agent_timeout", "Agent 响应超时"),
+        "ai.context_compression_invalid_output" => (
+            "ai.context_compression_invalid_output",
+            "摘要格式不完整，原有摘要已保留",
+        ),
         "ai.context_length_exceeded" => (
             "ai.context_length_exceeded",
             "Agent 工具与当前消息超过上下文窗口",

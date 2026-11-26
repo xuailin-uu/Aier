@@ -64,7 +64,7 @@ export function registerTools(definitions: Configuration["mcpTools"], timezoneDe
   return [clock, ...remote.slice(0, remoteSlots - 1), dispatch];
 }
 
-function bytes(message: BaseMessage) {
+export function messageBytes(message: BaseMessage) {
   if (ToolMessage.isInstance(message) && message.name === "read_file" && Array.isArray(message.content)) {
     // Provider transports decode inline attachments. Base64 length is not the
     // token count for an image or a rendered PDF.
@@ -73,7 +73,8 @@ function bytes(message: BaseMessage) {
       return size + ((block.type === "image" || (block.type === "file" && block.mimeType === "application/pdf")) && typeof block.data === "string" ? Math.min(8192, encoded) : encoded);
     }, 0);
   }
-  return Buffer.byteLength(typeof message.content === "string" ? message.content : JSON.stringify(message.content));
+  const calls = "tool_calls" in message ? Buffer.byteLength(JSON.stringify(message.tool_calls ?? [])) : 0;
+  return 12 + calls + Buffer.byteLength(typeof message.content === "string" ? message.content : JSON.stringify(message.content));
 }
 
 // Chat Completions accepts inline attachments on user messages. Acknowledge
@@ -120,27 +121,12 @@ export function chatCompletionAttachments(messages: BaseMessage[]) {
   return output;
 }
 
-export function fitMessages(history: BaseMessage[], budget: number) {
-  let messages = history.slice();
-  const sizes = messages.map(bytes);
-  let total = sizes.reduce((sum, n) => sum + n, 0);
-  let start = 0;
-  while (Math.floor(total / 2) > budget) {
-    const first = messages.findIndex((m, i) => i >= start && m.type === "human");
-    const next = messages.findIndex((m, i) => i > first && m.type === "human");
-    if (next < 0) break;
-    for (; start < next; start++) total -= sizes[start];
-  }
-  messages = messages.slice(start);
-  const candidates = messages.map((m, i) => ({ m, i, n: sizes[start + i] }))
-    .filter(item => ToolMessage.isInstance(item.m) && item.n > Buffer.byteLength(TOOL_RETRY)).sort((a, b) => b.n - a.n);
-  for (const { m, i, n } of candidates) {
-    if (Math.floor(total / 2) <= budget) break;
-    if (ToolMessage.isInstance(m)) {
-      messages[i] = new ToolMessage({ tool_call_id: m.tool_call_id, name: m.name, content: TOOL_RETRY, status: "error" });
-      total -= n - Buffer.byteLength(TOOL_RETRY);
-    }
-  }
-  if (Math.floor(total / 2) > budget) throw new AgentFailure("ai.context_length_exceeded");
-  return messages;
+export function evidenceTool(control: RunControl) {
+  return tool(async ({ source, call, offset, limit }) =>
+    JSON.stringify(await control.storage({ op: "readEvidence", source, call, offset, limit })), {
+    name: "read_evidence",
+    description: "Read a saved tool result from this conversation. Copy source and call from its receipt. Start at byte offset 0 and use the returned next cursor until null.",
+    schema: z.strictObject({ source: z.uuid(), call: z.string().min(1).max(128), offset: z.int().nonnegative(),
+      limit: z.int().min(4).max(2048).default(2048) }),
+  });
 }

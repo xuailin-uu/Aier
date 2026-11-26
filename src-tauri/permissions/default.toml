@@ -197,6 +197,7 @@ permissions = [
   "allow-set-ai-chat-conversation-mode",
   "allow-delete-ai-chat-conversation",
   "allow-list-ai-chat-messages",
+  "allow-read-ai-tool-output-page",
   "allow-list-ai-generated-images",
   "allow-append-ai-chat-message",
   "allow-upload-ai-chat-attachment",

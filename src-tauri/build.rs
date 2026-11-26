@@ -141,6 +141,7 @@ fn main() {
         "set_ai_chat_conversation_mode",
         "delete_ai_chat_conversation",
         "list_ai_chat_messages",
+        "read_ai_tool_output_page",
         "list_ai_generated_images",
         "append_ai_chat_message",
         "upload_ai_chat_attachment",

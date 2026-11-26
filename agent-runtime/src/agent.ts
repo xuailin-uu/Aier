@@ -10,7 +10,9 @@ import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from "@langchain/
 import { createModel, ModelStream } from "./model.js";
 import { AgentFailure, diagnostic, errorCode, EXECUTE_REPLY_MS, RESULT_LIMIT, RunControl, TOOL_RETRY, type Configuration, type ProjectPreparation } from "./protocol.js";
 import { DesktopSandbox, SandboxError, filesystemArgs, filesystemTools, readTools } from "./sandbox.js";
-import { chatCompletionAttachments, fitMessages, registerTools } from "./tools.js";
+import { chatCompletionAttachments, evidenceTool, registerTools } from "./tools.js";
+
+import { contextMiddleware, summaryInstruction } from "./context.js";
 
 const basePrompt = [
   "Desktop Agent instructions v1.",
@@ -33,26 +35,27 @@ const todoList = z.array(z.strictObject({
   status: z.enum(["pending", "in_progress", "completed"]),
 })).max(64).refine(items => items.reduce((size, item) => size + Buffer.byteLength(item.content), 0) <= 16384);
 
-export function assemble(inputs: ProjectPreparation, control: RunControl, projectSelected: boolean) {
+export function assemble(inputs: ProjectPreparation, control: RunControl, projectSelected: boolean, evidence = true) {
   const names = inputs.writable === false ? readTools : filesystemTools;
   const backend = new DesktopSandbox(control, projectSelected);
   const scripts = inputs.writable === false ? [] : [backend.scriptTool(), ...(projectSelected ? [backend.projectEditTool()] : [])];
   // Leave one registration each for the clock and TODOs.
-  const tools = [...scripts, ...registerTools(inputs.mcpTools, inputs.timezone, control, 32 - names.length - scripts.length - 2)];
+  const evidenceTools = evidence ? [evidenceTool(control)] : [];
+  const tools = [...scripts, ...evidenceTools, ...registerTools(inputs.mcpTools, inputs.timezone, control, 32 - names.length - scripts.length - evidenceTools.length - 2)];
   const systemPrompt = basePrompt + "\n\n" + (inputs.context || "Work scope: local machine. No project directory is selected.");
-  return { inputs, backend, tools, names, systemPrompt, allowed: new Set([...tools.map(tool => tool.name), ...names, "write_todos"]) };
+  return { inputs, evidence, backend, tools, names, systemPrompt, allowed: new Set([...tools.map(tool => tool.name), ...names, "write_todos"]) };
 }
 
 export async function run(config: Configuration, control: RunControl, prepared?: ReturnType<typeof assemble>) {
   const inputs = { writable: config.project?.writable, context: config.project?.context ?? "", timezone: config.project?.timezone ?? null, mcpTools: config.mcpTools };
-  const { backend, tools, names, allowed, systemPrompt } = prepared && isDeepStrictEqual(prepared.inputs, inputs)
-    ? prepared : assemble(inputs, control, !!config.project);
+  const { backend, tools, names, allowed, systemPrompt } = prepared && prepared.evidence === !!config.session?.task && isDeepStrictEqual(prepared.inputs, inputs)
+    ? prepared : assemble(inputs, control, !!config.project, !!config.session?.task);
   const stream = new ModelStream(control, config.traceContents);
   const { model, output } = createModel(config, stream, systemPrompt);
   // Responses receives this prompt through its native instructions field on every model call.
   const systemMessage = new SystemMessage(config.format === "responses" ? "" : systemPrompt);
   registerHarnessProfile(config.format === "anthropicMessages" ? "anthropic" : "openai", {
-    generalPurposeSubagent: { enabled: false }, excludedMiddleware: ["SummarizationMiddleware"],
+    generalPurposeSubagent: { enabled: false },
   });
   let queue = Promise.resolve();
   let calls = 0;
@@ -60,21 +63,47 @@ export async function run(config: Configuration, control: RunControl, prepared?:
   let outputTokens = 0;
   let projectReceiptState: "none" | "staging" | "verified" = "none";
   let retriedModelRequest = false;
-  async function beginModelAttempt() {
+  const summaryStream = new ModelStream(control, config.traceContents, false);
+  let modelStep = 0;
+  async function beginModelAttempt(target = stream) {
     await control.boundary();
-    stream.step = config.session ? z.int().positive().parse(await control.storage({ op: "admit", kind: "model" })) : stream.step + 1;
+    target.step = config.session ? z.int().positive().parse(await control.storage({ op: "admit", kind: "model" })) : ++modelStep;
     const started = performance.now();
-    await diagnostic(control.emit, "model", "started", stream.step);
+    await diagnostic(control.emit, "model", "started", target.step, started, undefined, target === summaryStream ? { tool_name: "context_summary" } : undefined);
     return started;
   }
+  const context = contextMiddleware({
+    systemText: systemPrompt + (config.format === "responses" ? String(config.parameters.instructions ?? "") : ""),
+    limit: config.contextLimit, output, allowed,
+    async summarize(data) {
+      const summaryModel = createModel({ ...config, parameters: { max_tokens: output } }, summaryStream, summaryInstruction).model;
+      const started = await beginModelAttempt(summaryStream);
+      try {
+        const response = await summaryModel.invoke([
+          ...(config.format === "responses" ? [] : [new SystemMessage(summaryInstruction)]), new HumanMessage(data),
+        ], { signal: control.abort.signal });
+        const usage = response.usage_metadata;
+        inputTokens += usage?.input_tokens ?? 0;
+        outputTokens += usage?.output_tokens ?? 0;
+        await summaryStream.trace("outputs", { message: { role: "assistant", content: response.content }, usage_metadata: usage });
+        await diagnostic(control.emit, "model", "completed", summaryStream.step, started, undefined,
+          { input_tokens: usage?.input_tokens, output_tokens: usage?.output_tokens, tool_name: "context_summary" });
+        return response.text;
+      } catch (error) {
+        await diagnostic(control.emit, "model", "failed", summaryStream.step, started, error, { tool_name: "context_summary" });
+        throw error;
+      }
+    },
+  });
   const policy = createMiddleware({
     name: "DesktopToolPolicy",
     async wrapModelCall(request, handler) {
       let started = await beginModelAttempt();
+      let receivedUsage: { input_tokens: number; output_tokens: number } | undefined;
       try {
         const registered = request.tools.filter(tool => "name" in tool && typeof tool.name === "string" && allowed.has(tool.name));
         if (registered.length !== allowed.size) throw new AgentFailure("ai.agent_tool_not_allowed");
-        const messages = fitMessages(request.messages, config.contextLimit - output - 1024);
+        const messages = request.messages;
         const modelRequest = { ...request, tools: registered, systemMessage,
           messages: config.format === "chatCompletions" ? chatCompletionAttachments(messages) : messages };
         const received = stream.receivedBytes;
@@ -96,6 +125,9 @@ export async function run(config: Configuration, control: RunControl, prepared?:
           started = await beginModelAttempt();
           response = await handler(modelRequest);
         }
+        receivedUsage = response.usage_metadata;
+        inputTokens += receivedUsage?.input_tokens ?? 0;
+        outputTokens += receivedUsage?.output_tokens ?? 0;
         if (stream.traceContents) {
           await stream.trace("outputs", {
             message: { role: "assistant", content: response.content, tool_calls: response.tool_calls,
@@ -121,15 +153,16 @@ export async function run(config: Configuration, control: RunControl, prepared?:
         }
         if ((response.tool_calls?.length ?? 0) > 32) throw new AgentFailure("ai.agent_tool_batch_limit");
         // Some compatible gateways reuse completion IDs. LangGraph replaces a message with a matching ID.
-        if (response.id && request.messages.some(message => message.id === response.id)) response.id = randomUUID();
-        inputTokens = response.usage_metadata?.input_tokens ?? inputTokens;
-        outputTokens = response.usage_metadata?.output_tokens ?? outputTokens;
+        if (response.id && request.state.messages.some(message => message.id === response.id)) response.id = randomUUID();
+
         await diagnostic(control.emit, "model", "completed", stream.step, started, undefined, {
           input_tokens: response.usage_metadata?.input_tokens, output_tokens: response.usage_metadata?.output_tokens,
         });
         return response;
       } catch (error) {
-        await diagnostic(control.emit, "model", "failed", stream.step, started, error);
+        await diagnostic(control.emit, "model", "failed", stream.step, started, error, {
+          input_tokens: receivedUsage?.input_tokens, output_tokens: receivedUsage?.output_tokens,
+        });
         control.stop(error);
         throw error;
       }
@@ -219,7 +252,14 @@ export async function run(config: Configuration, control: RunControl, prepared?:
         if (nativeReceipt?.status === "staging") projectReceiptState = "staging";
         if (nativeReceipt?.status === "written_and_verified") projectReceiptState = "verified";
         const status = result.status === "error" || (nativeReceipt && (nativeReceipt.exitCode !== 0 || nativeReceipt.error)) ? "failed" : "completed";
-        await control.emit({ type: "tool", ...traceStep, call: { ...record, output: receipt ?? content, status } });
+        const storedOutput = receipt ?? content;
+        await control.emit({ type: "tool", ...traceStep, call: { ...record, output: storedOutput, status } });
+        const textOnly = typeof result.content === "string" || result.content.every(block => block.type === "text");
+        if (config.session?.task && textOnly && name !== "read_evidence" && Buffer.byteLength(storedOutput) > 4096) {
+          const preview = z.string().parse(await control.storage({ op: "putEvidence", call: id }));
+          const pointer = "read_evidence " + JSON.stringify({ source: config.session.task, call: id, offset: 0 });
+          result = new ToolMessage({ id: result.id, tool_call_id: id, name, status: result.status, content: pointer + "\n" + preview });
+        }
         await diagnostic(control.emit, "tool", status, calls, started);
         return result;
       } catch (error) {
@@ -236,7 +276,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
   const saver = config.session && new DesktopCheckpointer(config.session.thread, control);
   const graph = createDeepAgent({ model, backend, tools, checkpointer: saver, systemPrompt, subagents: [], name: "desktop_agent",
     middleware: [todoListMiddleware(), createFilesystemMiddleware({ backend, tools: names, toolTokenLimitBeforeEvict: null, humanMessageTokenLimitBeforeEvict: null }), createMiddleware({ name: "subAgentMiddleware" }),
-      createMiddleware({ name: "SummarizationMiddleware" }), createMiddleware({ name: "UnsupportedContentMiddleware" }), policy] });
+      context, createMiddleware({ name: "UnsupportedContentMiddleware" }), policy] });
   const messages = config.messages.map(({ role, content }) => {
     if (role === "user") return new HumanMessage({ content });
     if (role === "system") return new SystemMessage({ content });
@@ -247,11 +287,17 @@ export async function run(config: Configuration, control: RunControl, prepared?:
   const options = { signal: control.abort.signal, recursionLimit: Number.POSITIVE_INFINITY, maxConcurrency: 32,
     streamMode: "values" as const, durability: "sync" as const,
     configurable: { thread_id: config.session?.thread } };
+  let lastCutoff = 0;
   let lastTodos: unknown = [];
   let recoveredText = "";
   if (config.session?.resume && !(await saver?.getTuple(options))) throw new AgentFailure("ai.agent_checkpoint_missing");
   const states = await graph.stream(config.session?.resume ? null : { messages }, options);
   for await (const state of states) {
+    const summary = state.desktopSummary;
+    if (summary && summary.through > lastCutoff) {
+      await control.emit({ type: "contextCompressed", messages: summary.through - lastCutoff });
+      lastCutoff = summary.through;
+    }
     const todos = todoList.safeParse(state.todos);
     if (todos.success && !isDeepStrictEqual(lastTodos, todos.data)) {
       lastTodos = todos.data;

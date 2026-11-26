@@ -236,7 +236,22 @@ pub async fn list_ai_chat_messages(
     state: State<'_, AppState>,
     request: ListAiChatMessagesRequest,
 ) -> AppResult<AiChatMessagePage> {
-    state.ai_chat.messages(request).await
+    let mut page = state.ai_chat.messages(request).await?;
+    for m in &mut page.items {
+        for c in &mut m.tool_calls {
+            c.project_output(&m.conversation_id, &m.id);
+        }
+    }
+    Ok(page)
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn read_ai_tool_output_page(
+    state: State<'_, AppState>,
+    reference: crate::modules::ai::agent::AgentOutputRef,
+    page: u32,
+) -> AppResult<String> {
+    state.ai_chat.tool_output_page(&reference, page).await
 }
 #[tauri::command]
 #[specta::specta]

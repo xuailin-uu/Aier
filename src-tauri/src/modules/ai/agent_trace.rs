@@ -171,7 +171,7 @@ fn redact_assignments(text: &str) -> Option<String> {
 }
 
 // Tool results and function-call arguments are sometimes JSON encoded inside a message string.
-fn redact_credentials(value: &mut Value, encoded_depth: u8) -> bool {
+pub(super) fn redact_credentials(value: &mut Value, encoded_depth: u8) -> bool {
     match value {
         Value::Object(fields) => {
             let mut changed = false;
@@ -805,6 +805,7 @@ mod tests {
             trace.tool_content(
                 step,
                 &AgentToolCall {
+                    output_ref: None,
                     id: id.into(),
                     name: "project_edit".into(),
                     arguments: "{}".into(),

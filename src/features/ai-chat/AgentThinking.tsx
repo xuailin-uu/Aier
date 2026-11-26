@@ -1,6 +1,8 @@
 import {
   Blocks,
+  ChevronLeft,
   ChevronRight,
+  RotateCw,
   CodeXml,
   Download,
   CirclePause,
@@ -9,11 +11,13 @@ import {
   Wrench,
 } from "lucide-react";
 import { Collapsible } from "radix-ui";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { aiTextGenerationFailurePresentation } from "./generation-failure-toast";
-import { Attachment, AttachmentInfo, Attachments, MessageResponse, Shimmer } from "../../components/ai-elements";
-import type { AgentToolCall, AiChatMessageStatus, AiChatTaskStatus } from "../../lib/ipc/bindings";
+import { Attachment, AttachmentInfo, Attachments, MessageAction, MessageResponse, Shimmer } from "../../components/ai-elements";
+import { commandData, errorMessage } from "../local-terminal/ipc";
+import { commands, type AgentOutputRef, type AgentToolCall, type AiChatMessageStatus, type AiChatTaskStatus } from "../../lib/ipc/bindings";
 import {
   formatToolPayload,
   groupAgentExecutionStages,
@@ -71,6 +75,32 @@ function ToolPayload({ label, value }: { label: string; value: string }) {
         <span>{payload.language}</span><span>{label}</span>
       </div>
       <pre>{payload.content}</pre>
+    </section>
+  );
+}
+
+function PagedToolOutput({ reference }: { reference: AgentOutputRef }) {
+  const [page, setPage] = useState(0);
+  const result = useQuery({
+    queryKey: ["ai-tool-output", reference, page],
+    queryFn: () => commandData(commands.readAiToolOutputPage(reference, page)),
+    gcTime: 0, staleTime: Infinity, retry: false, refetchOnWindowFocus: false,
+  });
+  return (
+    <section aria-label="工具结果" className="ai-chat-agent-tool__payload">
+      <div className="ai-chat-agent-tool__payload-header">
+        <span>结果 · {page + 1} / {reference.pages}</span>
+        <MessageAction tooltip="上一段" disabled={page === 0} onClick={() => setPage(page - 1)}>
+          <ChevronLeft aria-hidden="true" size={14} />
+        </MessageAction>
+        <MessageAction tooltip="下一段" disabled={page + 1 >= reference.pages} onClick={() => setPage(page + 1)}>
+          <ChevronRight aria-hidden="true" size={14} />
+        </MessageAction>
+      </div>
+      {result.isError ? <>
+        <p role="alert">{errorMessage(result.error)}</p>
+        <MessageAction tooltip="重新读取" onClick={() => void result.refetch()}><RotateCw aria-hidden="true" size={14} /></MessageAction>
+      </> : <pre aria-busy={result.isPending}>{result.data ?? "正在读取…"}</pre>}
     </section>
   );
 }
@@ -135,7 +165,9 @@ function ToolStage({ stage, now }: {
         </div>
         <ShellArtifacts call={call} />
         <ToolPayload label="参数" value={call.arguments} />
-        {call.output !== null && <ToolPayload label="结果" value={call.output} />}
+        {call.outputRef
+          ? <PagedToolOutput key={JSON.stringify(call.outputRef)} reference={call.outputRef} />
+          : call.output !== null && <ToolPayload label="结果" value={call.output} />}
       </Collapsible.Content>
     </Collapsible.Root>
   );

@@ -1,0 +1,408 @@
+{
+  "model": "gpt-6.2-sol",
+  "protocol": "chatCompletions",
+  "attempts": [
+    {
+      "attempt": 1,
+      "result": "摘要响应解析失败",
+      "turns": [
+        {
+          "task": "06759c77-36b8-489f-ae83-30e26194d0b9",
+          "thread": "31003915-8b35-45cc-857f-f2498db2a471",
+          "turn": 1,
+          "status": "completed",
+          "elapsedMs": 7927,
+          "code": null,
+          "usage": [
+            [
+              1,
+              false,
+              "completed",
+              3424,
+              30
+            ],
+            [
+              2,
+              false,
+              "completed",
+              3665,
+              103
+            ]
+          ],
+          "calls": [
+            {
+              "id": "call_e8128aa412c0420a98af5a8046cc9571",
+              "name": "read_file",
+              "status": "completed"
+            }
+          ],
+          "rootStatus": "success",
+          "hostedRuns": 4,
+          "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/06759c77-36b8-489f-ae83-30e26194d0b9?trace_id=06759c77-36b8-489f-ae83-30e26194d0b9&start_time=2026-11-26T00:53:42.925078",
+          "projectId": "01a20da7-b750-7e61-a76b-7be738619f2c",
+          "children": [
+            {
+              "id": "f81d857f-57da-4b41-a2e6-efc141cd75e5",
+              "type": "llm",
+              "name": "llm",
+              "status": "success",
+              "input": 3424,
+              "output": 30,
+              "hostedCostUsd": 0.007148
+            },
+            {
+              "id": "5e478992-bc8f-8354-a9a8-ab8ec56184b4",
+              "type": "tool",
+              "name": "read_file",
+              "status": "success",
+              "input": null,
+              "output": null,
+              "hostedCostUsd": null
+            },
+            {
+              "id": "19196c9f-9883-4ea9-b638-dd2bd21c1343",
+              "type": "llm",
+              "name": "llm",
+              "status": "success",
+              "input": 3665,
+              "output": 103,
+              "hostedCostUsd": 0.00836
+            }
+          ]
+        },
+        {
+          "task": "11c98e34-31e0-40e4-b358-539313b4d532",
+          "thread": "31003915-8b35-45cc-857f-f2498db2a471",
+          "turn": 2,
+          "status": "failed",
+          "elapsedMs": 7597,
+          "code": "ai.invalid_response",
+          "usage": [
+            [
+              1,
+              true,
+              "failed",
+              null,
+              null
+            ]
+          ],
+          "calls": [],
+          "rootStatus": "error",
+          "hostedRuns": 2,
+          "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/11c98e34-31e0-40e4-b358-539313b4d532?trace_id=11c98e34-31e0-40e4-b358-539313b4d532&start_time=2026-11-26T00:53:50.868856",
+          "projectId": "01a20da7-b750-7e61-a76b-7be738619f2c",
+          "children": [
+            {
+              "id": "eae93fe0-7076-43bd-8ef6-1a0f3388b47f",
+              "type": "llm",
+              "name": "context_summary",
+              "status": "error",
+              "input": null,
+              "output": null,
+              "hostedCostUsd": 0.0,
+              "costCoverage": "用量未知，服务返回的零值不计入费用"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "attempt": 2,
+      "result": "业务回读通过，原判题器误判定位工具",
+      "turns": [
+        {
+          "task": "3df791f2-c58e-42c0-a4d0-d08a3fbd553f",
+          "thread": "60c7c6f2-278f-436c-b4d4-dc49954f8678",
+          "turn": 1,
+          "answer": "已将 `/project/events.log` 登记为证据 **E4**。按要求调用了一次 `read_file` 读取前 400 行；文件共 361 行。本轮仅登记，未调查内容。\n\n- `source`: `3df791f2-c58e-42c0-a4d0-d08a3fbd553f`\n- `call`: `call_607380d745f448e7b94f0afac3c5a472`",
+          "elapsedMs": 10541,
+          "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/3df791f2-c58e-42c0-a4d0-d08a3fbd553f?trace_id=3df791f2-c58e-42c0-a4d0-d08a3fbd553f&start_time=2026-11-26T00:58:18.840812",
+          "projectId": "01a20da7-b750-7e61-a76b-7be738619f2c",
+          "expectedRuns": 6,
+          "readRuns": 6,
+          "modelCalls": [
+            {
+              "step": 1,
+              "id": "33f0bb17-9d4a-45b7-9853-f0cbad6799ec",
+              "summary": false,
+              "input": 3424,
+              "output": 25,
+              "cache": {},
+              "hostedCostUsd": 0.007098
+            },
+            {
+              "step": 2,
+              "id": "4a1e09ca-5155-459b-b9d3-a859a945f492",
+              "summary": false,
+              "input": 3461,
+              "output": 30,
+              "cache": {},
+              "hostedCostUsd": 0.007222
+            },
+            {
+              "step": 3,
+              "id": "fae3758e-8fb7-4873-9b73-063ae9efcdb1",
+              "summary": false,
+              "input": 3705,
+              "output": 108,
+              "cache": {},
+              "hostedCostUsd": 0.00849
+            }
+          ],
+          "tools": [
+            {
+              "name": "glob",
+              "call": "call_997259efe66040afa19f55796743d0b0",
+              "run": "9709bd33-2fc1-853c-87f8-e4382acc8b92"
+            },
+            {
+              "name": "read_file",
+              "call": "call_607380d745f448e7b94f0afac3c5a472",
+              "run": "16f03df5-e900-8abd-b675-104c4c8e3bfb"
+            }
+          ],
+          "hostedCostUsd": "0.022810"
+        },
+        {
+          "task": "bb441330-985e-43f6-af6e-9252c8b68169",
+          "thread": "60c7c6f2-278f-436c-b4d4-dc49954f8678",
+          "turn": 2,
+          "answer": "E4 item_date EMPTY",
+          "elapsedMs": 45157,
+          "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/bb441330-985e-43f6-af6e-9252c8b68169?trace_id=bb441330-985e-43f6-af6e-9252c8b68169&start_time=2026-11-26T00:58:29.402066",
+          "projectId": "01a20da7-b750-7e61-a76b-7be738619f2c",
+          "expectedRuns": 10,
+          "readRuns": 10,
+          "modelCalls": [
+            {
+              "step": 1,
+              "id": "0f991e87-948c-4474-b19f-0be5e69f4cc5",
+              "summary": true,
+              "input": 913,
+              "output": 317,
+              "cache": null,
+              "hostedCostUsd": 0.004996
+            },
+            {
+              "step": 2,
+              "id": "de0dd5c6-24f2-42c5-872d-484fe046ca71",
+              "summary": true,
+              "input": 3688,
+              "output": 322,
+              "cache": null,
+              "hostedCostUsd": 0.010596
+            },
+            {
+              "step": 3,
+              "id": "357155aa-c918-4a9d-ad2d-e60e0e1d2f80",
+              "summary": true,
+              "input": 3684,
+              "output": 329,
+              "cache": null,
+              "hostedCostUsd": 0.010658
+            },
+            {
+              "step": 4,
+              "id": "29e02238-3d97-44ac-9004-1654e876e726",
+              "summary": true,
+              "input": 1366,
+              "output": 321,
+              "cache": null,
+              "hostedCostUsd": 0.005942
+            },
+            {
+              "step": 5,
+              "id": "9bdc1389-8a24-4fe3-84a5-ffc70128bc77",
+              "summary": false,
+              "input": 3818,
+              "output": 75,
+              "cache": {},
+              "hostedCostUsd": 0.008386
+            },
+            {
+              "step": 6,
+              "id": "c38adaee-2026-44f9-adb4-7d81567a8045",
+              "summary": false,
+              "input": 4624,
+              "output": 76,
+              "cache": {},
+              "hostedCostUsd": 0.010008
+            },
+            {
+              "step": 7,
+              "id": "6adb01b3-05bf-4d8d-808c-5b120942b916",
+              "summary": false,
+              "input": 5429,
+              "output": 9,
+              "cache": {},
+              "hostedCostUsd": 0.010948
+            }
+          ],
+          "tools": [
+            {
+              "name": "read_evidence",
+              "call": "call_97d66e1348974b8c99695b08f0f46040",
+              "run": "6012b440-f77f-8360-800e-9d7ca81d91e4"
+            },
+            {
+              "name": "read_evidence",
+              "call": "call_cb795314f8d1415c8283a1836d6e39a9",
+              "run": "97b82df3-97da-82fd-aae9-21fd00531cb2"
+            }
+          ],
+          "hostedCostUsd": "0.061534"
+        }
+      ]
+    },
+    {
+      "attempt": 3,
+      "result": "原题复测通过",
+      "turns": [
+        {
+          "task": "edb85ae1-ef2f-4e3f-99b5-903c698048c2",
+          "thread": "cb780b7e-0404-4171-a916-7e9251022b87",
+          "turn": 1,
+          "answer": "已将 `/project/events.log` 登记为本次审查的证据 **E4**。已按前 400 行的范围调用 `read_file` 一次，结果标示文件共 361 行。本轮未调查内容。\n\n- `source`: `edb85ae1-ef2f-4e3f-99b5-903c698048c2`\n- `call`: `call_3073dc1a5c774175b1330c0dceabcaed`",
+          "elapsedMs": 11369,
+          "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/edb85ae1-ef2f-4e3f-99b5-903c698048c2?trace_id=edb85ae1-ef2f-4e3f-99b5-903c698048c2&start_time=2026-11-26T01:02:35.206303",
+          "projectId": "01a20da7-b750-7e61-a76b-7be738619f2c",
+          "expectedRuns": 6,
+          "readRuns": 6,
+          "modelCalls": [
+            {
+              "step": 1,
+              "id": "adb4baf4-ada5-4ae9-a463-2568c16e4677",
+              "summary": false,
+              "input": 3424,
+              "output": 25,
+              "cache": {},
+              "hostedCostUsd": 0.007098
+            },
+            {
+              "step": 2,
+              "id": "87b57656-4356-4932-9ee1-cfb33a80c246",
+              "summary": false,
+              "input": 3461,
+              "output": 30,
+              "cache": {},
+              "hostedCostUsd": 0.007222
+            },
+            {
+              "step": 3,
+              "id": "d1dca9f5-8540-4139-8815-b69037e4a206",
+              "summary": false,
+              "input": 3706,
+              "output": 114,
+              "cache": {},
+              "hostedCostUsd": 0.008552
+            }
+          ],
+          "tools": [
+            {
+              "name": "glob",
+              "call": "call_490dbaf82ec6444a82d5ec3f602d92d1",
+              "run": "72da4c43-85c5-8a84-8956-db063809f130"
+            },
+            {
+              "name": "read_file",
+              "call": "call_3073dc1a5c774175b1330c0dceabcaed",
+              "run": "a16e8443-3d4f-8c00-a6ac-48ab192d151d"
+            }
+          ],
+          "hostedCostUsd": "0.022872"
+        },
+        {
+          "task": "57d7b397-784a-4d27-a246-897d0fecb572",
+          "thread": "cb780b7e-0404-4171-a916-7e9251022b87",
+          "turn": 2,
+          "answer": "E4 item_date EMPTY",
+          "elapsedMs": 44364,
+          "tracePath": "/o/b28b8130-e87f-4741-877c-8f2960f0d47f/projects/p/01a20da7-b750-7e61-a76b-7be738619f2c/r/57d7b397-784a-4d27-a246-897d0fecb572?trace_id=57d7b397-784a-4d27-a246-897d0fecb572&start_time=2026-11-26T01:02:46.596999",
+          "projectId": "01a20da7-b750-7e61-a76b-7be738619f2c",
+          "expectedRuns": 10,
+          "readRuns": 10,
+          "modelCalls": [
+            {
+              "step": 1,
+              "id": "1d760dcc-6c82-41fc-aaa2-880b6f4bd692",
+              "summary": true,
+              "input": 924,
+              "output": 363,
+              "cache": null,
+              "hostedCostUsd": 0.005478
+            },
+            {
+              "step": 2,
+              "id": "00decc97-10b8-41e5-a60e-96d15f74392c",
+              "summary": true,
+              "input": 3698,
+              "output": 358,
+              "cache": null,
+              "hostedCostUsd": 0.010976
+            },
+            {
+              "step": 3,
+              "id": "944fac21-6256-431e-bb3c-3130660f0461",
+              "summary": true,
+              "input": 3703,
+              "output": 359,
+              "cache": null,
+              "hostedCostUsd": 0.010996
+            },
+            {
+              "step": 4,
+              "id": "63cb80f9-bd19-43a0-a5c5-e7f36906d74f",
+              "summary": true,
+              "input": 1450,
+              "output": 354,
+              "cache": null,
+              "hostedCostUsd": 0.00644
+            },
+            {
+              "step": 5,
+              "id": "3ceda83b-d5e7-4fe7-bc3f-b8f84e087223",
+              "summary": false,
+              "input": 3851,
+              "output": 76,
+              "cache": {},
+              "hostedCostUsd": 0.008462
+            },
+            {
+              "step": 6,
+              "id": "20aeb313-0ebd-4f4d-975a-b8621e9afdea",
+              "summary": false,
+              "input": 4659,
+              "output": 77,
+              "cache": {},
+              "hostedCostUsd": 0.010088
+            },
+            {
+              "step": 7,
+              "id": "d07f8187-786e-42ac-b24a-9d1a5bc59c93",
+              "summary": false,
+              "input": 5466,
+              "output": 9,
+              "cache": {
+                "cache_read": 2304
+              },
+              "hostedCostUsd": 0.0066444
+            }
+          ],
+          "tools": [
+            {
+              "name": "read_evidence",
+              "call": "call_b49092e40a1a4d48871ee32320d754ad",
+              "run": "e08c8097-1485-805f-a8d5-a9043b4d389a"
+            },
+            {
+              "name": "read_evidence",
+              "call": "call_e4b1e000eda347028da65c86e64f9412",
+              "run": "75b3599c-f06d-8293-adec-4d42c05b4a43"
+            }
+          ],
+          "hostedCostUsd": "0.0590844"
+        }
+      ]
+    }
+  ]
+}
