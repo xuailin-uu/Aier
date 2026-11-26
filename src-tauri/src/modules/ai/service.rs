@@ -72,6 +72,7 @@ pub(super) struct AgentInvocation<'a> {
     pub trace_contents: bool,
     pub worker: &'a mut Option<super::agent::RuntimeWorker>,
     pub project: Option<Arc<super::projects::ProjectRun>>,
+    pub memory: &'a super::agent_memory::Memory,
     pub mcp_plugins: Option<crate::modules::mcp_plugins::McpPluginService>,
     pub mcp_plugin_ids: &'a [String],
     pub model_id: &'a str,
@@ -905,6 +906,7 @@ impl AiInvocationService {
             trace_contents,
             worker,
             project,
+            memory,
             mcp_plugins,
             mcp_plugin_ids,
             model_id,
@@ -989,6 +991,7 @@ impl AiInvocationService {
             "parameters": body,
             "contextLimit": model.config.effective_chat_context_window(),
             "hasConversationSummary": has_conversation_summary,
+            "desktopMemory": true,
             "mcpTools": mcp_session.as_ref().map(|session| session.tools()).unwrap_or_default(),
             "messages": messages.iter().map(|message| render_chat_request_message(AiApiFormat::ChatCompletions, message)).collect::<AppResult<Vec<_>>>()?,
         });
@@ -1013,7 +1016,7 @@ impl AiInvocationService {
             encoded,
             cancellation,
             control,
-            super::agent::RuntimeLaunch { journal: Some((journal,tool_calls)), blocking_slots, project, mcp_session: mcp_session.as_ref(), prepared: worker.take() },
+            super::agent::RuntimeLaunch { journal: Some((journal,tool_calls)), blocking_slots, project, memory: Some(memory), mcp_session: mcp_session.as_ref(), prepared: worker.take() },
             on_delta,
             on_event,
         )

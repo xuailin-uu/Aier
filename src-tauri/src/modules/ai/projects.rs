@@ -63,6 +63,117 @@ pub(super) async fn blocking<T: Send + 'static>(
     .map_err(|_| AppErrorDto::new("ai.project_io_failed", "项目文件操作中断"))?
 }
 
+pub(super) fn memory_file(root: &Path, name: &str, limit: u64) -> AppResult<Option<String>> {
+    let Some(directory) = Directory::open_existing(root)? else {
+        return Ok(None);
+    };
+    directory.read_input(name, limit)
+}
+
+pub(super) struct MemoryDirectory {
+    _lock: File,
+    directory: Directory,
+}
+
+impl MemoryDirectory {
+    pub(super) fn replace(
+        &self,
+        source: Option<String>,
+        bytes: Vec<u8>,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> AppResult<()> {
+        #[cfg(windows)]
+        {
+            // MoveFileEx cannot replace a file while we pin its parent without
+            // delete sharing. Use the same verified transaction as project rules.
+            write_memory_file(
+                &self.directory,
+                "preferences.json",
+                source,
+                bytes,
+                cancellation,
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = source;
+            let error = || AppErrorDto::new("ai.agent_memory_unavailable", "无法安全保存个人记忆");
+            let mut temp =
+                tempfile::NamedTempFile::new_in(self.directory.base()).map_err(|_| error())?;
+            temp.write_all(&bytes)
+                .and_then(|_| temp.as_file().sync_all())
+                .map_err(|_| error())?;
+            if cancellation.is_cancelled() {
+                return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
+            }
+            temp.persist(self.directory.base().join("preferences.json"))
+                .map_err(|_| error())?;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(windows)]
+fn write_memory_file(
+    directory: &Directory,
+    name: &str,
+    source: Option<String>,
+    bytes: Vec<u8>,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> AppResult<()> {
+    use super::task_writeback::{Change, Entry};
+    use sha2::{Digest, Sha256};
+
+    let digest = |bytes: &[u8]| Entry::File(format!("{:x}", Sha256::digest(bytes)));
+    let change = Change {
+        path: format!("/project/{name}"),
+        before: source.map(|text| digest(text.as_bytes())),
+        after: Some(digest(&bytes)),
+        moved_from: None,
+        copied_from: None,
+        bytes,
+    };
+    let budget = WritebackBudget::new(cancellation.clone());
+    crate::infrastructure::platform::windows::ai_project_files::commit_scoped_candidates(
+        std::slice::from_ref(&change),
+        |_| Ok(&directory.path),
+        &budget,
+    )
+    .map_err(|error| {
+        if error.code == "ai.task_writeback_conflict" {
+            AppErrorDto::new(
+                "ai.agent_memory_conflict",
+                "记忆文件已变化或被占用，请核对后重新提交",
+            )
+        } else {
+            error
+        }
+    })
+}
+
+pub(super) fn lock_memory_directory(path: &Path) -> AppResult<MemoryDirectory> {
+    match fs::create_dir(path) {
+        Ok(()) => (),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(_) => return Err(invalid_directory()),
+    }
+    let directory = Directory::open(path)?;
+    let file = match File::create_new(directory.base().join("preferences.lock")) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => directory
+            .open_input("preferences.lock")
+            .map_err(|_| invalid_directory())?,
+        Err(_) => return Err(invalid_directory()),
+    };
+    file.try_lock().map_err(|_| {
+        AppErrorDto::new("ai.agent_memory_conflict", "个人记忆正在更新，请稍后重试")
+    })?;
+    Ok(MemoryDirectory {
+        _lock: file,
+        directory,
+    })
+}
+
 pub(super) fn validate_leaf(name: &str) -> AppResult<()> {
     let stem = name
         .split('.')
@@ -235,7 +346,20 @@ impl Directory {
                 .and_then(|n| n.to_str())
                 .ok_or_else(invalid_directory)?,
             self.read_input("config.toml", 8192)?,
-            self.read_input("AGENTS.md", 8192)?,
+            self.read_input("AGENTS.md", super::agent_memory::RULE_FILE_BYTES)?
+                .map(super::agent_memory::without_managed_rules)
+                .transpose()?
+                .map(|rules| {
+                    if rules.len() > 8192 {
+                        Err(AppErrorDto::new(
+                            "ai.project_config_invalid",
+                            "项目规则超出 8 KiB 上限",
+                        ))
+                    } else {
+                        Ok(rules)
+                    }
+                })
+                .transpose()?,
             prior,
         )
     }
@@ -281,7 +405,11 @@ impl Directory {
             .ok_or_else(invalid_directory)?;
         let git =
             fs::symlink_metadata(self.base().join(".git")).is_ok_and(|m| m.is_file() || m.is_dir());
-        ProjectAssembly::selected(name, git, self.read_input("AGENTS.md", 64 * 1024)?)
+        let rules = self
+            .read_input("AGENTS.md", super::agent_memory::RULE_FILE_BYTES)?
+            .map(super::agent_memory::without_managed_rules)
+            .transpose()?;
+        ProjectAssembly::selected(name, git, rules)
     }
 
     fn verify_owner(&self, id: &str) -> AppResult<()> {
@@ -673,6 +801,98 @@ impl ProjectRun {
         directory.as_ref().unwrap_or(root).read_bytes(leaf, limit)
     }
 
+    pub(super) fn memory_rules(&self, mount: &str, path: &str) -> AppResult<Option<String>> {
+        self.target_bytes(mount, path, super::agent_memory::RULE_FILE_BYTES)?
+            .map(|bytes| String::from_utf8(bytes).map_err(|_| invalid_directory()))
+            .transpose()
+    }
+
+    pub(super) fn memory_path_is_directory(&self, mount: &str, path: &str) -> bool {
+        self.local_root(mount).ok().is_some_and(|root| {
+            Directory::open_existing(&root.path.join(path)).is_ok_and(|dir| dir.is_some())
+        })
+    }
+
+    pub(super) fn commit_memory_rules(
+        &self,
+        source: Option<String>,
+        updated: String,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> AppResult<()> {
+        #[cfg(windows)]
+        {
+            write_memory_file(
+                &self.root,
+                "AGENTS.md",
+                source,
+                updated.into_bytes(),
+                cancellation,
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (source, updated, cancellation);
+            Err(AppErrorDto::new(
+                "ai.agent_memory_unavailable",
+                "项目记忆的事务写入需要 Windows 本地目录",
+            ))
+        }
+    }
+
+    #[cfg(windows)]
+    fn validate_managed_rules(&self, changes: &[super::task_writeback::Change]) -> AppResult<()> {
+        use super::{
+            agent_memory::{RULE_FILE_BYTES, managed_rules},
+            task_writeback::Entry,
+        };
+        let rejected = || {
+            AppErrorDto::new(
+                "ai.agent_memory_read_only",
+                "请用记住、更正或忘记更新项目的托管记忆",
+            )
+        };
+        for change in changes {
+            let Some((mount, path)) = change
+                .path
+                .strip_prefix('/')
+                .and_then(|path| path.split_once('/'))
+            else {
+                continue;
+            };
+            if !path
+                .rsplit('/')
+                .next()
+                .is_some_and(|leaf| leaf.eq_ignore_ascii_case("AGENTS.md"))
+            {
+                continue;
+            }
+            let previous = if matches!(change.before, Some(Entry::File(_))) {
+                self.target_bytes(mount, path, RULE_FILE_BYTES)?
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let from = change.moved_from.as_ref().or(change.copied_from.as_ref());
+            let incoming;
+            let next = if let Some(source) = from {
+                let (source_mount, source_path) = source
+                    .strip_prefix('/')
+                    .and_then(|path| path.split_once('/'))
+                    .ok_or_else(rejected)?;
+                incoming = self
+                    .target_bytes(source_mount, source_path, RULE_FILE_BYTES)?
+                    .ok_or_else(rejected)?;
+                incoming.as_slice()
+            } else {
+                change.bytes.as_slice()
+            };
+            if managed_rules(&previous)? != managed_rules(next)? {
+                return Err(rejected());
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(windows)]
     pub(super) async fn commit(
         self: &Arc<Self>,
@@ -687,6 +907,7 @@ impl ProjectRun {
             .map_err(|_| AppErrorDto::new("ai.agent_busy", "项目写回正在进行"))?;
         let run = self.clone();
         blocking(slots, move || {
+            run.validate_managed_rules(&files)?;
             let result =
                 crate::infrastructure::platform::windows::ai_project_files::commit_scoped_candidates(
                     &files,

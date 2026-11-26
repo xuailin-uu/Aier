@@ -43,6 +43,12 @@ export class ModelStream extends BaseCallbackHandler {
 // The pinned LangChain chunk converter skips response.failed and error events.
 // Inspect terminal events after the SDK decodes SSE and before it converts successful chunks.
 class AgentResponsesModel extends ChatOpenAIResponses {
+  override invocationParams(options?: Parameters<ChatOpenAIResponses["invocationParams"]>[0] & { desktopMemory?: string }) {
+    const params = super.invocationParams(options);
+    if (options?.desktopMemory) params.instructions = [params.instructions, options.desktopMemory].filter(Boolean).join("\n\n");
+    return params;
+  }
+
   override completionWithRetry(request: OpenAIClient.Responses.ResponseCreateParamsStreaming, options?: OpenAIClient.RequestOptions):
     Promise<AsyncIterable<OpenAIClient.Responses.ResponseStreamEvent>>;
   override completionWithRetry(request: OpenAIClient.Responses.ResponseCreateParamsNonStreaming, options?: OpenAIClient.RequestOptions):

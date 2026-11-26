@@ -794,6 +794,7 @@ struct ActiveChatTask {
     generation_kind: AiChatGenerationKind,
     context_compression: bool,
     agent_mode: bool,
+    memory_action: Option<super::agent_memory::Action>,
     project: Option<BoundDirectory>,
     additional: Option<BoundDirectory>,
     agent_control: watch::Sender<bool>,
@@ -827,6 +828,7 @@ impl ActiveChatTask {
             image_generation_options: Default::default(),
             context_compression: false,
             agent_mode: false,
+            memory_action: None,
             project: None,
             additional: None,
             agent_control: watch::channel(false).0,
@@ -2672,7 +2674,7 @@ impl AiChatService {
         let task = AiChatTask {
             task_id: registration.id.clone(),
             conversation_id: request.conversation_id.clone(),
-            user_message_id: user.id,
+            user_message_id: user.id.clone(),
             assistant_message_id: assistant.id,
             generation_kind: request.generation_kind,
             status: AiChatTaskStatus::Running,
@@ -2699,7 +2701,14 @@ impl AiChatService {
                 return Err(error);
             }
         }
+        let memory_action = (agent_mode
+            && !request.context_compression
+            && request.regenerate_assistant_message_id.is_none()
+            && request.generation_kind == AiChatGenerationKind::Chat)
+            .then(|| super::agent_memory::explicit_action(&user.content))
+            .flatten();
         let active = ActiveChatTask {
+            memory_action,
             trace,
             extra_body_selections: Arc::new(request.extra_body_selections.clone()),
             mcp_plugin_ids: Arc::new(request.mcp_plugin_ids.clone()),
@@ -3204,7 +3213,7 @@ impl AiChatService {
                         }
                         Err(error) => self.send_terminal_read_failure(&active, error),
                     }
-                    if !active.context_compression {
+                    if !active.context_compression && active.memory_action.is_none() {
                         let service = self.clone();
                         let title_ai = ai.clone();
                         let title_active = active.clone();
@@ -3728,6 +3737,43 @@ impl AiChatService {
         })
     }
 
+    async fn open_agent_project(
+        &self,
+        active: &ActiveChatTask,
+        assembly: Option<Arc<super::project_startup::ProjectAssembly>>,
+    ) -> AppResult<Option<Arc<ProjectRun>>> {
+        let mut additional = active.additional.clone();
+        let Some(scope) = active.project.clone().or_else(|| additional.take()) else {
+            return Ok(None);
+        };
+        let scratch_parent = self
+            .inner
+            .attachment_root
+            .with_file_name("ai-agent-scratch");
+        projects::blocking(self.inner.blocking_slots.clone(), move || {
+            let mut run = if let Some(identity) = scope.identity {
+                ProjectRun::open_selected(Path::new(&scope.path), &identity, &scratch_parent)
+            } else {
+                ProjectRun::open_prepared(
+                    Path::new(&scope.path),
+                    &scope.group_id,
+                    assembly.as_ref(),
+                    &scratch_parent,
+                )
+            }?;
+            if let Some(other) = additional {
+                run.add_directory(
+                    Path::new(&other.path),
+                    other.identity.as_deref().ok_or_else(|| {
+                        AppErrorDto::new("ai.project_directory_invalid", "目录身份无效")
+                    })?,
+                )?;
+            }
+            Ok(Some(Arc::new(run)))
+        })
+        .await
+    }
+
     async fn execute_generation(
         &self,
         ai: &AiService,
@@ -3756,6 +3802,40 @@ impl AiChatService {
             }
             active.text_updates.notify_one();
             return Ok(result);
+        }
+        if let Some(action) = active.memory_action.as_ref().filter(|_| !active.resume) {
+            let project = if action.requires_project() {
+                self.open_agent_project(active, None).await?
+            } else {
+                None
+            };
+            let memory = super::agent_memory::Memory::new(
+                self.inner.attachment_root.with_file_name("ai-agent-memory"),
+                project.clone(),
+                "",
+            );
+            let update = memory
+                .apply(
+                    action,
+                    self.inner.blocking_slots.clone(),
+                    &active.cancellation,
+                )
+                .await;
+            drop(memory);
+            if let Some(project) = project {
+                project.finish(self.inner.blocking_slots.clone()).await?;
+            }
+            let text = update?;
+            *active.text.lock() = text.clone();
+            active.text_updates.notify_one();
+            return Ok(AiStreamResult {
+                retained_context_tokens: None,
+                model,
+                text,
+                usage: AiStreamUsage::default(),
+                evidence: None,
+                finish_reason: Some("stop".into()),
+            });
         }
         let generation_started = Instant::now();
         let mut web_search_elapsed_ms = 0_u64;
@@ -3943,50 +4023,28 @@ impl AiChatService {
                 .prewarm
                 .acquire(active.project.as_ref().map(|scope| scope.group_id.as_str()))
                 .await?;
-            let mut additional = active.additional.clone();
-            let project = if let Some(scope) = active.project.clone().or_else(|| additional.take())
-            {
-                let assembly = ticket.assembly.take();
-                let scratch_parent = self
-                    .inner
-                    .attachment_root
-                    .with_file_name("ai-agent-scratch");
-                match projects::blocking(self.inner.blocking_slots.clone(), move || {
-                    let mut run = if let Some(identity) = scope.identity {
-                        ProjectRun::open_selected(
-                            Path::new(&scope.path),
-                            &identity,
-                            &scratch_parent,
-                        )
-                    } else {
-                        ProjectRun::open_prepared(
-                            Path::new(&scope.path),
-                            &scope.group_id,
-                            assembly.as_ref(),
-                            &scratch_parent,
-                        )
-                    }?;
-                    if let Some(other) = additional {
-                        run.add_directory(
-                            Path::new(&other.path),
-                            other.identity.as_deref().ok_or_else(|| {
-                                AppErrorDto::new("ai.project_directory_invalid", "目录身份无效")
-                            })?,
-                        )?;
-                    }
-                    Ok(run)
-                })
+            let project = match self
+                .open_agent_project(active, ticket.assembly.take())
                 .await
-                {
-                    Ok(run) => Some(Arc::new(run)),
-                    Err(error) => {
-                        ticket.stop_unused().await?;
-                        return Err(error);
-                    }
+            {
+                Ok(project) => project,
+                Err(error) => {
+                    ticket.stop_unused().await?;
+                    return Err(error);
                 }
-            } else {
-                None
             };
+            let user = match self.message(&active.task.user_message_id).await {
+                Ok(user) => user,
+                Err(error) => {
+                    ticket.stop_unused().await?;
+                    return Err(error);
+                }
+            };
+            let memory = super::agent_memory::Memory::new(
+                self.inner.attachment_root.with_file_name("ai-agent-memory"),
+                project.clone(),
+                &user.content,
+            );
             let result = ai
                 .stream_agent(
                     super::service::AgentInvocation {
@@ -3999,6 +4057,7 @@ impl AiChatService {
                         resume: active.resume,
                         trace_contents: active.trace.is_some(),
                         project: project.clone(),
+                        memory: &memory,
                         worker: &mut ticket.worker,
                         model_id,
                         has_conversation_summary: messages
@@ -4161,6 +4220,7 @@ impl AiChatService {
                     },
                 )
                 .await;
+            drop(memory);
             let stopped = ticket.stop_unused().await;
             if let Some(project) = project {
                 project.finish(self.inner.blocking_slots.clone()).await?;
@@ -7134,6 +7194,7 @@ mod tests {
             generation_kind: AiChatGenerationKind::ImageGeneration,
             context_compression: false,
             agent_mode: false,
+            memory_action: None,
             project: None,
             additional: None,
             agent_control: watch::channel(false).0,
@@ -8368,6 +8429,7 @@ mod tests {
             generation_kind: AiChatGenerationKind::Chat,
             context_compression: false,
             agent_mode: false,
+            memory_action: None,
             project: None,
             additional: None,
             agent_control: watch::channel(false).0,

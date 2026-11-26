@@ -89,6 +89,37 @@ test("standalone package sends a turn with an empty executable search path", asy
 });
 
 for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["responses", "/responses"], ["anthropicMessages", "/messages"]]) {
+  test(format + " refreshes and removes host memory over actual model requests", async t => {
+    const snapshots = ["report language = French", "report language = Chinese", ""];
+    let reads = 0;
+    const tool = "current_datetime";
+    const server = await provider((_request, step) => sse(format, step < 3
+      ? { calls: [{ id: "memory-step-" + step, name: tool, args: { timezone: "UTC" } }] }
+      : { text: "done" }));
+    t.after(() => server.close());
+    const result = await runSidecar(config(server.url, { format, desktopMemory: true }), {
+      frame(event, { write }) {
+        if (event.type === "storage" && event.request.op === "memorySnapshot") {
+          write({ storageResult: { id: event.id, value: snapshots[reads++] } });
+        }
+      },
+    });
+    assert.equal(result.text, "done", JSON.stringify(result.frames.slice(-5)));
+    assert.equal(reads, 3);
+    assert.equal(server.requests.length, 3);
+    for (const [index, { body }] of server.requests.entries()) {
+      const system = format === "responses" ? body.instructions : format === "anthropicMessages"
+        ? JSON.stringify(body.system) : JSON.stringify(body.messages.filter(message => message.role === "system"));
+      for (const snapshot of snapshots.filter(Boolean)) {
+        assert.equal(system.split(snapshot).length - 1, Number(snapshot === snapshots[index]), system);
+      }
+      if (format === "responses") {
+        assert.ok(body.input.every(message => message.role !== "system" && message.role !== "developer"));
+        assert.equal(body.desktopMemory, undefined);
+      }
+    }
+  });
+
   test(format + " forwards the selected model, parameters, text and image attachment", async t => {
     const server = await provider(() => sse(format, {text:"ok"}));
     t.after(() => server.close());

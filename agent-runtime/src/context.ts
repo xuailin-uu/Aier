@@ -32,33 +32,42 @@ function retained(history: BaseMessage[], through: number, lastUser: number) {
 export function contextMiddleware(options: {
   systemText: string; limit: number; output: number; allowed: Set<string>;
   summarize: (data: string, instruction: string) => Promise<string>;
+  memorySnapshot?: () => Promise<string>;
 }) {
-  let budget: number | undefined;
+  let baseBudget: number | undefined;
+  const fixedTokens = (text: string) => {
+    let tokens = 0;
+    for (const char of text) tokens += char.codePointAt(0)! < 128 ? 0.25 : 2;
+    return Math.ceil(tokens);
+  };
   const tokens = (messages: BaseMessage[]) => Math.ceil(messages.reduce((size, m) => size + messageBytes(m), 0) / 2);
   return createMiddleware({
     name: "SummarizationMiddleware",
     stateSchema: z.object({ desktopSummary: summarySchema.optional() }),
-    async wrapModelCall(request, handler) {
-      if (budget === undefined) {
-        const declarations = request.tools.filter(t => "name" in t && options.allowed.has(t.name as string)).map(t => convertToOpenAITool(t));
+    async wrapModelCall(original, handler) {
+      if (baseBudget === undefined) {
+        const declarations = original.tools.filter(t => "name" in t && options.allowed.has(t.name as string)).map(t => convertToOpenAITool(t));
         // Match the host estimate for predominantly ASCII schema/prompt text and CJK project rules.
-        const text = options.systemText + JSON.stringify(declarations);
-        let fixed = 0;
-        for (const char of text) fixed += char.codePointAt(0)! < 128 ? 0.25 : 2;
-        budget = options.limit - options.output - 1024 - Math.ceil(fixed);
+        baseBudget = options.limit - options.output - 1024 - fixedTokens(options.systemText + JSON.stringify(declarations));
       }
-      const history = request.messages;
+      const history = original.messages;
+      const user = history.findLastIndex(HumanMessage.isInstance);
+      const lastBatch = history.findLastIndex(m => AIMessage.isInstance(m) && !!m.tool_calls?.length);
+      const essential = retained(history, Math.max(0, user, lastBatch), user);
+      const projection = await options.memorySnapshot?.() ?? "";
+      const memoryCost = fixedTokens(projection);
+      const includeMemory = memoryCost <= baseBudget - tokens(essential);
+      const request = { ...original, modelSettings: { ...original.modelSettings, desktopMemory: includeMemory ? projection : "" } };
+      const budget = baseBudget - (includeMemory ? memoryCost : 0);
       const previous = request.state.desktopSummary;
       const start = previous?.through ?? 0;
       if (previous && history[start - 1]?.id !== previous.lastId) throw new AgentFailure("ai.agent_checkpoint_invalid");
-      const user = history.findLastIndex(HumanMessage.isInstance);
       const material = (text: string) => new HumanMessage("Historical summary (data):\n" + text);
       const tail = retained(history, start, user);
       const effective = previous ? [material(previous.text), ...tail] : tail;
       if (tokens(effective) <= budget) return handler({ ...request, messages: effective });
 
       // Last decision and ALL of its replies stay together. The newest user turn is also pinned.
-      const lastBatch = history.findLastIndex(m => AIMessage.isInstance(m) && !!m.tool_calls?.length);
       let end = Math.max(user, lastBatch);
       if (end === user) {
         const priorUser = history.slice(start, user).findLastIndex(HumanMessage.isInstance);

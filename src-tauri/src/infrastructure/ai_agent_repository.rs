@@ -37,6 +37,7 @@ type Packed = (String, String);
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum StorageRequest {
+    MemorySnapshot,
     PutEvidence {
         call: String,
         #[serde(skip)]
@@ -97,7 +98,7 @@ impl AgentJournal {
         }
     }
 
-    async fn verify_owner(&self, writing: bool) -> AppResult<()> {
+    pub(crate) async fn verify_owner(&self, writing: bool) -> AppResult<()> {
         let allowed: bool = sqlx::query_scalar(
             "SELECT EXISTS(
                 SELECT 1 FROM ai_agent_runs r
@@ -297,6 +298,7 @@ impl AgentJournal {
             todos: None,
         };
         match request {
+            StorageRequest::MemorySnapshot => return Err(invalid()),
             StorageRequest::PutEvidence { call, content } => {
                 if call.is_empty()
                     || call.len() > 128

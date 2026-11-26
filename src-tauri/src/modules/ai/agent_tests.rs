@@ -474,6 +474,10 @@ async fn historical_media_keeps_the_previous_answer_in_the_followup_context() {
 #[path = "agent_context_tests.rs"]
 mod context;
 
+#[cfg(windows)]
+#[path = "agent_memory_tests.rs"]
+mod memory;
+
 async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
     gated_provider(None).await
 }
@@ -637,7 +641,11 @@ async fn bounded_provider(
                     json!({"runtime":"node","file_path":"/work/verify.js","args":["a;b"]}),
                 ),
             ];
-            let delta = if let Some(delta) = context::delta(&body) {
+            #[cfg(windows)]
+            let memory_delta = memory::delta(&body);
+            #[cfg(not(windows))]
+            let memory_delta = None;
+            let delta = if let Some(delta) = memory_delta.or_else(|| context::delta(&body)) {
                 delta
             } else if fs_fixture {
                 match fs_calls.get(fs_step) {

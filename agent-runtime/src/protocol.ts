@@ -29,6 +29,7 @@ export const configuration = z.strictObject({
   traceContents: z.boolean().optional(),
   contextLimit: z.int().positive(),
   hasConversationSummary: z.boolean().optional(),
+  desktopMemory: z.boolean().optional(),
   messages: z.array(z.object({
     role: z.enum(["user", "assistant", "system"]),
     content: z.union([z.string(), z.array(contentBlock)]),

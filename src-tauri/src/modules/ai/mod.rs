@@ -1,4 +1,5 @@
 pub mod agent;
+pub(crate) mod agent_memory;
 mod agent_trace;
 pub mod chat;
 mod context_files;

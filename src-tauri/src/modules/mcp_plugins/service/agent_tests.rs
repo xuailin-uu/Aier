@@ -490,6 +490,7 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
             journal: None,
             blocking_slots: fixture.blocking_slots.clone(),
             project: None,
+            memory: None,
             mcp_session: Some(&session),
             prepared: None,
         },

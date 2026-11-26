@@ -480,6 +480,7 @@ pub(crate) struct RuntimeLaunch<'a> {
     pub journal: Option<(&'a AgentJournal, &'a parking_lot::Mutex<Vec<AgentToolCall>>)>,
     pub blocking_slots: Arc<Semaphore>,
     pub project: Option<Arc<super::projects::ProjectRun>>,
+    pub(crate) memory: Option<&'a super::agent_memory::Memory>,
     pub mcp_session: Option<&'a crate::modules::mcp_plugins::AgentMcpSession>,
     pub prepared: Option<RuntimeWorker>,
 }
@@ -500,6 +501,7 @@ where
         journal,
         blocking_slots,
         project,
+        memory,
         mcp_session,
         prepared,
     } = launch;
@@ -717,7 +719,22 @@ where
                         }
                         other => other,
                     };
-                    let committed = store.storage(request).await?;
+                    let committed = if matches!(request, StorageRequest::MemorySnapshot) {
+                        store.verify_owner(true).await?;
+                        let memory = memory.cloned().ok_or_else(|| {
+                            AppErrorDto::new("ai.agent_protocol_error", "本轮无记忆范围")
+                        })?;
+                        let text = super::projects::blocking(blocking_slots.clone(), move || {
+                            Ok(memory.snapshot())
+                        })
+                        .await?;
+                        crate::infrastructure::ai_agent_repository::StorageCommit {
+                            reply: serde_json::json!(text),
+                            todos: None,
+                        }
+                    } else {
+                        store.storage(request).await?
+                    };
                     if let Some((call, content)) = archive {
                         let dir = store.archive_directory()?;
                         let task = store.task.clone();
