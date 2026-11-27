@@ -80,12 +80,17 @@ describe("AI 会话侧栏操作样式", () => {
     );
   });
 
-  it("分组项更多按钮使用灰色图标且移入时仅将图标变为黑色", () => {
+  it("项目与会话操作在悬停、键盘聚焦或菜单打开时显示", () => {
     expect(tokensCss).toContain("--conversation-list-more-foreground: var(--sidebar-muted);");
     expect(tokensCss).toContain("--conversation-list-more-hover-foreground: #000000;");
-    expect(appCss).toContain("color:var(--conversation-list-more-foreground); background:transparent;");
-    expect(appCss).toContain(
-      '.ai-chat-row-more:hover { color:var(--conversation-list-more-hover-foreground); background:transparent; }',
+    expect(appCss).toMatch(
+      /\.ai-chat-row-action \{[^}]*color:var\(--conversation-list-more-foreground\);[^}]*background:transparent;[^}]*opacity:0;[^}]*pointer-events:none;/,
+    );
+    expect(appCss).toMatch(
+      /:is\(\.ai-chat-group-row,\.ai-chat-conversation-row\):is\(:hover,:has\(:focus-visible\),:has\(> \.ai-chat-row-action\[data-state="open"\]\)\) > \.ai-chat-row-action \{[^}]*opacity:1;[^}]*pointer-events:auto;/,
+    );
+    expect(appCss).toMatch(
+      /\.ai-chat-row-action:is\(:hover,:active,\[data-state="open"\]\):enabled \{[^}]*color:var\(--conversation-list-more-hover-foreground\);[^}]*background:transparent;/,
     );
   });
 

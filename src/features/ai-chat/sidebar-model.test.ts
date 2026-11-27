@@ -181,4 +181,26 @@ describe("AI 会话侧栏模型", () => {
       useAiChatSidebarStore.setState({ groupColors: previous });
     }
   });
+
+  it("从原有版本的侧栏设置恢复新旧项目颜色", () => {
+    const groupColors = {
+      default: "none",
+      blue: "blue",
+      cyan: "cyan",
+      teal: "teal",
+      green: "green",
+      olive: "olive",
+      yellow: "yellow",
+      amber: "amber",
+      red: "rose",
+      pink: "pink",
+      purple: "purple",
+    };
+    const stored = JSON.stringify({
+      version: 1,
+      groupColors: { ...groupColors, invalid: "#334F91" },
+    });
+
+    expect(parseAiChatSidebarSettings(JSON.parse(stored)).groupColors).toEqual(groupColors);
+  });
 });

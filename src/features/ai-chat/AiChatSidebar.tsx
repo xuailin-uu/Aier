@@ -27,9 +27,11 @@ import {
   ChevronRight,
   Folder,
   FolderMinus,
+  FolderOpen,
   FolderPlus,
   LoaderCircle,
   MessageSquarePlus,
+  MessageSquareText,
   MoreHorizontal,
   Palette,
   PanelLeftClose,
@@ -37,7 +39,6 @@ import {
   Pencil,
   Pin,
   PinOff,
-  Plus,
   Search,
   Trash2,
   X,
@@ -83,7 +84,6 @@ import {
   type AiChatGroup,
   type CreateAiChatGroupRequest,
   type AiModel,
-  type SessionColor,
 } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import {
@@ -95,10 +95,8 @@ import {
   sortConversationGroups,
   ungroupedContainerId,
 } from "./sidebar-model";
-import { useAiChatSidebarStore } from "./sidebar-store";
+import { projectColorOptions, useAiChatSidebarStore, type AiChatProjectColor } from "./sidebar-store";
 import { GeneratedImageSidebarSection } from "./GeneratedImageHistory";
-
-import { menuColorOptions } from "../../lib/menu-colors";
 
 type SidebarRow =
   | {
@@ -131,13 +129,13 @@ type MenuSpec =
       label: string;
       icon?: LucideIcon;
       checked?: boolean;
-      color?: SessionColor;
+      color?: AiChatProjectColor;
       disabled?: boolean;
       destructive?: boolean;
       action: () => void;
     }
   | { kind: "separator"; id: string }
-  | { kind: "submenu"; id: string; label: string; icon?: LucideIcon; color?: SessionColor; children: MenuSpec[] };
+  | { kind: "submenu"; id: string; label: string; icon?: LucideIcon; children: MenuSpec[] };
 
 type RenameTarget =
   | { kind: "conversation"; value: AiChatConversation }
@@ -581,17 +579,19 @@ export function AiChatSidebar({
     return items;
   };
 
+  const createProjectConversation = (groupId: string) => closeMenuAndRun(async () => {
+    const created = await onCreateConversation(groupId);
+    if (created) setGroupExpanded(groupId, true);
+  });
+
   const groupMenu = (group: AiChatGroup): MenuSpec[] => [
     {
       kind: "item",
       id: "create-conversation",
       label: "新建会话",
-      icon: Plus,
+      icon: MessageSquarePlus,
       disabled: creatingConversation,
-      action: () => closeMenuAndRun(async () => {
-        const created = await onCreateConversation(group.id);
-        if (created) setGroupExpanded(group.id, true);
-      }),
+      action: () => createProjectConversation(group.id),
     },
     ...(!group.projectDirectory ? [{
       kind: "item" as const, id: "directory", label: "设置本地目录", icon: FolderPlus,
@@ -607,7 +607,7 @@ export function AiChatSidebar({
       id: "color",
       label: "修改颜色",
       icon: Palette,
-      children: menuColorOptions.map(({ value: color, label }) => ({
+      children: projectColorOptions.map(({ value: color, label }) => ({
         kind: "item" as const,
         id: color,
         label,
@@ -687,7 +687,7 @@ export function AiChatSidebar({
     }
   };
 
-  const submitGroup = async (request: Omit<CreateAiChatGroupRequest, "existingGroupId">, color: SessionColor) => {
+  const submitGroup = async (request: Omit<CreateAiChatGroupRequest, "existingGroupId">, color: AiChatProjectColor) => {
     if (!groupDialog || dialogBusy) return;
     const excludedId = groupDialog.mode === "bind" ? groupDialog.group.id : undefined;
     const validation = groupNameError(request.name, groups, excludedId);
@@ -771,7 +771,8 @@ export function AiChatSidebar({
         <nav className="ai-chat-sidebar__collapsed-groups" aria-label="项目">
           {sortedGroups.map((group) => (
             <button
-              className={`icon-button ai-chat-sidebar__collapsed-group ai-chat-color--${groupColors[group.id] ?? "none"}${selectedGroupId === group.id ? " is-active" : ""}`}
+              className={`icon-button ai-chat-sidebar__collapsed-group${selectedGroupId === group.id ? " is-active" : ""}`}
+              data-ai-chat-project-color={groupColors[group.id] ?? "none"}
               type="button"
               key={group.id}
               onClick={() => {
@@ -868,7 +869,7 @@ export function AiChatSidebar({
                             )}
                           </SectionRow>
                         ) : row.kind === "group" ? (
-                          <GroupRow row={row} color={groupColors[row.group.id] ?? "none"} pinned={Boolean(pinnedGroups[row.group.id])} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={groupMenu(row.group)} onToggle={() => {
+                          <GroupRow row={row} color={groupColors[row.group.id] ?? "none"} creatingConversation={creatingConversation} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={groupMenu(row.group)} onCreateConversation={() => createProjectConversation(row.group.id)} onToggle={() => {
                             if (!row.searchContext) setGroupExpanded(row.group.id, !row.expanded);
                             if (row.searchContext || !row.expanded) onOpenProject(row.group);
                           }} />
@@ -962,21 +963,41 @@ function UngroupedDropRow() {
   return <div ref={droppable.setNodeRef} className={`ai-chat-ungrouped-drop${droppable.isOver ? " is-drop-target" : ""}`}>{droppable.isOver ? "释放以按日期归档" : "拖到这里移出项目"}</div>;
 }
 
-function GroupRow({ row, color, pinned, openMenu, setOpenMenu, specs, onToggle }: { row: Extract<SidebarRow, { kind: "group" }>; color: SessionColor; pinned: boolean; openMenu: string | null; setOpenMenu: (key: string | null) => void; specs: MenuSpec[]; onToggle: () => void }) {
+function GroupRow({ row, color, creatingConversation, openMenu, setOpenMenu, specs, onCreateConversation, onToggle }: {
+  row: Extract<SidebarRow, { kind: "group" }>;
+  color: AiChatProjectColor;
+  creatingConversation: boolean;
+  openMenu: string | null;
+  setOpenMenu: (key: string | null) => void;
+  specs: MenuSpec[];
+  onCreateConversation: () => void;
+  onToggle: () => void;
+}) {
   const menuBase = `group:${row.group.id}`;
   const droppable = useDroppable({ id: `container:group:${row.group.id}`, data: { kind: "container", groupId: row.group.id } });
+  const FolderIcon = row.expanded ? FolderOpen : Folder;
   return (
     <ContextMenu open={openMenu === `${menuBase}:context`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:context` : null)}>
       <ContextMenuTrigger asChild>
-        <div ref={droppable.setNodeRef} className={`ai-chat-group-row ai-chat-color--${color}${droppable.isOver ? " is-drop-target" : ""}`}>
+        <div ref={droppable.setNodeRef} className={`ai-chat-group-row${droppable.isOver ? " is-drop-target" : ""}`} data-ai-chat-project-color={color}>
           <button className="ai-chat-group-row__toggle" type="button" onClick={onToggle} aria-expanded={row.expanded}>
-            <Folder className="ai-chat-group-folder" size={15} aria-hidden="true" />
+            <FolderIcon className="ai-chat-project-icon" size={16} aria-hidden="true" />
             <span title={row.group.projectDirectory ?? row.group.name}>{row.group.name}</span>
-            {pinned && <Pin size={11} aria-label="置顶项目" />}
-            {!row.searchContext && <ChevronRight className={`ai-chat-expand-icon${row.expanded ? " is-expanded" : ""}`} size={13} aria-hidden="true" />}
+          </button>
+          <button
+            aria-label={`在${row.group.name}中新建会话`}
+            className="ai-chat-row-action"
+            disabled={creatingConversation}
+            onClick={onCreateConversation}
+            title="新建会话"
+            type="button"
+          >
+            <MessageSquarePlus aria-hidden="true" size={16} />
           </button>
           <DropdownMenu open={openMenu === `${menuBase}:more`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:more` : null)}>
-            <DropdownMenuTrigger asChild><button id={`ai-project-menu-${row.group.id}`} className="ai-chat-row-more" type="button" onClick={(event) => event.stopPropagation()} aria-label={`${row.group.name} 项目操作`}><MoreHorizontal size={14} /></button></DropdownMenuTrigger>
+            <DropdownMenuTrigger asChild>
+              <button id={`ai-project-menu-${row.group.id}`} className="ai-chat-row-action" type="button" aria-label={`${row.group.name} 项目操作`} title="更多操作"><MoreHorizontal aria-hidden="true" size={16} /></button>
+            </DropdownMenuTrigger>
             <DropdownSpecs specs={specs} />
           </DropdownMenu>
           {droppable.isOver && <span className="ai-chat-drop-label">移到此项目</span>}
@@ -995,8 +1016,17 @@ function ConversationRow({ conversation, depth, selected, active, disabled, open
     <ContextMenu open={openMenu === `${menuBase}:context`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:context` : null)}>
       <ContextMenuTrigger asChild>
         <div ref={sortable.setNodeRef} style={style} className={`ai-chat-conversation-row ai-chat-conversation-row--depth-${depth}${selected ? " is-active" : ""}${sortable.isDragging ? " is-dragging" : ""}`}>
-          <button ref={sortable.setActivatorNodeRef} className="ai-chat-conversation-row__select" type="button" onClick={onSelect} title={conversation.title} aria-current={selected ? "page" : undefined} aria-label={`${conversation.title}，点击打开，拖动整理`} {...sortable.attributes} {...sortable.listeners}><span>{conversation.title}</span>{conversation.isPinned && <Pin size={11} aria-label="已置顶" />}</button>
+          <button ref={sortable.setActivatorNodeRef} className="ai-chat-conversation-row__select" type="button" onClick={onSelect} title={conversation.title} aria-current={selected ? "page" : undefined} aria-label={`${conversation.title}，点击打开，拖动整理`} {...sortable.attributes} {...sortable.listeners}>
+            {conversation.isPinned && !conversation.groupId && <MessageSquareText className="ai-chat-conversation-row__icon" size={16} aria-hidden="true" />}
+            <span>{conversation.title}</span>
+          </button>
           <div className="ai-chat-conversation-row__status">{active && <LoaderCircle className="is-spinning" size={13} aria-label="会话正在生成" />}</div>
+          <DropdownMenu open={openMenu === `${menuBase}:more`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:more` : null)}>
+            <DropdownMenuTrigger asChild>
+              <button className="ai-chat-row-action" type="button" aria-label={`${conversation.title} 会话操作`} title="更多操作"><MoreHorizontal aria-hidden="true" size={16} /></button>
+            </DropdownMenuTrigger>
+            <DropdownSpecs specs={specs} />
+          </DropdownMenu>
         </div>
       </ContextMenuTrigger>
       <ContextSpecs specs={specs} />
@@ -1008,7 +1038,7 @@ function ContextSpecs({ specs, nested = false }: { specs: MenuSpec[]; nested?: b
   const content = specs.map((spec) => {
     if (spec.kind === "separator") return <ContextMenuSeparator key={spec.id} />;
     if (spec.kind === "submenu") return <ContextMenuSub key={spec.id}><ContextMenuSubTrigger>{spec.icon && <spec.icon size={14} />}<span>{spec.label}</span></ContextMenuSubTrigger><ContextMenuSubContent><ContextSpecs specs={spec.children} nested /></ContextMenuSubContent></ContextMenuSub>;
-    if (spec.color) return <ContextMenuCheckboxItem key={spec.id} className="menu-color-item" checked={Boolean(spec.checked)} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}><span className="menu-color-swatch" data-menu-color={spec.color} aria-hidden="true" />{spec.label}</ContextMenuCheckboxItem>;
+    if (spec.color) return <ContextMenuCheckboxItem key={spec.id} className="menu-color-item" checked={Boolean(spec.checked)} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}><span className="menu-color-swatch" data-ai-chat-project-color={spec.color} aria-hidden="true" />{spec.label}</ContextMenuCheckboxItem>;
     return <ContextMenuItem key={spec.id} variant={spec.destructive ? "destructive" : "default"} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}>{spec.icon && <spec.icon size={14} />}<span>{spec.label}</span>{spec.checked && <Check className="ml-auto" size={13} />}</ContextMenuItem>;
   });
   if (nested) return <>{content}</>;
@@ -1019,7 +1049,7 @@ function DropdownSpecs({ specs, nested = false }: { specs: MenuSpec[]; nested?: 
   const content = specs.map((spec) => {
     if (spec.kind === "separator") return <DropdownMenuSeparator key={spec.id} />;
     if (spec.kind === "submenu") return <DropdownMenuSub key={spec.id}><DropdownMenuSubTrigger>{spec.icon && <spec.icon size={14} />}<span>{spec.label}</span></DropdownMenuSubTrigger><DropdownMenuSubContent><DropdownSpecs specs={spec.children} nested /></DropdownMenuSubContent></DropdownMenuSub>;
-    if (spec.color) return <DropdownMenuCheckboxItem key={spec.id} className="menu-color-item" checked={Boolean(spec.checked)} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}><span className="menu-color-swatch" data-menu-color={spec.color} aria-hidden="true" />{spec.label}</DropdownMenuCheckboxItem>;
+    if (spec.color) return <DropdownMenuCheckboxItem key={spec.id} className="menu-color-item" checked={Boolean(spec.checked)} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}><span className="menu-color-swatch" data-ai-chat-project-color={spec.color} aria-hidden="true" />{spec.label}</DropdownMenuCheckboxItem>;
     return <DropdownMenuItem key={spec.id} variant={spec.destructive ? "destructive" : "default"} disabled={Boolean(spec.disabled)} onSelect={() => spec.action()}>{spec.icon && <spec.icon size={14} />}<span>{spec.label}</span>{spec.checked && <Check className="ml-auto" size={13} />}</DropdownMenuItem>;
   });
   if (nested) return <>{content}</>;
@@ -1032,10 +1062,10 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
   busy: boolean;
   onClose: () => void;
   onReturnFocus: () => void;
-  onSubmit: (request: Omit<CreateAiChatGroupRequest, "existingGroupId">, color: SessionColor) => Promise<void>;
+  onSubmit: (request: Omit<CreateAiChatGroupRequest, "existingGroupId">, color: AiChatProjectColor) => Promise<void>;
 }) {
   const [name, setName] = useState(project?.name ?? "");
-  const [color, setColor] = useState<SessionColor>("blue");
+  const [color, setColor] = useState<AiChatProjectColor>("blue");
   const [picked, setPicked] = useState("");
   const [createDirectory, setCreateDirectory] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -1096,10 +1126,16 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
             </div>
             {!project && <fieldset className="ai-chat-color-picker" disabled={locked}>
               <legend>颜色标签</legend>
-              {menuColorOptions.map(({ value, label }) => (
-                <button className={`ai-chat-color-option ai-chat-color--${value}${color === value ? " is-selected" : ""}`}
-                  type="button" key={value} onClick={() => setColor(value)} aria-pressed={color === value}>
-                  <span aria-hidden="true" />{label}{color === value && <Check size={12} />}
+              {projectColorOptions.map(({ value, label }) => (
+                <button
+                  aria-pressed={color === value}
+                  className="ai-chat-color-option"
+                  data-ai-chat-project-color={value}
+                  key={value}
+                  onClick={() => setColor(value)}
+                  type="button"
+                >
+                  <span aria-hidden="true" />{label}{color === value && <Check aria-hidden="true" size={12} />}
                 </button>
               ))}
             </fieldset>}

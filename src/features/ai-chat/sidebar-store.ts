@@ -1,20 +1,26 @@
 import { create } from "zustand";
 
-import type { AiChatConversation, AiChatGroup, SessionColor } from "../../lib/ipc/bindings";
+import type { AiChatConversation, AiChatGroup } from "../../lib/ipc/bindings";
 import { conversationContainerId, ungroupedContainerId } from "./sidebar-model";
 
 const storageKey = "developer-toolbox.ai-chat-sidebar";
 const schemaVersion = 1;
 const maxRememberedProjects = 65; // 64 directory scopes plus the local machine.
-const groupColors: readonly SessionColor[] = [
-  "none",
-  "blue",
-  "cyan",
-  "green",
-  "amber",
-  "purple",
-  "rose",
-];
+export const projectColorOptions = [
+  { value: "none", label: "默认" },
+  { value: "blue", label: "蓝色" },
+  { value: "cyan", label: "青色" },
+  { value: "teal", label: "青绿色" },
+  { value: "green", label: "绿色" },
+  { value: "olive", label: "橄榄绿" },
+  { value: "yellow", label: "黄色" },
+  { value: "amber", label: "琥珀色" },
+  { value: "rose", label: "红色" },
+  { value: "pink", label: "粉色" },
+  { value: "purple", label: "紫色" },
+] as const;
+
+export type AiChatProjectColor = typeof projectColorOptions[number]["value"];
 
 export type AiChatSidebarSettings = {
   version: 1;
@@ -23,7 +29,7 @@ export type AiChatSidebarSettings = {
   lastProjectConversations: Record<string, string>;
   expandedGroups: Record<string, boolean>;
   expandedDates: Record<string, boolean>;
-  groupColors: Record<string, SessionColor>;
+  groupColors: Record<string, AiChatProjectColor>;
   pinnedGroups: Record<string, boolean>;
   conversationOrders: Record<string, string[]>;
 };
@@ -33,7 +39,7 @@ type AiChatSidebarState = AiChatSidebarSettings & {
   setLastActiveConversationId: (conversationId: string | null, projectId?: string | null) => void;
   setGroupExpanded: (groupId: string, expanded: boolean) => void;
   setDateExpanded: (sectionId: string, expanded: boolean) => void;
-  setGroupColor: (groupId: string, color: SessionColor) => void;
+  setGroupColor: (groupId: string, color: AiChatProjectColor) => void;
   setGroupPinned: (groupId: string, pinned: boolean) => void;
   setConversationOrders: (orders: Record<string, string[]>) => void;
   reconcile: (groups: readonly AiChatGroup[], conversations: readonly AiChatConversation[]) => void;
@@ -64,12 +70,12 @@ function booleanRecord(value: unknown): Record<string, boolean> {
   );
 }
 
-function colorRecord(value: unknown): Record<string, SessionColor> {
+function colorRecord(value: unknown): Record<string, AiChatProjectColor> {
   if (!isRecord(value)) return {};
   return Object.fromEntries(
     Object.entries(value).filter(
-      (entry): entry is [string, SessionColor] =>
-        typeof entry[1] === "string" && groupColors.includes(entry[1] as SessionColor),
+      (entry): entry is [string, AiChatProjectColor] =>
+        projectColorOptions.some((option) => option.value === entry[1]),
     ),
   );
 }

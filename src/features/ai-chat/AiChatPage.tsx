@@ -95,6 +95,7 @@ import {
 } from "../../components/ai-elements";
 import { ProjectEntry } from "./project-entry";
 import { AiChatSidebar } from "./AiChatSidebar";
+import { AgentScopePicker } from "./AgentScopePicker";
 import { ReplyContextMenu } from "./ReplyContextMenu";
 import { appendReplySelection } from "./message-context-actions";
 import { AgentTodoProgress } from "./AgentTodoProgress";
@@ -2842,25 +2843,13 @@ export function AiChatPage() {
     return (
       <div className="ai-chat-agent-composer">
         <div className="ai-chat-agent-dock">
-          <Select value={selected?.additionalDirectory ? "current-directory" : selected?.groupId ?? "machine"} onValueChange={value => void changeAgentScope(value)}
-            disabled={isGenerating || switchingMode || creatingSession}>
-            <SelectTrigger aria-label="Agent 工作范围" size="sm" className="ai-chat-agent-dock__scope">
-              <SelectValue placeholder="工作范围" />
-            </SelectTrigger>
-            <SelectContent side="top">
-              <SelectItem value="machine">本机</SelectItem>
-              {groups.map(group =>
-                <SelectItem key={group.id} value={group.id} title={group.projectDirectory ?? undefined}>{group.name}</SelectItem>
-              )}
-              {selected?.additionalDirectory && (
-                <SelectItem value="current-directory" title={selected.additionalDirectory}>
-                  {selectedGroup ? selectedGroup.name + " · " : ""}{selected.additionalDirectory.split(/[\\/]/).pop()}
-                </SelectItem>
-              )}
-              <SelectItem value="pick">{selected?.additionalDirectory ? "更换操作目录…" : "选择其他操作目录…"}</SelectItem>
-              {selected?.additionalDirectory && <SelectItem value="clear-directory">移除操作目录</SelectItem>}
-            </SelectContent>
-          </Select>
+          <AgentScopePicker
+            additionalDirectory={selected?.additionalDirectory ?? null}
+            disabled={isGenerating || switchingMode || creatingSession}
+            groupId={selected?.groupId ?? null}
+            groups={groups}
+            onSelect={(value) => void changeAgentScope(value)}
+          />
           {planMessage?.todos?.length ? (
             <AgentTodoProgress key={planMessage.id} todos={planMessage.todos}
               running={planMessage.status === "streaming" && (!activeTask || activeTask.status === "running")} />

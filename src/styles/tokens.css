@@ -75,6 +75,12 @@
   --cloud-batch-control-gap: var(--cloud-list-inner-gap);
   --ai-chat-search-font-size: var(--text-sm);
   --ai-chat-search-icon-size: var(--space-4);
+  --ai-chat-conversation-title-inset: var(--space-3);
+  --ai-chat-row-action-size: calc(var(--space-4) + var(--space-2));
+  --ai-chat-project-menu-swatch-outline-strength: 28%;
+  --ai-chat-creation-thumbnail-size: 5rem;
+  --ai-chat-scope-picker-width: 16rem;
+  --ai-chat-scope-picker-list-height: 16rem;
   --ai-chat-todo-surface: color-mix(in oklab, var(--primary) 5%, var(--card));
   --ai-chat-todo-border: color-mix(in oklab, var(--primary) 22%, var(--border));
   --ai-chat-todo-track: color-mix(in oklab, var(--primary) 11%, var(--card));
@@ -542,6 +548,48 @@
   --content-padding: 0.75rem;
   --control-height: 2rem;
   --table-row-height: 2rem;
+}
+
+/* AI chat project palette. Pair each surface with its foreground in both themes. */
+[data-ai-chat-project-color="blue"] {
+  --ai-chat-project-background: light-dark(#E8EEFC, #222D45);
+  --ai-chat-project-foreground: light-dark(#334F91, #B8CCF8);
+}
+[data-ai-chat-project-color="cyan"] {
+  --ai-chat-project-background: light-dark(#E6F3FA, #1D3341);
+  --ai-chat-project-foreground: light-dark(#2C607F, #A7D7EE);
+}
+[data-ai-chat-project-color="teal"] {
+  --ai-chat-project-background: light-dark(#E3F2EF, #1D3632);
+  --ai-chat-project-foreground: light-dark(#26675D, #A0D8CD);
+}
+[data-ai-chat-project-color="green"] {
+  --ai-chat-project-background: light-dark(#E9F2E5, #283726);
+  --ai-chat-project-foreground: light-dark(#3B6332, #B6D6A8);
+}
+[data-ai-chat-project-color="olive"] {
+  --ai-chat-project-background: light-dark(#F0F3DF, #32371F);
+  --ai-chat-project-foreground: light-dark(#59652B, #CFD995);
+}
+[data-ai-chat-project-color="yellow"] {
+  --ai-chat-project-background: light-dark(#F8F3D9, #3A3320);
+  --ai-chat-project-foreground: light-dark(#766326, #E5D18F);
+}
+[data-ai-chat-project-color="amber"] {
+  --ai-chat-project-background: light-dark(#F8EBDD, #3B2D22);
+  --ai-chat-project-foreground: light-dark(#85592C, #E6BE91);
+}
+[data-ai-chat-project-color="rose"] {
+  --ai-chat-project-background: light-dark(#F7E7E5, #3B2728);
+  --ai-chat-project-foreground: light-dark(#8A4542, #EBB1AE);
+}
+[data-ai-chat-project-color="pink"] {
+  --ai-chat-project-background: light-dark(#F5E6EE, #382735);
+  --ai-chat-project-foreground: light-dark(#88496C, #DFB0CA);
+}
+[data-ai-chat-project-color="purple"] {
+  --ai-chat-project-background: light-dark(#EEE8F8, #30273F);
+  --ai-chat-project-foreground: light-dark(#65488D, #CCB9EC);
 }
 
 :root {

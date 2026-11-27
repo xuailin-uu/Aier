@@ -29,7 +29,7 @@ describe("我的创作", () => {
       /\.ai-chat-sidebar-action\s*\{[^}]*justify-content:flex-start;[^}]*text-align:left;/s,
     );
     expect(appCss).toMatch(
-      /\.ai-chat-sidebar__creation-grid\s*\{[^}]*grid-template-columns:repeat\(3,minmax\(0,1fr\)\);/s,
+      /\.ai-chat-sidebar__creation-grid\s*\{[^}]*grid-template-columns:repeat\(3,var\(--ai-chat-creation-thumbnail-size\)\);[^}]*overflow:clip;/s,
     );
   });
 
