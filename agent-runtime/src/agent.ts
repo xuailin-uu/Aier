@@ -51,7 +51,16 @@ export function assemble(inputs: ProjectPreparation, control: RunControl, projec
 
 export async function run(config: Configuration, control: RunControl, prepared?: ReturnType<typeof assemble>) {
   const inputs = { writable: config.project?.writable, context: config.project?.context ?? "", timezone: config.project?.timezone ?? null, mcpTools: config.mcpTools };
-  const { backend, tools, names, allowed, systemPrompt } = prepared && prepared.evidence === !!config.session?.task && isDeepStrictEqual(prepared.inputs, inputs)
+  const reviewPrompt = config.securityReviewPrompt;
+  if (reviewPrompt && (config.project || config.desktopMemory || config.hasConversationSummary || config.mcpTools.length)) {
+    throw new AgentFailure("ai.agent_invalid_request");
+  }
+  const reviewBackend = reviewPrompt ? new DesktopSandbox(control, true) : undefined;
+  const reviewTools = reviewBackend?.projectReviewTools() ?? [];
+  const { backend, tools, names, allowed, systemPrompt } = reviewBackend && reviewPrompt ? {
+    backend: reviewBackend, tools: reviewTools, names: [] as const,
+    allowed: new Set<string>(reviewTools.map(tool => tool.name)), systemPrompt: reviewPrompt,
+  } : prepared && prepared.evidence === !!config.session?.task && isDeepStrictEqual(prepared.inputs, inputs)
     ? prepared : assemble(inputs, control, !!config.project, !!config.session?.task);
   const stream = new ModelStream(control, config.traceContents);
   const { model, output } = createModel(config, stream, systemPrompt);
@@ -69,6 +78,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
   async function beginModelAttempt(target = stream) {
     await control.boundary();
     target.step = config.session ? z.int().positive().parse(await control.storage({ op: "admit", kind: "model" })) : ++modelStep;
+    if (reviewPrompt && target.step > 32) throw new AgentFailure("ai.agent_step_limit");
     const started = performance.now();
     await diagnostic(control.emit, "model", "started", target.step, started, undefined, target === summaryStream ? { tool_name: "context_summary" } : undefined);
     return started;
@@ -182,6 +192,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
         const args = filesystemArgs(name, request.toolCall.args);
         if (!allowed.has(name)) throw new AgentFailure("ai.agent_tool_not_allowed");
         calls = config.session ? z.int().positive().parse(await control.storage({ op: "admit", kind: "tool" })) : calls + 1;
+        if (reviewPrompt && calls > 64) throw new AgentFailure("ai.agent_step_limit");
         admittedStep = calls;
         await diagnostic(control.emit, "tool", "started", calls, started, undefined, { tool_name: name });
         const serialized = JSON.stringify(args);
@@ -252,13 +263,16 @@ export async function run(config: Configuration, control: RunControl, prepared?:
         const nativeReceipt = receipt && JSON.parse(receipt);
         const status = result.status === "error" || (nativeReceipt && (nativeReceipt.exitCode !== 0 || nativeReceipt.error)) ? "failed" : "completed";
         const storedOutput = receipt ?? content;
-        await control.emit({ type: "tool", ...traceStep, call: { ...record, output: storedOutput, status } });
+        const visibleOutput = reviewPrompt && status === "completed"
+          ? name === "read_project_file" ? "已读取源码片段" : "已读取项目目录"
+          : storedOutput;
+        await control.emit({ type: "tool", ...traceStep, call: { ...record, output: visibleOutput, status } });
         if (nativeReceipt?.retryableProbe === true) throw new AgentFailure("ai.agent_probe_unreachable");
         // A command may already have changed local or remote state before a connection broke.
         if (status === "failed" && nativeReceipt && /(?:could not resolve host|temporary failure in name resolution|(?:ETIMEDOUT|ECONNRESET|ENETUNREACH|EAI_AGAIN)\b|failed to connect to .* port \d+)/i.test(String(nativeReceipt.stderr ?? "").slice(-8192))) {
           throw new AgentFailure("ai.agent_command_network_interrupted");
         }
-        if (readTools.some(tool => tool === name) || name === "read_evidence") {
+        if (reviewPrompt || readTools.some(tool => tool === name) || name === "read_evidence") {
           const evidence = createHash("sha256").update(name).update(serialized).update(storedOutput).digest("hex");
           repeatedReads = recentReads.has(evidence) ? repeatedReads + 1 : 0;
           if (repeatedReads >= 2) throw new AgentFailure("ai.agent_no_new_evidence");
@@ -269,7 +283,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
           repeatedReads = 0;
         }
         const textOnly = typeof result.content === "string" || result.content.every(block => block.type === "text");
-        if (config.session?.task && textOnly && name !== "read_evidence" && Buffer.byteLength(storedOutput) > 4096) {
+        if (!reviewPrompt && config.session?.task && textOnly && name !== "read_evidence" && Buffer.byteLength(storedOutput) > 4096) {
           const preview = z.string().parse(await control.storage({ op: "putEvidence", call: id }));
           const pointer = "read_evidence " + JSON.stringify({ source: config.session.task, call: id, offset: 0 });
           result = new ToolMessage({ id: result.id, tool_call_id: id, name, status: result.status, content: pointer + "\n/conversation/evidence/" + config.session.task + "/" + Buffer.from(id).toString("hex") + ".txt\n" + preview });
@@ -288,8 +302,12 @@ export async function run(config: Configuration, control: RunControl, prepared?:
   // The pinned SDK merges same-name middleware by replacement. In particular its
   // subAgentMiddleware includes a general-purpose task tool even for subagents: [].
   const saver = config.session && new DesktopCheckpointer(config.session.thread, control);
+  // FilesystemMiddleware requires read_file even when its tool list is explicit.
+  const filesystem = reviewPrompt
+    ? createMiddleware({ name: "FilesystemMiddleware" })
+    : createFilesystemMiddleware({ backend, tools: names, toolTokenLimitBeforeEvict: null, humanMessageTokenLimitBeforeEvict: null });
   const graph = createDeepAgent({ model, backend, tools, contextSchema: runtimeContext, checkpointer: saver, systemPrompt, subagents: [], name: "desktop_agent",
-    middleware: [todoListMiddleware(), createFilesystemMiddleware({ backend, tools: names, toolTokenLimitBeforeEvict: null, humanMessageTokenLimitBeforeEvict: null }), createMiddleware({ name: "subAgentMiddleware" }),
+    middleware: [todoListMiddleware(), filesystem, createMiddleware({ name: "subAgentMiddleware" }),
       context, createMiddleware({ name: "UnsupportedContentMiddleware" }), policy] });
   const messages = config.messages.map(({ role, content }) => {
     if (role === "user") return new HumanMessage({ content });

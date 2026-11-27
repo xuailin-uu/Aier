@@ -486,6 +486,63 @@ pub(crate) struct RuntimeLaunch<'a> {
     pub(crate) memory: Option<&'a super::agent_memory::Memory>,
     pub mcp_session: Option<&'a crate::modules::mcp_plugins::AgentMcpSession>,
     pub prepared: Option<RuntimeWorker>,
+    pub security_review: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
+enum ReviewFileRequest {
+    List {
+        directory: String,
+        offset: usize,
+    },
+    Read {
+        path: String,
+        #[serde(rename = "startLine")]
+        start_line: usize,
+    },
+}
+
+fn review_tool(name: &str) -> bool {
+    matches!(name, "list_project_files" | "read_project_file")
+}
+
+async fn review_files(
+    scope: &super::sandbox::Scope<'_>,
+    name: &str,
+    arguments: serde_json::Value,
+) -> AppResult<serde_json::Value> {
+    let invalid = || {
+        AppErrorDto::new(
+            "ai.agent_tool_arguments_invalid",
+            "代码安全审查工具参数无效",
+        )
+    };
+    let request = serde_json::from_value(arguments).map_err(|_| invalid())?;
+    let project = scope.project.cloned().ok_or_else(|| {
+        AppErrorDto::new(
+            "ai.security_review_project_required",
+            "当前会话未绑定操作目录",
+        )
+    })?;
+    let cancellation = scope.cancellation.clone();
+    let list = name == "list_project_files";
+    let read = name == "read_project_file";
+    super::projects::blocking(scope.slots.clone(), move || {
+        if cancellation.is_cancelled() {
+            return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
+        }
+        match request {
+            ReviewFileRequest::List { directory, offset } if list => {
+                project.review_directory(&directory, offset)
+            }
+            ReviewFileRequest::Read { path, start_line } if read => {
+                project.review_file(&path, start_line)
+            }
+            _ => Err(invalid()),
+        }
+    })
+    .await
 }
 
 pub(crate) async fn stream<F, E>(
@@ -507,6 +564,7 @@ where
         memory,
         mcp_session,
         prepared,
+        security_review,
     } = launch;
     let calls = journal.map(|(_, calls)| calls);
     let journal = journal.map(|(store, _)| store);
@@ -660,6 +718,14 @@ where
                 }
             }
             match event {
+                AgentEvent::Tool { ref call, .. }
+                    if security_review && !review_tool(&call.name) =>
+                {
+                    return Err(AppErrorDto::new(
+                        "ai.agent_tool_not_allowed",
+                        "代码安全审查只开放项目目录和源码读取",
+                    ));
+                }
                 AgentEvent::Storage { id, request } => {
                     let store = journal.ok_or_else(|| {
                         AppErrorDto::new("ai.agent_protocol_error", "本轮无检查点存储")
@@ -857,6 +923,7 @@ where
                             || name == "read_evidence"
                             || name == "write_todos"
                             || super::sandbox::native(name)
+                            || security_review && review_tool(name)
                             || mcp_session
                                 .is_some_and(|s| s.tools().iter().any(|tool| tool.name == *name))
                     });
@@ -899,6 +966,9 @@ where
                         cancellation,
                     };
                     let (output, is_error) = match async {
+                        if security_review {
+                            return review_files(&scope, &name, arguments.clone()).await;
+                        }
                         if name == "remember_repair" {
                             scope.store.verify_owner(true).await?;
                             let memory = memory.cloned().ok_or_else(|| {

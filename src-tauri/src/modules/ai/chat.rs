@@ -78,6 +78,18 @@ const MAX_CONTEXT_SUMMARY_BYTES: usize = 256 * 1024;
 const MAX_CONTEXT_COMPRESSION_PASSES: usize = 64;
 const CONTEXT_TARGET_PERCENT: u64 = 90;
 const CONTEXT_COMPRESSION_COMMANDS: [&str; 2] = ["/压缩", "/compress"];
+const SECURITY_REVIEW_COMMAND: &str = "/代码安全审查";
+
+fn security_review_scope(content: &str) -> Option<&str> {
+    let suffix = content.trim_start().strip_prefix(SECURITY_REVIEW_COMMAND)?;
+    if suffix.is_empty() {
+        Some(suffix)
+    } else {
+        suffix
+            .strip_prefix("\r\n")
+            .or_else(|| suffix.strip_prefix(char::is_whitespace))
+    }
+}
 
 #[derive(Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -2411,28 +2423,6 @@ impl AiChatService {
         channel: Channel<AiChatStreamEvent>,
     ) -> AppResult<AiChatTask> {
         crate::modules::mcp_plugins::validate_agent_plugin_ids(&request.mcp_plugin_ids)?;
-        if !request.mcp_plugin_ids.is_empty() {
-            if request.context_compression || request.generation_kind != AiChatGenerationKind::Chat
-            {
-                return Err(AppErrorDto::new(
-                    "ai.agent_invalid_request",
-                    "MCP 工具仅用于 Agent 文本对话",
-                ));
-            }
-            let conversation = self.conversation(&request.conversation_id).await?;
-            if !conversation.agent_mode {
-                return Err(AppErrorDto::new(
-                    "ai.agent_invalid_request",
-                    "请先切换到 Agent 模式再使用 MCP 工具",
-                ));
-            }
-            self.inner
-                .mcp_plugins
-                .as_ref()
-                .ok_or_else(|| AppErrorDto::new("mcp_plugin.unavailable", "MCP 服务尚未初始化"))?
-                .validate_agent_selection(&request.mcp_plugin_ids)
-                .await?;
-        }
         if request.generation_kind == AiChatGenerationKind::Translation {
             return Err(AppErrorDto::new(
                 "ai.translation_invalid_request",
@@ -2511,7 +2501,53 @@ impl AiChatService {
         let mut trace = None;
         let preflight = cancellable_chat_start(&startup_cancellation, async {
             let conversation = self.conversation(&request.conversation_id).await?;
-            if conversation.agent_mode {
+            let review_message = if conversation.agent_mode
+                && request.generation_kind == AiChatGenerationKind::Chat
+                && !request.context_compression
+            {
+                if let Some(assistant_id) = request.regenerate_assistant_message_id.as_deref() {
+                    let (_, content) = Self::regeneration_user(
+                        self.pool()?,
+                        &conversation.id,
+                        assistant_id,
+                        request.generation_kind,
+                    )
+                    .await?;
+                    Some(content)
+                } else {
+                    Some(request.content.clone())
+                }
+            } else {
+                None
+            };
+            let review = review_message.as_deref().and_then(security_review_scope);
+            if review.is_some() {
+                if !request.attachment_ids.is_empty() || request.web_search_enabled {
+                    return Err(AppErrorDto::new(
+                        "ai.security_review_invalid_request",
+                        "代码安全审查使用项目源码和输入框中的审查范围",
+                    ));
+                }
+            } else if !request.mcp_plugin_ids.is_empty() {
+                if !conversation.agent_mode
+                    || request.context_compression
+                    || request.generation_kind != AiChatGenerationKind::Chat
+                {
+                    return Err(AppErrorDto::new(
+                        "ai.agent_invalid_request",
+                        "MCP 工具仅用于 Agent 文本对话",
+                    ));
+                }
+                self.inner
+                    .mcp_plugins
+                    .as_ref()
+                    .ok_or_else(|| {
+                        AppErrorDto::new("mcp_plugin.unavailable", "MCP 服务尚未初始化")
+                    })?
+                    .validate_agent_selection(&request.mcp_plugin_ids)
+                    .await?;
+            }
+            if conversation.agent_mode && review.is_none() {
                 trace = self
                     .inner
                     .trace_exporter
@@ -2539,6 +2575,12 @@ impl AiChatService {
             } else {
                 None
             };
+            if review.is_some() && project.is_none() && additional.is_none() {
+                return Err(AppErrorDto::new(
+                    "ai.security_review_project_required",
+                    "请先在 Agent 输入面板选择已绑定的项目目录或操作目录",
+                ));
+            }
             let model = match request.generation_kind {
                 AiChatGenerationKind::ImageGeneration => ai.resolve_image_model(None).await?,
                 AiChatGenerationKind::Chat => match ai
@@ -2616,10 +2658,11 @@ impl AiChatService {
                 conversation.group_id,
                 project,
                 additional,
+                review.is_some(),
             ))
         })
         .await;
-        let (model, attachments, agent_mode, group, project, additional) =
+        let (model, attachments, agent_mode, group, project, additional, security_review) =
             preflight.inspect_err(|error| {
                 if let Some(trace) = &trace {
                     trace.finish("failed", Some(&error.code), "");
@@ -2692,7 +2735,11 @@ impl AiChatService {
                     project: project.clone(),
                     additional: additional.clone(),
                 }),
-                plugins: request.mcp_plugin_ids.clone(),
+                plugins: if security_review {
+                    Vec::new()
+                } else {
+                    request.mcp_plugin_ids.clone()
+                },
                 selections: request.extra_body_selections.clone(),
             };
             if let Err(error) = journal
@@ -2704,6 +2751,7 @@ impl AiChatService {
             }
         }
         let memory_action = (agent_mode
+            && !security_review
             && !request.context_compression
             && request.regenerate_assistant_message_id.is_none()
             && request.generation_kind == AiChatGenerationKind::Chat)
@@ -2713,7 +2761,11 @@ impl AiChatService {
             memory_action,
             trace,
             extra_body_selections: Arc::new(request.extra_body_selections.clone()),
-            mcp_plugin_ids: Arc::new(request.mcp_plugin_ids.clone()),
+            mcp_plugin_ids: if security_review {
+                Arc::default()
+            } else {
+                Arc::new(request.mcp_plugin_ids)
+            },
             web_search_query,
             image_generation_options,
             generation_kind: request.generation_kind,
@@ -3745,6 +3797,7 @@ impl AiChatService {
         &self,
         active: &ActiveChatTask,
         assembly: Option<Arc<super::project_startup::ProjectAssembly>>,
+        security_review: bool,
     ) -> AppResult<Option<Arc<ProjectRun>>> {
         let mut additional = active.additional.clone();
         let Some(scope) = active.project.clone().or_else(|| additional.take()) else {
@@ -3765,7 +3818,7 @@ impl AiChatService {
                     &scratch_parent,
                 )
             }?;
-            if let Some(other) = additional {
+            if let Some(other) = additional.filter(|_| !security_review) {
                 run.add_directory(
                     Path::new(&other.path),
                     other.identity.as_deref().ok_or_else(|| {
@@ -3809,7 +3862,7 @@ impl AiChatService {
         }
         if let Some(action) = active.memory_action.as_ref().filter(|_| !active.resume) {
             let project = if action.requires_project() {
-                self.open_agent_project(active, None).await?
+                self.open_agent_project(active, None, false).await?
             } else {
                 None
             };
@@ -3847,7 +3900,34 @@ impl AiChatService {
         let trace_web_search = active.web_search_query.is_some();
         let mut retained_web_search_material: Option<String> = None;
         let history_started = Instant::now();
-        let mut messages = self.request_history(&active.task.conversation_id).await?;
+        let agent_user = if active.agent_mode {
+            Some(self.message(&active.task.user_message_id).await?)
+        } else {
+            None
+        };
+        let review = agent_user
+            .as_ref()
+            .and_then(|user| security_review_scope(&user.content));
+        let mut messages = if let Some(scope) = review {
+            let scope = scope.trim();
+            let request = if scope.is_empty() {
+                "请审查当前项目的代码安全，并报告实际覆盖范围。".to_owned()
+            } else {
+                format!("请按此范围和关注点审查当前项目的代码安全：\n{scope}")
+            };
+            let parts = vec![AiChatRequestPart::Text(request)];
+            vec![RequestHistoryMessage {
+                token_estimate: estimate_parts(&parts),
+                request: AiChatRequestMessage {
+                    role: "user",
+                    parts,
+                },
+                is_user: true,
+                sequence: agent_user.as_ref().map(|user| user.sequence),
+            }]
+        } else {
+            self.request_history(&active.task.conversation_id).await?
+        };
         if !active.resume {
             let current_tokens = messages.last().map_or(0, |message| message.token_estimate);
             if current_tokens > target {
@@ -3860,7 +3940,7 @@ impl AiChatService {
                 .iter()
                 .map(|message| message.token_estimate)
                 .sum::<u64>();
-            if total_tokens > target {
+            if review.is_none() && total_tokens > target {
                 self.compress_conversation_history(
                     ai,
                     active,
@@ -4047,7 +4127,7 @@ impl AiChatService {
                 .acquire(active.project.as_ref().map(|scope| scope.group_id.as_str()))
                 .await?;
             let project = match self
-                .open_agent_project(active, ticket.assembly.take())
+                .open_agent_project(active, ticket.assembly.take(), review.is_some())
                 .await
             {
                 Ok(project) => project,
@@ -4056,17 +4136,10 @@ impl AiChatService {
                     return Err(error);
                 }
             };
-            let user = match self.message(&active.task.user_message_id).await {
-                Ok(user) => user,
-                Err(error) => {
-                    ticket.stop_unused().await?;
-                    return Err(error);
-                }
-            };
             let memory = super::agent_memory::Memory::new(
                 self.inner.attachment_root.with_file_name("ai-agent-memory"),
                 project.clone(),
-                &user.content,
+                agent_user.as_ref().map_or("", |user| user.content.as_str()),
             );
             let result = ai
                 .stream_agent(
@@ -4078,6 +4151,7 @@ impl AiChatService {
                             &active.task.task_id,
                         ),
                         resume: active.resume,
+                        security_review: review.is_some(),
                         trace_contents: active.trace.is_some(),
                         project: project.clone(),
                         memory: &memory,
@@ -4503,7 +4577,10 @@ impl AiChatService {
         let content: String = first
             .try_get("content")
             .app_error("ai.chat_invalid_data", "消息无效")?;
-        let fallback = if content.trim().is_empty() {
+        let review_title = active.agent_mode && security_review_scope(&content).is_some();
+        let fallback = if review_title {
+            SECURITY_REVIEW_COMMAND.trim_start_matches('/').to_owned()
+        } else if content.trim().is_empty() {
             sqlx::query_scalar::<_, String>(
                 "SELECT file_name FROM ai_chat_attachments WHERE message_id=? ORDER BY created_at LIMIT 1",
             )
@@ -4522,12 +4599,15 @@ impl AiChatService {
              <conversation>\n{}\n</conversation>",
             content
         );
-        let generated = ai
-            .invoke_title_text(model_id, &prompt)
-            .await
-            .ok()
-            .and_then(|result| sanitize_auto_title(&result.text))
-            .unwrap_or(fallback);
+        let generated = if review_title {
+            fallback
+        } else {
+            ai.invoke_title_text(model_id, &prompt)
+                .await
+                .ok()
+                .and_then(|result| sanitize_auto_title(&result.text))
+                .unwrap_or(fallback)
+        };
         let result = sqlx::query("UPDATE ai_chat_conversations SET title=?,updated_at=? WHERE id=? AND title_source='automatic' AND title='新会话'")
             .bind(&generated).bind(Utc::now().to_rfc3339()).bind(&active.task.conversation_id)
             .execute(self.pool()?).await.app_error("ai.chat_write_failed", "无法更新会话标题")?;
@@ -4894,6 +4974,38 @@ impl AiChatService {
         ))
     }
 
+    async fn regeneration_user<'e>(
+        executor: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+        conversation_id: &str,
+        assistant_id: &str,
+        generation_kind: AiChatGenerationKind,
+    ) -> AppResult<(String, String)> {
+        sqlx::query_as(
+            "SELECT u.id, u.content FROM ai_chat_messages a \
+             JOIN ai_chat_messages u ON u.conversation_id = a.conversation_id \
+               AND u.sequence = a.sequence - 1 AND u.role = 'user' \
+               AND u.generation_kind = ? \
+             WHERE a.id = ? AND a.conversation_id = ? AND a.role = 'assistant' \
+               AND a.generation_kind = ? \
+               AND a.is_context_compression = 0 \
+               AND a.sequence = (SELECT MAX(sequence) FROM ai_chat_messages WHERE conversation_id = ?)",
+        )
+        .bind(generation_kind.key())
+        .bind(assistant_id)
+        .bind(conversation_id)
+        .bind(generation_kind.key())
+        .bind(conversation_id)
+        .fetch_optional(executor)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取待重新生成的消息")?
+        .ok_or_else(|| {
+            AppErrorDto::new(
+                "ai.chat_regeneration_not_latest",
+                "只能重新生成会话中的最后一条模型回复",
+            )
+        })
+    }
+
     async fn prepare_regeneration_message(
         &self,
         conversation_id: &str,
@@ -4912,33 +5024,13 @@ impl AiChatService {
             .begin()
             .await
             .app_error("ai.chat_write_failed", "无法开始重新生成")?;
-        let row = sqlx::query(
-            "SELECT u.id AS user_id FROM ai_chat_messages a \
-             JOIN ai_chat_messages u ON u.conversation_id = a.conversation_id \
-               AND u.sequence = a.sequence - 1 AND u.role = 'user' \
-               AND u.generation_kind = ? \
-             WHERE a.id = ? AND a.conversation_id = ? AND a.role = 'assistant' \
-               AND a.generation_kind = ? \
-               AND a.is_context_compression = 0 \
-               AND a.sequence = (SELECT MAX(sequence) FROM ai_chat_messages WHERE conversation_id = ?)",
+        let (user_id, _) = Self::regeneration_user(
+            &mut *transaction,
+            conversation_id,
+            assistant_id,
+            generation_kind,
         )
-        .bind(generation_kind.key())
-        .bind(assistant_id)
-        .bind(conversation_id)
-        .bind(generation_kind.key())
-        .bind(conversation_id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .app_error("ai.chat_read_failed", "无法读取待重新生成的消息")?
-        .ok_or_else(|| {
-            AppErrorDto::new(
-                "ai.chat_regeneration_not_latest",
-                "只能重新生成会话中的最后一条模型回复",
-            )
-        })?;
-        let user_id: String = row
-            .try_get("user_id")
-            .app_error("ai.chat_invalid_data", "聊天记录无效")?;
+        .await?;
         let generated_storage_keys: Vec<String> = if generation_kind
             == AiChatGenerationKind::ImageGeneration
         {

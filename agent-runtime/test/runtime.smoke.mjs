@@ -1,10 +1,58 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rmdir } from "node:fs/promises";
+import { mkdtemp, readFile, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { bundled, config, provider, runSidecar, sse, toolDef } from "./fixture.mjs";
 import { webFetchToolInput } from "../dist/test-modules/tools.js";
+
+const securityReviewPrompt = await readFile(
+  new URL("../../docs/ts-agent/代码安全审查.md", import.meta.url), "utf8",
+);
+
+for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
+  test(format + " injects the security review document and streams the Markdown report", async t => {
+    const scope = "检查 src/auth.ts";
+    const report = "## 审查结果\n未发现高置信度问题。";
+    const server = await provider((_request, step) => sse(format, step === 1
+      ? { calls: [{ id: "review-source", name: "read_project_file", args: { path: "src/auth.ts" } }] }
+      : { text: report }));
+    t.after(() => server.close());
+    const { frames, text } = await runSidecar(config(server.url, {
+      format, securityReviewPrompt, messages: [{ role: "user", content: scope }],
+    }), {
+      frame(event, { write }) {
+        if (event.type !== "sandboxRequest") return;
+        assert.equal(event.name, "read_project_file");
+        assert.deepEqual(event.arguments, { operation: "read", path: "src/auth.ts", startLine: 1 });
+        write({ sandboxResult: { id: event.id, isError: false, output: JSON.stringify({ text: "fixture code evidence" }) } });
+      },
+    });
+    assert.equal(text, report);
+    assert.equal(frames.at(-1).type, "done");
+    assert.equal(server.requests.length, 2);
+    const { body } = server.requests[0];
+    const instruction = format === "responses" ? body.instructions : format === "anthropicMessages"
+      ? body.system.map(block => block.text).join("") : body.messages.find(message => message.role === "system")?.content;
+    assert.equal(instruction.trim(), securityReviewPrompt.trim());
+    const userMessages = (body.input ?? body.messages).filter(message => message.role === "user");
+    assert.equal(userMessages.length, 1);
+    assert.ok(JSON.stringify(userMessages[0]).includes(scope));
+    assert.deepEqual(body.tools.map(tool => tool.function?.name ?? tool.name), ["list_project_files", "read_project_file"]);
+    assert.ok(JSON.stringify(server.requests[1].body).includes("fixture code evidence"));
+    assert.equal(frames.some(frame => frame.type === "tool" && frame.call.output?.includes("fixture code evidence")), false);
+  });
+}
+
+test("security review rejects model-proposed tool calls without dispatch", async t => {
+  const server = await provider(() => sse("chatCompletions", {
+    calls: [{ id: "unregistered", name: "execute", args: { command: "echo ignored" } }],
+  }));
+  t.after(() => server.close());
+  const { frames } = await runSidecar(config(server.url, { securityReviewPrompt }));
+  assert.deepEqual(frames.at(-1), { type: "error", code: "ai.agent_tool_not_allowed" });
+  assert.equal(frames.some(frame => frame.type === "sandboxRequest" || frame.type === "mcpRequest"), false);
+});
 
 test("WebFetchTool reserves a strict URL and prompt contract", () => {
   const valid = { url: "https://example.org/", prompt: "Summarize the introduction." };

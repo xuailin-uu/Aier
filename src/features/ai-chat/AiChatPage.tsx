@@ -152,6 +152,8 @@ import {
   composerCommand,
   composerCommandQuery,
   matchingComposerCommands,
+  securityReviewScope,
+  securityReviewTrigger,
   webSearchCommandInput,
   type ComposerCommand as ComposerCommandDefinition,
   type ComposerCommandId,
@@ -706,10 +708,13 @@ export function AiChatPage() {
     (modelsQuery.data ?? []).find((candidate) => candidate.purpose === "imageGeneration") ??
     null;
   const activeCommand = composerCommand(activeCommandId);
+  const reviewScope = agentMode
+    ? activeCommandId === "securityReview" ? input : securityReviewScope(input)
+    : null;
   const isImageCommand = activeCommand?.generationKind === "imageGeneration";
   const commandQuery = activeCommand || translationMode ? null : composerCommandQuery(input);
   const commandMatches = useMemo(
-    () => matchingComposerCommands(commandQuery ?? "").filter((command) => !agentMode || command.id === "mcp" || command.id === "webSearch"),
+    () => matchingComposerCommands(commandQuery ?? "", agentMode),
     [agentMode, commandQuery],
   );
   const extraBodySelectionScope = selected && model ? `${selected.id}:${model.id}` : null;
@@ -1603,6 +1608,10 @@ export function AiChatPage() {
 
   const uploadFiles = async (files: File[]) => {
     if (isGenerating || isUploading) return;
+    if (reviewScope !== null && files.length > 0) {
+      setNotice("请在输入框中指定审查范围。");
+      return;
+    }
     let target = selected;
     if (!target) target = await createSession(null);
     if (!target) return;
@@ -1692,6 +1701,7 @@ export function AiChatPage() {
   const pasteAttachments = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (
       activeCommand?.allowsAttachments === false ||
+      reviewScope !== null ||
       isGenerating ||
       translating ||
       isUploading
@@ -1925,6 +1935,10 @@ export function AiChatPage() {
       return;
     }
     setTranslationMode(false);
+    if (command.id === "securityReview") {
+      pendingComposerFocusRef.current = activeComposerSurface;
+      setNotice(null);
+    }
     setActiveCommandId(command.id);
     setCommandMenuDismissed(false);
     setSelectedCommandId(null);
@@ -2070,6 +2084,11 @@ export function AiChatPage() {
       ? "chat"
       : activeCommand?.generationKind ?? "chat";
     const contextCompression = forcedCompression || activeCommand?.id === "contextCompression";
+    const securityReview = !contextCompression && reviewScope !== null;
+    if (securityReview && attachments.length > 0) {
+      setNotice("代码安全审查使用输入框中的文本，请先移除附件。");
+      return;
+    }
     if (contextCompression && !forcedCompression && attachments.length > 0) {
       setNotice("压缩上下文时不能附带文件，请先移除当前附件。");
       return;
@@ -2105,10 +2124,12 @@ export function AiChatPage() {
     }
     const commandInput = contextCompression
       ? { content: "/压缩", webSearchEnabled: false }
+      : securityReview
+        ? { content: [securityReviewTrigger, reviewScope.trim()].filter(Boolean).join("\n"), webSearchEnabled: false }
       : generationKind === "chat"
         ? webSearchCommandInput(input)
         : { content: input.trim(), webSearchEnabled: false };
-    const webSearchEnabled = !contextCompression && generationKind === "chat"
+    const webSearchEnabled = !contextCompression && !securityReview && generationKind === "chat"
       && (activeCommand?.id === "webSearch" || commandInput.webSearchEnabled);
     const content = commandInput.content;
     const remoteAttachments = contextCompression ? [] : attachments.flatMap((item) => (item.remote ? [item.remote] : []));
@@ -2150,7 +2171,8 @@ export function AiChatPage() {
             webSearchEnabled,
             generationKind,
             contextCompression,
-            mcpPluginIds: agentMode && generationKind === "chat" && !contextCompression ? selectedMcpPluginIds : [],
+            mcpPluginIds: agentMode && generationKind === "chat" && !contextCompression && !securityReview
+              ? selectedMcpPluginIds : [],
             extraBodySelections,
             imageGenerationOptions:
               generationKind === "imageGeneration" ? imageGenerationOptions : null,
@@ -2477,6 +2499,7 @@ export function AiChatPage() {
               onClick={() => surfaceFileInputRef.current?.click()}
               disabled={
                 activeCommand?.allowsAttachments === false ||
+                reviewScope !== null ||
                 isGenerating ||
                 translating ||
                 isUploading ||
@@ -2807,9 +2830,11 @@ export function AiChatPage() {
                 type="submit"
                 aria-label={translationMode
                   ? "翻译原文"
-                  : activeCommand?.id === "contextCompression"
-                    ? "压缩上下文"
-                    : "发送消息"}
+                  : reviewScope !== null
+                    ? "开始代码安全审查"
+                    : activeCommand?.id === "contextCompression"
+                      ? "压缩上下文"
+                      : "发送消息"}
                 disabled={
                   (translationMode
                     ? !translationProvider || !translationTargetLanguage || !input.trim()
@@ -2820,6 +2845,7 @@ export function AiChatPage() {
                       && attachments.length === 0
                       && activeCommand?.id !== "webSearch"
                       && activeCommand?.id !== "contextCompression"
+                      && reviewScope === null
                     )) ||
                   isUploading ||
                   switchingMode ||

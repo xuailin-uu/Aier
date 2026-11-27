@@ -652,16 +652,40 @@ async fn bounded_provider(
                     json!({"runtime":"node","file_path":"/work/verify.js","args":["a;b"]}),
                 ),
             ];
+            let review_calls = [
+                ("list_project_files", json!({"directory": "", "offset": 0})),
+                (
+                    "read_project_file",
+                    json!({"path": "src/auth.ts", "startLine": 1}),
+                ),
+                (
+                    "read_project_file",
+                    json!({"path": "../outside.txt", "startLine": 1}),
+                ),
+            ];
+            let review = body["tools"].as_array().is_some_and(|tools| {
+                tools
+                    .iter()
+                    .any(|tool| tool["function"]["name"] == "list_project_files")
+            });
             #[cfg(windows)]
             let memory_delta = memory::delta(&body);
             #[cfg(not(windows))]
             let memory_delta = None;
             let delta = if let Some(delta) = memory_delta.or_else(|| context::delta(&body)) {
                 delta
-            } else if fs_fixture {
-                match fs_calls.get(fs_step) {
+            } else if fs_fixture || review {
+                let calls = if review {
+                    &review_calls[..]
+                } else {
+                    &fs_calls[..]
+                };
+                match calls.get(fs_step) {
                     Some((name, args)) => {
                         json!({"role":"assistant","tool_calls":[{"index":0,"id":format!("fs-{fs_step}"),"type":"function","function":{"name":name,"arguments":args.to_string()}}]})
+                    }
+                    None if review => {
+                        json!({"role":"assistant","content":"## 审查结果\n已检查 src/auth.ts。"})
                     }
                     None => json!({"role":"assistant","content":"done"}),
                 }
@@ -1224,6 +1248,140 @@ async fn agent_runtime_round_trip_model_switch_pause_resume_and_normal_chat() {
             .contains("continue in ordinary mode")
     );
     assert!(chat.inner.active.lock().is_empty());
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the bundled TypeScript Agent runtime; no external API calls"]
+async fn agent_security_review_reads_the_project_and_preserves_the_requested_scope() {
+    let (base, requests, server) = mock_provider().await;
+    let (directory, chat, ai, first, _) = fixture(&base).await;
+    let unbound = conversation(&chat, true, &first.id).await;
+    let missing = chat
+        .start_generation(
+            ai.clone(),
+            None,
+            request(&unbound.id, "/代码安全审查"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .expect_err("project required");
+    assert_eq!(missing.code, "ai.security_review_project_required");
+    assert!(requests.lock().is_empty());
+
+    let project = directory.path().join("review-fixture");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(
+        project.join("src/auth.ts"),
+        "const marker = 'actual-project-source';\n",
+    )
+    .unwrap();
+    std::fs::write(project.join(".env"), "local-credential-marker").unwrap();
+    std::fs::write(
+        directory.path().join("outside.txt"),
+        "outside-project-marker",
+    )
+    .unwrap();
+    let group = chat.bind_scope(project).await.unwrap();
+    let agent = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: true,
+            title: Some("Review fixture".into()),
+            group_id: Some(group.id),
+            model_config_id: Some(first.id.clone()),
+        })
+        .await
+        .unwrap();
+
+    let mut invalid = request(&agent.id, "/代码安全审查");
+    invalid.web_search_enabled = true;
+    let error = chat
+        .start_generation(ai.clone(), None, invalid, Channel::new(|_| Ok(())))
+        .await
+        .expect_err("web search is unavailable to the review");
+    assert_eq!(error.code, "ai.security_review_invalid_request");
+
+    for content in ["/代码安全审查", "/代码安全审查 src/auth.ts 检查认证逻辑"] {
+        let mut review = request(&agent.id, content);
+        review.mcp_plugin_ids.push(uuid::Uuid::new_v4().to_string());
+        let task = chat
+            .start_generation(ai.clone(), None, review, Channel::new(|_| Ok(())))
+            .await
+            .unwrap();
+        let report = terminal_message(&chat, &task).await;
+        assert_eq!(
+            report.status,
+            AiChatMessageStatus::Completed,
+            "{:?}",
+            report.agent_failure_code
+        );
+        assert!(report.content.starts_with("## 审查结果"));
+        assert_eq!(report.tool_calls.len(), 3);
+        assert_eq!(report.tool_calls[1].status, AgentToolStatus::Completed);
+        assert_eq!(report.tool_calls[2].status, AgentToolStatus::Failed);
+        assert!(
+            !report.tool_calls[1]
+                .output
+                .as_deref()
+                .unwrap()
+                .contains("actual-project-source")
+        );
+    }
+
+    let mut regenerate = request(&agent.id, "");
+    let last: String = sqlx::query_scalar(
+        "SELECT id FROM ai_chat_messages WHERE conversation_id=? ORDER BY sequence DESC LIMIT 1",
+    )
+    .bind(&agent.id)
+    .fetch_one(chat.pool().unwrap())
+    .await
+    .unwrap();
+    regenerate.regenerate_assistant_message_id = Some(last);
+    let repeated = chat
+        .start_generation(ai, None, regenerate, Channel::new(|_| Ok(())))
+        .await
+        .unwrap();
+    assert_eq!(
+        terminal_message(&chat, &repeated).await.status,
+        AiChatMessageStatus::Completed
+    );
+
+    let captured = requests.lock().clone();
+    assert_eq!(captured.len(), 12);
+    for (round, bodies) in captured.chunks_exact(4).enumerate() {
+        let messages = bodies[0]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert!(
+            messages[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("# Code security review")
+        );
+        let focus = messages[1]["content"].as_str().unwrap();
+        if round == 0 {
+            assert!(focus.contains("请审查当前项目"));
+        } else {
+            assert!(focus.contains("src/auth.ts 检查认证逻辑"));
+        }
+        assert!(bodies[1]["messages"].to_string().contains("src"));
+        assert!(
+            bodies[2]["messages"]
+                .to_string()
+                .contains("actual-project-source")
+        );
+        assert!(
+            bodies[3]["messages"]
+                .to_string()
+                .contains("ai.security_review_path_invalid")
+        );
+        let data = serde_json::to_string(bodies).unwrap();
+        assert!(
+            !data.contains("outside-project-marker") && !data.contains("local-credential-marker")
+        );
+    }
     chat.shutdown();
     chat.wait_for_shutdown().await;
     server.abort();

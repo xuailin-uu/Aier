@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   composerCommandQuery,
   matchingComposerCommands,
+  securityReviewScope,
   webSearchCommandInput,
 } from "./composer-commands";
 
@@ -69,6 +70,23 @@ describe("composer commands", () => {
       "contextCompression",
     ]);
     expect(matchingComposerCommands("压缩")[0]?.allowsAttachments).toBe(false);
+  });
+
+  it("offers code security review only in Agent mode", () => {
+    expect(matchingComposerCommands("安全", true).map((command) => command.id)).toEqual([
+      "securityReview",
+    ]);
+    expect(matchingComposerCommands("security", false)).toEqual([]);
+    expect(matchingComposerCommands("", true).map((command) => command.id)).toEqual([
+      "mcp", "securityReview", "webSearch",
+    ]);
+  });
+
+  it("reads the optional scope and accepts the bare project review command", () => {
+    expect(securityReviewScope("/代码安全审查 src/auth.ts")).toBe("src/auth.ts");
+    expect(securityReviewScope("/代码安全审查\r\n检查权限校验")).toBe("检查权限校验");
+    expect(securityReviewScope("/代码安全审查")).toBe("");
+    expect(securityReviewScope("/代码安全审查说明")).toBeNull();
   });
 
   it("strips only supported web search prefixes from the final question", () => {

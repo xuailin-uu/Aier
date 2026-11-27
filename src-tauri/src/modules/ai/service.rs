@@ -69,6 +69,7 @@ pub(super) struct AgentInvocation<'a> {
     pub tool_calls: &'a parking_lot::Mutex<Vec<super::agent::AgentToolCall>>,
     pub journal: &'a crate::infrastructure::ai_agent_repository::AgentJournal,
     pub resume: bool,
+    pub security_review: bool,
     pub trace_contents: bool,
     pub worker: &'a mut Option<super::agent::RuntimeWorker>,
     pub project: Option<Arc<super::projects::ProjectRun>>,
@@ -903,6 +904,7 @@ impl AiInvocationService {
             tool_calls,
             journal,
             resume,
+            security_review,
             trace_contents,
             worker,
             project,
@@ -964,9 +966,12 @@ impl AiInvocationService {
             ] {
                 parameters.remove(key);
             }
+            if security_review {
+                parameters.remove("instructions");
+            }
         }
         tracing::info!(target: "ai_agent::diagnostics", stage = "open_mcp_session", "Agent preparation");
-        let mut mcp_session = if mcp_plugin_ids.is_empty() {
+        let mut mcp_session = if security_review || mcp_plugin_ids.is_empty() {
             None
         } else {
             let service = mcp_plugins
@@ -988,7 +993,7 @@ impl AiInvocationService {
             )
         };
         let result = async {
-        let project_context = project.as_ref().map(|run| json!({
+        let project_context = project.as_ref().filter(|_| !security_review).map(|run| json!({
             "context": run.assembly.prompt,
             "timezone": run.assembly.timezone,
             "tempDirectory": run.temp_directory(), "writable": run.writable(),
@@ -1001,11 +1006,14 @@ impl AiInvocationService {
             "parameters": body,
             "contextLimit": model.config.effective_chat_context_window(),
             "hasConversationSummary": has_conversation_summary,
-            "desktopMemory": true,
+            "desktopMemory": !security_review,
             "mcpTools": mcp_session.as_ref().map(|session| session.tools()).unwrap_or_default(),
             "messages": messages.iter().map(|message| render_chat_request_message(AiApiFormat::ChatCompletions, message)).collect::<AppResult<Vec<_>>>()?,
         });
         configuration["session"] = json!({ "thread": journal.thread, "task": journal.task, "resume": resume });
+        if security_review {
+            configuration["securityReviewPrompt"] = json!(include_str!("../../../../docs/ts-agent/代码安全审查.md"));
+        }
         if trace_contents { configuration["traceContents"] = json!(true); }
         if let Some(context) = project_context {
             configuration["project"] = context;
@@ -1026,7 +1034,7 @@ impl AiInvocationService {
             encoded,
             cancellation,
             control,
-            super::agent::RuntimeLaunch { journal: Some((journal,tool_calls)), blocking_slots, project, memory: Some(memory), mcp_session: mcp_session.as_ref(), prepared: worker.take() },
+            super::agent::RuntimeLaunch { journal: Some((journal,tool_calls)), blocking_slots, project, memory: (!security_review).then_some(memory), mcp_session: mcp_session.as_ref(), prepared: worker.take(), security_review },
             on_delta,
             on_event,
         )

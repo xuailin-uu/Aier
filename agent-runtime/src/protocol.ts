@@ -30,6 +30,7 @@ export const configuration = z.strictObject({
   contextLimit: z.int().positive(),
   hasConversationSummary: z.boolean().optional(),
   desktopMemory: z.boolean().optional(),
+  securityReviewPrompt: z.string().min(1).max(16_384).optional(),
   messages: z.array(z.object({
     role: z.enum(["user", "assistant", "system"]),
     content: z.union([z.string(), z.array(contentBlock)]),

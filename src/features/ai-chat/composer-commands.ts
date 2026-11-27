@@ -3,6 +3,7 @@ export type ComposerCommandId =
   | "imageGeneration"
   | "mcp"
   | "promptLibrary"
+  | "securityReview"
   | "translation"
   | "webSearch";
 
@@ -14,8 +15,11 @@ export type ComposerCommand = {
   keywords: readonly string[];
   generationKind: "chat" | "imageGeneration";
   allowsAttachments: boolean;
+  mode?: "agent";
   promptPlaceholder: string;
 };
+
+export const securityReviewTrigger = "/代码安全审查";
 
 export const composerCommands: readonly ComposerCommand[] = [
   {
@@ -27,6 +31,17 @@ export const composerCommands: readonly ComposerCommand[] = [
     generationKind: "chat",
     allowsAttachments: true,
     promptPlaceholder: "输入消息…",
+  },
+  {
+    id: "securityReview",
+    trigger: securityReviewTrigger.slice(1),
+    label: "代码安全审查",
+    description: "审查当前项目，可以指定文件或模块",
+    keywords: ["security", "review", "安全", "审查", "漏洞"],
+    generationKind: "chat",
+    allowsAttachments: false,
+    mode: "agent",
+    promptPlaceholder: "直接发送以审查当前项目，或输入文件、模块和关注点…",
   },
   {
     id: "contextCompression",
@@ -103,13 +118,23 @@ export function composerCommandQuery(input: string): string | null {
   return /\s/u.test(query) ? null : query.trim().toLocaleLowerCase("zh-CN");
 }
 
-export function matchingComposerCommands(query: string): readonly ComposerCommand[] {
-  if (!query) return composerCommands;
-  return composerCommands.filter((command) =>
-    [command.trigger, command.label, ...command.keywords].some((value) =>
+export function matchingComposerCommands(query: string, agentMode = false): readonly ComposerCommand[] {
+  return composerCommands.filter((command) => {
+    const available = agentMode
+      ? command.mode === "agent" || command.id === "mcp" || command.id === "webSearch"
+      : command.mode !== "agent";
+    return available && (!query || [command.trigger, command.label, ...command.keywords].some((value) =>
       value.toLocaleLowerCase("zh-CN").includes(query),
-    ),
-  );
+    ));
+  });
+}
+
+export function securityReviewScope(input: string): string | null {
+  const text = input.trimStart();
+  if (!text.startsWith(securityReviewTrigger)) return null;
+  const suffix = text.slice(securityReviewTrigger.length);
+  if (!suffix) return "";
+  return /^\s/u.test(suffix) ? suffix.replace(/^(?:\r\n|\s)/u, "") : null;
 }
 
 export function composerCommand(id: ComposerCommandId | null): ComposerCommand | null {

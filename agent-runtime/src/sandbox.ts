@@ -79,6 +79,27 @@ export class DesktopSandbox extends BaseSandbox {
     return execution.parse(await this.request("run", { command }));
   }
 
+  projectReviewTools() {
+    return [
+      tool(async ({ directory, offset }) => JSON.stringify(await this.request("list", { directory, offset })), {
+        name: "list_project_files",
+        description: "List one project directory. Use an empty directory for the project root and follow nextOffset for additional entries.",
+        schema: z.strictObject({
+          directory: z.string().max(240).default("").describe("Project-relative directory using forward slashes."),
+          offset: z.int().min(0).max(2047).default(0),
+        }),
+      }),
+      tool(async ({ path, startLine }) => JSON.stringify(await this.request("read", { path, startLine })), {
+        name: "read_project_file",
+        description: "Read one page of a UTF-8 project file. firstLine is one-based. Follow nextLine when more context is needed.",
+        schema: z.strictObject({
+          path: z.string().min(1).max(240).describe("Project-relative file path using forward slashes."),
+          startLine: z.int().min(1).max(1048577).default(1),
+        }),
+      }),
+    ];
+  }
+
   projectEditTool() {
     return tool(async ({ action, command }) => {
       if (action === "begin") {

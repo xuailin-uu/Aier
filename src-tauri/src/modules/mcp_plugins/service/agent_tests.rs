@@ -493,6 +493,7 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
             memory: None,
             mcp_session: Some(&session),
             prepared: None,
+            security_review: false,
         },
         |_| Ok(()),
         |event| {

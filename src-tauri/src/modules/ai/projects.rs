@@ -299,6 +299,15 @@ impl Directory {
     }
 
     fn read_bytes(&self, name: &str, limit: u64) -> AppResult<Option<Vec<u8>>> {
+        self.read_bytes_with_spelling(name, limit, false)
+    }
+
+    fn read_bytes_with_spelling(
+        &self,
+        name: &str,
+        limit: u64,
+        exact_spelling: bool,
+    ) -> AppResult<Option<Vec<u8>>> {
         let invalid = || {
             AppErrorDto::new(
                 "ai.project_config_invalid",
@@ -324,6 +333,18 @@ impl Directory {
         {
             return Err(invalid());
         }
+        #[cfg(windows)]
+        if exact_spelling
+            && !crate::infrastructure::platform::windows::ai_project_files::matches_spelling(
+                &self.path.join(name),
+                name,
+            )
+            .map_err(|_| invalid())?
+        {
+            return Err(invalid());
+        }
+        #[cfg(not(windows))]
+        let _ = exact_spelling;
         let mut text = Vec::new();
         file.take(limit + 1)
             .read_to_end(&mut text)
@@ -800,6 +821,133 @@ impl ProjectRun {
         directory.as_ref().unwrap_or(root).read_bytes(leaf, limit)
     }
 
+    pub(super) fn review_directory(
+        &self,
+        directory: &str,
+        offset: usize,
+    ) -> AppResult<serde_json::Value> {
+        const SCAN_LIMIT: usize = 2048;
+        const PAGE_SIZE: usize = 48;
+        if offset >= SCAN_LIMIT {
+            return Err(review_path_error());
+        }
+        let dir;
+        let base = if directory.is_empty() {
+            &self.root
+        } else {
+            dir = self.open_review_directory(directory)?;
+            &dir
+        };
+        let mut listing = fs::read_dir(base.base()).map_err(|_| review_path_error())?;
+        let mut entries = Vec::new();
+        for entry in listing.by_ref().take(SCAN_LIMIT) {
+            let entry = entry.map_err(|_| review_path_error())?;
+            let Some(name) = entry.file_name().into_string().ok() else {
+                continue;
+            };
+            let relative = if directory.is_empty() {
+                name.clone()
+            } else {
+                format!("{directory}/{name}")
+            };
+            let kind = entry.file_type().map_err(|_| review_path_error())?;
+            if (kind.is_dir() || kind.is_file()) && check_review_path(&relative).is_ok() {
+                entries.push((name, if kind.is_dir() { "directory" } else { "file" }));
+            }
+        }
+        entries.sort_unstable();
+        let next = offset + PAGE_SIZE;
+        let next_offset = (next < entries.len()).then_some(next);
+        let entries: Vec<_> = entries
+            .into_iter()
+            .skip(offset)
+            .take(PAGE_SIZE)
+            .map(|(name, kind)| serde_json::json!({ "name": name, "kind": kind }))
+            .collect();
+        Ok(serde_json::json!({
+            "directory": directory, "entries": entries, "nextOffset": next_offset,
+            "scanLimited": listing.next().is_some(),
+        }))
+    }
+
+    pub(super) fn review_file(
+        &self,
+        path: &str,
+        start_line: usize,
+    ) -> AppResult<serde_json::Value> {
+        const FILE_LIMIT: u64 = 1024 * 1024;
+        const PAGE_BYTES: usize = 4096;
+        const PAGE_LINES: usize = 120;
+        check_review_path(path)?;
+        if start_line == 0 || start_line > FILE_LIMIT as usize + 1 {
+            return Err(review_path_error());
+        }
+        let dir;
+        let (base, name) = if let Some((parent, name)) = path.rsplit_once('/') {
+            dir = self.open_review_directory(parent)?;
+            (&dir, name)
+        } else {
+            (&self.root, path)
+        };
+        let bytes = base
+            .read_bytes_with_spelling(name, FILE_LIMIT, true)
+            .map_err(|_| review_path_error())?
+            .ok_or_else(review_path_error)?;
+        let source = std::str::from_utf8(&bytes).map_err(|_| review_path_error())?;
+        if source.contains('\0') {
+            return Err(review_path_error());
+        }
+        let mut lines = source.lines().skip(start_line - 1).peekable();
+        let mut text = String::new();
+        let mut line_count = 0;
+        let mut truncated_line = false;
+        while let Some(line) = lines.peek() {
+            if line_count == PAGE_LINES {
+                break;
+            }
+            if text.len() + line.len() + 1 > PAGE_BYTES {
+                if line_count == 0 {
+                    text.push_str(&line[..line.floor_char_boundary(PAGE_BYTES)]);
+                    truncated_line = line.len() > text.len();
+                    lines.next();
+                    line_count += 1;
+                }
+                break;
+            }
+            text.push_str(line);
+            text.push('\n');
+            lines.next();
+            line_count += 1;
+        }
+        Ok(serde_json::json!({
+            "path": path, "firstLine": start_line, "text": text,
+            "nextLine": lines.peek().map(|_| start_line + line_count),
+            "truncatedLine": truncated_line,
+        }))
+    }
+
+    fn open_review_directory(&self, directory: &str) -> AppResult<Directory> {
+        check_review_path(directory)?;
+        let dir =
+            Directory::open(&self.root.path.join(directory)).map_err(|_| review_path_error())?;
+        #[cfg(windows)]
+        {
+            // NTFS short names must not provide aliases for excluded directory names.
+            let mut path = self.root.path.clone();
+            for part in directory.split('/') {
+                path.push(part);
+                if !crate::infrastructure::platform::windows::ai_project_files::matches_spelling(
+                    &path, part,
+                )
+                .map_err(|_| review_path_error())?
+                {
+                    return Err(review_path_error());
+                }
+            }
+        }
+        Ok(dir)
+    }
+
     pub(super) fn memory_rules(&self, mount: &str, path: &str) -> AppResult<Option<String>> {
         self.target_bytes(mount, path, super::agent_memory::RULE_FILE_BYTES)?
             .map(|bytes| String::from_utf8(bytes).map_err(|_| invalid_directory()))
@@ -1044,6 +1192,32 @@ impl ProjectRun {
         })
         .await
     }
+}
+
+fn review_path_error() -> AppErrorDto {
+    AppErrorDto::new(
+        "ai.security_review_path_invalid",
+        "请使用当前项目内可读取的目录或不超过 1 MiB 的 UTF-8 文件",
+    )
+}
+
+fn check_review_path(path: &str) -> AppResult<()> {
+    super::task_shell::validate_path(path).map_err(|_| review_path_error())?;
+    for part in path.split('/') {
+        let part = part.to_ascii_lowercase();
+        if matches!(
+            part.as_str(),
+            ".git" | ".env" | ".ssh" | "node_modules" | ".venv" | "id_rsa" | "id_ed25519"
+        ) || part.starts_with(".env.")
+            && !matches!(part.as_str(), ".env.example" | ".env.sample")
+            || [".pem", ".key", ".p12", ".pfx"]
+                .iter()
+                .any(|extension| part.ends_with(extension))
+        {
+            return Err(review_path_error());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(windows)]

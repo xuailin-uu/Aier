@@ -1,5 +1,5 @@
 import { Command } from "cmdk";
-import { BookOpenText, FileArchive, Globe2, ImagePlus, Languages, Plug } from "lucide-react";
+import { BookOpenText, FileArchive, Globe2, ImagePlus, Languages, Plug, ShieldCheck } from "lucide-react";
 import { useMemo, type ReactNode, type RefObject } from "react";
 
 import { Popover, PopoverAnchor, PopoverContent } from "../../components/ui";
@@ -32,6 +32,8 @@ export function ComposerCommandIcon({ id }: { id: ComposerCommandId }) {
       return <ImagePlus aria-hidden="true" size={18} />;
     case "promptLibrary":
       return <BookOpenText aria-hidden="true" size={18} />;
+    case "securityReview":
+      return <ShieldCheck aria-hidden="true" size={18} />;
     case "translation":
       return <Languages aria-hidden="true" size={18} />;
   }
