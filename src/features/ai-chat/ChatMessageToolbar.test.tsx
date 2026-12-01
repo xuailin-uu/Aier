@@ -9,7 +9,7 @@ const message: AiChatMessage = {
   webSearch: null, contextCompression: false, createdAt: "2026-11-26T01:00:00Z", updatedAt: "2026-11-26T01:00:05Z",
   usage: { inputTokens: null, outputTokens: null, contextLimit: null, trimmedTurns: 0 },
 };
-const props = { message, latest: true, busy: false, copied: false, retranslating: false, onCopy() {}, onRegenerate() {} };
+const props = { message, latest: true, busy: false, copied: false, retranslating: false, branching: false, onBranch() {}, onCopy() {}, onRegenerate() {} };
 
 it("无正文的失败消息可复制原因、重新生成，历史消息仍可复制", () => {
   const html = renderToStaticMarkup(<ChatMessageToolbar {...props} />);
@@ -18,4 +18,16 @@ it("无正文的失败消息可复制原因、重新生成，历史消息仍可�
   expect(html).not.toContain("disabled");
   expect(renderToStaticMarkup(<ChatMessageToolbar {...props} latest={false} />)).not.toContain("重新生成");
   expect(renderToStaticMarkup(<ChatMessageToolbar {...props} message={{ ...message, status: "streaming" }} />)).toBe("");
+});
+
+it("所有已结束的 AI 回复都能分支，用户消息没有分支操作", () => {
+  for (const generationKind of ["chat", "translation", "imageGeneration"] as const) {
+    const reply = { ...message, generationKind, status: "completed" as const };
+    const html = renderToStaticMarkup(<ChatMessageToolbar {...props} latest={false} message={reply} />);
+    expect(html).toContain('aria-label="创建分支聊天"');
+  }
+  expect(renderToStaticMarkup(<ChatMessageToolbar {...props} message={{ ...message, contextCompression: true }} />))
+    .toContain('aria-label="创建分支聊天"');
+  expect(renderToStaticMarkup(<ChatMessageToolbar {...props} message={{ ...message, role: "user", status: "completed", content: "hi" }} />))
+    .not.toContain("创建分支聊天");
 });

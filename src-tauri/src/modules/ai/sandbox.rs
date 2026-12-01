@@ -71,6 +71,8 @@ struct Record {
 pub(super) struct Sandbox {
     staging: bool,
     loaded: bool,
+    origin_files: Files,
+    origin_catalog: Catalog,
     files: Files,
     baseline: Tree,
     catalog: Catalog,
@@ -278,6 +280,69 @@ fn project_tree(files: &Files, layout: &Layout) -> AppResult<Tree> {
     Ok(tree)
 }
 
+// Count net changes against the task origin, including staged edits and /work.
+// Deferred and binary files still count as files but have no line statistics.
+fn change_summary(
+    before: &Files,
+    after: &Files,
+    old_catalog: &Catalog,
+    catalog: &Catalog,
+) -> AppResult<super::agent::AgentChangeSummary> {
+    use imara_diff::{Algorithm, diff, intern::InternedInput, sources::lines_with_terminator};
+    let mut summary = super::agent::AgentChangeSummary::default();
+    let paths: BTreeSet<_> = before
+        .keys()
+        .chain(after.keys())
+        .chain(old_catalog.keys())
+        .chain(catalog.keys())
+        .collect();
+    for path in paths {
+        let old = before.get(path);
+        let new = after.get(path);
+        let old_deferred = old_catalog.get(path);
+        let new_deferred = catalog.get(path);
+        if old_deferred.is_some() || new_deferred.is_some() {
+            let version =
+                |data: Option<&String>, file: Option<&DeferredFile>| -> AppResult<Option<String>> {
+                    if let Some(file) = file {
+                        Ok(Some(file.version.clone()))
+                    } else {
+                        data.map(|value| decode(value).map(|bytes| digest(&bytes)))
+                            .transpose()
+                    }
+                };
+            if version(old, old_deferred)? != version(new, new_deferred)? {
+                summary.files += 1;
+                summary.uncounted += 1;
+            }
+            continue;
+        }
+        if old == new {
+            continue;
+        }
+        summary.files += 1;
+        let a = decode(old.map_or("", String::as_str))?;
+        let b = decode(new.map_or("", String::as_str))?;
+        if let (Ok(a), Ok(b)) = (std::str::from_utf8(&a), std::str::from_utf8(&b))
+            && !a.contains('\0')
+            && !b.contains('\0')
+        {
+            let input = InternedInput::new(lines_with_terminator(a), lines_with_terminator(b));
+            diff(
+                Algorithm::Histogram,
+                &input,
+                |old: std::ops::Range<u32>, new: std::ops::Range<u32>| {
+                    summary.added += new.end - new.start;
+                    summary.removed += old.end - old.start;
+                },
+            );
+        } else {
+            summary.uncounted += 1;
+        }
+    }
+    Ok(summary)
+}
+
 fn receipt(files: &Files) -> AppResult<Value> {
     let mut artifacts = Vec::new();
     let mut bytes = 0;
@@ -298,6 +363,11 @@ fn receipt(files: &Files) -> AppResult<Value> {
 }
 
 impl Sandbox {
+    #[cfg(windows)]
+    pub(super) fn is_staging(&self) -> bool {
+        self.staging
+    }
+
     fn apply(&mut self, record: &Record) {
         if let Some(staging) = record.staging {
             self.staging = staging;
@@ -359,6 +429,8 @@ impl Sandbox {
             snapshot
         };
         self.baseline = project_tree(&snapshot.files, &snapshot.layout)?;
+        self.origin_files = snapshot.files.clone();
+        self.origin_catalog = snapshot.catalog.clone();
         self.files = snapshot.files;
         self.layout = snapshot.layout;
         self.partial = snapshot.partial;
@@ -377,7 +449,15 @@ impl Sandbox {
 
     fn import(&mut self, source: Files) -> AppResult<()> {
         self.baseline.extend(project_tree(&source, &Layout::new())?);
-        for path in source.keys() {
+        for (path, data) in &source {
+            if self.origin_catalog.get(path).is_some_and(|entry| {
+                self.catalog
+                    .get(path)
+                    .is_some_and(|current| current.version == entry.version)
+            }) {
+                self.origin_catalog.remove(path);
+                self.origin_files.insert(path.clone(), data.clone());
+            }
             self.catalog.remove(path);
         }
         self.files.extend(source);
@@ -436,6 +516,28 @@ impl Sandbox {
         }
         Ok(())
     }
+    // Materialization may update the journal. Complete it on the owning sandbox
+    // before handing an isolated, bounded snapshot to a read-only tool.
+    pub(super) async fn read_view(
+        &mut self,
+        scope: &Scope<'_>,
+        path: Option<&str>,
+    ) -> AppResult<Self> {
+        self.initialize(scope).await?;
+        if let Some(path) = path {
+            self.materialize(scope, path).await?;
+        }
+        Ok(Self {
+            files: self.files.clone(),
+            catalog: self.catalog.clone(),
+            layout: self.layout.clone(),
+            partial: self.partial,
+            listing_truncated: self.listing_truncated,
+            loaded: true,
+            ..Self::default()
+        })
+    }
+
     pub(super) async fn call(
         &mut self,
         scope: &Scope<'_>,
@@ -791,6 +893,7 @@ impl Sandbox {
     async fn change(&mut self, scope: &Scope<'_>, op: Primitive, id: &str) -> AppResult<Record> {
         let mut record = Record::default();
         let mut execution_receipt = None;
+        let mut file_action = None;
         #[cfg(windows)]
         let token = scope.cancellation.child_token();
         #[cfg(windows)]
@@ -826,6 +929,11 @@ impl Sandbox {
                     return Err(invalid());
                 }
                 let mut next = self.files.clone();
+                file_action = Some(if next.contains_key(&path) {
+                    "modify"
+                } else {
+                    "create"
+                });
                 next.insert(path.clone(), data);
                 record.result = json!({"error":null});
                 // An upload commits exactly this path and missing ancestors. Older
@@ -1042,9 +1150,30 @@ impl Sandbox {
         } else {
             &changed
         })?;
+        if let Some(action) = file_action {
+            ui["fileAction"] = json!(action);
+        }
         if let Some(mut logs) = execution_receipt {
             logs["artifacts"] = ui["artifacts"].take();
             ui = logs;
+        }
+        if !record.delta.is_empty() || !record.catalog_delta.is_empty() {
+            let original = self.origin_files.clone();
+            let current = next.clone();
+            let original_catalog = self.origin_catalog.clone();
+            let mut catalog = self.catalog.clone();
+            for (path, file) in &record.catalog_delta {
+                if let Some(file) = file {
+                    catalog.insert(path.clone(), file.clone());
+                } else {
+                    catalog.remove(path);
+                }
+            }
+            let summary = projects::blocking(scope.slots.clone(), move || {
+                change_summary(&original, &current, &original_catalog, &catalog)
+            })
+            .await?;
+            ui["changeSummary"] = json!(summary);
         }
         #[cfg(windows)]
         if !record.effects.is_empty() {
@@ -1315,5 +1444,39 @@ impl Run {
             output.push_str("\n[Directory scan reached 2,048 entries; the catalog is incomplete.]");
         }
         json!({"partial":partial,"output":output,"exitCode":if self.error.is_some(){Some(1)}else{self.exit_code},"truncated":self.error.as_deref()==Some("ai.task_shell_output_limit")})
+    }
+}
+
+#[cfg(test)]
+mod diff_tests {
+    use super::*;
+    fn files(entries: &[(&str, &[u8])]) -> Files {
+        entries
+            .iter()
+            .map(|(name, data)| (name.to_string(), STANDARD.encode(data)))
+            .collect()
+    }
+
+    #[test]
+    fn net_line_counts_include_edits_creates_deletes_and_binary() {
+        let old = files(&[
+            ("a", b"keep\nold\nend\n"),
+            ("gone", b"bye"),
+            ("bin", &[0, 4]),
+        ]);
+        let new = files(&[
+            ("a", b"keep\nnew\nend\n"),
+            ("new", b"1\n2\n"),
+            ("bin", &[0, 5]),
+        ]);
+        let stats = change_summary(&old, &new, &Catalog::new(), &Catalog::new()).unwrap();
+        assert_eq!(
+            (stats.files, stats.added, stats.removed, stats.uncounted),
+            (4, 3, 2, 1)
+        );
+        assert_eq!(
+            change_summary(&old, &old, &Catalog::new(), &Catalog::new()).unwrap(),
+            Default::default()
+        );
     }
 }

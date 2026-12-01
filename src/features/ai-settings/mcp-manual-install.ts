@@ -2,7 +2,9 @@ import type { ManualMcpInstallRequest, McpConfigField } from "../../lib/ipc/bind
 
 export const manualNpmKind = "npm（自动安装）";
 
-export function manualInstallFields(kind: string): McpConfigField[] {
+export const manifestKind = "发布者 server.json";
+export const registryKind = "Official Registry";
+export function manualInstallFields(kind: string, standalone = false): McpConfigField[] {
   const field = (
     id: string,
     label: string,
@@ -15,9 +17,11 @@ export function manualInstallFields(kind: string): McpConfigField[] {
     pathKind: null, defaultValue: null, choices: [],
   });
   const fields: McpConfigField[] = [
-    { ...field("kind", "安装方式", true), kind: "choice", choices: [manualNpmKind, "Streamable HTTP", "SSE（兼容模式）"] },
-    field("name", "插件名称", true),
+    { ...field("kind", "安装方式", true), kind: "choice", choices: [manualNpmKind, "Streamable HTTP", "SSE（兼容模式）", ...(standalone ? [registryKind, manifestKind] : [])] },
   ];
+  if (standalone && kind === registryKind) return [...fields, field("registryName", "注册表完整名称", true, null, "io.example/calendar")];
+  if (standalone && kind === manifestKind) return [...fields, field("manifestUrl", "公开清单地址", true, null, "https://example.com/server.json")];
+  fields.push(field("name", "插件名称", true));
   if (kind === manualNpmKind) {
     fields.push(
       field("package", "npm 包名", true, "程序检测本机 Node.js/npm 后自动安装；不可用时自动准备运行时。", "@scope/mcp-server"),

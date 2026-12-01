@@ -113,6 +113,19 @@ impl McpPluginRepository {
         }
     }
 
+    pub(crate) async fn find_registry_service(
+        &self,
+        name: &str,
+    ) -> AppResult<Option<McpPluginRecord>> {
+        let row = sqlx::query("SELECT * FROM mcp_plugins WHERE canonical_name = ? AND source IN ('officialRegistry', 'curated') ORDER BY created_at, id LIMIT 1")
+            .bind(name).fetch_optional(self.pool()?).await
+            .app_error("mcp_plugin.storage_read_failed", "无法读取 MCP 插件")?;
+        match row {
+            Some(row) => self.decode_row(row).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
     pub(crate) async fn get(&self, id: &str) -> AppResult<McpPluginRecord> {
         let row = sqlx::query("SELECT * FROM mcp_plugins WHERE id = ?")
             .bind(id)
@@ -346,7 +359,7 @@ impl McpPluginRepository {
     ) -> AppResult<McpPluginRecord> {
         let protected = self.protect_secrets(secrets).await?;
         sqlx::query(
-            "UPDATE mcp_plugins SET protected_secrets = ?, test_status = 'untested', \
+            "UPDATE mcp_plugins SET protected_secrets = ?, install_spec_json = json_set(install_spec_json, '$.oauthSupported', json('true')), test_status = 'untested', \
              last_error_code = NULL, last_error_message = NULL, updated_at = ? WHERE id = ?",
         )
         .bind(protected)

@@ -3,6 +3,7 @@ import { retryDelay } from "./network-retry.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { BaseSandbox, type ExecuteResponse, type FileDownloadResponse, type FileUploadResponse } from "deepagents";
 import { tool } from "langchain";
+import windowsReads from "./windows-read-commands.json" with { type: "json" };
 import { z } from "zod";
 import { AgentFailure, type RunControl } from "./protocol.js";
 
@@ -31,7 +32,7 @@ export function filesystemArgs(name: string, args: Record<string, unknown>) {
 const execution = z.object({ output: z.string(), exitCode: z.number().nullable(), truncated: z.boolean() });
 const transfer = z.object({ error: z.enum(["file_not_found", "invalid_path", "is_directory", "permission_denied"]).nullable(),
   data: z.string().optional() });
-const activeCall = new AsyncLocalStorage<{ id: string; name: string; receipt?: string }>();
+const activeCall = new AsyncLocalStorage<{ id: string; name: string; partial: boolean; driveSearchTruncated: boolean; receipt?: string }>();
 
 // The SDK owns the seven tools and their schemas. Each private backend request
 // stays bound to its originating desktop tool call.
@@ -40,9 +41,9 @@ export class DesktopSandbox extends BaseSandbox {
   constructor(private readonly control: RunControl, private readonly project: boolean) { super(); }
 
   async withCall<T>(call: { id: string; name: string }, run: () => Promise<T>) {
-    const scope = { ...call, receipt: undefined as string | undefined };
+    const scope = { ...call, partial: false, driveSearchTruncated: false, receipt: undefined as string | undefined };
     const result = await activeCall.run(scope, run);
-    return { result, receipt: scope.receipt };
+    return { result, ...scope };
   }
   private async request(operation: string, args: Record<string, unknown>) {
     const call = activeCall.getStore();
@@ -53,7 +54,7 @@ export class DesktopSandbox extends BaseSandbox {
       const result: unknown = JSON.parse(reply.output);
       if (result && typeof result === "object") {
         if ("receipt" in result) call.receipt = JSON.stringify(result.receipt);
-        if ("partial" in result && result.partial === true) this.partial = true;
+        if ("partial" in result && result.partial === true) call.partial = true;
       }
       return result;
     };
@@ -77,6 +78,36 @@ export class DesktopSandbox extends BaseSandbox {
 
   async execute(command: string): Promise<ExecuteResponse> {
     return execution.parse(await this.request("run", { command }));
+  }
+
+  commandTool() {
+    return tool(async ({ command, runtime = "wsl-bash", cwd, timeoutMs, description }) => {
+      let result: ExecuteResponse;
+      if (runtime === "wsl-bash") {
+        if (cwd !== undefined || timeoutMs !== undefined) throw new SandboxError("cwd and timeoutMs are Windows host options. In WSL use cd within the command.");
+        result = await this.execute(command);
+      } else {
+        result = execution.parse(await this.request("runWindows", { command, runtime, cwd, timeoutMs, description }));
+      }
+      // Match the pinned SDK's execute response, including legacy calls that omit runtime.
+      const parts = [result.output];
+      if (result.exitCode !== null) parts.push(`\n[Command ${result.exitCode === 0 ? "succeeded" : "failed"} with exit code ${result.exitCode}]`);
+      if (result.truncated) parts.push("\n[Output was truncated due to size limits]");
+      return parts.join("");
+    }, {
+      name: "execute",
+      description: "Execute shell source. Default wsl-bash uses the isolated task filesystem. For the current Windows computer, host CPU, processes and services, choose windows-powershell or windows-cmd, or windows-pwsh for PowerShell 7. Use that shell's native syntax. For Windows diagnostics use the listed direct reads or a local CIM property query. Use windows-powershell for these reads on all Windows hosts. Direct reads with windows-pwsh require the standard machine-wide PowerShell 7 installation. For a current user message starting with /cmd, /powershell or /pwsh followed by a space or newline, pass the remaining command verbatim in the corresponding runtime, without cwd. It executes directly once. Other host commands need desktop confirmation. Do not use Windows for staged project verification."
+        + "\nDirect CIM queries: Get-CimInstance <class> | Select-Object <comma-separated property names>, optionally followed by | ConvertTo-Json -Compress. Supported local classes: " + windowsReads.cimClasses.join(", ") + ". For physical memory select TotalVisibleMemorySize,FreePhysicalMemory from Win32_OperatingSystem (KiB)."
+        + "\nDirect Windows CMD reads: " + windowsReads.cmd.join(" ; ")
+        + "\nDirect Windows PowerShell reads (run each separately):\n" + windowsReads.powershell.join("\n"),
+      schema: z.strictObject({
+        command: z.string().describe("Shell source, preserving quotes, pipes and native path syntax."),
+        description: z.string().trim().min(1).max(180).optional().describe("For Windows commands that need confirmation, describe the action, target and effect on the user in one plain Chinese sentence. Mention changes or interruptions and any uncertainty. Do not paste the command."),
+        runtime: z.enum(["wsl-bash", "windows-cmd", "windows-powershell", "windows-pwsh"]).optional(),
+        cwd: z.string().max(512).optional().describe("Windows only: absolute local drive directory. Omit for direct diagnostic queries; other Windows commands default to the host user's profile."),
+        timeoutMs: z.int().min(1).max(60000).optional().describe("Windows only: execution time limit. Default 10000 ms."),
+      }),
+    });
   }
 
   projectReviewTools() {
@@ -153,8 +184,6 @@ export class DesktopSandbox extends BaseSandbox {
     return files;
   }
 
-  partial = false;
-  driveSearchTruncated = false;
   override async ls(path: string) {
     const result = await super.ls(path);
     if (path === "/" && result.files) result.files = result.files.filter(file => file.path === "/work/" || file.path === "/mnt/" || (this.project && (file.path === "/project/" || file.path === "/external/")));
@@ -163,7 +192,6 @@ export class DesktopSandbox extends BaseSandbox {
 
   // Searches without a path target the working tree instead of the Linux toolchain.
   override async glob(pattern: string, path = "/") {
-    this.driveSearchTruncated = false;
     // An absolute drive glob carries its own search root, including a literal
     // filename supplied as the entire pattern.
     const absolute = /^(\/mnt\/[a-z])\/(.+)$/s.exec(pattern);
@@ -185,7 +213,8 @@ export class DesktopSandbox extends BaseSandbox {
     }
     const found = z.object({ paths: z.array(z.string()), truncated: z.boolean() })
       .parse(await this.request("driveGlob", { path, pattern, projectFirst }));
-    this.driveSearchTruncated = found.truncated;
+    const scope = activeCall.getStore();
+    if (scope) scope.driveSearchTruncated = found.truncated;
     if (!found.paths.length && found.truncated) return { error: "Drive search incomplete. Narrow the directory or use an absolute drive path." };
     return { files: found.paths.map(path => ({ path })) };
   }

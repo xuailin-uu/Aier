@@ -80,7 +80,7 @@ try {
   }
   const { run } = preloaded ?? await import("./agent.js");
   await diagnostic(emit, "runtime", "started");
-  await run(value.data, control, assembled);
+  await run(value.data, control, assembled, process.argv.includes("--swe-bench-bash-only"));
 } catch (caught) {
   const error = control.abort.signal.aborted ? control.abort.signal.reason : caught;
   if (!disconnected) {

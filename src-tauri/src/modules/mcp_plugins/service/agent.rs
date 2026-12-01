@@ -1,4 +1,4 @@
-//! Broker ownership stays in Rust; Python receives schemas and a private RPC only.
+//! The desktop host owns MCP transports. The agent receives schemas and a private RPC.
 use std::collections::HashSet;
 
 use serde_json::Value;
@@ -32,21 +32,36 @@ pub(crate) fn validate_agent_plugin_ids(ids: &[String]) -> AppResult<()> {
     Ok(())
 }
 
+#[derive(Clone)]
 struct Client {
     id: String,
     requests: mpsc::Sender<ToolRequest>,
-    worker: Option<JoinHandle<AppResult<()>>>,
 }
 
 pub(crate) struct AgentMcpSession {
-    service: McpPluginService,
+    repository: McpPluginRepository,
     cancellation: CancellationToken,
     clients: Vec<Client>,
     tools: Vec<AgentMcpTool>,
     routes: HashMap<String, (usize, String)>,
 }
 
-impl Drop for AgentMcpSession {
+// A turn holds only request senders. Only the connection owner can close workers.
+pub(super) struct ConnectedMcpSession {
+    session: AgentMcpSession,
+    workers: Vec<JoinHandle<AppResult<()>>>,
+    peers: Vec<rmcp::service::Peer<rmcp::RoleClient>>,
+}
+
+impl std::ops::Deref for ConnectedMcpSession {
+    type Target = AgentMcpSession;
+
+    fn deref(&self) -> &Self::Target {
+        &self.session
+    }
+}
+
+impl Drop for ConnectedMcpSession {
     fn drop(&mut self) {
         // Even if the parent future is dropped, registered workers retain ownership
         // until transport/process cleanup completes. No fresh connection is retried.
@@ -64,7 +79,7 @@ impl AgentMcpSession {
             AppErrorDto::new("mcp_plugin.tool_not_allowed", "未选择该 MCP 工具所属的服务")
         })?;
         let client = &self.clients[*index];
-        let record = self.service.0.repository.get(&client.id).await?;
+        let record = self.repository.get(&client.id).await?;
         if !record.enabled || self.cancellation.is_cancelled() {
             return Err(AppErrorDto::new("mcp_plugin.disabled", "MCP 服务已关闭"));
         }
@@ -93,14 +108,12 @@ impl AgentMcpSession {
                 .map_err(|_| AppErrorDto::new("mcp_plugin.connection_closed", "MCP 连接已关闭"))?,
         }
     }
+}
 
-    pub(crate) async fn close(&mut self) -> AppResult<()> {
+impl ConnectedMcpSession {
+    pub(super) async fn close(&mut self) -> AppResult<()> {
         self.cancellation.cancel();
-        let workers = self
-            .clients
-            .iter_mut()
-            .filter_map(|client| client.worker.take())
-            .collect::<Vec<_>>();
+        let workers = std::mem::take(&mut self.workers);
         let results = tokio::time::timeout(
             OPERATION_CLEANUP_TIMEOUT,
             futures::future::join_all(workers),
@@ -124,7 +137,155 @@ impl AgentMcpSession {
     }
 }
 
+type ConnectionGate = tokio::sync::Mutex<Option<ConnectedMcpSession>>;
+
+#[derive(Default)]
+pub(super) struct ChatPage {
+    revision: u64,
+    plugins: HashMap<String, Arc<PagePlugin>>,
+    // Rapid close/reopen must pass the same release barrier for a service.
+    gates: HashMap<String, std::sync::Weak<ConnectionGate>>,
+}
+
+pub(super) struct PagePlugin {
+    pub(super) lifetime: CancellationToken,
+    blocking_slots: Arc<Semaphore>,
+    pub(super) connection: Arc<ConnectionGate>,
+}
+
+impl PagePlugin {
+    pub(super) async fn connect<'a>(
+        &self,
+        service: &McpPluginService,
+        id: &str,
+        owner: &'a mut Option<ConnectedMcpSession>,
+        deadline: tokio::time::Instant,
+    ) -> AppResult<&'a ConnectedMcpSession> {
+        if self.lifetime.is_cancelled() {
+            return Err(operation_cancelled());
+        }
+        if owner.as_ref().is_some_and(|session| {
+            session.cancellation.is_cancelled()
+                || session.peers.iter().any(|peer| peer.is_transport_closed())
+                || session
+                    .clients
+                    .iter()
+                    .any(|client| client.requests.is_closed())
+        }) && let Some(mut stale) = owner.take()
+        {
+            stale.close().await?;
+        }
+        if owner.is_none() {
+            *owner = Some(
+                service
+                    .open_agent_session_until(
+                        &[id.to_owned()],
+                        self.blocking_slots.clone(),
+                        &self.lifetime,
+                        deadline,
+                    )
+                    .await?,
+            );
+        }
+        owner.as_ref().ok_or_else(stopped)
+    }
+}
+
 impl McpPluginService {
+    pub(super) fn chat_page_plugin(&self, id: &str) -> Option<Arc<PagePlugin>> {
+        self.0.chat_page.lock().plugins.get(id).cloned()
+    }
+
+    pub async fn set_chat_page_plugins(
+        &self,
+        ids: Vec<String>,
+        revision: u64,
+        blocking_slots: Arc<Semaphore>,
+    ) -> AppResult<()> {
+        validate_agent_plugin_ids(&ids)?;
+        if revision == 0 || revision > 9_007_199_254_740_991 {
+            return Err(invalid_request("MCP 页面修订号无效"));
+        }
+        let (removed, selected) = {
+            let mut page = self.0.chat_page.lock();
+            if revision <= page.revision {
+                return Ok(());
+            }
+            page.revision = revision;
+            page.gates.retain(|_, gate| gate.strong_count() > 0);
+            let mut previous = std::mem::take(&mut page.plugins);
+            let mut selected = Vec::with_capacity(ids.len());
+            for id in ids {
+                let slot = previous.remove(&id).unwrap_or_else(|| {
+                    let connection = page
+                        .gates
+                        .get(&id)
+                        .and_then(std::sync::Weak::upgrade)
+                        .unwrap_or_default();
+                    page.gates.insert(id.clone(), Arc::downgrade(&connection));
+                    Arc::new(PagePlugin {
+                        lifetime: self.0.stopped.child_token(),
+                        blocking_slots: blocking_slots.clone(),
+                        connection,
+                    })
+                });
+                page.plugins.insert(id.clone(), slot.clone());
+                selected.push((id, slot));
+            }
+            for slot in previous.values() {
+                slot.lifetime.cancel();
+            }
+            (previous, selected)
+        };
+        let mut failure = None;
+        for slot in removed.into_values() {
+            let mut owner = slot.connection.lock().await;
+            // A newer request may already have installed a replacement on this gate.
+            if owner
+                .as_ref()
+                .is_some_and(|session| session.cancellation.is_cancelled())
+                && let Some(mut session) = owner.take()
+                && let Err(error) = session.close().await
+            {
+                failure.get_or_insert(error);
+            }
+        }
+        let deadline = tokio::time::Instant::now() + SESSION_STARTUP_TIMEOUT;
+        let mut tool_count = 0;
+        for (id, slot) in selected {
+            if self.0.chat_page.lock().revision != revision {
+                break;
+            }
+            let mut owner = tokio::time::timeout_at(deadline, slot.connection.lock())
+                .await
+                .map_err(|_| {
+                    AppErrorDto::new("mcp_plugin.connection_timeout", "等待 MCP 服务连接超时")
+                })?;
+            if self.0.chat_page.lock().revision != revision {
+                break;
+            }
+            match slot.connect(self, &id, &mut owner, deadline).await {
+                Ok(session) => {
+                    tool_count += session.tools.len();
+                    if tool_count > MAX_AGENT_MCP_TOOLS {
+                        if let Some(mut excess) = owner.take() {
+                            excess.close().await?;
+                        }
+                        return Err(AppErrorDto::new(
+                            "mcp_plugin.tool_limit",
+                            "所选服务最多提供 31 个 MCP 工具",
+                        ));
+                    }
+                }
+                Err(error) if !slot.lifetime.is_cancelled() => {
+                    failure.get_or_insert(error);
+                }
+                Err(_) => {}
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
     pub(crate) async fn validate_agent_selection(&self, ids: &[String]) -> AppResult<()> {
         validate_agent_plugin_ids(ids)?;
         if self.0.stopped.is_cancelled() {
@@ -142,12 +303,12 @@ impl McpPluginService {
     }
 
     #[cfg(test)]
-    pub(crate) async fn open_agent_session(
+    pub(super) async fn open_agent_session(
         &self,
         ids: &[String],
         blocking_slots: Arc<Semaphore>,
         cancellation: &CancellationToken,
-    ) -> AppResult<AgentMcpSession> {
+    ) -> AppResult<ConnectedMcpSession> {
         self.open_agent_session_until(
             ids,
             blocking_slots,
@@ -157,13 +318,13 @@ impl McpPluginService {
         .await
     }
 
-    pub(crate) async fn open_agent_session_until(
+    pub(super) async fn open_agent_session_until(
         &self,
         ids: &[String],
         blocking_slots: Arc<Semaphore>,
         cancellation: &CancellationToken,
         deadline: tokio::time::Instant,
-    ) -> AppResult<AgentMcpSession> {
+    ) -> AppResult<ConnectedMcpSession> {
         self.validate_agent_selection(ids).await?;
         // Reserve persistent connections atomically, separately from the two
         // installation/test/startup slots. Never partially reserve and wait.
@@ -176,13 +337,18 @@ impl McpPluginService {
                 AppErrorDto::new("mcp_plugin.operation_busy", "MCP 服务正忙，请稍后重试")
                     .retryable()
             })?;
-        let mut session = AgentMcpSession {
-            service: self.clone(),
-            cancellation: cancellation.child_token(),
-            clients: Vec::new(),
-            tools: Vec::new(),
-            routes: HashMap::new(),
+        let mut connection = ConnectedMcpSession {
+            workers: Vec::new(),
+            peers: Vec::new(),
+            session: AgentMcpSession {
+                repository: self.0.repository.clone(),
+                cancellation: cancellation.child_token(),
+                clients: Vec::new(),
+                tools: Vec::new(),
+                routes: HashMap::new(),
+            },
         };
+        let session = &mut connection.session;
         let result = async {
             let startup_deadline = deadline.min(tokio::time::Instant::now() + SESSION_STARTUP_TIMEOUT);
             for id in ids {
@@ -207,14 +373,16 @@ impl McpPluginService {
                 let parent = session.cancellation.clone();
                 let worker = tokio::spawn(guard.run(channels, parent));
                 let index = session.clients.len();
-                session.clients.push(Client { id: id.clone(), requests, worker: Some(worker) });
-                let tools = tokio::select! {
+                connection.workers.push(worker);
+                session.clients.push(Client { id: id.clone(), requests });
+                let (tools, peer) = tokio::select! {
                     biased;
                     _ = cancellation.cancelled() => return Err(operation_cancelled()),
                     result = tokio::time::timeout_at(step_deadline, receiver) => result
                         .map_err(|_| AppErrorDto::new("mcp_plugin.connection_timeout", "等待 MCP 服务连接超时"))?
                         .map_err(|_| AppErrorDto::new("mcp_plugin.connection_failed", "MCP 服务无法连接或已关闭"))??,
                 };
+                connection.peers.push(peer);
                 drop(startup_permit);
                 if tools.is_empty() {
                     return Err(AppErrorDto::new("mcp_plugin.no_tools", "所选 MCP 服务没有可调用的工具"));
@@ -235,10 +403,103 @@ impl McpPluginService {
             Ok(())
         }.await;
         if let Err(error) = result {
-            session.close().await?;
+            connection.close().await?;
             return Err(error);
         }
-        Ok(session)
+        Ok(connection)
+    }
+
+    // Build a per-turn whitelist from live page connections, preserving the caller's tool order.
+    pub(crate) async fn page_agent_tools(
+        &self,
+        ids: &[String],
+        cancellation: &CancellationToken,
+        deadline: tokio::time::Instant,
+    ) -> AppResult<AgentMcpSession> {
+        self.collect_page_tools(ids, cancellation, deadline, None)
+            .await
+    }
+
+    pub(crate) async fn collect_page_tools(
+        &self,
+        ids: &[String],
+        cancellation: &CancellationToken,
+        deadline: tokio::time::Instant,
+        mut unavailable: Option<&mut Vec<(String, String)>>,
+    ) -> AppResult<AgentMcpSession> {
+        validate_agent_plugin_ids(ids)?;
+        let mut turn = AgentMcpSession {
+            repository: self.0.repository.clone(),
+            cancellation: cancellation.child_token(),
+            clients: Vec::new(),
+            tools: Vec::new(),
+            routes: HashMap::new(),
+        };
+        for id in ids {
+            if let Err(error) = self
+                .append_page_tools(id, cancellation, deadline, &mut turn)
+                .await
+            {
+                if let Some(failures) = unavailable.as_deref_mut()
+                    && !cancellation.is_cancelled()
+                    && !self.0.stopped.is_cancelled()
+                {
+                    failures.push((id.clone(), error.code));
+                } else {
+                    return Err(error);
+                }
+            }
+        }
+        Ok(turn)
+    }
+
+    async fn append_page_tools(
+        &self,
+        id: &str,
+        cancellation: &CancellationToken,
+        deadline: tokio::time::Instant,
+        turn: &mut AgentMcpSession,
+    ) -> AppResult<()> {
+        let slot = self.chat_page_plugin(id).ok_or_else(|| {
+            AppErrorDto::new("mcp_plugin.tool_not_allowed", "AI 对话页未选择该 MCP 服务")
+        })?;
+        let mut owner = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(operation_cancelled()),
+            result = tokio::time::timeout_at(deadline, slot.connection.lock()) =>
+                result.map_err(|_| AppErrorDto::new("mcp_plugin.connection_timeout", "等待 MCP 服务连接超时"))?,
+        };
+        if owner.is_some() && !self.0.repository.get(id).await?.enabled {
+            return Err(AppErrorDto::new(
+                "mcp_plugin.disabled",
+                "所选 MCP 服务已关闭",
+            ));
+        }
+        let connection = slot.connect(self, id, &mut owner, deadline).await?;
+        if turn.tools.len() + connection.tools.len() > MAX_AGENT_MCP_TOOLS {
+            return Err(AppErrorDto::new(
+                "mcp_plugin.tool_limit",
+                "所选服务最多提供 31 个 MCP 工具",
+            ));
+        }
+        if connection
+            .routes
+            .keys()
+            .any(|name| turn.routes.contains_key(name))
+        {
+            return Err(AppErrorDto::new(
+                "mcp_plugin.tool_schema_invalid",
+                "MCP 工具名称冲突",
+            ));
+        }
+        let index = turn.clients.len();
+        turn.clients.extend_from_slice(&connection.clients);
+        for (name, (local_index, original)) in &connection.routes {
+            turn.routes
+                .insert(name.clone(), (index + local_index, original.clone()));
+        }
+        turn.tools.extend_from_slice(&connection.tools);
+        Ok(())
     }
 
     fn claim_agent_operation(

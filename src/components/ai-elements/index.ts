@@ -25,6 +25,7 @@ export {
   type ContextUsage,
 } from "./context";
 export {
+  JsonCode,
   Message,
   MessageAction,
   MessageActions,

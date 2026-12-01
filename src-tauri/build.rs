@@ -96,6 +96,8 @@ fn main() {
         "get_mcp_market_category_counts",
         "prepare_mcp_plugin_install",
         "install_mcp_plugin",
+        "set_ai_chat_mcp_plugins",
+        "list_mcp_agent_install_plans",
         "list_mcp_plugins",
         "get_mcp_plugin",
         "update_mcp_plugin",

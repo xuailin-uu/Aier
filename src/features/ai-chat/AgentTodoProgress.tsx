@@ -1,4 +1,5 @@
-import { Check, ChevronUp, Circle, LoaderCircle } from "lucide-react";
+import { AgentActivityIcon } from "./AgentActivityIcon";
+import { ChevronUp, Circle, LoaderCircle } from "lucide-react";
 
 import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui/Popover";
 import type { AgentTodo } from "../../lib/ipc/bindings";
@@ -6,7 +7,8 @@ import type { AgentTodo } from "../../lib/ipc/bindings";
 const statusLabels = { pending: "待处理", in_progress: "进行中", completed: "已完成" };
 
 function TodoIcon({ status, running }: { status: AgentTodo["status"]; running: boolean }) {
-  const Icon = status === "completed" ? Check : status === "in_progress" ? LoaderCircle : Circle;
+  if (status === "completed") return <AgentActivityIcon name="approved" />;
+  const Icon = status === "in_progress" ? LoaderCircle : Circle;
   return (
     <Icon aria-hidden="true" size={14} data-status={status}
       className={running && status === "in_progress" ? "is-spinning" : undefined} />

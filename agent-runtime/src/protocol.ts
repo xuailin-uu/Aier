@@ -3,8 +3,13 @@ import { z } from "zod";
 
 export const FRAME_LIMIT = 64 * 1024 * 1024;
 export const RESULT_LIMIT = 10 * 1024 * 1024;
+// Rust owns the 60 s decision deadline. Allow time on either side for the private pipe.
+export const QUESTION_REPLY_MS = 70_000;
+export const MCP_MANAGEMENT_REPLY_MS = 660_000;
 // Includes the project shell's 60 s command, WSL collection and NTFS readback.
 export const EXECUTE_REPLY_MS = 95_000;
+// The native shell can spend 60 seconds awaiting a desktop decision before execution.
+export const WINDOWS_EXECUTE_REPLY_MS = EXECUTE_REPLY_MS + 60_000;
 export const TOOL_RETRY = "Tool result exceeds the available size budget. Narrow the query, request fewer fields or use pagination, then retry. Do not repeat the same arguments. Do not replay operations with side effects; explain the limitation if a safe retry is unavailable.";
 
 const contentBlock = z.discriminatedUnion("type", [
@@ -18,7 +23,8 @@ const mcpTools = z.array(z.strictObject({
   })).max(31).default([]);
 const projectContext = z.strictObject({ context: z.string().max(17000), timezone: z.string().max(64).nullable(),
   writable: z.boolean().optional() });
-export const projectPreparation = projectContext.extend({ mcpTools });
+const unavailableMcp = z.array(z.tuple([z.string().max(128), z.string().max(128)])).max(31).optional();
+export const projectPreparation = projectContext.extend({ mcpTools, unavailableMcp, mcpManagement: z.boolean().optional() });
 export type ProjectPreparation = z.infer<typeof projectPreparation>;
 export const configuration = z.strictObject({
   project: projectContext.extend({ tempDirectory: z.string().min(1).max(32768) }).nullish(),
@@ -29,7 +35,10 @@ export const configuration = z.strictObject({
   traceContents: z.boolean().optional(),
   contextLimit: z.int().positive(),
   hasConversationSummary: z.boolean().optional(),
+  unavailableMcp,
   desktopMemory: z.boolean().optional(),
+  mcpManagement: z.boolean().optional(),
+  windowsShell: z.boolean().optional(),
   securityReviewPrompt: z.string().min(1).max(16_384).optional(),
   messages: z.array(z.object({
     role: z.enum(["user", "assistant", "system"]),
@@ -41,7 +50,7 @@ export type Configuration = z.infer<typeof configuration>;
 export type Emit = (frame: Record<string, unknown>) => Promise<void>;
 
 const reply = z.strictObject({ id: z.string(), output: z.string(), isError: z.boolean() });
-const controlFrame = z.union([z.strictObject({ storageResult: z.strictObject({ id: z.uuid(), value: z.unknown() }) }), z.strictObject({ paused: z.boolean() }), z.strictObject({ mcpResult: reply }), z.strictObject({ sandboxResult: reply })]);
+const controlFrame = z.union([z.strictObject({ storageResult: z.strictObject({ id: z.uuid(), value: z.unknown() }) }), z.strictObject({ paused: z.boolean() }), z.strictObject({ questionResult: reply }), z.strictObject({ mcpResult: reply }), z.strictObject({ sandboxResult: reply })]);
 type Reply = z.infer<typeof reply>;
 
 export class AgentFailure extends Error {
@@ -150,20 +159,21 @@ export class FrameReader {
 
 export class RunControl {
   private paused = false;
-  private wake?: () => void;
-  private pending?: { id: string; resolve: (value: Reply) => void };
+  private resume?: () => void;
+  private pauseTransition?: Promise<void>;
+  private readonly pending = new Map<string, { type: "questionRequest" | "mcpRequest" | "sandboxRequest"; resolve: (value: Reply) => void }>();
   private readonly storageRequests = new Map<string, (value: unknown) => void>();
   readonly abort = new AbortController();
   constructor(readonly emit: Emit) {}
   stop(reason: unknown) {
     this.abort.abort(reason);
-    this.wake?.();
+    this.resume?.();
   }
   receive(raw: unknown) {
     const frame = controlFrame.parse(raw);
     if ("paused" in frame) {
       this.paused = frame.paused;
-      if (!frame.paused) this.wake?.();
+      if (!frame.paused) this.resume?.();
       return;
     }
     if ("storageResult" in frame) {
@@ -172,12 +182,14 @@ export class RunControl {
       accept(frame.storageResult.value);
       return;
     }
-    const result = "sandboxResult" in frame ? frame.sandboxResult : frame.mcpResult;
-    if (!this.pending || this.pending.id !== result.id || Buffer.byteLength(result.output) > RESULT_LIMIT) {
+    const [type, result] = "questionResult" in frame ? ["questionRequest", frame.questionResult] as const
+      : "sandboxResult" in frame ? ["sandboxRequest", frame.sandboxResult] as const : ["mcpRequest", frame.mcpResult] as const;
+    const pending = this.pending.get(result.id);
+    if (!pending || pending.type !== type || Buffer.byteLength(result.output) > RESULT_LIMIT) {
       throw new AgentFailure("ai.agent_protocol_error");
     }
-    this.pending.resolve(result);
-    this.pending = undefined;
+    this.pending.delete(result.id);
+    pending.resolve(result);
   }
   async storage(request: Record<string, unknown>) {
     this.abort.signal.throwIfAborted();
@@ -199,14 +211,24 @@ export class RunControl {
   }
   async boundary() {
     this.abort.signal.throwIfAborted();
-    if (!this.paused) return;
-    await this.emit({ type: "state", paused: true });
-    while (this.paused && !this.abort.signal.aborted) {
-      await new Promise<void>(resolve => { this.wake = resolve; });
+    while (this.paused) {
+      this.pauseTransition ??= this.waitForResume();
+      await this.pauseTransition;
+      this.abort.signal.throwIfAborted();
     }
-    this.wake = undefined;
-    this.abort.signal.throwIfAborted();
-    await this.emit({ type: "state", paused: false });
+  }
+  private async waitForResume() {
+    const resume = Promise.withResolvers<void>();
+    this.resume = resume.resolve;
+    try {
+      await this.emit({ type: "state", paused: true });
+      await resume.promise;
+      this.abort.signal.throwIfAborted();
+      if (!this.paused) await this.emit({ type: "state", paused: false });
+    } finally {
+      this.resume = undefined;
+      this.pauseTransition = undefined;
+    }
   }
   async callMcp(name: string, args: Record<string, unknown>, callId: string) {
     return this.hostRequest("mcpRequest", name, args, callId);
@@ -214,24 +236,28 @@ export class RunControl {
   async callSandbox(name: string, callId: string, args: Record<string, unknown>) {
     return this.hostRequest("sandboxRequest", name, args, callId);
   }
-  private async hostRequest(type: "mcpRequest" | "sandboxRequest", name: string, args: Record<string, unknown>, callId: string) {
-    if (this.pending) throw new AgentFailure("ai.agent_protocol_error");
+  async askQuestions(questions: unknown[], callId: string) {
+    return this.hostRequest("questionRequest", "ask_user_question", { questions }, callId);
+  }
+  private async hostRequest(type: "mcpRequest" | "sandboxRequest" | "questionRequest", name: string, args: Record<string, unknown>, callId: string) {
+    if (this.pending.size >= 2) throw new AgentFailure("ai.agent_protocol_error");
     const id = randomUUID();
     const { promise, resolve, reject } = Promise.withResolvers<Reply>();
     const signal = this.abort.signal;
     signal.throwIfAborted();
-    this.pending = { id, resolve };
+    this.pending.set(id, { type, resolve });
     const cancel = () => reject(signal.reason);
     signal.addEventListener("abort", cancel, { once: true });
-    const replyMs = type === "mcpRequest" ? 9500 : name === "execute" || name === "run_script" || name === "project_edit" ? EXECUTE_REPLY_MS : 22000;
+    const replyMs = type === "sandboxRequest" && name === "execute" && args.operation === "runWindows" ? WINDOWS_EXECUTE_REPLY_MS
+      : type === "questionRequest" ? QUESTION_REPLY_MS : name === "manage_mcp" ? MCP_MANAGEMENT_REPLY_MS : type === "mcpRequest" ? 9500 : name === "execute" || name === "run_script" || name === "project_edit" ? EXECUTE_REPLY_MS : 22000;
     const timer = setTimeout(() => reject(new AgentFailure("ai.agent_timeout")), replyMs);
     try {
-      const [, result] = await Promise.all([this.emit({ type, id, callId, name, arguments: args }), promise]);
+      const [, result] = await Promise.all([this.emit(type === "questionRequest" ? { type, id, callId, questions: args.questions } : { type, id, callId, name, arguments: args }), promise]);
       return result;
     } finally {
       clearTimeout(timer);
       signal.removeEventListener("abort", cancel);
-      this.pending = undefined;
+      this.pending.delete(id);
     }
   }
 }

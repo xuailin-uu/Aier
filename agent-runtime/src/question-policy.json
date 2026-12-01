@@ -1,0 +1,157 @@
+{
+  "instruction": "Whenever you need the current user to answer, choose, clarify a preference or supply missing information, you MUST call ask_user_question and wait for its result. This includes interviews, tutoring and explicit requests such as '向我提出 3 个问题'. Put the actual questions and choices in the tool, never in a numbered chat reply, and never ask the user to type their answers in chat. Batch related questions, respecting the requested count. A later batch is appropriate only when new information requires it. Incorporate the answers and continue. If you can fulfill the task directly, do so. Quoted questions, translations, FAQ content and questionnaires written for someone else are ordinary deliverables. Never use the tool to request secrets or grant permissions. Skips and timeout defaults are not consent.",
+  "directRequests": [
+    "向我提问",
+    "向我发问",
+    "向我询问",
+    "问我",
+    "对我提问",
+    "采访我",
+    "ask me ",
+    "interview me",
+    "quiz me"
+  ],
+  "prefixes": [
+    "请你",
+    "请",
+    "可以",
+    "先",
+    "再",
+    "然后",
+    "主动",
+    "please ",
+    "first "
+  ],
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "questions"
+    ],
+    "properties": {
+      "questions": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 4,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "question",
+            "options",
+            "recommendedIndex"
+          ],
+          "properties": {
+            "question": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "options": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "label",
+                  "description"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "description": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  }
+                }
+              }
+            },
+            "recommendedIndex": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2,
+              "description": "Zero-based index of the recommended option"
+            }
+          }
+        }
+      }
+    }
+  },
+  "replyDirections": [
+    "请告诉我",
+    "请告诉我们",
+    "请回复",
+    "请您回复",
+    "请回答以上",
+    "请逐一回答",
+    "按序号回复",
+    "各回一句",
+    "please tell me",
+    "please reply with",
+    "please answer the",
+    "请提供你的",
+    "请提供您的",
+    "please choose",
+    "please select"
+  ],
+  "replyQuestions": [
+    "你希望",
+    "您希望",
+    "你想",
+    "您想",
+    "你目前",
+    "您目前",
+    "你的",
+    "您的",
+    "你更",
+    "您更",
+    "你是否",
+    "您是否",
+    "你能",
+    "您能",
+    "你现在",
+    "您现在",
+    "which would you",
+    "what would you",
+    "what is your",
+    "what are your",
+    "do you prefer",
+    "could you",
+    "would you",
+    "can you",
+    "are you",
+    "哪一个",
+    "哪个",
+    "哪种",
+    "哪个方向",
+    "多少",
+    "何时",
+    "什么时候",
+    "是否",
+    "吗",
+    "呢",
+    "which one",
+    "how many",
+    "how much"
+  ],
+  "deliverables": [
+    "翻译",
+    "示例",
+    "例句",
+    "问卷",
+    "写一份访谈",
+    "拟一份访谈",
+    "问答集",
+    "faq",
+    "translate",
+    "sample questions",
+    "questionnaire",
+    "interview questions for"
+  ]
+}

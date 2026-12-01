@@ -1,7 +1,13 @@
 use super::*;
 
+#[path = "agent_delegation_tests.rs"]
+mod delegation;
+
 // The fixture selects its next response solely from the captured wire request.
 pub(super) fn delta(body: &Value) -> Option<Value> {
+    if let Some(reply) = delegation::delta(body) {
+        return Some(reply);
+    }
     let messages = body["messages"].as_array()?;
     let wire = messages
         .iter()

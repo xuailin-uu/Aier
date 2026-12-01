@@ -22,6 +22,21 @@ fn authorize_label(label: &str) -> AppResult<()> {
 
 #[tauri::command]
 #[specta::specta]
+pub async fn set_ai_chat_mcp_plugins<R: tauri::Runtime>(
+    window: Window<R>,
+    state: State<'_, AppState>,
+    plugin_ids: Vec<String>,
+    revision: u64,
+) -> AppResult<()> {
+    authorize_window(&window)?;
+    state
+        .mcp_plugins
+        .set_chat_page_plugins(plugin_ids, revision, state.blocking_slots.clone())
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn prepare_mcp_plugin_install<R: tauri::Runtime>(
     window: Window<R>,
     state: State<'_, AppState>,
@@ -40,6 +55,16 @@ pub async fn install_mcp_plugin<R: tauri::Runtime>(
 ) -> AppResult<McpPluginDetail> {
     authorize_window(&window)?;
     state.mcp_plugins.install(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_mcp_agent_install_plans<R: tauri::Runtime>(
+    window: Window<R>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<McpInstallPlan>> {
+    authorize_window(&window)?;
+    Ok(state.mcp_plugins.pending_agent_plans())
 }
 
 #[tauri::command]

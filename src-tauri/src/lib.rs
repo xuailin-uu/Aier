@@ -132,9 +132,9 @@ use commands::mcp_market::{
 };
 use commands::mcp_plugins::{
     authorize_mcp_plugin, cancel_mcp_plugin_operation, get_mcp_plugin, install_mcp_plugin,
-    list_mcp_plugins, prepare_mcp_plugin_install, preview_uninstall_mcp_plugin,
-    select_mcp_plugin_path, set_mcp_plugin_enabled, test_mcp_plugin_connection,
-    uninstall_mcp_plugin, update_mcp_plugin,
+    list_mcp_agent_install_plans, list_mcp_plugins, prepare_mcp_plugin_install,
+    preview_uninstall_mcp_plugin, select_mcp_plugin_path, set_ai_chat_mcp_plugins,
+    set_mcp_plugin_enabled, test_mcp_plugin_connection, uninstall_mcp_plugin, update_mcp_plugin,
 };
 use commands::network::{
     delete_network_latency_site, delete_network_speed_site, get_network_details,
@@ -323,6 +323,8 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             get_mcp_market_category_counts::<CommandMetadataRuntime>,
             prepare_mcp_plugin_install::<CommandMetadataRuntime>,
             install_mcp_plugin::<CommandMetadataRuntime>,
+            set_ai_chat_mcp_plugins::<CommandMetadataRuntime>,
+            list_mcp_agent_install_plans::<CommandMetadataRuntime>,
             list_mcp_plugins::<CommandMetadataRuntime>,
             get_mcp_plugin::<CommandMetadataRuntime>,
             update_mcp_plugin::<CommandMetadataRuntime>,

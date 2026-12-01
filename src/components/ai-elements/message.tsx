@@ -114,6 +114,7 @@ const syntaxHighlightStyle: NonNullable<
   keyword: { color: "var(--primary)" },
   number: { color: "var(--primary)" },
   operator: { color: "var(--foreground)" },
+  property: { color: "var(--code-foreground)" },
   punctuation: { color: "var(--muted-foreground)" },
   string: { color: "var(--success)" },
   symbol: { color: "var(--destructive)" },
@@ -122,6 +123,15 @@ const syntaxHighlightStyle: NonNullable<
 const codeHighlightProps: NonNullable<CodeHighlighterProps["highlightProps"]> = {
   style: syntaxHighlightStyle,
 };
+export function JsonCode({ children }: { children: string }) {
+  return (
+    <Suspense fallback={<pre>{children}</pre>}>
+      <CodeHighlighter lang="json" header={false} highlightProps={codeHighlightProps} prismLightMode={false}>
+        {children}
+      </CodeHighlighter>
+    </Suspense>
+  );
+}
 const mermaidClassNames = {
   code: "ai-markdown-mermaid__code",
   graph: "ai-markdown-mermaid__graph",

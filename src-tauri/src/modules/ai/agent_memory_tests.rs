@@ -228,8 +228,10 @@ async fn t10_project_remember_correct_restart_and_protected_file() {
     assert_eq!(prompt.matches("输出格式 = CSV").count(), 1);
     assert!(!prompt.contains("TSV"));
     let write = send(&chat, &ai, &second, "T10_WRITE_TOOL").await;
-    assert_eq!(write.tool_calls.len(), 1, "{write:?}");
-    assert_eq!(write.tool_calls[0].status, AgentToolStatus::Failed);
+    assert_eq!(write.tool_calls.len(), 2, "{write:?}");
+    assert_eq!(write.tool_calls[0].name, "read_memory");
+    assert_eq!(write.tool_calls[0].status, AgentToolStatus::Completed);
+    assert_eq!(write.tool_calls[1].status, AgentToolStatus::Failed);
     assert_eq!(std::fs::read_to_string(&rules).unwrap(), corrected);
     let (chat, ai) = reopen(chat, root.path()).await;
     let reply = send(&chat, &ai, &second, "T10_PROBE 重启后").await;

@@ -88,21 +88,33 @@ impl InstalledFixture {
                     transport: McpTransportKind::Stdio,
                     install_spec: StoredInstallSpec {
                         schema_version: 1,
-                        fields: Vec::new(),
+                        fields: vec![McpConfigField {
+                            id: "marker".into(),
+                            label: "Marker".into(),
+                            description: None,
+                            kind: McpConfigFieldKind::Text,
+                            path_kind: None,
+                            required: true,
+                            secret: false,
+                            advanced: false,
+                            default_value: None,
+                            placeholder: None,
+                            choices: vec![],
+                        }],
                         transport: McpTransportKind::Stdio,
                         oauth_supported: false,
                         launch: StoredLaunchSpec::Stdio {
                             command: node.to_string_lossy().into_owned(),
                             args: vec![
                                 StoredArgument::literal(server.to_string_lossy()),
-                                StoredArgument::literal(marker.clone()),
+                                StoredArgument::literal("{marker}"),
                             ],
                             environment: Default::default(),
                             working_directory: None,
                             cleanup: None,
                         },
                     },
-                    config: Default::default(),
+                    config: [("marker".into(), marker.clone())].into(),
                     secrets: Default::default(),
                     artifact_path: Some(directory.path().to_string_lossy().into_owned()),
                 })
@@ -401,6 +413,122 @@ async fn mcp_agent_windows_live_model_roundtrip() {
 
 #[cfg(windows)]
 #[tokio::test]
+#[ignore = "Starts isolated Windows stdio MCP services; no external model"]
+async fn mcp_agent_windows_page_reuses_connections_and_releases_selection() {
+    let fixture = InstalledFixture::new().await;
+    fixture.enable_all().await;
+    let sync = |ids: Vec<String>, rev| {
+        fixture
+            .service
+            .set_chat_page_plugins(ids, rev, fixture.blocking_slots.clone())
+    };
+    let turn_cancel = CancellationToken::new();
+    let acquire = |ids| {
+        fixture.service.page_agent_tools(
+            ids,
+            &turn_cancel,
+            tokio::time::Instant::now() + Duration::from_secs(10),
+        )
+    };
+    sync(fixture.ids.clone(), 1).await.unwrap();
+    assert_eq!(
+        fixture.service.0.plugin_operations.lock().len(),
+        2,
+        "page connects before the first turn"
+    );
+    let first = acquire(&fixture.ids).await.unwrap();
+    let probe = |reply: McpToolReply| reply_value(&reply.output);
+    let first_pid = probe(
+        first
+            .call(&first.tools()[0].name, json!({"value": 1}))
+            .await
+            .unwrap(),
+    )["pid"]
+        .as_u64()
+        .unwrap() as u32;
+    let second_tool = first.tools()[1].name.clone();
+    let second_pid = probe(first.call(&second_tool, json!({"value": 2})).await.unwrap())["pid"]
+        .as_u64()
+        .unwrap() as u32;
+    drop(first);
+
+    sync(vec![fixture.ids[0].clone()], 3).await.unwrap();
+    sync(fixture.ids.clone(), 2).await.unwrap();
+    assert_process_exited(second_pid);
+    assert!(acquire(&fixture.ids[1..]).await.is_err());
+    let next = acquire(&fixture.ids[..1]).await.unwrap();
+    assert!(next.call(&second_tool, json!({"value": 3})).await.is_err());
+    let reply = probe(
+        next.call(&next.tools()[0].name, json!({"value": 4}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(reply["pid"], first_pid);
+    assert_eq!(reply["calls"], 2);
+
+    sync(Vec::new(), 4).await.unwrap();
+    assert_process_exited(first_pid);
+    assert!(
+        next.call(&next.tools()[0].name, json!({"value": 5}))
+            .await
+            .is_err()
+    );
+    assert!(fixture.service.0.plugin_operations.lock().is_empty());
+    fixture.close().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "Starts isolated Windows stdio MCP services; no external model"]
+async fn mcp_agent_windows_page_reopen_settings_and_shutdown() {
+    let fixture = InstalledFixture::with_count(1).await;
+    fixture.enable_all().await;
+    let id = &fixture.ids[0];
+    let sync = |ids, rev| {
+        fixture
+            .service
+            .set_chat_page_plugins(ids, rev, fixture.blocking_slots.clone())
+    };
+    sync(fixture.ids.clone(), 1).await.unwrap();
+    let token = CancellationToken::new();
+    let get_pid = || async {
+        let turn = fixture
+            .service
+            .page_agent_tools(
+                &fixture.ids,
+                &token,
+                tokio::time::Instant::now() + Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        let reply = turn
+            .call(&turn.tools()[0].name, json!({"value": 1}))
+            .await
+            .unwrap();
+        reply_value(&reply.output)["pid"].as_u64().unwrap() as u32
+    };
+    let original = get_pid().await;
+    let (close, reopen) = tokio::join!(biased; sync(Vec::new(), 2), sync(fixture.ids.clone(), 3));
+    close.unwrap();
+    reopen.unwrap();
+    assert_process_exited(original);
+    let reopened = get_pid().await;
+    fixture
+        .service
+        .test_connection(McpPluginOperationRequest {
+            owner_id: "page-settings-check".into(),
+            plugin_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_process_exited(reopened);
+    let restored = get_pid().await;
+    fixture.close().await;
+    assert_process_exited(restored);
+}
+
+#[cfg(windows)]
+#[tokio::test]
 #[ignore = "Local HTTP model, two installed Windows MCP fixtures and the packaged runtime"]
 async fn mcp_agent_windows_local_model_roundtrip() {
     use std::process::Stdio;
@@ -427,12 +555,22 @@ async fn mcp_agent_windows_local_model_roundtrip() {
     verify_model_roundtrip("fixture", &base, "fixture").await;
     let fixture = InstalledFixture::new().await;
     fixture.enable_all().await;
+    fixture
+        .service
+        .set_chat_page_plugins(fixture.ids.clone(), 1, fixture.blocking_slots.clone())
+        .await
+        .unwrap();
     let message = crate::modules::ai::chat::agent_tests::project_mcp_roundtrip(
         &base,
         fixture.service.clone(),
         fixture.ids.clone(),
     )
     .await;
+    fixture
+        .service
+        .set_chat_page_plugins(Vec::new(), 2, fixture.blocking_slots.clone())
+        .await
+        .unwrap();
     assert!(message.content.contains("project fixture"), "{message:?}");
     for marker in &fixture.markers {
         assert!(
@@ -487,10 +625,13 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
         &cancellation,
         receiver,
         crate::modules::ai::agent::RuntimeLaunch {
+            #[cfg(windows)]
+            user_message: "",
             journal: None,
             blocking_slots: fixture.blocking_slots.clone(),
             project: None,
             memory: None,
+            mcp_manager: None,
             mcp_session: Some(&session),
             prepared: None,
             security_review: false,
@@ -542,4 +683,175 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
         "MCP_MODEL_ROUNDTRIP reaped_ms={reaped_ms} tools={}",
         calls.len() / 2
     );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn mcp_agent_management_plan_handoff_is_scoped_and_manual_list_is_shared() {
+    let fixture = InstalledFixture::new().await;
+    let mut manager = fixture
+        .service
+        .agent_manager("first", fixture.blocking_slots.clone(), None);
+    let cancel = CancellationToken::new();
+    let list = manager
+        .call(json!({"action":"list"}), &cancel)
+        .await
+        .unwrap();
+    assert!(list.output.contains(&fixture.ids[0]));
+    let plan = manager.call(json!({"action":"prepare", "target":{"direct":{"displayName":"Independent service",
+        "config":{"type":"remote","transport":"streamableHttp","url":"https://example.invalid/mcp","headerNames":["Authorization"]}}}}), &cancel).await.unwrap();
+    let plan: serde_json::Value = serde_json::from_str(&plan.output).unwrap();
+    let pending = fixture.service.pending_agent_plans();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].plan_id, plan["planId"]);
+    assert_eq!(pending[0].source, McpPluginSource::Direct);
+    let install = json!({"action":"install","planId":plan["planId"],"optionId":"manual-remote"});
+    let mut foreign = fixture
+        .service
+        .agent_manager("second", fixture.blocking_slots.clone(), None);
+    assert!(foreign.call(install.clone(), &cancel).await.is_err());
+    assert!(manager.call(install, &cancel).await.is_err()); // Requires the trusted credential form.
+    assert!(
+        manager
+            .call(
+                json!({"action":"connect","pluginId":fixture.ids[0]}),
+                &cancel
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.service.0.repository.count().await.unwrap(), 2);
+    // .invalid is reserved. The real installer must persist the disabled plugin even when
+    // the test handshake cannot reach a server. This never contacts a production service.
+    let plan = manager.call(json!({"action":"prepare","target":{"direct":{"displayName":"Offline fixture",
+        "config":{"type":"remote","transport":"streamableHttp","url":"https://offline.invalid/mcp","headerNames":[]}}}}), &cancel).await.unwrap();
+    let plan: serde_json::Value = serde_json::from_str(&plan.output).unwrap();
+    let installed = manager
+        .call(
+            json!({"action":"install","planId":plan["planId"],"optionId":"manual-remote"}),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    let installed: serde_json::Value = serde_json::from_str(&installed.output).unwrap();
+    let saved = fixture
+        .service
+        .get(McpPluginIdRequest {
+            plugin_id: installed["pluginId"].as_str().unwrap().into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved.summary.source, McpPluginSource::Direct);
+    assert!(!saved.summary.enabled);
+    assert!(saved.market_detail_identifier.is_none());
+    fixture.enable_all().await;
+    let connect = json!({"action":"connect","pluginId":fixture.ids[0]});
+    let (id, _) = manager.connection_consent(&connect).await.unwrap().unwrap();
+    manager.approve_connection(id);
+    let connected = manager.call(connect, &cancel).await.unwrap();
+    let tools: serde_json::Value = serde_json::from_str(&connected.output).unwrap();
+    let reply = manager
+        .call(
+            json!({"action":"call","tool": tools["tools"][0]["name"], "arguments":{"value":21}}),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    let reply = reply_value(&reply.output);
+    assert_eq!(reply["marker"], fixture.markers[0]);
+    let pid = reply["pid"].as_u64().unwrap() as u32;
+    let changed = manager
+        .call(
+            json!({"action":"setEnabled","pluginId":fixture.ids[0], "enabled":false}),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&changed.output).unwrap()["enabled"],
+        false
+    );
+    assert!(
+        !fixture
+            .service
+            .get(McpPluginIdRequest {
+                plugin_id: fixture.ids[0].clone()
+            })
+            .await
+            .unwrap()
+            .summary
+            .enabled
+    );
+    assert_process_exited(pid);
+    cancel.cancel();
+    assert!(
+        manager
+            .call(json!({"action":"list"}), &cancel)
+            .await
+            .is_err()
+    );
+    manager.close().await.unwrap();
+    drop(manager);
+    drop(foreign);
+    fixture.close().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn failed_selection_keeps_healthy_tools_available_to_the_turn() {
+    let fixture = InstalledFixture::with_count(1).await;
+    let mut manager = fixture
+        .service
+        .agent_manager("repair", fixture.blocking_slots.clone(), None);
+    let cancel = CancellationToken::new();
+    let id = &fixture.ids[0];
+    let request = json!({"action":"inspect","pluginId":id});
+    let before = manager.call(request.clone(), &cancel).await.unwrap();
+    let before: serde_json::Value = serde_json::from_str(&before.output).unwrap();
+    assert_eq!(before["values"]["marker"], fixture.markers[0]);
+    manager
+        .call(
+            json!({"action":"configure","pluginId":id,"values":{"marker":"configured"}}),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    let after = manager.call(request, &cancel).await.unwrap();
+    let after: serde_json::Value = serde_json::from_str(&after.output).unwrap();
+    assert_eq!(after["values"]["marker"], "configured");
+    fixture.enable_all().await;
+    fixture
+        .service
+        .set_chat_page_plugins(fixture.ids.clone(), 1, fixture.blocking_slots.clone())
+        .await
+        .unwrap();
+    let ids = vec!["missing".to_owned(), fixture.ids[0].clone()];
+    let mut failures = Vec::new();
+    let turn = fixture
+        .service
+        .collect_page_tools(
+            &ids,
+            &CancellationToken::new(),
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            Some(&mut failures),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        failures,
+        [("missing".into(), "mcp_plugin.tool_not_allowed".into())]
+    );
+    assert_eq!(turn.tools().len(), 1);
+    let reply = turn
+        .call(&turn.tools()[0].name, json!({"value": 2}))
+        .await
+        .unwrap();
+    assert_eq!(reply_value(&reply.output)["marker"], "configured");
+    drop(turn);
+    fixture
+        .service
+        .set_chat_page_plugins(Vec::new(), 2, fixture.blocking_slots.clone())
+        .await
+        .unwrap();
+    fixture.close().await;
 }

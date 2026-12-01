@@ -27,6 +27,9 @@ export async function provider(respond) {
       const response = await respond(request, requests.length);
       res.writeHead(response.status ?? 200, { "content-type": response.status ? "application/json" : "text/event-stream",
         connection: "close", ...response.headers });
+      if (response.chunks) {
+        for await (const part of response.chunks) res.write(part);
+      }
       res.end(response.data);
     } catch { res.writeHead(500); res.end("{}"); }
   });
@@ -84,7 +87,7 @@ export async function runSidecar(payload, { command = bundled, cwd, frame, initi
   }
 }
 
-export function sse(format, { text = "", calls = [], truncated = false } = {}) {
+export function sse(format, { text = "", calls = [], truncated = false, serverSearch = false } = {}) {
   const events = [];
   const send = (type, object) => events.push((format === "chatCompletions" ? "" : "event: " + type + "\n") +
     "data: " + JSON.stringify(object) + "\n\n");
@@ -100,6 +103,15 @@ export function sse(format, { text = "", calls = [], truncated = false } = {}) {
     event("message_start", { message: { id: "msg", type: "message", role: "assistant", model: "fixture-model",
       content: [], stop_reason: null, usage: { input_tokens: 12, output_tokens: 0 } } });
     let index = 0;
+    if (serverSearch) {
+      for (const content_block of [
+        { type: "server_tool_use", id: "ws", name: "web_search", input: {} },
+        { type: "web_search_tool_result", tool_use_id: "ws", content: [] },
+      ]) {
+        event("content_block_start", { index, content_block });
+        event("content_block_stop", { index: index++ });
+      }
+    }
     if (text) {
       event("content_block_start", { index, content_block: { type: "text", text: "" } });
       event("content_block_delta", { index, delta: { type: "text_delta", text } });
@@ -116,15 +128,22 @@ export function sse(format, { text = "", calls = [], truncated = false } = {}) {
     const response = { id: "resp", object: "response", created_at: 1, model: "fixture-model", status: "in_progress", output: [] };
     const event = (type, data) => send(type, { type, sequence_number: events.length, ...data });
     event("response.created", { response });
+    if (serverSearch) {
+      const item = { type: "web_search_call", id: "ws", status: "in_progress" };
+      event("response.output_item.added", { output_index: 0, item });
+      item.status = "completed";
+      event("response.output_item.done", { output_index: 0, item });
+      response.output.push(item);
+    }
     if (text) {
       const item = { type: "message", id: "msg", role: "assistant", status: "in_progress", content: [] };
-      const indices = { item_id: item.id, output_index: 0, content_index: 0 };
-      event("response.output_item.added", { output_index: 0, item });
+      const indices = { item_id: item.id, output_index: response.output.length, content_index: 0 };
+      event("response.output_item.added", { output_index: response.output.length, item });
       event("response.content_part.added", { ...indices, part: { type: "output_text", text: "", annotations: [] } });
       event("response.output_text.delta", { ...indices, delta: text });
       event("response.output_text.done", { ...indices, text });
       item.content = [{ type: "output_text", text, annotations: [] }]; item.status = "completed";
-      event("response.output_item.done", { output_index: 0, item });
+      event("response.output_item.done", { output_index: response.output.length, item });
       response.output.push(item);
     }
     for (const c of calls) {

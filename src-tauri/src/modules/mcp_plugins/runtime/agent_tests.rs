@@ -12,7 +12,7 @@ use super::*;
 
 struct Fixture {
     requests: mpsc::Sender<agent::ToolRequest>,
-    ready: tokio::sync::oneshot::Receiver<AppResult<Vec<AgentMcpTool>>>,
+    ready: tokio::sync::oneshot::Receiver<AppResult<AgentReady>>,
     calls: Arc<AtomicUsize>,
     cancellation: CancellationToken,
     owner: tokio::task::JoinHandle<AppResult<Option<McpPluginTestResult>>>,
@@ -139,13 +139,31 @@ fn probe() -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn mcp_agent_idle_disconnect_is_visible_before_the_next_turn() {
+    let mut fixture = Fixture::new(vec![probe()], json!({"content": []})).await;
+    let (_, peer) = (&mut fixture.ready).await.unwrap().unwrap();
+    fixture.server.abort();
+    let _ = fixture.server.await;
+    // A closed peer lets the page discard this transport on the next acquisition.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), peer.list_tools(None))
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert!(peer.is_transport_closed());
+    fixture.cancellation.cancel();
+    fixture.owner.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn mcp_agent_discovers_and_calls_tools_on_one_connection() {
     let mut fixture = Fixture::new(
         vec![probe()],
         json!({"content": [{"type": "text", "text": "answer-42"}]}),
     )
     .await;
-    let tools = (&mut fixture.ready)
+    let (tools, _) = (&mut fixture.ready)
         .await
         .expect("ready")
         .expect("discovery");
@@ -264,7 +282,7 @@ async fn mcp_agent_accepts_results_above_old_limit_and_at_new_boundary() {
 #[tokio::test]
 async fn t11_f8_empty_page_with_cursor_continues_to_registered_tool() {
     let mut fixture = Fixture::with_pages(vec![probe()], json!({"content":[]}), true).await;
-    let tools = (&mut fixture.ready).await.unwrap().unwrap();
+    let (tools, _) = (&mut fixture.ready).await.unwrap().unwrap();
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].name, "probe");
     assert!(

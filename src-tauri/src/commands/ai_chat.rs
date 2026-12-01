@@ -135,15 +135,20 @@ pub async fn search_ai_chat_conversations(
 #[specta::specta]
 pub async fn create_ai_chat_conversation(
     state: State<'_, AppState>,
-    request: CreateAiChatConversationRequest,
+    request: CreateAiChatRequest,
 ) -> AppResult<AiChatConversation> {
-    if request.model_config_id.is_some() {
-        state
-            .ai
-            .resolve_chat_model(request.model_config_id.as_deref())
-            .await?;
+    match request {
+        CreateAiChatRequest::Branch(request) => state.ai_chat.branch_conversation(request).await,
+        CreateAiChatRequest::Empty(request) => {
+            if request.model_config_id.is_some() {
+                state
+                    .ai
+                    .resolve_chat_model(request.model_config_id.as_deref())
+                    .await?;
+            }
+            state.ai_chat.create_conversation(request).await
+        }
     }
-    state.ai_chat.create_conversation(request).await
 }
 #[tauri::command]
 #[specta::specta]

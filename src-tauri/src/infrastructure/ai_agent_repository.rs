@@ -639,6 +639,27 @@ impl AgentJournal {
         name: &str,
         args: &Value,
     ) -> AppResult<Option<(String, bool)>> {
+        self.reserve_operation(id, name, args, false).await
+    }
+
+    #[cfg(windows)]
+    pub(crate) async fn begin_windows_operation(
+        &self,
+        id: &str,
+        args: &Value,
+        requires_confirmation: bool,
+    ) -> AppResult<Option<(String, bool)>> {
+        self.reserve_operation(id, "host.windows.execute", args, requires_confirmation)
+            .await
+    }
+
+    async fn reserve_operation(
+        &self,
+        id: &str,
+        name: &str,
+        args: &Value,
+        reuse_in_task: bool,
+    ) -> AppResult<Option<(String, bool)>> {
         self.verify_owner(true).await?;
         if id.is_empty() || id.len() > 128 {
             return Err(invalid());
@@ -686,11 +707,12 @@ impl AgentJournal {
                 "SELECT o.receipt FROM ai_agent_operations o
                 JOIN ai_agent_runs r ON o.task_id = r.task_id
                 JOIN ai_agent_runs current ON current.assistant_id = r.assistant_id
-                WHERE current.task_id = ? AND r.task_id <> ? AND o.name = ? AND o.arguments = ? AND o.name NOT LIKE 'sandbox.%' AND o.name NOT IN ('mcp__task_bash','mcp__task_writeback')
-                ORDER BY r.rowid DESC LIMIT 1",
+                WHERE current.task_id = ? AND (r.task_id <> current.task_id OR (? AND o.call_id <> ?)) AND o.name = ? AND o.arguments = ? AND o.name NOT LIKE 'sandbox.%' AND o.name NOT IN ('mcp__task_bash','mcp__task_writeback')
+                ORDER BY r.rowid DESC, o.rowid DESC LIMIT 1",
             )
             .bind(&self.task)
-            .bind(&self.task)
+            .bind(reuse_in_task)
+            .bind(id)
             .bind(name)
             .bind(&args)
             .fetch_optional(&mut *tx)

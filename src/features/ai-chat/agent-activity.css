@@ -1,0 +1,84 @@
+.ai-chat-activity-icon {
+  display: inline-block;
+  flex: 0 0 var(--ai-chat-activity-icon-size);
+  width: var(--ai-chat-activity-icon-size);
+  height: var(--ai-chat-activity-icon-size);
+  background-color: currentColor;
+  mask-image: var(--activity-mask);
+  mask-repeat: no-repeat;
+  mask-size: calc(var(--activity-frames, 1) * 100%) 100%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ai-chat-activity-icon[data-playing="true"][data-sprite] {
+    animation: ai-chat-activity-frames var(--activity-cycle, 1s) steps(var(--activity-frames), end) infinite;
+  }
+}
+
+.ai-chat-agent-tool__trigger .ai-chat-activity-icon[data-sprite] { --activity-cycle: 1s; }
+
+@keyframes ai-chat-activity-frames {
+  to { mask-position: calc(-1 * var(--activity-frames) * var(--ai-chat-activity-icon-size)) 0; }
+}
+
+.ai-chat-activity-icon[data-icon="call-tool"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/static/svg/call-tool.svg");
+}
+
+.ai-chat-activity-icon[data-icon="run-command"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/static/svg/run-command.svg");
+}
+
+.ai-chat-activity-icon[data-icon="read-file"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/static/svg/read-file.svg");
+}
+
+.ai-chat-activity-icon[data-icon="edit-files"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/static/svg/edit-files.svg");
+}
+
+.ai-chat-activity-icon[data-icon="list-files"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/static/svg/list-files.svg");
+}
+
+.ai-chat-activity-icon[data-icon="read-skill"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/static/svg/read-skill.svg");
+}
+
+.ai-chat-activity-icon[data-icon="denied"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/static/svg/denied.svg");
+}
+
+.ai-chat-activity-icon[data-icon="approved"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/static/svg/approved.svg");
+}
+
+.ai-chat-activity-icon[data-icon="memory"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/webview/assets/memory.e803e1f77a.webp");
+  --activity-frames: 90;
+  --activity-cycle: 1.5s;
+}
+
+.ai-chat-activity-icon[data-icon="web-search"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/webview/assets/web-search.4a0a14a1ff.webp");
+  --activity-frames: 100;
+  --activity-cycle: 1.66667s;
+}
+
+.ai-chat-activity-icon[data-icon="code-thinking"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/webview/assets/code-thinking.7b4edd406a.webp");
+  --activity-frames: 100;
+  --activity-cycle: 1.66667s;
+}
+
+.ai-chat-activity-icon[data-icon="code-searching"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/webview/assets/code-searching.fade018155.webp");
+  --activity-frames: 120;
+  --activity-cycle: 1.2s;
+}
+
+.ai-chat-activity-icon[data-icon="image-scanning"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/webview/assets/image-scanning.a22d32ccff.webp");
+  --activity-frames: 100;
+  --activity-cycle: 1.66667s;
+}

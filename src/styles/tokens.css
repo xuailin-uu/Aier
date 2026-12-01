@@ -74,6 +74,9 @@
   --editor-search-button-active: var(--split-pane-item-selected);
   --cloud-batch-control-gap: var(--cloud-list-inner-gap);
   --ai-chat-search-font-size: var(--text-sm);
+  --ai-chat-activity-icon-size: var(--space-4);
+  --ai-chat-diff-added: var(--success);
+  --ai-chat-diff-removed: var(--destructive);
   --ai-chat-search-icon-size: var(--space-4);
   --ai-chat-conversation-title-inset: var(--space-3);
   --ai-chat-row-action-size: calc(var(--space-4) + var(--space-2));
@@ -227,6 +230,11 @@
   --copy-action-background: var(--secondary);
   --copy-action-foreground: var(--foreground);
   --copy-action-border: var(--border);
+  --chat-composer-radius: var(--radius-lg);
+  --chat-composer-control-radius: var(--radius-md);
+  /* 85% of the original idle panel, preserving toolbar hit targets and padding. */
+  --chat-composer-chrome-height: calc(var(--control-height-sm) + 2 * var(--space-2) + 2px);
+  --chat-composer-input-height: calc((5rem + var(--chat-composer-chrome-height)) * .85 - var(--chat-composer-chrome-height));
   --chat-composer-control-hover: #e9ebf1;
   --agent-thought-foreground: #000000;
   --environment-user-tag-background: #e0f2fe;

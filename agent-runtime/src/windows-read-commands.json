@@ -1,0 +1,11 @@
+{
+  "cimClasses": ["Win32_OperatingSystem", "Win32_Processor", "Win32_ComputerSystem", "Win32_PhysicalMemory", "Win32_LogicalDisk"],
+  "cmd": ["ver", "tasklist", "tasklist /FO CSV /NH"],
+  "powershell": [
+    "Get-Process",
+    "Get-Service",
+    "Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version | ConvertTo-Json -Compress",
+    "Get-CimInstance Win32_Processor | Select-Object Name,LoadPercentage,NumberOfLogicalProcessors | ConvertTo-Json -Compress",
+    "Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter 'IDProcess > 0' | Sort-Object PercentProcessorTime -Descending | Select-Object -First 10 Name,IDProcess,PercentProcessorTime | ConvertTo-Json -Compress"
+  ]
+}

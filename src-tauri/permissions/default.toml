@@ -147,6 +147,8 @@ permissions = [
   "allow-get-mcp-market-category-counts",
   "allow-prepare-mcp-plugin-install",
   "allow-install-mcp-plugin",
+  "allow-set-ai-chat-mcp-plugins",
+  "allow-list-mcp-agent-install-plans",
   "allow-list-mcp-plugins",
   "allow-get-mcp-plugin",
   "allow-update-mcp-plugin",

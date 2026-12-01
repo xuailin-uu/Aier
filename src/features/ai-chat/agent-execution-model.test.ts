@@ -2,9 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentToolCall } from "../../lib/ipc/bindings";
 import {
-  agentToolStageLabel,
-  groupAgentExecutionStages,
   formatToolPayload,
+  summarizeOperations,
   buildAgentExecutionLayout,
   buildAgentExecutionStages,
   presentAgentTool,
@@ -44,8 +43,8 @@ describe("Agent 执行链路", () => {
       { ...toolCall("two", "completed"), textOffsetUtf16: 11 },
     ];
     const layout = buildAgentExecutionLayout(calls, content, "streaming");
-    expect(groupAgentExecutionStages(layout.stages).map((stage) => stage.kind))
-      .toEqual(["text", "calls", "text", "calls", "text"]);
+    expect(layout.stages.map((stage) => stage.kind))
+      .toEqual(["text", "tool", "text", "tool", "text"]);
     expect(layout.stages.filter((stage) => stage.kind === "text").map((stage) => stage.content).join(""))
       .toBe(content);
     expect(layout.stages.at(-1)).toEqual({ kind: "text", content: "正在回答" });
@@ -84,9 +83,9 @@ describe("Agent 执行链路", () => {
     expect(layout.result).toBe("");
   });
 
-  it("没有工具事件时只展示唯一一条正在思考", () => {
+  it("收到消息后立即显示接收状态", () => {
     expect(buildAgentExecutionStages([], "streaming")).toEqual([
-      { kind: "current", state: "thinking" },
+      { kind: "current", state: "starting" },
     ]);
   });
 
@@ -100,7 +99,7 @@ describe("Agent 执行链路", () => {
       toolCall("one", "completed"),
       toolCall("two", "failed"),
     ], "streaming");
-    expect(stages.filter((stage) => stage.kind === "tool")).toHaveLength(2);
+    expect(stages[0]).toMatchObject({ kind: "operations", tools: [{ call: { id: "one" } }, { call: { id: "two" } }] });
     expect(stages.filter(
       (stage) => stage.kind === "current" && stage.state === "thinking",
     )).toHaveLength(1);
@@ -119,9 +118,8 @@ describe("Agent 执行链路", () => {
 
   it("普通工具按实际调用次数展示加载记录", () => {
     const call = toolCall("one", "completed");
-    expect(agentToolStageLabel(call, presentAgentTool(call.name))).toBe("加载了 日期时间查询");
-    expect(buildAgentExecutionStages([call, { ...call, id: "two" }], "completed"))
-      .toHaveLength(2);
+    expect(buildAgentExecutionStages([call, { ...call, id: "two" }], "completed")[0])
+      .toMatchObject({ kind: "operations", tools: [{ call }, { call: { id: "two" } }] });
   });
 
   it("识别 MCP 工具命名并生成集成说明", () => {
@@ -132,9 +130,6 @@ describe("Agent 执行链路", () => {
       integrationName: "github",
       toolName: "search issues",
     });
-    expect(agentToolStageLabel(call, presentation)).toBe(
-      "已使用 github 集成的 search issues",
-    );
   });
 
   it("只在服务和工具都带内部哈希时隐藏后缀", () => {
@@ -179,43 +174,17 @@ describe("Agent 执行链路", () => {
 });
 
 
-describe("工具调用分层合并", () => {
-  it("按 MCP 和同名工具合并，保留每次调用的状态和参数", () => {
+describe("工具调用顺序", () => {
+  it("重复调用、跨服务工具和旧记录都按首次出现顺序呈现", () => {
     const calls = [
       toolCall("a", "completed", "mcp__memory__search"),
-      toolCall("b", "failed", "mcp__memory__read"),
-      toolCall("c", "running", "mcp__memory__search"),
+      toolCall("b", "completed", "execute"),
+      toolCall("c", "failed", "mcp__memory__read"),
       toolCall("d", "completed", "mcp__github__search"),
-    ];
-    const rows = groupAgentExecutionStages(buildAgentExecutionStages(calls, "streaming"));
-    expect(rows).toHaveLength(2);
-    const first = rows[0];
-    expect(first?.kind).toBe("calls");
-    if (first?.kind !== "calls") throw new Error("Expected call group");
-    expect(first.count).toBe(3);
-    expect(first.tools).toHaveLength(2);
-    expect(first.tools[0]?.stages.map((stage) => stage.call)).toEqual([calls[0], calls[2]]);
-  });
-
-  it("普通工具重复调用合并，但不跨越解释文字", () => {
-    const calls = [toolCall("a", "completed"), toolCall("b", "completed")];
-    const grouped = groupAgentExecutionStages(buildAgentExecutionStages(calls, "completed"));
-    expect(grouped).toHaveLength(1);
-    expect(grouped[0]).toMatchObject({ integrationName: null, count: 2 });
-    const layout = buildAgentExecutionLayout([
-      calls[0]!, { ...calls[1]!, textOffsetUtf16: 2 },
-    ], "说明结果", "completed");
-    expect(groupAgentExecutionStages(layout.stages).map((row) => row.kind))
-      .toEqual(["calls", "text", "calls"]);
-    expect(layout.result).toBe("结果");
-  });
-
-  it("显示名称相同的不同 MCP 实例保持独立", () => {
-    const rows = groupAgentExecutionStages(buildAgentExecutionStages([
-      toolCall("a", "completed", "mcp__memory_abcd__search_1234"),
-      toolCall("b", "completed", "mcp__memory_efab__search_1234"),
-    ], "completed"));
-    expect(rows).toHaveLength(2);
+      toolCall("e", "completed", "mcp__memory__search"),
+    ].map(call => ({ ...call, textOffsetUtf16: null }));
+    const stages = buildAgentExecutionStages(calls, "completed");
+    expect(stages.flatMap(stage => stage.kind === "tool" ? [stage.call] : stage.kind === "operations" ? stage.tools.map(tool => tool.call) : [])).toEqual(calls);
   });
 
   it("格式化 JSON 对象、数组和原始值，原样保留非 JSON 或不完整内容", () => {
@@ -228,4 +197,94 @@ describe("工具调用分层合并", () => {
       expect(formatToolPayload(value)).toEqual({ language: "text", content: value });
     }
   });
+});
+
+
+describe("活动图标和连续命令", () => {
+  it.each([
+    ["ls", "{}", "list-files"], ["write_file", "{}", "edit-files"],
+    ["grep", "{}", "code-searching"], ["read_evidence", "{}", "code-searching"],
+    ["remember_repair", "{}", "memory"], ["update_memory", "{}", "memory"],
+    ["read_file", '{"file_path":"/project/SKILL.md"}', "read-skill"],
+    ["read_project_file", '{"path":"MEMORY.md"}', "memory"],
+    ["read_file", '{"file_path":"photo.PNG"}', "image-scanning"], ["skill", "{}", "read-skill"],
+    ["execute", "{}", "code-thinking"], ["run_script", "{}", "code-thinking"],
+    ["execute", '{"runtime":"windows-cmd"}', "run-command"],
+    ["web_search", "{}", "web-search"], ["code_interpreter", "{}", "code-thinking"],
+    ["mcp__memory__search", "{}", "mcp"], ["selected_mcp", "{}", "mcp"],
+    ["unknown_tool", "{", "call-tool"], ["constructor", "{}", "call-tool"],
+  ])("%s 使用 %s 对应的图标", (name, args, icon) => {
+    const call = { ...toolCall("a", "running", name), arguments: args };
+    expect(buildAgentExecutionStages([call], "streaming")[0]).toMatchObject({ kind: "tool", icon });
+  });
+
+  it("只合并连续的相同操作，保留回执、失败状态和正文边界", () => {
+    const first = toolCall("a", "completed", "execute");
+    const second = toolCall("b", "failed", "execute");
+    const third = { ...first, id: "c", textOffsetUtf16: 2 };
+    const stages = buildAgentExecutionLayout([first, second, third], "说明", "streaming").stages;
+    expect(stages.map(s => s.kind)).toEqual(["operations", "text", "tool", "current"]);
+    expect(stages[0]).toMatchObject({ tools: [{ call: first }, { call: second }] });
+    const legacy = [first, second].map(call => ({ ...call, textOffsetUtf16: null }));
+    expect(buildAgentExecutionLayout(legacy, "旧会话正文", "completed").stages.map(s => s.kind)).toEqual(["tool", "tool"]);
+    expect(buildAgentExecutionStages([first, toolCall("list", "completed", "ls"), second], "completed")
+      .map(s => s.kind)).toEqual(["tool", "tool", "tool"]);
+  });
+});
+
+it("按动作分开读写，仅汇总连续编辑的文件名并保留重复调用", () => {
+  const files = [
+    ["edit_file", "/project/1.py"], ["edit_file", "D:\\site\\2.html"],
+    ["edit_file", "/project/1.py"], ["write_file", "/work/3.py"], ["read_file", "/work/3.py"],
+  ];
+  const stages = buildAgentExecutionStages(files.map(([name, path], i) => ({
+    ...toolCall(String(i), "completed", name), arguments: JSON.stringify({ file_path: path }), output: '{"fileAction":"create"}',
+  })), "completed");
+  expect(stages.map(stage => stage.kind)).toEqual(["operations", "tool", "tool"]);
+  expect(stages[1]).toMatchObject({ label: "创建 3.py" });
+  expect(stages[2]).toMatchObject({ label: "读取 3.py" });
+  const stage = stages[0];
+  expect(stage?.kind).toBe("operations");
+  if (stage?.kind === "operations") {
+    expect(stage.tools).toHaveLength(3);
+    expect(summarizeOperations(stage.tools)).toBe("编辑 1.py、2.html");
+  }
+});
+
+it("覆盖已有文件时按宿主回执显示编辑，同名文件保留各自路径", () => {
+  const calls = ["/project/a/io.ts", "/project/b/io.ts"].map((path, i) => ({
+    ...toolCall(String(i), "completed", "write_file"),
+    arguments: JSON.stringify({ path }), output: '{"fileAction":"modify"}',
+  }));
+  const stage = buildAgentExecutionStages(calls, "completed")[0];
+  expect(stage?.kind === "operations" && summarizeOperations(stage.tools))
+    .toBe("编辑 /project/a/io.ts、/project/b/io.ts");
+});
+
+it.each([
+  ["grep", {}, "glob", {}],
+  ["run_command", {}, "exec_command", {}],
+  ["execute", { runtime: "windows-cmd" }, "execute", { runtime: "windows-pwsh" }],
+  ["read_file", { path: "a.ts" }, "read_file", { path: "SKILL.md" }],
+  ["mcp__alpha__list", {}, "mcp__beta__list", {}],
+  ["selected_mcp", { request: { target: "alpha" } }, "selected_mcp", { request: { target: "beta" } }],
+  ["manage_mcp", { request: { action: "list" } }, "manage_mcp", { request: { action: "inspect" } }],
+  ["manage_mcp", { request: { action: "call", tool: "alpha" } }, "manage_mcp", { request: { action: "call", tool: "beta" } }],
+  ["manage_mcp", { request: { action: "setEnabled", enabled: true } }, "manage_mcp", { request: { action: "setEnabled", enabled: false } }],
+  ["selected_mcp", {}, "selected_mcp", {}],
+] as const)("不同的工具或操作独立展示：%s %j，%s %j", (left, leftArgs, right, rightArgs) => {
+  const calls = [
+    { ...toolCall("a", "completed", left), arguments: JSON.stringify(leftArgs) },
+    { ...toolCall("b", "completed", right), arguments: JSON.stringify(rightArgs) },
+  ];
+  expect(buildAgentExecutionStages(calls, "completed").map(stage => stage.kind)).toEqual(["tool", "tool"]);
+});
+
+it("相同写入工具的创建和修改各自分组", () => {
+  const calls = ["create", "create", "modify", "modify"].map((fileAction, index) => ({
+    ...toolCall(String(index), "completed", "write_file"),
+    arguments: JSON.stringify({ path: index + ".py" }), output: JSON.stringify({ fileAction }),
+  }));
+  expect(buildAgentExecutionStages(calls, "completed").map(stage =>
+    stage.kind === "operations" && summarizeOperations(stage.tools))).toEqual(["创建 0.py、1.py", "编辑 2.py、3.py"]);
 });

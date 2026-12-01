@@ -107,7 +107,7 @@ test("read-only scope advertises only the four native readers plus time and TODO
   t.after(()=>server.close());
   await runSidecar(config(server.url,{project:{context:"readonly",timezone:null,tempDirectory:tmpdir(),writable:false}}));
   assert.deepEqual(server.requests[0].body.tools.map(t=>t.function.name).sort(),
-    ["ls","read_file","glob","grep","current_datetime","write_todos"].sort());
+    ["ls","read_file","glob","grep","current_datetime","ask_user_question","write_todos"].sort());
 });
 
 for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
@@ -153,4 +153,40 @@ test("unscoped glob searches the workspace before falling back to mounted drives
   } });
   assert.deepEqual(operations, ["run", "driveGlob"]);
   assert.match(frames.find(f => f.type === "tool" && f.call.status === "completed").call.output, /\/mnt\/d\/docs\/statement\.pdf/);
+});
+
+test("an unavailable Windows execute target never falls through to WSL", async t => {
+  const server = await provider((_request, step) => sse("chatCompletions", step === 1
+    ? { calls: [{ id: "host-unavailable", name: "execute", args: { runtime: "windows-cmd", command: "ver" } }] }
+    : { text: "done" }));
+  t.after(() => server.close());
+  const { frames } = await runSidecar(config(server.url));
+  assert.equal(frames.some(event => event.type === "sandboxRequest"), false);
+  const failed = frames.find(event => event.type === "tool" && event.call.status === "failed");
+  assert.match(failed.call.output, /Windows runtime.*unavailable/);
+});
+
+test("two independent reads overlap, replies may reverse, and a write fences the next read", async t => {
+  const image = id => ({ id, name: "read_file", args: { file_path: "/work/" + id + ".png" } });
+  const calls = [image("first"), image("second"), { id: "barrier", name: "execute", args: { command: "true" } }, image("last")];
+  const server = await provider((_request, n) => sse("chatCompletions", n === 1 ? { calls } : { text: "done" }));
+  t.after(() => server.close());
+  const requests = [];
+  const reply = (event, write) => write({ sandboxResult: { id: event.id, isError: false,
+    output: JSON.stringify(event.callId === "barrier" ? { output: "", exitCode: 0, truncated: false } : { data: pixels.png, error: null }) } });
+  const { frames } = await runSidecar(config(server.url), { frame(event, { write }) {
+    if (event.type !== "sandboxRequest") return;
+    requests.push(event);
+    if (requests.length === 1) return;
+    if (requests.length === 2) {
+      assert.deepEqual(requests.map(item => item.callId), ["first", "second"]);
+      reply(event, write);
+      reply(requests[0], write);
+    } else reply(event, write);
+  } });
+  assert.equal(frames.at(-1).type, "done");
+  assert.deepEqual(requests.map(item => item.callId), ["first", "second", "barrier", "last"]);
+  const events = frames.filter(f => f.type === "tool").map(f => f.call.id + ":" + f.call.status);
+  assert.ok(events.indexOf("barrier:running") > Math.max(events.indexOf("first:completed"), events.indexOf("second:completed")));
+  assert.ok(events.indexOf("last:running") > events.indexOf("barrier:completed"));
 });

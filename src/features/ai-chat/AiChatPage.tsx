@@ -98,11 +98,14 @@ import { AiChatSidebar } from "./AiChatSidebar";
 import { AgentScopePicker } from "./AgentScopePicker";
 import { ReplyContextMenu } from "./ReplyContextMenu";
 import { appendReplySelection } from "./message-context-actions";
+import { AgentQuestionPanel } from "./AgentQuestionPanel";
 import { AgentTodoProgress } from "./AgentTodoProgress";
 import { isVisibleAgentTool } from "./agent-execution-model";
 import { ChatMessageToolbar } from "./ChatMessageToolbar";
-import { AgentExecution } from "./AgentThinking";
+import { AgentExecution, AgentFileChanges } from "./AgentThinking";
+import { ImageScanningStatus } from "./AgentActivityIcon";
 import { ChatStreamSequence } from "./chat-stream-sequence";
+import { useChatMcpPage } from "./chat-mcp-page";
 import { useAgentPreferences } from "../../stores/agent-preferences";
 import {
   AiChatCompanionPanel,
@@ -190,6 +193,7 @@ import {
   type AiChatAttachment,
   type AiChatConversation,
   type AiChatConversationCursor,
+  type BranchAiChatRequest,
   type AiChatGroup,
   type CreateAiChatGroupRequest,
   type AiChatGenerationKind,
@@ -197,6 +201,7 @@ import {
   type AiChatMessagePage,
   type AiChatStreamEvent,
   type AiChatTask,
+  type AgentQuestionBatch,
   type AiModel,
   type PromptEntry,
   type TranslationProviderKind,
@@ -222,6 +227,11 @@ type PendingTextUpdate = {
   content: string;
   snapshot: boolean;
 };
+function applyPendingText(message: AiChatMessage, update?: PendingTextUpdate): AiChatMessage {
+  if (!update || update.assistantMessageId !== message.id) return message;
+  return { ...message, content: update.snapshot ? update.content : message.content + update.content, status: "streaming" };
+}
+
 type ComposerSurface = "primary" | "side";
 const maxChatAttachments = 8;
 const maxChatAttachmentBytes = 40 * 1024 * 1024;
@@ -538,9 +548,11 @@ export function AiChatPage() {
   const [selectedCommandId, setSelectedCommandId] = useState<ComposerCommandId | null>(null);
   const [promptPickerOpen, setPromptPickerOpen] = useState(false);
   const [mcpPickerOpen, setMcpPickerOpen] = useState(false);
+  useChatMcpPage();
   const selectedMcpPluginIds = useAgentPreferences((state) => state.mcpPluginIds);
   const setSelectedMcpPluginIds = useAgentPreferences((state) => state.setMcpPluginIds);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+  const [questionPanels, setQuestionPanels] = useState<Record<string, { taskId: string; batch: AgentQuestionBatch }>>({});
   const [activeTasks, setActiveTasks] = useState<Record<string, AiChatTask>>({});
   const [reconnections, setReconnections] = useState<Record<string, number>>({});
   const [creatingSession, setCreatingSession] = useState(false);
@@ -932,6 +944,11 @@ export function AiChatPage() {
       delete next[conversationId];
       return next;
     });
+    setQuestionPanels(current => {
+      const next = { ...current };
+      delete next[conversationId];
+      return next;
+    });
     delete activeTasksRef.current[conversationId];
     setStartingConversationId((current) => (current === conversationId ? null : current));
   }, []);
@@ -957,12 +974,13 @@ export function AiChatPage() {
     if (settledAssistantMessageId) {
       regeneratingMessageIdsRef.current.delete(settledAssistantMessageId);
     }
+    const pendingText = pendingTextUpdatesRef.current.get(conversationId);
     pendingTextUpdatesRef.current.delete(conversationId);
     delete pendingRef.current[conversationId];
     const updatedAt = new Date().toISOString();
     mapCachedMessages(queryClient, conversationId, (message) =>
       message.role === "assistant" && message.status === "streaming"
-        ? { ...message, status: "cancelled", updatedAt,
+        ? { ...applyPendingText(message, pendingText), status: "cancelled", updatedAt,
             toolCalls: message.toolCalls.map((call) => call.status === "running" ? { ...call, status: "interrupted" } : call),
           }
         : message,
@@ -986,15 +1004,7 @@ export function AiChatPage() {
     if (updates.size === 0) return;
     pendingTextUpdatesRef.current = new Map();
     for (const [conversationId, update] of updates) {
-      mapCachedMessages(queryClient, conversationId, (message) =>
-        message.id === update.assistantMessageId
-          ? {
-              ...message,
-              content: update.snapshot ? update.content : message.content + update.content,
-              status: "streaming",
-            }
-          : message,
-      );
+      mapCachedMessages(queryClient, conversationId, (message) => applyPendingText(message, update));
     }
   }, [queryClient]);
 
@@ -1125,6 +1135,16 @@ export function AiChatPage() {
       setActiveTasks((current) => ({ ...current, [conversationId]: updated }));
       return;
     }
+    if (payload.type === "questionPanel") {
+      if (activeTasksRef.current[conversationId]?.taskId !== event.taskId) return;
+      setQuestionPanels(current => {
+        const next = { ...current };
+        if (payload.batch) next[conversationId] = { taskId: event.taskId, batch: payload.batch };
+        else delete next[conversationId];
+        return next;
+      });
+      return;
+    }
     if (payload.type === "todoSnapshot") {
       const task = activeTasksRef.current[conversationId];
       if (task?.taskId !== event.taskId) return;
@@ -1135,9 +1155,16 @@ export function AiChatPage() {
     if (payload.type === "toolCalls") {
       const task = activeTasksRef.current[conversationId];
       if (!task || task.taskId !== event.taskId) return;
+      // Commit preceding text and its tool boundary in the same render, including on resubscription.
+      const pendingText = pendingTextUpdatesRef.current.get(conversationId);
+      pendingTextUpdatesRef.current.delete(conversationId);
       mapCachedMessages(queryClient, conversationId, (message) =>
-        message.id === task.assistantMessageId ? { ...message, toolCalls: payload.calls } : message,
+        message.id === task.assistantMessageId ? { ...applyPendingText(message, pendingText), toolCalls: payload.calls } : message,
       );
+      const latest = payload.calls.at(-1);
+      if (latest?.name === "manage_mcp" && latest.status === "completed") {
+        void queryClient.invalidateQueries({ queryKey: ["mcp-plugins"] });
+      }
       return;
     }
     if (payload.type === "textDelta") {
@@ -1356,6 +1383,7 @@ export function AiChatPage() {
     groupId: string | null,
     nextAgentMode = agentMode,
     projectOpenIntent?: number,
+    branch?: BranchAiChatRequest,
   ): Promise<AiChatConversation | null> => {
     const pending = creatingSessionRef.current;
     if (pending && pending.groupId === groupId && projectOpenIntent === undefined) return null;
@@ -1370,8 +1398,8 @@ export function AiChatPage() {
     setCreatingSession(true);
     setNotice(null);
     try {
-      const created = await commandData(
-        commands.createAiChatConversation({
+      const session = await commandData(
+        commands.createAiChatConversation(branch ?? {
           agentMode: nextAgentMode,
           title: null,
           groupId,
@@ -1379,8 +1407,7 @@ export function AiChatPage() {
             chatModels.find((candidate) => candidate.isDefault)?.id ?? chatModels[0]?.id ?? null,
         }),
       );
-      const session = created;
-      queryClient.setQueryData<MessagePages>(messageQueryKey(session.id), emptyMessagePages());
+      if (!branch) queryClient.setQueryData<MessagePages>(messageQueryKey(session.id), emptyMessagePages());
       setSessions((current) => [session, ...current]);
       if (projectIntent.current !== intent) return null;
       clearDraftAttachments(true);
@@ -1429,6 +1456,23 @@ export function AiChatPage() {
     revealPrimaryOnSplit.current = companionExpanded;
     setCompanionView((view) => view === "expanded" ? "split" : view);
     if (chatViewportRef.current) chatViewportRef.current.scrollLeft = 0;
+  };
+
+  const branchSession = async (source: AiChatConversation, throughMessageId: string | null) => {
+    const branch = await createSession(source.groupId, source.agentMode, undefined, {
+      sourceConversationId: source.id, throughMessageId,
+    });
+    if (!branch || !mountedRef.current || selectedIdRef.current !== branch.id) return;
+    if (branch.groupId) {
+      void projectEntry.enter(branch.groupId, branch.id, true).catch(reportSidebarError);
+      useAiChatSidebarStore.getState().setGroupExpanded(branch.groupId, true);
+    } else {
+      projectEntry.leave();
+    }
+    setActiveCommandId(null);
+    setTranslationMode(false);
+    setPromptPickerOpen(false);
+    showConversationWorkspace();
   };
 
   const openProject = async (project: AiChatGroup, preferred = useAiChatSidebarStore.getState().lastProjectConversations[project.id] ?? null, requireAgent = false) => {
@@ -2351,6 +2395,9 @@ export function AiChatPage() {
     const translationTargetLanguages =
       selectedTranslationConfig?.capabilities.targetLanguages ?? [];
     const commandLabel = translationMode ? "翻译" : activeCommand?.label ?? null;
+    const planMessage = selected && startingConversationId !== selected.id
+      && (!activeTask || activeTask.assistantMessageId === latestAssistantMessage?.id)
+      ? latestAssistantMessage : null;
     const form = (
       <form
         className="ai-chat-composer"
@@ -2491,6 +2538,7 @@ export function AiChatPage() {
             />
           </div>
         </ComposerCommandMenu>
+        {agentMode && planMessage && <AgentFileChanges calls={planMessage.toolCalls} />}
         <footer>
           <div className="ai-chat-composer__tools">
             <button
@@ -2862,13 +2910,18 @@ export function AiChatPage() {
         </footer>
       </form>
     );
-    if (!agentMode) return form;
-    const planMessage = selected && startingConversationId !== selected.id
-      && (!activeTask || activeTask.assistantMessageId === latestAssistantMessage?.id)
-      ? latestAssistantMessage : null;
+    const questions = activeTask && questionPanels[activeTask.conversationId];
+    const showQuestions = activeTask && questions?.taskId === activeTask.taskId && activeTask.status !== "cancelling";
     return (
       <div className="ai-chat-agent-composer">
-        <div className="ai-chat-agent-dock">
+        {showQuestions && (
+          <AgentQuestionPanel key={questions.batch.id} batch={questions.batch} onAnswer={async action => {
+            await commandData(commands.controlAiAgentTask({
+              conversationId: activeTask.conversationId, taskId: activeTask.taskId, action,
+            }));
+          }} />
+        )}
+        {agentMode && <div className="ai-chat-agent-dock">
           <AgentScopePicker
             additionalDirectory={selected?.additionalDirectory ?? null}
             disabled={isGenerating || switchingMode || creatingSession}
@@ -2880,7 +2933,7 @@ export function AiChatPage() {
             <AgentTodoProgress key={planMessage.id} todos={planMessage.todos}
               running={planMessage.status === "streaming" && (!activeTask || activeTask.status === "running")} />
           ) : null}
-        </div>
+        </div>}
         {form}
       </div>
     );
@@ -2909,6 +2962,7 @@ export function AiChatPage() {
         showConversationWorkspace();
         return createSession(groupId);
       }}
+      onBranchConversation={conversation => branchSession(conversation, null)}
       onRenameConversation={renameSession}
       onDeleteConversation={deleteSession}
       onSetConversationPinned={setPinned}
@@ -3043,7 +3097,7 @@ export function AiChatPage() {
                   title="有什么可以帮你？"
                 />
               ) : (
-                selectedMessages.map((message) => {
+                selectedMessages.map((message, index) => {
                   if (message.contextCompression && message.role === "user") return null;
                   const generatedImage =
                     message.role === "assistant" &&
@@ -3053,6 +3107,13 @@ export function AiChatPage() {
                     && (Boolean(message.agentFailureCode) || message.toolCalls.some(isVisibleAgentTool)
                       || generationStartsRef.current.has(message.id)
                       || (agentMode && message.status === "streaming"));
+                  const searchingWeb = message.status === "streaming" && message.webSearch?.status === "searching";
+                  const inputMessage = message.role === "assistant" && message.status === "streaming"
+                    ? (activeTask?.assistantMessageId === message.id
+                      ? selectedMessages.find(item => item.id === activeTask.userMessageId)
+                      : selectedMessages[index - 1])
+                    : undefined;
+                  const scanningImage = inputMessage?.role === "user" && inputMessage.attachments.some(item => item.kind === "image");
                   return (
                     <Message from={message.role} id={messageAnchorId(message.id)} key={message.id}>
                       {generatedImage &&
@@ -3084,6 +3145,8 @@ export function AiChatPage() {
                               key={generationStartsRef.current.get(message.id) ?? message.id}
                               reconnectAttempt={activeTask?.assistantMessageId === message.id ? reconnections[selected.id] : undefined}
                               failureCode={message.agentFailureCode}
+                              scanningImage={scanningImage}
+                              webSearchStatus={message.webSearch?.status}
                               calls={message.toolCalls}
                               content={message.content}
                               status={message.status}
@@ -3118,7 +3181,8 @@ export function AiChatPage() {
                             <MessageResponse isAnimating={message.status === "streaming"}>
                               {message.content}
                             </MessageResponse>
-                          ) : message.status === "streaming" && !generatedImage && !showAgentExecution ? (
+                          ) : message.status === "streaming" && !generatedImage && !searchingWeb ? (
+                            scanningImage ? <ImageScanningStatus /> :
                             <Shimmer as="span" className="ai-chat-thinking">
                               正在思考…
                             </Shimmer>
@@ -3150,6 +3214,8 @@ export function AiChatPage() {
                         copied={copiedMessageId === message.id}
                         retranslating={regeneratingTranslationMessageId === message.id}
                         onCopy={text => void copyMessage(message.id, text)}
+                        branching={creatingSession}
+                        onBranch={() => void branchSession(selected, message.id)}
                         onRegenerate={() => void regenerateMessage(message)}
                       />
                     </Message>
@@ -3185,9 +3251,12 @@ export function AiChatPage() {
                         calls={[]}
                         content=""
                         status="streaming"
+                        scanningImage={pendingRef.current[selected.id]?.attachments.some(item => item.kind === "image") ?? false}
                         startedAt={pendingRef.current[selected.id]?.startedAt}
                       />
                     </MessageContent>
+                  ) : pendingRef.current[selected.id]?.attachments.some(item => item.kind === "image") ? (
+                    <MessageContent><ImageScanningStatus /></MessageContent>
                   ) : (
                     <MessageContent>
                       <Shimmer as="span" className="ai-chat-thinking">

@@ -503,10 +503,14 @@ async fn bounded_provider(
     let requests = Arc::new(Mutex::new(Vec::new()));
     let captured = requests.clone();
     let worker = tokio::spawn(async move {
-        // Test-only server: bounded connections, request size, and lifetime.
-        for _ in 0..12 {
-            let Ok(Ok((mut stream, _))) =
-                tokio::time::timeout(Duration::from_secs(30), listener.accept()).await
+        // The two document migrations and independent recall probes need up to 15 requests.
+        let mut wait_for_question = false;
+        for _ in 0..16 {
+            let Ok(Ok((mut stream, _))) = tokio::time::timeout(
+                Duration::from_secs(if wait_for_question { 75 } else { 30 }),
+                listener.accept(),
+            )
+            .await
             else {
                 break;
             };
@@ -580,8 +584,11 @@ async fn bounded_provider(
                 .unwrap()
                 .last()
                 .is_some_and(|m| m["tool_call_id"] == "plan-1");
-            let tool = body.get("tools").is_some()
-                && (!has_tool_result || (recovery && after_plan))
+            let tool = body["tools"].as_array().is_some_and(|tools| {
+                tools
+                    .iter()
+                    .any(|t| t["function"]["name"] == "current_datetime")
+            }) && (!has_tool_result || (recovery && after_plan))
                 && !plain;
             if recovery
                 && has_tool_result
@@ -672,7 +679,101 @@ async fn bounded_provider(
             let memory_delta = memory::delta(&body);
             #[cfg(not(windows))]
             let memory_delta = None;
-            let delta = if let Some(delta) = memory_delta.or_else(|| context::delta(&body)) {
+            let last_prompt = body["messages"]
+                .as_array()
+                .and_then(|messages| messages.last())
+                .and_then(|message| message["content"].as_str())
+                .unwrap_or_default();
+            let interview = last_prompt == "了解大模型，向我提出 3 个问题";
+            wait_for_question = interview
+                || last_prompt == "clarification fixture"
+                || last_prompt.starts_with("Route the questions in that draft");
+            let host_fixture = match last_prompt {
+                "Windows CMD fixture" | "Windows deny fixture" => {
+                    Some(json!({"runtime":"windows-cmd","command":"echo host-cmd-ok && exit /b 7"}))
+                }
+                "Windows PowerShell fixture" => Some(
+                    json!({"runtime":"windows-powershell","command":"Write-Output ('中文' + [System.Environment]::OSVersion.Platform)"}),
+                ),
+                "Windows pwsh fixture" => Some(
+                    json!({"runtime":"windows-pwsh","command":"Write-Output ('pwsh-' + $PSVersionTable.PSVersion.Major)","cwd":std::env::temp_dir(),"timeoutMs":15000}),
+                ),
+                "Windows direct version fixture" => {
+                    Some(json!({"runtime":"windows-cmd","command":"ver"}))
+                }
+                "Windows memory fixture" | "Windows memory cwd fixture" => {
+                    let mut args = json!({"runtime":"windows-powershell","command":"Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize,FreePhysicalMemory | ConvertTo-Json -Compress"});
+                    if last_prompt == "Windows memory cwd fixture" {
+                        args["cwd"] = json!(std::env::var("USERPROFILE").unwrap());
+                    }
+                    Some(args)
+                }
+                "Windows direct CPU fixture" => Some(
+                    json!({"runtime":"windows-powershell","command":"Get-CimInstance Win32_Processor | Select-Object Name,LoadPercentage,NumberOfLogicalProcessors | ConvertTo-Json -Compress"}),
+                ),
+                "Windows direct ranking fixture" => Some(
+                    json!({"runtime":"windows-powershell","command":"Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter 'IDProcess > 0' | Sort-Object PercentProcessorTime -Descending | Select-Object -First 10 Name,IDProcess,PercentProcessorTime | ConvertTo-Json -Compress"}),
+                ),
+                "Windows custom cwd fixture" => Some(
+                    json!({"runtime":"windows-cmd","command":"ver","cwd":std::env::temp_dir()}),
+                ),
+                "/cmd echo direct-cmd && echo second" => Some(
+                    json!({"runtime":"windows-cmd","command":"echo direct-cmd && echo second"}),
+                ),
+                "/powershell Write-Output 'line one'\nWrite-Output 'line two'" => Some(
+                    json!({"runtime":"windows-powershell","command":"Write-Output 'line one'\nWrite-Output 'line two'"}),
+                ),
+                "/pwsh Write-Output $PSVersionTable.PSVersion.Major" => Some(
+                    json!({"runtime":"windows-pwsh","command":"Write-Output $PSVersionTable.PSVersion.Major"}),
+                ),
+                "/cmd echo requested" => Some(
+                    json!({"runtime":"windows-cmd","command":"echo requested && echo changed"}),
+                ),
+                "Windows default WSL fixture" => Some(json!({"command":"uname -s"})),
+                _ => None,
+            };
+            let repeated_windows_call = body["messages"].as_array().is_some_and(|messages| {
+                messages
+                    .iter()
+                    .any(|m| m["content"] == "Windows repeated fixture")
+                    && messages.iter().filter(|m| m["role"] == "tool").count() == 1
+            });
+            let delta = if last_prompt == "Windows repeated fixture" || repeated_windows_call {
+                let args = json!({"runtime":"windows-powershell","command":"[guid]::NewGuid().ToString()",
+                    "description":if repeated_windows_call { "再生成一个测试标识。" } else { "生成一个测试标识以检查重复执行。" }});
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":if repeated_windows_call {"host-second"} else {"host-first"},"type":"function","function":{"name":"execute","arguments":args.to_string()}}]})
+            } else if let Some(mut args) = host_fixture {
+                if let Some(object) = args.as_object_mut()
+                    && object.contains_key("runtime")
+                {
+                    object.insert(
+                        "description".into(),
+                        json!(match last_prompt {
+                            "Windows CMD fixture" | "Windows deny fixture" =>
+                                "输出测试文本并返回退出码七。",
+                            "Windows PowerShell fixture" => "显示本机操作系统的平台名称。",
+                            "Windows pwsh fixture" => "读取 PowerShell 的主版本号。",
+                            "/cmd echo requested" => "在原请求的文本后再输出一行测试文字。",
+                            _ => "读取本机系统信息。",
+                        }),
+                    );
+                }
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"host-fixture","type":"function","function":{"name":"execute","arguments":args.to_string()}}]})
+            } else if last_prompt == "学习建议 fixture" {
+                json!({"role":"assistant","content":"你希望学习哪个方向？"})
+            } else if wait_for_question {
+                let options = json!([{"label":"A","description":"first"},{"label":"B","description":"second"}]);
+                let mut rows = vec![
+                    json!({"question":"目标？","options":options,"recommendedIndex":0}),
+                    json!({"question":"范围？","options":options,"recommendedIndex":1}),
+                ];
+                if interview {
+                    rows.push(json!({"question":"基础？","options":options,"recommendedIndex":0}));
+                }
+                let questions = json!({"questions":rows});
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"clarify","type":"function","function":{
+                    "name":"ask_user_question","arguments":questions.to_string()}}]})
+            } else if let Some(delta) = memory_delta.or_else(|| context::delta(&body)) {
                 delta
             } else if fs_fixture || review {
                 let calls = if review {
@@ -681,6 +782,19 @@ async fn bounded_provider(
                     &fs_calls[..]
                 };
                 match calls.get(fs_step) {
+                    // Exercise the real host with two independent reads in the same model step.
+                    Some(_) if fs_step == 0 => {
+                        let batch: Vec<_> = calls
+                            .iter()
+                            .take(2)
+                            .enumerate()
+                            .map(|(index, (name, args))| {
+                                json!({"index":index, "id":format!("fs-{index}"), "type":"function",
+                                "function":{"name":name, "arguments":args.to_string()}})
+                            })
+                            .collect();
+                        json!({"role":"assistant","tool_calls":batch})
+                    }
                     Some((name, args)) => {
                         json!({"role":"assistant","tool_calls":[{"index":0,"id":format!("fs-{fs_step}"),"type":"function","function":{"name":name,"arguments":args.to_string()}}]})
                     }
@@ -1042,6 +1156,13 @@ async fn project_agent_stages_and_verifies_native_writes() {
         AiChatMessageStatus::Completed,
         "{message:?}"
     );
+    let written = message
+        .tool_calls
+        .iter()
+        .find(|call| call.name == "write_file")
+        .unwrap();
+    let changes = written.change_summary.as_ref().unwrap();
+    assert_eq!((changes.files, changes.added, changes.removed), (1, 1, 0));
     assert!(
         requests.lock()[0]["messages"]
             .to_string()
@@ -1090,6 +1211,181 @@ async fn project_agent_stages_and_verifies_native_writes() {
             .as_deref(),
         Some(group.id.as_str())
     );
+}
+
+#[tokio::test]
+async fn ordinary_chat_questions_answer_and_resume_on_the_same_task() {
+    for prompt in ["了解大模型，向我提出 3 个问题", "学习建议 fixture"] {
+        let (base, requests, server) = mock_provider().await;
+        let (_dir, chat, ai, model, _) = fixture(&base).await;
+        let conv = conversation(&chat, false, &model.id).await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        let sink = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+                let event: Value = serde_json::from_str(&raw).unwrap();
+                if event["payload"]["type"] == "questionPanel"
+                    && event["payload"]["batch"].is_object()
+                {
+                    tx.try_send(event["payload"]["batch"].clone()).unwrap();
+                }
+            }
+            Ok(())
+        });
+        let task = chat
+            .start_generation(ai, None, request(&conv.id, prompt), sink)
+            .await
+            .unwrap();
+        let form = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if prompt.contains("3 个问题") {
+            assert_eq!(form["questions"].as_array().unwrap().len(), 3);
+        }
+        let control = |action| ControlAgentRequest {
+            conversation_id: conv.id.clone(),
+            task_id: task.task_id.clone(),
+            action,
+        };
+        assert!(
+            chat.control_agent(control(AgentAction::Pause))
+                .await
+                .is_err()
+        );
+        chat.control_agent(control(AgentAction::SkipQuestions {
+            id: form["id"].as_str().unwrap().into(),
+        }))
+        .await
+        .unwrap();
+        let final_message = terminal_message(&chat, &task).await;
+        assert_eq!(
+            final_message.content, "Reply from model-one",
+            "{final_message:?}"
+        );
+        assert_eq!(final_message.tool_calls.len(), 1);
+        let sent = requests.lock();
+        let resumed = sent
+            .iter()
+            .position(|body| {
+                body["messages"]
+                    .as_array()
+                    .and_then(|m| m.last())
+                    .is_some_and(|m| m["tool_call_id"] == "clarify")
+            })
+            .unwrap();
+        let forced = &sent[resumed - 1];
+        assert_eq!(
+            forced["tool_choice"]["function"]["name"],
+            "ask_user_question"
+        );
+        let next = sent[resumed]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(next["tool_call_id"], "clarify");
+        assert!(next["content"].as_str().unwrap().contains("skipped"));
+        server.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bundled Agent runtime and one real 60-second clarification deadline"]
+async fn agent_questions_reconnect_and_timeout_resume_the_same_model_turn() {
+    let (base, requests, server) = mock_provider().await;
+    let (_dir, chat, ai, model, _) = fixture(&base).await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let (send, mut recv) = tokio::sync::mpsc::channel(4);
+    let channel = Channel::new(move |body| {
+        if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+            let event: Value = serde_json::from_str(&raw).unwrap();
+            if event["payload"]["type"] == "questionPanel" {
+                let _ = send.try_send(event["payload"]["batch"].clone());
+            }
+        }
+        Ok(())
+    });
+    let task = chat
+        .start_generation(
+            ai,
+            None,
+            request(&conv.id, "clarification fixture"),
+            channel,
+        )
+        .await
+        .unwrap();
+    let form = tokio::time::timeout(Duration::from_secs(20), recv.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let id = form["id"].as_str().unwrap();
+    let action = || AgentAction::AnswerQuestion {
+        id: id.to_owned(),
+        index: 0,
+        answer: super::super::agent_questions::AgentQuestionAnswer::Custom("自定义范围".into()),
+    };
+    let control = |task_id: String| ControlAgentRequest {
+        conversation_id: conv.id.clone(),
+        task_id,
+        action: action(),
+    };
+    assert_eq!(
+        chat.control_agent(control("wrong".into()))
+            .await
+            .unwrap_err()
+            .code,
+        "ai.agent_task_mismatch"
+    );
+    chat.control_agent(control(task.task_id.clone()))
+        .await
+        .unwrap();
+    let (send, mut recv) = tokio::sync::mpsc::channel(4);
+    chat.subscribe(
+        SubscribeAiChatTaskRequest {
+            conversation_id: conv.id.clone(),
+        },
+        Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+                let event: Value = serde_json::from_str(&raw).unwrap();
+                if event["payload"]["type"] == "questionPanel" {
+                    let _ = send.try_send(event["payload"]["batch"].clone());
+                }
+            }
+            Ok(())
+        }),
+    )
+    .await
+    .unwrap();
+    let replay = recv.recv().await.unwrap();
+    assert_eq!(replay["id"], id);
+    assert_eq!(replay["expiresAtMs"], form["expiresAtMs"]);
+    assert_eq!(replay["answers"][0]["custom"], "自定义范围");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(65), recv.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .is_null()
+    );
+    let message = terminal_message(&chat, &task).await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(
+        message.status,
+        AiChatMessageStatus::Completed,
+        "{message:?}"
+    );
+    let requests = requests.lock();
+    let result = requests.last().unwrap()["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["tool_call_id"] == "clarify")
+        .unwrap();
+    let output: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+    assert_eq!(output["answers"][0]["answer"], "自定义范围");
+    assert_eq!(output["answers"][1]["source"], "timeout_recommendation");
+    assert_eq!(output["answers"][1]["answer"], "B");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1196,7 +1492,11 @@ async fn agent_runtime_round_trip_model_switch_pause_resume_and_normal_chat() {
     assert_eq!(captured[0]["temperature"], 0.2);
     assert_eq!(captured[2]["temperature"], 0.8);
     assert!(captured[2]["messages"].to_string().contains("iso8601"));
-    assert!(captured[4].get("tools").is_none());
+    assert_eq!(captured[4]["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        captured[4]["tools"][0]["function"]["name"],
+        "ask_user_question"
+    );
     assert!(!captured[4]["messages"].to_string().contains("query date"));
     // Switch the existing Agent conversation in place. Native chat keeps its
     // history (including past tool results) but does not expose Agent tools.
@@ -1220,7 +1520,7 @@ async fn agent_runtime_round_trip_model_switch_pause_resume_and_normal_chat() {
         "Reply from model-two"
     );
     let ordinary = requests.lock().last().expect("ordinary request").clone();
-    assert!(ordinary.get("tools").is_none());
+    assert_eq!(ordinary["tools"], captured[4]["tools"]);
     assert!(ordinary["messages"].to_string().contains("iso8601"));
     chat.set_conversation_mode(SetAiChatConversationModeRequest {
         conversation_id: agent.id.clone(),
@@ -1350,8 +1650,8 @@ async fn agent_security_review_reads_the_project_and_preserves_the_requested_sco
     );
 
     let captured = requests.lock().clone();
-    assert_eq!(captured.len(), 12);
-    for (round, bodies) in captured.chunks_exact(4).enumerate() {
+    assert_eq!(captured.len(), 9);
+    for (round, bodies) in captured.chunks_exact(3).enumerate() {
         let messages = bodies[0]["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 2);
         assert!(
@@ -1368,12 +1668,12 @@ async fn agent_security_review_reads_the_project_and_preserves_the_requested_sco
         }
         assert!(bodies[1]["messages"].to_string().contains("src"));
         assert!(
-            bodies[2]["messages"]
+            bodies[1]["messages"]
                 .to_string()
                 .contains("actual-project-source")
         );
         assert!(
-            bodies[3]["messages"]
+            bodies[2]["messages"]
                 .to_string()
                 .contains("ai.security_review_path_invalid")
         );
@@ -2342,3 +2642,257 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
 
 #[path = "agent_swe_tests.rs"]
 mod swe;
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bundled Windows Agent runtime, WSL and loopback fixture"]
+async fn windows_execute_through_chat_and_original_wsl_default() {
+    for (prompt, decision, expected, status) in [
+        (
+            "Windows CMD fixture",
+            Some(0),
+            "host-cmd-ok",
+            AgentToolStatus::Failed,
+        ),
+        (
+            "Windows PowerShell fixture",
+            Some(0),
+            "中文Win32NT",
+            AgentToolStatus::Completed,
+        ),
+        (
+            "Windows pwsh fixture",
+            Some(0),
+            "pwsh-7",
+            AgentToolStatus::Completed,
+        ),
+        (
+            "Windows deny fixture",
+            Some(1),
+            "ai.windows_command_declined",
+            AgentToolStatus::Failed,
+        ),
+        (
+            "/cmd echo direct-cmd && echo second",
+            None,
+            "second",
+            AgentToolStatus::Completed,
+        ),
+        (
+            "/powershell Write-Output 'line one'\nWrite-Output 'line two'",
+            None,
+            "line two",
+            AgentToolStatus::Completed,
+        ),
+        (
+            "/pwsh Write-Output $PSVersionTable.PSVersion.Major",
+            None,
+            "7",
+            AgentToolStatus::Completed,
+        ),
+        (
+            "/cmd echo requested",
+            Some(1),
+            "ai.windows_command_declined",
+            AgentToolStatus::Failed,
+        ),
+        (
+            "Windows direct version fixture",
+            None,
+            "Microsoft Windows",
+            AgentToolStatus::Completed,
+        ),
+        (
+            "Windows repeated fixture",
+            Some(0),
+            "reused",
+            AgentToolStatus::Completed,
+        ),
+        (
+            "Windows memory fixture",
+            None,
+            "FreePhysicalMemory",
+            AgentToolStatus::Completed,
+        ),
+        (
+            "Windows memory cwd fixture",
+            None,
+            "FreePhysicalMemory",
+            AgentToolStatus::Completed,
+        ),
+        (
+            "Windows direct CPU fixture",
+            None,
+            "LoadPercentage",
+            AgentToolStatus::Completed,
+        ),
+        (
+            "Windows direct ranking fixture",
+            None,
+            "PercentProcessorTime",
+            AgentToolStatus::Completed,
+        ),
+        (
+            "Windows custom cwd fixture",
+            Some(1),
+            "ai.windows_command_declined",
+            AgentToolStatus::Failed,
+        ),
+        (
+            "Windows default WSL fixture",
+            None,
+            "Linux",
+            AgentToolStatus::Completed,
+        ),
+    ] {
+        if (prompt == "Windows pwsh fixture" || prompt.starts_with("/pwsh "))
+            && crate::modules::terminal::profiles::executable_for(
+                crate::contracts::ShellKind::PowerShell7,
+            )
+            .is_none()
+        {
+            continue;
+        }
+        eprintln!("Windows execute chat case: {prompt}");
+        let (base, requests, server) = mock_provider().await;
+        let (_temp, chat, ai, model, _) = fixture(&base).await;
+        let conversation = conversation(&chat, true, &model.id).await;
+        let (send, mut recv) = tokio::sync::mpsc::channel(2);
+        let channel = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+                let event: Value = serde_json::from_str(&raw).unwrap();
+                if event["payload"]["type"] == "questionPanel"
+                    && event["payload"]["batch"].is_object()
+                {
+                    let _ = send.try_send(event["payload"]["batch"].clone());
+                }
+            }
+            Ok(())
+        });
+        let task = chat
+            .start_generation(ai.clone(), None, request(&conversation.id, prompt), channel)
+            .await
+            .unwrap();
+        if let Some(index) = decision {
+            let batch = tokio::select! {
+                next = recv.recv() => match next {
+                    Some(batch) => batch,
+                    None => { let message = chat.message(&task.assistant_message_id).await.unwrap(); panic!("command UI closed for {prompt}; requests: {}; message: {message:?}", requests.lock().len()) },
+                },
+                message = terminal_message(&chat, &task) => panic!("missing command confirmation for {prompt}: {message:?}"),
+            };
+            let title = batch["questions"][0]["question"].as_str().unwrap();
+            let details = batch["commandDetails"].as_str().unwrap();
+            assert!(!title.contains("工作目录") && !title.contains("解释器"));
+            assert!(title.contains("智能体说明") || title.contains("Windows 版本"));
+            assert!(details.contains("工作目录") && details.contains("超时"));
+            if prompt == "Windows repeated fixture" {
+                assert!(title.contains("生成一个测试标识") && details.contains("NewGuid"));
+            }
+            chat.control_agent(ControlAgentRequest {
+                conversation_id: conversation.id.clone(),
+                task_id: task.task_id.clone(),
+                action: AgentAction::AnswerQuestion {
+                    id: batch["id"].as_str().unwrap().to_owned(),
+                    index: 0,
+                    answer: super::super::agent_questions::AgentQuestionAnswer::Choice(index),
+                },
+            })
+            .await
+            .unwrap();
+        }
+        let message = tokio::select! {
+            biased;
+            Some(_) = recv.recv() => panic!("unexpected confirmation panel for {prompt}"),
+            message = terminal_message(&chat, &task) => message,
+        };
+        assert_eq!(
+            message.status,
+            AiChatMessageStatus::Completed,
+            "{message:?}"
+        );
+        if prompt == "Windows repeated fixture" {
+            assert_eq!(message.tool_calls.len(), 2);
+            let receipts: Vec<Value> = message
+                .tool_calls
+                .iter()
+                .map(|call| serde_json::from_str(call.output.as_deref().unwrap()).unwrap())
+                .collect();
+            assert_eq!(receipts[0]["stdout"], receipts[1]["stdout"]);
+            assert_eq!(receipts[1]["reused"], true);
+        } else {
+            assert_eq!(message.tool_calls.len(), 1, "{message:?}");
+        }
+        let call = message.tool_calls.last().unwrap();
+        assert_eq!(call.status, status, "{call:?}");
+        assert!(
+            call.output.as_deref().unwrap().contains(expected),
+            "{call:?}"
+        );
+        if prompt == "Windows CMD fixture" {
+            let receipt: Value = serde_json::from_str(call.output.as_deref().unwrap()).unwrap();
+            assert_eq!(receipt["exitCode"], 7);
+        }
+        if prompt.starts_with("Windows memory ") {
+            let receipt: Value = serde_json::from_str(call.output.as_deref().unwrap()).unwrap();
+            let memory: Value = serde_json::from_str(receipt["stdout"].as_str().unwrap()).unwrap();
+            let total = memory["TotalVisibleMemorySize"].as_u64().unwrap();
+            assert!(total > 0 && memory["FreePhysicalMemory"].as_u64().unwrap() <= total);
+            if prompt == "Windows memory cwd fixture" {
+                assert_eq!(receipt["cwd"], std::env::var("USERPROFILE").unwrap());
+            }
+        }
+        if prompt == "Windows direct CPU fixture" || prompt == "Windows direct ranking fixture" {
+            let receipt: Value = serde_json::from_str(call.output.as_deref().unwrap()).unwrap();
+            assert_eq!(receipt["exitCode"], 0);
+            let data: Value = serde_json::from_str(receipt["stdout"].as_str().unwrap()).unwrap();
+            let rows = data
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(std::slice::from_ref(&data));
+            assert!(!rows.is_empty());
+            if prompt == "Windows direct CPU fixture" {
+                assert!(rows.iter().all(|row| {
+                    row["LoadPercentage"].as_u64().is_some_and(|n| n <= 100)
+                        && row["NumberOfLogicalProcessors"]
+                            .as_u64()
+                            .is_some_and(|n| n > 0)
+                }));
+            } else {
+                assert!(rows.len() <= 10);
+                assert!(
+                    rows.iter()
+                        .all(|row| row["IDProcess"].as_u64().is_some_and(|id| id > 0)
+                            && row["PercentProcessorTime"].is_number())
+                );
+            }
+        }
+        let captured = requests.lock();
+        let body = captured.last().unwrap();
+        let tools: Vec<_> = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["function"]["name"] == "execute")
+            .collect();
+        assert_eq!(tools.len(), 1);
+        assert!(
+            tools[0]["function"]["parameters"]["properties"]
+                .get("runtime")
+                .is_some()
+        );
+        assert!(body["messages"].as_array().unwrap().iter().any(|m| {
+            m["role"] == "tool"
+                && m["content"]
+                    .to_string()
+                    .contains(if prompt == "Windows repeated fixture" {
+                        "沿用此前"
+                    } else {
+                        expected
+                    })
+        }));
+        drop(captured);
+        server.abort();
+        let _ = server.await;
+    }
+}

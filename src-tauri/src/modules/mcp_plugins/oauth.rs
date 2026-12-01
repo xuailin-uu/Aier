@@ -51,6 +51,7 @@ pub(crate) async fn authorize(
         .get_authorization_url()
         .await
         .map_err(|_| oauth_error("start_failed", "无法发起 MCP 登录授权"))?;
+    validate_download_url(&authorization_url)?;
     open_browser(&authorization_url)?;
 
     let callback = tokio::select! {

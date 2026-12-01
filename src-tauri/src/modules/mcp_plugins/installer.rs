@@ -171,6 +171,72 @@ impl McpArtifactInstaller {
         cfg!(windows) && locate_docker(cancellation).await.is_ok()
     }
 
+    // This npm package fetches and verifies its native Windows binary on first use.
+    // Its bootstrap writes progress to stdout, which cannot share an MCP transport.
+    pub async fn prepare_codebase_binary(
+        &self,
+        plugin_id: &str,
+        artifact_path: &str,
+        spec: &StoredInstallSpec,
+        cancellation: &CancellationToken,
+    ) -> AppResult<()> {
+        let StoredLaunchSpec::Stdio { command, args, .. } = &spec.launch else {
+            return Ok(());
+        };
+        let artifact = Path::new(artifact_path);
+        let package = artifact.join("node_modules").join("codebase-memory-mcp");
+        let entry = package.join("bin.js");
+        if !args
+            .first()
+            .is_some_and(|arg| Path::new(&arg.value) == entry)
+        {
+            return Ok(());
+        }
+        self.validated_artifact_path(plugin_id, artifact_path)?;
+        if !validate_artifact_directory(self.root.as_ref(), artifact).await? {
+            return Err(installer_error(
+                "package_invalid",
+                "codebase 插件目录不存在",
+            ));
+        }
+        for relative in [
+            "node_modules",
+            "node_modules/codebase-memory-mcp",
+            "node_modules/codebase-memory-mcp/bin",
+        ] {
+            match tokio::fs::symlink_metadata(artifact.join(relative)).await {
+                Ok(metadata) if metadata.is_dir() && !metadata_is_reparse_point(&metadata) => {}
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && relative.ends_with("/bin") => {}
+                _ => {
+                    return Err(installer_error(
+                        "package_invalid",
+                        "codebase 原生安装目录无效",
+                    ));
+                }
+            }
+        }
+        let binary = package.join("bin/codebase-memory-mcp.exe");
+        match tokio::fs::symlink_metadata(&binary).await {
+            Ok(metadata) if metadata.is_file() && !metadata_is_reparse_point(&metadata) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(installer_error("package_invalid", "codebase 原生入口无效")),
+        }
+        let entry = resolve_npm_entry(&package, Some("bin.js")).await?;
+        run_lifecycle_command(
+            Path::new(command),
+            &[entry.to_string_lossy().into_owned(), "--version".into()],
+            Some(artifact),
+            cancellation,
+            INSTALL_TIMEOUT,
+            "native_bootstrap_failed",
+            "无法下载或校验 codebase 的 Windows 可执行文件",
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn remove_artifact(&self, plugin_id: &str, artifact_path: &str) -> AppResult<()> {
         let artifact = self.validated_artifact_path(plugin_id, artifact_path)?;
         if !validate_artifact_directory(self.root.as_ref(), &artifact).await? {
@@ -1514,6 +1580,14 @@ async fn run_lifecycle_command(
             process.env(name, value);
         }
     }
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let system = PathBuf::from(root).join("System32");
+        if let Ok(path) =
+            std::env::join_paths([system.clone(), system.join("WindowsPowerShell/v1.0")])
+        {
+            process.env("PATH", path);
+        }
+    }
     if let Some(directory) = current_directory {
         process.current_dir(directory);
     }
@@ -1782,7 +1856,7 @@ mod tests {
         let resolver = McpInstallResolver::new().expect("resolver");
         for identifier in ["antvis-mcp-server-chart", "mendableai-firecrawl-mcp-server"] {
             let plan = resolver
-                .resolve(identifier, &cancellation)
+                .resolve_lobehub(identifier, &cancellation)
                 .await
                 .expect("automatic install plan");
             println!("{}: resolved {:?}", identifier, plan.public.source);

@@ -144,6 +144,11 @@ impl AppState {
             app_data,
             blocking_slots.clone(),
         )?);
+        let mcp_market = crate::modules::mcp_market::McpMarketService::new(
+            tasks.clone(),
+            blocking_slots.clone(),
+            app_data,
+        )?;
         let mcp_plugins = crate::modules::mcp_plugins::McpPluginService::new(
             McpPluginRepository::from_persistence(&persistence, blocking_slots.clone()),
             tasks.clone(),
@@ -155,7 +160,8 @@ impl AppState {
             tasks.clone(),
             blocking_slots.clone(),
             Some(mcp_plugins.clone()),
-        );
+        )
+        .with_mcp_catalog(mcp_market.clone());
         let ai_transient_chat = AiTransientChatService::new(tasks.clone(), blocking_slots.clone());
         let knowledge = KnowledgeService::new(
             KnowledgeRepository::from_persistence(&persistence),
@@ -210,11 +216,7 @@ impl AppState {
                 blocking_slots.clone(),
                 tasks.clone(),
             ),
-            mcp_market: crate::modules::mcp_market::McpMarketService::new(
-                tasks.clone(),
-                blocking_slots.clone(),
-                app_data,
-            )?,
+            mcp_market,
             mcp_plugins,
             persistence,
             managed_databases,

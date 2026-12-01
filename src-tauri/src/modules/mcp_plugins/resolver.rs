@@ -10,13 +10,14 @@ use std::{
 use chrono::{Duration as ChronoDuration, Utc};
 use reqwest::{Url, redirect::Policy};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use super::domain::{
     MAX_CONFIG_FIELDS, MAX_FIELD_VALUE_BYTES, MAX_STORED_ARGUMENTS, MAX_STORED_ENVIRONMENT,
     ManualMcpInstallConfig, ManualMcpInstallRequest, McpConfigField, McpConfigFieldKind,
-    McpInstallKind, McpInstallOption, McpInstallPlan, McpPluginPathKind, McpPluginSource,
-    McpTransportKind, StoredArgument, StoredHeader,
+    McpInstallKind, McpInstallOption, McpInstallPlan, McpInstallTarget, McpPluginPathKind,
+    McpPluginSource, McpTransportKind, StoredArgument, StoredHeader,
 };
 use crate::error::{AppErrorDto, AppResult};
 
@@ -128,6 +129,48 @@ impl reqwest::dns::Resolve for PublicOnlyDnsResolver {
     }
 }
 
+impl McpInstallTarget {
+    pub(super) fn storage_identifier(&self) -> AppResult<String> {
+        // A leading hyphen is reserved by the existing market identifier validator.
+        let (namespace, identity) = match self {
+            Self::Market {
+                market_identifier, ..
+            } => {
+                validate_market_identifier(market_identifier)?;
+                return Ok(market_identifier.clone());
+            }
+            Self::Registry { registry_name } => {
+                if registry_name.len() > 256
+                    || !registry_name.contains('/')
+                    || !registry_name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+                {
+                    return Err(super::domain::invalid_request("请指定完整注册表名称"));
+                }
+                ("registry", registry_name.clone())
+            }
+            Self::Manifest { manifest_url } => {
+                if manifest_url.len() > 4096 || manifest_url.contains('?') {
+                    return Err(super::domain::invalid_request(
+                        "清单需要不含凭据的公开 HTTPS 地址",
+                    ));
+                }
+                validate_download_url(manifest_url)?;
+                ("manifest", manifest_url.clone())
+            }
+            Self::Direct { direct } => match &direct.config {
+                ManualMcpInstallConfig::Npm { package, .. } => ("direct", format!("npm:{package}")),
+                ManualMcpInstallConfig::Remote { url, .. } => ("direct", format!("remote:{url}")),
+            },
+        };
+        Ok(format!(
+            "-{namespace}-{:x}",
+            Sha256::digest(identity.as_bytes())
+        ))
+    }
+}
+
 impl McpInstallResolver {
     pub fn new() -> AppResult<Self> {
         let client = reqwest::Client::builder()
@@ -145,7 +188,33 @@ impl McpInstallResolver {
         Ok(Self { client })
     }
 
-    pub async fn resolve(
+    pub(super) async fn resolve_target(
+        &self,
+        key: &str,
+        target: McpInstallTarget,
+        cancellation: &CancellationToken,
+    ) -> AppResult<ResolvedInstallPlan> {
+        match target {
+            McpInstallTarget::Market {
+                manual: Some(manual),
+                ..
+            }
+            | McpInstallTarget::Direct { direct: manual } => resolve_manual_install(key, manual),
+            McpInstallTarget::Market { manual: None, .. } => {
+                self.resolve_lobehub(key, cancellation).await
+            }
+            McpInstallTarget::Manifest { manifest_url } => {
+                self.resolve_manifest(key, &manifest_url, cancellation)
+                    .await
+            }
+            McpInstallTarget::Registry { registry_name } => {
+                self.resolve_registry(key, &registry_name, cancellation)
+                    .await
+            }
+        }
+    }
+
+    pub async fn resolve_lobehub(
         &self,
         market_identifier: &str,
         cancellation: &CancellationToken,
@@ -204,7 +273,7 @@ impl McpInstallResolver {
 
     async fn find_official_server(
         &self,
-        canonical_name: Option<&'static str>,
+        canonical_name: Option<&str>,
         repository_url: Option<&str>,
         cancellation: &CancellationToken,
     ) -> AppResult<Option<Value>> {
@@ -268,6 +337,73 @@ impl McpInstallResolver {
         Ok(first)
     }
 
+    pub(super) async fn search_registry(
+        &self,
+        query: &str,
+        cancellation: &CancellationToken,
+    ) -> AppResult<Vec<Value>> {
+        let url = Url::parse(REGISTRY_URL)
+            .map_err(|_| resolver_error("registry_unavailable", "注册表地址无效"))?;
+        let response = self
+            .get_bounded_json(
+                url,
+                &[("search", query), ("version", "latest"), ("limit", "12")],
+                cancellation,
+            )
+            .await?;
+        let entries = response["servers"]
+            .as_array()
+            .ok_or_else(|| resolver_error("registry_invalid", "注册表返回格式无效"))?;
+        Ok(entries.iter().take(12).filter_map(|entry| {
+            if entry.pointer("/_meta/io.modelcontextprotocol.registry~1official/status")?.as_str()? != "active" { return None; }
+            let server = &entry["server"];
+            Some(serde_json::json!({
+                "registryName": required_text(server, "name", 512).ok()?,
+                "version": required_text(server, "version", 128).ok()?,
+                "description": server["description"].as_str().unwrap_or_default().chars().take(256).collect::<String>()
+            }))
+        }).collect())
+    }
+
+    pub(super) async fn resolve_registry(
+        &self,
+        key: &str,
+        name: &str,
+        cancellation: &CancellationToken,
+    ) -> AppResult<ResolvedInstallPlan> {
+        let mut url = Url::parse(REGISTRY_URL)
+            .map_err(|_| resolver_error("registry_unavailable", "注册表地址无效"))?;
+        url.path_segments_mut()
+            .map_err(|_| resolver_error("registry_unavailable", "注册表地址无效"))?
+            .extend([name, "versions", "latest"]);
+        let mut entry = self.get_bounded_json(url, &[], cancellation).await?;
+        if entry
+            .pointer("/_meta/io.modelcontextprotocol.registry~1official/status")
+            .and_then(Value::as_str)
+            != Some("active")
+            || entry.pointer("/server/name").and_then(Value::as_str) != Some(name)
+        {
+            return Err(resolver_error(
+                "registry_invalid",
+                "注册表条目与请求的服务不匹配或已停用",
+            ));
+        }
+        parse_official(key, &Value::Null, entry["server"].take())
+    }
+
+    pub(super) async fn resolve_manifest(
+        &self,
+        key: &str,
+        url: &str,
+        cancellation: &CancellationToken,
+    ) -> AppResult<ResolvedInstallPlan> {
+        validate_download_url(url)?;
+        let url =
+            Url::parse(url).map_err(|_| resolver_error("remote_url_invalid", "清单地址无效"))?;
+        let server = self.get_bounded_json(url, &[], cancellation).await?;
+        parse_server_manifest(key, &Value::Null, server, McpPluginSource::Direct)
+    }
+
     async fn get_bounded_json(
         &self,
         url: Url,
@@ -287,6 +423,9 @@ impl McpInstallResolver {
                 resolver_error("network_failed", "无法读取 MCP 安装清单").retryable()
             })?,
         };
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(resolver_error("not_found", "未找到指定的 MCP 安装清单"));
+        }
         if response.status().is_redirection() || !response.status().is_success() {
             return Err(resolver_error("network_failed", "无法读取 MCP 安装清单"));
         }
@@ -325,7 +464,20 @@ pub(crate) fn resolve_manual_install(
     market_identifier: &str,
     request: ManualMcpInstallRequest,
 ) -> AppResult<ResolvedInstallPlan> {
-    validate_market_identifier(market_identifier)?;
+    let direct = market_identifier.starts_with("-direct-");
+    if !direct {
+        validate_market_identifier(market_identifier)?;
+    }
+    let identity = match &request.config {
+        ManualMcpInstallConfig::Npm { package, .. } => format!("npm/{package}"),
+        ManualMcpInstallConfig::Remote { url, .. } => format!(
+            "https/{}",
+            Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_default()
+        ),
+    };
     let name = request.display_name.trim();
     if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
         return Err(resolver_error("invalid_request", "请填写有效的插件名称"));
@@ -342,20 +494,7 @@ pub(crate) fn resolve_manual_install(
             validate_npm_package(&package)?;
             validate_exact_version(&version)?;
             let entry = validate_manual_npm_entry(entry)?;
-            // npm also accepts tags such as beta1; manual installation must pin
-            // a concrete semver, not a mutable tag or a repository revision.
-            let release = version.split(['-', '+']).next().unwrap_or_default();
-            let parts = release.split('.').collect::<Vec<_>>();
-            if parts.len() != 3
-                || parts
-                    .iter()
-                    .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
-            {
-                return Err(resolver_error(
-                    "version_unpinned",
-                    "请填写完整 npm 版本号，例如 1.2.3",
-                ));
-            }
+            validate_npm_version(&version)?;
             if args.len() >= MAX_STORED_ARGUMENTS
                 || environment_names.len() > MAX_STORED_ENVIRONMENT
             {
@@ -487,11 +626,19 @@ pub(crate) fn resolve_manual_install(
     finish_plan(
         PlanMetadata {
             market_identifier: market_identifier.into(),
-            canonical_name: format!("manual/{market_identifier}"),
+            canonical_name: if direct {
+                identity
+            } else {
+                format!("manual/{market_identifier}")
+            },
             name: name.into(),
-            description: "根据仓库文档手动配置的市场服务".into(),
+            description: "按指定参数配置的 MCP 服务".into(),
             icon: None,
-            source: McpPluginSource::LobeHub,
+            source: if direct {
+                McpPluginSource::Direct
+            } else {
+                McpPluginSource::LobeHub
+            },
             repository_url: None,
         },
         BTreeMap::from([(option.public.id.clone(), option)]),
@@ -648,14 +795,37 @@ fn curated_fallback_plan(
 fn parse_official(
     market_identifier: &str,
     lobe: &Value,
+    server: Value,
+) -> AppResult<ResolvedInstallPlan> {
+    parse_server_manifest(
+        market_identifier,
+        lobe,
+        server,
+        McpPluginSource::OfficialRegistry,
+    )
+}
+
+fn parse_server_manifest(
+    market_identifier: &str,
+    lobe: &Value,
     mut server: Value,
+    source: McpPluginSource,
 ) -> AppResult<ResolvedInstallPlan> {
     let canonical_name = required_text(&server, "name", 512)?;
-    let source = if apply_curated_corrections(&canonical_name, &mut server) {
+    let official = source == McpPluginSource::OfficialRegistry;
+    let source = if official && apply_curated_corrections(&canonical_name, &mut server) {
         McpPluginSource::Curated
     } else {
-        McpPluginSource::OfficialRegistry
+        source
     };
+    if ["packages", "remotes"]
+        .iter()
+        .map(|key| server[key].as_array().map_or(0, Vec::len))
+        .sum::<usize>()
+        > 64
+    {
+        return Err(resolver_error("field_limit", "清单安装选项超过上限"));
+    }
     let version = required_text(&server, "version", 128)?;
     validate_exact_version(&version)?;
     let repository_url = server
@@ -698,7 +868,8 @@ fn parse_official(
                 .map(str::to_owned)
         });
 
-    let oauth_supported = curated_oauth_supported(&canonical_name, repository_url.as_deref());
+    let oauth_supported =
+        official && curated_oauth_supported(&canonical_name, repository_url.as_deref());
     let mut options = BTreeMap::new();
     for (index, remote) in server
         .get("remotes")
@@ -718,6 +889,12 @@ fn parse_official(
         .flatten()
         .enumerate()
     {
+        // The publisher ships native per-platform MCPBs. Our MCPB launcher supports Node bundles.
+        if canonical_name == "io.github.DeusData/codebase-memory-mcp"
+            && package["registryType"] == "mcpb"
+        {
+            continue;
+        }
         if let Some(option) = parse_official_package(index, package, &version)? {
             options.insert(option.public.id.clone(), option);
         }
@@ -806,6 +983,7 @@ fn parse_official_package(
             }
             let identifier = required_text(package, "identifier", 512)?;
             validate_npm_package(&identifier)?;
+            validate_npm_version(&version)?;
             (
                 McpInstallKind::Npm,
                 "本地 npm".to_owned(),
@@ -1840,7 +2018,7 @@ fn required_text(value: &Value, key: &str, max: usize) -> AppResult<String> {
         .ok_or_else(|| resolver_error("manifest_invalid", "MCP 安装清单缺少必要字段"))
 }
 
-fn validate_market_identifier(value: &str) -> AppResult<()> {
+pub(super) fn validate_market_identifier(value: &str) -> AppResult<()> {
     if value.is_empty()
         || value.len() > 256
         || value.starts_with('-')
@@ -1866,6 +2044,24 @@ fn validate_exact_version(value: &str) -> AppResult<()> {
             .all(|character| character.is_ascii_alphanumeric() || ".-_+".contains(character))
     {
         return Err(resolver_error("version_unpinned", "MCP 安装版本未精确固定"));
+    }
+    Ok(())
+}
+
+fn validate_npm_version(version: &str) -> AppResult<()> {
+    // npm also accepts tags such as beta1; manual installation must pin
+    // a concrete semver, not a mutable tag or a repository revision.
+    let release = version.split(['-', '+']).next().unwrap_or_default();
+    let parts = release.split('.').collect::<Vec<_>>();
+    if parts.len() != 3
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(resolver_error(
+            "version_unpinned",
+            "请填写完整 npm 版本号，例如 1.2.3",
+        ));
     }
     Ok(())
 }
@@ -1976,7 +2172,8 @@ fn blocked_host_literal(host: &str) -> bool {
     if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
         return true;
     }
-    host.parse::<std::net::IpAddr>()
+    host.trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
         .is_ok_and(is_private_or_reserved)
 }
 
@@ -2050,7 +2247,13 @@ fn validate_docker_digest(value: &str) -> AppResult<()> {
             "Docker 镜像必须固定到 SHA-256 digest",
         ));
     };
-    if image.is_empty()
+    if !image
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        || !image
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./:".contains(&b))
         || digest.len() != 64
         || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
@@ -2792,7 +2995,7 @@ mod tests {
     async fn live_context7_install_plan_uses_the_production_http_client() {
         let resolver = McpInstallResolver::new().expect("production resolver client");
         let plan = resolver
-            .resolve("upstash-context7", &CancellationToken::new())
+            .resolve_lobehub("upstash-context7", &CancellationToken::new())
             .await
             .expect("live install plan");
 

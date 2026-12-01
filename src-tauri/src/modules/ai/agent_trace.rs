@@ -805,6 +805,7 @@ mod tests {
             trace.tool_content(
                 step,
                 &AgentToolCall {
+                    change_summary: None,
                     output_ref: None,
                     id: id.into(),
                     name: "project_edit".into(),

@@ -1,0 +1,154 @@
+{
+  "platform": "Windows x64",
+  "node": "24.18.0",
+  "pnpm": "11.14.0",
+  "encoding": "cl100k_base (serialized request and simulated response JSON)",
+  "samples": [
+    {
+      "fixture": 1,
+      "rows": [
+        {
+          "mode": "direct",
+          "investigationParentCalls": 4,
+          "investigationChildCalls": 0,
+          "investigationParentInputTokens": 17369,
+          "investigationTotalTokens": 17491,
+          "investigationParentNoiseLines": 288,
+          "parentPeakRequestTokens": 4940,
+          "investigationChildInputTokens": 0,
+          "bothTurnsInputTokens": 27643,
+          "bothTurnsOutputTokens": 424,
+          "bothTurnsTotalTokens": 28067,
+          "bothTurnsModelCalls": 7,
+          "summaryCalls": 1,
+          "recoveredFields": 5,
+          "evidenceReads": 1,
+          "investigationMs": 692,
+          "recallMs": 789,
+          "bothTurnsMs": 1481
+        },
+        {
+          "mode": "delegated",
+          "investigationParentCalls": 2,
+          "investigationChildCalls": 4,
+          "investigationParentInputTokens": 7404,
+          "investigationTotalTokens": 16502,
+          "investigationParentNoiseLines": 0,
+          "parentPeakRequestTokens": 3785,
+          "investigationChildInputTokens": 8817,
+          "bothTurnsInputTokens": 26625,
+          "bothTurnsOutputTokens": 661,
+          "bothTurnsTotalTokens": 27286,
+          "bothTurnsModelCalls": 9,
+          "summaryCalls": 1,
+          "recoveredFields": 5,
+          "evidenceReads": 1,
+          "investigationMs": 692,
+          "recallMs": 698,
+          "bothTurnsMs": 1390
+        }
+      ]
+    },
+    {
+      "fixture": 2,
+      "rows": [
+        {
+          "mode": "delegated",
+          "investigationParentCalls": 2,
+          "investigationChildCalls": 4,
+          "investigationParentInputTokens": 7403,
+          "investigationTotalTokens": 16858,
+          "investigationParentNoiseLines": 0,
+          "parentPeakRequestTokens": 3784,
+          "investigationChildInputTokens": 9176,
+          "bothTurnsInputTokens": 26978,
+          "bothTurnsOutputTokens": 656,
+          "bothTurnsTotalTokens": 27634,
+          "bothTurnsModelCalls": 9,
+          "summaryCalls": 1,
+          "recoveredFields": 5,
+          "evidenceReads": 1,
+          "investigationMs": 692,
+          "recallMs": 729,
+          "bothTurnsMs": 1420
+        },
+        {
+          "mode": "direct",
+          "investigationParentCalls": 4,
+          "investigationChildCalls": 0,
+          "investigationParentInputTokens": 17729,
+          "investigationTotalTokens": 17851,
+          "investigationParentNoiseLines": 333,
+          "parentPeakRequestTokens": 5084,
+          "investigationChildInputTokens": 0,
+          "bothTurnsInputTokens": 28003,
+          "bothTurnsOutputTokens": 424,
+          "bothTurnsTotalTokens": 28427,
+          "bothTurnsModelCalls": 7,
+          "summaryCalls": 1,
+          "recoveredFields": 5,
+          "evidenceReads": 1,
+          "investigationMs": 849,
+          "recallMs": 790,
+          "bothTurnsMs": 1639
+        }
+      ]
+    },
+    {
+      "fixture": 3,
+      "rows": [
+        {
+          "mode": "direct",
+          "investigationParentCalls": 4,
+          "investigationChildCalls": 0,
+          "investigationParentInputTokens": 18089,
+          "investigationTotalTokens": 18211,
+          "investigationParentNoiseLines": 378,
+          "parentPeakRequestTokens": 5228,
+          "investigationChildInputTokens": 0,
+          "bothTurnsInputTokens": 28363,
+          "bothTurnsOutputTokens": 424,
+          "bothTurnsTotalTokens": 28787,
+          "bothTurnsModelCalls": 7,
+          "summaryCalls": 1,
+          "recoveredFields": 5,
+          "evidenceReads": 1,
+          "investigationMs": 671,
+          "recallMs": 754,
+          "bothTurnsMs": 1425
+        },
+        {
+          "mode": "delegated",
+          "investigationParentCalls": 2,
+          "investigationChildCalls": 4,
+          "investigationParentInputTokens": 7404,
+          "investigationTotalTokens": 17222,
+          "investigationParentNoiseLines": 0,
+          "parentPeakRequestTokens": 3785,
+          "investigationChildInputTokens": 9537,
+          "bothTurnsInputTokens": 27345,
+          "bothTurnsOutputTokens": 661,
+          "bothTurnsTotalTokens": 28006,
+          "bothTurnsModelCalls": 9,
+          "summaryCalls": 1,
+          "recoveredFields": 5,
+          "evidenceReads": 1,
+          "investigationMs": 795,
+          "recallMs": 675,
+          "bothTurnsMs": 1470
+        }
+      ]
+    }
+  ],
+  "sha256": {
+    "agent-runtime/src/agent.ts": "63f51e66e7588815f972ddd23b6ca03376209b009048502142772eef5d7977a5",
+    "agent-runtime/src/context-reader.ts": "be27df42ae2b0c068629d23c127184caadb2461e3c587e5f1a71cbd27d9175ce",
+    "agent-runtime/src/context.ts": "5cce8e77a4c2297a92aa81c0e663efa0788405c9f18fe9e76a66b17ecd30b948",
+    "agent-runtime/test/context-delegation.smoke.mjs": "82ce3056db41ba5b3df502a7a2b83103944e68c8e583555e6c7454f60bbbfc42",
+    "agent-runtime/test/context-reader.smoke.mjs": "8ca18e08d63d11517c85368b974b30cac0b9a7b76f7f928e238d8c0768a74012",
+    "src-tauri/src/modules/ai/agent.rs": "7b7b3cc2aa2d4ffb1ba4d6b7e605b1bdcc323c59dcd88e8852977993ccb89c27",
+    "src-tauri/src/modules/ai/chat.rs": "c869963c41c7c98364c89e2094a24645927adcf7df1f2be94055d8c72a8cd6da",
+    "src-tauri/src/modules/ai/agent_delegation_tests.rs": "8bf44767e9b2ce90b7d37062f04a4d73e974fd5e28bfa22effef907b8da8850e",
+    "src-tauri/src/modules/ai/agent_context_tests.rs": "260dad41c9b8e082c26612de0f872d8424698de8e67d75aaf325cae558348876"
+  }
+}

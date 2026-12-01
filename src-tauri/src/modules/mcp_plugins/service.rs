@@ -1,6 +1,7 @@
 pub(crate) mod agent;
 #[cfg(test)]
 mod agent_tests;
+pub(crate) mod management;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -18,7 +19,7 @@ use super::{
     domain::*,
     installer::McpArtifactInstaller,
     oauth,
-    resolver::{McpInstallResolver, ResolvedInstallPlan, resolve_manual_install},
+    resolver::{McpInstallResolver, ResolvedInstallPlan},
     runtime::{McpRuntime, render_url_template},
 };
 use crate::{
@@ -32,7 +33,7 @@ use crate::{
 const MAX_INSTALL_PLANS: usize = 16;
 const INSTALL_PLAN_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_LIFECYCLE_OPERATIONS: usize = 2;
-// Agent connections live for a turn; management operations have a separate budget.
+// Agent connections live while the chat tab is open; management operations have a separate budget.
 // A registered service needs at least one of the Agent's 31 MCP tool slots.
 const MAX_AGENT_CONNECTIONS: usize = super::runtime::agent::MAX_AGENT_MCP_TOOLS;
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -62,6 +63,7 @@ struct Inner {
     plugin_operations: Mutex<HashMap<String, ActivePluginOperation>>,
     slots: Arc<Semaphore>,
     agent_slots: Arc<Semaphore>,
+    chat_page: Mutex<agent::ChatPage>,
     tasks: TaskRegistry,
     stopped: CancellationToken,
     #[cfg(feature = "desktop")]
@@ -69,6 +71,7 @@ struct Inner {
 }
 
 struct CachedPlan {
+    agent_task: Option<String>,
     expires: Instant,
     plan: ResolvedInstallPlan,
 }
@@ -108,6 +111,7 @@ impl McpPluginService {
             operations: Mutex::new(HashMap::new()),
             plugin_operations: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(MAX_LIFECYCLE_OPERATIONS)),
+            chat_page: Mutex::default(),
             agent_slots: Arc::new(Semaphore::new(MAX_AGENT_CONNECTIONS)),
             tasks,
             stopped: CancellationToken::new(),
@@ -125,18 +129,18 @@ impl McpPluginService {
         &self,
         request: PrepareMcpPluginInstallRequest,
     ) -> AppResult<McpInstallPlan> {
+        self.prepare_target(request, None).await
+    }
+
+    async fn prepare_target(
+        &self,
+        request: PrepareMcpPluginInstallRequest,
+        agent_task: Option<String>,
+    ) -> AppResult<McpInstallPlan> {
         validate_owner(&request.owner_id)?;
         let service = self.clone();
         let owner = request.owner_id;
-        let market_identifier = request.market_identifier;
-        if market_identifier.is_empty()
-            || market_identifier.len() > 256
-            || !market_identifier.chars().all(|character| {
-                character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
-            })
-        {
-            return Err(invalid_request("市场服务标识无效").with_field("marketIdentifier"));
-        }
+        let market_identifier = request.target.storage_identifier()?;
         self.run_operation(
             &owner,
             None,
@@ -151,16 +155,22 @@ impl McpPluginService {
                 {
                     return Ok(existing_plan(&existing));
                 }
-                let mut plan = match request.manual {
-                    Some(manual) => resolve_manual_install(&market_identifier, manual)?,
-                    None => {
-                        service
-                            .0
-                            .resolver
-                            .resolve(&market_identifier, &cancellation)
-                            .await?
-                    }
-                };
+                let mut plan = service
+                    .0
+                    .resolver
+                    .resolve_target(&market_identifier, request.target, &cancellation)
+                    .await?;
+                if matches!(
+                    plan.public.source,
+                    McpPluginSource::OfficialRegistry | McpPluginSource::Curated
+                ) && let Some(existing) = service
+                    .0
+                    .repository
+                    .find_registry_service(&plan.public.canonical_name)
+                    .await?
+                {
+                    return Ok(existing_plan(&existing));
+                }
                 if plan
                     .public
                     .options
@@ -196,6 +206,7 @@ impl McpPluginService {
                 plans.insert(
                     public.plan_id.clone(),
                     CachedPlan {
+                        agent_task,
                         expires: now + INSTALL_PLAN_TTL,
                         plan,
                     },
@@ -207,6 +218,15 @@ impl McpPluginService {
     }
 
     pub async fn install(&self, request: InstallMcpPluginRequest) -> AppResult<McpPluginDetail> {
+        self.install_with_outcome(request)
+            .await
+            .map(|(plugin, _)| plugin)
+    }
+
+    async fn install_with_outcome(
+        &self,
+        request: InstallMcpPluginRequest,
+    ) -> AppResult<(McpPluginDetail, bool)> {
         validate_owner(&request.owner_id)?;
         validate_plugin_id(&request.plan_id)?;
         validate_plugin_id(&request.option_id)
@@ -231,7 +251,11 @@ impl McpPluginService {
             .find_by_market_identifier(&plan.public.market_identifier)
             .await?
         {
-            return record_detail(existing);
+            self.0
+                .plans
+                .lock()
+                .retain(|_, p| p.plan.public.market_identifier != plan.public.market_identifier);
+            return Ok((record_detail(existing)?, false));
         }
         let option = plan
             .options
@@ -245,12 +269,30 @@ impl McpPluginService {
         self.validate_path_values(&request.owner_id, &option.public.fields, &config, None)?;
         let service = self.clone();
         let owner = request.owner_id;
-        self.run_operation(
+        let from_registry = matches!(
+            plan.public.source,
+            McpPluginSource::OfficialRegistry | McpPluginSource::Curated
+        );
+        let install_key = if from_registry {
+            format!("install.registry:{}", plan.public.canonical_name)
+        } else {
+            format!("install.source:{}", plan.public.market_identifier)
+        };
+        self.run_registered_operation(
             &owner,
-            None,
+            Some(install_key),
             "mcp_plugin.install",
             INSTALL_TIMEOUT,
             move |cancellation| async move {
+                let existing = if from_registry {
+                    service.0.repository.find_registry_service(&plan.public.canonical_name).await?
+                } else {
+                    service.0.repository.find_by_market_identifier(&plan.public.market_identifier).await?
+                };
+                if let Some(existing) = existing {
+                    service.0.plans.lock().retain(|_, p| p.plan.public.market_identifier != plan.public.market_identifier);
+                    return Ok((record_detail(existing)?, false));
+                }
                 if service.0.repository.count().await? >= MAX_INSTALLED_PLUGINS {
                     return Err(AppErrorDto::new(
                         "mcp_plugin.install_limit",
@@ -323,8 +365,8 @@ impl McpPluginService {
                 } else {
                     saved
                 };
-                service.0.plans.lock().remove(&plan.public.plan_id);
-                record_detail(saved)
+                service.0.plans.lock().retain(|_, p| p.plan.public.market_identifier != plan.public.market_identifier);
+                Ok((record_detail(saved)?, true))
             },
         )
         .await
@@ -352,30 +394,49 @@ impl McpPluginService {
     }
 
     pub async fn update(&self, request: UpdateMcpPluginRequest) -> AppResult<McpPluginDetail> {
+        self.update_configuration(request, false).await
+    }
+
+    async fn update_configuration(
+        &self,
+        request: UpdateMcpPluginRequest,
+        patch: bool,
+    ) -> AppResult<McpPluginDetail> {
         validate_owner(&request.owner_id)?;
         validate_plugin_id(&request.plugin_id)?;
-        let record = self.0.repository.get(&request.plugin_id).await?;
-        let (config, secrets) = validate_values(
-            &record.install_spec.fields,
-            &request.values,
-            Some(&record.secrets),
-        )?;
-        self.validate_path_values(
-            &request.owner_id,
-            &record.install_spec.fields,
-            &config,
-            Some(&record.config),
-        )?;
         let service = self.clone();
         let plugin_id = request.plugin_id;
         let owner = request.owner_id;
+        let grant_owner = owner.clone();
         self.run_operation(
             &owner,
             Some(plugin_id.clone()),
             "mcp_plugin.update",
-            TEST_TIMEOUT,
+            self.test_operation_timeout(&plugin_id).await?,
             move |cancellation| async move {
-                let mut candidate = record;
+                let mut candidate = service.0.repository.get(&plugin_id).await?;
+                let values = if patch {
+                    management::validate_plain_fields(
+                        &candidate.install_spec.fields,
+                        &request.values,
+                    )?;
+                    let mut merged = candidate.config.clone();
+                    merged.extend(request.values);
+                    merged
+                } else {
+                    request.values
+                };
+                let (config, secrets) = validate_values(
+                    &candidate.install_spec.fields,
+                    &values,
+                    Some(&candidate.secrets),
+                )?;
+                service.validate_path_values(
+                    &grant_owner,
+                    &candidate.install_spec.fields,
+                    &config,
+                    Some(&candidate.config),
+                )?;
                 candidate.config = config;
                 candidate.secrets = secrets;
                 let result = service.test_record(&candidate, &cancellation).await;
@@ -435,14 +496,14 @@ impl McpPluginService {
             &owner,
             Some(plugin_id.clone()),
             "mcp_plugin.enable",
-            TEST_TIMEOUT,
+            self.test_operation_timeout(&plugin_id).await?,
             move |cancellation| async move {
                 let record = service.0.repository.get(&plugin_id).await?;
                 let result = service.test_record(&record, &cancellation).await;
                 if cancellation.is_cancelled() || is_cancelled_result(&result) {
                     return Err(operation_cancelled());
                 }
-                let saved = service
+                service
                     .0
                     .repository
                     .save_test_result(&plugin_id, &result)
@@ -450,12 +511,11 @@ impl McpPluginService {
                 if cancellation.is_cancelled() {
                     return Err(operation_cancelled());
                 }
-                let saved = if result.status == McpPluginTestStatus::Healthy {
-                    service.0.repository.set_enabled(&plugin_id, true).await?
-                } else {
-                    service.0.repository.set_enabled(&plugin_id, false).await?;
-                    saved
-                };
+                let saved = service
+                    .0
+                    .repository
+                    .set_enabled(&plugin_id, result.status == McpPluginTestStatus::Healthy)
+                    .await?;
                 record_detail(saved)
             },
         )
@@ -471,11 +531,12 @@ impl McpPluginService {
         let service = self.clone();
         let plugin_id = request.plugin_id;
         let owner = request.owner_id;
+        let timeout = self.test_operation_timeout(&plugin_id).await?;
         self.run_operation(
             &owner,
             Some(plugin_id.clone()),
             "mcp_plugin.test",
-            TEST_TIMEOUT,
+            timeout,
             move |cancellation| async move {
                 let record = service.0.repository.get(&plugin_id).await?;
                 let result = service.test_record(&record, &cancellation).await;
@@ -500,7 +561,9 @@ impl McpPluginService {
         validate_owner(&request.owner_id)?;
         validate_plugin_id(&request.plugin_id)?;
         let record = self.0.repository.get(&request.plugin_id).await?;
-        if !record.install_spec.oauth_supported {
+        if !record.install_spec.oauth_supported
+            && record.test_status != McpPluginTestStatus::AuthRequired
+        {
             return Err(AppErrorDto::new(
                 "mcp_plugin.oauth_unsupported",
                 "该 MCP 插件未声明 OAuth 授权",
@@ -756,11 +819,35 @@ impl McpPluginService {
         Ok(())
     }
 
+    async fn test_operation_timeout(&self, id: &str) -> AppResult<Duration> {
+        let record = self.0.repository.get(id).await?;
+        Ok(
+            if record.install_kind == McpInstallKind::Npm
+                && matches!(&record.install_spec.launch, StoredLaunchSpec::Stdio {args, ..}
+                if args.first().is_some_and(|arg| Path::new(&arg.value).ends_with("codebase-memory-mcp/bin.js")))
+            {
+                INSTALL_TIMEOUT
+            } else {
+                TEST_TIMEOUT
+            },
+        )
+    }
+
     async fn test_record(
         &self,
         record: &McpPluginRecord,
         cancellation: &CancellationToken,
     ) -> McpPluginTestResult {
+        if record.install_kind == McpInstallKind::Npm
+            && let Some(path) = &record.artifact_path
+            && let Err(error) = self
+                .0
+                .installer
+                .prepare_codebase_binary(&record.id, path, &record.install_spec, cancellation)
+                .await
+        {
+            return failed_result(error);
+        }
         let mut secrets = record.secrets.clone();
         if let StoredLaunchSpec::Remote { url, .. } = &record.install_spec.launch
             && secrets.contains_key("__oauth_token_response")
@@ -801,10 +888,68 @@ impl McpPluginService {
         F: FnOnce(CancellationToken) -> Fut,
         Fut: Future<Output = AppResult<T>>,
     {
+        // A settings action may need a fresh handshake or changed credentials. Give it
+        // exclusive access to this service, then restore the page connection if still selected.
+        let Some((id, slot)) = plugin_id
+            .as_deref()
+            .and_then(|id| self.chat_page_plugin(id).map(|slot| (id, slot)))
+        else {
+            return self
+                .run_registered_operation(owner_id, plugin_id, task_type, timeout, operation)
+                .await;
+        };
+        let mut owner = slot.connection.try_lock().map_err(|_| {
+            AppErrorDto::new(
+                "mcp_plugin.operation_busy",
+                "该 MCP 服务正在建立连接或执行管理操作",
+            )
+            .retryable()
+        })?;
+        if let Some(mut session) = owner.take() {
+            session.close().await?;
+        }
+        let result = self
+            .run_registered_operation(owner_id, Some(id.to_owned()), task_type, timeout, operation)
+            .await;
+        if !slot.lifetime.is_cancelled()
+            && self
+                .0
+                .repository
+                .get(id)
+                .await
+                .is_ok_and(|record| record.enabled)
+            && let Err(error) = slot
+                .connect(
+                    self,
+                    id,
+                    &mut owner,
+                    tokio::time::Instant::now() + TEST_TIMEOUT,
+                )
+                .await
+        {
+            tracing::warn!(error_code = %error.code, "MCP chat page connection could not be restored");
+        }
+        result
+    }
+
+    async fn run_registered_operation<T, F, Fut>(
+        &self,
+        owner_id: &str,
+        plugin_id: Option<String>,
+        task_type: &'static str,
+        timeout: Duration,
+        operation: F,
+    ) -> AppResult<T>
+    where
+        F: FnOnce(CancellationToken) -> Fut,
+        Fut: Future<Output = AppResult<T>>,
+    {
         if self.0.stopped.is_cancelled() {
             return Err(stopped());
         }
-        let cancellation = self.0.stopped.child_token();
+        let cancellation = management::TURN_CANCELLATION
+            .try_with(CancellationToken::child_token)
+            .unwrap_or_else(|_| self.0.stopped.child_token());
         {
             let mut operations = self.0.operations.lock();
             if operations.contains_key(owner_id) {
@@ -1080,10 +1225,14 @@ fn record_detail(record: McpPluginRecord) -> AppResult<McpPluginDetail> {
     let last_error_code = record.last_error_code.clone();
     let last_error_message = record.last_error_message.clone();
     let artifact_installed = record.artifact_path.is_some();
-    let oauth_supported = record.install_spec.oauth_supported;
+    let oauth_supported = record.install_spec.oauth_supported
+        || (record.install_kind == McpInstallKind::Remote
+            && record.test_status == McpPluginTestStatus::AuthRequired);
     let fields = record.install_spec.fields.clone();
     let capabilities = record.capabilities.clone();
     Ok(McpPluginDetail {
+        market_detail_identifier: (!record.market_identifier.starts_with('-'))
+            .then(|| record.market_identifier.clone()),
         summary: record_summary(record)?,
         repository_url,
         server_name,

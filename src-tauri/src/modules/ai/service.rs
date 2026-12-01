@@ -1,3 +1,4 @@
+use super::chat_activity::ChatStreamObserver;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,6 +67,8 @@ pub struct AiInvocationService {
 pub type AiService = AiInvocationService;
 
 pub(super) struct AgentInvocation<'a> {
+    #[cfg(windows)]
+    pub user_message: &'a str,
     pub tool_calls: &'a parking_lot::Mutex<Vec<super::agent::AgentToolCall>>,
     pub journal: &'a crate::infrastructure::ai_agent_repository::AgentJournal,
     pub resume: bool,
@@ -74,6 +77,7 @@ pub(super) struct AgentInvocation<'a> {
     pub worker: &'a mut Option<super::agent::RuntimeWorker>,
     pub project: Option<Arc<super::projects::ProjectRun>>,
     pub memory: &'a super::agent_memory::Memory,
+    pub mcp_catalog: Option<crate::modules::mcp_market::McpMarketService>,
     pub mcp_plugins: Option<crate::modules::mcp_plugins::McpPluginService>,
     pub mcp_plugin_ids: &'a [String],
     pub model_id: &'a str,
@@ -530,6 +534,7 @@ impl AiInvocationService {
                 StreamSlotPolicy::ModelTest,
                 StreamCompletionPolicy::FirstEvidence,
                 "test_model",
+                None,
                 |_| Ok(()),
             )
             .await?;
@@ -821,6 +826,7 @@ impl AiInvocationService {
                 StreamSlotPolicy::Foreground,
                 StreamCompletionPolicy::CompleteText,
                 "stream_text",
+                None,
                 |_| Ok(()),
             )
             .await?;
@@ -864,6 +870,7 @@ impl AiInvocationService {
                 StreamSlotPolicy::Background,
                 StreamCompletionPolicy::CompleteText,
                 "stream_title",
+                None,
                 |_| Ok(()),
             ),
         )
@@ -901,6 +908,8 @@ impl AiInvocationService {
         E: FnMut(super::agent::AgentEvent) -> AppResult<()> + Send,
     {
         let AgentInvocation {
+            #[cfg(windows)]
+            user_message,
             tool_calls,
             journal,
             resume,
@@ -910,6 +919,7 @@ impl AiInvocationService {
             project,
             memory,
             mcp_plugins,
+            mcp_catalog,
             mcp_plugin_ids,
             model_id,
             messages,
@@ -970,34 +980,46 @@ impl AiInvocationService {
                 parameters.remove("instructions");
             }
         }
-        tracing::info!(target: "ai_agent::diagnostics", stage = "open_mcp_session", "Agent preparation");
-        let mut mcp_session = if security_review || mcp_plugin_ids.is_empty() {
+        tracing::info!(target: "ai_agent::diagnostics", stage = "prepare_mcp_tools", "Agent preparation");
+        let mcp_manager = mcp_plugins
+            .as_ref()
+            .filter(|_| !security_review && project.as_ref().is_none_or(|p| p.writable()))
+            .map(|service| {
+                service.agent_manager(&journal.task, blocking_slots.clone(), mcp_catalog)
+            });
+        let mut unavailable = Vec::new();
+        let mcp_session = if security_review || mcp_plugin_ids.is_empty() {
             None
         } else {
             let service = mcp_plugins
+                .as_ref()
                 .ok_or_else(|| AppErrorDto::new("mcp_plugin.unavailable", "MCP 服务尚未初始化"))?;
-            Some(
+            let session = if mcp_manager.is_some() {
+                service
+                    .collect_page_tools(
+                        mcp_plugin_ids,
+                        cancellation,
+                        tokio::time::Instant::now() + Duration::from_secs(30),
+                        Some(&mut unavailable),
+                    )
+                    .await?
+            } else {
                 super::agent_retry::read(
                     cancellation,
                     |attempt| on_event(super::agent::AgentEvent::Reconnecting { attempt }),
-                    |deadline| {
-                        service.open_agent_session_until(
-                            mcp_plugin_ids,
-                            blocking_slots.clone(),
-                            cancellation,
-                            deadline,
-                        )
-                    },
+                    |deadline| service.page_agent_tools(mcp_plugin_ids, cancellation, deadline),
                 )
-                .await?,
-            )
+                .await?
+            };
+            Some(session)
         };
-        let result = async {
-        let project_context = project.as_ref().filter(|_| !security_review).map(|run| json!({
-            "context": run.assembly.prompt,
-            "timezone": run.assembly.timezone,
-            "tempDirectory": run.temp_directory(), "writable": run.writable(),
-        }));
+        let project_context = project.as_ref().filter(|_| !security_review).map(|run| {
+            json!({
+                "context": run.assembly.prompt,
+                "timezone": run.assembly.timezone,
+                "tempDirectory": run.temp_directory(), "writable": run.writable(),
+            })
+        });
         let mut configuration = json!({
             "model": model.model_id,
             "baseUrl": credentials.provider.base_url,
@@ -1007,14 +1029,23 @@ impl AiInvocationService {
             "contextLimit": model.config.effective_chat_context_window(),
             "hasConversationSummary": has_conversation_summary,
             "desktopMemory": !security_review,
+            "windowsShell": cfg!(windows) && !security_review && project.as_ref().is_none_or(|p| p.writable()),
+            "mcpManagement": mcp_manager.is_some(),
             "mcpTools": mcp_session.as_ref().map(|session| session.tools()).unwrap_or_default(),
             "messages": messages.iter().map(|message| render_chat_request_message(AiApiFormat::ChatCompletions, message)).collect::<AppResult<Vec<_>>>()?,
         });
-        configuration["session"] = json!({ "thread": journal.thread, "task": journal.task, "resume": resume });
-        if security_review {
-            configuration["securityReviewPrompt"] = json!(include_str!("../../../../docs/ts-agent/代码安全审查.md"));
+        if !unavailable.is_empty() {
+            configuration["unavailableMcp"] = json!(unavailable);
         }
-        if trace_contents { configuration["traceContents"] = json!(true); }
+        configuration["session"] =
+            json!({ "thread": journal.thread, "task": journal.task, "resume": resume });
+        if security_review {
+            configuration["securityReviewPrompt"] =
+                json!(include_str!("../../../../docs/ts-agent/代码安全审查.md"));
+        }
+        if trace_contents {
+            configuration["traceContents"] = json!(true);
+        }
         if let Some(context) = project_context {
             configuration["project"] = context;
         }
@@ -1030,22 +1061,26 @@ impl AiInvocationService {
                 "Agent 请求超过 64MB 上限",
             ));
         }
-        super::agent::stream(
+        let (text, usage) = super::agent::stream(
             encoded,
             cancellation,
             control,
-            super::agent::RuntimeLaunch { journal: Some((journal,tool_calls)), blocking_slots, project, memory: (!security_review).then_some(memory), mcp_session: mcp_session.as_ref(), prepared: worker.take(), security_review },
+            super::agent::RuntimeLaunch {
+                #[cfg(windows)]
+                user_message,
+                journal: Some((journal, tool_calls)),
+                blocking_slots,
+                project,
+                memory: (!security_review).then_some(memory),
+                mcp_session: mcp_session.as_ref(),
+                mcp_manager,
+                prepared: worker.take(),
+                security_review,
+            },
             on_delta,
             on_event,
         )
-        .await
-        }.await;
-        if let Some(session) = mcp_session.as_mut() {
-            tracing::info!(target: "ai_agent::diagnostics", stage = "close_mcp_session", "Agent cleanup");
-            session.close().await?;
-            tracing::info!(target: "ai_agent::diagnostics", stage = "mcp_session_closed", "Agent cleanup");
-        }
-        let (text, usage) = result?;
+        .await?;
         Ok(AiStreamResult {
             retained_context_tokens: None,
             model,
@@ -1056,12 +1091,13 @@ impl AiInvocationService {
         })
     }
 
-    pub async fn stream_chat<F>(
+    pub(super) async fn stream_chat<F>(
         &self,
         configured_model_id: Option<&str>,
         messages: &[AiChatRequestMessage],
         extra_body_selections: &[ExtraBodySelection],
         cancellation: &CancellationToken,
+        mut observer: Option<&mut ChatStreamObserver<'_>>,
         mut on_delta: F,
     ) -> AppResult<AiStreamResult>
     where
@@ -1101,6 +1137,9 @@ impl AiInvocationService {
             &options,
             extra_body_selections,
         )?;
+        if let Some(q) = observer.as_deref_mut() {
+            q.questions.configure(format, &mut body)?;
+        }
         self.stream_prepared(
             PreparedTextInvocation {
                 credentials,
@@ -1113,6 +1152,7 @@ impl AiInvocationService {
             StreamSlotPolicy::Foreground,
             StreamCompletionPolicy::CompleteText,
             "stream_chat",
+            observer,
             &mut on_delta,
         )
         .await
@@ -1164,6 +1204,7 @@ impl AiInvocationService {
             StreamSlotPolicy::Foreground,
             StreamCompletionPolicy::CompleteText,
             "summarize_chat_context",
+            None,
             |_| Ok(()),
         )
         .await
@@ -1176,6 +1217,7 @@ impl AiInvocationService {
         slot_policy: StreamSlotPolicy,
         completion_policy: StreamCompletionPolicy,
         action: &'static str,
+        mut observer: Option<&mut ChatStreamObserver<'_>>,
         mut on_delta: F,
     ) -> AppResult<AiStreamResult>
     where
@@ -1368,6 +1410,7 @@ impl AiInvocationService {
                 &mut output,
                 &mut usage,
                 &mut finish_reason,
+                observer.as_deref_mut(),
                 &mut on_delta,
             )
             .map_err(|error| with_request_id(error, &request_id))?;
@@ -1402,6 +1445,7 @@ impl AiInvocationService {
                 &mut output,
                 &mut usage,
                 &mut finish_reason,
+                observer.as_deref_mut(),
                 &mut on_delta,
             )
             .map_err(|error| with_request_id(error, &request_id))?;
@@ -1410,7 +1454,23 @@ impl AiInvocationService {
             }
         }
         drop(permit);
-        if completion_policy == StreamCompletionPolicy::CompleteText && output.trim().is_empty() {
+        let questions = observer.as_deref().map(|observer| &observer.questions);
+        if questions
+            .as_ref()
+            .is_some_and(|q| q.force && !q.called() && !q.needs_repair(&output))
+        {
+            return Err(with_request_id(
+                AppErrorDto::new(
+                    "ai.agent_tool_arguments_invalid",
+                    "模型没有调用所需的提问工具",
+                ),
+                &request_id,
+            ));
+        }
+        if completion_policy == StreamCompletionPolicy::CompleteText
+            && output.trim().is_empty()
+            && !questions.as_ref().is_some_and(|q| q.called())
+        {
             return Err(with_request_id(
                 AppErrorDto::new("ai.empty_response", "模型未返回文本内容"),
                 &request_id,
@@ -2170,11 +2230,13 @@ fn drain_sse_events<F>(
     output: &mut String,
     usage: &mut AiStreamUsage,
     finish_reason: &mut Option<String>,
+    observer: Option<&mut ChatStreamObserver<'_>>,
     on_delta: &mut F,
 ) -> AppResult<SseEventProgress>
 where
     F: FnMut(&str) -> AppResult<()>,
 {
+    let mut observer = observer;
     let mut progress = SseEventProgress::default();
     while let Some((end, separator)) = find_sse_boundary(raw) {
         let packet = raw.drain(..end + separator).collect::<Vec<_>>();
@@ -2185,6 +2247,7 @@ where
             output,
             usage,
             finish_reason,
+            observer.as_deref_mut(),
             on_delta,
         )?);
         if progress.terminal {
@@ -2200,6 +2263,7 @@ fn drain_sse_tail<F>(
     output: &mut String,
     usage: &mut AiStreamUsage,
     finish_reason: &mut Option<String>,
+    observer: Option<&mut ChatStreamObserver<'_>>,
     on_delta: &mut F,
 ) -> AppResult<SseEventProgress>
 where
@@ -2210,7 +2274,15 @@ where
         return Ok(SseEventProgress::default());
     }
     let tail = std::mem::take(raw);
-    parse_sse_event(format, &tail, output, usage, finish_reason, on_delta)
+    parse_sse_event(
+        format,
+        &tail,
+        output,
+        usage,
+        finish_reason,
+        observer,
+        on_delta,
+    )
 }
 
 fn find_sse_boundary(bytes: &[u8]) -> Option<(usize, usize)> {
@@ -2240,6 +2312,7 @@ fn parse_sse_event<F>(
     output: &mut String,
     usage: &mut AiStreamUsage,
     finish_reason: &mut Option<String>,
+    observer: Option<&mut ChatStreamObserver<'_>>,
     on_delta: &mut F,
 ) -> AppResult<SseEventProgress>
 where
@@ -2276,6 +2349,10 @@ where
             "ai.provider_stream_failed",
             "模型供应商在流式响应中返回错误",
         ));
+    }
+    let suppress_text = observer.as_ref().is_some_and(|q| q.questions.force);
+    if let Some(q) = observer {
+        q.observe(format, &value)?;
     }
     let current_finish_reason = match format {
         AiApiFormat::ChatCompletions => value
@@ -2371,7 +2448,9 @@ where
             ));
         }
         output.push_str(&delta);
-        on_delta(&delta)?;
+        if !suppress_text {
+            on_delta(&delta)?;
+        }
         evidence = Some(AiProviderTestEvidence::Text);
     }
     let current = usage_from_json(format, &value);
@@ -3455,6 +3534,7 @@ mod tests {
                 }],
                 &[],
                 &CancellationToken::new(),
+                None,
                 |_| Ok(()),
             )
             .await
@@ -3652,6 +3732,7 @@ mod tests {
                     selected_item_ids: vec!["news".into()],
                 }],
                 &cancellation,
+                None,
                 |delta| {
                     deltas.push_str(delta);
                     Ok(())
@@ -3688,6 +3769,7 @@ mod tests {
             &mut output,
             &mut usage,
             &mut finish_reason,
+            None,
             &mut |delta| {
                 received.push_str(delta);
                 Ok(())
@@ -3700,6 +3782,7 @@ mod tests {
             &mut output,
             &mut usage,
             &mut finish_reason,
+            None,
             &mut |_| Ok(()),
         )
         .expect("response usage");
@@ -3738,6 +3821,7 @@ mod tests {
                 &mut output,
                 &mut usage,
                 &mut finish_reason,
+                None,
                 &mut |_| Ok(()),
             )
             .expect("reasoning event");
@@ -3804,6 +3888,7 @@ mod tests {
                     }],
                     &[],
                     &worker_cancellation,
+                    None,
                     |_| Ok(()),
                 )
                 .await
@@ -3853,6 +3938,7 @@ mod tests {
                     }],
                     &[],
                     &worker_cancellation,
+                    None,
                     |_| Ok(()),
                 )
                 .await

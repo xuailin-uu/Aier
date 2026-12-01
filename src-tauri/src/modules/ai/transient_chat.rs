@@ -401,6 +401,7 @@ impl AiTransientChatService {
             ChatHistoryStreamOptions {
                 extra_body_selections: &extra_body_selections,
                 allow_trimming: true,
+                question_task: None,
             },
             &active.cancellation,
             move |trimmed| {

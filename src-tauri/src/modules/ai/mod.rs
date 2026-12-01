@@ -1,9 +1,12 @@
 pub mod agent;
 pub(crate) mod agent_memory;
+pub mod agent_questions;
 mod agent_repair;
 mod agent_retry;
 mod agent_trace;
 pub mod chat;
+mod chat_activity;
+mod chat_questions;
 mod context_files;
 pub mod domain;
 pub mod message_links;
@@ -17,5 +20,7 @@ pub(crate) mod task_shell;
 pub(crate) mod task_writeback;
 pub mod transient_chat;
 mod warm_agent;
+#[cfg(windows)]
+mod windows_command;
 
 pub use service::{AiInvocationService, AiService};

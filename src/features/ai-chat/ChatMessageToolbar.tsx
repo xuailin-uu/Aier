@@ -1,4 +1,4 @@
-import { Check, Copy, RotateCcw } from "lucide-react";
+import { Check, Copy, GitBranch, RotateCcw } from "lucide-react";
 
 import { MessageAction, MessageActions, MessageToolbar } from "../../components/ai-elements";
 import type { AiChatMessage } from "../../lib/ipc/bindings";
@@ -11,15 +11,19 @@ type Props = {
   busy: boolean;
   copied: boolean;
   retranslating: boolean;
+  branching: boolean;
+  onBranch: () => void;
   onCopy: (text: string) => void;
   onRegenerate: () => void;
 };
 
-export function ChatMessageToolbar({ message, latest, busy, copied, retranslating, onCopy, onRegenerate }: Props) {
+export function ChatMessageToolbar({ message, latest, busy, copied, retranslating, branching, onBranch, onCopy, onRegenerate }: Props) {
   const interrupted = message.role === "assistant" && message.generationKind === "chat"
     && (message.status === "failed" || message.status === "cancelled");
   const hasResult = !!message.content || message.attachments.length > 0;
-  if (message.contextCompression || (!interrupted && !(message.status === "completed" && hasResult))) return null;
+  const showActions = !message.contextCompression && (interrupted || (message.status === "completed" && hasResult));
+  const canBranch = message.role === "assistant" && message.status !== "streaming";
+  if (!showActions && !canBranch) return null;
 
   const text = message.content || (message.status === "failed"
     ? messageFailureReason(message.agentFailureCode, message.agentFailureMessage) : "");
@@ -29,18 +33,23 @@ export function ChatMessageToolbar({ message, latest, busy, copied, retranslatin
   return (
     <MessageToolbar>
       <MessageActions>
-        <MessageAction disabled={!text} label={copied ? "已复制消息" : "复制消息"}
+        {showActions && <MessageAction disabled={!text} label={copied ? "已复制消息" : "复制消息"}
           tooltip={copied ? "已复制" : "复制"} onClick={() => onCopy(text)}>
           {copied ? <Check size={14} /> : <Copy size={14} />}
-        </MessageAction>
-        {message.role === "assistant" && latest && (
+        </MessageAction>}
+        {canBranch && (
+          <MessageAction disabled={branching} label="创建分支聊天" tooltip="创建分支聊天" onClick={onBranch}>
+            <GitBranch size={14} />
+          </MessageAction>
+        )}
+        {showActions && message.role === "assistant" && latest && (
           <MessageAction disabled={busy || (!interrupted && (image ? !message.attachments.length : !text))}
             label={image ? "重新生成图片" : regenerate + "消息"} tooltip={regenerate} onClick={onRegenerate}>
             <RotateCcw className={retranslating ? "is-spinning" : undefined} size={14} />
           </MessageAction>
         )}
       </MessageActions>
-      {!interrupted && (
+      {showActions && !interrupted && (
         <div className="ai-chat-message__meta">
           <time dateTime={message.updatedAt}>{formatMessageDateTime(message.updatedAt)}</time>
         </div>

@@ -36,6 +36,7 @@ import {
 import {
   commands,
   type McpPluginDetail,
+  type McpInstallPlan,
   type McpPluginListFilter,
   type McpPluginSummary,
   type McpPluginTestStatus,
@@ -47,6 +48,7 @@ import { safeMarketUrl } from "./mcp-market-config";
 import { AiSettingsPagination } from "./AiSettingsPagination";
 import { AI_SETTINGS_PAGE_SIZE } from "./ai-settings-pagination";
 import { commandData, errorMessage } from "./ipc";
+import { McpInstallPanel } from "./McpInstallDialog";
 import { McpConfigFields } from "./McpConfigFields";
 import { pluginTestTone, pluginUpdateValues } from "./mcp-plugin-editor";
 import { createMarketRequests, marketQueryOptions, retainMarketQueries } from "./mcp-market-query";
@@ -105,6 +107,13 @@ export function McpPluginsPage() {
     removesLocalArtifact: boolean;
     confirmationToken: string;
   } | null>(null);
+
+  const [install, setInstall] = useState<"direct" | McpInstallPlan | null>(null);
+  const pendingPlans = useQuery({
+    queryKey: [...pluginQueryPrefix, "pending"],
+    queryFn: () => commandData(commands.listMcpAgentInstallPlans()),
+    staleTime: 0,
+  });
 
   const listQuery = useQuery({
     queryKey: [...pluginQueryPrefix, "list", query.trim(), filter, page],
@@ -245,14 +254,37 @@ export function McpPluginsPage() {
           <h2 id="mcp-plugins-heading">插件</h2>
           <p>管理已安装的 MCP 服务。启用是持久选择，服务仅在测试或使用时按需连接。</p>
         </div>
+        <Button className="settings-action settings-action--primary" onClick={() => setInstall("direct")}>
+          添加 MCP 服务
+        </Button>
         <Button
-          className="settings-action settings-action--primary"
+          className="settings-action settings-action--quiet"
           onClick={() => navigate("/settings/ai/mcp-market")}
         >
           <Store size={15} aria-hidden="true" />
           浏览 MCP 市场
         </Button>
       </header>
+
+      {pendingPlans.error && <p className="settings-notice settings-notice--error" role="alert">{errorMessage(pendingPlans.error)}</p>}
+      {pendingPlans.data?.map(plan => (
+        <Button key={plan.planId} className="settings-action settings-action--quiet" onClick={() => setInstall(plan)}>
+          继续安装 {plan.name}
+        </Button>
+      ))}
+      <Dialog.Root open={install !== null} onOpenChange={open => { if (!open) setInstall(null); }}>
+        {install && <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content">
+            <Dialog.Title className="sr-only">安装 MCP 服务</Dialog.Title>
+            <Dialog.Description className="sr-only">配置本地安装或远程连接</Dialog.Description>
+            <McpInstallPanel {...(install === "direct" ? {} : { preparedPlan: install })}
+              onInstalled={plugin => { void refresh(plugin.id); }}
+              onManage={id => { setInstall(null); openEditor(id, "configuration"); }}
+              onClose={() => setInstall(null)} />
+          </Dialog.Content>
+        </Dialog.Portal>}
+      </Dialog.Root>
 
       {notice && <p className="settings-notice settings-notice--error" role="alert">{notice}</p>}
       <div className="settings-filters mcp-plugins__filters">
@@ -301,7 +333,7 @@ export function McpPluginsPage() {
         <div className="settings-state mcp-plugins__empty" role="status">
           <Boxes size={28} aria-hidden="true" />
           <h3>{data.totalCount === 0 && !query && filter === "all" ? "还没有安装插件" : "没有符合条件的插件"}</h3>
-          <p>{data.totalCount === 0 && !query && filter === "all" ? "前往 MCP 市场选择服务，安装后会在这里统一管理。" : "请调整搜索词或筛选条件。"}</p>
+          <p>{data.totalCount === 0 && !query && filter === "all" ? "添加本地或远程服务，也可以从 MCP 市场选择。" : "请调整搜索词或筛选条件。"}</p>
         </div>
       )}
       {data && data.items.length > 0 && (
@@ -611,7 +643,7 @@ function PluginEditorDialog({
                         ? "Official Registry"
                         : detail.source === "curated"
                           ? "应用兼容清单"
-                          : "LobeHub 受限清单"}
+                          : detail.source === "direct" ? "直接配置" : "LobeHub 受限清单"}
                     </span>
                     <span className="mcp-market-detail__fact">
                       {detail.transport === "stdio"
@@ -673,7 +705,21 @@ function PluginEditorDialog({
                     </Tabs.Trigger>
                   </Tabs.List>
 
-                  {open && <PluginMarketPanels identifier={detail.marketIdentifier} />}
+                  {open && (!detail.marketDetailIdentifier ? <>
+                    <PluginDetailTabPanel value="overview"><p>{detail.description || detail.canonicalName}</p></PluginDetailTabPanel>
+                    <PluginDetailTabPanel value="capabilities">
+                      {([
+                        ["工具", detail.capabilities.tools], ["提示词", detail.capabilities.prompts],
+                        ["资源", detail.capabilities.resources], ["资源模板", detail.capabilities.resourceTemplates],
+                      ] as const).map(([label, items]) => items?.length ? (
+                        <section key={label}><h4>{label}</h4><ul>
+                          {items.map((item, index) => <li key={index}>{item.name}</li>)}
+                        </ul></section>
+                      ) : null)}
+                      {detail.toolCount + detail.promptCount + detail.resourceCount + detail.resourceTemplateCount === 0 && <p>尚未发现服务器能力。</p>}
+                    </PluginDetailTabPanel>
+                    <PluginDetailTabPanel value="versions"><p>已安装版本 {detail.version}</p></PluginDetailTabPanel>
+                  </> : <PluginMarketPanels identifier={detail.marketDetailIdentifier} />)}
 
                   <PluginDetailTabPanel value="configuration">
                     <form

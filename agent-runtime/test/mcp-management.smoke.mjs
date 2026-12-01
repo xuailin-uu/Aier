@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { config, provider, runSidecar, sse } from "./fixture.mjs";
+
+test("desktop MCP management works with an empty plugin selection", async t => {
+  const request = { action: "search", source: "officialRegistry", query: "calendar" };
+  const server = await provider(({ body }, step) => {
+    assert.ok(body.tools.some(tool => tool.function.name === "manage_mcp"));
+    assert.ok(body.tools.length <= 32);
+    if (step === 1) return sse("chatCompletions", { calls: [{ id: "lookup", name: "manage_mcp", args: { request } }] });
+    assert.ok(JSON.stringify(body.messages).includes("org.example/calendar"));
+    return sse("chatCompletions", { text: "Found calendar." });
+  });
+  t.after(() => server.close());
+  let dispatched = 0;
+  const run = await runSidecar(config(server.url, { mcpManagement: true }), {
+    frame(event, { write }) {
+      if (event.type !== "mcpRequest") return;
+      assert.deepEqual(event.arguments, request);
+      assert.equal(event.name, "manage_mcp");
+      assert.equal(event.callId, "lookup");
+      dispatched++;
+      write({ mcpResult: { id: event.id, output: '{"candidates":[{"registryName":"org.example/calendar"}]}', isError: false } });
+    },
+  });
+  assert.equal(run.frames.at(-1).type, "done", JSON.stringify(run.frames.slice(-4)));
+  assert.equal(dispatched, 1);
+});
+
+test("a failed selected connection exposes its ID for offline inspection", async t => {
+  const request = { action: "inspect", pluginId: "offline-plugin" };
+  const server = await provider(({ body }, step) => {
+    if (step === 1) {
+      assert.ok(JSON.stringify(body.messages).includes("offline-plugin"));
+      assert.ok(JSON.stringify(body.messages).includes("mcp_plugin.connection_failed"));
+      return sse("chatCompletions", { calls: [{ id: "inspect", name: "manage_mcp", args: { request } }] });
+    }
+    return sse("chatCompletions", { text: "Connection inspected." });
+  });
+  t.after(() => server.close());
+  let calls = 0;
+  const run = await runSidecar(config(server.url, {
+    mcpManagement: true, unavailableMcp: [["offline-plugin", "mcp_plugin.connection_failed"]],
+  }), { frame(event, { write }) {
+    if (event.type !== "mcpRequest") return;
+    assert.deepEqual(event.arguments, request);
+    calls++;
+    write({ mcpResult: { id: event.id, output: '{"fields":[]}', isError: false } });
+  } });
+  assert.equal(calls, 1);
+  assert.equal(run.frames.at(-1).type, "done");
+});
+
+test("stdio setup can use just the package and pinned version", async t => {
+  const direct = { displayName: "Codebase Memory", config: { type: "npm", package: "codebase-memory-mcp", version: "0.12.1" } };
+  const server = await provider((_, step) => step === 1
+    ? sse("chatCompletions", { calls: [{ id: "prepare", name: "manage_mcp", args: {
+      request: { action: "prepare", target: { direct } },
+    } }] })
+    : sse("chatCompletions", { text: "Prepared." }));
+  t.after(() => server.close());
+  let dispatched = false;
+  const run = await runSidecar(config(server.url, { mcpManagement: true }), {
+    frame(event, { write }) {
+      if (event.type !== "mcpRequest") return;
+      const config = event.arguments.target.direct.config;
+      assert.deepEqual(config.args, []);
+      assert.deepEqual(config.environmentNames, []);
+      dispatched = true;
+      write({ mcpResult: { id: event.id, output: '{"options":[]}', isError: false } });
+    },
+  });
+  assert.ok(dispatched);
+  assert.equal(run.frames.at(-1).type, "done");
+});

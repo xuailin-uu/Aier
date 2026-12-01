@@ -11,13 +11,42 @@ export class ModelStream extends BaseCallbackHandler {
   retryAfter: string | null = null;
   textBytes = 0;
   step = 0;
+  suppressText = false;
   private lastTextStep = 0;
   constructor(private readonly control: RunControl, readonly traceContents = false, private readonly visible = true) {
     super({ _awaitHandler: true, raiseError: true });
   }
+  async restoreVisibleText(text: string) {
+    this.textBytes = Buffer.byteLength(text);
+    this.lastTextStep = text ? this.step : 0;
+    await this.control.emit({ type: "textSnapshot", text });
+  }
   async trace(field: "inputs" | "outputs", content: unknown) {
     if (this.traceContents) await this.control.emit({ type: "modelTrace", step: this.step, field, content });
   }
+  private async providerActivity(id: unknown, name: "web_search" | "code_interpreter", status: "running" | "completed" | "failed" | "interrupted") {
+    if (this.visible && typeof id === "string" && id.length > 0 && id.length <= 128) {
+      await this.control.emit({ type: "providerActivity", id, name, status });
+    }
+  }
+
+  async observeResponse(event: OpenAIClient.Responses.ResponseStreamEvent) {
+    if (!this.visible) return;
+    if (event.type === "response.web_search_call.in_progress" || event.type === "response.web_search_call.searching"
+      || event.type === "response.web_search_call.completed") {
+      await this.providerActivity(event.item_id, "web_search", event.type.endsWith(".completed") ? "completed" : "running");
+    } else {
+      const items = event.type === "response.output_item.added" || event.type === "response.output_item.done" ? [event.item]
+        : event.type === "response.completed" || event.type === "response.incomplete" ? event.response.output ?? [] : [];
+      for (const item of items) {
+        if (item.type !== "web_search_call" && item.type !== "code_interpreter_call") continue;
+        const status = item.status === "completed" || item.status === "failed" ? item.status
+          : event.type === "response.output_item.added" && item.status !== "incomplete" ? "running" : "interrupted";
+        await this.providerActivity(item.id, item.type === "web_search_call" ? "web_search" : "code_interpreter", status);
+      }
+    }
+  }
+
   async handleLLMNewToken(token: string, _idx: NewTokenIndices, _run: string,
     _parent?: string, _tags?: string[], fields?: HandleLLMNewTokenCallbackFields) {
     this.control.abort.signal.throwIfAborted();
@@ -28,14 +57,26 @@ export class ModelStream extends BaseCallbackHandler {
     this.providerBytes += Buffer.byteLength(size);
     const text = message ? message.text : token;
     const delta = text && this.lastTextStep && this.lastTextStep !== this.step ? "\n\n" + text : text;
-    this.textBytes += Buffer.byteLength(delta);
+    if (!this.suppressText) this.textBytes += Buffer.byteLength(delta);
     if (this.providerBytes > 8 * 1024 * 1024 || this.textBytes > 2 * 1024 * 1024) {
       const error = new AgentFailure("ai.response_too_large");
       this.control.stop(error);
       throw error;
     }
     await this.control.emit({ type: "activity" });
-    if (delta && this.visible) {
+    // The Anthropic adapter preserves native server-tool blocks in these message chunks.
+    if (this.visible && Array.isArray(message?.content)) {
+      for (const block of message.content) {
+        if (block.type === "server_tool_use" && block.name === "web_search") {
+          await this.providerActivity(block.id, "web_search", "running");
+        } else if (block.type === "web_search_tool_result") {
+          const result = block.content;
+          const failed = result && typeof result === "object" && "type" in result && result.type === "web_search_tool_result_error";
+          await this.providerActivity(block.tool_use_id, "web_search", failed ? "failed" : "completed");
+        }
+      }
+    }
+    if (delta && this.visible && !this.suppressText) {
       this.lastTextStep = this.step;
       await this.control.emit({ type: "delta", text: delta });
     }
@@ -45,8 +86,14 @@ export class ModelStream extends BaseCallbackHandler {
 // The pinned LangChain chunk converter skips response.failed and error events.
 // Inspect terminal events after the SDK decodes SSE and before it converts successful chunks.
 class AgentResponsesModel extends ChatOpenAIResponses {
+  constructor(options: ConstructorParameters<typeof ChatOpenAIResponses>[0], private readonly streamObserver: ModelStream) {
+    super(options);
+  }
+
   override invocationParams(options?: Parameters<ChatOpenAIResponses["invocationParams"]>[0] & { desktopMemory?: string }) {
     const params = super.invocationParams(options);
+    // The pinned Responses adapter drops a string-valued required choice during conversion.
+    if (options?.tool_choice === "required") params.tool_choice = "required";
     if (options?.desktopMemory) params.instructions = [params.instructions, options.desktopMemory].filter(Boolean).join("\n\n");
     return params;
   }
@@ -59,12 +106,14 @@ class AgentResponsesModel extends ChatOpenAIResponses {
     Promise<OpenAIClient.Responses.Response | AsyncIterable<OpenAIClient.Responses.ResponseStreamEvent>> {
     if (!request.stream) return super.completionWithRetry(request, options);
     const events = await super.completionWithRetry(request, options);
+    const observer = this.streamObserver;
     return (async function* () {
       for await (const event of events) {
         if (event.type === "response.failed" || event.type === "error") {
           const reason = errorCode(event.type === "error" ? event : event.response.error);
           throw new AgentFailure(reason === "ai.agent_runtime_interrupted" ? "ai.provider_stream_failed" : reason);
         }
+        await observer.observeResponse(event);
         yield event;
       }
     })();
@@ -111,7 +160,7 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
     const extra = params.instructions;
     if (extra != null && typeof extra !== "string") throw new AgentFailure("ai.agent_invalid_request");
     const instructions = extra ? extra + "\n\n" + systemPrompt : systemPrompt;
-    return { output, model: new AgentResponsesModel({ ...options, modelKwargs: { ...params, instructions } }) };
+    return { output, model: new AgentResponsesModel({ ...options, modelKwargs: { ...params, instructions } }, stream) };
   }
   return { output, model: new ChatOpenAICompletions(options) };
 }

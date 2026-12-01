@@ -18,11 +18,12 @@ import {
 } from "../../lib/ipc/bindings";
 import { AiCommandError, commandData, errorMessage } from "./ipc";
 import { McpConfigFields } from "./McpConfigFields";
-import { manualInstallFields, manualInstallRequest, manualNpmKind } from "./mcp-manual-install";
+import { manualInstallFields, manualInstallRequest, manualNpmKind, manifestKind, registryKind } from "./mcp-manual-install";
 import "./mcp-plugins.css";
 
 type Props = {
-  identifier: string;
+  identifier?: string;
+  preparedPlan?: McpInstallPlan;
   displayName?: string | undefined;
   onInstalled: (plugin: McpPluginDetail) => void;
   onManage: (pluginId: string) => void;
@@ -33,11 +34,13 @@ const sourceLabels = {
   officialRegistry: "Official Registry",
   curated: "应用兼容清单",
   lobeHub: "LobeHub 受限清单",
+  direct: "直接配置",
 } as const;
 
 export function McpInstallPanel({
   identifier,
   displayName,
+  preparedPlan,
   onInstalled,
   onManage,
   onClose,
@@ -64,9 +67,24 @@ export function McpInstallPanel({
     const prepareOwnerId = `${ownerId}-prepare-${crypto.randomUUID()}`;
     generation.current += 1;
     setManual(false);
-    setManualValues({ kind: manualNpmKind, name: displayName ?? identifier });
+    setManualValues({ kind: manualNpmKind, name: displayName ?? identifier ?? "" });
     setPlan(null);
     setSubmitting(false);
+    const cleanup = () => {
+      active = false;
+      generation.current += 1;
+      void commands.cancelMcpPluginOperation(prepareOwnerId);
+      void commands.cancelMcpPluginOperation(ownerId);
+    };
+    if (preparedPlan || !identifier) {
+      setManual(!preparedPlan);
+      setPlan(preparedPlan ?? null);
+      setSelectedId(preparedPlan?.options?.find(option => option.recommended)?.id ?? "");
+      setLoading(false);
+      setPhase("");
+      setError(null);
+      return cleanup;
+    }
     setLoading(true);
     setError(null);
     setPhase("正在解析安全安装方案…");
@@ -95,13 +113,8 @@ export function McpInstallPanel({
           setPhase("");
         }
       });
-    return () => {
-      active = false;
-      generation.current += 1;
-      void commands.cancelMcpPluginOperation(prepareOwnerId);
-      void commands.cancelMcpPluginOperation(ownerId);
-    };
-  }, [displayName, identifier, ownerId]);
+    return cleanup;
+  }, [displayName, identifier, ownerId, preparedPlan]);
 
   useEffect(() => {
     if (!selected) {
@@ -118,6 +131,7 @@ export function McpInstallPanel({
     setError(null);
   }, [selected]);
 
+  const backLabel = manual && plan ? "使用推荐配置" : identifier ? "返回详情" : "关闭";
   const close = () => {
     generation.current += 1;
     setValues({});
@@ -129,12 +143,18 @@ export function McpInstallPanel({
     if (loading || submitting) return;
     const currentGeneration = generation.current;
     try {
-      const request = manualInstallRequest(manualValues);
+      const target = !identifier && manualValues.kind === registryKind
+        ? { registryName: (manualValues.registryName ?? "").trim() }
+        : !identifier && manualValues.kind === manifestKind
+          ? { manifestUrl: (manualValues.manifestUrl ?? "").trim() }
+          : identifier
+            ? { marketIdentifier: identifier, manual: manualInstallRequest(manualValues) }
+            : { direct: manualInstallRequest(manualValues) };
       setLoading(true);
       setError(null);
       setPhase("正在检查安装配置…");
       const nextPlan = await commandData(commands.prepareMcpPluginInstall({
-        ownerId, marketIdentifier: identifier, manual: request,
+        ...target, ownerId,
       }));
       if (generation.current !== currentGeneration) return;
       setPlan(nextPlan);
@@ -234,7 +254,7 @@ export function McpInstallPanel({
     >
       <header className="mcp-install-panel__heading">
         <h3>安装 MCP 插件</h3>
-        <p>对照左侧仓库说明补充安装配置；测试不会调用工具。</p>
+        <p>填写服务配置后可测试连接。</p>
       </header>
       <div className="mcp-install-panel__body">
         {loading && (
@@ -245,7 +265,7 @@ export function McpInstallPanel({
         )}
         {plan?.existingPluginId && (
           <div className="mcp-install-dialog__existing">
-            <p>该市场服务已经安装。</p>
+            <p>该服务已经安装。</p>
             <Button
               className="settings-action settings-action--primary"
               nativeType="button"
@@ -262,7 +282,7 @@ export function McpInstallPanel({
             </p>
             <McpConfigFields
               disabled={submitting}
-              fields={manualInstallFields(manualValues.kind ?? manualNpmKind)}
+              fields={manualInstallFields(manualValues.kind ?? manualNpmKind, !identifier)}
               idPrefix="mcp-manual"
               ownerId={ownerId}
               values={manualValues}
@@ -322,8 +342,8 @@ export function McpInstallPanel({
         <button
           className={manual && plan ? "button button--secondary" : "icon-button"}
           type="button"
-          title={manual && plan ? "使用推荐配置" : "返回详情"}
-          aria-label={manual && plan ? "使用推荐配置" : "返回详情"}
+          title={backLabel}
+          aria-label={backLabel}
           onClick={() => {
             if (manual && plan) {
               setManual(false);
@@ -333,9 +353,9 @@ export function McpInstallPanel({
             }
           }}
         >
-          {manual && plan ? "使用推荐配置" : <><ChevronLeft size={18} aria-hidden="true" /><span className="sr-only">返回详情</span></>}
+          {manual && plan ? "使用推荐配置" : <><ChevronLeft size={18} aria-hidden="true" /><span className="sr-only">{backLabel}</span></>}
         </button>
-        {!loading && !submitting && !plan?.existingPluginId && !manual && (
+        {!loading && !submitting && !plan?.existingPluginId && !manual && !preparedPlan && (
           <Button
             className="settings-action settings-action--quiet"
             nativeType="button"

@@ -1,3 +1,4 @@
+import questionPolicy from "./question-policy.json" with { type: "json" };
 import { tool } from "langchain";
 import { HumanMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import { z } from "zod";
@@ -125,6 +126,33 @@ export function chatCompletionAttachments(messages: BaseMessage[]) {
   }
   flush();
   return output;
+}
+
+const questionText = (max: number) => z.string().trim().min(1).max(max);
+const question = z.strictObject({
+  question: questionText(240),
+  options: z.array(z.strictObject({ label: questionText(64), description: questionText(160) })).min(2).max(3),
+  recommendedIndex: z.int().min(0).max(2).describe("Zero-based index of the recommended option"),
+}).refine(q => q.recommendedIndex < q.options.length && new Set(q.options.map(o => o.label)).size === q.options.length);
+export const questionInput = z.strictObject({
+  questions: z.array(question).min(1).max(4).refine(qs => new Set(qs.map(q => q.question)).size === qs.length),
+});
+
+export function askUserQuestionTool(control: RunControl) {
+  const asked = new Set<string>();
+  return tool(async ({ questions }, context) => {
+    const id = context.toolCall?.id ?? "";
+    const key = JSON.stringify(questions.map(q => q.question).sort());
+    if (asked.has(key) || asked.size >= 8) return new ToolMessage({ tool_call_id: id, status: "error",
+      content: "Use the answers already available and continue. Do not repeat this request." });
+    asked.add(key);
+    const result = await control.askQuestions(questions, id);
+    return new ToolMessage({ tool_call_id: id, status: result.isError ? "error" : "success", content: result.output });
+  }, {
+    name: "ask_user_question",
+    description: questionPolicy.instruction,
+    schema: questionInput,
+  });
 }
 
 export function evidenceTool(control: RunControl) {

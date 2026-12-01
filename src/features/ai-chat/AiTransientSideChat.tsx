@@ -1,3 +1,4 @@
+import { ImageScanningStatus } from "./AgentActivityIcon";
 import { ReplyContextMenu, type ReplyContextActions } from "./ReplyContextMenu";
 import { appendReplySelection } from "./message-context-actions";
 import type { ChatDraftRequest } from "./companion-panel-model";
@@ -545,7 +546,7 @@ export function AiTransientSideChat({
             <strong>开始临时对话</strong>
             <span>此标签默认为空，关闭后不会保存聊天内容。</span>
           </div>
-        ) : messages.map((message) => (
+        ) : messages.map((message, index) => (
           <Message from={message.role} key={message.id}>
             {message.attachments.length > 0 && (
               <Attachments variant="grid">
@@ -561,6 +562,7 @@ export function AiTransientSideChat({
                     {message.content}
                   </MessageResponse>
                 ) : message.status === "streaming" ? (
+                  messages[index - 1]?.attachments.some(file => file.mediaType.startsWith("image/")) ? <ImageScanningStatus /> :
                   <Shimmer as="span" className="ai-chat-thinking">正在思考…</Shimmer>
                 ) : null}
                 {message.status === "failed" && (

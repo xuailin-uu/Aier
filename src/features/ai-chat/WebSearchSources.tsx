@@ -1,4 +1,4 @@
-import { Globe2, LoaderCircle } from "lucide-react";
+import { AgentActivityIcon } from "./AgentActivityIcon";
 
 import {
   Source,
@@ -49,7 +49,7 @@ export function WebSearchSources({ search }: { search: AiChatWebSearch }) {
   if (search.status === "searching") {
     return (
       <div className="ai-chat-web-search-state" role="status">
-        <LoaderCircle aria-hidden="true" className="is-spinning" size={15} />
+        <AgentActivityIcon name="web-search" playing />
         正在并发搜索网页并提取正文…
       </div>
     );
@@ -57,7 +57,7 @@ export function WebSearchSources({ search }: { search: AiChatWebSearch }) {
   if (search.status === "failed") {
     return (
       <div className="ai-chat-web-search-state ai-chat-web-search-state--fallback" role="status">
-        <Globe2 aria-hidden="true" size={15} />
+        <AgentActivityIcon name="web-search" />
         联网搜索暂不可用，已使用原问题继续生成普通回复
       </div>
     );
@@ -65,7 +65,7 @@ export function WebSearchSources({ search }: { search: AiChatWebSearch }) {
 
   return (
     <Sources className="ai-chat-web-search">
-      <SourcesTrigger count={search.results.length} />
+      <SourcesTrigger count={search.results.length} icon={<AgentActivityIcon name="web-search" />} />
       <SourcesContent>
         {search.results.map((result) => {
           const publishedAt = sourceDate(result.publishedAt);

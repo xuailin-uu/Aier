@@ -1,6 +1,7 @@
 //! Bounded private Deep Agents sidecar. Ordinary chat never enters this module.
 use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 
+use futures::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -8,6 +9,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
+use super::agent_questions::{AgentQuestion, AgentQuestionAnswer, QuestionSession};
 use super::service::AiStreamUsage;
 use crate::infrastructure::ai_agent_repository::{AgentJournal, StorageRequest};
 use crate::modules::mcp_plugins::MAX_TOOL_RESULT_BYTES;
@@ -53,6 +55,17 @@ pub struct AgentOutputRef {
     pub call_id: String,
     pub started_at_ms: Option<u64>,
     pub pages: u32,
+    #[serde(default)]
+    pub is_json: bool,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentChangeSummary {
+    pub files: u32,
+    pub added: u32,
+    pub removed: u32,
+    pub uncounted: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -66,6 +79,9 @@ pub struct AgentToolCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub output_ref: Option<AgentOutputRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub change_summary: Option<AgentChangeSummary>,
     /// Position in the accumulated text, matching JavaScript String indices.
     pub text_offset_utf16: Option<usize>,
     /// Wall-clock start used for the live duration shown by the WebView.
@@ -75,6 +91,21 @@ pub struct AgentToolCall {
 }
 
 impl AgentToolCall {
+    pub(super) fn activity(name: &str, status: AgentToolStatus) -> Self {
+        Self {
+            id: format!("activity:{}", uuid::Uuid::new_v4()),
+            name: name.into(),
+            arguments: "{}".into(),
+            status,
+            output: None,
+            change_summary: None,
+            output_ref: None,
+            text_offset_utf16: None,
+            started_at_ms: None,
+            duration_ms: None,
+        }
+    }
+
     pub(crate) fn project_output(&mut self, conversation: &str, message: &str) {
         let Some(raw) = &self.output else { return };
         if raw.len() <= OUTPUT_PAGE_BYTES {
@@ -85,6 +116,8 @@ impl AgentToolCall {
             message_id: message.into(),
             call_id: self.id.clone(),
             started_at_ms: self.started_at_ms,
+            is_json: matches!(raw.trim_start().as_bytes().first(), Some(b'{' | b'['))
+                && serde_json::from_str::<serde::de::IgnoredAny>(raw).is_ok(),
             pages: raw.len().div_ceil(OUTPUT_PAGE_BYTES) as u32,
         });
         self.output = match self.name.as_str() {
@@ -119,8 +152,17 @@ fn download_artifacts(raw: &str) -> Option<String> {
             .then(|| serde_json::json!({ "path":path, "text":text, "role":role }))
         })
         .collect();
-    (!files.is_empty())
-        .then(|| serde_json::json!({"exitCode":0,"error":null,"artifacts":files}).to_string())
+    let action = value["fileAction"]
+        .as_str()
+        .filter(|action| matches!(*action, "create" | "modify"));
+    if files.is_empty() && action.is_none() {
+        return None;
+    }
+    let mut receipt = serde_json::json!({"exitCode":0,"error":null,"artifacts":files});
+    if let Some(action) = action {
+        receipt["fileAction"] = action.into();
+    }
+    Some(receipt.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -138,6 +180,14 @@ pub enum AgentAction {
     Pause,
     Resume,
     Terminate,
+    AnswerQuestion {
+        id: String,
+        index: usize,
+        answer: AgentQuestionAnswer,
+    },
+    SkipQuestions {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize, Type)]
@@ -151,6 +201,14 @@ pub struct ControlAgentRequest {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub(crate) enum AgentEvent {
+    QuestionRequest {
+        id: uuid::Uuid,
+        #[serde(rename = "callId")]
+        call_id: String,
+        questions: Vec<AgentQuestion>,
+    },
+    #[serde(skip)]
+    QuestionPanel(Option<Arc<QuestionSession>>),
     Storage {
         id: uuid::Uuid,
         request: StorageRequest,
@@ -204,6 +262,11 @@ pub(crate) enum AgentEvent {
         text: String,
     },
     Activity,
+    ProviderActivity {
+        id: String,
+        name: String,
+        status: AgentToolStatus,
+    },
     Reconnecting {
         attempt: u8,
     },
@@ -450,7 +513,7 @@ impl RuntimeWorker {
             return false;
         };
         let mut setup = serde_json::json!({
-            "context": assembly.prompt, "timezone": assembly.timezone, "mcpTools": [], "writable": assembly.writable,
+            "context": assembly.prompt, "timezone": assembly.timezone, "mcpTools": [], "mcpManagement": assembly.writable, "writable": assembly.writable,
         })
         .to_string();
         setup.push('\n');
@@ -480,10 +543,13 @@ impl RuntimeWorker {
 }
 
 pub(crate) struct RuntimeLaunch<'a> {
+    #[cfg(windows)]
+    pub user_message: &'a str,
     pub journal: Option<(&'a AgentJournal, &'a parking_lot::Mutex<Vec<AgentToolCall>>)>,
     pub blocking_slots: Arc<Semaphore>,
     pub project: Option<Arc<super::projects::ProjectRun>>,
     pub(crate) memory: Option<&'a super::agent_memory::Memory>,
+    pub mcp_manager: Option<crate::modules::mcp_plugins::AgentMcpManager>,
     pub mcp_session: Option<&'a crate::modules::mcp_plugins::AgentMcpSession>,
     pub prepared: Option<RuntimeWorker>,
     pub security_review: bool,
@@ -505,6 +571,31 @@ enum ReviewFileRequest {
 
 fn review_tool(name: &str) -> bool {
     matches!(name, "list_project_files" | "read_project_file")
+}
+
+fn parallel_read(name: &str) -> bool {
+    review_tool(name) || matches!(name, "ls" | "read_file" | "glob" | "grep")
+}
+
+async fn send_sandbox_reply(
+    input: &mut tokio::process::ChildStdin,
+    id: uuid::Uuid,
+    result: AppResult<serde_json::Value>,
+) -> AppResult<()> {
+    let (output, is_error) = match result {
+        Ok(serde_json::Value::String(text)) => (text, false),
+        Ok(value) => (value.to_string(), false),
+        Err(e) if e.code == "ai.agent_artifact_invalid" => return Err(e),
+        Err(e) => (format!("{}: {}", e.code, e.message), true),
+    };
+    let mut frame =
+        serde_json::json!({"sandboxResult":{"id":id,"output":output,"isError":is_error}})
+            .to_string();
+    frame.push('\n');
+    input
+        .write_all(frame.as_bytes())
+        .await
+        .app_error("ai.agent_process_lost", "文件沙盒回执发送失败")
 }
 
 async fn review_files(
@@ -558,11 +649,14 @@ where
     E: FnMut(AgentEvent) -> AppResult<()> + Send,
 {
     let RuntimeLaunch {
+        #[cfg(windows)]
+        user_message,
         journal,
         blocking_slots,
         project,
         memory,
         mcp_session,
+        mut mcp_manager,
         prepared,
         security_review,
     } = launch;
@@ -602,11 +696,22 @@ where
             )
             .await?;
     }
+    let mut provider_calls = super::chat_activity::ProviderCalls::default();
+    let mut reported_memory =
+        calls.is_some_and(|calls| calls.lock().iter().any(|call| call.name == "read_memory"));
     let mut repair_probes = super::agent_repair::Probes::default();
-    let mut active_tool: Option<(String, String, Option<String>)> = None;
-    let mut last_terminal_call = None;
-    let mut backend_requests = 0;
+    struct ActiveCall {
+        name: String,
+        path: Option<String>,
+        requests: usize,
+        changes: Option<AgentChangeSummary>,
+    }
+    let mut active_tools = std::collections::HashMap::<String, ActiveCall>::new();
+    let mut completed_evidence = std::collections::HashSet::new();
+    let mut reads = FuturesUnordered::new();
+    let mut question_batches = 0;
     let child = &mut worker.child;
+    let managing = std::sync::atomic::AtomicBool::new(false);
     let work = async {
         let mut input = child
             .stdin
@@ -657,6 +762,10 @@ where
                     tracing::warn!(target: "ai_agent::diagnostics", timeout_kind = "protocol_idle",
                         limit_seconds = idle_window.as_secs(), "Agent timed out");
                     return Err(AppErrorDto::new("ai.agent_timeout", "Agent 响应超时"));
+                }
+                Some((id, result)) = reads.next(), if !reads.is_empty() => {
+                    send_sandbox_reply(&mut input, id, result).await?;
+                    continue;
                 }
                 result = bounded.read_until(b'\n', &mut line) => result.app_error("ai.agent_runtime_failed", "Agent 流读取失败")?,
             };
@@ -718,6 +827,11 @@ where
                 }
             }
             match event {
+                AgentEvent::ProviderActivity { id, name, status } => {
+                    if let Some(call) = provider_calls.record(&id, &name, status) {
+                        on_event(AgentEvent::Tool { call, step: None })?;
+                    }
+                }
                 AgentEvent::Tool { ref call, .. }
                     if security_review && !review_tool(&call.name) =>
                 {
@@ -739,7 +853,7 @@ where
                                     "证据不属于刚完成的工具",
                                 )
                             };
-                            if last_terminal_call.take().as_ref() != Some(&call) {
+                            if !completed_evidence.remove(&call) {
                                 return Err(unavailable());
                             }
                             let (name, output) = calls
@@ -778,9 +892,9 @@ where
                             StorageRequest::PutEvidence { call, content }
                         }
                         StorageRequest::ReadEvidence { .. }
-                            if !active_tool
-                                .as_ref()
-                                .is_some_and(|(_, tool, _)| tool == "read_evidence") =>
+                            if !active_tools
+                                .values()
+                                .any(|call| call.name == "read_evidence") =>
                         {
                             return Err(AppErrorDto::new(
                                 "ai.agent_protocol_error",
@@ -798,6 +912,16 @@ where
                             Ok(memory.snapshot())
                         })
                         .await?;
+                        if !text.is_empty() && !reported_memory {
+                            reported_memory = true;
+                            on_event(AgentEvent::Tool {
+                                step: None,
+                                call: AgentToolCall::activity(
+                                    "read_memory",
+                                    AgentToolStatus::Completed,
+                                ),
+                            })?;
+                        }
                         crate::infrastructure::ai_agent_repository::StorageCommit {
                             reply: serde_json::json!(text),
                             todos: None,
@@ -871,6 +995,11 @@ where
                     output_tokens,
                     tool_name,
                 } => {
+                    if matches!(stage, DiagnosticStage::Model)
+                        && matches!(outcome, DiagnosticOutcome::Started)
+                    {
+                        completed_evidence.clear();
+                    }
                     let http_status = http_status.filter(|status| (100..=599).contains(status));
                     let exception_kind = diagnostic_exception_kind(&exception_kind);
                     let code = error_code
@@ -919,6 +1048,9 @@ where
                     }
                     let tool_name = tool_name.filter(|name| {
                         summary
+                            || name == "task"
+                            || name == "ask_user_question"
+                            || name == "manage_mcp" && mcp_manager.is_some()
                             || name == "current_datetime"
                             || name == "read_evidence"
                             || name == "write_todos"
@@ -940,23 +1072,59 @@ where
                         tool_name,
                     })?;
                 }
+                AgentEvent::QuestionRequest {
+                    id,
+                    call_id,
+                    questions,
+                } => {
+                    if security_review
+                        || !active_tools
+                            .get(&call_id)
+                            .is_some_and(|call| call.name == "ask_user_question")
+                    {
+                        return Err(AppErrorDto::new(
+                            "ai.agent_protocol_error",
+                            "提问不属于当前工具调用",
+                        ));
+                    }
+                    let (output, is_error) = if question_batches >= 8 {
+                        (
+                            "Question budget reached. Continue using available information."
+                                .to_string(),
+                            true,
+                        )
+                    } else {
+                        let session = Arc::new(QuestionSession::new(id.to_string(), questions)?);
+                        question_batches += 1;
+                        on_event(AgentEvent::QuestionPanel(Some(session.clone())))?;
+                        let answers = session.result().await;
+                        on_event(AgentEvent::QuestionPanel(None))?;
+                        (answers.to_string(), false)
+                    };
+                    let mut response = serde_json::json!({"questionResult": {"id":id,"output":output,"isError":is_error}}).to_string();
+                    response.push('\n');
+                    input
+                        .write_all(response.as_bytes())
+                        .await
+                        .app_error("ai.agent_process_lost", "无法发送提问结果")?;
+                    idle = tokio::time::Instant::now() + idle_window;
+                }
                 AgentEvent::SandboxRequest {
                     call_id,
                     id,
                     name,
                     arguments,
                 } => {
-                    backend_requests += 1;
-                    if backend_requests > 128
-                        || !active_tool
-                            .as_ref()
-                            .is_some_and(|(current, tool, _)| current == &call_id && tool == &name)
-                    {
+                    let active = active_tools
+                        .get_mut(&call_id)
+                        .filter(|call| call.name == name);
+                    let Some(active) = active.filter(|call| call.requests < 128) else {
                         return Err(AppErrorDto::new(
                             "ai.agent_protocol_error",
                             "文件沙盒请求不属于正在执行的工具",
                         ));
-                    }
+                    };
+                    active.requests += 1;
                     let scope = super::sandbox::Scope {
                         project: project.as_ref(),
                         store: journal.ok_or_else(|| {
@@ -965,9 +1133,56 @@ where
                         slots: blocking_slots.clone(),
                         cancellation,
                     };
-                    let (output, is_error) = match async {
-                        if security_review {
-                            return review_files(&scope, &name, arguments.clone()).await;
+                    if parallel_read(&name) {
+                        if reads.len() >= 2 {
+                            return Err(AppErrorDto::new(
+                                "ai.agent_protocol_error",
+                                "只读并发超过上限",
+                            ));
+                        }
+                        let context_only = matches!(
+                            arguments["operation"].as_str(),
+                            Some("contextRead" | "contextGrep")
+                        );
+                        let view = if security_review || context_only {
+                            Ok(super::sandbox::Sandbox::default())
+                        } else {
+                            sandbox.read_view(&scope, active.path.as_deref()).await
+                        };
+                        reads.push(async move {
+                            let result = match view {
+                                Err(error) => Err(error),
+                                Ok(_) if security_review => {
+                                    review_files(&scope, &name, arguments).await
+                                }
+                                Ok(mut view) => view.call(&scope, &name, &call_id, arguments).await,
+                            };
+                            (id, result)
+                        });
+                        continue;
+                    }
+                    let result = async {
+                        #[cfg(windows)]
+                        if name == "execute" && arguments["operation"] == "runWindows" {
+                            if scope.project.is_some_and(|p| !p.writable()) || sandbox.is_staging()
+                            {
+                                return Err(AppErrorDto::new(
+                                    "ai.agent_tool_not_allowed",
+                                    "只读任务或待验证的项目副本不能执行 Windows 主机命令",
+                                ));
+                            }
+                            managing.store(true, std::sync::atomic::Ordering::Release);
+                            let result = super::windows_command::dispatch(
+                                &scope,
+                                &call_id,
+                                &arguments,
+                                user_message,
+                                &mut on_event,
+                            )
+                            .await;
+                            managing.store(false, std::sync::atomic::Ordering::Release);
+                            idle = tokio::time::Instant::now() + idle_window;
+                            return result;
                         }
                         if name == "remember_repair" {
                             scope.store.verify_owner(true).await?;
@@ -984,7 +1199,7 @@ where
                                 .await?;
                             return Ok::<_, AppErrorDto>(serde_json::Value::String(message));
                         }
-                        if let Some((_, _, Some(path))) = &active_tool {
+                        if let Some(path) = &active.path {
                             sandbox.materialize(&scope, path).await?;
                         }
                         #[cfg(all(test, windows))]
@@ -1012,21 +1227,13 @@ where
                         }
                         Ok(result)
                     }
-                    .await
+                    .await;
+                    if let Ok(value) = &result
+                        && let Some(summary) = value.pointer("/receipt/changeSummary")
                     {
-                        Ok(serde_json::Value::String(text)) if name == "remember_repair" => {
-                            (text, false)
-                        }
-                        Ok(v) => (v.to_string(), false),
-                        Err(e) if e.code == "ai.agent_artifact_invalid" => return Err(e),
-                        Err(e) => (format!("{}: {}", e.code, e.message), true),
-                    };
-                    let mut response=serde_json::json!({"sandboxResult":{"id":id,"output":output,"isError":is_error}}).to_string();
-                    response.push('\n');
-                    input
-                        .write_all(response.as_bytes())
-                        .await
-                        .app_error("ai.agent_process_lost", "文件沙盒回执发送失败")?;
+                        active.changes = serde_json::from_value(summary.clone()).ok();
+                    }
+                    send_sandbox_reply(&mut input, id, result).await?;
                 }
                 AgentEvent::McpRequest {
                     call_id,
@@ -1034,13 +1241,20 @@ where
                     name,
                     arguments,
                 } => {
-                    let session = mcp_session.ok_or_else(|| {
-                        AppErrorDto::new("ai.agent_tool_not_allowed", "本轮未选择 MCP 服务")
-                    })?;
-                    if !session
-                        .tools()
-                        .iter()
-                        .any(|definition| definition.name == name)
+                    let management = name == "manage_mcp";
+                    let allowed = if management {
+                        mcp_manager.is_some()
+                            && !security_review
+                            && journal.is_some()
+                            && active_tools
+                                .get(&call_id)
+                                .is_some_and(|call| call.name == name)
+                    } else {
+                        mcp_session.is_some_and(|session| {
+                            session.tools().iter().any(|tool| tool.name == name)
+                        })
+                    };
+                    if !allowed
                         || id.is_empty()
                         || id.len() > 64
                         || name.len() > 64
@@ -1062,17 +1276,46 @@ where
                     let (output, is_error) = if let Some(receipt) = cached {
                         receipt
                     } else {
-                        let reply = tokio::time::timeout(
-                            Duration::from_secs(9),
-                            session.call(&name, arguments),
-                        )
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err(AppErrorDto::new(
-                                "mcp_plugin.tool_timeout",
-                                "MCP 工具调用超时",
-                            ))
-                        });
+                        let reply = if management {
+                            let manager = mcp_manager.as_mut().ok_or_else(|| {
+                                AppErrorDto::new("ai.agent_tool_not_allowed", "本轮无法管理 MCP")
+                            })?;
+                            managing.store(true, std::sync::atomic::Ordering::Release);
+                            let reply = async {
+                                if let Some((plugin_id, name)) =
+                                    manager.connection_consent(&arguments).await?
+                                {
+                                    let prompt = Arc::new(QuestionSession::mcp_connection(&name)?);
+                                    on_event(AgentEvent::QuestionPanel(Some(prompt.clone())))?;
+                                    let approved = tokio::select! {
+                                        biased;
+                                        _ = cancellation.cancelled() => false,
+                                        approved = prompt.connection_approved() => approved,
+                                    };
+                                    on_event(AgentEvent::QuestionPanel(None))?;
+                                    if !approved {
+                                        return Err(AppErrorDto::new(
+                                            "mcp_plugin.tool_not_allowed",
+                                            "本次连接未获用户授权",
+                                        ));
+                                    }
+                                    manager.approve_connection(plugin_id);
+                                }
+                                manager.call(arguments, cancellation).await
+                            }
+                            .await;
+                            managing.store(false, std::sync::atomic::Ordering::Release);
+                            if cancellation.is_cancelled() {
+                                return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
+                            }
+                            idle = tokio::time::Instant::now() + idle_window;
+                            reply
+                        } else {
+                            let session = mcp_session.ok_or_else(|| {
+                                AppErrorDto::new("ai.agent_tool_not_allowed", "本轮未选择 MCP 服务")
+                            })?;
+                            session.call(&name, arguments).await
+                        };
                         tracing::info!(target: "ai_agent::diagnostics", tool = ?name,
                         call_index = mcp_request_ids.len(), elapsed_ms = call_started.elapsed().as_millis() as u64,
                         is_error = reply.as_ref().map(|value| value.is_error).unwrap_or(true),
@@ -1127,20 +1370,51 @@ where
                 mut event @ AgentEvent::Tool { .. } => {
                     if let AgentEvent::Tool { call, .. } = &mut event {
                         call.output_ref = None;
-                        last_terminal_call =
-                            (call.status != AgentToolStatus::Running).then(|| call.id.clone());
-                        active_tool = if matches!(call.status, AgentToolStatus::Running) {
-                            backend_requests = 0;
-                            Some((
+                        call.change_summary = None;
+                        if call.status == AgentToolStatus::Running {
+                            // Delegation holds an exclusive parent slot while its child reads.
+                            let nested = call.id.starts_with("context-reader:");
+                            let mut others = active_tools
+                                .values()
+                                .filter(|item| !(nested && item.name == "task"));
+                            if active_tools.contains_key(&call.id)
+                                || others.clone().count() >= 2
+                                || others.any(|item| {
+                                    !parallel_read(&item.name) || !parallel_read(&call.name)
+                                })
+                            {
+                                return Err(AppErrorDto::new(
+                                    "ai.agent_protocol_error",
+                                    "工具并发顺序无效",
+                                ));
+                            }
+                            let path = serde_json::from_str::<serde_json::Value>(&call.arguments)
+                                .ok()
+                                .and_then(|args| {
+                                    let path = match call.name.as_str() {
+                                        "read_file" | "write_file" | "edit_file" => {
+                                            args["file_path"].as_str().or(args["path"].as_str())
+                                        }
+                                        _ => args["file_path"].as_str(),
+                                    };
+                                    path.map(str::to_owned)
+                                });
+                            active_tools.insert(
                                 call.id.clone(),
-                                call.name.clone(),
-                                serde_json::from_str::<serde_json::Value>(&call.arguments)
-                                    .ok()
-                                    .and_then(|args| args["file_path"].as_str().map(str::to_owned)),
-                            ))
+                                ActiveCall {
+                                    name: call.name.clone(),
+                                    path,
+                                    requests: 0,
+                                    changes: None,
+                                },
+                            );
                         } else {
-                            None
-                        };
+                            call.change_summary =
+                                active_tools.remove(&call.id).and_then(|call| call.changes);
+                            if call.output.as_ref().is_some_and(|text| text.len() > 4096) {
+                                completed_evidence.insert(call.id.clone());
+                            }
+                        }
                     }
                     on_event(event)?;
                     if let (Some(store), Some(calls)) = (journal, calls) {
@@ -1192,18 +1466,32 @@ where
             }
         }
     };
-    let result = tokio::select! {
-        biased;
-        _ = cancellation.cancelled() => Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
-        result = work => result,
+    let result = {
+        tokio::pin!(work);
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => {
+                // Host operations own process cleanup or installer rollback. Drain the
+                // cancellation-aware operation before releasing its worker or dropping its future.
+                if managing.load(std::sync::atomic::Ordering::Acquire) { let _ = work.await; }
+                Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"))
+            }
+            result = &mut work => result,
+        }
     };
     tracing::info!(target: "ai_agent::diagnostics", elapsed_ms = started.elapsed().as_millis() as u64,
         error_code = result.as_ref().err().map(|error| error.code.as_str()),
         request_id = result.as_ref().err().map(|error| error.request_id.as_str()),
         "Agent runtime execution finished");
+    let mcp_cleanup = match mcp_manager.as_mut() {
+        Some(manager) => manager.close().await,
+        None => Ok(()),
+    };
+    while reads.next().await.is_some() {}
     let shell_cleanup = sandbox.close().await;
     worker.stop().await?;
     shell_cleanup?;
+    mcp_cleanup?;
     result
 }
 

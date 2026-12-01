@@ -29,6 +29,7 @@ import {
   FolderMinus,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   LoaderCircle,
   MessageSquarePlus,
   MessageSquareText,
@@ -158,6 +159,7 @@ export type AiChatSidebarProps = {
   onSelect: (conversation: AiChatConversation) => void;
   onLoadMoreConversations: () => Promise<void>;
   onCreateConversation: (groupId: string | null) => Promise<AiChatConversation | null>;
+  onBranchConversation: (conversation: AiChatConversation) => Promise<void>;
   onRenameConversation: (conversation: AiChatConversation, title: string) => Promise<void>;
   onDeleteConversation: (conversation: AiChatConversation) => Promise<void>;
   onSetConversationPinned: (
@@ -252,6 +254,7 @@ export function AiChatSidebar({
   onSelect,
   onLoadMoreConversations,
   onCreateConversation,
+  onBranchConversation,
   onRenameConversation,
   onDeleteConversation,
   onSetConversationPinned,
@@ -557,6 +560,7 @@ export function AiChatSidebar({
 
   const conversationMenu = (conversation: AiChatConversation): MenuSpec[] => {
     const items: MenuSpec[] = [
+      { kind: "item", id: "branch", label: "创建分支聊天", icon: GitBranch, disabled: creatingConversation, action: () => closeMenuAndRun(() => onBranchConversation(conversation)) },
       { kind: "item", id: "rename", label: "重命名", icon: Pencil, action: () => setRenameTarget({ kind: "conversation", value: conversation }) },
       { kind: "item", id: "pin", label: conversation.isPinned ? "取消置顶" : "置顶", icon: conversation.isPinned ? PinOff : Pin, action: () => closeMenuAndRun(() => onSetConversationPinned(conversation, !conversation.isPinned)) },
     ];

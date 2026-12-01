@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-ai-chat-mcp-plugins"
+description = "Enables the set_ai_chat_mcp_plugins command without any pre-configured scope."
+commands.allow = ["set_ai_chat_mcp_plugins"]
+
+[[permission]]
+identifier = "deny-set-ai-chat-mcp-plugins"
+description = "Denies the set_ai_chat_mcp_plugins command without any pre-configured scope."
+commands.deny = ["set_ai_chat_mcp_plugins"]

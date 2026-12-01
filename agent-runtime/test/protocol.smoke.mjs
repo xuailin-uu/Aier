@@ -102,7 +102,8 @@ test("exact MCP argument budget and 31 tools are usable", async t => {
   const server=await provider((_r,n)=>sse("chatCompletions", n === 1 ? {calls:[{id:"ok",name,args}]} : {text:"done"}));
   t.after(()=>server.close());
   const defs=Array.from({length:31},(_,i)=>({...toolDef("mcp__probe"+i), inputSchema:{type:"object", properties:{value:{type:"string"}}}}));
-  const { frames }=await runSidecar(config(server.url,{mcpTools:defs}), {frame(f,{write}){
+  // Leave room for the full argument, registered tool schemas and the follow-up model request.
+  const { frames }=await runSidecar(config(server.url,{mcpTools:defs,contextLimit:32768}), {frame(f,{write}){
     if(f.type==="mcpRequest") write({mcpResult:{id:f.id,output:"ok",isError:false}});
   }});
   assert.equal(frames.at(-1).type,"done"); assert.equal(server.requests[0].body.tools.length,32);
@@ -128,4 +129,33 @@ test("a full selection dispatches the grouped tool with its original call ID", a
   assert.ok(server.requests[0].body.tools.some(tool => tool.function.name === "execute"));
   assert.equal(frames.filter(frame => frame.type === "mcpRequest").length, 1);
   assert.equal(frames.at(-1).type, "done");
+});
+
+
+for (const format of ["responses", "anthropicMessages"]) {
+  test(format + " reports native web search without dispatching a local tool", async t => {
+    const server = await provider(() => sse(format, { text: "done", serverSearch: true }));
+    t.after(() => server.close());
+    const { frames } = await runSidecar(config(server.url, { format, mcpTools: [] }));
+    assert.equal(frames.at(-1).type, "done");
+    const activity = frames.filter(frame => frame.type === "providerActivity");
+    assert.deepEqual(activity[0], { type: "providerActivity", name: "web_search", id: "ws", status: "running" });
+    assert.deepEqual(activity.at(-1), { ...activity[0], status: "completed" });
+    assert.ok(!frames.some(frame => frame.type === "tool" || frame.type === "mcpRequest"));
+  });
+}
+
+test("parallel boundaries share one pause transition and resume or cancel together", async () => {
+  for (const cancel of [false, true]) {
+    const states = [];
+    const control = new RunControl(async event => states.push(event.paused));
+    control.receive({ paused: true });
+    const waiters = [control.boundary(), control.boundary()];
+    assert.deepEqual(states, [true]);
+    if (cancel) control.stop(new AgentFailure("ai.cancelled"));
+    else control.receive({ paused: false });
+    const results = await Promise.allSettled(waiters);
+    assert.deepEqual(results.map(result => result.status), Array(2).fill(cancel ? "rejected" : "fulfilled"));
+    assert.deepEqual(states, cancel ? [true] : [true, false]);
+  }
 });

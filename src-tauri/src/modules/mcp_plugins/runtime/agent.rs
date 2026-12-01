@@ -1,4 +1,4 @@
-//! One MCP connection per selected service, retained until the Agent turn ends.
+//! One MCP connection per selected service, retained while its AI chat tab selection is active.
 use std::{collections::HashSet, sync::Arc};
 
 use rmcp::model::{CallToolRequestParams, PaginatedRequestParams};
@@ -34,8 +34,11 @@ pub(in crate::modules::mcp_plugins) struct ToolRequest {
     pub reply: oneshot::Sender<AppResult<McpToolReply>>,
 }
 
+pub(in crate::modules::mcp_plugins) type AgentReady =
+    (Vec<AgentMcpTool>, rmcp::service::Peer<RoleClient>);
+
 pub(in crate::modules::mcp_plugins) struct AgentChannels {
-    pub ready: oneshot::Sender<AppResult<Vec<AgentMcpTool>>>,
+    pub ready: oneshot::Sender<AppResult<AgentReady>>,
     pub requests: mpsc::Receiver<ToolRequest>,
     pub blocking_slots: Arc<Semaphore>,
     pub secrets: Vec<Zeroizing<String>>,
@@ -79,10 +82,13 @@ pub(super) async fn operate_and_close(
         SessionOperation::Inspect => inspect_and_close(service, cancellation).await.map(Some),
         SessionOperation::Agent(channels) => {
             let result = serve_tools(&service, cancellation, channels).await;
+            let cleanup_error =
+                || runtime_error("process_cleanup_failed", "MCP 工具连接未能完整关闭");
             service
                 .close_with_timeout(CLOSE_TIMEOUT)
                 .await
-                .map_err(|_| runtime_error("process_cleanup_failed", "MCP 工具连接未能完整关闭"))?;
+                .map_err(|_| cleanup_error())?
+                .ok_or_else(cleanup_error)?;
             result.map(|()| None)
         }
     }
@@ -105,11 +111,15 @@ async fn serve_tools(
             return Ok(());
         }
     };
-    if channels.ready.send(Ok(definitions)).is_err() {
+    if channels
+        .ready
+        .send(Ok((definitions, service.peer().clone())))
+        .is_err()
+    {
         return Ok(());
     }
     loop {
-        let request = tokio::select! {
+        let mut request = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Ok(()),
             request = channels.requests.recv() => match request {
@@ -123,17 +133,23 @@ async fn serve_tools(
         let result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Ok(()),
+            // The calling turn can disappear while the page still owns this transport.
+            // Retire an interrupted in-flight call before a later turn acquires the service.
+            _ = request.reply.closed() => return Ok(()),
             result = tokio::time::timeout(TOOL_TIMEOUT, call_tool(
                 service, &validators, &request.name, request.arguments,
                 channels.blocking_slots.clone(), &channels.secrets,
             )) => result.unwrap_or_else(|_| Err(runtime_error("tool_timeout", "MCP 工具调用超时"))),
         };
-        let timed_out = result
-            .as_ref()
-            .is_err_and(|error| error.code == "mcp_plugin.tool_timeout");
+        let transport_unusable = result.as_ref().is_err_and(|error| {
+            matches!(
+                error.code.as_str(),
+                "mcp_plugin.tool_timeout" | "mcp_plugin.connection_closed"
+            )
+        });
         let _ = request.reply.send(result);
         // A timed-out non-idempotent operation is never replayed on a new connection.
-        if timed_out {
+        if transport_unusable {
             return Ok(());
         }
     }

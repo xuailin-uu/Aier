@@ -79,7 +79,7 @@ export function contextMiddleware(options: {
       // Replace only those results and preserve their call IDs and any durable evidence pointers.
       for (let i = 0, size = tokens(keep); size > budget && i < keep.length; i++) {
         const m = keep[i];
-        if (ToolMessage.isInstance(m) && messageBytes(m) > 1024 && m.name !== "read_evidence") {
+        if (ToolMessage.isInstance(m) && messageBytes(m) > 1024 && m.name !== "read_evidence" && m.name !== "task") {
           const content = typeof m.content === "string" && m.content.startsWith("read_evidence ") ? m.content.split("\n", 2).filter((line, index) => index === 0 || line.startsWith("/conversation/evidence/")).join("\n") : TOOL_RETRY;
           keep[i] = new ToolMessage({ id: m.id, tool_call_id: m.tool_call_id, name: m.name, status: m.status, content });
           size -= (messageBytes(m) - messageBytes(keep[i])) / 2;

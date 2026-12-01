@@ -260,6 +260,12 @@ async fn run_stdio(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     add_minimum_environment(&mut command_builder);
+    // Stdio servers resolve their own per-user settings and index caches here.
+    for name in ["USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
+        if let Some(value) = std::env::var_os(name) {
+            command_builder.env(name, value);
+        }
+    }
     command_builder.envs(environment);
     if let Some(directory) = working_directory {
         if !Path::new(directory).is_absolute() {
@@ -317,13 +323,27 @@ async fn run_stdio(
     }
     let process_cleanup =
         tokio::task::spawn_blocking(move || job.terminate_and_wait(CLOSE_TIMEOUT)).await;
-    if let Some(mut task) = stderr_task
-        && tokio::time::timeout(CLOSE_TIMEOUT, &mut task)
-            .await
-            .is_err()
-    {
-        task.abort();
-        let _ = task.await;
+    let mut result = result;
+    if let Some(mut task) = stderr_task {
+        match tokio::time::timeout(CLOSE_TIMEOUT, &mut task).await {
+            Ok(Ok(stderr))
+                if result
+                    .as_ref()
+                    .is_err_and(|e| e.code == "mcp_plugin.connection_failed")
+                    && String::from_utf8_lossy(&stderr)
+                        .contains("codebase-memory-mcp: could not load saved runtime settings") =>
+            {
+                result = Err(runtime_error(
+                    "native_settings_unavailable",
+                    "codebase 无法读取其用户缓存目录中的运行设置，请检查目录权限和配置数据库",
+                ));
+            }
+            Err(_) => {
+                task.abort();
+                let _ = task.await;
+            }
+            _ => {}
+        }
     }
     let result = match process_cleanup {
         Ok(Ok(())) => result,

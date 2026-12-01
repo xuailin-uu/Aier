@@ -442,6 +442,7 @@ pub enum McpPluginSource {
     OfficialRegistry,
     Curated,
     LobeHub,
+    Direct,
 }
 
 impl McpPluginSource {
@@ -450,6 +451,7 @@ impl McpPluginSource {
             Self::OfficialRegistry => "officialRegistry",
             Self::Curated => "curated",
             Self::LobeHub => "lobeHub",
+            Self::Direct => "direct",
         }
     }
 
@@ -458,6 +460,7 @@ impl McpPluginSource {
             "officialRegistry" => Ok(Self::OfficialRegistry),
             "curated" => Ok(Self::Curated),
             "lobeHub" => Ok(Self::LobeHub),
+            "direct" => Ok(Self::Direct),
             _ => Err(invalid_stored_data()),
         }
     }
@@ -581,12 +584,30 @@ pub struct McpInstallPlan {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Type)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct PrepareMcpPluginInstallRequest {
     pub owner_id: String,
-    pub market_identifier: String,
-    #[serde(default)]
-    pub manual: Option<ManualMcpInstallRequest>,
+    #[serde(flatten)]
+    pub target: McpInstallTarget,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Type)]
+#[serde(untagged, rename_all_fields = "camelCase", deny_unknown_fields)]
+pub enum McpInstallTarget {
+    Market {
+        market_identifier: String,
+        #[serde(default)]
+        manual: Option<ManualMcpInstallRequest>,
+    },
+    Registry {
+        registry_name: String,
+    },
+    Manifest {
+        manifest_url: String,
+    },
+    Direct {
+        direct: ManualMcpInstallRequest,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Type)]
@@ -761,6 +782,7 @@ pub struct McpPluginSummary {
 #[derive(Clone, Debug, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct McpPluginDetail {
+    pub market_detail_identifier: Option<String>,
     #[serde(flatten)]
     pub summary: McpPluginSummary,
     pub repository_url: Option<String>,
