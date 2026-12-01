@@ -13,11 +13,12 @@ export const readerPrompt = [
   "Return one report in the task language, at most 500 characters. Put essential file/line or source/call references first, then findings and gaps. Omit raw results, repeated facts and your process.",
 ].join("\n");
 
-export function scopedReaderArgs(name: string, args: Record<string, unknown>, project: boolean) {
+export function scopedReaderArgs(name: string, args: Record<string, unknown>, project: boolean, planning = false) {
   if (name === "read_evidence") return args;
   const key = name === "read_file" ? "file_path" : "path";
   const path = name === "read_file" ? args.file_path ?? args.path : args.path ?? (project ? "/project" : "/work");
-  if (typeof path !== "string" || !/^\/(?:work|project)(?:\/|$)/.test(path) ||
+  const scope = planning ? /^\/(?:project|external)(?:\/|$)/ : /^\/(?:work|project)(?:\/|$)/;
+  if (typeof path !== "string" || !scope.test(path) ||
     (!project && /^\/project(?:\/|$)/.test(path)) || path.split("/").includes("..") || path.includes("\\")) {
     throw new AgentFailure("ai.agent_tool_arguments_invalid");
   }

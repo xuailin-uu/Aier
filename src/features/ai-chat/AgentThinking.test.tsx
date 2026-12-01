@@ -19,6 +19,16 @@ const call: AgentToolCall = {
 };
 
 describe("Agent 文本展示顺序", () => {
+  it("流式生成和回放时都将计划正文交给 Markdown 渲染", () => {
+    const content = "<proposed_plan>\n# 项目计划\n\n## 概述\n规划内容\n</proposed_plan>";
+    for (const status of ["streaming", "completed"] as const) {
+      const html = renderToStaticMarkup(<AgentExecution calls={[]} content={content} status={status} />);
+      expect(html).toContain("# 项目计划");
+      expect(html).toContain("## 概述");
+      expect(html).not.toContain("proposed_plan");
+    }
+  });
+
   it("待办调用不截断正文，也不作为工具行显示", () => {
     const planning = { ...call, name: "write_todos", status: "running" as const };
     const html = renderToStaticMarkup(<AgentExecution calls={[planning]} content="过程说明后续正文" status="streaming" />);

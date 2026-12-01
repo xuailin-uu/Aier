@@ -84,9 +84,10 @@ const MAX_CONTEXT_COMPRESSION_PASSES: usize = 64;
 const CONTEXT_TARGET_PERCENT: u64 = 90;
 const CONTEXT_COMPRESSION_COMMANDS: [&str; 2] = ["/压缩", "/compress"];
 const SECURITY_REVIEW_COMMAND: &str = "/代码安全审查";
+const PLAN_MODE_COMMAND: &str = "/计划模式";
 
-fn security_review_scope(content: &str) -> Option<&str> {
-    let suffix = content.trim_start().strip_prefix(SECURITY_REVIEW_COMMAND)?;
+fn command_input<'a>(content: &'a str, command: &str) -> Option<&'a str> {
+    let suffix = content.trim_start().strip_prefix(command)?;
     if suffix.is_empty() {
         Some(suffix)
     } else {
@@ -94,6 +95,24 @@ fn security_review_scope(content: &str) -> Option<&str> {
             .strip_prefix("\r\n")
             .or_else(|| suffix.strip_prefix(char::is_whitespace))
     }
+}
+
+fn security_review_scope(content: &str) -> Option<&str> {
+    command_input(content, SECURITY_REVIEW_COMMAND)
+}
+
+fn plan_mode_input(content: &str) -> Option<&str> {
+    command_input(content, PLAN_MODE_COMMAND).map(str::trim)
+}
+
+fn is_read_only_command(content: &str) -> bool {
+    plan_mode_input(content).is_some() || security_review_scope(content).is_some()
+}
+
+fn uses_tool_workflow(request: &StartAiChatGenerationRequest) -> bool {
+    request.generation_kind == AiChatGenerationKind::Chat
+        && !request.context_compression
+        && !request.web_search_enabled
 }
 
 #[derive(Deserialize, Type)]
@@ -377,6 +396,7 @@ pub struct AiChatTask {
     pub user_message_id: String,
     pub assistant_message_id: String,
     pub generation_kind: AiChatGenerationKind,
+    pub agent_execution: bool,
     pub status: AiChatTaskStatus,
 }
 
@@ -1047,7 +1067,7 @@ impl AiChatService {
                     let options: RunOptions = serde_json::from_str(row.get("options"))
                         .app_error("ai.agent_checkpoint_invalid", "任务配置无法恢复")?;
                     let conversation = self.conversation(&thread).await?;
-                    if !conversation.agent_mode || conversation.group_id != options.group {
+                    if conversation.group_id != options.group {
                         return Err(AppErrorDto::new(
                             "ai.agent_checkpoint_invalid",
                             "任务工作范围已改变",
@@ -1079,6 +1099,9 @@ impl AiChatService {
                         user_message_id: row.get("user_id"),
                         assistant_message_id: assistant.clone(),
                         generation_kind: AiChatGenerationKind::Chat,
+                        agent_execution: !is_read_only_command(
+                            &self.message(row.get("user_id")).await?.content,
+                        ),
                         status: AiChatTaskStatus::Running,
                     };
                     let trace = match options.trace_order {
@@ -1207,7 +1230,7 @@ impl AiChatService {
         } else {
             None
         };
-        if let Some(conversation) = resume.as_ref().filter(|c| c.agent_mode) {
+        if let Some(conversation) = &resume {
             repository
                 .remember(&request.project_id, &conversation.id)
                 .await?;
@@ -1649,7 +1672,6 @@ impl AiChatService {
             .active
             .lock()
             .values()
-            .filter(|a| a.agent_mode)
             .map(|a| {
                 let mut task = a.task.clone();
                 task.status = *a.status.borrow();
@@ -2610,12 +2632,36 @@ impl AiChatService {
         })
     }
 
-    pub async fn start_generation(
+    pub async fn start_desktop_generation(
         &self,
         ai: Arc<AiService>,
         web_search: Option<Arc<WebSearchService>>,
         request: StartAiChatGenerationRequest,
         channel: Channel<AiChatStreamEvent>,
+    ) -> AppResult<AiChatTask> {
+        self.start_generation_with_routing(ai, web_search, request, channel, true)
+            .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn start_generation(
+        &self,
+        ai: Arc<AiService>,
+        web_search: Option<Arc<WebSearchService>>,
+        request: StartAiChatGenerationRequest,
+        channel: Channel<AiChatStreamEvent>,
+    ) -> AppResult<AiChatTask> {
+        self.start_generation_with_routing(ai, web_search, request, channel, false)
+            .await
+    }
+
+    async fn start_generation_with_routing(
+        &self,
+        ai: Arc<AiService>,
+        web_search: Option<Arc<WebSearchService>>,
+        request: StartAiChatGenerationRequest,
+        channel: Channel<AiChatStreamEvent>,
+        unified: bool,
     ) -> AppResult<AiChatTask> {
         crate::modules::mcp_plugins::validate_agent_plugin_ids(&request.mcp_plugin_ids)?;
         if request.generation_kind == AiChatGenerationKind::Translation {
@@ -2696,7 +2742,9 @@ impl AiChatService {
         let mut trace = None;
         let preflight = cancellable_chat_start(&startup_cancellation, async {
             let conversation = self.conversation(&request.conversation_id).await?;
-            let review_message = if conversation.agent_mode
+            let agent_conversation = unified || conversation.agent_mode;
+            let agent_mode = agent_conversation && (!unified || uses_tool_workflow(&request));
+            let agent_message = if agent_conversation
                 && request.generation_kind == AiChatGenerationKind::Chat
                 && !request.context_compression
             {
@@ -2715,7 +2763,8 @@ impl AiChatService {
             } else {
                 None
             };
-            let review = review_message.as_deref().and_then(security_review_scope);
+            let review = agent_message.as_deref().and_then(security_review_scope);
+            let plan = agent_message.as_deref().and_then(plan_mode_input);
             if review.is_some() {
                 if !request.attachment_ids.is_empty() || request.web_search_enabled {
                     return Err(AppErrorDto::new(
@@ -2723,8 +2772,15 @@ impl AiChatService {
                         "代码安全审查使用项目源码和输入框中的审查范围",
                     ));
                 }
+            } else if let Some(plan) = plan {
+                if plan.is_empty() || request.web_search_enabled {
+                    return Err(AppErrorDto::new(
+                        "ai.plan_mode_invalid_request",
+                        "计划模式需要填写规划目标，且不能同时启用联网搜索",
+                    ));
+                }
             } else if !request.mcp_plugin_ids.is_empty() {
-                if !conversation.agent_mode
+                if !agent_mode
                     || request.context_compression
                     || request.generation_kind != AiChatGenerationKind::Chat
                 {
@@ -2734,7 +2790,7 @@ impl AiChatService {
                     ));
                 }
             }
-            if conversation.agent_mode && review.is_none() {
+            if agent_mode && review.is_none() {
                 trace = self
                     .inner
                     .trace_exporter
@@ -2746,18 +2802,18 @@ impl AiChatService {
                     )
                     .await;
             }
-            if conversation.agent_mode && request.generation_kind != AiChatGenerationKind::Chat {
+            if agent_mode && request.generation_kind != AiChatGenerationKind::Chat {
                 return Err(AppErrorDto::new(
                     "ai.agent_invalid_request",
                     "Agent 模式暂不支持命令菜单",
                 ));
             }
             let scopes = AiScopeRepository(self.pool()?);
-            let project = match (conversation.agent_mode, &conversation.group_id) {
+            let project = match (agent_mode, &conversation.group_id) {
                 (true, Some(group)) => scopes.directory(group).await?,
                 _ => None,
             };
-            let additional = if conversation.agent_mode {
+            let additional = if agent_mode {
                 scopes.additional(&conversation.id).await?
             } else {
                 None
@@ -2841,15 +2897,15 @@ impl AiChatService {
             Ok((
                 model,
                 attachments,
-                conversation.agent_mode,
+                agent_mode,
                 conversation.group_id,
                 project,
                 additional,
-                review.is_some(),
+                review.is_some() || plan.is_some(),
             ))
         })
         .await;
-        let (model, attachments, agent_mode, group, project, additional, security_review) =
+        let (model, attachments, agent_mode, group, project, additional, read_only_command) =
             preflight.inspect_err(|error| {
                 if let Some(trace) = &trace {
                     trace.finish("failed", Some(&error.code), "");
@@ -2909,6 +2965,7 @@ impl AiChatService {
             user_message_id: user.id.clone(),
             assistant_message_id: assistant.id,
             generation_kind: request.generation_kind,
+            agent_execution: agent_mode && !request.context_compression && !read_only_command,
             status: AiChatTaskStatus::Running,
         };
         if agent_mode && !request.context_compression {
@@ -2922,7 +2979,7 @@ impl AiChatService {
                     project: project.clone(),
                     additional: additional.clone(),
                 }),
-                plugins: if security_review {
+                plugins: if read_only_command {
                     Vec::new()
                 } else {
                     request.mcp_plugin_ids.clone()
@@ -2938,7 +2995,7 @@ impl AiChatService {
             }
         }
         let memory_action = (agent_mode
-            && !security_review
+            && !read_only_command
             && !request.context_compression
             && request.regenerate_assistant_message_id.is_none()
             && request.generation_kind == AiChatGenerationKind::Chat)
@@ -2948,7 +3005,7 @@ impl AiChatService {
             memory_action,
             trace,
             extra_body_selections: Arc::new(request.extra_body_selections.clone()),
-            mcp_plugin_ids: if security_review {
+            mcp_plugin_ids: if read_only_command {
                 Arc::default()
             } else {
                 Arc::new(request.mcp_plugin_ids)
@@ -3109,7 +3166,7 @@ impl AiChatService {
             super::agent::AgentAction::AnswerQuestion { .. }
                 | super::agent::AgentAction::SkipQuestions { .. }
         );
-        if (!active.agent_mode && !answering) || active.task.task_id != request.task_id {
+        if (!active.task.agent_execution && !answering) || active.task.task_id != request.task_id {
             return Err(AppErrorDto::new(
                 "ai.agent_task_mismatch",
                 "Agent 任务标识不匹配",
@@ -4134,6 +4191,9 @@ impl AiChatService {
         let review = agent_user
             .as_ref()
             .and_then(|user| security_review_scope(&user.content));
+        let plan = agent_user.as_ref().and_then(|user| {
+            plan_mode_input(&user.content).map(|input| (user.sequence, &user.content, input))
+        });
         let mut messages = if let Some(scope) = review {
             let scope = scope.trim();
             let request = if scope.is_empty() {
@@ -4189,6 +4249,19 @@ impl AiChatService {
                     ));
                 }
             }
+        }
+        if let Some((sequence, original, input)) = plan
+            && let Some(message) = messages.iter_mut().find(|m| m.sequence == Some(sequence))
+            && let Some(part) = message
+                .request
+                .parts
+                .iter_mut()
+                .find_map(|part| match part {
+                    AiChatRequestPart::Text(text) if text == original => Some(text),
+                    _ => None,
+                })
+        {
+            *part = input.to_owned();
         }
         if trace_web_search {
             tracing::info!(
@@ -4383,6 +4456,7 @@ impl AiChatService {
                         ),
                         resume: active.resume,
                         security_review: review.is_some(),
+                        plan_mode: plan.is_some(),
                         trace_contents: active.trace.is_some(),
                         project: project.clone(),
                         memory: &memory,
@@ -7147,6 +7221,7 @@ mod tests {
                 user_message_id: "user".into(),
                 assistant_message_id: "assistant".into(),
                 generation_kind: AiChatGenerationKind::Chat,
+                agent_execution: true,
                 status: AiChatTaskStatus::Running,
             },
             CancellationToken::new(),
@@ -7576,7 +7651,7 @@ mod tests {
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
-                agent_mode: false,
+                agent_mode: true,
                 title: None,
                 group_id: None,
                 model_config_id: None,
@@ -7586,7 +7661,7 @@ mod tests {
         let delivered_events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
         let channel_events = delivered_events.clone();
         let task = service
-            .start_generation(
+            .start_desktop_generation(
                 ai,
                 None,
                 StartAiChatGenerationRequest {
@@ -7615,6 +7690,7 @@ mod tests {
             )
             .await
             .expect("start image batch");
+        assert!(!task.agent_execution);
 
         tokio::time::timeout(Duration::from_secs(3), async {
             while !service.inner.finished.lock().contains_key(&task.task_id) {
@@ -7722,6 +7798,7 @@ mod tests {
                 user_message_id: user.id,
                 assistant_message_id: assistant.id,
                 generation_kind: AiChatGenerationKind::ImageGeneration,
+                agent_execution: false,
                 status: AiChatTaskStatus::Running,
             },
             cancellation: registration.cancellation,
@@ -8949,6 +9026,7 @@ mod tests {
             user_message_id: "user-message".into(),
             assistant_message_id: assistant.id,
             generation_kind: AiChatGenerationKind::Chat,
+            agent_execution: false,
             status: AiChatTaskStatus::Running,
         };
         let active = ActiveChatTask {

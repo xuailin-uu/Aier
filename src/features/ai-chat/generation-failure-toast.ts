@@ -71,6 +71,7 @@ const failureTitles: Readonly<Record<string, string>> = {
   "ai.agent_invalid_request": "Agent 请求参数无效",
   "ai.security_review_project_required": "请先选择项目目录或操作目录",
   "ai.security_review_invalid_request": "代码安全审查参数无效",
+  "ai.plan_mode_invalid_request": "计划模式参数无效",
   "ai.agent_tool_arguments_invalid": "工具调用参数无效",
   "ai.agent_tool_result_invalid": "工具返回格式无效",
   "ai.agent_tool_result_too_large": "工具返回结果过大",

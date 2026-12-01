@@ -2,6 +2,7 @@ export type ComposerCommandId =
   | "contextCompression"
   | "imageGeneration"
   | "mcp"
+  | "planMode"
   | "promptLibrary"
   | "securityReview"
   | "translation"
@@ -15,11 +16,11 @@ export type ComposerCommand = {
   keywords: readonly string[];
   generationKind: "chat" | "imageGeneration";
   allowsAttachments: boolean;
-  mode?: "agent";
   promptPlaceholder: string;
 };
 
 export const securityReviewTrigger = "/代码安全审查";
+export const planModeTrigger = "/计划模式";
 
 export const composerCommands: readonly ComposerCommand[] = [
   {
@@ -40,8 +41,17 @@ export const composerCommands: readonly ComposerCommand[] = [
     keywords: ["security", "review", "安全", "审查", "漏洞"],
     generationKind: "chat",
     allowsAttachments: false,
-    mode: "agent",
     promptPlaceholder: "直接发送以审查当前项目，或输入文件、模块和关注点…",
+  },
+  {
+    id: "planMode",
+    trigger: planModeTrigger.slice(1),
+    label: "计划模式",
+    description: "调查需求并生成可交给工程师执行的计划",
+    keywords: ["plan", "计划", "规划", "方案"],
+    generationKind: "chat",
+    allowsAttachments: true,
+    promptPlaceholder: "描述要规划的目标、范围或问题…",
   },
   {
     id: "contextCompression",
@@ -118,23 +128,35 @@ export function composerCommandQuery(input: string): string | null {
   return /\s/u.test(query) ? null : query.trim().toLocaleLowerCase("zh-CN");
 }
 
-export function matchingComposerCommands(query: string, agentMode = false): readonly ComposerCommand[] {
-  return composerCommands.filter((command) => {
-    const available = agentMode
-      ? command.mode === "agent" || command.id === "mcp" || command.id === "webSearch"
-      : command.mode !== "agent";
-    return available && (!query || [command.trigger, command.label, ...command.keywords].some((value) =>
+export function matchingComposerCommands(query: string): readonly ComposerCommand[] {
+  return composerCommands.filter((command) => !query ||
+    [command.trigger, command.label, ...command.keywords].some((value) =>
       value.toLocaleLowerCase("zh-CN").includes(query),
     ));
-  });
 }
 
 export function securityReviewScope(input: string): string | null {
+  return commandScope(input, securityReviewTrigger);
+}
+
+function commandScope(input: string, trigger: string): string | null {
   const text = input.trimStart();
-  if (!text.startsWith(securityReviewTrigger)) return null;
-  const suffix = text.slice(securityReviewTrigger.length);
+  if (!text.startsWith(trigger)) return null;
+  const suffix = text.slice(trigger.length);
   if (!suffix) return "";
   return /^\s/u.test(suffix) ? suffix.replace(/^(?:\r\n|\s)/u, "") : null;
+}
+
+export function planModeInput(input: string): string | null {
+  return commandScope(input, planModeTrigger)?.trim() ?? null;
+}
+
+// The stored reply retains its delimiters for copying. Markdown receives the body.
+export function planModeMarkdown(content: string): string {
+  return content.replace(
+    /^\s*<proposed_plan>[ \t]*\r?\n([\s\S]*?)(?:\r?\n[ \t]*<\/proposed_plan>\s*)?$/u,
+    "$1",
+  );
 }
 
 export function composerCommand(id: ComposerCommandId | null): ComposerCommand | null {

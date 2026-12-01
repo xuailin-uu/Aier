@@ -9,6 +9,86 @@ import { webFetchToolInput } from "../dist/test-modules/tools.js";
 const securityReviewPrompt = await readFile(
   new URL("../../docs/ts-agent/代码安全审查.md", import.meta.url), "utf8",
 );
+const planModePrompt = await readFile(
+  new URL("../../docs/ts-agent/计划模式.md", import.meta.url), "utf8",
+);
+
+function systemInstruction(format, body) {
+  if (format === "responses") return body.instructions;
+  if (format === "anthropicMessages") {
+    return typeof body.system === "string" ? body.system : body.system.map(block => block.text).join("");
+  }
+  return body.messages.find(message => message.role === "system")?.content;
+}
+
+for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
+  test(format + " investigates and clarifies before streaming the plan", async t => {
+    const task = "为这个项目规划账户设置页面";
+    const question = {
+      question: "首版覆盖哪些角色？",
+      options: [
+        { label: "个人用户", description: "先完成个人账户设置" },
+        { label: "全部角色", description: "同时覆盖组织管理权限" },
+      ],
+      recommendedIndex: 0,
+    };
+    const report = [
+      "<proposed_plan>", "# 账户设置页面", "", "## 概述", "完善设置入口。",
+      "## 关键实现变更", "复用项目的设置表单。",
+      "## 测试与验收", "核对个人账户保存。",
+      "## 假设与默认选择", "首版面向个人用户。", "</proposed_plan>",
+    ].join("\n");
+    const calls = [
+      { id: "inspect", name: "read_file", args: { file_path: "/project/README.md" } },
+      { id: "clarify", name: "ask_user_question", args: { questions: [question] } },
+    ];
+    const server = await provider((_request, step) => sse(format, step <= calls.length
+      ? { calls: [calls[step - 1]] } : { text: report }));
+    t.after(() => server.close());
+    const project = { context: "Current project at /project", timezone: null, tempDirectory: tmpdir(), writable: false };
+    const { frames, text } = await runSidecar(config(server.url, {
+      format, planModePrompt, project, messages: [{ role: "user", content: task }],
+    }), {
+      frame(event, { write }) {
+        if (event.type === "sandboxRequest") {
+          assert.equal(event.name, "read_file");
+          assert.equal(event.arguments.operation, "run");
+          assert.ok(event.arguments.command.includes("/project/README.md"));
+          const result = { output: "     1\tThe project already has a settings form.\n", exitCode: 0, truncated: false };
+          write({ sandboxResult: { id: event.id, isError: false, output: JSON.stringify(result) } });
+        }
+        if (event.type === "questionRequest") {
+          assert.deepEqual(event.questions, [question]);
+          write({ questionResult: { id: event.id, isError: false, output: JSON.stringify({
+            answers: [{ question: question.question, answer: "个人用户", source: "choice" }],
+          }) } });
+        }
+      },
+    });
+    assert.equal(text, report);
+    assert.equal(frames.at(-1).type, "done");
+    assert.equal(server.requests.length, 3);
+    const { body } = server.requests[0];
+    const instruction = systemInstruction(format, body);
+    assert.ok(instruction.startsWith(planModePrompt));
+    assert.ok(JSON.stringify(body.input ?? body.messages).includes(task));
+    assert.deepEqual(body.tools.map(tool => tool.function?.name ?? tool.name).sort(),
+      ["ask_user_question", "glob", "grep", "ls", "read_file"]);
+    assert.ok(JSON.stringify(server.requests[1].body).includes("already has a settings form"));
+    assert.ok(JSON.stringify(server.requests[2].body).includes("个人用户"));
+  });
+}
+
+test("plan mode rejects a model-proposed write before dispatch", async t => {
+  const server = await provider(() => sse("chatCompletions", {
+    calls: [{ id: "unexpected-write", name: "write_file", args: { file_path: "/project/README.md", content: "changed" } }],
+  }));
+  t.after(() => server.close());
+  const { frames } = await runSidecar(config(server.url, { planModePrompt }));
+  assert.deepEqual(frames.at(-1), { type: "error", code: "ai.agent_tool_not_allowed" });
+  assert.equal(frames.some(frame => frame.type === "sandboxRequest" || frame.type === "mcpRequest"), false);
+  assert.deepEqual(server.requests[0].body.tools.map(tool => tool.function.name), ["ask_user_question"]);
+});
 
 for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
   test(format + " injects the security review document and streams the Markdown report", async t => {
@@ -32,9 +112,9 @@ for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
     assert.equal(frames.at(-1).type, "done");
     assert.equal(server.requests.length, 2);
     const { body } = server.requests[0];
-    const instruction = format === "responses" ? body.instructions : format === "anthropicMessages"
-      ? body.system.map(block => block.text).join("") : body.messages.find(message => message.role === "system")?.content;
-    assert.equal(instruction.trim(), securityReviewPrompt.trim());
+    const instruction = systemInstruction(format, body);
+    assert.ok(instruction.startsWith(securityReviewPrompt));
+    assert.match(instruction, /user-facing progress text/);
     const userMessages = (body.input ?? body.messages).filter(message => message.role === "user");
     assert.equal(userMessages.length, 1);
     assert.ok(JSON.stringify(userMessages[0]).includes(scope));
@@ -118,7 +198,8 @@ test("Responses combines configured instructions and the active project prompt a
   });
   const { instructions, input } = server.requests[0].body;
   assert.match(instructions, /^Use short sentences\.\n\nDesktop Agent instructions v1\./);
-  assert.ok(instructions.endsWith("Current project rule."));
+  assert.ok(instructions.includes("Current project rule."));
+  assert.match(instructions, /name the real location using a Windows path/);
   assert.doesNotMatch(instructions, /Previous project|First question|First answer|Follow-up/);
   assert.deepEqual(input.map(item => item.role), ["user", "assistant", "user"]);
 });

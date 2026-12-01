@@ -13,4 +13,9 @@ describe("文本对话顶部标题", () => {
     expect(pageSource).not.toContain("尚未选择模型");
     expect(appStyles).not.toContain(".ai-chat-main__model-name");
   });
+
+  it("统一会话顶部不显示模式切换", () => {
+    expect(pageSource).not.toContain("chat-mode-switch");
+    expect(pageSource).not.toContain("setAiChatConversationMode(");
+  });
 });

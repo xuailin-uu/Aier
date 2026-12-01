@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   composerCommandQuery,
   matchingComposerCommands,
+  planModeInput,
   securityReviewScope,
   webSearchCommandInput,
 } from "./composer-commands";
@@ -72,14 +73,22 @@ describe("composer commands", () => {
     expect(matchingComposerCommands("压缩")[0]?.allowsAttachments).toBe(false);
   });
 
-  it("offers code security review only in Agent mode", () => {
-    expect(matchingComposerCommands("安全", true).map((command) => command.id)).toEqual([
+  it("offers all shortcuts in the unified composer", () => {
+    expect(matchingComposerCommands("安全").map((command) => command.id)).toEqual([
       "securityReview",
     ]);
-    expect(matchingComposerCommands("security", false)).toEqual([]);
-    expect(matchingComposerCommands("", true).map((command) => command.id)).toEqual([
-      "mcp", "securityReview", "webSearch",
+    expect(matchingComposerCommands("").map((command) => command.id)).toEqual([
+      "mcp", "securityReview", "planMode", "contextCompression", "webSearch", "imageGeneration",
+      "promptLibrary", "translation",
     ]);
+  });
+
+  it("offers planning and reads the exact slash prefix", () => {
+    expect(matchingComposerCommands("plan").map((command) => command.id)).toEqual(["planMode"]);
+    expect(planModeInput("/计划模式 整理项目结构")).toBe("整理项目结构");
+    expect(planModeInput("  /计划模式\r\n调查现状\n制定计划")).toBe("调查现状\n制定计划");
+    expect(planModeInput("/计划模式 \n ")).toBe("");
+    expect(planModeInput("/计划模式介绍")).toBeNull();
   });
 
   it("reads the optional scope and accepts the bare project review command", () => {

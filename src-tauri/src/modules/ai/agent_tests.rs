@@ -738,7 +738,9 @@ async fn bounded_provider(
                     .any(|m| m["content"] == "Windows repeated fixture")
                     && messages.iter().filter(|m| m["role"] == "tool").count() == 1
             });
-            let delta = if last_prompt == "Windows repeated fixture" || repeated_windows_call {
+            let delta = if last_prompt == "plan mode fixture" {
+                json!({"role":"assistant","content":"<proposed_plan>\n# 项目计划\n\n## 概述\n规划范围。\n## 关键实现变更\n复用现有入口。\n## 测试与验收\n验证新旧入口。\n## 假设与默认选择\n沿用现有配置。\n</proposed_plan>"})
+            } else if last_prompt == "Windows repeated fixture" || repeated_windows_call {
                 let args = json!({"runtime":"windows-powershell","command":"[guid]::NewGuid().ToString()",
                     "description":if repeated_windows_call { "再生成一个测试标识。" } else { "生成一个测试标识以检查重复执行。" }});
                 json!({"role":"assistant","tool_calls":[{"index":0,"id":if repeated_windows_call {"host-second"} else {"host-first"},"type":"function","function":{"name":"execute","arguments":args.to_string()}}]})
@@ -1548,6 +1550,95 @@ async fn agent_runtime_round_trip_model_switch_pause_resume_and_normal_chat() {
             .contains("continue in ordinary mode")
     );
     assert!(chat.inner.active.lock().is_empty());
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the bundled TypeScript Agent runtime; no external API calls"]
+async fn agent_plan_mode_injects_prompt_and_preserves_the_mode_on_regeneration() {
+    let (base, requests, server) = mock_provider().await;
+    let (_directory, chat, ai, first, _) = fixture(&base).await;
+    let agent = conversation(&chat, false, &first.id).await;
+    let empty = chat
+        .start_desktop_generation(
+            ai.clone(),
+            None,
+            request(&agent.id, "/计划模式 \n "),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .expect_err("plan mode needs a goal");
+    assert_eq!(empty.code, "ai.plan_mode_invalid_request");
+    assert!(requests.lock().is_empty());
+
+    let mut planning = request(&agent.id, "/计划模式\nplan mode fixture");
+    planning
+        .mcp_plugin_ids
+        .push(uuid::Uuid::new_v4().to_string());
+    let task = chat
+        .start_desktop_generation(ai.clone(), None, planning, Channel::new(|_| Ok(())))
+        .await
+        .unwrap();
+    let report = terminal_message(&chat, &task).await;
+    assert!(!task.agent_execution);
+    assert_eq!(report.status, AiChatMessageStatus::Completed);
+    assert!(report.content.starts_with("<proposed_plan>\n"));
+    assert!(report.content.ends_with("</proposed_plan>"));
+    assert_eq!(
+        chat.message(&task.user_message_id).await.unwrap().content,
+        "/计划模式\nplan mode fixture"
+    );
+
+    let mut retry = request(&agent.id, "");
+    retry.regenerate_assistant_message_id = Some(task.assistant_message_id);
+    let repeated = chat
+        .start_desktop_generation(ai.clone(), None, retry, Channel::new(|_| Ok(())))
+        .await
+        .unwrap();
+    assert!(!repeated.agent_execution);
+    assert_eq!(
+        terminal_message(&chat, &repeated).await.content,
+        report.content
+    );
+
+    let normal = chat
+        .start_desktop_generation(
+            ai,
+            None,
+            request(&agent.id, "plain benchmark fixture"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .unwrap();
+    assert!(normal.agent_execution);
+    assert_eq!(
+        terminal_message(&chat, &normal).await.status,
+        AiChatMessageStatus::Completed
+    );
+    let captured = requests.lock().clone();
+    assert_eq!(captured.len(), 3);
+    let prompt = include_str!("../../../../docs/ts-agent/计划模式.md");
+    for body in &captured[..2] {
+        let history = body["messages"].as_array().unwrap();
+        assert!(history[0]["content"].as_str().unwrap().starts_with(prompt));
+        assert_eq!(history.last().unwrap()["content"], "plan mode fixture");
+        let tools: Vec<_> = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(tools, ["ask_user_question", "read_evidence"]);
+    }
+    assert!(
+        !captured[2]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains(prompt)
+    );
     chat.shutdown();
     chat.wait_for_shutdown().await;
     server.abort();

@@ -73,6 +73,7 @@ pub(super) struct AgentInvocation<'a> {
     pub journal: &'a crate::infrastructure::ai_agent_repository::AgentJournal,
     pub resume: bool,
     pub security_review: bool,
+    pub plan_mode: bool,
     pub trace_contents: bool,
     pub worker: &'a mut Option<super::agent::RuntimeWorker>,
     pub project: Option<Arc<super::projects::ProjectRun>>,
@@ -914,6 +915,7 @@ impl AiInvocationService {
             journal,
             resume,
             security_review,
+            plan_mode,
             trace_contents,
             worker,
             project,
@@ -929,6 +931,7 @@ impl AiInvocationService {
             control,
             blocking_slots,
         } = request;
+        let read_only_command = security_review || plan_mode;
         tracing::info!(target: "ai_agent::diagnostics", stage = "acquire_slots",
             selected_mcp_services = mcp_plugin_ids.len(), "Agent preparation");
         let _network_slot = tokio::select! {
@@ -976,19 +979,19 @@ impl AiInvocationService {
             ] {
                 parameters.remove(key);
             }
-            if security_review {
+            if read_only_command {
                 parameters.remove("instructions");
             }
         }
         tracing::info!(target: "ai_agent::diagnostics", stage = "prepare_mcp_tools", "Agent preparation");
         let mcp_manager = mcp_plugins
             .as_ref()
-            .filter(|_| !security_review && project.as_ref().is_none_or(|p| p.writable()))
+            .filter(|_| !read_only_command && project.as_ref().is_none_or(|p| p.writable()))
             .map(|service| {
                 service.agent_manager(&journal.task, blocking_slots.clone(), mcp_catalog)
             });
         let mut unavailable = Vec::new();
-        let mcp_session = if security_review || mcp_plugin_ids.is_empty() {
+        let mcp_session = if read_only_command || mcp_plugin_ids.is_empty() {
             None
         } else {
             let service = mcp_plugins
@@ -1017,7 +1020,7 @@ impl AiInvocationService {
             json!({
                 "context": run.assembly.prompt,
                 "timezone": run.assembly.timezone,
-                "tempDirectory": run.temp_directory(), "writable": run.writable(),
+                "tempDirectory": run.temp_directory(), "writable": !plan_mode && run.writable(),
             })
         });
         let mut configuration = json!({
@@ -1028,8 +1031,8 @@ impl AiInvocationService {
             "parameters": body,
             "contextLimit": model.config.effective_chat_context_window(),
             "hasConversationSummary": has_conversation_summary,
-            "desktopMemory": !security_review,
-            "windowsShell": cfg!(windows) && !security_review && project.as_ref().is_none_or(|p| p.writable()),
+            "desktopMemory": !read_only_command,
+            "windowsShell": cfg!(windows) && !read_only_command,
             "mcpManagement": mcp_manager.is_some(),
             "mcpTools": mcp_session.as_ref().map(|session| session.tools()).unwrap_or_default(),
             "messages": messages.iter().map(|message| render_chat_request_message(AiApiFormat::ChatCompletions, message)).collect::<AppResult<Vec<_>>>()?,
@@ -1042,6 +1045,10 @@ impl AiInvocationService {
         if security_review {
             configuration["securityReviewPrompt"] =
                 json!(include_str!("../../../../docs/ts-agent/代码安全审查.md"));
+        }
+        if plan_mode {
+            configuration["planModePrompt"] =
+                json!(include_str!("../../../../docs/ts-agent/计划模式.md"));
         }
         if trace_contents {
             configuration["traceContents"] = json!(true);
@@ -1071,11 +1078,12 @@ impl AiInvocationService {
                 journal: Some((journal, tool_calls)),
                 blocking_slots,
                 project,
-                memory: (!security_review).then_some(memory),
+                memory: (!read_only_command).then_some(memory),
                 mcp_session: mcp_session.as_ref(),
                 mcp_manager,
                 prepared: worker.take(),
                 security_review,
+                plan_mode,
             },
             on_delta,
             on_event,

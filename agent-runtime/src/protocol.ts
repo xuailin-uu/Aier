@@ -40,6 +40,7 @@ export const configuration = z.strictObject({
   mcpManagement: z.boolean().optional(),
   windowsShell: z.boolean().optional(),
   securityReviewPrompt: z.string().min(1).max(16_384).optional(),
+  planModePrompt: z.string().min(1).max(16_384).optional(),
   messages: z.array(z.object({
     role: z.enum(["user", "assistant", "system"]),
     content: z.union([z.string(), z.array(contentBlock)]),

@@ -15,6 +15,7 @@ import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { aiTextGenerationFailurePresentation } from "./generation-failure-toast";
 import { agentFileIcon } from "./agent-file-icons";
+import { planModeMarkdown } from "./composer-commands";
 import { Attachment, AttachmentInfo, Attachments, JsonCode, MessageAction, MessageResponse, Shimmer } from "../../components/ai-elements";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import { commands, type AgentOutputRef, type AgentToolCall, type AiChatMessageStatus, type AiChatTaskStatus, type AiChatWebSearchStatus } from "../../lib/ipc/bindings";
@@ -282,7 +283,9 @@ function ExecutionStages({ stages, streaming, now, failureCode }: {
         if (stage.kind === "text") {
           return (
             <div className="ai-chat-agent-thinking__text" key={`text-${index}`}>
-              <MessageResponse isAnimating={streaming && index === stages.length - 1}>{stage.content}</MessageResponse>
+              <MessageResponse isAnimating={streaming && index === stages.length - 1}>
+                {planModeMarkdown(stage.content)}
+              </MessageResponse>
             </div>
           );
         }
@@ -293,10 +296,11 @@ function ExecutionStages({ stages, streaming, now, failureCode }: {
 }
 
 function AgentResult({ content, streaming }: { content: string; streaming: boolean }) {
-  if (!content.trim()) return null;
+  const result = planModeMarkdown(content);
+  if (!result.trim()) return null;
   return (
     <section aria-label="最终结果" className="ai-chat-agent-result">
-      <MessageResponse isAnimating={streaming}>{content}</MessageResponse>
+      <MessageResponse isAnimating={streaming}>{result}</MessageResponse>
     </section>
   );
 }

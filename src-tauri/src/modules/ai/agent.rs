@@ -584,6 +584,7 @@ pub(crate) struct RuntimeLaunch<'a> {
     pub mcp_session: Option<&'a crate::modules::mcp_plugins::AgentMcpSession>,
     pub prepared: Option<RuntimeWorker>,
     pub security_review: bool,
+    pub plan_mode: bool,
 }
 
 #[derive(Deserialize)]
@@ -606,6 +607,13 @@ fn review_tool(name: &str) -> bool {
 
 fn parallel_read(name: &str) -> bool {
     review_tool(name) || matches!(name, "ls" | "read_file" | "glob" | "grep")
+}
+
+fn plan_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "ls" | "read_file" | "glob" | "grep" | "read_evidence" | "ask_user_question"
+    )
 }
 
 async fn send_sandbox_reply(
@@ -690,6 +698,7 @@ where
         mut mcp_manager,
         prepared,
         security_review,
+        plan_mode,
     } = launch;
     let calls = journal.map(|(_, calls)| calls);
     let journal = journal.map(|(store, _)| store);
@@ -869,6 +878,12 @@ where
                     return Err(AppErrorDto::new(
                         "ai.agent_tool_not_allowed",
                         "代码安全审查只开放项目目录和源码读取",
+                    ));
+                }
+                AgentEvent::Tool { ref call, .. } if plan_mode && !plan_tool(&call.name) => {
+                    return Err(AppErrorDto::new(
+                        "ai.agent_tool_not_allowed",
+                        "计划模式只允许只读调查和澄清问题",
                     ));
                 }
                 AgentEvent::Storage { id, request } => {
@@ -1146,6 +1161,15 @@ where
                     name,
                     arguments,
                 } => {
+                    if plan_mode
+                        && !(parallel_read(&name)
+                            && matches!(arguments["operation"].as_str(), Some("run" | "download")))
+                    {
+                        return Err(AppErrorDto::new(
+                            "ai.agent_tool_not_allowed",
+                            "计划模式只开放项目目录的只读文件工具",
+                        ));
+                    }
                     let active = active_tools
                         .get_mut(&call_id)
                         .filter(|call| call.name == name);
@@ -1195,11 +1219,10 @@ where
                     let result = async {
                         #[cfg(windows)]
                         if name == "execute" && arguments["operation"] == "runWindows" {
-                            if scope.project.is_some_and(|p| !p.writable()) || sandbox.is_staging()
-                            {
+                            if sandbox.is_staging() {
                                 return Err(AppErrorDto::new(
                                     "ai.agent_tool_not_allowed",
-                                    "只读任务或待验证的项目副本不能执行 Windows 主机命令",
+                                    "项目变更待验证时，请先完成或取消验证，再运行 Windows 命令",
                                 ));
                             }
                             managing.store(true, std::sync::atomic::Ordering::Release);

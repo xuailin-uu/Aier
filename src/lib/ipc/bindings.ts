@@ -754,6 +754,7 @@ export type AiChatTask = {
 	userMessageId: string,
 	assistantMessageId: string,
 	generationKind: AiChatGenerationKind,
+	agentExecution: boolean,
 	status: AiChatTaskStatus,
 };
 

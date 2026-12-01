@@ -348,7 +348,7 @@ pub async fn start_ai_chat_generation(
 ) -> AppResult<AiChatTask> {
     state
         .ai_chat
-        .start_generation(
+        .start_desktop_generation(
             state.ai.clone(),
             Some(state.web_search.clone()),
             request,
