@@ -45,7 +45,7 @@ fn scope_error() -> crate::error::AppErrorDto {
     )
 }
 
-pub(crate) fn validate_local(path: &Path) -> AppResult<PathBuf> {
+pub(super) fn validate_local_syntax(path: &Path) -> AppResult<&Path> {
     let path = dunce::simplified(path);
     if !path.is_absolute() || path.as_os_str().len() > 32768 {
         return Err(scope_error());
@@ -65,7 +65,6 @@ pub(crate) fn validate_local(path: &Path) -> AppResult<PathBuf> {
     ) {
         return Err(scope_error());
     }
-    let mut current = PathBuf::new();
     if path.components().count() > 128 {
         return Err(error("file_scope", "文件路径层级超过 128 层上限"));
     }
@@ -78,6 +77,14 @@ pub(crate) fn validate_local(path: &Path) -> AppResult<PathBuf> {
                 return Err(scope_error());
             }
         }
+    }
+    Ok(path)
+}
+
+pub(crate) fn validate_local(path: &Path) -> AppResult<PathBuf> {
+    let path = validate_local_syntax(path)?;
+    let mut current = PathBuf::new();
+    for component in path.components() {
         current.push(component);
         if matches!(component, Component::Normal(_)) {
             let metadata = std::fs::symlink_metadata(&current).map_err(io_error)?;

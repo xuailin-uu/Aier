@@ -131,11 +131,12 @@ class TaskShell(unittest.TestCase):
         self.assertEqual(run("sleep 30 & wait", timeoutMs=80)["error"],"ai.task_shell_timeout")
 
     def test_project_command_has_time_and_private_space_for_dependencies(self):
-        result = run("set -e; head -c 8388608 /dev/urandom > /tmp/dependency; "
-                     "sleep 6; test -s /tmp/dependency; echo ready > app.txt",
+        result = run('set -e; mkdir -p "$npm_config_cache"; '
+                     'head -c 8388608 /dev/urandom > "$npm_config_cache/dependency"; '
+                     'sleep 6; test -s "$npm_config_cache/dependency"; echo ready > app.txt',
                      project=True, timeoutMs=15000)
         self.assertEqual(result["files"], {"/project/app.txt": base64.b64encode(b"ready\n").decode()}, result)
-        self.assertEqual(run("test ! -e /tmp/dependency", project=True)["exitCode"], 0)
+        self.assertEqual(run('test ! -e "$npm_config_cache/dependency"', project=True)["exitCode"], 0)
 
     def test_awk_process_substitution(self):
         self.assertEqual(run("awk '{print $1}' <(echo hello)")["stdout"],"hello\n")

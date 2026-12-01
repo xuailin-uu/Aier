@@ -12,8 +12,9 @@ use windows::Win32::Storage::FileSystem::{
 };
 
 pub(crate) fn lock_directory(path: &Path) -> io::Result<(PathBuf, Vec<File>)> {
-    let path =
-        super::collection_files::validate_local(path).map_err(|_| io::ErrorKind::InvalidInput)?;
+    // Validate each opened ancestor below so a missing parent keeps its OS error.
+    let path = super::collection_files::validate_local_syntax(path)
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
     let mut handles = Vec::new();
     for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
         if ancestor.parent().is_none() {
@@ -30,7 +31,7 @@ pub(crate) fn lock_directory(path: &Path) -> io::Result<(PathBuf, Vec<File>)> {
         }
         handles.push(handle);
     }
-    Ok((path, handles))
+    Ok((path.to_owned(), handles))
 }
 
 pub(crate) fn matches_spelling(path: &Path, expected: &str) -> io::Result<bool> {

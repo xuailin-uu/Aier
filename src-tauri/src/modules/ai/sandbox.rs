@@ -107,6 +107,8 @@ pub(super) enum Primitive {
     },
     Run {
         command: Invocation,
+        #[serde(rename = "timeoutMs")]
+        timeout_ms: Option<u64>,
     },
     Download {
         path: String,
@@ -551,12 +553,14 @@ impl Sandbox {
             (&op, tool),
             (
                 Primitive::Run {
-                    command: Invocation::Shell(_)
+                    command: Invocation::Shell(_),
+                    ..
                 },
                 "execute"
             ) | (
                 Primitive::Run {
-                    command: Invocation::Script { .. }
+                    command: Invocation::Script { .. },
+                    timeout_ms: None,
                 },
                 "run_script"
             ) | (Primitive::Upload { .. }, "write_file" | "edit_file")
@@ -596,6 +600,7 @@ impl Sandbox {
         if tool == "execute"
             && let Primitive::Run {
                 command: Invocation::Shell(text),
+                timeout_ms,
             } = &op
             && let Some(super::agent_repair::Method::Link(url)) =
                 super::agent_repair::Method::from_command(text)
@@ -605,7 +610,7 @@ impl Sandbox {
                 "/usr/bin/curl -q -fsS --max-time 8 --write-out '\\n%{{http_code}}' -- '{url}'"
             );
             let mut run = self
-                .run(scope, Invocation::Shell(command), true, true)
+                .run(scope, Invocation::Shell(command), true, true, *timeout_ms)
                 .await?;
             let http = run
                 .stdout
@@ -740,11 +745,14 @@ impl Sandbox {
             });
         }
         if !mutation {
-            if let Primitive::Run { command } = op
+            if let Primitive::Run {
+                command,
+                timeout_ms: None,
+            } = op
                 && matches!(command, Invocation::Shell(_))
                 && matches!(tool, "ls" | "read_file" | "glob" | "grep")
             {
-                let run = self.run(scope, command, true, false).await?;
+                let run = self.run(scope, command, true, false, None).await?;
                 return Ok(run.response(self.partial, self.listing_truncated));
             }
             return Err(invalid());
@@ -858,6 +866,7 @@ impl Sandbox {
         command: Invocation,
         verify: bool,
         is_execute: bool,
+        requested_timeout_ms: Option<u64>,
     ) -> AppResult<Run> {
         match &command {
             Invocation::Shell(text)
@@ -878,6 +887,16 @@ impl Sandbox {
             }
             _ => {}
         }
+        let max_timeout_ms = if is_execute && scope.project.is_some() {
+            60_000
+        } else {
+            5_000
+        };
+        let timeout_ms = match requested_timeout_ms {
+            Some(ms) if (1..=60_000).contains(&ms) => ms.min(max_timeout_ms),
+            Some(_) => return Err(invalid()),
+            None => max_timeout_ms,
+        };
         let catalog = self
             .catalog
             .iter()
@@ -887,7 +906,7 @@ impl Sandbox {
             "projectWritable":scope.project.is_some_and(|p| p.writable_mount("project")),
             "externalWritable":scope.project.is_some_and(|p| p.writable_mount("external")),"verify":verify,
             "capture":is_execute,"network":is_execute,"command":command,
-            "timeoutMs":if is_execute && scope.project.is_some() { 60_000 } else { 5_000 }});
+            "timeoutMs":timeout_ms});
         self.shell.exchange(frame).await
     }
     async fn change(&mut self, scope: &Scope<'_>, op: Primitive, id: &str) -> AppResult<Record> {
@@ -912,6 +931,7 @@ impl Sandbox {
             }
             Primitive::Run {
                 command: Invocation::Shell(command),
+                timeout_ms: None,
             }
         } else {
             op
@@ -958,7 +978,10 @@ impl Sandbox {
                 }
                 next
             }
-            Primitive::Run { command } => {
+            Primitive::Run {
+                command,
+                timeout_ms,
+            } => {
                 let verifying = explicit_verify
                     || (!self.staging && project_tree(&self.files, &self.layout)? != self.baseline);
                 if (self.staging || verifying) && self.partial {
@@ -1010,7 +1033,7 @@ impl Sandbox {
                         .await?;
                 }
                 let run = self
-                    .run(scope, command, verifying || self.staging, true)
+                    .run(scope, command, verifying || self.staging, true, timeout_ms)
                     .await?;
                 record.result = run.response(self.partial, self.listing_truncated);
                 let mut logs = json!({"partial":self.partial,"listingTruncated":self.listing_truncated,"catalogFiles":self.catalog.len(),"sandboxMoves":run.moves,"stdout":run.stdout,"stderr":run.stderr,"exitCode":run.exit_code,"error":run.error,"artifacts":[]});
@@ -1438,7 +1461,7 @@ impl Run {
         }
 
         if partial {
-            output.push_str("\n[Partial file contents. Read /inputs/project-files.json for additional on-disk entries; do not infer that omitted paths are absent.]");
+            output.push_str("\n[Partial file contents. Query /inputs/project-files.json with execute for additional on-disk entries. Omitted paths may still exist.]");
         }
         if listing_truncated {
             output.push_str("\n[Directory scan reached 2,048 entries; the catalog is incomplete.]");

@@ -694,17 +694,36 @@ async fn explicit_batch_keeps_both_candidates_until_a_successful_retry() {
         )
         .await
         .unwrap();
-    for (name, contents) in [("data.py", "updated"), ("extra.txt", "created")] {
+    let nested = "backend/src/core/config.py";
+    for (name, contents) in [("data.py", "updated"), (nested, "created")] {
+        let path = format!("/project/{name}");
+        // The desktop dispatch probes the backing file first on partial snapshots.
+        sandbox.materialize(&scope, &path).await.unwrap();
         sandbox
-            .call(&scope, "write_file", name, json!({
-                "operation":"upload","path":format!("/project/{name}"),"data":STANDARD.encode(contents)
-            }))
+            .call(
+                &scope,
+                "write_file",
+                name,
+                json!({
+                    "operation":"upload","path":path,"data":STANDARD.encode(contents)
+                }),
+            )
             .await
             .unwrap();
     }
-    let read = "test \"$(cat data.py)\" = updated && test \"$(cat extra.txt)\" = created";
+    let read = format!("test \"$(cat data.py)\" = updated && test \"$(cat {nested})\" = created");
+    let timed = sandbox
+        .call(
+            &scope,
+            "execute",
+            "timed",
+            json!({"operation":"run","command":"sleep 30","timeoutMs":100}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(timed["receipt"]["error"], "ai.task_shell_timeout");
     for (tool, operation, command, success) in [
-        ("execute", "run", read.to_owned(), true),
+        ("execute", "run", read.clone(), true),
         (
             "project_edit",
             "verifyEdit",
@@ -716,7 +735,7 @@ async fn explicit_batch_keeps_both_candidates_until_a_successful_retry() {
         let record = sandbox.call(&scope, tool, operation, call).await.unwrap();
         assert_eq!(record["exitCode"] == 0, success);
         assert_eq!(std::fs::read(root.join("data.py")).unwrap(), b"old");
-        assert!(!root.join("extra.txt").exists());
+        assert!(!root.join("backend").exists());
     }
     let verify = json!({"operation":"verifyEdit","command":format!("{read} && python3 'tests/late check.py'")});
     let mut recovered = Sandbox::default();
@@ -727,7 +746,7 @@ async fn explicit_batch_keeps_both_candidates_until_a_successful_retry() {
     assert_eq!(result["receipt"]["status"], "written_and_verified");
     assert_eq!(result["receipt"]["remainingAttempts"], 2);
     assert_eq!(std::fs::read(root.join("data.py")).unwrap(), b"updated");
-    assert_eq!(std::fs::read(root.join("extra.txt")).unwrap(), b"created");
+    assert_eq!(std::fs::read(root.join(nested)).unwrap(), b"created");
     let replay = recovered
         .call(&scope, "project_edit", "retry", verify)
         .await

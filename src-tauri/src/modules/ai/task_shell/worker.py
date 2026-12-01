@@ -151,6 +151,7 @@ def command(request):
             "--cap-drop", "ALL", "--clearenv", *network, "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
             "--setenv", "HOME", "/work", "--setenv", "LC_ALL", "C.UTF-8",
             "--setenv", "XDG_CACHE_HOME", "/tmp/cache",
+            "--setenv", "npm_config_cache", "/tmp/cache/npm",
             "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
             "--setenv", "PYTEST_ADDOPTS", "-o cache_dir=/tmp/cache/pytest",
             "--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",

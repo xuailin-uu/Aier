@@ -76,16 +76,16 @@ export class DesktopSandbox extends BaseSandbox {
     }
   }
 
-  async execute(command: string): Promise<ExecuteResponse> {
-    return execution.parse(await this.request("run", { command }));
+  async execute(command: string, timeoutMs?: number): Promise<ExecuteResponse> {
+    return execution.parse(await this.request("run", { command, timeoutMs }));
   }
 
   commandTool() {
     return tool(async ({ command, runtime = "wsl-bash", cwd, timeoutMs, description }) => {
       let result: ExecuteResponse;
       if (runtime === "wsl-bash") {
-        if (cwd !== undefined || timeoutMs !== undefined) throw new SandboxError("cwd and timeoutMs are Windows host options. In WSL use cd within the command.");
-        result = await this.execute(command);
+        if (cwd !== undefined) throw new SandboxError("cwd is a Windows host option. In WSL use cd within the command.");
+        result = await this.execute(command, timeoutMs);
       } else {
         result = execution.parse(await this.request("runWindows", { command, runtime, cwd, timeoutMs, description }));
       }
@@ -105,7 +105,7 @@ export class DesktopSandbox extends BaseSandbox {
         description: z.string().trim().min(1).max(180).optional().describe("For Windows commands that need confirmation, describe the action, target and effect on the user in one plain Chinese sentence. Mention changes or interruptions and any uncertainty. Do not paste the command."),
         runtime: z.enum(["wsl-bash", "windows-cmd", "windows-powershell", "windows-pwsh"]).optional(),
         cwd: z.string().max(512).optional().describe("Windows only: absolute local drive directory. Omit for direct diagnostic queries; other Windows commands default to the host user's profile."),
-        timeoutMs: z.int().min(1).max(60000).optional().describe("Windows only: execution time limit. Default 10000 ms."),
+        timeoutMs: z.int().min(1).max(60000).optional().describe("Execution time limit in milliseconds. Windows defaults to 10000. WSL uses at most 60000 in a project and 5000 without a project."),
       }),
     });
   }
@@ -143,7 +143,7 @@ export class DesktopSandbox extends BaseSandbox {
       return result.output + "\n[Verification exit code: " + result.exitCode + "]";
     }, {
       name: "project_edit",
-      description: "Begin a staged project edit, or verify and atomically publish the entire pending change set. A failed check retains the candidates.",
+      description: "Begin a staged project edit, or run the final check and atomically publish the entire pending change set. A failed check retains the candidates. Use verify itself for the final check.",
       schema: z.strictObject({
         action: z.enum(["begin", "verify"]),
         command: z.string().optional().describe("Required for verify. Runs tests against the read-only candidates."),

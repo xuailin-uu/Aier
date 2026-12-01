@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { tmpdir } from "node:os";
 import { config, provider, runSidecar, sse } from "./fixture.mjs";
+import { DesktopSandbox } from "../dist/test-modules/sandbox.js";
 
 // Valid one-pixel images exercise the actual provider serializers.
 const pixels = {
@@ -164,6 +165,25 @@ test("an unavailable Windows execute target never falls through to WSL", async t
   assert.equal(frames.some(event => event.type === "sandboxRequest"), false);
   const failed = frames.find(event => event.type === "tool" && event.call.status === "failed");
   assert.match(failed.call.output, /Windows runtime.*unavailable/);
+});
+
+test("desktop execute forwards the WSL deadline and still rejects a host cwd", async () => {
+  const requests = [];
+  const backend = new DesktopSandbox({
+    async callSandbox(_name, _id, args) {
+      requests.push(JSON.parse(JSON.stringify(args)));
+      return { output: JSON.stringify({ output: "", exitCode: 0, truncated: false }), isError: false };
+    },
+  }, true);
+  const command = backend.commandTool();
+  const run = args => backend.withCall({ id: "wsl-verify", name: "execute" }, () => command.invoke(args));
+  await run({ command: "true" });
+  await run({ command: "true", timeoutMs: 100 });
+  await assert.rejects(run({ command: "true", cwd: "/project" }), /cwd is a Windows host option/);
+  assert.deepEqual(requests, [
+    { operation: "run", command: "true" },
+    { operation: "run", command: "true", timeoutMs: 100 },
+  ]);
 });
 
 test("two independent reads overlap, replies may reverse, and a write fences the next read", async t => {
