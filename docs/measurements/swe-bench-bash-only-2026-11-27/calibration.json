@@ -1,0 +1,142 @@
+{
+  "kind": "grader-calibration",
+  "runId": "toolbox-calibration-5af9f43379024a03866642ee4d38546b",
+  "dataset": "SWE-bench/SWE-bench_Verified",
+  "revision": "78f471bf655a3137b2e8a75af1501690ec009ec3",
+  "parquetSha256": "030cfd7f2a704c4c0226e7f104c725a3b41230b1d3517f9c915ad7ea5be3fa25",
+  "split": "test",
+  "datasetSize": 500,
+  "instanceId": "sympy__sympy-20590",
+  "baseCommit": "cffd4e0f86fefd4802349a9f9b19ed70934ea354",
+  "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-20590@sha256:bcdff110a35d19a6838fde5f678d1b5103610234bd034e5703df46878aad3b63",
+  "goldPatchSha256": "2726d808ea27b330fcec46cf49e60de768796feb42a36d62b0f164444c785876",
+  "versions": {
+    "swebench": "5.0.2",
+    "datasets": "5.2.0",
+    "docker": "7.1.0",
+    "huggingface-hub": "2.5.0"
+  },
+  "python": "3.12.13",
+  "testTimeoutSeconds": 180,
+  "modelRequests": 0,
+  "controls": {
+    "base": {
+      "passed": true,
+      "report": {
+        "patch_is_None": false,
+        "patch_exists": true,
+        "patch_successfully_applied": true,
+        "resolved": false,
+        "infra_failure": false,
+        "tests_status": {
+          "FAIL_TO_PASS": {
+            "success": [],
+            "failure": [
+              "test_immutable"
+            ]
+          },
+          "PASS_TO_PASS": {
+            "success": [
+              "test__aresame",
+              "test_structure",
+              "test_equality",
+              "test_matches_basic",
+              "test_has",
+              "test_subs",
+              "test_subs_with_unicode_symbols",
+              "test_atoms",
+              "test_free_symbols_empty",
+              "test_doit",
+              "test_S",
+              "test_xreplace",
+              "test_preorder_traversal",
+              "test_sorted_args",
+              "test_call",
+              "test_rewrite",
+              "test_literal_evalf_is_number_is_zero_is_comparable",
+              "test_as_Basic",
+              "test_atomic",
+              "test_as_dummy",
+              "test_canonical_variables"
+            ],
+            "failure": []
+          },
+          "FAIL_TO_FAIL": {
+            "success": [],
+            "failure": []
+          },
+          "PASS_TO_FAIL": {
+            "success": [],
+            "failure": []
+          }
+        }
+      },
+      "evidence": "logs/run_evaluation/toolbox-calibration-5af9f43379024a03866642ee4d38546b-base/base/sympy__sympy-20590",
+      "observedFailToPass": {
+        "test_immutable": "FAILED"
+      },
+      "testOutputSha256": "413b4628c970c13ab040b0fd031c423cd2680008ab3cdfeaa3179e59cbab6319"
+    },
+    "gold": {
+      "passed": true,
+      "report": {
+        "patch_is_None": false,
+        "patch_exists": true,
+        "patch_successfully_applied": true,
+        "resolved": true,
+        "infra_failure": false,
+        "tests_status": {
+          "FAIL_TO_PASS": {
+            "success": [
+              "test_immutable"
+            ],
+            "failure": []
+          },
+          "PASS_TO_PASS": {
+            "success": [
+              "test__aresame",
+              "test_structure",
+              "test_equality",
+              "test_matches_basic",
+              "test_has",
+              "test_subs",
+              "test_subs_with_unicode_symbols",
+              "test_atoms",
+              "test_free_symbols_empty",
+              "test_doit",
+              "test_S",
+              "test_xreplace",
+              "test_preorder_traversal",
+              "test_sorted_args",
+              "test_call",
+              "test_rewrite",
+              "test_literal_evalf_is_number_is_zero_is_comparable",
+              "test_as_Basic",
+              "test_atomic",
+              "test_as_dummy",
+              "test_canonical_variables"
+            ],
+            "failure": []
+          },
+          "FAIL_TO_FAIL": {
+            "success": [],
+            "failure": []
+          },
+          "PASS_TO_FAIL": {
+            "success": [],
+            "failure": []
+          }
+        }
+      },
+      "evidence": "logs/run_evaluation/toolbox-calibration-5af9f43379024a03866642ee4d38546b-gold/gold/sympy__sympy-20590",
+      "observedFailToPass": {
+        "test_immutable": "PASSED"
+      },
+      "testOutputSha256": "09493ec0953897a6625a4320e8051260598f51f6ae6e56541030253fce9ef905"
+    }
+  },
+  "imageId": "sha256:bcdff110a35d19a6838fde5f678d1b5103610234bd034e5703df46878aad3b63",
+  "dockerEngine": "29.8.1",
+  "forcedContainerRemovals": [],
+  "remainingContainers": []
+}

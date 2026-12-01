@@ -1,0 +1,104 @@
+{
+  "dataset": "SWE-bench/SWE-bench_Verified",
+  "revision": "78f471bf655a3137b2e8a75af1501690ec009ec3",
+  "parquetSha256": "030cfd7f2a704c4c0226e7f104c725a3b41230b1d3517f9c915ad7ea5be3fa25",
+  "denominator": 500,
+  "harness": "mini-SWE-agent 2.0.0",
+  "graderVersion": "5.0.2",
+  "references": {
+    "codex_model": {
+      "run": "20260219_mini-v2.0.0_gpt-5-2-codex",
+      "publishedResolved": 364,
+      "regradedResolved": 365,
+      "agreements": 499,
+      "reviewed": 500
+    },
+    "claude_model": {
+      "run": "20260217_mini-v2.0.0_claude-4-6-opus",
+      "publishedResolved": 378,
+      "regradedResolved": 379,
+      "agreements": 499,
+      "reviewed": 500
+    }
+  },
+  "publishedPairsOrder": [
+    "codex_model",
+    "claude_model"
+  ],
+  "publishedPairs": {
+    "both": 334,
+    "neither": 92,
+    "left_only": 30,
+    "right_only": 44
+  },
+  "publishedPairsByRepository": {
+    "astropy/astropy": {
+      "both": 11,
+      "neither": 9,
+      "left_only": 1,
+      "right_only": 1
+    },
+    "django/django": {
+      "right_only": 14,
+      "neither": 36,
+      "both": 165,
+      "left_only": 16
+    },
+    "matplotlib/matplotlib": {
+      "both": 21,
+      "neither": 9,
+      "right_only": 4
+    },
+    "mwaskom/seaborn": {
+      "neither": 2
+    },
+    "pallets/flask": {
+      "both": 1
+    },
+    "psf/requests": {
+      "both": 6,
+      "left_only": 1,
+      "neither": 1
+    },
+    "pydata/xarray": {
+      "both": 16,
+      "right_only": 2,
+      "left_only": 1,
+      "neither": 3
+    },
+    "pylint-dev/pylint": {
+      "neither": 5,
+      "left_only": 2,
+      "right_only": 2,
+      "both": 1
+    },
+    "pytest-dev/pytest": {
+      "both": 15,
+      "neither": 4
+    },
+    "scikit-learn/scikit-learn": {
+      "both": 27,
+      "left_only": 1,
+      "right_only": 3,
+      "neither": 1
+    },
+    "sphinx-doc/sphinx": {
+      "right_only": 7,
+      "left_only": 4,
+      "both": 24,
+      "neither": 9
+    },
+    "sympy/sympy": {
+      "both": 47,
+      "left_only": 4,
+      "right_only": 11,
+      "neither": 13
+    }
+  },
+  "project": {
+    "statusCounts": {
+      "unrun": 500
+    },
+    "pairsWithProjectAsLeft": null
+  }
+}

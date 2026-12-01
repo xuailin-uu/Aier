@@ -1,0 +1,115 @@
+{
+  "suiteVersion": "verified-pilot-v1",
+  "dataset": "SWE-bench/SWE-bench_Verified",
+  "revision": "78f471bf655a3137b2e8a75af1501690ec009ec3",
+  "parquetSha256": "030cfd7f2a704c4c0226e7f104c725a3b41230b1d3517f9c915ad7ea5be3fa25",
+  "split": "test",
+  "platform": "linux/amd64",
+  "selection": {
+    "seed": "tools-desktop-verified-pilot-v1",
+    "repositories": [
+      "django/django",
+      "matplotlib/matplotlib",
+      "scikit-learn/scikit-learn",
+      "sphinx-doc/sphinx",
+      "sympy/sympy"
+    ],
+    "perRepo": 2,
+    "excluded": {
+      "sympy__sympy-20590": "reserved for grader calibration",
+      "django__django-13551": "account recovery is outside this pilot"
+    }
+  },
+  "cases": [
+    {
+      "instanceId": "django__django-14351",
+      "repo": "django/django",
+      "baseCommit": "06fd4df41afb5aa1d681b853c3c08d8c688ca3a5",
+      "difficulty": "15 min - 1 hour",
+      "problemStatementSha256": "3634baa513384ea0fff395865c0be84f51bc20db766ab44634106e45cb39bae5",
+      "image": "swebench/sweb.eval.x86_64.django_1776_django-14351:latest",
+      "imageDigest": "sha256:cdbd1bfcd9546406425b6dc517312e5fe55d2c6b13ab4acb53a71d1b1ae4f624"
+    },
+    {
+      "instanceId": "django__django-12858",
+      "repo": "django/django",
+      "baseCommit": "f2051eb8a7febdaaa43bd33bf5a6108c5f428e59",
+      "difficulty": "15 min - 1 hour",
+      "problemStatementSha256": "9f760a5124387f24e94d814b847aa7d039df33cb4cb376c2a61cd36815dd7310",
+      "image": "swebench/sweb.eval.x86_64.django_1776_django-12858:latest",
+      "imageDigest": "sha256:0f2c9691e38e64ea455e2018fbc7dad293ff79945ce6d8f048c8bab4b2c9c2b9"
+    },
+    {
+      "instanceId": "matplotlib__matplotlib-24870",
+      "repo": "matplotlib/matplotlib",
+      "baseCommit": "6091437be9776139d3672cde28a19cbe6c09dcd5",
+      "difficulty": "15 min - 1 hour",
+      "problemStatementSha256": "9fdff9e3329f9ef19a9deb6f152b3a23c9c3e091258eb9deb5f740f036885f70",
+      "image": "swebench/sweb.eval.x86_64.matplotlib_1776_matplotlib-24870:latest",
+      "imageDigest": "sha256:ece1384646704d7cc741a377ab68037faf9ffee33df133dcfa0c17e4a23e55ae"
+    },
+    {
+      "instanceId": "matplotlib__matplotlib-24149",
+      "repo": "matplotlib/matplotlib",
+      "baseCommit": "af39f1edffcd828f05cfdd04f2e59506bb4a27bc",
+      "difficulty": "<15 min fix",
+      "problemStatementSha256": "e45198b3ac6b31622abb846680415a32e52d5ed8fc60c85953b9f0deb461b6af",
+      "image": "swebench/sweb.eval.x86_64.matplotlib_1776_matplotlib-24149:latest",
+      "imageDigest": "sha256:14294abcab0e82584eb761a715cc8de0365957f0375746cc6800c0f3c5a0d402"
+    },
+    {
+      "instanceId": "scikit-learn__scikit-learn-14894",
+      "repo": "scikit-learn/scikit-learn",
+      "baseCommit": "fdbaa58acbead5a254f2e6d597dc1ab3b947f4c6",
+      "difficulty": "15 min - 1 hour",
+      "problemStatementSha256": "0cf2009aebab59ce0221a4ccda59465d8506a274a5d76a4f9e35338c5373ced5",
+      "image": "swebench/sweb.eval.x86_64.scikit-learn_1776_scikit-learn-14894:latest",
+      "imageDigest": "sha256:d068816ba82a3b1af8200b6d214e44b67a39084c1c92d235efb9ea4b9e37a4a8"
+    },
+    {
+      "instanceId": "scikit-learn__scikit-learn-11310",
+      "repo": "scikit-learn/scikit-learn",
+      "baseCommit": "553b5fb8f84ba05c8397f26dd079deece2b05029",
+      "difficulty": "<15 min fix",
+      "problemStatementSha256": "ec9f2ef832b10c04cff10b1f35daf40f7a85b1bd4d0c33083913f384c945dc8e",
+      "image": "swebench/sweb.eval.x86_64.scikit-learn_1776_scikit-learn-11310:latest",
+      "imageDigest": "sha256:95c07f8448e969a3e397c7fca45a3a334df7e333499451c082ec7a37ef6d1a1f"
+    },
+    {
+      "instanceId": "sphinx-doc__sphinx-8056",
+      "repo": "sphinx-doc/sphinx",
+      "baseCommit": "e188d56ed1248dead58f3f8018c0e9a3f99193f7",
+      "difficulty": "15 min - 1 hour",
+      "problemStatementSha256": "4ad73beedadd0040b395a860a9ece993226dfb83750d36cef213cb166e04589b",
+      "image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-8056:latest",
+      "imageDigest": "sha256:9aad173b3a0e6f2311dc780764262d5c2592639408f8a38a5aaa65f50f8f7888"
+    },
+    {
+      "instanceId": "sphinx-doc__sphinx-7889",
+      "repo": "sphinx-doc/sphinx",
+      "baseCommit": "ec9af606c6cfa515f946d74da9b51574f2f9b16f",
+      "difficulty": "<15 min fix",
+      "problemStatementSha256": "79c6d3aae9150c5f5b35229397fdc5a31cd577f78fa37ddb0638a24d7b30d2b2",
+      "image": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-7889:latest",
+      "imageDigest": "sha256:be4adfd4fe5feac14be9feb4fb576a6eb748e12533a30d0ff532421abc62f378"
+    },
+    {
+      "instanceId": "sympy__sympy-15875",
+      "repo": "sympy/sympy",
+      "baseCommit": "b506169ad727ee39cb3d60c8b3ff5e315d443d8e",
+      "difficulty": "<15 min fix",
+      "problemStatementSha256": "66200c6c95ab27678328e3e9e41742399523e236227071c0751e274a8fd9f265",
+      "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-15875:latest",
+      "imageDigest": "sha256:38f122d257b6cc7dbd14e195ae26f3c42d8a0627b7bb8bccfdf70178ecec34f7"
+    },
+    {
+      "instanceId": "sympy__sympy-12096",
+      "repo": "sympy/sympy",
+      "baseCommit": "d7c3045115693e887bcd03599b7ca4650ac5f2cb",
+      "difficulty": "<15 min fix",
+      "problemStatementSha256": "a633664578299e2b65570564c49bb08d3e5bfb7fe7d230c64d1d7525d2fb9718",
+      "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-12096:latest",
+      "imageDigest": "sha256:0f9ad5cbf26325624de0de46f56adf96471b0d717c1cdd85d445a48d5158279b"
+    }
+  ]
+}

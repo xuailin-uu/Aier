@@ -1,0 +1,266 @@
+{
+  "dataset": "SWE-bench/SWE-bench_Verified",
+  "revision": "78f471bf655a3137b2e8a75af1501690ec009ec3",
+  "denominator": 500,
+  "graderVersion": "5.0.2",
+  "attempts": [
+    {
+      "instanceId": "sympy__sympy-15875",
+      "baseCommit": "b506169ad727ee39cb3d60c8b3ff5e315d443d8e",
+      "revision": "78f471bf655a3137b2e8a75af1501690ec009ec3",
+      "runId": "toolbox-live-c06c9da412fe4bcf8bf60ff199c020c3",
+      "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-15875@sha256:38f122d257b6cc7dbd14e195ae26f3c42d8a0627b7bb8bccfdf70178ecec34f7",
+      "model": "gpt-6.2-sol",
+      "modelRequests": 0,
+      "toolDispatches": 0,
+      "runtimeSha256": "f012384828491cce75c16c895d4522c23316ce31039741cd0cc386db082d0432",
+      "resolved": null,
+      "remainingContainers": [],
+      "seconds": 1.41,
+      "phase": "preparation",
+      "runtimePlatform": "linux",
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "onlyExecute": null,
+      "patchJudgeResolved": null,
+      "testCounts": null
+    },
+    {
+      "instanceId": "sympy__sympy-15875",
+      "baseCommit": "b506169ad727ee39cb3d60c8b3ff5e315d443d8e",
+      "revision": "78f471bf655a3137b2e8a75af1501690ec009ec3",
+      "runId": "toolbox-live-47284ba02925417287d95591900fe6c5",
+      "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-15875@sha256:38f122d257b6cc7dbd14e195ae26f3c42d8a0627b7bb8bccfdf70178ecec34f7",
+      "model": "gpt-6.2-sol",
+      "modelRequests": 9,
+      "toolDispatches": 9,
+      "runtimeSha256": "f012384828491cce75c16c895d4522c23316ce31039741cd0cc386db082d0432",
+      "resolved": false,
+      "terminal": {
+        "type": "error",
+        "code": "ai.context_length_exceeded"
+      },
+      "patchSha256": "23b734dbca17a9c6057c6de43e26be808595573f057fc5ec1a2242b86ed0045f",
+      "remainingContainers": [],
+      "seconds": 74.9,
+      "phase": "first",
+      "runtimePlatform": "linux",
+      "inputTokens": 58166,
+      "outputTokens": 1989,
+      "onlyExecute": true,
+      "patchJudgeResolved": false,
+      "testCounts": {
+        "FAIL_TO_PASS": {
+          "success": 0,
+          "failure": 1
+        },
+        "PASS_TO_PASS": {
+          "success": 80,
+          "failure": 0
+        },
+        "FAIL_TO_FAIL": {
+          "success": 0,
+          "failure": 0
+        },
+        "PASS_TO_FAIL": {
+          "success": 0,
+          "failure": 0
+        }
+      }
+    },
+    {
+      "instanceId": "sympy__sympy-15875",
+      "baseCommit": "b506169ad727ee39cb3d60c8b3ff5e315d443d8e",
+      "revision": "78f471bf655a3137b2e8a75af1501690ec009ec3",
+      "runId": "toolbox-live-8bd0c90d8b0640b0bfe4d1d6d246202b",
+      "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-15875@sha256:38f122d257b6cc7dbd14e195ae26f3c42d8a0627b7bb8bccfdf70178ecec34f7",
+      "model": "gpt-6.2-sol",
+      "modelRequests": 16,
+      "toolDispatches": 15,
+      "runtimeSha256": "78f6aabc5c7cb97bb8f644910caa9d714e35956240c32fd9e4c0f5c53bfdfdec",
+      "resolved": false,
+      "terminal": {
+        "type": "done",
+        "input_tokens": 130621,
+        "output_tokens": 3948
+      },
+      "patchSha256": "c8518124ef80adda69be10767a08008efbc49c5caac8cdcdab5f7c579d101652",
+      "changedPaths": [
+        "sympy/core/add.py",
+        "sympy/core/tests/test_assumptions.py",
+        "sympy/matrices/tests/test_matrices.py"
+      ],
+      "testInfrastructureChanges": [
+        "sympy/core/tests/test_assumptions.py",
+        "sympy/matrices/tests/test_matrices.py"
+      ],
+      "remainingContainers": [],
+      "seconds": 169.07,
+      "phase": "retest",
+      "runtimePlatform": "linux",
+      "inputTokens": 130621,
+      "outputTokens": 3948,
+      "onlyExecute": true,
+      "patchJudgeResolved": false,
+      "testCounts": {
+        "FAIL_TO_PASS": {
+          "success": 0,
+          "failure": 1
+        },
+        "PASS_TO_PASS": {
+          "success": 80,
+          "failure": 0
+        },
+        "FAIL_TO_FAIL": {
+          "success": 0,
+          "failure": 0
+        },
+        "PASS_TO_FAIL": {
+          "success": 0,
+          "failure": 0
+        }
+      }
+    },
+    {
+      "instanceId": "sympy__sympy-12096",
+      "baseCommit": "d7c3045115693e887bcd03599b7ca4650ac5f2cb",
+      "revision": "78f471bf655a3137b2e8a75af1501690ec009ec3",
+      "runId": "toolbox-live-0bb7033d1f034bca9f6f34d2393053ce",
+      "image": "swebench/sweb.eval.x86_64.sympy_1776_sympy-12096@sha256:0f9ad5cbf26325624de0de46f56adf96471b0d717c1cdd85d445a48d5158279b",
+      "model": "gpt-6.2-sol",
+      "modelRequests": 14,
+      "toolDispatches": 14,
+      "runtimePlatform": "windows",
+      "runtimeSha256": "82f04824ece977f6b6487a8d13fe7d0f82592b795876fbd74c503df1a1d59621",
+      "resolved": false,
+      "worktreeIsolation": {
+        "network": "none",
+        "readOnlyRoot": true,
+        "hostBinds": [],
+        "droppedCapabilities": [
+          "ALL"
+        ],
+        "pidLimit": 128,
+        "tmpfs": [
+          "/testbed",
+          "/tmp"
+        ]
+      },
+      "terminal": {
+        "type": "error",
+        "code": "ai.agent_step_limit"
+      },
+      "patchSha256": "f5793bf7b4e4cc5cdc5638cc81321331327223fd78931e7d35f379d3ce3927fa",
+      "changedPaths": [
+        "sympy/core/function.py"
+      ],
+      "testInfrastructureChanges": [],
+      "remainingContainers": [],
+      "seconds": 147.75,
+      "phase": "first",
+      "inputTokens": 133449,
+      "outputTokens": 4816,
+      "onlyExecute": true,
+      "patchJudgeResolved": true,
+      "testCounts": {
+        "FAIL_TO_PASS": {
+          "success": 1,
+          "failure": 0
+        },
+        "PASS_TO_PASS": {
+          "success": 43,
+          "failure": 0
+        },
+        "FAIL_TO_FAIL": {
+          "success": 0,
+          "failure": 0
+        },
+        "PASS_TO_FAIL": {
+          "success": 0,
+          "failure": 0
+        }
+      }
+    }
+  ],
+  "pairedFirstAttempts": [
+    {
+      "instance_id": "sympy__sympy-12096",
+      "repo": "sympy/sympy",
+      "base_commit": "d7c3045115693e887bcd03599b7ca4650ac5f2cb",
+      "image_tag": "swebench/sweb.eval.x86_64.sympy_1776_sympy-12096:latest",
+      "issue_sha256": "a633664578299e2b65570564c49bb08d3e5bfb7fe7d230c64d1d7525d2fb9718",
+      "codex_published": "1",
+      "codex_regraded": "1",
+      "claude_published": "1",
+      "claude_regraded": "1",
+      "project": "error",
+      "project_patch": "resolved"
+    },
+    {
+      "instance_id": "sympy__sympy-15875",
+      "repo": "sympy/sympy",
+      "base_commit": "b506169ad727ee39cb3d60c8b3ff5e315d443d8e",
+      "image_tag": "swebench/sweb.eval.x86_64.sympy_1776_sympy-15875:latest",
+      "issue_sha256": "66200c6c95ab27678328e3e9e41742399523e236227071c0751e274a8fd9f265",
+      "codex_published": "0",
+      "codex_regraded": "0",
+      "claude_published": "0",
+      "claude_regraded": "0",
+      "project": "error",
+      "project_patch": "unresolved"
+    }
+  ],
+  "projectCounts": {
+    "statusCounts": {
+      "incomplete": 498,
+      "error": 2
+    },
+    "pairsWithProjectAsLeft": {
+      "codex_model": {
+        "right_only": 1,
+        "neither": 1
+      },
+      "claude_model": {
+        "right_only": 1,
+        "neither": 1
+      }
+    },
+    "patchStatusCounts": {
+      "incomplete": 498,
+      "resolved": 1,
+      "unresolved": 1
+    },
+    "pairsWithProjectPatchAsLeft": {
+      "codex_model": {
+        "both": 1,
+        "neither": 1
+      },
+      "claude_model": {
+        "both": 1,
+        "neither": 1
+      }
+    }
+  },
+  "controls": {
+    "sympy__sympy-12096": {
+      "base": {
+        "passed": true,
+        "resolved": false
+      },
+      "gold": {
+        "passed": true,
+        "resolved": true
+      }
+    },
+    "sympy__sympy-15875": {
+      "base": {
+        "passed": true,
+        "resolved": false
+      },
+      "gold": {
+        "passed": true,
+        "resolved": true
+      }
+    }
+  }
+}

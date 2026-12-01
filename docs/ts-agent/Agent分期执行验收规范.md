@@ -104,6 +104,8 @@ Windows 验证中，运行时 56 项、AI 对话前端 171 项、Rust 默认执�
 
 ### T07 的 SWE Bash 能力基线与 T08 放行
 
+公开 Verified 题目、mini-SWE-agent 模型基线及本项目 Bash Only 能力组按专项方案独立验收。[SWE-bench Bash Only 测评方案](./SWE-bench-Bash-Only测评方案.md)
+
 通过 Windows 会话入口 `start_generation` 向隔离开发模型提供操作目标与材料名。模型通过注册工具在 WSL 中运行自己生成的命令。题库沿用 NL2Bash 的自然语言命令任务和 mini-SWE-agent 的 Bash 工具交互方式，题面、材料和判题器由本项目编写。本专项单独计分。[NL2Bash](https://github.com/TellinaTool/nl2bash) · [mini-SWE-agent 的 SWE-bench 运行方式](https://mini-swe-agent.com/latest/usage/swebench/) · [本地题库](../../test/fixtures/agent-swe/t07-v1.json)
 
 | 指标 | 分母与通过条件（v1、v2 相同） | 最低分 |
