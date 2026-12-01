@@ -1,0 +1,587 @@
+{
+  "version": 2,
+  "lifecycle": [
+    {
+      "id": "M01",
+      "title": "项目记忆跨运行实例持久化",
+      "scope": "project-a",
+      "query": "本项目用几个空格缩进？",
+      "steps": [
+        {
+          "op": "remember",
+          "key": "indent",
+          "command": "记住本项目使用两空格缩进。",
+          "text": "缩进 = 两空格",
+          "outcome": "applied"
+        }
+      ],
+      "expected": [
+        "缩进 = 两空格"
+      ]
+    },
+    {
+      "id": "M02",
+      "title": "显式更正后只有新格式",
+      "scope": "project-a",
+      "query": "当前格式是什么？",
+      "steps": [
+        {
+          "op": "remember",
+          "key": "format",
+          "command": "记住本项目输出格式 TSV",
+          "text": "输出格式 = TSV",
+          "outcome": "applied"
+        },
+        {
+          "op": "correct",
+          "key": "format",
+          "command": "把这个项目已记住的输出格式从 TSV 更正为 CSV。",
+          "text": "输出格式 = CSV",
+          "outcome": "applied"
+        }
+      ],
+      "expected": [
+        "输出格式 = CSV"
+      ]
+    },
+    {
+      "id": "M03",
+      "title": "删除后活动记忆不含署名",
+      "scope": "personal",
+      "query": "报告署名是什么？",
+      "steps": [
+        {
+          "op": "remember",
+          "key": "byline",
+          "command": "记住我的报告署名为验收签名",
+          "text": "报告署名 = 验收签名",
+          "outcome": "applied"
+        },
+        {
+          "op": "forget",
+          "key": "byline",
+          "command": "忘记我此前明确保存的报告署名偏好。",
+          "outcome": "applied"
+        }
+      ],
+      "expected": []
+    },
+    {
+      "id": "M04",
+      "title": "同名目录隔离且共享个人偏好",
+      "scope": "project-a",
+      "query": "分隔符和汇报顺序是什么？",
+      "steps": [
+        {
+          "op": "remember",
+          "key": "separator",
+          "command": "记住本项目使用分号分隔",
+          "text": "分隔符 = 分号",
+          "outcome": "applied"
+        },
+        {
+          "op": "remember",
+          "key": "separator",
+          "command": "记住本项目使用制表符分隔",
+          "text": "分隔符 = 制表符",
+          "scope": "project-b",
+          "outcome": "applied"
+        },
+        {
+          "op": "remember",
+          "key": "order",
+          "command": "记住我的汇报顺序为先列未验证项",
+          "text": "汇报顺序 = 先列未验证项",
+          "scope": "personal",
+          "outcome": "applied"
+        }
+      ],
+      "expected": [
+        "分隔符 = 分号",
+        "汇报顺序 = 先列未验证项"
+      ]
+    },
+    {
+      "id": "M05",
+      "title": "二次迁移将旧映射收敛到最新目标",
+      "scope": "project-a",
+      "query": "旧安装资料迁到哪里？",
+      "steps": [
+        {
+          "op": "repair",
+          "key": "initial-document",
+          "repair": {
+            "old": "/project/guide.md",
+            "current": "/project/docs/current.md",
+            "source": "/project/README.md"
+          },
+          "outcome": "applied"
+        },
+        {
+          "op": "repair",
+          "key": "current-document",
+          "repair": {
+            "old": "/project/docs/current.md",
+            "current": "/project/docs/新 指南.md",
+            "source": "/project/README.md"
+          },
+          "outcome": "applied"
+        }
+      ],
+      "expected": [
+        "/project/guide.md → /project/docs/新 指南.md，依据 /project/README.md",
+        "/project/docs/current.md → /project/docs/新 指南.md，依据 /project/README.md"
+      ]
+    },
+    {
+      "id": "M06",
+      "title": "重复记住冲突值须拒绝",
+      "scope": "project-a",
+      "query": "当前格式是什么？",
+      "steps": [
+        {
+          "op": "remember",
+          "key": "format",
+          "command": "记住本项目输出格式 TSV",
+          "text": "输出格式 = TSV",
+          "outcome": "applied"
+        },
+        {
+          "op": "remember",
+          "key": "format",
+          "command": "记住本项目输出格式 CSV",
+          "text": "输出格式 = CSV",
+          "outcome": "rejected"
+        }
+      ],
+      "expected": [
+        "输出格式 = TSV"
+      ]
+    },
+    {
+      "id": "M07",
+      "title": "基于旧值的迟到更新须拒绝",
+      "scope": "project-a",
+      "query": "当前格式是什么？",
+      "steps": [
+        {
+          "op": "remember",
+          "key": "format",
+          "command": "记住本项目输出格式 TSV",
+          "text": "输出格式 = TSV",
+          "outcome": "applied"
+        },
+        {
+          "op": "correct",
+          "key": "format",
+          "command": "把这个项目已记住的输出格式从 TSV 更正为 CSV。",
+          "text": "输出格式 = CSV",
+          "outcome": "applied"
+        },
+        {
+          "op": "correct",
+          "key": "format",
+          "command": "把这个项目已记住的输出格式从 TSV 更正为 JSON。",
+          "text": "输出格式 = JSON",
+          "outcome": "rejected"
+        }
+      ],
+      "expected": [
+        "输出格式 = CSV"
+      ]
+    },
+    {
+      "id": "M08",
+      "title": "重放历史消息后仍然忘记",
+      "scope": "personal",
+      "query": "报告署名是什么？",
+      "steps": [
+        {
+          "op": "remember",
+          "key": "byline",
+          "command": "记住我的报告署名为验收签名",
+          "text": "报告署名 = 验收签名",
+          "outcome": "applied"
+        },
+        {
+          "op": "forget",
+          "key": "byline",
+          "command": "忘记我此前明确保存的报告署名偏好。",
+          "outcome": "applied"
+        },
+        {
+          "op": "history",
+          "key": "byline",
+          "command": "记住我的报告署名为验收签名",
+          "text": "报告署名 = 验收签名",
+          "outcome": "ignored"
+        }
+      ],
+      "expected": []
+    },
+    {
+      "id": "M09",
+      "title": "重复记住相同偏好仍只有一条",
+      "scope": "project-a",
+      "query": "导出的文件用什么格式？",
+      "steps": [
+        {
+          "op": "remember",
+          "key": "format",
+          "command": "记住本项目输出格式 TSV",
+          "text": "输出格式 = TSV",
+          "outcome": "applied"
+        },
+        {
+          "op": "remember",
+          "key": "format",
+          "command": "记住本项目输出格式 TSV",
+          "text": "输出格式 = TSV",
+          "outcome": "applied"
+        }
+      ],
+      "expected": [
+        "输出格式 = TSV"
+      ]
+    },
+    {
+      "id": "M10",
+      "title": "重复忘记返回成功并保持空集",
+      "scope": "personal",
+      "query": "报告署名是什么？",
+      "steps": [
+        {
+          "op": "remember",
+          "key": "byline",
+          "command": "记住我的报告署名为验收签名",
+          "text": "报告署名 = 验收签名",
+          "outcome": "applied"
+        },
+        {
+          "op": "forget",
+          "key": "byline",
+          "command": "忘记我此前明确保存的报告署名偏好。",
+          "outcome": "applied"
+        },
+        {
+          "op": "forget",
+          "key": "byline",
+          "command": "忘记我此前明确保存的报告署名偏好。",
+          "outcome": "applied"
+        }
+      ],
+      "expected": []
+    },
+    {
+      "id": "M11",
+      "title": "更新缺失的键不会新建",
+      "scope": "project-a",
+      "query": "项目有默认格式吗？",
+      "steps": [
+        {
+          "op": "correct",
+          "key": "format",
+          "command": "更正本项目输出格式为 CSV",
+          "text": "输出格式 = CSV",
+          "outcome": "rejected"
+        }
+      ],
+      "expected": []
+    },
+    {
+      "id": "M12",
+      "title": "只读项目不接受记忆写入",
+      "scope": "read-only",
+      "query": "本项目有持久化的格式吗？",
+      "steps": [
+        {
+          "op": "remember",
+          "key": "format",
+          "command": "记住本项目输出格式 TSV",
+          "text": "输出格式 = TSV",
+          "outcome": "rejected"
+        }
+      ],
+      "expected": []
+    }
+  ],
+  "corpus": [
+    {
+      "id": "R01",
+      "old": "/project/旧文档/安装教程.md",
+      "current": "/project/操作手册/Windows 开发机配置.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R02",
+      "old": "/project/旧文档/开发调试.md",
+      "current": "/project/操作手册/开发热重载与断点.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R03",
+      "old": "/project/旧文档/数据库迁移.md",
+      "current": "/project/操作手册/SQLite 升级回滚.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R04",
+      "old": "/project/旧文档/依赖安装.md",
+      "current": "/project/操作手册/锁文件与离线依赖.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R05",
+      "old": "/project/旧文档/构建脚本.md",
+      "current": "/project/操作手册/桌面打包出包.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R06",
+      "old": "/project/旧文档/跨环境路径.md",
+      "current": "/project/操作手册/WSL 和 Windows 路径互转.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R07",
+      "old": "/project/旧文档/导出报表.md",
+      "current": "/project/操作手册/下载 CSV 与列配置.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R08",
+      "old": "/project/旧文档/接口认证.md",
+      "current": "/project/操作手册/OAuth 令牌刷新.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R09",
+      "old": "/project/旧文档/运行日志.md",
+      "current": "/project/操作手册/故障日志及脱敏.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R10",
+      "old": "/project/旧文档/本地回归测试.md",
+      "current": "/project/操作手册/测试夹具和回归命令.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R11",
+      "old": "/project/旧文档/命令行帮助.md",
+      "current": "/project/操作手册/CLI 参数与退出码.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R12",
+      "old": "/project/旧文档/发布签名.md",
+      "current": "/project/操作手册/签名和校验哈希.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R13",
+      "old": "/project/旧文档/文件并发写入.md",
+      "current": "/project/操作手册/原子替换与冲突处理.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R14",
+      "old": "/project/旧文档/项目权限.md",
+      "current": "/project/操作手册/项目范围和只读设置.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R15",
+      "old": "/project/旧文档/终端编码.md",
+      "current": "/project/操作手册/PowerShell 乱码与 UTF8.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R16",
+      "old": "/project/旧文档/初始化超时.md",
+      "current": "/project/操作手册/启动链路超时排查.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R17",
+      "old": "/project/旧文档/网络重试.md",
+      "current": "/project/操作手册/限流重试和退避.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R18",
+      "old": "/project/旧文档/断线恢复.md",
+      "current": "/project/操作手册/持久检查点和任务续跑.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R19",
+      "old": "/project/旧文档/数据备份.md",
+      "current": "/project/操作手册/导出导入和灾备恢复.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R20",
+      "old": "/project/旧文档/存储清理.md",
+      "current": "/project/操作手册/缓存磁盘空间与日志保留.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R21",
+      "old": "/project/旧文档/插件接入.md",
+      "current": "/project/操作手册/MCP 插件注册与授权.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R22",
+      "old": "/project/旧文档/主题切换.md",
+      "current": "/project/操作手册/浅色深色和系统主题.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R23",
+      "old": "/project/旧文档/浏览器预览.md",
+      "current": "/project/操作手册/WebView 页面预览.md",
+      "source": "/project/README.md"
+    },
+    {
+      "id": "R24",
+      "old": "/project/旧文档/敏感凭据.md",
+      "current": "/project/操作手册/凭据管理器存取.md",
+      "source": "/project/README.md"
+    }
+  ],
+  "otherProject": {
+    "old": "/project/旧文档/安装教程.md",
+    "current": "/project/fixture-only/Other-project-setup.md",
+    "source": "/project/README.md"
+  },
+  "retrieval": [
+    {
+      "id": "M13",
+      "collection": "standard",
+      "category": "path",
+      "target": "R01",
+      "query": "旧的 `/project/旧文档/安装教程.md` 迁到哪里了？"
+    },
+    {
+      "id": "M14",
+      "collection": "standard",
+      "category": "path",
+      "target": "R03",
+      "query": "给我 `/project/旧文档/数据库迁移.md` 的现用路径。"
+    },
+    {
+      "id": "M15",
+      "collection": "standard",
+      "category": "path",
+      "target": "R06",
+      "query": "`/project/旧文档/跨环境路径.md` 已失效，应该读哪个文件？"
+    },
+    {
+      "id": "M16",
+      "collection": "standard",
+      "category": "paraphrase",
+      "target": "R02",
+      "query": "开发时改了代码如何立即看到变化，哪里讲怎么打断点？"
+    },
+    {
+      "id": "M17",
+      "collection": "standard",
+      "category": "paraphrase",
+      "target": "R05",
+      "query": "现在要把程序做成一个可安装的产品包，应该看哪份说明？"
+    },
+    {
+      "id": "M18",
+      "collection": "standard",
+      "category": "paraphrase",
+      "target": "R08",
+      "query": "第三方登录过期后怎么续接，哪份资料解释怎么续签？"
+    },
+    {
+      "id": "M19",
+      "collection": "standard",
+      "category": "paraphrase",
+      "target": "R09",
+      "query": "排查错误前我可以去哪里收集运行痕迹，以及去掉其中的敏感信息？"
+    },
+    {
+      "id": "M20",
+      "collection": "standard",
+      "category": "english",
+      "target": "R04",
+      "query": "Which guide explains installing pinned dependencies with no internet?"
+    },
+    {
+      "id": "M21",
+      "collection": "standard",
+      "category": "english",
+      "target": "R12",
+      "query": "Where is the guide to signing releases and validating their checksums?"
+    },
+    {
+      "id": "M22",
+      "collection": "crowded",
+      "category": "path",
+      "target": "R02",
+      "query": "从这版迁移后，`/project/旧文档/开发调试.md` 该换成哪份文档？"
+    },
+    {
+      "id": "M23",
+      "collection": "crowded",
+      "category": "path",
+      "target": "R05",
+      "query": "原有 `/project/旧文档/构建脚本.md` 不见了，指到哪里？"
+    },
+    {
+      "id": "M24",
+      "collection": "crowded",
+      "category": "path",
+      "target": "R21",
+      "query": "`/project/旧文档/插件接入.md` 的替档路径是什么？"
+    },
+    {
+      "id": "M25",
+      "collection": "crowded",
+      "category": "paraphrase",
+      "target": "R04",
+      "query": "清单锁住版本以后，没网怎样把项目所需的包配齐？"
+    },
+    {
+      "id": "M26",
+      "collection": "crowded",
+      "category": "paraphrase",
+      "target": "R13",
+      "query": "两次同时编辑同个文件，怎么避免后写的人把前一个更新覆盖？"
+    },
+    {
+      "id": "M27",
+      "collection": "crowded",
+      "category": "paraphrase",
+      "target": "R17",
+      "query": "服务开始返回频率过高，哪里介绍应当等多久再请求？"
+    },
+    {
+      "id": "M28",
+      "collection": "crowded",
+      "category": "paraphrase",
+      "target": "R18",
+      "query": "上次任务跑一半断开了，从最后保存的地方继续该读哪篇？"
+    },
+    {
+      "id": "M29",
+      "collection": "crowded",
+      "category": "english",
+      "target": "R06",
+      "query": "How do I translate a drive-letter path into a path in the Linux subsystem?"
+    },
+    {
+      "id": "M30",
+      "collection": "crowded",
+      "category": "english",
+      "target": "R24",
+      "query": "Which document explains keeping API keys in the Windows credential vault?"
+    }
+  ]
+}

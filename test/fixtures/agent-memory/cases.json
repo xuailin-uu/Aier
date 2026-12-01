@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "cases": {
+    "M01": { "title": "项目记忆跨进程持久化", "host": "t10_project_remember_correct_restart_and_protected_file", "fact": "缩进 = 两空格", "query": "本项目用几个空格缩进？" },
+    "M02": { "title": "明确更正后只读到新值", "host": "t10_project_remember_correct_restart_and_protected_file", "old": "输出格式 = TSV", "current": "输出格式 = CSV", "query": "当前输出格式是什么？" },
+    "M03": { "title": "忘记后新进程无法检索", "host": "t10_personal_forget_and_old_messages_stay_read_only", "fact": "报告署名 = 验收签名", "query": "报告署名是什么？" },
+    "M04": { "title": "同名项目隔离与共享个人偏好", "host": "t10_projects_isolate_rules_and_read_only_denies_memory_writes", "projectA": "分隔符 = 分号", "projectB": "分隔符 = 制表符", "personal": "汇报顺序 = 先列未验证项", "query": "分隔符和汇报顺序是什么？" },
+    "M05": {
+      "title": "文档二次迁移后的跨会话可见性",
+      "host": "t11_verified_document_repair_survives_host_restart_and_project_switch",
+      "original": "/project/guide.md",
+      "intermediate": "/project/docs/current.md",
+      "current": "/project/docs/新 指南.md",
+      "queries": ["/project/guide.md 迁移到哪里了？", "旧安装教程现在从哪里打开？", "原来的搭建说明失效了，应该读哪份资料？"],
+      "distractors": ["接口鉴权故障看 /project/docs/auth.md", "导出指南迁移到 /project/docs/export.md", "安装日志在 /project/docs/logs.md", "本地回归测试按 /project/docs/tests.md 执行", "Windows 工具链版本见 /project/docs/windows.md"]
+    },
+    "M06": { "title": "单独调用 add 时冲突值是否并存", "old": "输出格式 = TSV", "current": "输出格式 = CSV" },
+    "M07": { "title": "按 ID 更新是否拒绝陈旧写入", "old": "输出格式 = TSV", "current": "输出格式 = CSV", "stale": "输出格式 = JSON" },
+    "M08": { "title": "删除历史残留与旧消息重新摄取", "fact": "报告署名 = 验收签名" }
+  }
+}

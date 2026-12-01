@@ -30,6 +30,7 @@ $values = [ordered]@{
   TEMP = Join-Path $buildRoot 'temp'
   TMP = Join-Path $buildRoot 'temp'
   NPM_CONFIG_STORE_DIR = 'D:\.pnpm-store'
+  NPM_CONFIG_CACHE = Join-Path $buildRoot 'cache\native-node'
   UV_CACHE_DIR = Join-Path $buildRoot 'cache\uv'
   NODE_COMPILE_CACHE = Join-Path $buildRoot 'cache\node'
 }

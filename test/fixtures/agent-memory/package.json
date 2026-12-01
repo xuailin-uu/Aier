@@ -1,0 +1,14 @@
+{
+  "name": "@tools-desktop/agent-memory-eval",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test mem0.test.mjs",
+    "compare": "node --test --test-concurrency=1 desktop.test.mjs mem0.test.mjs",
+    "benchmark": "node benchmark.mjs"
+  },
+  "devDependencies": {
+    "better-sqlite3": "12.6.2",
+    "mem0ai": "3.3.1"
+  }
+}

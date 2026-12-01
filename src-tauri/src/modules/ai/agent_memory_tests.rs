@@ -1,6 +1,9 @@
 //! T010 drives the desktop conversation entry point while a loopback model captures the wire.
 use super::*;
 
+#[path = "agent_memory_benchmark.rs"]
+mod benchmark;
+
 const REPORT: &str = "T10_REPORT";
 const POISON: &str = "T10_READ_TOOL";
 
@@ -522,6 +525,24 @@ async fn t11_verified_document_repair_survives_host_restart_and_project_switch()
     assert!(latest.contains("/project/guide.md → /project/docs/新 指南.md"));
     assert!(latest.contains("/project/docs/current.md → /project/docs/新 指南.md"));
     assert!(!latest.contains("→ /project/docs/current.md"));
+    let questions: Value = serde_json::from_str(include_str!(
+        "../../../../test/fixtures/agent-memory/cases.json"
+    ))
+    .unwrap();
+    let migration = &questions["cases"]["M05"];
+    let resolved = format!(
+        "{} → {}",
+        migration["original"].as_str().unwrap(),
+        migration["current"].as_str().unwrap()
+    );
+    for question in migration["queries"].as_array().unwrap() {
+        let probe = format!("T10_PROBE {}", question.as_str().unwrap());
+        let fresh = new_chat(&chat, Some(&group.id), &model.id).await;
+        completed(send(&chat, &ai, &fresh, &probe).await, "T10 reply");
+        let prompt = system(requests.lock().last().unwrap());
+        assert!(prompt.contains(&resolved), "{probe}");
+        assert!(!prompt.contains("→ /project/docs/current.md"), "{probe}");
+    }
     let elsewhere = new_chat(&chat, Some(&other.id), &model.id).await;
     completed(
         send(&chat, &ai, &elsewhere, "T10_PROBE 修复").await,

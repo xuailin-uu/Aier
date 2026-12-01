@@ -1,7 +1,9 @@
 packages:
   - agent-runtime
+  - test/fixtures/agent-memory
 
 allowBuilds:
+  better-sqlite3@12.6.2: true
   esbuild: false
   es5-ext: false
   protobufjs: false
