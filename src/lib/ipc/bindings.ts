@@ -198,6 +198,11 @@ export const commands = {
 	deleteAiChatConversation: (request: AiChatConversationIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_conversation", { request })),
 	listAiChatMessages: (request: ListAiChatMessagesRequest) => typedError<AiChatMessagePage_Serialize, AppErrorDto>(__TAURI_INVOKE("list_ai_chat_messages", { request })),
 	readAiToolOutputPage: (reference: AgentOutputRef, page: number) => typedError<string, AppErrorDto>(__TAURI_INVOKE("read_ai_tool_output_page", { reference, page })),
+	readAiAgentDiffFiles: (conversationId: string, messageId: string, callId: string, offset: number) => typedError<AgentDiffPage, AppErrorDto>(__TAURI_INVOKE("read_ai_agent_diff_files", { conversationId, messageId, callId, offset })),
+	readAiAgentDiffText: (conversationId: string, messageId: string, callId: string, path: string) => typedError<{
+	before: string,
+	after: string,
+} | null, AppErrorDto>(__TAURI_INVOKE("read_ai_agent_diff_text", { conversationId, messageId, callId, path })),
 	listAiGeneratedImages: (request: ListAiGeneratedImagesRequest) => typedError<AiGeneratedImagePage_Serialize, AppErrorDto>(__TAURI_INVOKE("list_ai_generated_images", { request })),
 	appendAiChatMessage: (request: AppendAiChatMessageRequest) => typedError<AiChatMessage_Serialize, AppErrorDto>(__TAURI_INVOKE("append_ai_chat_message", { request })),
 	uploadAiChatAttachment: (request: UploadAiChatAttachmentRequest) => typedError<AiChatAttachment, AppErrorDto>(__TAURI_INVOKE("upload_ai_chat_attachment", { request })),
@@ -467,6 +472,25 @@ export type AgentChangeSummary = {
 	added: number,
 	removed: number,
 	uncounted: number,
+};
+
+export type AgentDiffFile = {
+	path: string,
+	kind: AgentDiffKind,
+	added: number | null,
+	removed: number | null,
+};
+
+export type AgentDiffKind = "created" | "modified" | "deleted";
+
+export type AgentDiffPage = {
+	items: AgentDiffFile[],
+	nextOffset: number | null,
+};
+
+export type AgentDiffText = {
+	before: string,
+	after: string,
 };
 
 export type AgentOutputRef = {

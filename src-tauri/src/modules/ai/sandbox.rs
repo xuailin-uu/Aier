@@ -3,6 +3,7 @@
 #[cfg(windows)]
 use super::task_writeback::WritebackBudget;
 use super::{
+    agent::{AgentDiffFile, AgentDiffKind, AgentDiffPage, AgentDiffText},
     projects::{self, ProjectRun},
     task_shell::{self, TaskShell},
     task_writeback::{self, Change, Entry, Tree},
@@ -12,6 +13,7 @@ use crate::{
     infrastructure::ai_agent_repository::AgentJournal,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -188,6 +190,17 @@ fn catalog_error() -> AppErrorDto {
         "文件操作清单含无效来源、重复目标或超出单批 128 项，请核对目录清单",
     )
 }
+pub(super) fn diff_unavailable() -> AppErrorDto {
+    AppErrorDto::new(
+        "ai.agent_diff_unavailable",
+        "这条回复的文件差异记录已不可用",
+    )
+}
+
+fn mutation_key(id: &str) -> String {
+    format!("native-{}", digest(id.as_bytes()))
+}
+
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -282,28 +295,73 @@ fn project_tree(files: &Files, layout: &Layout) -> AppResult<Tree> {
     Ok(tree)
 }
 
-// Count net changes against the task origin, including staged edits and /work.
-// Deferred and binary files still count as files but have no line statistics.
-fn change_summary(
-    before: &Files,
-    after: &Files,
-    old_catalog: &Catalog,
-    catalog: &Catalog,
-) -> AppResult<super::agent::AgentChangeSummary> {
-    use imara_diff::{Algorithm, diff, intern::InternedInput, sources::lines_with_terminator};
-    let mut summary = super::agent::AgentChangeSummary::default();
-    let paths: BTreeSet<_> = before
-        .keys()
-        .chain(after.keys())
-        .chain(old_catalog.keys())
-        .chain(catalog.keys())
-        .collect();
-    for path in paths {
-        let old = before.get(path);
-        let new = after.get(path);
-        let old_deferred = old_catalog.get(path);
-        let new_deferred = catalog.get(path);
-        if old_deferred.is_some() || new_deferred.is_some() {
+struct ChangedFile<'a> {
+    old: Option<&'a String>,
+    new: Option<&'a String>,
+    kind: AgentDiffKind,
+    deferred: bool,
+}
+
+impl ChangedFile<'_> {
+    fn text(&self) -> AppResult<Option<AgentDiffText>> {
+        if self.deferred {
+            return Ok(None);
+        }
+        let old = decode(self.old.map_or("", String::as_str))?;
+        let new = decode(self.new.map_or("", String::as_str))?;
+        Ok(match (String::from_utf8(old), String::from_utf8(new)) {
+            (Ok(before), Ok(after)) if !before.contains('\0') && !after.contains('\0') => {
+                Some(AgentDiffText { before, after })
+            }
+            _ => None,
+        })
+    }
+
+    fn line_counts(&self) -> AppResult<Option<(u32, u32)>> {
+        use imara_diff::{Algorithm, diff, intern::InternedInput, sources::lines_with_terminator};
+        Ok(self.text()?.map(|text| {
+            let mut counts = (0, 0);
+            let input = InternedInput::new(
+                lines_with_terminator(&text.before),
+                lines_with_terminator(&text.after),
+            );
+            diff(
+                Algorithm::Histogram,
+                &input,
+                |old: std::ops::Range<u32>, new: std::ops::Range<u32>| {
+                    counts.0 += new.end - new.start;
+                    counts.1 += old.end - old.start;
+                },
+            );
+            counts
+        }))
+    }
+}
+
+struct FileChanges<'a> {
+    before: &'a Files,
+    after: &'a Files,
+    old_catalog: &'a Catalog,
+    catalog: &'a Catalog,
+}
+
+impl<'a> FileChanges<'a> {
+    fn paths(&self) -> BTreeSet<&'a String> {
+        self.before
+            .keys()
+            .chain(self.after.keys())
+            .chain(self.old_catalog.keys())
+            .chain(self.catalog.keys())
+            .collect()
+    }
+
+    fn changed_file(&self, path: &str) -> AppResult<Option<ChangedFile<'a>>> {
+        let old = self.before.get(path);
+        let new = self.after.get(path);
+        let old_deferred = self.old_catalog.get(path);
+        let new_deferred = self.catalog.get(path);
+        let deferred = old_deferred.is_some() || new_deferred.is_some();
+        let equal = if deferred {
             let version =
                 |data: Option<&String>, file: Option<&DeferredFile>| -> AppResult<Option<String>> {
                     if let Some(file) = file {
@@ -313,33 +371,52 @@ fn change_summary(
                             .transpose()
                     }
                 };
-            if version(old, old_deferred)? != version(new, new_deferred)? {
-                summary.files += 1;
+            version(old, old_deferred)? == version(new, new_deferred)?
+        } else {
+            old == new
+        };
+        if equal {
+            return Ok(None);
+        }
+        let kind = if old.is_none() && old_deferred.is_none() {
+            AgentDiffKind::Created
+        } else if new.is_none() && new_deferred.is_none() {
+            AgentDiffKind::Deleted
+        } else {
+            AgentDiffKind::Modified
+        };
+        Ok(Some(ChangedFile {
+            old,
+            new,
+            kind,
+            deferred,
+        }))
+    }
+}
+
+// Count net changes against the task origin, including staged edits and /work.
+fn change_summary(
+    before: &Files,
+    after: &Files,
+    old_catalog: &Catalog,
+    catalog: &Catalog,
+) -> AppResult<super::agent::AgentChangeSummary> {
+    let mut summary = super::agent::AgentChangeSummary::default();
+    let changes = FileChanges {
+        before,
+        after,
+        old_catalog,
+        catalog,
+    };
+    for path in changes.paths() {
+        if let Some(file) = changes.changed_file(path)? {
+            summary.files += 1;
+            if let Some((added, removed)) = file.line_counts()? {
+                summary.added += added;
+                summary.removed += removed;
+            } else {
                 summary.uncounted += 1;
             }
-            continue;
-        }
-        if old == new {
-            continue;
-        }
-        summary.files += 1;
-        let a = decode(old.map_or("", String::as_str))?;
-        let b = decode(new.map_or("", String::as_str))?;
-        if let (Ok(a), Ok(b)) = (std::str::from_utf8(&a), std::str::from_utf8(&b))
-            && !a.contains('\0')
-            && !b.contains('\0')
-        {
-            let input = InternedInput::new(lines_with_terminator(a), lines_with_terminator(b));
-            diff(
-                Algorithm::Histogram,
-                &input,
-                |old: std::ops::Range<u32>, new: std::ops::Range<u32>| {
-                    summary.added += new.end - new.start;
-                    summary.removed += old.end - old.start;
-                },
-            );
-        } else {
-            summary.uncounted += 1;
         }
     }
     Ok(summary)
@@ -430,6 +507,15 @@ impl Sandbox {
                 .await?;
             snapshot
         };
+        self.load_origin(snapshot)?;
+        for (name, data) in scope.store.sandbox_receipts().await? {
+            self.replay_receipt(&name, &data)?;
+        }
+        self.loaded = true;
+        Ok(())
+    }
+
+    fn load_origin(&mut self, snapshot: Snapshot) -> AppResult<()> {
         self.baseline = project_tree(&snapshot.files, &snapshot.layout)?;
         self.origin_files = snapshot.files.clone();
         self.origin_catalog = snapshot.catalog.clone();
@@ -438,15 +524,93 @@ impl Sandbox {
         self.partial = snapshot.partial;
         self.listing_truncated = snapshot.listing_truncated;
         self.catalog = snapshot.catalog;
-        for (name, data) in scope.store.sandbox_receipts().await? {
-            if name == "sandbox.source" {
-                self.import(serde_json::from_str(&data).map_err(|_| invalid())?)?;
-            } else {
-                self.apply(&serde_json::from_str(&data).map_err(|_| invalid())?);
+        Ok(())
+    }
+
+    fn replay_receipt(&mut self, name: &str, data: &str) -> AppResult<()> {
+        if name == "sandbox.source" {
+            self.import(serde_json::from_str(data).map_err(|_| invalid())?)?;
+        } else {
+            self.apply(&serde_json::from_str(data).map_err(|_| invalid())?);
+        }
+        Ok(())
+    }
+
+    // Open a read-only projection at the journal boundary for the selected reply.
+    // This projection never initializes a sandbox from live disk or starts a shell.
+    pub(super) async fn diff_snapshot(
+        pool: &sqlx::SqlitePool,
+        conversation: String,
+        message: String,
+        call: String,
+    ) -> AppResult<Self> {
+        let receipts =
+            AgentJournal::message_diff_receipts(pool, conversation, message, mutation_key(&call));
+        futures::pin_mut!(receipts);
+        let mut snapshot = Self::default();
+        let mut origin = false;
+        while let Some((name, data)) = receipts.try_next().await.map_err(|_| {
+            crate::error::AppErrorDto::new("ai.chat_read_failed", "无法读取文件差异记录")
+        })? {
+            if name == "sandbox.origin" {
+                snapshot
+                    .load_origin(serde_json::from_str(&data).map_err(|_| diff_unavailable())?)?;
+                origin = true;
+            } else if origin {
+                snapshot.replay_receipt(&name, &data)?;
             }
         }
-        self.loaded = true;
-        Ok(())
+        if origin {
+            Ok(snapshot)
+        } else {
+            Err(diff_unavailable())
+        }
+    }
+
+    fn file_changes(&self) -> FileChanges<'_> {
+        FileChanges {
+            before: &self.origin_files,
+            after: &self.files,
+            old_catalog: &self.origin_catalog,
+            catalog: &self.catalog,
+        }
+    }
+
+    pub(super) fn diff_page(&self, offset: u32) -> AppResult<AgentDiffPage> {
+        const PAGE_SIZE: usize = 5;
+        let changes = self.file_changes();
+        let mut items = Vec::with_capacity(PAGE_SIZE);
+        let mut remaining_skip = offset;
+        let mut next_offset = None;
+        for path in changes.paths() {
+            let Some(file) = changes.changed_file(path)? else {
+                continue;
+            };
+            if remaining_skip > 0 {
+                remaining_skip -= 1;
+                continue;
+            }
+            if items.len() == PAGE_SIZE {
+                next_offset = Some(offset + PAGE_SIZE as u32);
+                break;
+            }
+            let counts = file.line_counts()?;
+            items.push(AgentDiffFile {
+                path: path.clone(),
+                kind: file.kind,
+                added: counts.map(|(added, _)| added),
+                removed: counts.map(|(_, removed)| removed),
+            });
+        }
+        Ok(AgentDiffPage { items, next_offset })
+    }
+
+    pub(super) fn diff_text(&self, path: &str) -> AppResult<Option<AgentDiffText>> {
+        path_scope(path).map_err(|_| diff_unavailable())?;
+        self.file_changes()
+            .changed_file(path)?
+            .ok_or_else(diff_unavailable)?
+            .text()
     }
 
     fn import(&mut self, source: Files) -> AppResult<()> {
@@ -760,7 +924,7 @@ impl Sandbox {
         let key = json!({"tool":tool,"hash":digest(args.to_string().as_bytes())});
         // A model call can perform an SDK download before its single mutating primitive.
         // Hash the model ID into a disjoint host-owned key, also bounding its length.
-        let key_id = format!("native-{}", digest(id.as_bytes()));
+        let key_id = mutation_key(id);
         #[cfg(windows)]
         if let Some(intent) = scope.store.pending_writeback(&key_id, &key).await? {
             let record: Record = serde_json::from_value(intent).map_err(|_| invalid())?;
@@ -1501,5 +1665,98 @@ mod diff_tests {
             change_summary(&old, &old, &Catalog::new(), &Catalog::new()).unwrap(),
             Default::default()
         );
+    }
+
+    #[tokio::test]
+    async fn reply_diff_pages_use_the_committed_call_and_conversation_boundary() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO ai_chat_conversations(id,title,title_source,is_pinned,created_at,updated_at)
+             VALUES('chat','Diff','manual',0,'2026-01-01','2026-01-01');
+             INSERT INTO ai_chat_messages(id,conversation_id,sequence,role,status,content,created_at,updated_at,agent_task_id)
+             VALUES('user','chat',0,'user','completed','','2026-01-01','2026-01-01',NULL),
+                  ('reply','chat',1,'assistant','streaming','','2026-01-01','2026-01-01','run');
+             INSERT INTO ai_agent_runs(task_id,thread_id,assistant_id,user_id,options)
+             VALUES('run','chat','reply','user','{}');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let journal = AgentJournal::new(&pool, "chat", "run");
+        let origin = Snapshot {
+            files: files(&[
+                ("/project/a.ts", b"original\n"),
+                ("/project/g.ts", b"gone\n"),
+            ]),
+            ..Snapshot::default()
+        };
+        let first = Record {
+            delta: [
+                ("/project/a.ts".to_owned(), Some(STANDARD.encode(b"new\n"))),
+                ("/project/b.ts".to_owned(), Some(STANDARD.encode(b"new\n"))),
+                ("/project/c.ts".to_owned(), Some(STANDARD.encode(b"new\n"))),
+                ("/project/d.ts".to_owned(), Some(STANDARD.encode(b"new\n"))),
+                ("/project/e.ts".to_owned(), Some(STANDARD.encode(b"new\n"))),
+                ("/project/f.bin".to_owned(), Some(STANDARD.encode([0, 4]))),
+                ("/project/g.ts".to_owned(), None),
+            ]
+            .into(),
+            ..Record::default()
+        };
+        let second = Record {
+            delta: [(
+                "/project/a.ts".to_owned(),
+                Some(STANDARD.encode(b"original\n")),
+            )]
+            .into(),
+            ..Record::default()
+        };
+        for (key, name, data) in [
+            ("sandbox-origin".to_owned(), "sandbox.origin", json!(origin)),
+            (mutation_key("first"), "sandbox.change", json!(first)),
+            (mutation_key("second"), "sandbox.change", json!(second)),
+        ] {
+            journal
+                .begin_operation(&key, name, &json!({}))
+                .await
+                .unwrap();
+            journal
+                .finish_operation(&key, &data.to_string(), false)
+                .await
+                .unwrap();
+        }
+        let load = |conversation: &str, message: &str, call: &str| {
+            Sandbox::diff_snapshot(&pool, conversation.into(), message.into(), call.into())
+        };
+        let previous = load("chat", "reply", "first").await.unwrap();
+        let page = previous.diff_page(0).unwrap();
+        assert_eq!(page.items.len(), 5);
+        assert_eq!(page.next_offset, Some(5));
+        assert!(matches!(page.items[0].kind, AgentDiffKind::Modified));
+        assert_eq!(
+            (page.items[0].added, page.items[0].removed),
+            (Some(1), Some(1))
+        );
+        let last = previous.diff_page(5).unwrap();
+        assert_eq!(last.next_offset, None);
+        assert_eq!(last.items[0].added, None);
+        assert!(matches!(last.items[1].kind, AgentDiffKind::Deleted));
+        let removed = previous.diff_text("/project/g.ts").unwrap().unwrap();
+        assert_eq!(
+            (removed.before.as_str(), removed.after.as_str()),
+            ("gone\n", "")
+        );
+        assert!(previous.diff_text("/project/f.bin").unwrap().is_none());
+        assert!(previous.diff_text("/project/../outside").is_err());
+        let latest = load("chat", "reply", "second").await.unwrap();
+        assert!(latest.diff_text("/project/a.ts").is_err());
+        assert!(load("other", "reply", "first").await.is_err());
+        assert!(load("chat", "user", "first").await.is_err());
+        assert!(load("chat", "reply", "unsaved").await.is_err());
     }
 }

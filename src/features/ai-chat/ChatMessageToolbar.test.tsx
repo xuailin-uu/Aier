@@ -31,3 +31,24 @@ it("所有已结束的 AI 回复都能分支，用户消息没有分支操作", 
   expect(renderToStaticMarkup(<ChatMessageToolbar {...props} message={{ ...message, role: "user", status: "completed", content: "hi" }} />))
     .not.toContain("创建分支聊天");
 });
+
+it("有本轮净差异时只在回复终态显示差异入口", () => {
+  const change = {
+    id: "change", name: "edit_file", arguments: "{}", status: "completed" as const,
+    output: null, textOffsetUtf16: 0, durationMs: null, startedAtMs: null,
+    changeSummary: { files: 1, added: 1, removed: 1, uncounted: 0 },
+  };
+  expect(renderToStaticMarkup(
+    <ChatMessageToolbar {...props} message={{ ...message, status: "streaming", toolCalls: [change] }} />,
+  )).toBe("");
+  for (const status of ["completed", "cancelled", "failed"] as const) {
+    const html = renderToStaticMarkup(<ChatMessageToolbar {...props} message={{ ...message, status, toolCalls: [change] }} />);
+    expect(html).toContain('aria-label="代码差异"');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toContain("正在加载变更文件");
+  }
+  const undo = { ...change, id: "undo", changeSummary: { files: 0, added: 0, removed: 0, uncounted: 0 } };
+  expect(renderToStaticMarkup(
+    <ChatMessageToolbar {...props} message={{ ...message, toolCalls: [change, undo] }} />,
+  )).not.toContain('aria-label="代码差异"');
+});

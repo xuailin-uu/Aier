@@ -632,6 +632,34 @@ impl AgentJournal {
         Ok(results)
     }
 
+    pub(crate) fn message_diff_receipts<'a>(
+        pool: &'a SqlitePool,
+        conversation: String,
+        message: String,
+        anchor: String,
+    ) -> impl futures::Stream<Item = Result<Packed, sqlx::Error>> + 'a {
+        sqlx::query_as(
+            "SELECT entry.name,
+                 CASE entry.name WHEN 'sandbox.change' THEN json_set(entry.receipt->>0,'$.result',NULL)
+                   ELSE entry.receipt->>0 END
+             FROM ai_chat_messages m
+             JOIN ai_agent_runs r ON r.task_id=m.agent_task_id
+                AND r.assistant_id=m.id AND r.thread_id=m.conversation_id
+             JOIN ai_agent_operations boundary ON boundary.task_id=r.task_id AND boundary.call_id=?
+                AND boundary.name='sandbox.change' AND json_type(boundary.receipt)='array'
+                AND boundary.receipt->>1=0
+             JOIN ai_agent_operations entry ON entry.task_id=r.task_id AND entry.rowid<=boundary.rowid
+             WHERE m.conversation_id=? AND m.id=? AND m.role='assistant'
+               AND entry.name IN ('sandbox.origin','sandbox.source','sandbox.change')
+               AND json_type(entry.receipt)='array' AND entry.receipt->>1=0
+             ORDER BY entry.rowid",
+        )
+        .bind(anchor)
+        .bind(conversation)
+        .bind(message)
+        .fetch(pool)
+    }
+
     // Reserve before dispatch. A crash after dispatch but before receipt must never repeat an unknown effect.
     pub async fn begin_operation(
         &self,

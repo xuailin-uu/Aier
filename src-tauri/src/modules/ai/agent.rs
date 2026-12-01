@@ -68,6 +68,37 @@ pub struct AgentChangeSummary {
     pub uncounted: u32,
 }
 
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentDiffKind {
+    Created,
+    Modified,
+    Deleted,
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDiffFile {
+    pub path: String,
+    pub kind: AgentDiffKind,
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDiffPage {
+    pub items: Vec<AgentDiffFile>,
+    pub next_offset: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDiffText {
+    pub before: String,
+    pub after: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentToolCall {

@@ -2538,7 +2538,6 @@ export function AiChatPage() {
             />
           </div>
         </ComposerCommandMenu>
-        {agentMode && planMessage && <AgentFileChanges calls={planMessage.toolCalls} />}
         <footer>
           <div className="ai-chat-composer__tools">
             <button
@@ -2929,6 +2928,7 @@ export function AiChatPage() {
             groups={groups}
             onSelect={(value) => void changeAgentScope(value)}
           />
+          {planMessage && <AgentFileChanges calls={planMessage.toolCalls} />}
           {planMessage?.todos?.length ? (
             <AgentTodoProgress key={planMessage.id} todos={planMessage.todos}
               running={planMessage.status === "streaming" && (!activeTask || activeTask.status === "running")} />

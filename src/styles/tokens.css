@@ -75,8 +75,17 @@
   --cloud-batch-control-gap: var(--cloud-list-inner-gap);
   --ai-chat-search-font-size: var(--text-sm);
   --ai-chat-activity-icon-size: var(--space-4);
+  --ai-chat-agent-file-icon-size: var(--ai-chat-activity-icon-size);
+  --ai-chat-agent-file-icon-min-lightness: 0.42;
+  --ai-chat-agent-file-icon-max-lightness: 0.65;
   --ai-chat-diff-added: var(--success);
   --ai-chat-diff-removed: var(--destructive);
+  --ai-chat-diff-editor-height: 17rem;
+  --ai-chat-diff-row-height: 2rem;
+  --ai-chat-diff-added-surface: color-mix(in oklab, var(--ai-chat-diff-added) 14%, var(--code-background));
+  --ai-chat-diff-removed-surface: color-mix(in oklab, var(--ai-chat-diff-removed) 14%, var(--code-background));
+  --ai-chat-diff-added-text-surface: color-mix(in oklab, var(--ai-chat-diff-added) 26%, var(--code-background));
+  --ai-chat-diff-removed-text-surface: color-mix(in oklab, var(--ai-chat-diff-removed) 26%, var(--code-background));
   --ai-chat-search-icon-size: var(--space-4);
   --ai-chat-conversation-title-inset: var(--space-3);
   --ai-chat-row-action-size: calc(var(--space-4) + var(--space-2));
@@ -458,6 +467,8 @@
   --copy-action-border: var(--border);
   --chat-composer-control-hover: var(--muted);
   --agent-thought-foreground: var(--foreground);
+  --ai-chat-agent-file-icon-min-lightness: 0.68;
+  --ai-chat-agent-file-icon-max-lightness: 0.88;
   --environment-user-tag-background: #173a50;
   --environment-user-tag-foreground: #bae6fd;
   --environment-system-tag-background: #163e2b;

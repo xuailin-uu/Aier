@@ -144,6 +144,8 @@ fn main() {
         "delete_ai_chat_conversation",
         "list_ai_chat_messages",
         "read_ai_tool_output_page",
+        "read_ai_agent_diff_files",
+        "read_ai_agent_diff_text",
         "list_ai_generated_images",
         "append_ai_chat_message",
         "upload_ai_chat_attachment",

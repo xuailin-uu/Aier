@@ -18,6 +18,7 @@ export type ToolStageModel = {
   icon: AgentActivityIconName;
   label: string;
   runningLabel: string;
+  command?: string;
   mcpOperation?: string | null;
   file?: { verb: string; name: string; path: string };
 };
@@ -82,6 +83,14 @@ export function presentAgentTool(name: string): AgentToolPresentation {
 // Planning calls update the composer through committed todo snapshots.
 export function isVisibleAgentTool(call: AgentToolCall): boolean {
   return call.name !== "write_todos";
+}
+
+export function latestAgentFileChange(calls: AgentToolCall[]) {
+  for (let i = calls.length - 1; i >= 0; i--) {
+    const call = calls[i];
+    if (call?.changeSummary) return { callId: call.id, summary: call.changeSummary };
+  }
+  return null;
 }
 
 export function buildAgentExecutionStages(
@@ -163,7 +172,7 @@ const activities: Readonly<Record<string, readonly [AgentActivityIconName, strin
   apply_patch: ["edit-files", "编辑文件"], mcp__task_bash: ["run-command", "运行命令"],
   run_command: ["run-command", "运行命令"], exec_command: ["run-command", "运行命令"],
   run_script: ["code-thinking", "运行脚本"], code_interpreter: ["code-thinking", "执行代码"],
-  execute_code: ["code-thinking", "执行代码"], sandbox_execute: ["code-thinking", "沙箱执行"],
+  execute_code: ["code-thinking", "执行代码"], sandbox_execute: ["code-thinking", "运行命令"],
   remember_repair: ["memory", "保存已验证的替代方法"], update_memory: ["memory", "更新记忆"],
   read_memory: ["memory", "读取记忆"], use_memory: ["memory", "使用记忆"],
   search_memory: ["memory", "检索记忆"], write_memory: ["memory", "写入记忆"],
@@ -183,6 +192,7 @@ function lookupActivity(name: string) {
 const shellLabels = new Map([
   ["windows-cmd", "CMD"], ["windows-powershell", "Windows PowerShell"], ["windows-pwsh", "PowerShell 7"],
 ]);
+const commandTools = new Set(["execute", "exec_command", "run_command", "sandbox_execute", "mcp__task_bash"]);
 
 function sameOperation(first: ToolStageModel, next: ToolStageModel) {
   return first.call.name === next.call.name && first.icon === next.icon
@@ -255,16 +265,21 @@ function describeTool(call: AgentToolCall): ToolStageModel {
   const activity = lookupActivity(name);
   let [icon, label] = activity ?? ["call-tool", presentation.toolName];
   let file: ToolStageModel["file"];
-  if (name === "execute" || icon === "read-file" || icon === "edit-files") {
+  let command: string | undefined;
+  const isCommand = commandTools.has(name);
+  if (isCommand || icon === "read-file" || icon === "edit-files") {
     let args: Record<string, unknown> = {};
     try {
       const parsed: unknown = JSON.parse(call.arguments);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
     } catch { /* Old and interrupted calls may have incomplete arguments. */ }
     const path = args.file_path ?? args.filePath ?? args.path;
-    if (name === "execute") {
-      const shell = typeof args.runtime === "string" && shellLabels.get(args.runtime);
-      [icon, label] = shell ? ["run-command", `运行 ${shell} 命令`] : ["code-thinking", "执行沙箱命令"];
+    if (isCommand) {
+      if (typeof args.command === "string" && args.command.trim()) command = args.command;
+      if (name === "execute") {
+        const shell = typeof args.runtime === "string" && shellLabels.get(args.runtime);
+        [icon, label] = shell ? ["run-command", `运行 ${shell} 命令`] : ["code-thinking", "运行命令"];
+      }
     } else if (typeof path === "string") {
       if (icon === "read-file" && /(?:^|[\\/])SKILL\.md$/i.test(path)) [icon, label] = ["read-skill", "阅读技能"];
       else if (/(?:^|[\\/])(?:MEMORY\.md$|memories[\\/])/i.test(path))
@@ -281,7 +296,9 @@ function describeTool(call: AgentToolCall): ToolStageModel {
     }
   }
   const runningLabel = activity || name === "execute" ? `正在${label}` : `正在调用 ${label}`;
-  const tool: ToolStageModel = { kind: "tool", call, icon, label, runningLabel, ...(file && { file }) };
+  const tool: ToolStageModel = {
+    kind: "tool", call, icon, label, runningLabel, ...(file && { file }), ...(command && { command }),
+  };
   if (name === "selected_mcp" || name === "manage_mcp") tool.mcpOperation = dispatchedMcpOperation(call);
   return tool;
 }

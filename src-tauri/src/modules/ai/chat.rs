@@ -2063,6 +2063,70 @@ impl AiChatService {
         Ok(valid.to_owned())
     }
 
+    async fn agent_diff<T: Send + 'static>(
+        &self,
+        conversation: String,
+        message: String,
+        call: String,
+        project: impl FnOnce(&super::sandbox::Sandbox) -> AppResult<T> + Send + 'static,
+    ) -> AppResult<T> {
+        if uuid::Uuid::parse_str(&conversation).is_err()
+            || uuid::Uuid::parse_str(&message).is_err()
+            || call.is_empty()
+            || call.len() > 128
+        {
+            return Err(super::sandbox::diff_unavailable());
+        }
+        let pool = self.pool()?.clone();
+        let runtime = tokio::runtime::Handle::current();
+        projects::blocking(self.inner.blocking_slots.clone(), move || {
+            let snapshot = runtime.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(8),
+                    super::sandbox::Sandbox::diff_snapshot(&pool, conversation, message, call),
+                )
+                .await
+                .map_err(|_| {
+                    AppErrorDto::new("ai.agent_diff_read_timeout", "读取文件差异超时").retryable()
+                })?
+            })?;
+            project(&snapshot)
+        })
+        .await
+    }
+
+    pub async fn agent_diff_files(
+        &self,
+        conversation: String,
+        message: String,
+        call: String,
+        offset: u32,
+    ) -> AppResult<super::agent::AgentDiffPage> {
+        if !offset.is_multiple_of(5) || offset > u32::MAX - 5 {
+            return Err(super::sandbox::diff_unavailable());
+        }
+        self.agent_diff(conversation, message, call, move |snapshot| {
+            snapshot.diff_page(offset)
+        })
+        .await
+    }
+
+    pub async fn agent_diff_text(
+        &self,
+        conversation: String,
+        message: String,
+        call: String,
+        path: String,
+    ) -> AppResult<Option<super::agent::AgentDiffText>> {
+        if path.len() > 4096 {
+            return Err(super::sandbox::diff_unavailable());
+        }
+        self.agent_diff(conversation, message, call, move |snapshot| {
+            snapshot.diff_text(&path)
+        })
+        .await
+    }
+
     pub async fn generated_images(
         &self,
         request: ListAiGeneratedImagesRequest,

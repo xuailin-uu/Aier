@@ -258,6 +258,37 @@ pub async fn read_ai_tool_output_page(
 ) -> AppResult<String> {
     state.ai_chat.tool_output_page(&reference, page).await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_ai_agent_diff_files(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    message_id: String,
+    call_id: String,
+    offset: u32,
+) -> AppResult<crate::modules::ai::agent::AgentDiffPage> {
+    state
+        .ai_chat
+        .agent_diff_files(conversation_id, message_id, call_id, offset)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_ai_agent_diff_text(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    message_id: String,
+    call_id: String,
+    path: String,
+) -> AppResult<Option<crate::modules::ai::agent::AgentDiffText>> {
+    state
+        .ai_chat
+        .agent_diff_text(conversation_id, message_id, call_id, path)
+        .await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn list_ai_generated_images(

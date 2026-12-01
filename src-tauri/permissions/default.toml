@@ -200,6 +200,8 @@ permissions = [
   "allow-delete-ai-chat-conversation",
   "allow-list-ai-chat-messages",
   "allow-read-ai-tool-output-page",
+  "allow-read-ai-agent-diff-files",
+  "allow-read-ai-agent-diff-text",
   "allow-list-ai-generated-images",
   "allow-append-ai-chat-message",
   "allow-upload-ai-chat-attachment",
