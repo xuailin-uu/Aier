@@ -19,6 +19,23 @@ const call: AgentToolCall = {
 };
 
 describe("Agent 文本展示顺序", () => {
+  it("并行子智能体各显示一个大理石头像、任务及运行状态", () => {
+    const calls = ["researcher", "verifier"].map((role, index): AgentToolCall => ({
+      ...call, id: "subagent:" + index, name: "task", status: index === 0 ? "running" : "completed",
+      arguments: JSON.stringify({ subagent_type: role, description: index === 0 ? "查找来源" : "核对结果" }),
+    }));
+    const html = renderToStaticMarkup(<AgentExecution calls={calls} content="" status="streaming" />);
+    expect(html.match(/class="ai-chat-agent-tool__avatar"/g)).toHaveLength(2);
+    expect(html).toContain("调研子智能体 · 查找来源");
+    expect(html).toContain("复核子智能体 · 核对结果");
+    expect(html).toContain('data-status="running">执行中');
+    expect(html).toContain('data-status="completed">已完成');
+    expect(html).toContain("var(--ai-chat-subagent-avatar-");
+    const paused = renderToStaticMarkup(<AgentExecution calls={calls} content="" status="streaming" taskStatus="paused" />);
+    expect(paused).toContain("Agent 已暂停");
+    expect(paused).not.toContain('data-shimmer="true"');
+  });
+
   it("流式生成和回放时都将计划正文交给 Markdown 渲染", () => {
     const content = "<proposed_plan>\n# 项目计划\n\n## 概述\n规划内容\n</proposed_plan>";
     for (const status of ["streaming", "completed"] as const) {

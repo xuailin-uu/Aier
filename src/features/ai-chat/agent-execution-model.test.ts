@@ -27,6 +27,30 @@ function toolCall(
 }
 
 describe("Agent 执行链路", () => {
+  it("把交错的子工具归到各自的委派行，保持主回复边界及旧记录", () => {
+    const task = (id: string, role: string, objective: string): AgentToolCall => ({
+      ...toolCall(id, "completed", "task"),
+      arguments: JSON.stringify({ subagent_type: role, description: objective }),
+      textOffsetUtf16: 4,
+    });
+    const first = task("subagent:first", "researcher", "Research the evidence");
+    const second = task("subagent:second", "verifier", "Verify the evidence");
+    const child = (id: string, parentCallId: string) => ({
+      ...toolCall(id, "completed", "read_file"), parentCallId, textOffsetUtf16: 4,
+    });
+    const legacy = task("legacy", "context-reader", "Old assignment");
+    const layout = buildAgentExecutionLayout(
+      [first, second, child("b", second.id), child("a", first.id), child("c", second.id), legacy],
+      "前置说明最终答复", "completed",
+    );
+    expect(layout.result).toBe("最终答复");
+    expect(layout.stages.map(stage => stage.kind)).toEqual(["text", "tool", "tool", "tool"]);
+    expect(layout.stages.flatMap(stage => stage.kind === "tool"
+      ? [[stage.call.id, stage.delegation?.tools.map(tool => tool.call.id)]] : [])).toEqual([
+      [first.id, ["a"]], [second.id, ["b", "c"]], [legacy.id, undefined],
+    ]);
+  });
+
   it.each(["paused", "pausing", "cancelling"] as const)(
     "已有文本时当前状态永远排在文本之后：%s", (taskStatus) => {
       const layout = buildAgentExecutionLayout([], "已经输出的内容", "streaming", taskStatus);

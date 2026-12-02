@@ -17,6 +17,28 @@
 
 .ai-chat-agent-tool__trigger .ai-chat-activity-icon[data-sprite] { --activity-cycle: 1s; }
 
+.ai-chat-agent-tool__trigger[data-subagent] > .ai-chat-agent-tool__avatar {
+  flex: 0 0 var(--ai-chat-activity-icon-size);
+  width: var(--ai-chat-activity-icon-size);
+  height: var(--ai-chat-activity-icon-size);
+}
+
+.ai-chat-agent-tool__trigger[data-subagent] > .ai-chat-agent-stage__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat-agent-tool__trigger[data-subagent] > .ai-chat-agent-tool__subagent-status {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.ai-chat-agent-tool__trigger[data-subagent] > .ai-chat-agent-tool__subagent-status[data-status="failed"] {
+  color: var(--destructive);
+}
+
 @keyframes ai-chat-activity-frames {
   to { mask-position: calc(-1 * var(--activity-frames) * var(--ai-chat-activity-icon-size)) 0; }
 }

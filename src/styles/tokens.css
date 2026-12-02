@@ -75,6 +75,11 @@
   --cloud-batch-control-gap: var(--cloud-list-inner-gap);
   --ai-chat-search-font-size: var(--text-sm);
   --ai-chat-activity-icon-size: var(--space-4);
+  --ai-chat-subagent-avatar-red: #b9030f;
+  --ai-chat-subagent-avatar-crimson: #9e0004;
+  --ai-chat-subagent-avatar-wine: #70160e;
+  --ai-chat-subagent-avatar-ink: #161917;
+  --ai-chat-subagent-avatar-cream: #e1e3db;
   --ai-chat-agent-file-icon-size: var(--ai-chat-activity-icon-size);
   --ai-chat-agent-file-icon-min-lightness: 0.42;
   --ai-chat-agent-file-icon-max-lightness: 0.65;

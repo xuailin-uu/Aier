@@ -20,6 +20,7 @@ export type ToolStageModel = {
   runningLabel: string;
   command?: string;
   mcpOperation?: string | null;
+  delegation?: { role: string; objective: string; tools: ToolStageModel[] };
   file?: { verb: string; name: string; path: string };
 };
 
@@ -111,7 +112,21 @@ export function buildAgentExecutionLayout(
   let contentOffset = 0;
 
   const visibleCalls = calls.filter(isVisibleAgentTool);
+  const delegates = new Map<string, ToolStageModel>();
   for (const call of visibleCalls) {
+    const assignment = delegationAssignment(call);
+    if (assignment) {
+      const stage = describeTool(call);
+      stage.delegation = { ...assignment, tools: [] };
+      delegates.set(call.id, stage);
+    }
+  }
+  for (const call of visibleCalls) {
+    const parent = call.parentCallId && delegates.get(call.parentCallId)?.delegation;
+    if (parent) {
+      parent.tools.push(describeTool(call));
+      continue;
+    }
     const offset = call.textOffsetUtf16;
     const hasOffset = typeof offset === "number" && Number.isSafeInteger(offset);
     const requestedOffset = hasOffset ? offset : contentOffset;
@@ -120,7 +135,7 @@ export function buildAgentExecutionLayout(
     if (precedingText.trim()) {
       stages.push({ kind: "text", content: precedingText });
     }
-    const tool = describeTool(call);
+    const tool = delegates.get(call.id) ?? describeTool(call);
     const previous = stages.at(-1);
     const previousTool = previous?.kind === "operations" ? previous.tools[0]
       : previous?.kind === "tool" ? previous : undefined;
@@ -147,14 +162,13 @@ export function buildAgentExecutionLayout(
   if (status === "cancelled") {
     return { stages: [...stages, { kind: "current", state: "cancelled" }], result };
   }
-  if (status !== "streaming" || calls.some((call) => call.status === "running")) {
-    return { stages, result };
-  }
+  if (status !== "streaming") return { stages, result };
 
   const state = taskStatus === "paused" ? "paused"
     : taskStatus === "pausing" ? "pausing"
       : taskStatus === "cancelling" ? "cancelling"
         : !calls.length && !content.trim() ? "starting" : "thinking";
+  if (state === "thinking" && calls.some(call => call.status === "running")) return { stages, result };
   // Visible text already signals progress. A new tool boundary consumes this
   // trailing segment and allows the waiting indicator to appear again.
   if (state === "thinking" && trailingText.trim()) return { stages, result };
@@ -195,7 +209,7 @@ const shellLabels = new Map([
 const commandTools = new Set(["execute", "exec_command", "run_command", "sandbox_execute", "mcp__task_bash"]);
 
 function sameOperation(first: ToolStageModel, next: ToolStageModel) {
-  return first.call.name === next.call.name && first.icon === next.icon
+  return !first.delegation && !next.delegation && first.call.name === next.call.name && first.icon === next.icon
     && (first.file?.verb ?? first.label) === (next.file?.verb ?? next.label)
     && first.mcpOperation !== null && first.mcpOperation === next.mcpOperation;
 }
@@ -252,6 +266,26 @@ function writeVerb(call: AgentToolCall, path: string) {
     } catch { /* Legacy calls may have only a text receipt. */ }
   }
   return "写入";
+}
+
+const delegationRoles = new Map([
+  ["context-reader", "上下文子智能体"], ["researcher", "调研子智能体"],
+  ["verifier", "复核子智能体"], ["general-purpose", "通用子智能体"],
+]);
+
+function delegationAssignment(call: AgentToolCall) {
+  if (call.name !== "task" || !call.id.startsWith("subagent:")) return null;
+  try {
+    const args: unknown = JSON.parse(call.arguments);
+    if (!args || typeof args !== "object" || !("subagent_type" in args) || typeof args.subagent_type !== "string"
+      || !("description" in args) || typeof args.description !== "string") return null;
+    const role = delegationRoles.get(args.subagent_type);
+    const objective = args.description.split(/\r?\n/u).map(line => line.trim())
+      .find(line => line && !line.startsWith("Skills:"));
+    return role && objective ? { role, objective: Array.from(objective).slice(0, 160).join("") } : null;
+  } catch {
+    return null;
+  }
 }
 
 function describeTool(call: AgentToolCall): ToolStageModel {
