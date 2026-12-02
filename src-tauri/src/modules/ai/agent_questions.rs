@@ -134,6 +134,15 @@ impl QuestionSession {
         )
     }
 
+    pub(crate) fn skill(description: String, details: String) -> AppResult<Self> {
+        Self::operation(
+            description,
+            details,
+            "仅授权本次列出的 Skill 操作及其共享目录影响。",
+            "跳过本次 Skill 操作。",
+        )
+    }
+
     fn operation(
         description: String,
         details: String,

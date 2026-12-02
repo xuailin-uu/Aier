@@ -45,6 +45,12 @@ export class DesktopSandbox extends BaseSandbox {
     const result = await activeCall.run(scope, run);
     return { result, ...scope };
   }
+  currentCallId() {
+    const call = activeCall.getStore();
+    if (!call) throw new AgentFailure("ai.agent_tool_not_allowed");
+    return call.id;
+  }
+
   private async request(operation: string, args: Record<string, unknown>) {
     const call = activeCall.getStore();
     if (!call) throw new AgentFailure("ai.agent_tool_not_allowed");

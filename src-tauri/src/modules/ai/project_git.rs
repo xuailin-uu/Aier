@@ -414,7 +414,20 @@ pub(super) async fn confirm(
     cancellation: &CancellationToken,
     on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
 ) -> AppResult<bool> {
-    let question = Arc::new(QuestionSession::project_git(title, details)?);
+    confirm_operation(
+        QuestionSession::project_git(title, details)?,
+        cancellation,
+        on_event,
+    )
+    .await
+}
+
+pub(super) async fn confirm_operation(
+    question: QuestionSession,
+    cancellation: &CancellationToken,
+    on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
+) -> AppResult<bool> {
+    let question = Arc::new(question);
     on_event(AgentEvent::QuestionPanel(Some(question.clone())))?;
     let approved = tokio::select! {
         biased;

@@ -115,6 +115,28 @@ def command(request):
                 meta = os.fstat(fd)
                 origins[(meta.st_dev, meta.st_ino)] = (name, fd)
     working_dir = "/project" if request["project"] else "/work"
+    skill = request.get("skill")
+    skill_mount = []
+    if skill:
+        directory = inputs / "skills"
+        for name, encoded in skill["files"].items():
+            path = directory / relative_path(name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(base64.b64decode(encoded, validate=True))
+        working_dir = skill["cwd"]
+        workspace_dir = "/" + working_dir.strip("/").split("/", 1)[0]
+        skill_mount = ["--ro-bind", str(directory), skill["directory"],
+                       "--setenv", "SKILL_DIR", skill["directory"],
+                       "--setenv", "SKILL_WORKSPACE_DIR", workspace_dir]
+        for name, value in skill["env"].items():
+            skill_mount.extend(["--setenv", name, value])
+    if skill or request.get("skillProbe"):
+        skill_mount.extend(["--setenv", "PATH", "/work/skill-env/bin:/usr/local/bin:/usr/bin:/bin",
+                            "--setenv", "PYTHONPATH", "/work/skill-env/python",
+                            "--setenv", "NODE_PATH", "/work/skill-env/node_modules"])
+        modules = work / "skill-env" / "node_modules"
+        if skill and modules.is_dir():
+            skill_mount.extend(["--ro-bind", str(modules), skill["directory"] + "/node_modules"])
     scratch = Path("/tmp/scratch")
     scratch.mkdir()
     if request["project"] and request["capture"]:
@@ -168,7 +190,7 @@ def command(request):
             "--symlink", "/proc/self/fd/1", "/dev/stdout", "--symlink", "/proc/self/fd/2", "/dev/stderr",
             "--ro-bind", str(helper), "/usr/local/bin/wslpath", *node,
             "--symlink", "/usr/bin/python3", "/usr/local/bin/python",
-            "--remount-ro", "/", "--chdir", working_dir]
+            *skill_mount, "--remount-ro", "/", "--chdir", working_dir]
     download = request.get("download")
     lookup = request.get("driveGlob")
     if download:
@@ -180,7 +202,7 @@ def command(request):
         if script["runtime"] == "node" and not node:
             return {"error": "ai.task_runtime_unavailable", "exitCode": None, "stdout": "",
                     "stderr": "Node.js is unavailable in this WSL distribution."}
-        program = {"python": "/usr/bin/python3", "node": "/usr/local/bin/node"}[script["runtime"]]
+        program = {"python": "/usr/bin/python3", "node": "/usr/local/bin/node", "bash": "/bin/bash"}[script["runtime"]]
         args.extend([program, "--", script["file_path"], *script["args"]])
     else:
         args.extend(["/bin/bash", "--noprofile", "--norc", "-o", "pipefail", "-c", request["command"]])
@@ -207,7 +229,8 @@ def command(request):
                         if not chunk:
                             poll.unregister(key.fd)
                         else:
-                            limit = 3 << 20 if download and key.data == "stdout" else 32768
+                            limit = (3 << 20 if download and key.data == "stdout"
+                                     else 128 * 1024 if skill else 32768)
                             if len(logs[key.data]) + len(chunk) > limit:
                                 logs[key.data].extend(chunk[:limit - len(logs[key.data])])
                                 failure = "ai.task_shell_output_limit"
@@ -226,6 +249,19 @@ def command(request):
         if failure or child.returncode != 0:
             return {"error": failure or "ai.task_shell_failed"}
         return json.loads(logs["stdout"])
+    output_files = []
+    if skill and not failure and child.returncode == 0:
+        for stream, log in logs.items():
+            if len(log) <= 8192:
+                continue
+            virtual = skill["outputDir"] + "/" + stream + ".log"
+            path = local_path(virtual)
+            path.parent.mkdir(exist_ok=True)
+            # The script cannot claim the host's per-call output path.
+            with path.open("xb") as output:
+                output.write(log)
+            output_files.append(virtual)
+            logs[stream] = log[:4096] + ("\n[Full output: " + virtual + "]\n").encode()
     files, layout, moves = {}, {}, {}
     if not failure and child.returncode == 0 and request["capture"]:
         # The PID namespace is gone before exporting the inert tree.
@@ -272,7 +308,7 @@ def command(request):
             failure, operations = "ai.task_file_operation_invalid", []
     for _, fd in origins.values():
         os.close(fd)
-    return {"operations": operations, "moves": moves if not failure else {}, "exitCode": child.returncode, "error": failure, "files": files, "layout": layout,
+    return {"operations": operations, "outputFiles": output_files, "moves": moves if not failure else {}, "exitCode": child.returncode, "error": failure, "files": files, "layout": layout,
             "stdout": logs["stdout"].decode(errors="replace"), "stderr": logs["stderr"].decode(errors="replace")}
 
 
@@ -281,7 +317,7 @@ def main():
         launch()
     try:
         check_limits()
-        raw = sys.stdin.buffer.readline(2 << 20)
+        raw = sys.stdin.buffer.readline(4 << 20)
         if not raw.endswith(b"\n"):
             raise ValueError("request")
         receipt = command(json.loads(raw))

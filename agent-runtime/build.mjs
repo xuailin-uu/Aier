@@ -1,14 +1,33 @@
 import { build } from "esbuild";
-import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { gunzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const base = fileURLToPath(new URL(".", import.meta.url));
 const out = path.join(base, "dist");
+const require = createRequire(import.meta.url);
+const skillsDir = path.dirname(require.resolve("skills/package.json"));
 await mkdir(out, { recursive: true });
-const { metafile } = await build({ absWorkingDir: base, entryPoints: ["src/main.ts"], bundle: true, metafile: true, platform: "node",
-  target: "node24", format: "esm", outfile: path.join(out, "runtime.mjs"),
+const { metafile } = await build({ absWorkingDir: base,
+  entryPoints: { runtime: "src/main.ts", "skills-cli/bin/cli": "src/skills-entry.mjs" },
+  bundle: true, metafile: true, platform: "node",
+  alias: { "toolbox-skills-upstream": path.join(skillsDir, "dist/_chunks/remove.mjs") },
+  plugins: [{
+    name: "deepagents-permission-probe",
+    setup(build) {
+      build.onLoad({ filter: /[\\/]deepagents[\\/]dist[\\/]src-[^\\/]+\.js$/ }, async ({ path }) => {
+        const contents = await readFile(path, "utf8");
+        // The pinned SDK probes /proc at import time. Respect the existing Node
+        // permission boundary; the desktop supplies its own filesystem backend.
+        return { loader: "js", contents: contents.replace("fs.existsSync(PROC_FD)",
+          '(!process.permission || process.permission.has("fs.read", PROC_FD)) && fs.existsSync(PROC_FD)') };
+      });
+    },
+  }],
+  target: "node24", format: "esm", outdir: out, outExtension: { ".js": ".mjs" },
   banner: { js: 'import {createRequire as __nodeRequire} from "node:module"; const require = __nodeRequire(import.meta.url);' },
   legalComments: "linked", logLevel: "warning" });
 const packages = new Set();
@@ -17,7 +36,9 @@ for (const input of Object.keys(metafile.inputs)) {
   const pkg = normalized.match(/^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//);
   if (pkg) packages.add(pkg[1]);
 }
-const notices = [await readFile(path.join(base, "licenses/node-24.18.0.txt"), "utf8")];
+await copyFile(path.join(skillsDir, "package.json"), path.join(out, "skills-cli/package.json"));
+const cliNotices = gunzipSync(await readFile(path.join(skillsDir, "dist/THIRD-PARTY-LICENSES.md.gz")));
+const notices = [await readFile(path.join(base, "licenses/node-24.18.0.txt"), "utf8"), cliNotices.toString("utf8")];
 for (const dir of [...packages].sort()) {
   const manifest = JSON.parse(await readFile(path.join(dir, "package.json"), "utf8"));
   notices.push(manifest.name + "@" + manifest.version + " (" + manifest.license + ")");
@@ -37,5 +58,11 @@ if (process.platform === "win32") {
   catch (error) { if (error.code !== "ENOENT") throw error; }
   if (installed !== sha) await copyFile(binary, destination);
 } else {
-  await copyFile(process.execPath, path.join(out, "node"));
+  const temporary = path.join(out, ".node-" + process.pid);
+  try {
+    await copyFile(process.execPath, temporary);
+    await rename(temporary, path.join(out, "node"));
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }

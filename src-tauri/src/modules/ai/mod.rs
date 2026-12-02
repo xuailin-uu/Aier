@@ -15,6 +15,7 @@ mod project_startup;
 pub(super) mod projects;
 mod sandbox;
 pub mod service;
+mod skills;
 #[cfg(all(test, windows))]
 pub(crate) mod t08_faults;
 pub(crate) mod task_shell;

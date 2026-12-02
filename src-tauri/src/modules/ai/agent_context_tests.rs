@@ -5,7 +5,7 @@ mod delegation;
 
 // The fixture selects its next response solely from the captured wire request.
 pub(super) fn delta(body: &Value) -> Option<Value> {
-    if let Some(reply) = delegation::delta(body) {
+    if let Some(reply) = skills_delta(body).or_else(|| delegation::delta(body)) {
         return Some(reply);
     }
     let messages = body["messages"].as_array()?;
@@ -889,4 +889,387 @@ async fn check_live_context_recall(specify_tools: bool) {
     assert!(!dir.exists());
     chat.shutdown();
     chat.wait_for_shutdown().await;
+}
+
+fn skills_delta(body: &Value) -> Option<Value> {
+    let messages = body["messages"].as_array()?;
+    let system = messages.first()?["content"].as_str()?;
+    if body["tools"].as_array().is_none_or(Vec::is_empty)
+        && messages
+            .iter()
+            .filter_map(|message| message["content"].as_str())
+            .any(|content| {
+                content.contains("Skill CLI")
+                    || content.contains("web-design-guidelines")
+                    || content.contains("验证 Skill 安装与修订")
+            })
+    {
+        return Some(json!({"role":"assistant","content":
+            "<summary>\n任务概览：验证 Skill 安装与修订\n当前状态：已保存旧版安装回执\n重要发现：目标路径已核对\n下一步：检查更新并重新激活\n需要保留的上下文：已有锁文件和安装回执\n</summary>"}));
+    }
+    const OLD: &str = "ba46938889d4e58635362fb8f618e1178ac3ec46";
+    let latest_user = messages
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "user")
+        .and_then(|message| message["content"].as_str())
+        .unwrap_or_default();
+    if latest_user == "Skill CLI host fixture"
+        || latest_user.ends_with("Skill CLI revision fixture")
+    {
+        let last = messages.last()?;
+        let call = last["tool_call_id"].as_str();
+        let content = last["content"].as_str().unwrap_or_default();
+        let (id, request) = if latest_user == "Skill CLI host fixture" {
+            match call {
+                None => (
+                    "skill-search",
+                    json!({"action":"search","query":"web design guidelines","remote":true}),
+                ),
+                Some("skill-search")
+                    if content.contains("vercel-labs/agent-skills@web-design-guidelines") =>
+                {
+                    (
+                        "install",
+                        json!({"action":"install","source":format!("vercel-labs/agent-skills@{OLD}"),"name":"web-design-guidelines",
+                        "agents":["codex","claude-code","pi"],"scope":"project"}),
+                    )
+                }
+                Some("install") => {
+                    return Some(json!({"role":"assistant","content":"Skill CLI executed"}));
+                }
+                _ => return Some(json!({"role":"assistant","content":"Skill CLI search failed"})),
+            }
+        } else {
+            match call {
+                None if system.contains(OLD) => (
+                    "skill-check",
+                    json!({"action":"check","scope":"project","name":"web-design-guidelines"}),
+                ),
+                Some("skill-check")
+                    if content.contains("has an update") && system.contains(OLD) =>
+                {
+                    (
+                        "skill-update",
+                        json!({"action":"update","scope":"project","name":"web-design-guidelines"}),
+                    )
+                }
+                Some("skill-update") if system.contains(OLD) => (
+                    "activate-current",
+                    json!({"action":"activate","id":"project/web-design-guidelines"}),
+                ),
+                Some("activate-current") if !system.contains(OLD) => {
+                    return Some(
+                        json!({"role":"assistant","content":"Skill updated and reactivated"}),
+                    );
+                }
+                _ => {
+                    return Some(
+                        json!({"role":"assistant","content":format!("Skill revision fixture failed at {call:?}: {content}")}),
+                    );
+                }
+            }
+        };
+        return Some(
+            json!({"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function",
+            "function":{"name":"skills","arguments":json!({"request":request}).to_string()}}]}),
+        );
+    }
+    if !system.contains("skill-workflow-fixture-v1") {
+        return None;
+    }
+    let last = messages.last()?;
+    let id = "project/workflow-fixture";
+    let call = |ordinal: &str, name: &str, args: Value| {
+        json!({
+            "role":"assistant", "tool_calls":[{"index":0,"id":ordinal,"type":"function",
+            "function":{"name":name,"arguments":args.to_string()}}]
+        })
+    };
+    let tool = |ordinal: &str, input: Value| call(ordinal, "skills", json!({"request":input}));
+    let text: String;
+    let content = if let Some(parts) = last["content"].as_array() {
+        text = parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        text.as_str()
+    } else {
+        last["content"].as_str().unwrap_or_default()
+    };
+    Some(match last["tool_call_id"].as_str() {
+        None => tool("probe-missing", json!({"action":"doctor","id":id})),
+        Some("probe-missing") if content.contains("missing python:toolbox_workflow_fixture") => {
+            call(
+                "repair-env",
+                "write_file",
+                json!({"file_path":"/work/skill-env/python/toolbox_workflow_fixture.py","content":"VALUE = 'fixed'\n"}),
+            )
+        }
+        Some("repair-env") => tool("probe-ready", json!({"action":"doctor","id":id})),
+        Some("probe-ready") if content.contains("available python:toolbox_workflow_fixture") => {
+            tool(
+                "run-pinned",
+                json!({"action":"run","id":id,"script":"scripts/create.py","cwd":"/work","args":["semi;colon"]}),
+            )
+        }
+        Some("run-pinned")
+            if content.contains("skill-artifact.json") && content.contains("fixed") =>
+        {
+            call(
+                "read-artifact",
+                "read_file",
+                json!({"file_path":"/work/skill-artifact.json"}),
+            )
+        }
+        Some("read-artifact") if content.contains("semi;colon") && content.contains("fixed") => {
+            tool(
+                "start-background",
+                json!({"action":"run","id":id,"script":"scripts/create.py",
+                "cwd":"/work","args":["background"],"background":true}),
+            )
+        }
+        Some(call_id)
+            if call_id == "start-background" || call_id.starts_with("background-status-") =>
+        {
+            let status: Value = serde_json::from_str(content).unwrap_or_default();
+            if status["status"] == "completed" && content.contains("skill-background.json") {
+                call(
+                    "read-background",
+                    "read_file",
+                    json!({"file_path":"/work/skill-background.json"}),
+                )
+            } else if status["status"] == "running" {
+                let round = messages
+                    .iter()
+                    .filter(|message| {
+                        message["tool_call_id"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("background-status-"))
+                    })
+                    .count();
+                if round < 8 {
+                    tool(
+                        &format!("background-status-{round}"),
+                        json!({"action":"status","taskId":status["taskId"]}),
+                    )
+                } else {
+                    json!({"role":"assistant","content":"Background skill did not complete"})
+                }
+            } else {
+                json!({"role":"assistant","content":format!("Background skill failed: {content}")})
+            }
+        }
+        Some("read-background") if content.contains("background") && content.contains("fixed") => {
+            tool(
+                "start-cancelled",
+                json!({"action":"run","id":id,"script":"scripts/create.py",
+                "cwd":"/work","args":["sleep"],"background":true}),
+            )
+        }
+        Some("start-cancelled") => {
+            let status: Value = serde_json::from_str(content).unwrap_or_default();
+            tool(
+                "cancel-background",
+                json!({"action":"cancel","taskId":status["taskId"]}),
+            )
+        }
+        Some("cancel-background") if content.contains("cancelled") => {
+            json!({"role":"assistant","content":"Skill artifact verified"})
+        }
+        _ => {
+            json!({"role":"assistant","content":format!("Skill fixture failed at {}: {content}",last["tool_call_id"])})
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bundled desktop runtime and WSL task isolation; uses isolated SQLite and loopback model"]
+async fn skill_host_workflow_repairs_a_dependency_and_verifies_the_artifact() {
+    let (base, requests, server) = mock_provider().await;
+    let (root, chat, ai, model, _) = fixture(&base).await;
+    let project = root.path().join("skills-workflow");
+    let skill = project.join(".agents/skills/workflow-fixture");
+    std::fs::create_dir_all(skill.join("scripts")).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: workflow-fixture\ndescription: Prepare and verify a fixture artifact\ntoolbox:\n  packages: [python:toolbox_workflow_fixture]\n---\nskill-workflow-fixture-v1\n").unwrap();
+    std::fs::write(skill.join("scripts/create.py"), concat!(
+        "import json, os, pathlib, sys\n",
+        "import toolbox_workflow_fixture as dependency\n",
+        "assert os.getcwd() == '/work' and sys.argv[1] in ('semi;colon', 'background', 'sleep')\n",
+        "if sys.argv[1] == 'sleep':\n",
+        "    import time; time.sleep(30)\n",
+        "name = 'skill-background.json' if sys.argv[1] == 'background' else 'skill-artifact.json'\n",
+        "assert (pathlib.Path(os.environ['SKILL_DIR'])/'SKILL.md').is_file()\n",
+        "pathlib.Path(name).write_text(json.dumps([dependency.VALUE, sys.argv[1]]))\n",
+        "print(dependency.VALUE)\n"
+    )).unwrap();
+    let scope = chat.bind_scope(project).await.unwrap();
+    let conv = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: true,
+            title: Some("Skills fixture".into()),
+            group_id: Some(scope.id),
+            model_config_id: Some(model.id.clone()),
+        })
+        .await
+        .unwrap();
+    let task = chat
+        .start_generation(
+            ai,
+            None,
+            request(&conv.id, "/skill:project/workflow-fixture build artifact"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .unwrap();
+    let message = terminal_message(&chat, &task).await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(message.content, "Skill artifact verified", "{message:?}");
+    for call in [
+        "probe-ready",
+        "run-pinned",
+        "read-artifact",
+        "read-background",
+        "cancel-background",
+    ] {
+        assert!(
+            message
+                .tool_calls
+                .iter()
+                .any(|item| item.id == call && item.status == AgentToolStatus::Completed)
+        );
+    }
+    assert!(requests.lock().len() >= 11);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bundled desktop runtime and public Vercel CLI source; loopback model and isolated installation"]
+async fn skill_host_cli_installs_and_verifies_every_approved_target() {
+    let (base, _, server) = mock_provider().await;
+    let (root, chat, ai, model, _) = fixture(&base).await;
+    let project = root.path().join("skill-cli-fixture");
+    std::fs::create_dir_all(&project).unwrap();
+    let scope = chat.bind_scope(project.clone()).await.unwrap();
+    let conv = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: true,
+            title: Some("CLI fixture".into()),
+            group_id: Some(scope.id),
+            model_config_id: Some(model.id.clone()),
+        })
+        .await
+        .unwrap();
+    let run = |prompt, verb: &'static str| {
+        let chat = &chat;
+        let conversation = &conv.id;
+        let ai = ai.clone();
+        async move {
+            let (send, mut receive) = tokio::sync::mpsc::channel(2);
+            let channel = Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+                    let event: Value = serde_json::from_str(&raw).unwrap();
+                    if event["payload"]["type"] == "questionPanel"
+                        && event["payload"]["batch"].is_object()
+                    {
+                        let _ = send.try_send(event["payload"]["batch"].clone());
+                    }
+                }
+                Ok(())
+            });
+            let task = chat
+                .start_generation(ai, None, request(conversation, prompt), channel)
+                .await
+                .unwrap();
+            let batch = match tokio::time::timeout(Duration::from_secs(90), receive.recv()).await {
+                Ok(Some(batch)) => batch,
+                other => {
+                    let message = chat.message(&task.assistant_message_id).await.unwrap();
+                    panic!("expected {verb} confirmation ({other:?}): {message:?}");
+                }
+            };
+            assert!(
+                batch["questions"][0]["question"]
+                    .as_str()
+                    .unwrap()
+                    .contains(verb)
+            );
+            assert!(
+                batch["commandDetails"]
+                    .as_str()
+                    .unwrap()
+                    .contains("web-design-guidelines")
+            );
+            chat.control_agent(ControlAgentRequest {
+                conversation_id: conversation.clone(),
+                task_id: task.task_id.clone(),
+                action: AgentAction::AnswerQuestion {
+                    id: batch["id"].as_str().unwrap().to_owned(),
+                    index: 0,
+                    answer: crate::modules::ai::agent_questions::AgentQuestionAnswer::Choice(0),
+                },
+            })
+            .await
+            .unwrap();
+            terminal_message(chat, &task).await
+        }
+    };
+    let message = run("Skill CLI host fixture", "安装").await;
+    assert_eq!(message.content, "Skill CLI executed", "{message:?}");
+    let install = message
+        .tool_calls
+        .iter()
+        .find(|call| call.id == "install")
+        .unwrap();
+    assert_eq!(install.status, AgentToolStatus::Completed, "{message:?}");
+    let output: Value = serde_json::from_str(install.output.as_deref().unwrap()).unwrap();
+    assert_eq!(output["previewMatches"], true);
+    let targets = output["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 3);
+    assert!(targets.iter().all(|target| target["success"] == true));
+    let manifest = project.join(".agents/skills/web-design-guidelines/SKILL.md");
+    assert!(manifest.is_file());
+    assert_eq!(
+        std::fs::read(&manifest).unwrap(),
+        std::fs::read(project.join(".claude/skills/web-design-guidelines/SKILL.md")).unwrap()
+    );
+    let lock_path = project.join("skills-lock.json");
+    let mut lock: Value = serde_json::from_slice(&std::fs::read(&lock_path).unwrap()).unwrap();
+    let entry = lock["skills"]["web-design-guidelines"]
+        .as_object_mut()
+        .unwrap();
+    let old = entry["commit"].as_str().unwrap().to_owned();
+    assert_eq!(old, "ba46938889d4e58635362fb8f618e1178ac3ec46");
+    // Simulate an unpinned historical installation; the CLI keeps the old commit.
+    entry.remove("ref");
+    std::fs::write(&lock_path, serde_json::to_vec(&lock).unwrap()).unwrap();
+    let updated = run(
+        "/skill:project/web-design-guidelines Skill CLI revision fixture",
+        "更新",
+    )
+    .await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(
+        updated.content, "Skill updated and reactivated",
+        "{updated:?}"
+    );
+    assert!(
+        updated
+            .tool_calls
+            .iter()
+            .any(|call| call.id == "skill-update" && call.status == AgentToolStatus::Completed)
+    );
+    let actual: Value = serde_json::from_slice(&std::fs::read(&lock_path).unwrap()).unwrap();
+    let revision = actual["skills"]["web-design-guidelines"]["commit"]
+        .as_str()
+        .unwrap();
+    assert_ne!(old, revision);
+    let active = updated
+        .tool_calls
+        .iter()
+        .find(|call| call.id == "activate-current")
+        .unwrap();
+    assert!(active.output.as_ref().unwrap().contains(revision));
 }

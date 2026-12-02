@@ -12,6 +12,7 @@ export const MCP_TOOL_REPLY_MS = 75_000;
 export const EXECUTE_REPLY_MS = 95_000;
 // The native shell can spend 60 seconds awaiting a desktop decision before execution.
 export const WINDOWS_EXECUTE_REPLY_MS = EXECUTE_REPLY_MS + 60_000;
+export const SKILLS_REPLY_MS = 205_000;
 export const PROJECT_GIT_REPLY_MS = 114_000;
 export const TOOL_RETRY = "Tool result exceeds the available size budget. Narrow the query, request fewer fields or use pagination, then retry. Do not repeat the same arguments. Do not replay operations with side effects; explain the limitation if a safe retry is unavailable.";
 
@@ -30,7 +31,7 @@ const projectContext = z.strictObject({ context: z.string().max(17000), timezone
     files: z.array(z.enum([".gitignore", ".gitattributes", ".gitmodules"])).max(3),
   }).nullish() });
 const unavailableMcp = z.array(z.tuple([z.string().max(128), z.string().max(128)])).max(31).optional();
-export const projectPreparation = projectContext.extend({ mcpTools, unavailableMcp, mcpManagement: z.boolean().optional() });
+export const projectPreparation = projectContext.extend({ mcpTools, unavailableMcp, mcpManagement: z.boolean().optional(), skillsEnabled: z.boolean().optional() });
 export type ProjectPreparation = z.infer<typeof projectPreparation>;
 export const configuration = z.strictObject({
   project: projectContext.extend({ tempDirectory: z.string().min(1).max(32768) }).nullish(),
@@ -45,6 +46,8 @@ export const configuration = z.strictObject({
   desktopMemory: z.boolean().optional(),
   mcpManagement: z.boolean().optional(),
   windowsShell: z.boolean().optional(),
+  delegationWebSearch: z.boolean().optional(),
+  skillsEnabled: z.boolean().optional(),
   securityReviewPrompt: z.string().min(1).max(16_384).optional(),
   planModePrompt: z.string().min(1).max(16_384).optional(),
   messages: z.array(z.object({
@@ -257,7 +260,7 @@ export class RunControl {
     signal.addEventListener("abort", cancel, { once: true });
     const replyMs = type === "sandboxRequest" && name === "execute" && args.operation === "runWindows" ? WINDOWS_EXECUTE_REPLY_MS
       : type === "questionRequest" ? QUESTION_REPLY_MS : name === "manage_mcp" ? MCP_MANAGEMENT_REPLY_MS : type === "mcpRequest" ? MCP_TOOL_REPLY_MS
-      : name === "project_git" ? PROJECT_GIT_REPLY_MS : name === "execute" || name === "run_script" || name === "project_edit" ? EXECUTE_REPLY_MS : 22000;
+      : name === "skills" ? SKILLS_REPLY_MS : name === "project_git" ? PROJECT_GIT_REPLY_MS : name === "execute" || name === "run_script" || name === "project_edit" ? EXECUTE_REPLY_MS : 22000;
     const timer = setTimeout(() => reject(new AgentFailure("ai.agent_timeout")), replyMs);
     try {
       const [, result] = await Promise.all([this.emit(type === "questionRequest" ? { type, id, callId, questions: args.questions } : { type, id, callId, name, arguments: args }), promise]);

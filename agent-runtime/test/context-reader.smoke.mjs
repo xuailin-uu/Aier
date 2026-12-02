@@ -95,3 +95,116 @@ test("delegation uses a spare slot without displacing existing MCP calls at the 
     assert.deepEqual(names.filter(name => name.startsWith("mcp__")).sort(), direct);
   }
 });
+
+test("explicit delegation runs independent child graphs together and preserves scoped receipts", async t => {
+  const requests = [
+    { id: "parallel-research", name: "task", args: { subagent_type: "researcher", description: "Survey public sources about dashboards." } },
+    { id: "parallel-verify", name: "task", args: { subagent_type: "verifier", description: "Verify the fixture evidence." } },
+  ];
+  let parentCalls = 0;
+  let assertion;
+  const server = await provider(({ body }) => {
+    try {
+      const names = (body.tools ?? []).map(item => item.function.name);
+      const prompt = body.messages.find(message => message.role === "system")?.content ?? "";
+      const previous = body.messages.at(-1);
+      if (prompt.includes("Desktop Agent instructions")) {
+        parentCalls++;
+        if (parentCalls < 3) {
+          assert.deepEqual(names, ["task"]);
+          assert.equal(body.tool_choice, "required");
+          return sse("chatCompletions", parentCalls === 1 ? { text: "Premature final answer." } : { calls: requests });
+        }
+        const input = JSON.stringify(body.messages);
+        assert.match(input, /Research report/);
+        assert.match(input, /Verification report/);
+        assert.doesNotMatch(input, /RAW_SEARCH_RESULT|RAW_FILE_RESULT|premature final answer/i);
+        return sse("chatCompletions", { text: "Integrated reports." });
+      }
+      assert.doesNotMatch(JSON.stringify(body.messages), /PARENT_HISTORY/);
+      const research = prompt.includes("You are the researcher");
+      assert.equal(names.includes("search_web"), research);
+      assert.ok(!names.some(name => ["task", "execute", "write_file", "selected_mcp"].includes(name)));
+      if (previous.role === "tool") {
+        assert.match(JSON.stringify(previous.content), research ? /RAW_SEARCH_RESULT/ : /RAW_FILE_RESULT/);
+        return sse("chatCompletions", { text: research ? "Research report." : "Verification report." });
+      }
+      return sse("chatCompletions", { calls: [research
+        ? { id: "child-shared-id", name: "search_web", args: { query: "dashboard documentation" } }
+        : { id: "child-shared-id", name: "read_file", args: { file_path: "/project/evidence.txt" } }] });
+    } catch (error) {
+      assertion = error;
+      return { status: 400, data: "{}" };
+    }
+  });
+  t.after(() => server.close());
+  const counts = { model: 0, tool: 0 };
+  const pending = [];
+  const result = await runSidecar(config(server.url, {
+    session: { thread: randomUUID(), task: source, resume: false },
+    project: { context: "Fixture", timezone: null, writable: false, tempDirectory: "." },
+    delegationWebSearch: true,
+    messages: [{ role: "user", content: "PARENT_HISTORY" }, { role: "assistant", content: "Ready." },
+      { role: "user", content: "请使用两个子智能体调查和复核。" }],
+  }), { timeoutMs: 12000, frame(event, { write }) {
+    if (event.type === "storage") {
+      const { request, id } = event;
+      write({ storageResult: { id, value: request.op === "admit" ? ++counts[request.kind] : null } });
+    }
+    if (event.type !== "sandboxRequest") return;
+    pending.push(event);
+    // Release both reads together. Serial child graphs could never reach this barrier.
+    if (pending.length === 2) {
+      for (const request of pending) {
+        const output = request.name === "search_web" ? JSON.stringify([{ title: "RAW_SEARCH_RESULT" }])
+          : JSON.stringify({ output: "RAW_FILE_RESULT", exitCode: 0, truncated: false });
+        write({ sandboxResult: { id: request.id, output, isError: false } });
+      }
+    }
+  } });
+  if (assertion) throw assertion;
+  assert.equal(result.frames.at(-1)?.type, "done", JSON.stringify(result.frames.slice(-5)));
+  assert.equal(result.text, "Integrated reports.");
+  const tools = result.frames.filter(frame => frame.type === "tool").map(frame => frame.call);
+  const parents = tools.filter(call => call.name === "task" && call.status === "running");
+  const children = tools.filter(call => call.parentCallId && call.status === "running");
+  assert.equal(new Set(parents.map(call => call.id)).size, 2);
+  assert.equal(new Set(children.map(call => call.id)).size, 2);
+  for (const child of children) {
+    const parent = parents.find(call => call.id === child.parentCallId);
+    assert.equal(JSON.parse(parent.arguments).subagent_type, child.name === "search_web" ? "researcher" : "verifier");
+    assert.ok(pending.some(request => request.callId === child.id));
+  }
+  const firstParentResult = tools.findIndex(call => call.name === "task" && call.status === "completed");
+  assert.ok(tools.lastIndexOf(children[1]) < firstParentResult);
+});
+
+test("one empty subagent report is marked failed while the sibling result reaches the parent", async t => {
+  const server = await provider(({ body }) => {
+    const prompt = body.messages.find(message => message.role === "system")?.content ?? "";
+    if (prompt.includes("You are the researcher")) return sse("chatCompletions", {});
+    if (prompt.includes("You are the verifier")) return sse("chatCompletions", { text: "Verified evidence." });
+    if (body.messages.at(-1).role === "tool") {
+      const input = JSON.stringify(body.messages);
+      assert.match(input, /Subagent failed/);
+      assert.match(input, /Verified evidence/);
+      return sse("chatCompletions", { text: "Verified; research incomplete." });
+    }
+    return sse("chatCompletions", { calls: ["researcher", "verifier"].map(role => ({
+      id: role, name: "task", args: { subagent_type: role, description: "Fixture " + role },
+    })) });
+  });
+  t.after(() => server.close());
+  const counts = { model: 0, tool: 0 };
+  const result = await runSidecar(config(server.url, {
+    session: { thread: randomUUID(), task: source, resume: false },
+  }), { frame(event, { write }) {
+    if (event.type === "storage") write({ storageResult: {
+      id: event.id, value: event.request.op === "admit" ? ++counts[event.request.kind] : null,
+    } });
+  } });
+  assert.equal(result.frames.at(-1)?.type, "done");
+  assert.equal(result.text, "Verified; research incomplete.");
+  assert.deepEqual(result.frames.filter(frame => frame.type === "tool" && frame.call.status !== "running")
+    .map(frame => frame.call.status).sort(), ["completed", "failed"]);
+});

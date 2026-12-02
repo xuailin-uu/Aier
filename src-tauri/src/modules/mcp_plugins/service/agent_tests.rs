@@ -628,6 +628,7 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
             #[cfg(windows)]
             user_message: "",
             journal: None,
+            skills: None,
             blocking_slots: fixture.blocking_slots.clone(),
             project: None,
             memory: None,
@@ -636,6 +637,7 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
             prepared: None,
             security_review: false,
             plan_mode: false,
+            delegation_web_search: None,
         },
         |_| Ok(()),
         |event| {

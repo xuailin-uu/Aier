@@ -39,7 +39,7 @@ try {
     $destination = Join-Path $repo 'src-tauri\binaries\tools-desktop-agent-ts'
   }
   $stamp = Join-Path $stage 'inputs.sha256'
-  $ready = (Test-Path -LiteralPath (Join-Path $destination 'runtime.mjs')) -and (Test-Path -LiteralPath (Join-Path $destination 'node.exe'))
+  $ready = (Test-Path -LiteralPath (Join-Path $destination 'runtime.mjs')) -and (Test-Path -LiteralPath (Join-Path $destination 'node.exe')) -and (Test-Path -LiteralPath (Join-Path $destination 'skills-cli\bin\cli.mjs'))
   if ($Mode -eq 'dev' -and $ready -and [IO.File]::Exists($stamp) -and [IO.File]::ReadAllText($stamp) -ceq $fingerprint) {
     return $destination
   }
@@ -65,8 +65,9 @@ try {
   } finally { Pop-Location }
   New-Item -ItemType Directory -Force -Path $destination | Out-Null
   $dist = Join-Path $workspace 'agent-runtime\dist'
-  foreach ($name in @('node.exe','runtime.mjs.LEGAL.txt','THIRD-PARTY-LICENSES.txt','runtime.mjs')) {
+  foreach ($name in @('node.exe','runtime.mjs.LEGAL.txt','THIRD-PARTY-LICENSES.txt','runtime.mjs','skills-cli\package.json','skills-cli\bin\cli.mjs')) {
     $target = Join-Path $destination $name
+    New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
     if ($name -eq 'node.exe' -and [IO.File]::Exists($target) -and (Get-FileHash $target).Hash -ieq $expectedNode) { continue }
     Publish-File (Join-Path $dist $name) $target
   }

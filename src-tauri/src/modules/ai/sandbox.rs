@@ -163,6 +163,30 @@ impl Invocation {
 pub(super) enum Interpreter {
     Python,
     Node,
+    Bash,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SkillRun {
+    id: String,
+    revision: String,
+    content_hash: String,
+    directory: String,
+    files: Files,
+    cwd: String,
+    env: BTreeMap<String, String>,
+    output_dir: String,
+}
+
+pub(super) struct SkillCommand {
+    execution: SkillRun,
+    invocation: Value,
+}
+
+pub(super) struct SkillBackgroundResult {
+    result: Value,
+    changes: BTreeMap<String, (Option<String>, Option<String>)>,
 }
 
 pub(super) fn native(name: &str) -> bool {
@@ -710,6 +734,255 @@ impl Sandbox {
         id: &str,
         args: Value,
     ) -> AppResult<Value> {
+        self.call_inner(scope, tool, id, args, None).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_skill(
+        scope: &Scope<'_>,
+        call: &str,
+        id: &str,
+        revision: &str,
+        content_hash: &str,
+        directory: String,
+        files: Files,
+        runtime: &str,
+        script: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+        env: BTreeMap<String, String>,
+        timeout_ms: Option<u64>,
+    ) -> AppResult<SkillCommand> {
+        let cwd = cwd.unwrap_or_else(|| {
+            if scope.project.is_some() {
+                "/project".into()
+            } else {
+                "/work".into()
+            }
+        });
+        let root = if matches!(cwd.as_str(), "/work" | "/project" | "/external") {
+            &cwd[1..]
+        } else {
+            path_scope(&cwd)?.0
+        };
+        if root == "project" && scope.project.is_none()
+            || root == "external" && !scope.project.is_some_and(|p| p.has_additional())
+            || env.len() > 16
+            || env.iter().any(|(key, value)| {
+                !key.starts_with("SKILL_")
+                    || key.len() > 64
+                    || !key
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                    || matches!(key.as_str(), "SKILL_DIR" | "SKILL_WORKSPACE_DIR")
+                    || value.len() > 512
+                    || value.contains('\0')
+            })
+        {
+            return Err(invalid());
+        }
+        let file_path = format!("{directory}/{script}");
+        let args = json!({"operation":"run","command":{"runtime":runtime,"file_path":file_path,"args":args},"timeoutMs":timeout_ms});
+        let execution = SkillRun {
+            id: id.into(),
+            revision: revision.into(),
+            content_hash: content_hash.into(),
+            directory,
+            files,
+            cwd,
+            env,
+            output_dir: format!("/work/skill-output-{}", &digest(call.as_bytes())[..16]),
+        };
+        Ok(SkillCommand {
+            execution,
+            invocation: args,
+        })
+    }
+
+    pub(super) async fn run_skill(
+        &mut self,
+        scope: &Scope<'_>,
+        call: &str,
+        command: SkillCommand,
+    ) -> AppResult<Value> {
+        self.call_inner(
+            scope,
+            "skills.run",
+            call,
+            command.invocation,
+            Some(&command.execution),
+        )
+        .await
+    }
+
+    pub(super) async fn run_skill_background(
+        mut self,
+        scope: &Scope<'_>,
+        job: &str,
+        command: SkillCommand,
+    ) -> AppResult<SkillBackgroundResult> {
+        let Primitive::Run {
+            command: invocation,
+            timeout_ms,
+        } = serde_json::from_value(command.invocation).map_err(|_| invalid())?
+        else {
+            return Err(invalid());
+        };
+        let run = tokio::select! {
+            biased;
+            _ = scope.cancellation.cancelled() => None,
+            result = self.run(scope, invocation, true, true, timeout_ms, Some(&command.execution)) => Some(result),
+        };
+        let Some(run) = run else {
+            self.close().await?;
+            return Ok(SkillBackgroundResult {
+                result: json!({"taskId":job,"status":"cancelled"}),
+                changes: BTreeMap::new(),
+            });
+        };
+        let run = run?;
+        let success = run.exit_code == Some(0) && run.error.is_none();
+        let mut changes = BTreeMap::new();
+        if success {
+            validate(&run.files)?;
+            for name in self
+                .files
+                .keys()
+                .chain(run.files.keys())
+                .filter(|name| name.starts_with("/work/"))
+                .collect::<BTreeSet<_>>()
+            {
+                let (before, after) = (self.files.get(name), run.files.get(name));
+                if before != after {
+                    changes.insert(name.clone(), (before.cloned(), after.cloned()));
+                }
+            }
+        }
+        let artifacts: Vec<_> = changes
+            .iter()
+            .filter_map(|(path, (_, after))| {
+                after.as_ref().map(|data| {
+                    decode(data).map(
+                        |bytes| json!({"path":path,"bytes":bytes.len(),"sha256":digest(&bytes)}),
+                    )
+                })
+            })
+            .collect::<AppResult<_>>()?;
+        let result = json!({"taskId":job,"status":if success {"completed"} else {"failed"},
+            "skillId":command.execution.id,"revision":command.execution.revision, "cwd":command.execution.cwd,
+            "exitCode":run.exit_code,"stdout":run.stdout,"stderr":run.stderr,"error":run.error,
+            "outputFiles":run.output_files,"artifacts":artifacts});
+        Ok(SkillBackgroundResult { result, changes })
+    }
+
+    pub(super) async fn collect_skill_background(
+        &mut self,
+        scope: &Scope<'_>,
+        job: &str,
+        output: SkillBackgroundResult,
+    ) -> AppResult<Value> {
+        self.initialize(scope).await?;
+        let key_id = mutation_key(job);
+        let key = json!({"tool":"skills.background","job":job});
+        if let Some((data, _)) = scope
+            .store
+            .begin_operation(&key_id, "sandbox.change", &key)
+            .await?
+        {
+            return Ok(serde_json::from_str::<Record>(&data)
+                .map_err(|_| invalid())?
+                .result);
+        }
+        let mut next = self.files.clone();
+        let mut record = Record {
+            result: output.result,
+            ..Record::default()
+        };
+        for (path, (previous, current)) in output.changes {
+            if next.get(&path) != previous.as_ref() {
+                record.delta.clear();
+                record.result["status"] = json!("failed");
+                record.result["error"] = json!("ai.skill_background_conflict");
+                break;
+            }
+            if let Some(content) = &current {
+                next.insert(path.clone(), content.clone());
+            } else {
+                next.remove(&path);
+            }
+            record.delta.insert(path, current);
+        }
+        if validate(&next).is_err() {
+            record.delta.clear();
+            record.result["status"] = json!("failed");
+            record.result["error"] = json!("ai.skill_background_output_limit");
+        }
+        scope
+            .store
+            .finish_operation(
+                &key_id,
+                &serde_json::to_string(&record).map_err(|_| invalid())?,
+                false,
+            )
+            .await?;
+        self.apply(&record);
+        Ok(record.result)
+    }
+
+    pub(super) async fn skill_doctor(
+        &mut self,
+        scope: &Scope<'_>,
+        requirements: &[(&str, &str)],
+    ) -> AppResult<Value> {
+        if requirements.is_empty() {
+            return Ok(json!({"exitCode":0,"output":"未声明沙盒依赖"}));
+        }
+        scope.store.verify_owner(false).await?;
+        let mut source = String::from("missing=0\n");
+        for (kind, name) in requirements {
+            if name.is_empty()
+                || name.len() > 128
+                || name.starts_with('-')
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._@/-".contains(&b))
+            {
+                return Err(invalid());
+            }
+            let check = match *kind {
+                "command" if !name.contains('/') => format!("command -v -- '{name}'"),
+                "python" if !name.contains('/') && !name.contains('@') => format!(
+                    "python3 -I -c 'import importlib.machinery as m, sys; sys.exit(m.PathFinder.find_spec(sys.argv[1], [\"/work/skill-env/python\", *sys.path]) is None)' '{name}'"
+                ),
+                "node" if !name.starts_with(['.', '/']) => {
+                    format!("node --eval 'require.resolve(process.argv[1])' '{name}'")
+                }
+                _ => return Err(invalid()),
+            };
+            source.push_str(&format!(
+                "if {check} >/dev/null 2>&1; then printf '%s\\n' 'available {kind}:{name}'; else printf '%s\\n' 'missing {kind}:{name}'; missing=1; fi\n"
+            ));
+        }
+        source.push_str("exit \"$missing\"");
+        self.initialize(scope).await?;
+        let frame = json!({
+            "native":true, "files":self.files, "layout":self.layout,
+            "project":scope.project.is_some(), "external":scope.project.is_some_and(|p| p.has_additional()),
+            "verify":true, "capture":false, "network":false, "skillProbe":true,
+            "command":source, "timeoutMs":5000
+        });
+        let result: Run = self.shell.exchange(frame).await?;
+        Ok(result.response(self.partial, self.listing_truncated))
+    }
+
+    async fn call_inner(
+        &mut self,
+        scope: &Scope<'_>,
+        tool: &str,
+        id: &str,
+        args: Value,
+        skill: Option<&SkillRun>,
+    ) -> AppResult<Value> {
         let op: Primitive = serde_json::from_value(args.clone()).map_err(|_| invalid())?;
         let writable = scope.project.is_none_or(|p| p.writable());
         let mutation = matches!(
@@ -726,13 +999,19 @@ impl Sandbox {
                     timeout_ms: None,
                 },
                 "run_script"
+            ) | (
+                Primitive::Run {
+                    command: Invocation::Script { .. },
+                    ..
+                },
+                "skills.run"
             ) | (Primitive::Upload { .. }, "write_file" | "edit_file")
                 | (
                     Primitive::BeginEdit | Primitive::VerifyEdit { .. },
                     "project_edit"
                 )
         );
-        if !native(tool)
+        if !(native(tool) || tool == "skills.run" && skill.is_some())
             || (!writable && mutation)
             || (tool == "project_edit" && scope.project.is_none())
         {
@@ -773,7 +1052,14 @@ impl Sandbox {
                 "/usr/bin/curl -q -fsS --max-time 8 --write-out '\\n%{{http_code}}' -- '{url}'"
             );
             let mut run = self
-                .run(scope, Invocation::Shell(command), true, true, *timeout_ms)
+                .run(
+                    scope,
+                    Invocation::Shell(command),
+                    true,
+                    true,
+                    *timeout_ms,
+                    None,
+                )
                 .await?;
             let http = run
                 .stdout
@@ -915,12 +1201,21 @@ impl Sandbox {
                 && matches!(command, Invocation::Shell(_))
                 && matches!(tool, "ls" | "read_file" | "glob" | "grep")
             {
-                let run = self.run(scope, command, true, false, None).await?;
+                let run = self.run(scope, command, true, false, None, None).await?;
                 return Ok(run.response(self.partial, self.listing_truncated));
             }
             return Err(invalid());
         }
-        let key = json!({"tool":tool,"hash":digest(args.to_string().as_bytes())});
+        let mut key = json!({"tool":tool,"hash":digest(args.to_string().as_bytes())});
+        if let Some(run) = skill {
+            key["skill"] = json!([
+                run.id,
+                run.revision,
+                run.content_hash,
+                run.cwd,
+                digest(json!(run.env).to_string().as_bytes())
+            ]);
+        }
         // A model call can perform an SDK download before its single mutating primitive.
         // Hash the model ID into a disjoint host-owned key, also bounding its length.
         let key_id = mutation_key(id);
@@ -989,7 +1284,7 @@ impl Sandbox {
                 .map_err(|_| invalid())?
                 .result);
         }
-        let operation = self.change(scope, op, &key_id).await;
+        let operation = self.change(scope, op, &key_id, skill).await;
         match operation {
             Ok(record) => {
                 scope
@@ -1030,6 +1325,7 @@ impl Sandbox {
         verify: bool,
         is_execute: bool,
         requested_timeout_ms: Option<u64>,
+        skill: Option<&SkillRun>,
     ) -> AppResult<Run> {
         match &command {
             Invocation::Shell(text)
@@ -1040,7 +1336,17 @@ impl Sandbox {
             Invocation::Script {
                 file_path, args, ..
             } => {
-                path_scope(file_path)?;
+                if let Some(skill) = skill {
+                    let relative = file_path
+                        .strip_prefix(&skill.directory)
+                        .and_then(|name| name.strip_prefix('/'))
+                        .ok_or_else(invalid)?;
+                    if !skill.files.contains_key(relative) {
+                        return Err(invalid());
+                    }
+                } else {
+                    path_scope(file_path)?;
+                }
                 if args.len() > 64
                     || args.iter().any(|s| s.contains('\0'))
                     || args.iter().map(String::len).sum::<usize>() > 16384
@@ -1065,14 +1371,23 @@ impl Sandbox {
             .iter()
             .map(|(path, file)| (path, file.bytes))
             .collect::<BTreeMap<_, _>>();
-        let frame = json!({"native":true,"catalog":catalog,"files":self.files,"layout":self.layout,"project":scope.project.is_some(),"external":scope.project.is_some_and(|p| p.has_additional()),
+        let mut frame = json!({"native":true,"catalog":catalog,"files":self.files,"layout":self.layout,"project":scope.project.is_some(),"external":scope.project.is_some_and(|p| p.has_additional()),
             "projectWritable":scope.project.is_some_and(|p| p.writable_mount("project")),
             "externalWritable":scope.project.is_some_and(|p| p.writable_mount("external")),"verify":verify,
             "capture":is_execute,"network":is_execute,"command":command,
             "timeoutMs":timeout_ms});
+        if let Some(skill) = skill {
+            frame["skill"] = json!(skill);
+        }
         self.shell.exchange(frame).await
     }
-    async fn change(&mut self, scope: &Scope<'_>, op: Primitive, id: &str) -> AppResult<Record> {
+    async fn change(
+        &mut self,
+        scope: &Scope<'_>,
+        op: Primitive,
+        id: &str,
+        skill: Option<&SkillRun>,
+    ) -> AppResult<Record> {
         let mut record = Record::default();
         let mut execution_receipt = None;
         let mut file_action = None;
@@ -1196,10 +1511,24 @@ impl Sandbox {
                         .await?;
                 }
                 let run = self
-                    .run(scope, command, verifying || self.staging, true, timeout_ms)
+                    .run(
+                        scope,
+                        command,
+                        verifying || self.staging,
+                        true,
+                        timeout_ms,
+                        skill,
+                    )
                     .await?;
                 record.result = run.response(self.partial, self.listing_truncated);
                 let mut logs = json!({"partial":self.partial,"listingTruncated":self.listing_truncated,"catalogFiles":self.catalog.len(),"sandboxMoves":run.moves,"stdout":run.stdout,"stderr":run.stderr,"exitCode":run.exit_code,"error":run.error,"artifacts":[]});
+                if let Some(skill) = skill {
+                    logs["skillId"] = json!(skill.id);
+                    logs["revision"] = json!(skill.revision);
+                    logs["cwd"] = json!(skill.cwd);
+                    logs["taskId"] = json!(scope.store.task);
+                    logs["outputFiles"] = json!(&run.output_files);
+                }
                 if let Some(n) = attempt {
                     logs["verificationAttempt"] = json!(n);
                     logs["remainingAttempts"] = json!(4 - n);
@@ -1612,6 +1941,8 @@ struct Run {
     moves: BTreeMap<String, String>,
     #[serde(default)]
     operations: Vec<CatalogOperation>,
+    #[serde(default)]
+    output_files: Vec<String>,
 }
 impl Run {
     fn response(&self, partial: bool, listing_truncated: bool) -> Value {

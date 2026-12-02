@@ -1,7 +1,13 @@
 //! Bounded private Deep Agents sidecar. Ordinary chat never enters this module.
-use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
 
-use futures::{StreamExt, stream::FuturesUnordered};
+use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -107,6 +113,10 @@ pub struct AgentToolCall {
     pub arguments: String,
     pub status: AgentToolStatus,
     pub output: Option<String>,
+    /// Host-side task call that owns this child tool, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub parent_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub output_ref: Option<AgentOutputRef>,
@@ -129,6 +139,7 @@ impl AgentToolCall {
             arguments: "{}".into(),
             status,
             output: None,
+            parent_call_id: None,
             change_summary: None,
             output_ref: None,
             text_offset_utf16: None,
@@ -372,10 +383,8 @@ fn diagnostic_exception_kind(value: &str) -> &'static str {
         .unwrap_or("unknown")
 }
 
-async fn runtime_command(
-    scope: Option<(&std::path::Path, &std::path::Path)>,
-) -> AppResult<tokio::process::Command> {
-    let directory = if cfg!(debug_assertions) {
+pub(super) fn runtime_directory() -> AppResult<PathBuf> {
+    Ok(if cfg!(debug_assertions) {
         if cfg!(windows) {
             option_env!("TOOLBOX_AGENT_DEV_DIR").map_or_else(
                 || {
@@ -393,8 +402,13 @@ async fn runtime_command(
             .parent()
             .ok_or_else(|| AppErrorDto::new("ai.agent_runtime_missing", "无法定位 Agent 运行时"))?
             .join("tools-desktop-agent-ts")
-    };
-    command_from_directory(directory, scope).await
+    })
+}
+
+async fn runtime_command(
+    scope: Option<(&std::path::Path, &std::path::Path)>,
+) -> AppResult<tokio::process::Command> {
+    command_from_directory(runtime_directory()?, scope).await
 }
 
 async fn command_from_directory(
@@ -576,6 +590,7 @@ impl RuntimeWorker {
 pub(crate) struct RuntimeLaunch<'a> {
     #[cfg(windows)]
     pub user_message: &'a str,
+    pub skills: Option<super::skills::Launch<'a>>,
     pub journal: Option<(&'a AgentJournal, &'a parking_lot::Mutex<Vec<AgentToolCall>>)>,
     pub blocking_slots: Arc<Semaphore>,
     pub project: Option<Arc<super::projects::ProjectRun>>,
@@ -585,6 +600,7 @@ pub(crate) struct RuntimeLaunch<'a> {
     pub prepared: Option<RuntimeWorker>,
     pub security_review: bool,
     pub plan_mode: bool,
+    pub delegation_web_search: Option<&'a crate::modules::web_search::WebSearchService>,
 }
 
 #[derive(Deserialize)]
@@ -606,7 +622,141 @@ fn review_tool(name: &str) -> bool {
 }
 
 fn parallel_read(name: &str) -> bool {
-    review_tool(name) || matches!(name, "ls" | "read_file" | "glob" | "grep")
+    review_tool(name) || matches!(name, "ls" | "read_file" | "glob" | "grep" | "search_web")
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum SubagentRole {
+    ContextReader,
+    Researcher,
+    Verifier,
+    GeneralPurpose,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubagentAssignment {
+    subagent_type: SubagentRole,
+    description: String,
+}
+
+struct ActiveCall {
+    name: String,
+    parent: Option<String>,
+    subagent_role: Option<SubagentRole>,
+    path: Option<String>,
+    requests: usize,
+    changes: Option<AgentChangeSummary>,
+}
+
+fn invalid_tool_order() -> AppErrorDto {
+    AppErrorDto::new("ai.agent_protocol_error", "工具并发顺序无效")
+}
+
+fn begin_tool(
+    tools: &mut HashMap<String, ActiveCall>,
+    call: &AgentToolCall,
+    allow_delegation: bool,
+    allow_search: bool,
+) -> AppResult<()> {
+    let parent = call.parent_call_id.as_deref();
+    let subagent = call.name == "task";
+    let child_id = call.id.strip_prefix("context-reader:");
+    let task_id = call.id.strip_prefix("subagent:");
+    let valid = if subagent {
+        allow_delegation
+            && parent.is_none()
+            && task_id
+                .is_some_and(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    } else if let Some(parent) = parent {
+        let role = tools.get(parent).and_then(|tool| tool.subagent_role);
+        let scoped = matches!(
+            call.name.as_str(),
+            "ls" | "glob" | "grep" | "read_file" | "read_evidence" | "skills"
+        );
+        child_id.is_some_and(|id| uuid::Uuid::try_parse(id).is_ok())
+            && role.is_some()
+            && (scoped
+                || (call.name == "search_web"
+                    && allow_search
+                    && role == Some(SubagentRole::Researcher)))
+    } else {
+        child_id.is_none()
+            && task_id.is_none()
+            && call.name != "search_web"
+            && !tools.values().any(|tool| tool.subagent_role.is_some())
+    };
+    let mut peers = tools.values().filter(|tool| {
+        if subagent {
+            tool.parent.is_none()
+        } else {
+            tool.subagent_role.is_none()
+        }
+    });
+    if !valid
+        || tools.contains_key(&call.id)
+        || peers.clone().count() >= 2
+        || peers.any(|tool| {
+            if subagent {
+                tool.subagent_role.is_none()
+            } else {
+                !parallel_read(&tool.name) || !parallel_read(&call.name)
+            }
+        })
+    {
+        return Err(invalid_tool_order());
+    }
+    let subagent_role = if subagent {
+        let assignment: SubagentAssignment =
+            serde_json::from_str(&call.arguments).map_err(|_| invalid_tool_order())?;
+        if assignment.description.trim().is_empty() || assignment.description.len() > 6000 {
+            return Err(invalid_tool_order());
+        }
+        Some(assignment.subagent_type)
+    } else {
+        None
+    };
+    let path = serde_json::from_str::<serde_json::Value>(&call.arguments)
+        .ok()
+        .and_then(|args| {
+            let path = match call.name.as_str() {
+                "read_file" | "write_file" | "edit_file" => {
+                    args["file_path"].as_str().or(args["path"].as_str())
+                }
+                _ => args["file_path"].as_str(),
+            };
+            path.map(str::to_owned)
+        });
+    tools.insert(
+        call.id.clone(),
+        ActiveCall {
+            name: call.name.clone(),
+            parent: call.parent_call_id.clone(),
+            subagent_role,
+            path,
+            requests: 0,
+            changes: None,
+        },
+    );
+    Ok(())
+}
+
+fn finish_tool(tools: &mut HashMap<String, ActiveCall>, call: &mut AgentToolCall) -> AppResult<()> {
+    if (call.parent_call_id.is_some()
+        || call.id.starts_with("context-reader:")
+        || call.id.starts_with("subagent:"))
+        && (!tools
+            .get(&call.id)
+            .is_some_and(|tool| tool.name == call.name && tool.parent == call.parent_call_id)
+            || tools
+                .values()
+                .any(|tool| tool.parent.as_deref() == Some(call.id.as_str())))
+    {
+        return Err(invalid_tool_order());
+    }
+    call.change_summary = tools.remove(&call.id).and_then(|tool| tool.changes);
+    Ok(())
 }
 
 fn plan_tool(name: &str) -> bool {
@@ -691,6 +841,7 @@ where
         #[cfg(windows)]
         user_message,
         journal,
+        skills: skill_launch,
         blocking_slots,
         project,
         memory,
@@ -699,6 +850,7 @@ where
         prepared,
         security_review,
         plan_mode,
+        delegation_web_search,
     } = launch;
     let calls = journal.map(|(_, calls)| calls);
     let journal = journal.map(|(store, _)| store);
@@ -720,6 +872,7 @@ where
         }
     };
     let mut sandbox = super::sandbox::Sandbox::default();
+    let mut skill_session = None;
     #[cfg(all(test, windows))]
     if let (Some(project), Some(store)) = (&project, journal)
         && let Some(trial) = super::t08_faults::Trial::at(project.directory())
@@ -740,14 +893,8 @@ where
     let mut reported_memory =
         calls.is_some_and(|calls| calls.lock().iter().any(|call| call.name == "read_memory"));
     let mut repair_probes = super::agent_repair::Probes::default();
-    struct ActiveCall {
-        name: String,
-        path: Option<String>,
-        requests: usize,
-        changes: Option<AgentChangeSummary>,
-    }
-    let mut active_tools = std::collections::HashMap::<String, ActiveCall>::new();
-    let mut completed_evidence = std::collections::HashSet::new();
+    let mut active_tools = HashMap::<String, ActiveCall>::new();
+    let mut completed_evidence = HashSet::new();
     let mut reads = FuturesUnordered::new();
     let mut question_batches = 0;
     let child = &mut worker.child;
@@ -1099,6 +1246,7 @@ where
                             || name == "manage_mcp" && mcp_manager.is_some()
                             || name == "current_datetime"
                             || name == "read_evidence"
+                            || name == "skills" && skill_launch.is_some()
                             || name == "project_git"
                                 && project.is_some()
                                 && !plan_mode
@@ -1165,6 +1313,77 @@ where
                     name,
                     arguments,
                 } => {
+                    if name == "skills" && call_id == "@skills" {
+                        let launch = skill_launch
+                            .as_ref()
+                            .filter(|_| !security_review && !plan_mode)
+                            .ok_or_else(|| {
+                                AppErrorDto::new(
+                                    "ai.agent_tool_not_allowed",
+                                    "当前模式无法加载 Skill",
+                                )
+                            })?;
+                        if arguments != serde_json::json!({"action":"startup"})
+                            || skill_session.is_some()
+                        {
+                            return Err(AppErrorDto::new(
+                                "ai.agent_protocol_error",
+                                "Skill 初始化请求无效",
+                            ));
+                        }
+                        let store = journal.ok_or_else(|| {
+                            AppErrorDto::new("ai.agent_checkpoint_invalid", "Skill 需要任务存储")
+                        })?;
+                        let scope = super::sandbox::Scope {
+                            project: project.as_ref(),
+                            store,
+                            slots: blocking_slots.clone(),
+                            cancellation,
+                        };
+                        let mut available = [
+                            "ls",
+                            "read_file",
+                            "glob",
+                            "grep",
+                            "skills",
+                            "current_datetime",
+                            "read_evidence",
+                            "ask_user_question",
+                            "write_todos",
+                        ]
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect::<std::collections::BTreeSet<_>>();
+                        if project.as_ref().is_none_or(|project| project.writable()) {
+                            available.extend(
+                                ["write_file", "edit_file", "execute", "run_script"]
+                                    .into_iter()
+                                    .map(str::to_owned),
+                            );
+                            if project.is_some() {
+                                available.insert("project_edit".into());
+                            }
+                        }
+                        if mcp_manager.is_some() {
+                            available.insert("manage_mcp".into());
+                        }
+                        if let Some(mcp) = mcp_session {
+                            available.extend(mcp.tools().iter().map(|tool| tool.name.clone()));
+                        }
+                        let result = super::skills::Session::start(
+                            &scope,
+                            launch.user_message,
+                            launch.resume,
+                            available,
+                        )
+                        .await;
+                        let result = result.map(|(session, value)| {
+                            skill_session = Some(session);
+                            value
+                        });
+                        send_sandbox_reply(&mut input, id, result).await?;
+                        continue;
+                    }
                     if plan_mode
                         && !(parallel_read(&name)
                             && matches!(arguments["operation"].as_str(), Some("run" | "download")))
@@ -1184,6 +1403,41 @@ where
                         ));
                     };
                     active.requests += 1;
+                    if name == "search_web" {
+                        let search = delegation_web_search.ok_or_else(|| {
+                            AppErrorDto::new("ai.agent_tool_not_allowed", "本轮未授权联网搜索")
+                        })?;
+                        if reads.len() >= 2 {
+                            return Err(invalid_tool_order());
+                        }
+                        #[derive(Deserialize)]
+                        #[serde(deny_unknown_fields)]
+                        struct Query {
+                            query: String,
+                        }
+                        let Query { query } = serde_json::from_value(arguments)
+                            .ok()
+                            .filter(|input: &Query| {
+                                !input.query.trim().is_empty() && input.query.chars().count() <= 400
+                            })
+                            .ok_or_else(|| {
+                                AppErrorDto::new("ai.agent_tool_arguments_invalid", "搜索内容无效")
+                            })?;
+                        reads.push(async move {
+                            let result = match tokio::time::timeout(Duration::from_secs(18), search.search(&query)).await {
+                                Ok(Ok(results)) => Ok(serde_json::json!(results.into_iter().take(5).map(|item| {
+                                    serde_json::json!({
+                                        "url": item.url, "title": item.title, "publishedAt": item.published_at,
+                                        "snippet": item.snippet.chars().take(400).collect::<String>(),
+                                    })
+                                }).collect::<Vec<_>>())),
+                                Ok(Err(error)) => Err(error),
+                                Err(_) => Err(AppErrorDto::new("ai.agent_timeout", "调研搜索超时")),
+                            };
+                            (id, result)
+                        }.boxed());
+                        continue;
+                    }
                     let scope = super::sandbox::Scope {
                         project: project.as_ref(),
                         store: journal.ok_or_else(|| {
@@ -1208,19 +1462,59 @@ where
                         } else {
                             sandbox.read_view(&scope, active.path.as_deref()).await
                         };
-                        reads.push(async move {
-                            let result = match view {
-                                Err(error) => Err(error),
-                                Ok(_) if security_review => {
-                                    review_files(&scope, &name, arguments).await
-                                }
-                                Ok(mut view) => view.call(&scope, &name, &call_id, arguments).await,
-                            };
-                            (id, result)
-                        });
+                        reads.push(
+                            async move {
+                                let result = match view {
+                                    Err(error) => Err(error),
+                                    Ok(_) if security_review => {
+                                        review_files(&scope, &name, arguments).await
+                                    }
+                                    Ok(mut view) => {
+                                        view.call(&scope, &name, &call_id, arguments).await
+                                    }
+                                };
+                                (id, result)
+                            }
+                            .boxed(),
+                        );
                         continue;
                     }
                     let result = async {
+                        if name == "skills" {
+                            let launch = skill_launch
+                                .as_ref()
+                                .filter(|_| !security_review && !plan_mode)
+                                .ok_or_else(|| {
+                                    AppErrorDto::new(
+                                        "ai.agent_tool_not_allowed",
+                                        "当前模式无法使用 Skill",
+                                    )
+                                })?;
+                            let session = skill_session.as_mut().ok_or_else(|| {
+                                AppErrorDto::new(
+                                    "ai.agent_protocol_error",
+                                    "Skill 注册表尚未初始化",
+                                )
+                            })?;
+                            // Foreground scripts are owned by the task shell. On cancellation
+                            // the outer loop drops the exchange and closes its stdin immediately.
+                            // CLI operations and background job collection own their cleanup.
+                            let owns_cleanup = arguments["action"] != "run";
+                            managing.store(owns_cleanup, std::sync::atomic::Ordering::Release);
+                            let result = session
+                                .dispatch(
+                                    &scope,
+                                    launch,
+                                    &mut sandbox,
+                                    &call_id,
+                                    arguments,
+                                    &mut on_event,
+                                )
+                                .await;
+                            managing.store(false, std::sync::atomic::Ordering::Release);
+                            idle = tokio::time::Instant::now() + idle_window;
+                            return result;
+                        }
                         if name == "project_git" {
                             if security_review || plan_mode {
                                 return Err(AppErrorDto::new(
@@ -1320,7 +1614,12 @@ where
                     arguments,
                 } => {
                     let management = name == "manage_mcp";
-                    let allowed = if management {
+                    let child = active_tools
+                        .get(&call_id)
+                        .is_some_and(|call| call.parent.is_some());
+                    let allowed = if child || call_id.starts_with("context-reader:") {
+                        false
+                    } else if management {
                         mcp_manager.is_some()
                             && !security_review
                             && journal.is_some()
@@ -1475,6 +1774,10 @@ where
                 }
                 AgentEvent::Tool { ref call, .. }
                     if call.id.len() > 128
+                        || call
+                            .parent_call_id
+                            .as_ref()
+                            .is_some_and(|id| id.len() > 128)
                         || call.name.len() > 64
                         || call.arguments.len() > 16 * 1024
                         || call
@@ -1492,45 +1795,14 @@ where
                         call.output_ref = None;
                         call.change_summary = None;
                         if call.status == AgentToolStatus::Running {
-                            // Delegation holds an exclusive parent slot while its child reads.
-                            let nested = call.id.starts_with("context-reader:");
-                            let mut others = active_tools
-                                .values()
-                                .filter(|item| !(nested && item.name == "task"));
-                            if active_tools.contains_key(&call.id)
-                                || others.clone().count() >= 2
-                                || others.any(|item| {
-                                    !parallel_read(&item.name) || !parallel_read(&call.name)
-                                })
-                            {
-                                return Err(AppErrorDto::new(
-                                    "ai.agent_protocol_error",
-                                    "工具并发顺序无效",
-                                ));
-                            }
-                            let path = serde_json::from_str::<serde_json::Value>(&call.arguments)
-                                .ok()
-                                .and_then(|args| {
-                                    let path = match call.name.as_str() {
-                                        "read_file" | "write_file" | "edit_file" => {
-                                            args["file_path"].as_str().or(args["path"].as_str())
-                                        }
-                                        _ => args["file_path"].as_str(),
-                                    };
-                                    path.map(str::to_owned)
-                                });
-                            active_tools.insert(
-                                call.id.clone(),
-                                ActiveCall {
-                                    name: call.name.clone(),
-                                    path,
-                                    requests: 0,
-                                    changes: None,
-                                },
-                            );
+                            begin_tool(
+                                &mut active_tools,
+                                call,
+                                !security_review && !plan_mode && journal.is_some(),
+                                delegation_web_search.is_some(),
+                            )?;
                         } else {
-                            call.change_summary =
-                                active_tools.remove(&call.id).and_then(|call| call.changes);
+                            finish_tool(&mut active_tools, call)?;
                             if call.output.as_ref().is_some_and(|text| text.len() > 4096) {
                                 completed_evidence.insert(call.id.clone());
                             }
@@ -1562,6 +1834,12 @@ where
                             "ai.agent_empty_response",
                             "Agent 未返回文本",
                         ));
+                    }
+                    if active_tools
+                        .values()
+                        .any(|tool| tool.subagent_role.is_some())
+                    {
+                        return Err(invalid_tool_order());
                     }
                     // Chat's context indicator measures the most recent request. Billing uses the per-step journal.
                     let (input_tokens, output_tokens) = match journal {
@@ -1603,6 +1881,10 @@ where
         error_code = result.as_ref().err().map(|error| error.code.as_str()),
         request_id = result.as_ref().err().map(|error| error.request_id.as_str()),
         "Agent runtime execution finished");
+    let skill_cleanup = match skill_session.as_mut() {
+        Some(session) => session.close().await,
+        None => Ok(()),
+    };
     let mcp_cleanup = match mcp_manager.as_mut() {
         Some(manager) => manager.close().await,
         None => Ok(()),
@@ -1612,6 +1894,7 @@ where
     worker.stop().await?;
     shell_cleanup?;
     mcp_cleanup?;
+    skill_cleanup?;
     result
 }
 
@@ -1748,7 +2031,7 @@ fn runtime_error(code: &str) -> AppErrorDto {
 
 #[cfg(test)]
 mod runtime_path_tests {
-    use super::AgentEvent;
+    use super::{AgentEvent, AgentToolCall, AgentToolStatus, HashMap, begin_tool, finish_tool};
 
     #[tokio::test]
     async fn missing_agent_resources_report_repairable_installation_error() {
@@ -1758,6 +2041,48 @@ mod runtime_path_tests {
             .expect_err("missing runtime");
         assert_eq!(error.code, "ai.agent_runtime_missing");
         assert!(error.message.contains("修复安装"));
+    }
+
+    #[test]
+    fn subagents_share_two_read_slots_and_cannot_publish_or_use_another_role() {
+        let mut tools = HashMap::new();
+        let task = |seed: &str, role: &str| {
+            let mut call = AgentToolCall::activity("task", AgentToolStatus::Running);
+            call.id = format!("subagent:{}", seed.repeat(64));
+            call.arguments =
+                serde_json::json!({"subagent_type":role,"description":"scope"}).to_string();
+            call
+        };
+        let child = |name: &str, parent: &AgentToolCall| {
+            let mut call = AgentToolCall::activity(name, AgentToolStatus::Running);
+            call.id = format!("context-reader:{}", uuid::Uuid::new_v4());
+            call.parent_call_id = Some(parent.id.clone());
+            call
+        };
+        let mut research = task("a", "researcher");
+        let verify = task("b", "verifier");
+        let third = task("c", "general-purpose");
+        assert!(begin_tool(&mut tools, &research, false, true).is_err());
+        begin_tool(&mut tools, &research, true, true).unwrap();
+        begin_tool(&mut tools, &verify, true, true).unwrap();
+        assert!(begin_tool(&mut tools, &third, true, true).is_err());
+        assert!(begin_tool(&mut tools, &child("search_web", &verify), true, true).is_err());
+        assert!(begin_tool(&mut tools, &child("write_file", &research), true, true).is_err());
+        assert!(begin_tool(&mut tools, &child("read_file", &third), true, true).is_err());
+        let mut search = child("search_web", &research);
+        let mut read = child("read_file", &verify);
+        assert!(begin_tool(&mut tools, &search, true, false).is_err());
+        begin_tool(&mut tools, &search, true, true).unwrap();
+        begin_tool(&mut tools, &read, true, true).unwrap();
+        assert!(begin_tool(&mut tools, &child("grep", &verify), true, true).is_err());
+        research.status = AgentToolStatus::Completed;
+        assert!(finish_tool(&mut tools, &mut research).is_err());
+        search.status = AgentToolStatus::Completed;
+        finish_tool(&mut tools, &mut search).unwrap();
+        finish_tool(&mut tools, &mut research).unwrap();
+        begin_tool(&mut tools, &third, true, true).unwrap();
+        read.status = AgentToolStatus::Completed;
+        finish_tool(&mut tools, &mut read).unwrap();
     }
 
     #[test]

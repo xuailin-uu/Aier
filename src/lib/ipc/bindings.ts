@@ -546,6 +546,8 @@ export type AgentToolCall_Deserialize = {
 	arguments: string,
 	status: AgentToolStatus,
 	output: string | null,
+	/**  Host-side task call that owns this child tool, when applicable. */
+	parentCallId?: string | null,
 	outputRef?: AgentOutputRef | null,
 	changeSummary?: AgentChangeSummary | null,
 	/**  Position in the accumulated text, matching JavaScript String indices. */
@@ -562,6 +564,8 @@ export type AgentToolCall_Serialize = {
 	arguments: string,
 	status: AgentToolStatus,
 	output: string | null,
+	/**  Host-side task call that owns this child tool, when applicable. */
+	parentCallId?: string | null,
 	outputRef?: AgentOutputRef | null,
 	changeSummary?: AgentChangeSummary | null,
 	/**  Position in the accumulated text, matching JavaScript String indices. */

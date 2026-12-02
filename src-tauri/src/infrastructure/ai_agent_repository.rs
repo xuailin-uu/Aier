@@ -660,6 +660,25 @@ impl AgentJournal {
         .fetch(pool)
     }
 
+    pub(crate) async fn skill_activations(&self) -> AppResult<Vec<String>> {
+        self.verify_owner(false).await?;
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT receipt FROM ai_agent_operations WHERE task_id=? AND name='skills.activation'
+             AND receipt IS NOT NULL ORDER BY rowid LIMIT 64",
+        )
+        .bind(&self.task)
+        .fetch_all(&self.pool)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取 Skill 激活记录")?;
+        rows.into_iter()
+            .filter_map(|row| match serde_json::from_str::<(String, bool)>(&row) {
+                Ok((snapshot, false)) => Some(Ok(snapshot)),
+                Ok((_, true)) => None,
+                Err(_) => Some(Err(invalid())),
+            })
+            .collect()
+    }
+
     // Reserve before dispatch. A crash after dispatch but before receipt must never repeat an unknown effect.
     pub async fn begin_operation(
         &self,

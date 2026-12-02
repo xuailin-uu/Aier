@@ -327,6 +327,7 @@ impl ChatQuestions {
             status: super::agent::AgentToolStatus::Running,
             output: None,
             change_summary: None,
+            parent_call_id: None,
             output_ref: None,
             text_offset_utf16: None,
             started_at_ms: None,

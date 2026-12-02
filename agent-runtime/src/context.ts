@@ -32,6 +32,7 @@ function retained(history: BaseMessage[], through: number, lastUser: number) {
 export function contextMiddleware(options: {
   systemText: string; limit: number; output: number; allowed: Set<string>;
   summarize: (data: string, instruction: string) => Promise<string>;
+  skillContext?: (budget: number) => string;
   memorySnapshot?: () => Promise<string>;
 }) {
   let baseBudget: number | undefined;
@@ -57,8 +58,10 @@ export function contextMiddleware(options: {
       const projection = await options.memorySnapshot?.() ?? "";
       const memoryCost = fixedTokens(projection);
       const includeMemory = memoryCost <= baseBudget - tokens(essential);
-      const request = { ...original, modelSettings: { ...original.modelSettings, desktopMemory: includeMemory ? projection : "" } };
-      const budget = baseBudget - (includeMemory ? memoryCost : 0);
+      const remaining = baseBudget - (includeMemory ? memoryCost : 0);
+      const skills = options.skillContext?.(Math.min(16_384, Math.floor((remaining - tokens(essential)) * 0.9))) ?? "";
+      const request = { ...original, modelSettings: { ...original.modelSettings, desktopMemory: (includeMemory ? projection : "") + skills } };
+      const budget = remaining - Math.ceil(Buffer.byteLength(skills));
       const previous = request.state.desktopSummary;
       const start = previous?.through ?? 0;
       if (previous && history[start - 1]?.id !== previous.lastId) throw new AgentFailure("ai.agent_checkpoint_invalid");

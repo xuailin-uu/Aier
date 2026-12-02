@@ -4443,11 +4443,15 @@ impl AiChatService {
             let result = ai
                 .stream_agent(
                     super::service::AgentInvocation {
-                        #[cfg(windows)]
                         user_message: agent_user
                             .as_ref()
                             .filter(|m| m.role == AiChatRole::User)
                             .map_or("", |m| m.content.as_str()),
+                        skill_scratch: self
+                            .inner
+                            .attachment_root
+                            .with_file_name("ai-agent-scratch")
+                            .join("skills"),
                         tool_calls: &active.tool_calls,
                         journal: &AgentJournal::new(
                             self.pool()?,
@@ -4457,6 +4461,7 @@ impl AiChatService {
                         resume: active.resume,
                         security_review: review.is_some(),
                         plan_mode: plan.is_some(),
+                        delegation_web_search: active.web_search_query.as_ref().and(web_search),
                         trace_contents: active.trace.is_some(),
                         project: project.clone(),
                         memory: &memory,
@@ -5704,14 +5709,15 @@ fn render_tool_history(stored: &str, evidence: Vec<(String, String, String)>) ->
     });
     // Child reads remain available in the journal and evidence store. Only the
     // task report belongs in the next model request (including summary input).
-    if calls.iter().any(|call| call.name == "task") {
-        calls.retain(|call| {
-            !call
-                .id
-                .strip_prefix("context-reader:")
-                .is_some_and(|id| id.len() == 36 && uuid::Uuid::try_parse(id).is_ok())
-        });
-    }
+    let legacy_delegation = calls.iter().any(|call| call.name == "task");
+    calls.retain(|call| {
+        call.parent_call_id.is_none()
+            && !(legacy_delegation
+                && call
+                    .id
+                    .strip_prefix("context-reader:")
+                    .is_some_and(|id| id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()))
+    });
     let references: HashMap<_, _> = evidence
         .into_iter()
         .map(|(source, call, preview)| {
@@ -7267,6 +7273,7 @@ mod tests {
     fn agent_tool_updates_keep_the_original_text_position() {
         let running = AgentToolCall {
             change_summary: None,
+            parent_call_id: None,
             output_ref: None,
             id: "one".into(),
             name: "current_datetime".into(),

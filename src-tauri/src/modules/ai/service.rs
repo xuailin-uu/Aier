@@ -67,13 +67,14 @@ pub struct AiInvocationService {
 pub type AiService = AiInvocationService;
 
 pub(super) struct AgentInvocation<'a> {
-    #[cfg(windows)]
     pub user_message: &'a str,
+    pub skill_scratch: std::path::PathBuf,
     pub tool_calls: &'a parking_lot::Mutex<Vec<super::agent::AgentToolCall>>,
     pub journal: &'a crate::infrastructure::ai_agent_repository::AgentJournal,
     pub resume: bool,
     pub security_review: bool,
     pub plan_mode: bool,
+    pub delegation_web_search: Option<&'a crate::modules::web_search::WebSearchService>,
     pub trace_contents: bool,
     pub worker: &'a mut Option<super::agent::RuntimeWorker>,
     pub project: Option<Arc<super::projects::ProjectRun>>,
@@ -909,13 +910,14 @@ impl AiInvocationService {
         E: FnMut(super::agent::AgentEvent) -> AppResult<()> + Send,
     {
         let AgentInvocation {
-            #[cfg(windows)]
             user_message,
+            skill_scratch,
             tool_calls,
             journal,
             resume,
             security_review,
             plan_mode,
+            delegation_web_search,
             trace_contents,
             worker,
             project,
@@ -1043,6 +1045,12 @@ impl AiInvocationService {
         }
         configuration["session"] =
             json!({ "thread": journal.thread, "task": journal.task, "resume": resume });
+        if delegation_web_search.is_some() && !read_only_command {
+            configuration["delegationWebSearch"] = json!(true);
+        }
+        if !read_only_command {
+            configuration["skillsEnabled"] = json!(true);
+        }
         if security_review {
             configuration["securityReviewPrompt"] =
                 json!(include_str!("../../../../docs/ts-agent/代码安全审查.md"));
@@ -1077,6 +1085,11 @@ impl AiInvocationService {
                 #[cfg(windows)]
                 user_message,
                 journal: Some((journal, tool_calls)),
+                skills: (!read_only_command).then_some(super::skills::Launch {
+                    user_message,
+                    scratch: skill_scratch,
+                    resume,
+                }),
                 blocking_slots,
                 project,
                 memory: (!read_only_command).then_some(memory),
@@ -1085,6 +1098,7 @@ impl AiInvocationService {
                 prepared: worker.take(),
                 security_review,
                 plan_mode,
+                delegation_web_search,
             },
             on_delta,
             on_event,

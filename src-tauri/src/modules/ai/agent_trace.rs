@@ -806,6 +806,7 @@ mod tests {
                 step,
                 &AgentToolCall {
                     change_summary: None,
+                    parent_call_id: None,
                     output_ref: None,
                     id: id.into(),
                     name: "project_edit".into(),
