@@ -1,0 +1,429 @@
+//! Broker the current project's Git operations without exposing its metadata to the task shell.
+use std::{process::Stdio, sync::Arc, time::Duration};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
+use tokio_util::sync::CancellationToken;
+
+use super::{agent::AgentEvent, agent_questions::QuestionSession, sandbox::Scope, task_shell};
+use crate::error::{AppErrorDto, AppResult};
+
+const WORKER: &str = include_str!("project_git.py");
+const MAX_REPLY: u64 = 384 * 1024;
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum Action {
+    Status,
+    Connection,
+    Log {
+        limit: u8,
+        #[serde(default)]
+        paths: Vec<String>,
+    },
+    Diff {
+        #[serde(rename = "staged")]
+        _staged: bool,
+        #[serde(default)]
+        paths: Vec<String>,
+    },
+    Show {
+        head: String,
+        #[serde(default)]
+        paths: Vec<String>,
+    },
+    RemoteRead {
+        remote: String,
+        repository: String,
+        account: String,
+        resource: RemoteResource,
+        number: Option<u32>,
+        head: Option<String>,
+    },
+    Init {
+        branch: String,
+    },
+    Stage {
+        paths: Vec<String>,
+        expected_state: String,
+    },
+    Commit {
+        paths: Vec<String>,
+        message: String,
+        expected_state: String,
+    },
+    AddRemote {
+        remote: String,
+        repository: String,
+        expected_state: String,
+    },
+    Push {
+        remote: String,
+        repository: String,
+        branch: String,
+        account: String,
+        head: String,
+        expected_state: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum RemoteResource {
+    PullRequests,
+    PullRequest,
+    Issue,
+    IssueComments,
+    Reviews,
+    Checks,
+}
+
+fn invalid() -> AppErrorDto {
+    AppErrorDto::new("ai.agent_tool_arguments_invalid", "Git 操作参数无效")
+}
+
+fn unavailable() -> AppErrorDto {
+    AppErrorDto::new(
+        "ai.project_git_unavailable",
+        "无法启动项目 Git 检查，请检查 WSL 和 Python 3",
+    )
+}
+
+fn bounded_name(value: &str, max: usize, extra: &[u8]) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
+}
+
+fn branch_name(value: &str) -> bool {
+    bounded_name(value, 160, b"._/-")
+        && !value.contains("..")
+        && !value.ends_with('.')
+        && value
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
+fn repository_name(value: &str) -> bool {
+    value.split_once('/').is_some_and(|(owner, repo)| {
+        bounded_name(owner, 39, b"-") && bounded_name(repo, 100, b"_.-")
+    })
+}
+
+fn object_id(value: &str) -> bool {
+    matches!(value.len(), 40 | 64)
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn valid_paths(paths: &[String], required: bool) -> bool {
+    (!required || !paths.is_empty())
+        && paths.len() <= 32
+        && paths
+            .iter()
+            .all(|path| super::projects::check_review_path(path).is_ok())
+}
+
+impl Action {
+    fn expected_state(&self) -> Option<&str> {
+        match self {
+            Self::Stage { expected_state, .. }
+            | Self::Commit { expected_state, .. }
+            | Self::AddRemote { expected_state, .. }
+            | Self::Push { expected_state, .. } => Some(expected_state),
+            _ => None,
+        }
+    }
+
+    fn validate(&self) -> AppResult<()> {
+        let valid = self.expected_state().is_none_or(|value| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }) && match self {
+            Self::Status | Self::Connection => true,
+            Self::Log { limit, paths } => (1..=30).contains(limit) && valid_paths(paths, false),
+            Self::Diff { paths, .. } => valid_paths(paths, false),
+            Self::Show { head, paths } => object_id(head) && valid_paths(paths, false),
+            Self::RemoteRead {
+                remote,
+                repository,
+                account,
+                resource,
+                number,
+                head,
+            } => {
+                bounded_name(remote, 64, b"_-")
+                    && repository_name(repository)
+                    && bounded_name(account, 39, b"-")
+                    && match resource {
+                        RemoteResource::PullRequests => number.is_none() && head.is_none(),
+                        RemoteResource::Checks => {
+                            number.is_none() && head.as_deref().is_some_and(object_id)
+                        }
+                        _ => number.is_some_and(|n| n > 0) && head.is_none(),
+                    }
+            }
+            Self::Init { branch } => branch_name(branch),
+            Self::Stage { paths, .. } => valid_paths(paths, true),
+            Self::Commit { paths, message, .. } => {
+                valid_paths(paths, true)
+                    && !message.trim().is_empty()
+                    && message.len() <= 4096
+                    && !message
+                        .chars()
+                        .any(|c| c.is_control() && c != '\n' && c != '\t')
+            }
+            Self::AddRemote {
+                remote, repository, ..
+            } => bounded_name(remote, 64, b"_-") && repository_name(repository),
+            Self::Push {
+                remote,
+                repository,
+                branch,
+                account,
+                head,
+                ..
+            } => {
+                bounded_name(remote, 64, b"_-")
+                    && repository_name(repository)
+                    && branch_name(branch)
+                    && bounded_name(account, 39, b"-")
+                    && object_id(head)
+            }
+        };
+        if valid { Ok(()) } else { Err(invalid()) }
+    }
+
+    fn confirmation(&self) -> Option<(&'static str, String)> {
+        match self {
+            Self::Init { branch } => {
+                Some(("初始化当前目录的 Git 仓库", format!("初始分支 {branch}")))
+            }
+            Self::Stage { paths, .. } => Some(("将列出的文件加入 Git 暂存区", paths.join("\n"))),
+            Self::Commit { paths, message, .. } => Some((
+                "提交列出的 Git 暂存文件",
+                format!("{message}\n\n{}", paths.join("\n")),
+            )),
+            Self::AddRemote {
+                remote, repository, ..
+            } => Some((
+                "添加 GitHub 远端",
+                format!("{remote} → github.com/{repository}"),
+            )),
+            Self::Push {
+                remote,
+                repository,
+                branch,
+                account,
+                head,
+                ..
+            } => Some((
+                "推送当前分支的 Git 提交",
+                format!(
+                    "{remote} → github.com/{repository}\n分支 {branch}\n提交 {head}\nGitHub 账户 {account}"
+                ),
+            )),
+            _ => None,
+        }
+    }
+}
+
+fn tool_error(code: &str) -> AppErrorDto {
+    let message = match code {
+        "git_missing" => "当前 WSL 发行版未找到 /usr/bin/git",
+        "not_repository" => "所选目录是普通目录，请先按用户意图初始化 Git",
+        "already_repository" => "所选目录已经初始化 Git",
+        "parent_repository" => "上级目录已有 Git 仓库，请选中其根目录",
+        "external_metadata" => "Git 元数据包含外部链接，请选择元数据位于本目录的完整工作树",
+        "unsupported_config" => "仓库包含该工具暂不支持的 Git 配置",
+        "invalid_path" => "暂存路径包含目录或符号链接，请选择文件的真实相对路径",
+        "state_changed" => "分支或暂存区已变化，请重新核对状态和差异",
+        "staged_overlap" => "目标已有暂存内容，请先审查现有暂存差异",
+        "other_staged_changes" => "列出的文件与现有暂存区不同，已停止提交",
+        "identity_required" => "当前 WSL 用户需要配置 Git 提交姓名和邮箱",
+        "signing_required" => "仓库或当前 WSL 用户要求签名提交，专用 Git 工具暂不支持签名",
+        "operation_in_progress" => "当前处于分离 HEAD 或 Git 历史操作中，请先核对仓库状态",
+        "remote_exists" => "同名远端已经存在",
+        "remote_changed" => "分支、提交或推送仓库与已确认目标不同",
+        "account_changed" => "当前 GitHub CLI 账户与已确认账户不同",
+        "gh_missing" => "当前 WSL 发行版未找到 /usr/bin/gh",
+        "gh_auth_unverified" => "无法验证当前 WSL GitHub CLI 账户，请检查登录和网络",
+        "gh_read_failed" => "GitHub CLI 未能读取指定对象，请核对当前账户的仓库访问权限及对象编号",
+        "timeout" | "push_unverified" => "Git 操作未取得结果，请先读取目标状态核对",
+        "push_rejected" => "GitHub 未更新目标分支，请核对远端分支、权限和分支规则",
+        "cancelled" => return AppErrorDto::new("ai.cancelled", "Git 操作已取消"),
+        "output_limit" | "unsupported_index" => "Git 仓库元数据超出本次检查的范围",
+        "path_unavailable" => "无法在 WSL 中定位所选目录",
+        _ => "Git 操作失败，请检查所选目录和 Git 状态",
+    };
+    AppErrorDto::new(format!("ai.project_git.{code}"), message)
+}
+
+async fn exchange(request: &Value, cancellation: &CancellationToken) -> AppResult<Value> {
+    let _permit = task_shell::acquire_slot()?;
+    #[cfg(windows)]
+    let mut command = {
+        let root = std::env::var_os("SystemRoot").ok_or_else(unavailable)?;
+        let mut command = Command::new(std::path::PathBuf::from(root).join("System32/wsl.exe"));
+        command.creation_flags(0x08000000);
+        command.args(["--cd", "/", "--exec", "/usr/bin/python3"]);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = Command::new("/usr/bin/python3");
+    let mut child = command
+        .args(["-I", "-c", "import sys; exec(sys.argv[1])", WORKER])
+        .env_remove("WSLENV")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| unavailable())?;
+    let mut input = child.stdin.take().ok_or_else(unavailable)?;
+    let mut output = child
+        .stdout
+        .take()
+        .ok_or_else(unavailable)?
+        .take(MAX_REPLY + 1);
+    let mut bytes = request.to_string().into_bytes();
+    bytes.push(b'\n');
+    let deadline = if request["action"] == "push" { 43 } else { 18 };
+    let received = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => Err(tool_error("cancelled")),
+        received = tokio::time::timeout(Duration::from_secs(deadline), async {
+            input.write_all(&bytes).await?;
+            let mut response = Vec::new();
+            output.read_to_end(&mut response).await?;
+            Ok::<_, std::io::Error>(response)
+        }) => received.map_err(|_| tool_error("timeout")).and_then(|result| result.map_err(|_| unavailable())),
+    };
+    // Closing the request pipe signals the WSL helper to kill its subprocess group.
+    drop(input);
+    drop(output);
+    match tokio::time::timeout(Duration::from_secs(3), child.wait()).await {
+        Ok(Ok(status)) if status.success() || received.is_err() => {}
+        Ok(_) => return Err(unavailable()),
+        Err(_) => {
+            child.kill().await.map_err(|_| unavailable())?;
+            return Err(tool_error("timeout"));
+        }
+    }
+    let received = received?;
+    if received.len() as u64 > MAX_REPLY {
+        return Err(tool_error("output_limit"));
+    }
+    let mut reply: Value = serde_json::from_slice(&received).map_err(|_| unavailable())?;
+    if let Some(code) = reply["error"].as_str() {
+        return Err(tool_error(code));
+    }
+    if !reply["result"].is_object() {
+        return Err(unavailable());
+    }
+    Ok(reply["result"].take())
+}
+
+pub(super) async fn dispatch(
+    scope: &Scope<'_>,
+    id: &str,
+    mut request: Value,
+    staging: bool,
+    on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
+) -> AppResult<Value> {
+    let action: Action = serde_json::from_value(request.clone()).map_err(|_| invalid())?;
+    action.validate()?;
+    let project = scope.project.ok_or_else(invalid)?;
+    let root = project.directory().to_str().ok_or_else(invalid)?;
+    let confirmation = action.confirmation();
+    if confirmation.is_some() && (staging || !project.writable_mount("project")) {
+        return Err(AppErrorDto::new(
+            "ai.agent_tool_not_allowed",
+            "请先完成候选变更验证并确认项目可写",
+        ));
+    }
+    scope.store.verify_owner(true).await?;
+    request["root"] = json!(root);
+    let Some((title, details)) = confirmation else {
+        return exchange(&request, scope.cancellation).await;
+    };
+    if let Some((output, failed)) = scope
+        .store
+        .begin_project_git_operation(id, &request)
+        .await?
+    {
+        if failed {
+            let (code, message): (String, String) =
+                serde_json::from_str(&output).map_err(|_| unavailable())?;
+            return Err(AppErrorDto::new(code, message));
+        }
+        return serde_json::from_str(&output).map_err(|_| unavailable());
+    }
+    let result = if confirm(
+        title,
+        format!("项目 {root}\n\n{details}"),
+        scope.cancellation,
+        on_event,
+    )
+    .await?
+    {
+        scope.store.verify_owner(true).await?;
+        exchange(&request, scope.cancellation).await
+    } else {
+        Err(AppErrorDto::new(
+            "ai.project_git_declined",
+            "本次 Git 操作未获确认",
+        ))
+    };
+    if !result.as_ref().is_err_and(|error| {
+        matches!(
+            error.code.as_str(),
+            "ai.project_git.timeout"
+                | "ai.project_git.push_unverified"
+                | "ai.cancelled"
+                | "ai.project_git_unavailable"
+        )
+    }) {
+        let (output, failed) = match &result {
+            Ok(value) => (value.to_string(), false),
+            Err(error) => (json!([error.code, error.message]).to_string(), true),
+        };
+        scope.store.finish_operation(id, &output, failed).await?;
+    }
+    result
+}
+
+pub(super) async fn confirm(
+    title: &str,
+    details: String,
+    cancellation: &CancellationToken,
+    on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
+) -> AppResult<bool> {
+    let question = Arc::new(QuestionSession::project_git(title, details)?);
+    on_event(AgentEvent::QuestionPanel(Some(question.clone())))?;
+    let approved = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => false,
+        approved = question.connection_approved() => approved,
+    };
+    on_event(AgentEvent::QuestionPanel(None))?;
+    if cancellation.is_cancelled() {
+        return Err(tool_error("cancelled"));
+    }
+    Ok(approved)
+}

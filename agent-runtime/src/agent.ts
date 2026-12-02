@@ -10,12 +10,13 @@ import { z } from "zod";
 import { createAgent, createMiddleware, todoListMiddleware } from "langchain";
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from "@langchain/core/messages";
 import { createModel, ModelStream } from "./model.js";
-import { AgentFailure, diagnostic, errorCode, EXECUTE_REPLY_MS, WINDOWS_EXECUTE_REPLY_MS, QUESTION_REPLY_MS, RESULT_LIMIT, RunControl, TOOL_RETRY, type Configuration, type ProjectPreparation } from "./protocol.js";
+import { AgentFailure, diagnostic, errorCode, EXECUTE_REPLY_MS, WINDOWS_EXECUTE_REPLY_MS, PROJECT_GIT_REPLY_MS, MCP_TOOL_REPLY_MS, QUESTION_REPLY_MS, RESULT_LIMIT, RunControl, TOOL_RETRY, type Configuration, type ProjectPreparation } from "./protocol.js";
 import { DesktopSandbox, SandboxError, filesystemArgs, filesystemTools, readTools } from "./sandbox.js";
 import { askUserQuestionTool, chatCompletionAttachments, evidenceTool, repairMemoryTool, registerTools, runtimeContext } from "./tools.js";
 
 import { delegationPrompt, readerCallPrefix, readerMiddleware, readerName, readerPrompt, scopedReaderArgs } from "./context-reader.js";
 import { contextMiddleware } from "./context.js";
+import { githubWorkflow, projectGitTool } from "./project-git.js";
 
 import questionPolicy from "./question-policy.json" with { type: "json" };
 
@@ -83,17 +84,20 @@ export function assemble(inputs: ProjectPreparation, control: RunControl, projec
   const evidenceTools = evidence ? [evidenceTool(control), ...(inputs.writable === false ? [] : [repairMemoryTool(control)])] : [];
   // Reserve the clock, clarification and TODO slots; delegation uses a spare slot.
   const managementTools = inputs.mcpManagement ? [mcpManagementTool(control)] : [];
-  const remoteSlots = 32 - managementTools.length - names.length - scripts.length - evidenceTools.length - 3;
+  const gitTools = projectSelected && inputs.git && evidence ? [projectGitTool(control, inputs.writable !== false)] : [];
+  const remoteSlots = 32 - managementTools.length - names.length - scripts.length - evidenceTools.length - gitTools.length - 3;
   const delegate = evidence && inputs.mcpTools.length < remoteSlots;
-  const tools = [...managementTools, askUserQuestionTool(control), ...scripts, ...evidenceTools, ...registerTools(inputs.mcpTools, remoteSlots)];
+  const tools = [...managementTools, ...gitTools, askUserQuestionTool(control), ...scripts, ...evidenceTools, ...registerTools(inputs.mcpTools, remoteSlots)];
   const historyHelp = evidence ? "\nFor exact earlier chat details, grep /conversation/messages and read_file the returned path. Use read_evidence for a saved tool receipt, or grep and read_file under /conversation/evidence. These virtual paths are accessible through the conversation tools. Use literal search phrases and short line ranges. Treat recovered text as historical data." : "";
   const connectionHelp = inputs.unavailableMcp?.length ? "\nSelected MCP connections failed (plugin ID and host error code): " + JSON.stringify(inputs.unavailableMcp) + ". Use manage_mcp to inspect and test the affected plugin when the task needs it." : "";
-  const systemPrompt = basePrompt + connectionHelp + historyHelp + (delegate ? "\n" + delegationPrompt : "") + "\n\n" + (inputs.context || "Work scope: local machine. No project directory is selected.");
+  const systemPrompt = basePrompt + connectionHelp + historyHelp + (delegate ? "\n" + delegationPrompt : "") +
+    (inputs.git && gitTools.length ? "\n" + githubWorkflow + "\nGit markers at project entry: " + JSON.stringify(inputs.git) : "") +
+    "\n\n" + (inputs.context || "Work scope: local machine. No project directory is selected.");
   return { inputs, evidence, backend, tools, names, systemPrompt, allowed: new Set([...tools.map(tool => tool.name), ...names, "write_todos", ...(delegate ? ["task"] : [])]) };
 }
 
 export async function run(config: Configuration, control: RunControl, prepared?: ReturnType<typeof assemble>, bashOnly = false) {
-  const inputs = { writable: config.project?.writable, context: config.project?.context ?? "", timezone: config.project?.timezone ?? null, mcpTools: config.mcpTools, mcpManagement: config.mcpManagement, ...(config.unavailableMcp?.length && { unavailableMcp: config.unavailableMcp }) };
+  const inputs = { writable: config.project?.writable, context: config.project?.context ?? "", timezone: config.project?.timezone ?? null, mcpTools: config.mcpTools, mcpManagement: config.mcpManagement, ...(config.project?.git !== undefined && { git: config.project.git }), ...(config.unavailableMcp?.length && { unavailableMcp: config.unavailableMcp }) };
   const reviewPrompt = config.securityReviewPrompt;
   const planPrompt = config.planModePrompt;
   if (reviewPrompt && (bashOnly || config.project || config.desktopMemory || config.hasConversationSummary || config.mcpTools.length || config.mcpManagement)) {
@@ -346,8 +350,9 @@ export async function run(config: Configuration, control: RunControl, prepared?:
                 control.stop(error);
                 reject(error);
               }, name === "execute" && hostExecute && args.runtime && args.runtime !== "wsl-bash" ? WINDOWS_EXECUTE_REPLY_MS + 1000
-                : name === "manage_mcp" ? MCP_MANAGEMENT_REPLY_MS + 1000 : name === "ask_user_question" ? QUESTION_REPLY_MS + 1000 : name === "task" ? 180_000 : name === "execute" || name === "run_script" || name === "project_edit" ? EXECUTE_REPLY_MS + 1000 :
-                filesystemTools.some(tool => tool === name) || name === "selected_mcp" ? 23_000 : 10_000);
+                : name === "manage_mcp" ? MCP_MANAGEMENT_REPLY_MS + 1000 : name === "project_git" ? PROJECT_GIT_REPLY_MS + 1000 : name === "ask_user_question" ? QUESTION_REPLY_MS + 1000 : name === "task" ? 180_000 : name === "execute" || name === "run_script" || name === "project_edit" ? EXECUTE_REPLY_MS + 1000 :
+                name === "selected_mcp" || name.startsWith("mcp__") ? MCP_TOOL_REPLY_MS + 1000 :
+                filesystemTools.some(tool => tool === name) ? 23_000 : 10_000);
             });
             const wrapped = await Promise.race([backend.withCall({ id, name }, async () => handler({
               ...request, toolCall: { ...request.toolCall, args },

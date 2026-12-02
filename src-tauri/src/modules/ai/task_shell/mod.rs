@@ -14,6 +14,12 @@ const DRIVE_HELPER: &str = include_str!("drive_files.py");
 const MAX_FRAME: u64 = 4 * 1024 * 1024;
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
+pub(super) fn acquire_slot() -> AppResult<tokio::sync::SemaphorePermit<'static>> {
+    SLOTS
+        .try_acquire()
+        .map_err(|_| AppErrorDto::new("ai.agent_busy", "任务 Shell 并发已满"))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Gate {
@@ -82,9 +88,7 @@ impl TaskShell {
         &mut self,
         frame: Value,
     ) -> AppResult<T> {
-        let _permit = SLOTS
-            .try_acquire()
-            .map_err(|_| AppErrorDto::new("ai.agent_busy", "任务 Shell 并发已满"))?;
+        let _permit = acquire_slot()?;
         // The worker enforces the command deadline. Leave time for WSL startup,
         // collection and receipt delivery before timing out the private pipe.
         let command_ms = frame["timeoutMs"]

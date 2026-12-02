@@ -670,6 +670,14 @@ impl AgentJournal {
         self.reserve_operation(id, name, args, false).await
     }
 
+    pub(crate) async fn begin_project_git_operation(
+        &self,
+        id: &str,
+        args: &Value,
+    ) -> AppResult<Option<(String, bool)>> {
+        self.reserve_operation(id, "project_git", args, true).await
+    }
+
     #[cfg(windows)]
     pub(crate) async fn begin_windows_operation(
         &self,

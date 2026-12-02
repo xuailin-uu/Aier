@@ -27,6 +27,24 @@ test("desktop MCP management works with an empty plugin selection", async t => {
   assert.equal(dispatched, 1);
 });
 
+test("the GitHub preset emits a dedicated setup request with no credential values", async t => {
+  const request = { action: "prepareGithub", readOnly: true };
+  const server = await provider((_request, step) => sse("chatCompletions", step === 1
+    ? { calls: [{ id: "github-setup", name: "manage_mcp", args: { request } }] }
+    : { text: "Prepared." }));
+  t.after(() => server.close());
+  const { frames } = await runSidecar(config(server.url, { mcpManagement: true }), {
+    frame(event, { write }) {
+      if (event.type !== "mcpRequest") return;
+      assert.equal(event.name, "manage_mcp");
+      assert.deepEqual(event.arguments, request);
+      write({ mcpResult: { id: event.id, output: '{"options":[]}', isError: false } });
+    },
+  });
+  assert.equal(frames.filter(frame => frame.type === "mcpRequest").length, 1);
+  assert.equal(frames.at(-1).type, "done");
+});
+
 test("a failed selected connection exposes its ID for offline inspection", async t => {
   const request = { action: "inspect", pluginId: "offline-plugin" };
   const server = await provider(({ body }, step) => {

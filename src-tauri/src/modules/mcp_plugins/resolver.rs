@@ -606,6 +606,28 @@ pub(crate) fn resolve_manual_install(
                     },
                 );
             }
+            // The official default GitHub toolsets exceed the desktop's 31-tool limit.
+            // Keep the hosted profile focused on repository context, issues, PRs and CI.
+            if transport == McpTransportKind::StreamableHttp
+                && matches!(
+                    url.as_str(),
+                    "https://api.githubcopilot.com/mcp/"
+                        | "https://api.githubcopilot.com/mcp/readonly"
+                )
+                && !headers.contains_key("x-mcp-tools")
+                && !headers.contains_key("x-mcp-toolsets")
+            {
+                headers.insert("x-mcp-tools".into(), StoredHeader {
+                    value: concat!(
+                        "get_me,get_file_contents,list_branches,list_commits,get_commit,",
+                        "issue_read,list_issues,issue_write,add_issue_comment,",
+                        "list_pull_requests,pull_request_read,create_pull_request,update_pull_request,",
+                        "merge_pull_request,pull_request_review_write,add_comment_to_pending_review,",
+                        "actions_list,actions_get,create_branch,create_or_update_file,push_files"
+                    ).into(),
+                    include_if: Vec::new(),
+                });
+            }
             deduplicate_fields(&mut fields)?;
             ResolvedInstallOption {
                 public: McpInstallOption {

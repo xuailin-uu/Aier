@@ -10,6 +10,7 @@ mod chat_questions;
 mod context_files;
 pub mod domain;
 pub mod message_links;
+mod project_git;
 mod project_startup;
 pub(super) mod projects;
 mod sandbox;

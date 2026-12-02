@@ -165,6 +165,35 @@ Deep Agents 的规划工具 `write_todos` 提交主图待办后，Rust 校验并
 
 Windows 开发和发行都使用同一套 Job 约束。每轮只有一个原生 Windows 进程，V8 old space 配置为 224 MiB，整个进程还受 Job 的 512 MiB committed memory 限额约束。Rust 在配置 Job 后写入首帧，子进程只继承系统根目录及代理、证书所需的环境变量。
 
+## 项目 Git 与 GitHub
+
+编程任务打开所选目录时，Rust 检查 .git、.gitignore、.gitattributes 和 .gitmodules。在改动项目之前，Agent 使用 project_git status 查看真实工作树的分支、HEAD、上游、暂存文件和 GitHub 远端。普通目录可以直接用于开发，也可以按用户要求初始化 Git。MCP 和 GitHub CLI 的连通性按需检测，在没有 GitHub 账户或远端的项目中仍可查看 Git 差异和提交历史。
+
+| 用户意图 | 使用能力 | 可核对的结果 |
+| --- | --- | --- |
+| 查看变更或回溯文件 | WSL Git 的 status、diff、log、show | 暂存与未暂存差异、按文件查询的历史、指定 SHA 对应的补丁 |
+| 初始化、暂存、提交或绑定远端 | WSL Git | 初始分支、获准的暂存路径、父提交与新 SHA、GitHub 远端名与仓库 |
+| 推送本地提交 | WSL Git 通过 HTTPS 访问 GitHub，使用同一 WSL 发行版的 gh 凭据助手 | 确认的账户、远端仓库、分支和 SHA，推送结束后读取远端分支核对 |
+| 读取 Issue、PR、审查与 CI | 优先使用已连接的官方 GitHub MCP。能力缺失或临时不可用时，可以调用受限的 gh 读取 | 仓库、编号、工具来源与 PR HEAD 或检查结果 |
+| 创建、发布审查或合并 PR | 官方 GitHub MCP，使用实时 Schema | 创建前检查已有 PR 和模板，明确 head、base 和 draft。合并时提交预期 HEAD SHA 与合并方式 |
+| 直接编辑 GitHub 文件 | 官方 GitHub MCP | 指定仓库、分支、当前文件版本和完整内容。结果是 GitHub 分支上的远端提交 |
+
+### 连接与授权
+
+1. 在绑定项目的 Agent 会话中请求检查 GitHub 连接。project_git connection 检查默认 WSL 发行版中的 Git 和 gh，通过 GitHub API 验证当前 CLI 登录。WSL 的 Git 推送凭据、MCP 的访问令牌和仓库权限独立核对。
+2. 设置中的 GitHub 已启用时可直接选择。也可以请求 Agent 准备官方 GitHub MCP。它按用户指定的权限模式准备只读或读写配置，使用官方 Streamable HTTP。读取和写入配置的服务标识不同，各自使用 GitHub 官方访问端点。
+3. 在设置 → AI → 插件中继续安装，在加密凭据字段填入仅覆盖所需仓库和权限的 PAT。请求头由宿主生成 Bearer 前缀。连接测试、启用、选择服务和实际身份查询完成后，再读取项目。令牌仅由 Rust 插件运行时持有。
+4. 默认配额是每轮最多 31 个已选 MCP 工具。GitHub 的专用配置请求限定工具清单，涵盖身份、仓库、Issue、PR、CI 和直接编辑。网络或权限故障通过既有 MCP 状态和错误码反馈。远程 OAuth 需要 GitHub App 或 OAuth App 的客户端配置。官方本地 stdio 和 Docker 是另一种部署路径，本次默认路径使用 GitHub 托管端点。[GitHub MCP 安装](https://github.com/github/github-mcp-server#remote-github-mcp-server) · [远端工具选择和只读端点](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md) · [GitHub CLI 安装](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) · [GitHub CLI 登录](https://cli.github.com/manual/gh_auth_login)
+
+GitHub MCP 的远端写入先由宿主展示实际仓库和参数。合并工具必须支持并接收预期 HEAD SHA。远端文件写入必须指定分支。所选服务和临时连接都使用宿主连接及操作日志。官方 push_files 接收完整文件内容并创建远端提交。本地工作区的提交由 Git 推送。写入未取得回执时，先检查分支、PR 或文件状态。只读策略、鉴权、权限或分支规则拒绝时，应按原状态处理。[远端内容修改](https://github.com/github/github-mcp-server/blob/main/pkg/skills/catalog/skills/repository-content-changes/SKILL.md) · [PR 创建与合并](https://github.com/github/github-mcp-server/blob/main/pkg/skills/catalog/skills/pull-request-authoring/SKILL.md) · [PR 审查](https://github.com/github/github-mcp-server/blob/main/pkg/skills/catalog/skills/pull-request-code-review/SKILL.md)
+
+### 实现依据与验收
+
+- 框架技术参考第 4、8、11、14 节将工具声明、目录授权与进程控制分开。工程继续使用锁定的 Deep Agents 1.17.0 和 LangChain 1.6.4 工具注册。Git 的真实路径、参数、超时、取消和确认由 Rust 控制。Git worker 与任务 Shell 共享两个命令槽，以固定路径调度 Git 和 gh，将进程组回收绑定到本次调用。[框架技术参考](./ts-agent/typescript版本DeepAgent与Langchain框架开发技术参考文档.md)
+- 生产实践第 1–4 节将账户凭据和已派发操作的回执交给宿主。桌面应用复用已安装的 MCP 授权服务、加密凭据和 AgentJournal。Git 暂存操作校验调用前的 HEAD 与索引。提交基于经确认的索引副本，使用原 HEAD 原子更新分支引用，避免把并发加入的文件带进同一提交。[生产实践](./ts-agent/typescript版本DeepAgent框架开发常见生产实践.md)
+- 异常处理第 2、8–10 节用区分结果不明和权限拒绝的方式处理重连。MCP 优先，gh 仅提供指定仓库的只读查询兜底。读回使用同一仓库和已核对的账户。已派发的推送和 MCP 写入在回执未知时保持待核对状态。[异常处理](./ts-agent/智能体异常处理.md)
+- WSL 夹具覆盖普通目录、初始化、提交和历史回溯、旧暂存保护、远端标识、凭据文件差异过滤及越界 Git 元数据。原生 Windows 选择现有本机目录后通过默认 WSL 发行版访问。链接工作树和含外部 Git 配置的仓库需另行验证，专用工具会报告当前支持范围。首次 CLI 软件包安装、CLI 登录和 GitHub 组织授权仍由各自客户端提供。
+
 ## OpenAI Responses 的系统提示与任务耗时
 
 桌面 Agent 在每次 Responses 模型调用中把 Agent 规则和本轮项目说明写入顶层 `instructions`。模型配置已有的字符串 `instructions` 保留在前。运行时只发送一份应用生成的提示，用户问题、历史消息、附件、工具调用和工具结果按原角色进入 `input`。Chat Completions 和 Anthropic Messages 沿用各自的系统提示传法。

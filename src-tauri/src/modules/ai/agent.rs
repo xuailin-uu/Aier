@@ -1099,6 +1099,10 @@ where
                             || name == "manage_mcp" && mcp_manager.is_some()
                             || name == "current_datetime"
                             || name == "read_evidence"
+                            || name == "project_git"
+                                && project.is_some()
+                                && !plan_mode
+                                && !security_review
                             || name == "write_todos"
                             || super::sandbox::native(name)
                             || security_review && review_tool(name)
@@ -1217,6 +1221,26 @@ where
                         continue;
                     }
                     let result = async {
+                        if name == "project_git" {
+                            if security_review || plan_mode {
+                                return Err(AppErrorDto::new(
+                                    "ai.agent_tool_not_allowed",
+                                    "当前模式无法运行项目 Git",
+                                ));
+                            }
+                            managing.store(true, std::sync::atomic::Ordering::Release);
+                            let result = super::project_git::dispatch(
+                                &scope,
+                                &call_id,
+                                arguments,
+                                sandbox.is_staging(),
+                                &mut on_event,
+                            )
+                            .await;
+                            managing.store(false, std::sync::atomic::Ordering::Release);
+                            idle = tokio::time::Instant::now() + idle_window;
+                            return result;
+                        }
                         #[cfg(windows)]
                         if name == "execute" && arguments["operation"] == "runWindows" {
                             if sandbox.is_staging() {
@@ -1355,6 +1379,21 @@ where
                                     }
                                     manager.approve_connection(plugin_id);
                                 }
+                                if let Some((title, details)) =
+                                    manager.github_write(&arguments).await?
+                                    && !super::project_git::confirm(
+                                        title,
+                                        details,
+                                        cancellation,
+                                        &mut on_event,
+                                    )
+                                    .await?
+                                {
+                                    return Err(AppErrorDto::new(
+                                        "ai.project_git_declined",
+                                        "本次 GitHub 写入未获确认",
+                                    ));
+                                }
                                 manager.call(arguments, cancellation).await
                             }
                             .await;
@@ -1368,7 +1407,34 @@ where
                             let session = mcp_session.ok_or_else(|| {
                                 AppErrorDto::new("ai.agent_tool_not_allowed", "本轮未选择 MCP 服务")
                             })?;
-                            session.call(&name, arguments).await
+                            let confirmation = session.github_write(&name, &arguments).await;
+                            if matches!(confirmation, Ok(Some(_))) {
+                                managing.store(true, std::sync::atomic::Ordering::Release);
+                            }
+                            let reply = async {
+                                if let Some((title, details)) = confirmation?
+                                    && !super::project_git::confirm(
+                                        title,
+                                        details,
+                                        cancellation,
+                                        &mut on_event,
+                                    )
+                                    .await?
+                                {
+                                    return Err(AppErrorDto::new(
+                                        "ai.project_git_declined",
+                                        "本次 GitHub 写入未获确认",
+                                    ));
+                                }
+                                session.call(&name, arguments).await
+                            }
+                            .await;
+                            managing.store(false, std::sync::atomic::Ordering::Release);
+                            idle = tokio::time::Instant::now() + idle_window;
+                            if cancellation.is_cancelled() {
+                                return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
+                            }
+                            reply
                         };
                         tracing::info!(target: "ai_agent::diagnostics", tool = ?name,
                         call_index = mcp_request_ids.len(), elapsed_ms = call_started.elapsed().as_millis() as u64,

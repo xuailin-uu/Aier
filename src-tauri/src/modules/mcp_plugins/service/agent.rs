@@ -74,6 +74,73 @@ impl AgentMcpSession {
         &self.tools
     }
 
+    pub(crate) async fn github_write(
+        &self,
+        name: &str,
+        arguments: &Value,
+    ) -> AppResult<Option<(&'static str, String)>> {
+        let Some((index, original)) = self.routes.get(name) else {
+            return Ok(None);
+        };
+        let title = match original.as_str() {
+            "create_pull_request" => "在 GitHub 创建 PR",
+            "merge_pull_request" => "合并 GitHub PR",
+            "update_pull_request" => "修改 GitHub PR",
+            "pull_request_review_write" | "add_comment_to_pending_review" => "写入 GitHub PR 审查",
+            "issue_write" | "add_issue_comment" => "写入 GitHub Issue",
+            "create_branch" => "创建 GitHub 远端分支",
+            "create_or_update_file" | "push_files" | "delete_file" => {
+                "直接提交 GitHub 远端文件变更"
+            }
+            _ => return Ok(None),
+        };
+        let record = self.repository.get(&self.clients[*index].id).await?;
+        let official = record.canonical_name == "io.github.github/github-mcp-server"
+            || matches!(&record.install_spec.launch, StoredLaunchSpec::Remote { url, .. }
+                if reqwest::Url::parse(url).is_ok_and(|url| url.host_str() == Some("api.githubcopilot.com")));
+        if !official {
+            return Ok(None);
+        }
+        let text_present = |field: &str| {
+            arguments[field]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty())
+        };
+        if !text_present("owner") || !text_present("repo") {
+            return Err(invalid_request("GitHub 写入需要明确的仓库"));
+        }
+        if original == "create_pull_request"
+            && (!text_present("head") || !text_present("base") || !arguments["draft"].is_boolean())
+        {
+            return Err(invalid_request(
+                "创建 PR 需要明确的 head、base 和 draft 状态",
+            ));
+        }
+        if original == "merge_pull_request"
+            && (!arguments["expectedHeadSha"]
+                .as_str()
+                .is_some_and(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+                || !matches!(
+                    arguments["merge_method"].as_str(),
+                    Some("merge" | "squash" | "rebase")
+                ))
+        {
+            return Err(invalid_request(
+                "合并 PR 需要指定合并方式与已核对的 expectedHeadSha",
+            ));
+        }
+        if matches!(
+            original.as_str(),
+            "create_or_update_file" | "push_files" | "delete_file"
+        ) && !text_present("branch")
+        {
+            return Err(invalid_request("远端文件提交需要明确的分支"));
+        }
+        let details = serde_json::to_string_pretty(arguments)
+            .map_err(|_| invalid_request("无法展示 GitHub 写入参数"))?;
+        Ok(Some((title, details)))
+    }
+
     pub(crate) async fn call(&self, name: &str, arguments: Value) -> AppResult<McpToolReply> {
         let (index, original_name) = self.routes.get(name).ok_or_else(|| {
             AppErrorDto::new("mcp_plugin.tool_not_allowed", "未选择该 MCP 工具所属的服务")

@@ -55,7 +55,7 @@ export function AgentQuestionPanel({ batch, onAnswer }: Props) {
   return (
     <section className="ai-chat-questions" aria-labelledby={heading}>
       <header>
-        <CircleHelp aria-hidden="true" size={16} /><span>{details ? "Windows 操作确认" : "问题"}</span>
+        <CircleHelp aria-hidden="true" size={16} /><span>{details ? "操作确认" : "问题"}</span>
         <span className="ai-chat-questions__timeout" title={details ? "到时跳过本次操作" : "到时将为未回答的问题采用推荐项"}>
           {seconds} 秒后{details ? "跳过" : "采用推荐项"}
         </span>
@@ -75,7 +75,7 @@ export function AgentQuestionPanel({ batch, onAnswer }: Props) {
           <p>{question.options[0]?.description}</p>
           <Collapsible.Root className="ai-chat-agent-tool">
             <Collapsible.Trigger className="ai-chat-agent-tool__trigger">
-              查看命令详情<ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
+              查看操作详情<ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
             </Collapsible.Trigger>
             <Collapsible.Content className="ai-chat-agent-tool__payload"><pre>{details}</pre></Collapsible.Content>
           </Collapsible.Root>

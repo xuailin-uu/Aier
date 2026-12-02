@@ -584,6 +584,7 @@ impl NewProject {
 
 pub(crate) struct ProjectRun {
     pub(super) assembly: Arc<ProjectAssembly>,
+    pub(super) git_layout: serde_json::Value,
     // Drop the scratch handle before TempDir cleans up, while root is still held.
     additional: Option<(Directory, bool)>,
     scratch: Directory,
@@ -624,7 +625,20 @@ impl ProjectRun {
             .tempdir_in(scratch_parent)
             .map_err(|_| invalid_directory())?;
         let scratch = Directory::open(temp.path())?;
+        let git_marker = fs::symlink_metadata(root.base().join(".git")).ok();
+        let kind = match git_marker {
+            Some(marker) if marker.is_dir() => "worktree",
+            Some(_) => "linkedOrUnsupported",
+            None => "directory",
+        };
+        let git_files = [".gitignore", ".gitattributes", ".gitmodules"]
+            .into_iter()
+            .filter(|name| {
+                fs::symlink_metadata(root.base().join(name)).is_ok_and(|meta| meta.is_file())
+            })
+            .collect::<Vec<_>>();
         Ok(Self {
+            git_layout: serde_json::json!({"kind": kind, "files": git_files}),
             root,
             additional: None,
             scratch,
@@ -1201,7 +1215,7 @@ fn review_path_error() -> AppErrorDto {
     )
 }
 
-fn check_review_path(path: &str) -> AppResult<()> {
+pub(super) fn check_review_path(path: &str) -> AppResult<()> {
     super::task_shell::validate_path(path).map_err(|_| review_path_error())?;
     for part in path.split('/') {
         let part = part.to_ascii_lowercase();

@@ -32,6 +32,9 @@ enum ManagementRequest {
     Prepare {
         target: McpInstallTarget,
     },
+    PrepareGithub {
+        read_only: bool,
+    },
     Install {
         plan_id: String,
         option_id: String,
@@ -148,6 +151,27 @@ fn inspection(detail: &McpPluginDetail) -> Value {
         "errorMessage": detail.last_error_message})
 }
 
+fn github_target(read_only: bool) -> McpInstallTarget {
+    let (display_name, url) = if read_only {
+        (
+            "GitHub（只读）",
+            "https://api.githubcopilot.com/mcp/readonly",
+        )
+    } else {
+        ("GitHub", "https://api.githubcopilot.com/mcp/")
+    };
+    McpInstallTarget::Direct {
+        direct: ManualMcpInstallRequest {
+            display_name: display_name.into(),
+            config: ManualMcpInstallConfig::Remote {
+                url: url.into(),
+                transport: McpTransportKind::StreamableHttp,
+                header_names: vec!["Authorization".into()],
+            },
+        },
+    }
+}
+
 pub(super) fn validate_plain_fields(
     fields: &[McpConfigField],
     values: &BTreeMap<String, String>,
@@ -170,6 +194,23 @@ pub(super) fn validate_plain_fields(
 }
 
 impl AgentMcpManager {
+    async fn prepare(&self, owner_id: String, target: McpInstallTarget) -> AppResult<Value> {
+        let plan = self
+            .service
+            .prepare_target(
+                PrepareMcpPluginInstallRequest { owner_id, target },
+                Some(self.task.clone()),
+            )
+            .await?;
+        Ok(
+            json!({"planId": plan.plan_id, "name": plan.name, "source": plan.source, "expiresAt": plan.expires_at,
+            "existingPluginId": plan.existing_plugin_id, "options": plan.options.iter().map(|o| json!({
+                "optionId": o.id, "kind": o.install_kind, "transport": o.transport, "label": o.label, "oauthSupported": o.oauth_supported, "version": o.version, "recommended": o.recommended,
+                "fields": fields(&o.fields)
+            })).collect::<Vec<_>>()}),
+        )
+    }
+
     pub(crate) async fn connection_consent(
         &self,
         request: &Value,
@@ -234,6 +275,21 @@ impl AgentMcpManager {
             .as_ref()
             .or(self.connection.as_deref())
             .ok_or_else(|| invalid_request("请先连接 MCP 服务"))
+    }
+
+    pub(crate) async fn github_write(
+        &self,
+        arguments: &Value,
+    ) -> AppResult<Option<(&'static str, String)>> {
+        if arguments["action"] != "call" {
+            return Ok(None);
+        }
+        let name = arguments["tool"]
+            .as_str()
+            .ok_or_else(|| invalid_request("缺少 MCP 工具标识"))?;
+        self.session()?
+            .github_write(name, &arguments["arguments"])
+            .await
     }
 
     async fn dispatch(
@@ -326,18 +382,9 @@ impl AgentMcpManager {
                 result["connection"] = connection;
                 result
             }
-            ManagementRequest::Prepare { target } => {
-                let plan = service
-                    .prepare_target(
-                        PrepareMcpPluginInstallRequest { owner_id, target },
-                        Some(self.task.clone()),
-                    )
-                    .await?;
-                json!({"planId": plan.plan_id, "name": plan.name, "source": plan.source, "expiresAt": plan.expires_at,
-                    "existingPluginId": plan.existing_plugin_id, "options": plan.options.iter().map(|o| json!({
-                        "optionId": o.id, "kind": o.install_kind, "transport": o.transport, "label": o.label, "oauthSupported": o.oauth_supported, "version": o.version, "recommended": o.recommended,
-                        "fields": fields(&o.fields)
-                    })).collect::<Vec<_>>()})
+            ManagementRequest::Prepare { target } => self.prepare(owner_id, target).await?,
+            ManagementRequest::PrepareGithub { read_only } => {
+                self.prepare(owner_id, github_target(read_only)).await?
             }
             ManagementRequest::Install {
                 plan_id,
@@ -467,6 +514,38 @@ impl AgentMcpManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_profiles_bind_the_official_origin_and_keep_pat_in_secret_fields() {
+        let writable = github_target(false);
+        let readonly = github_target(true);
+        assert_ne!(
+            writable.storage_identifier().unwrap(),
+            readonly.storage_identifier().unwrap()
+        );
+        for (target, suffix) in [(writable, "/mcp/"), (readonly, "/mcp/readonly")] {
+            let id = target.storage_identifier().unwrap();
+            let McpInstallTarget::Direct { direct } = target else {
+                panic!("expected direct remote")
+            };
+            let plan = super::super::super::resolver::resolve_manual_install(&id, direct).unwrap();
+            let profile = plan.options.values().next().unwrap();
+            assert!(profile.public.fields.iter().all(|field| field.secret));
+            let super::super::super::resolver::ResolvedLaunch::Remote { url, headers } =
+                &profile.launch
+            else {
+                panic!("expected remote profile")
+            };
+            assert_eq!(url, &format!("https://api.githubcopilot.com{suffix}"));
+            assert_eq!(headers["authorization"].value, "Bearer {header.0}");
+            let tools = headers["x-mcp-tools"]
+                .value
+                .split(',')
+                .collect::<HashSet<_>>();
+            assert!(tools.len() <= 31);
+            assert!(tools.contains("merge_pull_request"));
+        }
+    }
 
     #[test]
     fn manual_and_agent_targets_share_public_request_contract() {

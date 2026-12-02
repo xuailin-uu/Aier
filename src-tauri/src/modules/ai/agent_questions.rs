@@ -117,6 +117,29 @@ impl QuestionSession {
 
     #[cfg(windows)]
     pub(crate) fn windows_command(description: String, details: String) -> AppResult<Self> {
+        Self::operation(
+            description,
+            details,
+            "以当前 Windows 用户权限执行。同一任务重复请求相同操作时沿用本次结果。",
+            "跳过本次 Windows 命令。",
+        )
+    }
+
+    pub(crate) fn project_git(description: &str, details: String) -> AppResult<Self> {
+        Self::operation(
+            format!("允许{description}吗？"),
+            details,
+            "仅授权此次列出的 Git 操作。",
+            "跳过本次 Git 操作。",
+        )
+    }
+
+    fn operation(
+        description: String,
+        details: String,
+        allow: &str,
+        decline: &str,
+    ) -> AppResult<Self> {
         let mut session = Self::new(
             uuid::Uuid::new_v4().to_string(),
             vec![AgentQuestion {
@@ -124,13 +147,11 @@ impl QuestionSession {
                 options: vec![
                     AgentQuestionOption {
                         label: "允许这项操作".into(),
-                        description:
-                            "以当前 Windows 用户权限执行。同一任务重复请求相同操作时沿用本次结果。"
-                                .into(),
+                        description: allow.into(),
                     },
                     AgentQuestionOption {
                         label: "拒绝".into(),
-                        description: "跳过本次 Windows 命令。".into(),
+                        description: decline.into(),
                     },
                 ],
                 recommended_index: 1,

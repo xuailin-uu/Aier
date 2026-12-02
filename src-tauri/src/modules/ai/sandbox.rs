@@ -442,7 +442,6 @@ fn receipt(files: &Files) -> AppResult<Value> {
 }
 
 impl Sandbox {
-    #[cfg(windows)]
     pub(super) fn is_staging(&self) -> bool {
         self.staging
     }

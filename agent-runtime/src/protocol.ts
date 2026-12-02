@@ -6,10 +6,13 @@ export const RESULT_LIMIT = 10 * 1024 * 1024;
 // Rust owns the 60 s decision deadline. Allow time on either side for the private pipe.
 export const QUESTION_REPLY_MS = 70_000;
 export const MCP_MANAGEMENT_REPLY_MS = 660_000;
+// GitHub writes through selected MCP tools can wait for a host confirmation.
+export const MCP_TOOL_REPLY_MS = 75_000;
 // Includes the project shell's 60 s command, WSL collection and NTFS readback.
 export const EXECUTE_REPLY_MS = 95_000;
 // The native shell can spend 60 seconds awaiting a desktop decision before execution.
 export const WINDOWS_EXECUTE_REPLY_MS = EXECUTE_REPLY_MS + 60_000;
+export const PROJECT_GIT_REPLY_MS = 114_000;
 export const TOOL_RETRY = "Tool result exceeds the available size budget. Narrow the query, request fewer fields or use pagination, then retry. Do not repeat the same arguments. Do not replay operations with side effects; explain the limitation if a safe retry is unavailable.";
 
 const contentBlock = z.discriminatedUnion("type", [
@@ -22,7 +25,10 @@ const mcpTools = z.array(z.strictObject({
     inputSchema: z.record(z.string(), z.unknown()),
   })).max(31).default([]);
 const projectContext = z.strictObject({ context: z.string().max(17000), timezone: z.string().max(64).nullable(),
-  writable: z.boolean().optional() });
+  writable: z.boolean().optional(), git: z.strictObject({
+    kind: z.enum(["worktree", "linkedOrUnsupported", "directory"]),
+    files: z.array(z.enum([".gitignore", ".gitattributes", ".gitmodules"])).max(3),
+  }).nullish() });
 const unavailableMcp = z.array(z.tuple([z.string().max(128), z.string().max(128)])).max(31).optional();
 export const projectPreparation = projectContext.extend({ mcpTools, unavailableMcp, mcpManagement: z.boolean().optional() });
 export type ProjectPreparation = z.infer<typeof projectPreparation>;
@@ -250,7 +256,8 @@ export class RunControl {
     const cancel = () => reject(signal.reason);
     signal.addEventListener("abort", cancel, { once: true });
     const replyMs = type === "sandboxRequest" && name === "execute" && args.operation === "runWindows" ? WINDOWS_EXECUTE_REPLY_MS
-      : type === "questionRequest" ? QUESTION_REPLY_MS : name === "manage_mcp" ? MCP_MANAGEMENT_REPLY_MS : type === "mcpRequest" ? 9500 : name === "execute" || name === "run_script" || name === "project_edit" ? EXECUTE_REPLY_MS : 22000;
+      : type === "questionRequest" ? QUESTION_REPLY_MS : name === "manage_mcp" ? MCP_MANAGEMENT_REPLY_MS : type === "mcpRequest" ? MCP_TOOL_REPLY_MS
+      : name === "project_git" ? PROJECT_GIT_REPLY_MS : name === "execute" || name === "run_script" || name === "project_edit" ? EXECUTE_REPLY_MS : 22000;
     const timer = setTimeout(() => reject(new AgentFailure("ai.agent_timeout")), replyMs);
     try {
       const [, result] = await Promise.all([this.emit(type === "questionRequest" ? { type, id, callId, questions: args.questions } : { type, id, callId, name, arguments: args }), promise]);

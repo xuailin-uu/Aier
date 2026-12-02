@@ -36,7 +36,7 @@ it("Windows 确认默认显示影响和两个直接操作，原始命令折叠",
     answers: [null],
     commandDetails: "Restart-Service -Name Spooler",
   });
-  for (const label of ["Windows 操作确认", "该服务会短暂中断", "查看命令详情", "允许这项操作", "拒绝"]) {
+  for (const label of ["操作确认", "该服务会短暂中断", "查看操作详情", "允许这项操作", "拒绝"]) {
     expect(html).toContain(label);
   }
   expect(html).toContain('aria-expanded="false"');

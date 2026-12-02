@@ -1021,6 +1021,7 @@ impl AiInvocationService {
                 "context": run.assembly.prompt,
                 "timezone": run.assembly.timezone,
                 "tempDirectory": run.temp_directory(), "writable": !plan_mode && run.writable(),
+                "git": (!plan_mode).then_some(&run.git_layout),
             })
         });
         let mut configuration = json!({
