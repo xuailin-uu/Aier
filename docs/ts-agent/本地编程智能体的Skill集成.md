@@ -79,4 +79,4 @@ toolbox:
 
 真实模型验收入口为 `skill_live_tests.rs` 中的 `live_skill_acceptance`。运行时测试覆盖首次读取的隐式激活、修订复用及上下文子代理连续读取 20 份证据。Windows 宿主测试使用聊天服务、SQLite、捆绑的 Node 和 Vercel CLI；可见聊天窗口的按钮未单独操作。
 
-回归命令为 `pnpm --filter @tools-desktop/agent-runtime test`（155 项通过，2 项按条件跳过），以及 Cargo 的 `skills::registry`（WSL 4 项通过）、`skill_host_`（2 项宿主联调通过）。Windows 注册表与链接验证 5 项通过，桌面二进制通过 `cargo check --locked --manifest-path src-tauri/Cargo.toml --bin tools-desktop`。
+回归命令为 `pnpm --filter @tools-desktop/agent-runtime test`（155 项通过，2 项按条件跳过），以及 Cargo 的 `skills::registry`（WSL 4 项通过）、`skill_host_`（2 项宿主联调通过）。Windows 注册表与链接验证 5 项通过，桌面二进制通过 `cargo check --locked --manifest-path src-tauri/Cargo.toml --bin tools-desktop`。Windows 测试构建同时修正了 `RuntimeLaunch.image_chat` 与 `ActiveChatTask` 的 crate 内可见性，以便同一 crate 的 MCP 测试装配宿主。

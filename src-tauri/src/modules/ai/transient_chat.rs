@@ -326,6 +326,7 @@ impl AiTransientChatService {
         match outcome {
             Ok((result, trimmed_turns)) => {
                 let usage = AiChatUsage {
+                    breakdown: result.usage.breakdown,
                     input_tokens: result.usage.input_tokens,
                     output_tokens: result.usage.output_tokens,
                     context_limit: Some(result.model.config.effective_chat_context_window()),
@@ -399,6 +400,9 @@ impl AiTransientChatService {
             model_config_id.as_deref(),
             &mut messages,
             ChatHistoryStreamOptions {
+                publish_usage: &|usage| {
+                    send_active(&active, AiTransientChatStreamPayload::Usage { usage })
+                },
                 extra_body_selections: &extra_body_selections,
                 allow_trimming: true,
                 question_task: None,
@@ -501,7 +505,7 @@ impl AiTransientChatService {
                                     "文本附件不是有效 UTF-8",
                                 )
                             })?;
-                            parts.push(AiChatRequestPart::Text(format!(
+                            parts.push(AiChatRequestPart::FileText(format!(
                                 "--- 附件：{file_name} ---\n{text}\n--- 附件结束 ---"
                             )));
                         }

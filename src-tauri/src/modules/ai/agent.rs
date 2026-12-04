@@ -107,12 +107,22 @@ pub struct AgentDiffText {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentMcpToolName {
+    pub service_name: String,
+    pub tool_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentToolCall {
     pub id: String,
     pub name: String,
     pub arguments: String,
     pub status: AgentToolStatus,
     pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub mcp_tool: Option<AgentMcpToolName>,
     /// Host-side task call that owns this child tool, when applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
@@ -139,6 +149,7 @@ impl AgentToolCall {
             arguments: "{}".into(),
             status,
             output: None,
+            mcp_tool: None,
             parent_call_id: None,
             change_summary: None,
             output_ref: None,
@@ -222,6 +233,10 @@ pub enum AgentAction {
     Pause,
     Resume,
     Terminate,
+    Steer {
+        id: String,
+        content: String,
+    },
     AnswerQuestion {
         id: String,
         index: usize,
@@ -257,6 +272,9 @@ pub(crate) enum AgentEvent {
     },
     ContextCompressed {
         messages: u32,
+    },
+    ContextUsage {
+        context: LastRequestContext,
     },
     TodoSnapshot {
         todos: serde_json::Value,
@@ -304,10 +322,16 @@ pub(crate) enum AgentEvent {
         text: String,
     },
     Activity,
+    GeneratedImage {
+        id: String,
+        data: String,
+    },
     ProviderActivity {
         id: String,
         name: String,
         status: AgentToolStatus,
+        #[serde(default)]
+        search: super::chat_activity::SearchDetails,
     },
     Reconnecting {
         attempt: u8,
@@ -326,6 +350,13 @@ pub(crate) enum AgentEvent {
     Error {
         code: String,
     },
+}
+
+#[derive(Clone, Copy, Deserialize)]
+pub(crate) struct LastRequestContext {
+    pub(super) breakdown: super::chat::ContextTokenBreakdown,
+    pub(super) input: Option<u32>,
+    pub(super) output: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -588,6 +619,11 @@ impl RuntimeWorker {
 }
 
 pub(crate) struct RuntimeLaunch<'a> {
+    pub(crate) image_chat: Option<(
+        &'a super::chat::AiChatService,
+        &'a super::chat::ActiveChatTask,
+        &'a super::domain::AiModel,
+    )>,
     #[cfg(windows)]
     pub user_message: &'a str,
     pub skills: Option<super::skills::Launch<'a>>,
@@ -619,6 +655,24 @@ enum ReviewFileRequest {
 
 fn review_tool(name: &str) -> bool {
     matches!(name, "list_project_files" | "read_project_file")
+}
+
+fn mcp_tool_name(
+    call: &AgentToolCall,
+    session: &crate::modules::mcp_plugins::AgentMcpSession,
+) -> Option<AgentMcpToolName> {
+    let arguments;
+    let target = if call.name == "selected_mcp" {
+        arguments = serde_json::from_str::<serde_json::Value>(&call.arguments).ok()?;
+        arguments.get("request")?.get("target")?.as_str()?
+    } else {
+        &call.name
+    };
+    let (service_name, tool_name) = session.tool_names(target)?;
+    Some(AgentMcpToolName {
+        service_name: service_name.into(),
+        tool_name: tool_name.into(),
+    })
 }
 
 fn parallel_read(name: &str) -> bool {
@@ -838,6 +892,7 @@ where
     E: FnMut(AgentEvent) -> AppResult<()> + Send,
 {
     let RuntimeLaunch {
+        image_chat,
         #[cfg(windows)]
         user_message,
         journal,
@@ -890,6 +945,7 @@ where
             .await?;
     }
     let mut provider_calls = super::chat_activity::ProviderCalls::default();
+    let mut last_context = None;
     let mut reported_memory =
         calls.is_some_and(|calls| calls.lock().iter().any(|call| call.name == "read_memory"));
     let mut repair_probes = super::agent_repair::Probes::default();
@@ -1014,8 +1070,44 @@ where
                 }
             }
             match event {
-                AgentEvent::ProviderActivity { id, name, status } => {
-                    if let Some(call) = provider_calls.record(&id, &name, status) {
+                AgentEvent::GeneratedImage { id, data } => {
+                    let (chat, active, model) = image_chat.ok_or_else(|| {
+                        AppErrorDto::new("ai.agent_tool_not_allowed", "本轮未启用生图工具")
+                    })?;
+                    if id.is_empty() || id.len() > 128 {
+                        return Err(AppErrorDto::new(
+                            "ai.agent_protocol_error",
+                            "生图结果标识无效",
+                        ));
+                    }
+                    chat.store_generated_image(
+                        active,
+                        super::service::AiImageGenerationResult {
+                            model: model.clone(),
+                            data_base64: data,
+                        },
+                        false,
+                        Some(&id),
+                    )
+                    .await?;
+                }
+                AgentEvent::ProviderActivity {
+                    id,
+                    name,
+                    status,
+                    search,
+                } => {
+                    if name == "image_generation"
+                        && image_chat.is_some()
+                        && status == AgentToolStatus::Running
+                    {
+                        idle_window = Duration::from_secs(300);
+                    }
+                    if name == "image_generation" && status != AgentToolStatus::Running {
+                        idle_window = Duration::from_secs(90);
+                    }
+                    idle = tokio::time::Instant::now() + idle_window;
+                    if let Some(call) = provider_calls.record(&id, &name, status, search) {
                         on_event(AgentEvent::Tool { call, step: None })?;
                     }
                 }
@@ -1794,6 +1886,8 @@ where
                     if let AgentEvent::Tool { call, .. } = &mut event {
                         call.output_ref = None;
                         call.change_summary = None;
+                        call.mcp_tool =
+                            mcp_session.and_then(|session| mcp_tool_name(call, session));
                         if call.status == AgentToolStatus::Running {
                             begin_tool(
                                 &mut active_tools,
@@ -1825,10 +1919,15 @@ where
                     on_delta(&delta)?;
                     text.push_str(&delta);
                 }
+                AgentEvent::ContextUsage { context } => {
+                    last_context = Some(context);
+                    on_event(AgentEvent::ContextUsage { context })?;
+                }
                 AgentEvent::Done {
                     input_tokens,
                     output_tokens,
                 } => {
+                    let context = last_context;
                     if text.is_empty() {
                         return Err(AppErrorDto::new(
                             "ai.agent_empty_response",
@@ -1842,14 +1941,19 @@ where
                         return Err(invalid_tool_order());
                     }
                     // Chat's context indicator measures the most recent request. Billing uses the per-step journal.
-                    let (input_tokens, output_tokens) = match journal {
-                        Some(store) => store.latest_context_usage().await?,
-                        None => None,
-                    }
-                    .unwrap_or((Some(input_tokens), Some(output_tokens)));
+                    let (input_tokens, output_tokens) = if let Some(current) = &context {
+                        (current.input, current.output)
+                    } else {
+                        match journal {
+                            Some(store) => store.latest_context_usage().await?,
+                            None => None,
+                        }
+                        .unwrap_or((Some(input_tokens), Some(output_tokens)))
+                    };
                     return Ok((
                         text,
                         AiStreamUsage {
+                            breakdown: context.map(|value| value.breakdown),
                             input_tokens,
                             output_tokens,
                         },

@@ -79,6 +79,99 @@ pub(super) fn delta(body: &Value) -> Option<Value> {
     None
 }
 
+#[tokio::test]
+async fn chat_regeneration_after_manual_compression_reuses_original_prompt() {
+    let (base, requests, server) = mock_provider().await;
+    let (_root, chat, ai, model, _) = fixture(&base).await;
+    for has_earlier_turn in [false, true] {
+        let thread = conversation(&chat, false, &model.id).await;
+        if has_earlier_turn {
+            for (role, content) in [
+                (AiChatRole::User, "WINDOW_POLICY earlier prompt"),
+                (AiChatRole::Assistant, "earlier answer"),
+            ] {
+                chat.insert_message(
+                    &thread.id,
+                    role,
+                    AiChatGenerationKind::Chat,
+                    content,
+                    "completed",
+                )
+                .await
+                .unwrap();
+            }
+        }
+        let prompt = "WINDOW_POLICY original prompt";
+        let (user, reply) = chat
+            .create_generation_messages(&request(&thread.id, prompt), &[])
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE ai_chat_messages SET status='completed',content='obsolete reply' WHERE id=?",
+        )
+        .bind(&reply.id)
+        .execute(chat.pool().unwrap())
+        .await
+        .unwrap();
+
+        let mut compact = request(&thread.id, "/压缩");
+        compact.context_compression = true;
+        let compression = chat
+            .start_generation(ai.clone(), None, compact, Channel::new(|_| Ok(())))
+            .await
+            .unwrap();
+        let receipt = terminal_message(&chat, &compression).await;
+        assert_eq!(
+            receipt.status,
+            AiChatMessageStatus::Completed,
+            "{receipt:?}"
+        );
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !chat
+                .inner
+                .finished
+                .lock()
+                .contains_key(&compression.task_id)
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let summary = chat.context_summary(&thread.id).await.unwrap().unwrap();
+        assert_eq!(summary.through_sequence < user.sequence, has_earlier_turn);
+
+        let mut retry = request(&thread.id, "");
+        retry.regenerate_assistant_message_id = Some(reply.id.clone());
+        let regenerated = chat
+            .start_generation(ai.clone(), None, retry, Channel::new(|_| Ok(())))
+            .await
+            .unwrap();
+        assert_eq!(regenerated.user_message_id, user.id);
+        assert_eq!(regenerated.assistant_message_id, reply.id);
+        let result = terminal_message(&chat, &regenerated).await;
+        assert_eq!(result.content, "WINDOW_POLICY ok", "{result:?}");
+        assert_eq!(
+            chat.message(&receipt.id).await.unwrap().status,
+            AiChatMessageStatus::Completed
+        );
+        assert_eq!(
+            chat.context_summary(&thread.id).await.unwrap().is_some(),
+            has_earlier_turn
+        );
+        let request = requests.lock().last().cloned().unwrap();
+        let history = request["messages"].as_array().unwrap();
+        assert_eq!(history.last().unwrap()["content"], prompt);
+        assert!(!history.iter().any(|message| {
+            message["content"] == "/压缩" || message["content"] == "obsolete reply"
+        }));
+    }
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+}
+
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires bundled desktop runtime; isolated SQLite and loopback provider"]
@@ -227,6 +320,7 @@ async fn t09_pages_obey_thread_ownership_byte_boundaries_and_replay() {
                 &u.id,
                 &a.id,
                 &RunOptions {
+                    steering_closed: false,
                     model: model.into(),
                     group: None,
                     directories: None,
@@ -662,7 +756,7 @@ async fn chat_and_agent_manual_and_automatic_context_match() {
                 }
                 initial_prompts.push(prompts);
                 if manual {
-                    let history = chat.request_history(&thread.id).await.unwrap();
+                    let history = chat.request_history(&thread.id, None).await.unwrap();
                     let estimate = history.iter().map(|m| m.token_estimate).sum::<u64>() as u32;
                     assert_eq!(msg.usage.retained_context_tokens, Some(estimate));
                     let count = captured.lock().len();

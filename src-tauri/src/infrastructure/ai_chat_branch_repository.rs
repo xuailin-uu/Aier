@@ -148,7 +148,7 @@ impl ChatBranchRepository<'_> {
         sqlx::query("INSERT INTO ai_chat_messages
             (id,conversation_id,sequence,role,status,generation_kind,content,model_snapshot,input_tokens,output_tokens,
              context_limit,trimmed_turns,created_at,updated_at,web_search_json,is_context_compression,tool_calls_json,
-             todos_json,agent_failure_code,agent_failure_message,retained_context_tokens)
+             todos_json,agent_failure_code,agent_failure_message,retained_context_tokens,context_breakdown_json,is_steering,steering_positions_json)
             SELECT ids.value ->> 1,?,sequence,role,CASE status WHEN 'streaming' THEN 'cancelled' ELSE status END,
              generation_kind,content,model_snapshot,input_tokens,output_tokens,context_limit,trimmed_turns,created_at,
              updated_at,CASE WHEN status='streaming' AND json_extract(web_search_json,'$.status')='searching'
@@ -156,7 +156,7 @@ impl ChatBranchRepository<'_> {
              CASE WHEN status='streaming' AND tool_calls_json<>'[]' THEN
                (SELECT json_group_array(json(CASE WHEN c.value ->> '$.status'='running' THEN json_set(c.value,'$.status','interrupted') ELSE c.value END))
                 FROM json_each(tool_calls_json) c) ELSE tool_calls_json END,
-             todos_json,agent_failure_code,agent_failure_message,retained_context_tokens
+             todos_json,agent_failure_code,agent_failure_message,retained_context_tokens,context_breakdown_json,is_steering,steering_positions_json
              FROM json_each(?) ids JOIN ai_chat_messages m ON m.id=(ids.value ->> 0)")
             .bind(target).bind(message_ids).execute(&mut *tx).await.app_error("ai.chat_write_failed", "无法复制聊天记录")?;
 

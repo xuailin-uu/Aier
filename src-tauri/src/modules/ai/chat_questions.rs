@@ -326,6 +326,7 @@ impl ChatQuestions {
             arguments: json!({"questions":form.questions}).to_string(),
             status: super::agent::AgentToolStatus::Running,
             output: None,
+            mcp_tool: None,
             change_summary: None,
             parent_call_id: None,
             output_ref: None,

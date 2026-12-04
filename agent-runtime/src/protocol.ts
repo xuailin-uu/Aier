@@ -21,6 +21,10 @@ const contentBlock = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: z.string() }),
   z.object({ type: z.literal("image_url"), image_url: z.object({ url: z.string() }) }),
 ]);
+export const contextParts = z.strictObject({
+  system: z.uint32(), tools: z.uint32(), files: z.uint32(), chat: z.uint32(), memory: z.uint32(),
+});
+export type ContextParts = z.infer<typeof contextParts>;
 const mcpTools = z.array(z.strictObject({
     name: z.string().regex(/^mcp__[A-Za-z0-9_-]{1,59}$/),
     description: z.string(),
@@ -40,12 +44,14 @@ export const configuration = z.strictObject({
   format: z.enum(["chatCompletions", "responses", "anthropicMessages"]),
   parameters: z.record(z.string(), z.unknown()),
   supportsVision: z.boolean().optional(),
+  hostedTools: z.array(z.looseObject({ type: z.enum(["image_generation", "web_search", "web_search_preview"]) })).max(32).optional(),
   session: z.strictObject({ thread: z.uuid(), task: z.uuid().optional(), resume: z.boolean() }).optional(),
   traceContents: z.boolean().optional(),
   contextLimit: z.int().positive(),
   hasConversationSummary: z.boolean().optional(),
   unavailableMcp,
   desktopMemory: z.boolean().optional(),
+  steering: z.boolean().optional(),
   mcpManagement: z.boolean().optional(),
   windowsShell: z.boolean().optional(),
   delegationWebSearch: z.boolean().optional(),
@@ -53,6 +59,7 @@ export const configuration = z.strictObject({
   securityReviewPrompt: z.string().min(1).max(16_384).optional(),
   planModePrompt: z.string().min(1).max(16_384).optional(),
   messages: z.array(z.object({
+    contextParts: contextParts.optional(),
     role: z.enum(["user", "assistant", "system"]),
     content: z.union([z.string(), z.array(contentBlock)]),
   })).min(1),

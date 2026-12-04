@@ -25,6 +25,7 @@ export async function retryModelRequest<T>(
   const limit = timeout.signal;
   const signal = AbortSignal.any([control.abort.signal, limit]);
   const initialBytes = stream.receivedBytes;
+  const initialImageRequests = stream.imageRequests;
   let attempt = 0;
   stream.requestSignal = signal;
   try {
@@ -39,7 +40,7 @@ export async function retryModelRequest<T>(
         if (limit.aborted) throw new AgentFailure("ai.agent_timeout");
         const code = errorCode(error);
         if (code === "ai.agent_runtime_interrupted") throw new AgentFailure("ai.agent_model_interrupted");
-        if (!transient.has(code) || stream.receivedBytes !== initialBytes) throw error;
+        if (!transient.has(code) || stream.receivedBytes !== initialBytes || stream.imageRequests !== initialImageRequests) throw error;
         const delay = retryDelay(attempt + 1, stream.retryAfter, deadline - performance.now());
         if (delay === null) throw error;
         await beforeRetry(error);

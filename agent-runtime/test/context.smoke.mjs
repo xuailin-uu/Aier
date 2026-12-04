@@ -24,6 +24,33 @@ const history = [{ role: "user", content: "E4 item_date 为空" }, { role: "assi
   { role: "user", content: latest }];
 const format = "chatCompletions";
 
+for (const format of ["responses", "chatCompletions", "anthropicMessages"]) {
+  test(format + " measures the dispatched context and reports usage on the same snapshot", async t => {
+    const server = await provider(() => sse(format, { text: "done" }));
+    t.after(() => server.close());
+    const result = await runSidecar(config(server.url, { format, desktopMemory: true,
+      messages: [{ role: "user", content: "Read this attachment.\nfile contents",
+        contextParts: { system: 0, tools: 0, files: 12, chat: 14, memory: 0 } }],
+    }), { frame(event, { write }) {
+      if (event.type === "storage" && event.request.op === "memorySnapshot")
+        write({ storageResult: { id: event.id, value: "Use Chinese in project replies." } });
+    } });
+    assert.equal(result.frames.at(-1).type, "done");
+    const receipts = result.frames.filter(frame => frame.type === "contextUsage");
+    assert.ok(receipts.length >= 2);
+    const before = receipts[0].context, after = receipts.at(-1).context;
+    assert.deepEqual(before.breakdown, after.breakdown);
+    assert.equal(before.input, undefined);
+    assert.equal(after.input, 12);
+    assert.equal(after.output, 3);
+    assert.ok(before.breakdown.system > 0 && before.breakdown.tools > 0 && before.breakdown.memory > 0);
+    assert.equal(before.breakdown.files, 12);
+    assert.equal(before.breakdown.chat, 14);
+    assert.ok(!JSON.stringify(server.requests[0].body).includes("desktopContextParts"));
+    assert.ok(result.frames.indexOf(receipts[0]) < result.frames.findIndex(frame => frame.type === "delta"));
+  });
+}
+
 for (const api of ["responses", "anthropicMessages"]) {
   test(`${api} sends the short Agent summary instructions to the provider`, async t => {
     const server = await provider(({ body }) => sse(api, { text: body.tools?.length ? "done" : summary }));

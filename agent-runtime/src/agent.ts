@@ -19,7 +19,10 @@ import {
   childToolCorrection, childToolError, childToolIssue, delegationAssignment, delegationCallPrefix, delegationPrompt, delegationRequests, delegationScope, isDelegationRole,
   maxDelegations, readerCallPrefix, readerMiddleware, recoverableDelegationErrors, requestedDelegations, scopedReaderArgs, toolSlots,
 } from "./context-reader.js";
+import { steeringMiddleware } from "./steering.js";
 import { contextMiddleware } from "./context.js";
+import { contextUsage } from "./context-usage.js";
+import type { ContextParts } from "./protocol.js";
 import { githubWorkflow, projectGitTool } from "./project-git.js";
 
 import questionPolicy from "./question-policy.json" with { type: "json" };
@@ -150,6 +153,8 @@ export async function run(config: Configuration, control: RunControl, prepared?:
   await skills?.start();
   const allowed = hostExecute ? new Set([...workflowTools, "execute"]) : workflowTools;
   const windowsGuidance = "The desktop host is Windows. For project-local commands use the default WSL Bash runtime when available. For operations on Windows drives outside the selected project or additional directory, use the Windows runtime with the actual absolute target path or an explicit working directory. The user's current request determines the target drive, regardless of the selected project. Ask only if the target or intended change is materially ambiguous. Confirmation must describe the real target and effect. For host CPU, processes, services or explicitly requested CMD or PowerShell commands, use the Windows runtime. Execute an explicit /cmd, /powershell or /pwsh directive from the current user message exactly once using its matching runtime. For host diagnostics use the built-in commands or local CIM property queries described in execute. For CPU and high-load processes use the processor and ranked process queries. Per-process PercentProcessorTime is relative to one logical processor; divide by the machine logical processor count for whole-machine percentages. Respect a declined invocation.";
+  const hostedTools = config.format === "responses" && !planPrompt && !reviewPrompt && !bashOnly ? config.hostedTools : undefined;
+  const imagesEnabled = hostedTools?.some(tool => tool.type === "image_generation");
   const visualGuidance = config.supportsVision === false
     ? "This model cannot inspect images. Use accessible text, DOM or local OCR when available. Explain visual checks you could not perform."
     : [
@@ -159,9 +164,10 @@ export async function run(config: Configuration, control: RunControl, prepared?:
     ].join(" ");
   const systemPrompt = bashOnly ? scopePrompt : [
     scopePrompt, ...(allowed.has("read_file") ? [visualGuidance] : []), ...(hostExecute ? [windowsGuidance] : []), replyPathGuidance,
+    ...(imagesEnabled ? ["For image generation requests use the hosted image_generation tool. Generate each requested image as a separate tool result. The desktop saves the returned images as attachments."] : []),
   ].join("\n\n");
   const stream = new ModelStream(control, config.traceContents);
-  const { model, output } = createModel(config, stream, systemPrompt);
+  const { model, output } = createModel(config, stream, systemPrompt, imagesEnabled ? 300_000 : 60_000, hostedTools);
   registerHarnessProfile(config.format === "anthropicMessages" ? "anthropic" : "openai", {
     generalPurposeSubagent: { enabled: false },
   });
@@ -184,7 +190,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
     const summaryStream = new ModelStream(control, config.traceContents, false);
     return contextMiddleware({
       systemText: prompt + (memory && config.format === "responses" ? String(config.parameters.instructions ?? "") : ""),
-      limit: config.contextLimit, output, allowed: tools,
+      limit: config.contextLimit, output, allowed: tools, format: config.format,
       skillContext: skills ? budget => skills.projection(budget, selectedSkills) : undefined,
       memorySnapshot: memory && config.desktopMemory ? async () => {
         await control.boundary();
@@ -236,7 +242,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
             .sort((left, right) => rank(left) - rank(right));
           if (registered.length !== allowed.size) throw new AgentFailure("ai.agent_tool_not_allowed");
           const messages = request.messages;
-          const { desktopMemory, ...modelSettings } = request.modelSettings ?? {};
+          const { desktopMemory, contextMemoryText, ...modelSettings } = request.modelSettings ?? {};
           const projection = typeof desktopMemory === "string" ? desktopMemory : "";
           const responses = config.format === "responses";
           // Keep Responses instructions in the native field and its input free of system messages.
@@ -257,13 +263,38 @@ export async function run(config: Configuration, control: RunControl, prepared?:
               ...(requiredTool && canForce ? { toolChoice: "required" as const } : {}),
               modelSettings: responses ? { ...modelSettings, desktopMemory: projection } : modelSettings,
               messages: config.format === "chatCompletions" ? chatCompletionAttachments(history) : history };
-            const result = await retryModelRequest(control, stream, 90_000, async () => {
+            let measured: ContextParts | undefined;
+            const result = await retryModelRequest(control, stream, imagesEnabled && !parentCallId ? 300_000 : 90_000, async () => {
               receivedUsage = undefined;
               started = await beginModelAttempt(stream);
               stream.suppressText = requireQuestions || requireTasks;
-              try { return await handler(modelRequest); } finally { stream.suppressText = false; }
+              if (!parentCallId) {
+                // LangChain usage chunks are additive within this attempt. Sample
+                // the totals without rescanning history or counting child calls.
+                let input = 0, output = 0, publishedAt = -Infinity;
+                stream.measureContext = async body => {
+                  measured = contextUsage(body, modelRequest.messages, typeof contextMemoryText === "string" ? contextMemoryText : "");
+                  await control.emit({ type: "contextUsage", context: { breakdown: measured } });
+                };
+                stream.onUsageChunk = async (inputDelta, outputDelta) => {
+                  input += inputDelta;
+                  output += outputDelta;
+                  if (!measured || performance.now() - publishedAt < 125) return;
+                  publishedAt = performance.now();
+                  await control.emit({ type: "contextUsage", context: { breakdown: measured, input, output } });
+                };
+              }
+              try {
+                return await handler(modelRequest);
+              } finally {
+                stream.suppressText = false;
+                stream.measureContext = undefined;
+                stream.onUsageChunk = undefined;
+              }
             }, error => diagnostic(control.emit, "model", "failed", stream.step, started, error));
             receivedUsage = result.usage_metadata;
+            if (measured) await control.emit({ type: "contextUsage", context: { breakdown: measured,
+              input: receivedUsage?.input_tokens, output: receivedUsage?.output_tokens } });
             inputTokens += receivedUsage?.input_tokens ?? 0;
             outputTokens += receivedUsage?.output_tokens ?? 0;
             return result;
@@ -576,12 +607,13 @@ export async function run(config: Configuration, control: RunControl, prepared?:
     ? createAgent({ model, tools, contextSchema: runtimeContext, checkpointer: saver, systemPrompt,
       middleware: [filesystem, context, toolPolicy] })
     : createDeepAgent({ model, backend, tools, contextSchema: runtimeContext, checkpointer: saver, systemPrompt, subagents: [], name: "desktop_agent",
-      middleware: [todoListMiddleware(), filesystem, delegation,
+      middleware: [...(config.steering ? [steeringMiddleware(control)] : []), todoListMiddleware(), filesystem, delegation,
         context, createMiddleware({ name: "UnsupportedContentMiddleware" }), toolPolicy] });
-  const messages = config.messages.map(({ role, content }) => {
-    if (role === "user") return new HumanMessage({ content });
-    if (role === "system") return new SystemMessage({ content });
-    return new AIMessage({ content });
+  const messages = config.messages.map(({ role, content, contextParts }) => {
+    const fields = { content, response_metadata: contextParts ? { desktopContextParts: contextParts } : {} };
+    if (role === "user") return new HumanMessage(fields);
+    if (role === "system") return new SystemMessage(fields);
+    return new AIMessage(fields);
   });
   // LangGraph 1.6.1 can drop pending sends when a batch exceeds maxConcurrency.
   // Admit the bounded batch to the graph. wrapToolCall bounds execution and orders mutations.
@@ -606,7 +638,7 @@ export async function run(config: Configuration, control: RunControl, prepared?:
   if (config.session?.resume && !(await saver?.getTuple(options))) throw new AgentFailure("ai.agent_checkpoint_missing");
   const states = await graph.stream(config.session?.resume ? null : { messages, ...(initialSummary && { desktopSummary: initialSummary }) }, options);
   for await (const state of states) {
-    const summary = state.desktopSummary;
+    const summary = "desktopSummary" in state ? state.desktopSummary : undefined;
     if (summary && summary.through > lastCutoff) {
       await control.emit({ type: "contextCompressed", messages: summary.through - lastCutoff });
       lastCutoff = summary.through;
@@ -617,12 +649,15 @@ export async function run(config: Configuration, control: RunControl, prepared?:
       if (!saver) await control.emit({ type: "todoSnapshot", todos: todos.data });
     }
     if (config.session?.resume && Array.isArray(state.messages)) {
-      const current = state.messages.slice(state.messages.findLastIndex(message => HumanMessage.isInstance(message)) + 1);
+      const current = state.messages.slice(state.messages.findLastIndex(message => HumanMessage.isInstance(message) && !message.id?.startsWith("steer:")) + 1);
       recoveredText = current.filter(message => AIMessage.isInstance(message)).map(message => message.text).filter(Boolean).join("\n\n");
       await control.emit({ type: "textSnapshot", text: recoveredText });
     }
   }
   await control.boundary();
-  if (!stream.textBytes && !recoveredText) throw new AgentFailure("ai.agent_empty_response");
+  if (!stream.textBytes && !recoveredText) {
+    if (!stream.imageCount) throw new AgentFailure("ai.agent_empty_response");
+    await control.emit({ type: "delta", text: `已生成 ${stream.imageCount} 张图片。` });
+  }
   await control.emit({ type: "done", input_tokens: inputTokens, output_tokens: outputTokens });
 }

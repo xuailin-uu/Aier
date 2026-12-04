@@ -136,11 +136,20 @@ for (const format of ["responses", "anthropicMessages"]) {
   test(format + " reports native web search without dispatching a local tool", async t => {
     const server = await provider(() => sse(format, { text: "done", serverSearch: true }));
     t.after(() => server.close());
-    const { frames } = await runSidecar(config(server.url, { format, mcpTools: [] }));
+    const hostedTools = format === "responses" ? [{ type: "web_search" }] : undefined;
+    const { frames } = await runSidecar(config(server.url, { format, mcpTools: [], hostedTools }));
     assert.equal(frames.at(-1).type, "done");
+    if (hostedTools) assert.ok(server.requests[0].body.include.includes("web_search_call.action.sources"));
     const activity = frames.filter(frame => frame.type === "providerActivity");
-    assert.deepEqual(activity[0], { type: "providerActivity", name: "web_search", id: "ws", status: "running" });
-    assert.deepEqual(activity.at(-1), { ...activity[0], status: "completed" });
+    assert.ok(activity.every(frame => frame.name === "web_search" && frame.id === "ws"));
+    assert.equal(activity[0].status, "running");
+    const last = activity.at(-1);
+    assert.equal(last.status, "completed");
+    const args = format === "responses" ? last.search.input
+      : JSON.parse(activity.map(frame => frame.search?.inputDelta ?? "").join(""));
+    assert.equal(args.query, "fixtures");
+    assert.equal(last.search.results[0].url, "https://example.org/");
+    assert.ok(!JSON.stringify(activity).includes("encrypted_content"));
     assert.ok(!frames.some(frame => frame.type === "tool" || frame.type === "mcpRequest"));
   });
 }

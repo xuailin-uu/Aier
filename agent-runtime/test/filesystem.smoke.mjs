@@ -16,20 +16,91 @@ const pixels = {
 const jpeg = Buffer.from(pixels.jpeg, "base64");
 pixels.jpeg = Buffer.concat([jpeg.subarray(0, 2), Buffer.from([255, 254, 128, 2]),
   Buffer.alloc(32768, 32), jpeg.subarray(2)]).toString("base64");
+test("Responses can use the image generation tool with a large input image on the first turn", async t => {
+  const server = await provider(() => sse("responses", { images: [pixels.png] }));
+  t.after(() => server.close());
+  const { frames } = await runSidecar(config(server.url, { format: "responses", supportsVision: true,
+    hostedTools: [{ type: "image_generation" }],
+    messages: [{ role: "user", content: [
+      { type: "text", text: "Generate an image based on this reference." },
+      { type: "image_url", image_url: { url: "data:image/jpeg;base64," + pixels.jpeg } },
+    ] }],
+  }));
+  assert.equal(frames.at(-1).type, "done", JSON.stringify(frames.at(-1)));
+  assert.equal(server.requests.length, 1);
+  const { input, tools } = server.requests[0].body;
+  assert.ok(JSON.stringify(input).includes(pixels.jpeg));
+  assert.ok(tools.some(tool => tool.type === "image_generation"));
+  assert.equal(frames.find(f => f.type === "contextUsage").context.breakdown.files, 2048);
+  assert.deepEqual(frames.filter(f => f.type === "generatedImage").map(f => f.data), [pixels.png]);
+});
+
+test("Responses does not reserve context for historical assistant images omitted by the SDK", async t => {
+  const oldImage = { type: "image_url", image_url: { url: "data:image/png;base64," + pixels.png } };
+  const server = await provider(() => sse("responses", { text: "Previous text retained." }));
+  t.after(() => server.close());
+  const history = Array.from({ length: 2 }, (_, index) => [
+    { role: "user", content: "Generate four images." },
+    { role: "assistant", content: [
+      { type: "text", text: "Previous answer " + index },
+      ...Array.from({ length: 4 }, () => oldImage),
+    ] },
+  ]).flat();
+  const { text, frames } = await runSidecar(config(server.url, { format: "responses", supportsVision: true,
+    messages: [...history, { role: "user", content: "Summarize your two previous answers." }],
+  }));
+  assert.equal(text, "Previous text retained.");
+  assert.equal(server.requests.length, 1);
+  const wire = JSON.stringify(server.requests[0].body.input);
+  assert.ok(wire.includes("Previous answer 0") && wire.includes("Previous answer 1"));
+  assert.ok(!wire.includes(pixels.png));
+  assert.equal(frames.find(f => f.type === "contextUsage").context.breakdown.files, 0);
+});
+
 for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
+  test(format + " keeps conversation context when generated images precede a vision request", async t => {
+    const oldImage = { type: "image_url", image_url: { url: "data:image/jpeg;base64," + pixels.jpeg } };
+    const image = { type: "image_url", image_url: { url: "data:image/png;base64," + pixels.png } };
+    const server = await provider(({ body }) => sse(format, { text: body.tools?.length
+      ? "The current image reached the model."
+      : "<summary>\n任务概览：生图\n当前状态：完成\n重要发现：有图\n下一步：分析\n需要保留的上下文：前一次描述\n</summary>" }));
+    t.after(() => server.close());
+    const { text, frames } = await runSidecar(config(server.url, { format, supportsVision: true,
+      messages: [
+        { role: "user", content: "Generate two images." },
+        { role: "assistant", content: [{ type: "text", text: "Previous image description" }, oldImage, oldImage],
+          contextParts: { system: 0, tools: 0, files: 4096, chat: 14, memory: 0 } },
+        { role: "user", content: [{ type: "text", text: "Describe this image." }, image],
+          contextParts: { system: 0, tools: 0, files: 2048, chat: 14, memory: 0 } },
+      ],
+    }));
+    assert.equal(text, "The current image reached the model.");
+    assert.equal(server.requests.length, 1, "a short vision turn should not call the summarizer");
+    assert.ok(!frames.some(f => f.type === "contextCompressed"));
+    const { input, messages } = server.requests[0].body;
+    const wire = JSON.stringify(input ?? messages);
+    assert.ok(wire.includes(pixels.png));
+    assert.ok(wire.includes("Previous image description"));
+    const usage = frames.find(f => f.type === "contextUsage");
+    assert.equal(usage.context.breakdown.files, (wire.includes(pixels.jpeg) ? 3 : 1) * 2048);
+  });
+
   test(format + " forwards all five SDK image types in a single tool batch", async t => {
     const calls = Object.keys(pixels).map(ext => ({
       id: "img_" + ext, name: "read_file", args: { file_path: "/project/pixel." + ext },
     }));
     const server = await provider((_request, n) => sse(format, n === 1 ? { calls } : { text: "done" }));
     t.after(() => server.close());
-    const { frames } = await runSidecar(config(server.url, { format }), { frame(event, { write }) {
+    const { frames } = await runSidecar(config(server.url, { format, contextLimit: 24_000, supportsVision: true, traceContents: true }), { frame(event, { write }) {
       if (event.type !== "sandboxRequest") return;
       assert.equal(event.arguments.operation, "download");
       const ext = event.arguments.path.split(".").at(-1);
       write({ sandboxResult: { id: event.id, output: JSON.stringify({ error: null, data: pixels[ext] }), isError: false } });
     } });
     assert.equal(frames.at(-1).type, "done");
+    const contexts = frames.filter(frame => frame.type === "contextUsage").map(frame => frame.context);
+    assert.equal(contexts[0].breakdown.files, 0);
+    assert.ok(contexts.at(-1).breakdown.files >= calls.length * 2048);
     const outputs = frames.filter(f => f.type === "tool" && f.call.status === "completed");
     assert.equal(outputs.length, calls.length);
     const body = server.requests[1].body;

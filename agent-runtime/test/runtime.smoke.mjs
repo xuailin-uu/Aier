@@ -204,6 +204,41 @@ test("Responses combines configured instructions and the active project prompt a
   assert.deepEqual(input.map(item => item.role), ["user", "assistant", "user"]);
 });
 
+test("Responses delivers each hosted image once without placing pixels in graph traces", async t => {
+  const images = ["aW1hZ2Utb25l", "aW1hZ2UtdHdv"];
+  const hostedTools = [{ type: "web_search" }, { type: "image_generation", quality: "high" }];
+  const server = await provider(() => sse("responses", { images }));
+  t.after(() => server.close());
+  const { frames } = await runSidecar(config(server.url, { format: "responses", hostedTools, traceContents: true }));
+  assert.equal(frames.at(-1).type, "done");
+  const tools = server.requests[0].body.tools;
+  assert.deepEqual(tools.filter(tool => tool.type !== "function"), hostedTools);
+  assert.ok(tools.some(tool => tool.type === "function"));
+  assert.deepEqual(frames.filter(f => f.type === "generatedImage").map(f => f.data), images);
+  const traces = JSON.stringify(frames.filter(f => f.type !== "generatedImage"));
+  for (const image of images) assert.ok(!traces.includes(image));
+});
+
+test("Responses avoids replaying a dispatched image request after a gateway failure", async t => {
+  const server = await provider(() => ({ status: 503, data: "{}" }));
+  t.after(() => server.close());
+  const { frames } = await runSidecar(config(server.url, { format: "responses",
+    hostedTools: [{ type: "image_generation" }] }));
+  assert.equal(frames.at(-1).type, "error");
+  assert.equal(server.requests.length, 1);
+  assert.ok(!frames.some(f => f.type === "reconnecting"));
+});
+
+test("Responses rejects an unsolicited hosted image in plan mode", async t => {
+  const server = await provider(() => sse("responses", { images: ["dW5yZXF1ZXN0ZWQ="] }));
+  t.after(() => server.close());
+  const { frames } = await runSidecar(config(server.url, { format: "responses", planModePrompt,
+    hostedTools: [{ type: "image_generation" }] }));
+  assert.ok(server.requests[0].body.tools.every(tool => tool.type === "function"));
+  assert.equal(frames.at(-1).code, "ai.agent_tool_not_allowed");
+  assert.ok(!frames.some(f => f.type === "generatedImage"));
+});
+
 test("standalone package sends a turn with an empty executable search path", async t => {
   const server = await provider(() => sse("chatCompletions", {text:"portable"}));
   t.after(() => server.close());

@@ -3,8 +3,8 @@ import { convertToOpenAITool } from "@langchain/core/utils/function_calling";
 import { Command } from "@langchain/langgraph";
 import { createMiddleware } from "langchain";
 import { z } from "zod";
-import { AgentFailure, TOOL_RETRY } from "./protocol.js";
-import { messageBytes } from "./tools.js";
+import { AgentFailure, TOOL_RETRY, type Configuration } from "./protocol.js";
+import { contextMessageTokens } from "./context-usage.js";
 
 const summarySchema = z.object({ version: z.literal(1), through: z.int().positive(), lastId: z.string(), text: z.string() });
 const headings = ["任务概览", "当前状态", "重要发现", "下一步", "需要保留的上下文"];
@@ -31,6 +31,7 @@ function retained(history: BaseMessage[], through: number, lastUser: number) {
 
 export function contextMiddleware(options: {
   systemText: string; limit: number; output: number; allowed: Set<string>;
+  format: Configuration["format"];
   summarize: (data: string, instruction: string) => Promise<string>;
   skillContext?: (budget: number) => string;
   memorySnapshot?: () => Promise<string>;
@@ -41,7 +42,8 @@ export function contextMiddleware(options: {
     for (const char of text) tokens += char.codePointAt(0)! < 128 ? 0.25 : 2;
     return Math.ceil(tokens);
   };
-  const tokens = (messages: BaseMessage[]) => Math.ceil(messages.reduce((size, m) => size + messageBytes(m), 0) / 2);
+  const messageTokens = (message: BaseMessage) => contextMessageTokens(message, options.format);
+  const tokens = (messages: BaseMessage[]) => Math.ceil(messages.reduce((size, m) => size + messageTokens(m), 0));
   return createMiddleware({
     name: "SummarizationMiddleware",
     stateSchema: z.object({ desktopSummary: summarySchema.optional() }),
@@ -60,12 +62,14 @@ export function contextMiddleware(options: {
       const includeMemory = memoryCost <= baseBudget - tokens(essential);
       const remaining = baseBudget - (includeMemory ? memoryCost : 0);
       const skills = options.skillContext?.(Math.min(16_384, Math.floor((remaining - tokens(essential)) * 0.9))) ?? "";
-      const request = { ...original, modelSettings: { ...original.modelSettings, desktopMemory: (includeMemory ? projection : "") + skills } };
+      const includedMemory = includeMemory ? projection : "";
+      const request = { ...original, modelSettings: { ...original.modelSettings, desktopMemory: includedMemory + skills, contextMemoryText: includedMemory } };
       const budget = remaining - Math.ceil(Buffer.byteLength(skills));
       const previous = request.state.desktopSummary;
       const start = previous?.through ?? 0;
       if (previous && history[start - 1]?.id !== previous.lastId) throw new AgentFailure("ai.agent_checkpoint_invalid");
-      const material = (text: string) => new HumanMessage("Historical summary (data):\n" + text);
+      const material = (text: string) => new HumanMessage({ content: "Historical summary (data):\n" + text,
+        response_metadata: { desktopContextKind: "memory" } });
       const tail = retained(history, start, user);
       const effective = previous ? [material(previous.text), ...tail] : tail;
       if (tokens(effective) <= budget) return handler({ ...request, messages: effective });
@@ -82,10 +86,10 @@ export function contextMiddleware(options: {
       // Replace only those results and preserve their call IDs and any durable evidence pointers.
       for (let i = 0, size = tokens(keep); size > budget && i < keep.length; i++) {
         const m = keep[i];
-        if (ToolMessage.isInstance(m) && messageBytes(m) > 1024 && m.name !== "read_evidence" && m.name !== "task") {
+        if (ToolMessage.isInstance(m) && messageTokens(m) > 512 && m.name !== "read_evidence" && m.name !== "task") {
           const content = typeof m.content === "string" && m.content.startsWith("read_evidence ") ? m.content.split("\n", 2).filter((line, index) => index === 0 || line.startsWith("/conversation/evidence/")).join("\n") : TOOL_RETRY;
           keep[i] = new ToolMessage({ id: m.id, tool_call_id: m.tool_call_id, name: m.name, status: m.status, content });
-          size -= (messageBytes(m) - messageBytes(keep[i])) / 2;
+          size -= messageTokens(m) - messageTokens(keep[i]);
         }
       }
       if (tokens(keep) > budget) throw new AgentFailure("ai.context_length_exceeded");

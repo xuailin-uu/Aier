@@ -310,6 +310,10 @@ pub struct AiChatAttachmentPreview {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiChatUsage {
+    /// Estimated input tokens by origin, before the current response. Older receipts lack this snapshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub breakdown: Option<ContextTokenBreakdown>,
     /// Estimated conversation history after an explicit compaction, independent of the summary call's bill.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
@@ -318,6 +322,34 @@ pub struct AiChatUsage {
     pub output_tokens: Option<u32>,
     pub context_limit: Option<u32>,
     pub trimmed_turns: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ContextTokenBreakdown {
+    pub system: u32,
+    pub tools: u32,
+    pub files: u32,
+    pub chat: u32,
+    pub memory: u32,
+}
+
+impl ContextTokenBreakdown {
+    pub(super) fn snapshot(
+        self,
+        limit: u32,
+        input: Option<u32>,
+        output: Option<u32>,
+    ) -> AiChatUsage {
+        AiChatUsage {
+            breakdown: Some(self),
+            retained_context_tokens: None,
+            context_limit: Some(limit),
+            input_tokens: input,
+            output_tokens: output,
+            trimmed_turns: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type, PartialEq, Eq)]
@@ -349,9 +381,21 @@ pub struct AiChatWebSearch {
     pub results: Vec<AiChatWebSearchResult>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SteeringPosition {
+    pub sequence: u32,
+    pub text_offset_utf16: u32,
+    pub tool_count: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiChatMessage {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steering_positions: Vec<SteeringPosition>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_steering: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_failure_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -401,6 +445,7 @@ pub struct AiChatTask {
     pub assistant_message_id: String,
     pub generation_kind: AiChatGenerationKind,
     pub agent_execution: bool,
+    pub context_compression: bool,
     pub status: AiChatTaskStatus,
 }
 
@@ -442,6 +487,9 @@ pub enum AiChatStreamPayload {
     },
     Usage {
         usage: AiChatUsage,
+    },
+    ModelImagesSaved {
+        attachments: Vec<AiChatAttachment>,
     },
     ImageProgress {
         message: AiChatMessage,
@@ -836,7 +884,7 @@ struct AiChatInner {
 }
 
 #[derive(Clone)]
-pub(super) struct ActiveChatTask {
+pub(crate) struct ActiveChatTask {
     reconnect_attempt: Arc<Mutex<u8>>,
     sequence: Arc<AtomicU32>,
     todos: Arc<Mutex<Vec<super::agent::AgentTodo>>>,
@@ -851,12 +899,12 @@ pub(super) struct ActiveChatTask {
     text_updates: Arc<Notify>,
     delivered_bytes: Arc<AtomicUsize>,
     event_lock: Arc<Mutex<()>>,
+    model_images: Arc<Mutex<Vec<AiChatAttachment>>>,
     extra_body_selections: Arc<Vec<ExtraBodySelection>>,
     mcp_plugin_ids: Arc<Vec<String>>,
     web_search_query: Option<String>,
     image_generation_options: AiImageGenerationOptions,
     generation_kind: AiChatGenerationKind,
-    context_compression: bool,
     agent_mode: bool,
     memory_action: Option<super::agent_memory::Action>,
     project: Option<BoundDirectory>,
@@ -913,11 +961,11 @@ impl ActiveChatTask {
             text_updates: Default::default(),
             delivered_bytes: Default::default(),
             event_lock: Default::default(),
+            model_images: Default::default(),
             extra_body_selections: Default::default(),
             mcp_plugin_ids: Default::default(),
             web_search_query: None,
             image_generation_options: Default::default(),
-            context_compression: false,
             agent_mode: false,
             memory_action: None,
             project: None,
@@ -1110,6 +1158,7 @@ impl AiChatService {
                         agent_execution: !is_read_only_command(
                             &self.message(row.get("user_id")).await?.content,
                         ),
+                        context_compression: false,
                         status: AiChatTaskStatus::Running,
                     };
                     let trace = match options.trace_order {
@@ -1145,6 +1194,7 @@ impl AiChatService {
                         text: Arc::new(Mutex::new(message.content)),
                         tool_calls: Arc::new(Mutex::new(message.tool_calls)),
                         todos: Arc::new(Mutex::new(message.todos)),
+                        model_images: Arc::new(Mutex::new(message.attachments)),
                         ..ActiveChatTask::new(task, reservation.cancellation(), None)
                     };
                     self.activate_generation(ai.clone(), None, reservation, active, options.model);
@@ -2045,7 +2095,7 @@ impl AiChatService {
             return Err(AppErrorDto::new("ai.chat_not_found", "会话不存在"));
         }
         let limit = usize::from(request.limit.clamp(1, 100));
-        let rows = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,agent_failure_code,agent_failure_message,input_tokens,output_tokens,context_limit,retained_context_tokens,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?")
+        let rows = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,is_steering,steering_positions_json,agent_failure_code,agent_failure_message,input_tokens,output_tokens,context_limit,retained_context_tokens,context_breakdown_json,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?")
             .bind(&request.conversation_id).bind(i64::from(request.before_sequence.unwrap_or(u32::MAX)))
             .bind(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)).fetch_all(self.pool()?).await
             .app_error("ai.chat_read_failed", "无法读取消息")?;
@@ -2241,7 +2291,7 @@ impl AiChatService {
              FROM ai_chat_attachments a \
              JOIN ai_chat_messages m ON m.id=a.message_id \
              WHERE a.state='attached' AND a.kind='image' \
-               AND m.role='assistant' AND m.generation_kind='imageGeneration' \
+               AND m.role='assistant' \
                AND (? IS NULL OR a.created_at>=?) \
                AND (? IS NULL OR a.created_at<?) \
                AND (? IS NULL OR a.media_type=?) \
@@ -2283,7 +2333,7 @@ impl AiChatService {
              JOIN ai_chat_messages m ON m.id=a.message_id \
              JOIN ai_chat_conversations c ON c.id=a.conversation_id \
              WHERE a.state='attached' AND a.kind='image' \
-               AND m.role='assistant' AND m.generation_kind='imageGeneration' \
+               AND m.role='assistant' \
                AND (? IS NULL OR a.created_at>=?) \
                AND (? IS NULL OR a.created_at<?) \
                AND (? IS NULL OR a.media_type=?) \
@@ -2428,7 +2478,8 @@ impl AiChatService {
                AND u.generation_kind = 'translation' \
              WHERE a.id = ? AND a.conversation_id = ? AND a.role = 'assistant' \
                AND a.generation_kind = 'translation' \
-               AND a.sequence = (SELECT MAX(sequence) FROM ai_chat_messages WHERE conversation_id = ?)",
+               AND a.sequence = (SELECT MAX(sequence) FROM ai_chat_messages WHERE conversation_id = ? \
+                                 AND (is_context_compression = 0 OR status = 'streaming'))",
         )
         .bind(assistant_id)
         .bind(conversation_id)
@@ -2462,7 +2513,8 @@ impl AiChatService {
             "UPDATE ai_chat_messages SET content = ?, status = 'completed', updated_at = ? \
              WHERE id = ? AND conversation_id = ? AND role = 'assistant' \
                AND generation_kind = 'translation' \
-               AND sequence = (SELECT MAX(sequence) FROM ai_chat_messages WHERE conversation_id = ?)",
+               AND sequence = (SELECT MAX(sequence) FROM ai_chat_messages WHERE conversation_id = ? \
+                               AND (is_context_compression = 0 OR status = 'streaming'))",
         )
         .bind(content)
         .bind(&now)
@@ -3023,11 +3075,13 @@ impl AiChatService {
             assistant_message_id: assistant.id,
             generation_kind: request.generation_kind,
             agent_execution: agent_mode && !request.context_compression && !read_only_command,
+            context_compression: request.context_compression,
             status: AiChatTaskStatus::Running,
         };
         if agent_mode && !request.context_compression {
             let journal = AgentJournal::new(self.pool()?, &task.conversation_id, &task.task_id);
             let options = RunOptions {
+                steering_closed: false,
                 trace_order: trace.as_ref().map(|t| t.order().to_owned()),
                 recover_tool_traces: trace.is_some(),
                 model: model.id.clone(),
@@ -3070,7 +3124,6 @@ impl AiChatService {
             web_search_query,
             image_generation_options,
             generation_kind: request.generation_kind,
-            context_compression: request.context_compression,
             agent_mode,
             project,
             additional,
@@ -3146,6 +3199,13 @@ impl AiChatService {
         }
         *active.channel.lock() = Some(channel);
         send_active_unlocked(&active, AiChatStreamPayload::Started { task: task.clone() });
+        let attachments = active.model_images.lock().clone();
+        if !attachments.is_empty() {
+            send_active_unlocked(
+                &active,
+                AiChatStreamPayload::ModelImagesSaved { attachments },
+            );
+        }
         if let Some((message, completed)) = image_progress {
             send_active_unlocked(
                 &active,
@@ -3234,6 +3294,25 @@ impl AiChatService {
         }
         if active.cancellation.is_cancelled() {
             return Err(chat_cancelled_error());
+        }
+        if let super::agent::AgentAction::Steer { id, content } = &request.action {
+            validate_message(content, MAX_USER_MESSAGE_BYTES)?;
+            let journal =
+                AgentJournal::new(self.pool()?, &request.conversation_id, &request.task_id);
+            if active.memory_action.is_some() {
+                return Err(AppErrorDto::new("ai.agent_steering_closed", "本轮即将结束"));
+            }
+            journal
+                .append_steering(id, content, MAX_MESSAGES_PER_CONVERSATION, || {
+                    let _guard = active.event_lock.lock();
+                    send_unsent_text_unlocked(&active);
+                    let text_offset = active.text.lock().encode_utf16().count();
+                    (text_offset, active.tool_calls.lock().len())
+                })
+                .await?;
+            let mut task = active.task.clone();
+            task.status = *active.status.borrow();
+            return Ok(task);
         }
         let response = match request.action {
             super::agent::AgentAction::AnswerQuestion {
@@ -3559,6 +3638,7 @@ impl AiChatService {
                     }
                 };
                 let usage = AiChatUsage {
+                    breakdown: result.usage.breakdown,
                     input_tokens: result.usage.input_tokens,
                     output_tokens: result.usage.output_tokens,
                     retained_context_tokens: result.retained_context_tokens,
@@ -3600,7 +3680,7 @@ impl AiChatService {
                         }
                         Err(error) => self.send_terminal_read_failure(&active, error),
                     }
-                    if !active.context_compression && active.memory_action.is_none() {
+                    if !active.task.context_compression && active.memory_action.is_none() {
                         let service = self.clone();
                         let title_ai = ai.clone();
                         let title_active = active.clone();
@@ -3778,6 +3858,17 @@ impl AiChatService {
         result: AiImageGenerationResult,
         finalize_message: bool,
     ) -> AppResult<AiChatMessage> {
+        self.store_generated_image(active, result, finalize_message, None)
+            .await
+    }
+
+    pub(super) async fn store_generated_image(
+        &self,
+        active: &ActiveChatTask,
+        result: AiImageGenerationResult,
+        finalize_message: bool,
+        provider_call: Option<&str>,
+    ) -> AppResult<AiChatMessage> {
         let encoded_limit = MAX_GENERATED_IMAGE_BYTES.saturating_mul(4) / 3 + 8;
         if result.data_base64.len() > encoded_limit {
             return Err(AppErrorDto::new(
@@ -3846,7 +3937,30 @@ impl AiChatService {
             "image/webp" => "webp",
             _ => "png",
         };
-        let file_name = format!("generated-image-{}.{}", &attachment_id[..8], extension);
+        let file_name = if let Some(id) = provider_call {
+            use sha2::{Digest, Sha256};
+            let name = format!(
+                "generated-image-{:x}.{extension}",
+                Sha256::digest(id.as_bytes())
+            );
+            let message = self.message(&active.task.assistant_message_id).await?;
+            if message
+                .attachments
+                .iter()
+                .any(|item| item.file_name == name)
+            {
+                return Ok(message);
+            }
+            if message.attachments.len() >= usize::from(MAX_IMAGE_GENERATION_COUNT) {
+                return Err(AppErrorDto::new(
+                    "ai.image_count_invalid",
+                    "每条回复最多生成四张图片",
+                ));
+            }
+            name
+        } else {
+            format!("generated-image-{}.{}", &attachment_id[..8], extension)
+        };
         let path = self.attachment_path(&storage_key)?;
         tokio::fs::write(&path, &bytes)
             .await
@@ -3903,7 +4017,18 @@ impl AiChatService {
             let _ = tokio::fs::remove_file(path).await;
             return Err(error);
         }
-        self.message(&active.task.assistant_message_id).await
+        let message = self.message(&active.task.assistant_message_id).await?;
+        if provider_call.is_some() {
+            // Publish committed metadata only. The event lock also serializes subscription replay.
+            let _guard = active.event_lock.lock();
+            let attachments = message.attachments.clone();
+            active.model_images.lock().clone_from(&attachments);
+            send_active_unlocked(
+                active,
+                AiChatStreamPayload::ModelImagesSaved { attachments },
+            );
+        }
+        Ok(message)
     }
 
     async fn finish_cancelled_generation(&self, active: &ActiveChatTask) {
@@ -3958,7 +4083,7 @@ impl AiChatService {
                 "Agent task failed");
         }
         let text = active.text.lock().clone();
-        if active.agent_mode && !active.context_compression {
+        if active.agent_mode && !active.task.context_compression {
             let saved = async {
                 self.checkpoint_assistant(&active.task.assistant_message_id, &text)
                     .await?;
@@ -4180,7 +4305,7 @@ impl AiChatService {
                 .unwrap_or(4096.min(limit / 4));
             target = target.min(u64::from(limit.saturating_sub(output).saturating_sub(1024)));
         }
-        if active.context_compression {
+        if active.task.context_compression {
             let result = self
                 .compress_conversation_history(ai, active, model_id, target, 0, false)
                 .await?;
@@ -4251,6 +4376,7 @@ impl AiChatService {
         let plan = agent_user.as_ref().and_then(|user| {
             plan_mode_input(&user.content).map(|input| (user.sequence, &user.content, input))
         });
+        let history_end = agent_user.as_ref().map(|user| user.sequence + 1);
         let mut messages = if let Some(scope) = review {
             let scope = scope.trim();
             let request = if scope.is_empty() {
@@ -4269,7 +4395,8 @@ impl AiChatService {
                 sequence: agent_user.as_ref().map(|user| user.sequence),
             }]
         } else {
-            self.request_history(&active.task.conversation_id).await?
+            self.request_history(&active.task.conversation_id, history_end)
+                .await?
         };
         if !active.resume {
             let current_tokens = messages.last().map_or(0, |message| message.token_estimate);
@@ -4293,7 +4420,9 @@ impl AiChatService {
                     true,
                 )
                 .await?;
-                messages = self.request_history(&active.task.conversation_id).await?;
+                messages = self
+                    .request_history(&active.task.conversation_id, history_end)
+                    .await?;
                 if messages
                     .iter()
                     .map(|message| message.token_estimate)
@@ -4500,6 +4629,7 @@ impl AiChatService {
             let result = ai
                 .stream_agent(
                     super::service::AgentInvocation {
+                        image_chat: (self, active),
                         user_message: agent_user
                             .as_ref()
                             .filter(|m| m.role == AiChatRole::User)
@@ -4630,6 +4760,14 @@ impl AiChatService {
                                     },
                                 );
                             }
+                            super::agent::AgentEvent::ContextUsage { context } => {
+                                let usage = context.breakdown.snapshot(
+                                    limit,
+                                    context.input,
+                                    context.output,
+                                );
+                                send_active(&event_active, AiChatStreamPayload::Usage { usage });
+                            }
                             super::agent::AgentEvent::Reconnecting { attempt } => {
                                 report_reconnecting(&event_active, attempt)?;
                             }
@@ -4715,6 +4853,9 @@ impl AiChatService {
                 Some(model_id),
                 &mut messages,
                 ChatHistoryStreamOptions {
+                    publish_usage: &|usage| {
+                        send_active(active, AiChatStreamPayload::Usage { usage })
+                    },
                     extra_body_selections: active.extra_body_selections.as_slice(),
                     allow_trimming: false,
                     question_task: Some(active),
@@ -4788,7 +4929,9 @@ impl AiChatService {
                 .await
             {
                 Ok(_) => {
-                    messages = self.request_history(&active.task.conversation_id).await?;
+                    messages = self
+                        .request_history(&active.task.conversation_id, history_end)
+                        .await?;
                     if let Some(material) = retained_web_search_material.as_ref() {
                         append_web_search_material(&mut messages, material.clone());
                     }
@@ -4979,6 +5122,7 @@ impl AiChatService {
     async fn request_history(
         &self,
         conversation_id: &str,
+        before_sequence: Option<u32>,
     ) -> AppResult<Vec<RequestHistoryMessage>> {
         let summary = self.context_summary(conversation_id).await?;
         let after_sequence = summary
@@ -4988,7 +5132,7 @@ impl AiChatService {
             .as_ref()
             .map_or_else(Vec::new, |value| context_summary_memory(&value.summary));
         output.extend(
-            self.history_range(conversation_id, after_sequence, None)
+            self.history_range(conversation_id, after_sequence, before_sequence)
                 .await?,
         );
         Ok(output)
@@ -5060,7 +5204,7 @@ impl AiChatService {
                         let text = String::from_utf8(bytes).map_err(|_| {
                             AppErrorDto::new("ai.attachment_invalid_utf8", "文本附件不是有效 UTF-8")
                         })?;
-                        parts.push(AiChatRequestPart::Text(format!(
+                        parts.push(AiChatRequestPart::FileText(format!(
                             "--- 附件：{} ---\n{}\n--- 附件结束 ---",
                             attachment.public.file_name, text
                         )));
@@ -5191,6 +5335,7 @@ impl AiChatService {
             )
             .await?;
         let mut retained_tokens = 0;
+        let mut retained_parts = ContextTokenBreakdown::default();
         if let Some(latest) = messages.iter().rposition(|m| m.is_user) {
             let tail = messages[latest..]
                 .iter()
@@ -5200,6 +5345,9 @@ impl AiChatService {
                 && tail.saturating_add(current_tokens) < target / 2
             {
                 retained_tokens = tail;
+                for message in &messages[latest..] {
+                    retained_parts.add_message(&message.request);
+                }
                 messages.truncate(latest);
             }
         }
@@ -5212,14 +5360,23 @@ impl AiChatService {
                         .sum::<u64>(),
             )
         };
+        let retained_breakdown = |summary: &str| {
+            let mut counts = retained_parts;
+            for message in context_summary_memory(summary) {
+                counts.add_message(&message.request);
+            }
+            counts
+        };
         let Some(through_sequence) = messages.last().and_then(|m| m.sequence) else {
             if !automatic && let Some(previous) = existing {
+                let breakdown = Some(retained_breakdown(&previous.summary));
                 return Ok(AiStreamResult {
                     retained_context_tokens: Some(context_estimate(&previous.summary)),
                     model: ai.resolve_chat_model(Some(model_id)).await?,
                     text: previous.summary,
                     evidence: None,
                     usage: AiStreamUsage {
+                        breakdown,
                         input_tokens: Some(0),
                         output_tokens: Some(0),
                     },
@@ -5234,7 +5391,7 @@ impl AiChatService {
         let settings = ai.get_general_settings().await?;
         let compressed_messages = u32::try_from(messages.len()).unwrap_or(u32::MAX);
         let pool = self.pool()?;
-        let journal = (active.agent_mode && !active.context_compression)
+        let journal = (active.agent_mode && !active.task.context_compression)
             .then(|| AgentJournal::new(pool, &active.task.conversation_id, &active.task.task_id));
         let mut result = summarize_context_messages(
             ai,
@@ -5272,6 +5429,7 @@ impl AiChatService {
         );
         if !automatic {
             result.retained_context_tokens = Some(context_estimate(&result.text));
+            result.usage.breakdown = Some(retained_breakdown(&result.text));
         }
         result
             .usage
@@ -5346,7 +5504,8 @@ impl AiChatService {
              WHERE a.id = ? AND a.conversation_id = ? AND a.role = 'assistant' \
                AND a.generation_kind = ? \
                AND a.is_context_compression = 0 \
-               AND a.sequence = (SELECT MAX(sequence) FROM ai_chat_messages WHERE conversation_id = ?)",
+               AND a.sequence = (SELECT MAX(sequence) FROM ai_chat_messages WHERE conversation_id = ? \
+                                 AND (is_context_compression = 0 OR status = 'streaming'))",
         )
         .bind(generation_kind.key())
         .bind(assistant_id)
@@ -5389,19 +5548,27 @@ impl AiChatService {
             generation_kind,
         )
         .await?;
-        let generated_storage_keys: Vec<String> = if generation_kind
-            == AiChatGenerationKind::ImageGeneration
-        {
-            sqlx::query_scalar("SELECT storage_key FROM ai_chat_attachments WHERE message_id = ?")
-                .bind(assistant_id)
-                .fetch_all(&mut *transaction)
-                .await
-                .app_error("ai.chat_read_failed", "无法读取待替换的生成图片")?
-        } else {
-            Vec::new()
-        };
-        if generation_kind == AiChatGenerationKind::ImageGeneration {
-            sqlx::query("DELETE FROM ai_chat_attachments WHERE message_id = ?")
+        if generation_kind == AiChatGenerationKind::Chat {
+            // A summary covering this request would hide the source from the model on retry.
+            sqlx::query(
+                "DELETE FROM ai_chat_context_summaries WHERE conversation_id = ? \
+                 AND through_sequence >= (SELECT sequence FROM ai_chat_messages WHERE id = ?)",
+            )
+            .bind(conversation_id)
+            .bind(&user_id)
+            .execute(&mut *transaction)
+            .await
+            .app_error("ai.chat_write_failed", "无法更新重新生成的上下文摘要")?;
+        }
+        let generated_storage_keys: Vec<String> = sqlx::query_scalar(
+            "SELECT storage_key FROM ai_chat_attachments WHERE message_id = ? AND kind='image' AND state='attached'",
+        )
+        .bind(assistant_id)
+        .fetch_all(&mut *transaction)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取待替换的生成图片")?;
+        if !generated_storage_keys.is_empty() {
+            sqlx::query("DELETE FROM ai_chat_attachments WHERE message_id = ? AND kind='image' AND state='attached'")
                 .bind(assistant_id)
                 .execute(&mut *transaction)
                 .await
@@ -5409,8 +5576,8 @@ impl AiChatService {
         }
         let now = Utc::now().to_rfc3339();
         sqlx::query(
-            "UPDATE ai_chat_messages SET status = 'streaming', content = '', tool_calls_json = '[]', todos_json='[]', agent_task_id=NULL, agent_failure_code=NULL, agent_failure_message=NULL, model_snapshot = NULL, \
-             input_tokens = NULL, output_tokens = NULL, context_limit = NULL, retained_context_tokens = NULL, trimmed_turns = 0, \
+            "UPDATE ai_chat_messages SET status = 'streaming', content = '', tool_calls_json = '[]', todos_json='[]', steering_positions_json='[]', agent_task_id=NULL, agent_failure_code=NULL, agent_failure_message=NULL, model_snapshot = NULL, \
+             input_tokens = NULL, output_tokens = NULL, context_limit = NULL, retained_context_tokens = NULL, context_breakdown_json = NULL, trimmed_turns = 0, \
              updated_at = ? WHERE id = ?",
         )
         .bind(&now)
@@ -5478,7 +5645,7 @@ impl AiChatService {
     }
 
     async fn message(&self, id: &str) -> AppResult<AiChatMessage> {
-        let row = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,agent_failure_code,agent_failure_message,input_tokens,output_tokens,context_limit,retained_context_tokens,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE id=?")
+        let row = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,is_steering,steering_positions_json,agent_failure_code,agent_failure_message,input_tokens,output_tokens,context_limit,retained_context_tokens,context_breakdown_json,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE id=?")
             .bind(id).fetch_optional(self.pool()?).await.app_error("ai.chat_read_failed", "无法读取消息")?
             .ok_or_else(|| AppErrorDto::new("ai.chat_message_not_found", "聊天消息不存在"))?;
         self.message_from_row(&row).await
@@ -5629,9 +5796,9 @@ impl AiChatService {
     ) -> AppResult<()> {
         let snapshot = serde_json::to_string(&result.model)
             .app_error("ai.chat_write_failed", "无法保存模型快照")?;
-        sqlx::query("UPDATE ai_chat_messages SET content=?,status='completed',model_snapshot=?,input_tokens=?,output_tokens=?,context_limit=?,retained_context_tokens=?,trimmed_turns=?,updated_at=? WHERE id=? AND status='streaming'")
+        sqlx::query("UPDATE ai_chat_messages SET content=?,status='completed',model_snapshot=?,input_tokens=?,output_tokens=?,context_limit=?,retained_context_tokens=?,context_breakdown_json=?,trimmed_turns=?,updated_at=? WHERE id=? AND status='streaming'")
             .bind(content).bind(snapshot).bind(usage.input_tokens).bind(usage.output_tokens).bind(usage.context_limit)
-            .bind(usage.retained_context_tokens).bind(usage.trimmed_turns).bind(Utc::now().to_rfc3339()).bind(id).execute(self.pool()?).await
+            .bind(usage.retained_context_tokens).bind(usage.breakdown.map(|v| serde_json::to_string(&v)).transpose().app_error("ai.chat_write_failed", "无法保存上下文分类")?).bind(usage.trimmed_turns).bind(Utc::now().to_rfc3339()).bind(id).execute(self.pool()?).await
             .app_error("ai.chat_write_failed", "无法保存模型回复")?;
         Ok(())
     }
@@ -5761,7 +5928,11 @@ fn render_tool_history(stored: &str, evidence: Vec<(String, String, String)>) ->
     calls.retain(|call| {
         !((matches!(
             call.name.as_str(),
-            "web_search" | "code_interpreter" | "read_memory" | "update_memory"
+            "web_search"
+                | "code_interpreter"
+                | "image_generation"
+                | "read_memory"
+                | "update_memory"
         )) && call.id.starts_with("activity:"))
     });
     // Child reads remain available in the journal and evidence store. Only the
@@ -5830,6 +6001,7 @@ pub(super) struct RequestHistoryMessage {
 }
 
 pub(super) struct ChatHistoryStreamOptions<'a> {
+    pub(super) publish_usage: &'a (dyn Fn(AiChatUsage) + Sync),
     pub(super) extra_body_selections: &'a [ExtraBodySelection],
     pub(super) allow_trimming: bool,
     pub(super) question_task: Option<&'a ActiveChatTask>,
@@ -5852,7 +6024,7 @@ fn context_summary_memory(summary: &str) -> Vec<RequestHistoryMessage> {
             token_estimate: estimate_text_tokens(&memory),
             request: AiChatRequestMessage {
                 role: "user",
-                parts: vec![AiChatRequestPart::Text(memory)],
+                parts: vec![AiChatRequestPart::Memory(memory)],
             },
             is_user: true,
             sequence: None,
@@ -5861,7 +6033,7 @@ fn context_summary_memory(summary: &str) -> Vec<RequestHistoryMessage> {
             token_estimate: estimate_text_tokens(&acknowledgement),
             request: AiChatRequestMessage {
                 role: "assistant",
-                parts: vec![AiChatRequestPart::Text(acknowledgement)],
+                parts: vec![AiChatRequestPart::Memory(acknowledgement)],
             },
             is_user: false,
             sequence: None,
@@ -5880,7 +6052,9 @@ fn compression_source_text(message: &RequestHistoryMessage) -> String {
             content.push('\n');
         }
         match part {
-            AiChatRequestPart::Text(text) => content.push_str(text),
+            AiChatRequestPart::Text(text)
+            | AiChatRequestPart::Memory(text)
+            | AiChatRequestPart::FileText(text) => content.push_str(text),
             AiChatRequestPart::ImageDataUrl(_) => {
                 content.push_str("[图片附件；仅保留其在本轮对话中存在这一事实]");
             }
@@ -6470,10 +6644,7 @@ where
                 m.request
                     .parts
                     .iter()
-                    .filter_map(|p| match p {
-                        AiChatRequestPart::Text(s) => Some(s.as_str()),
-                        _ => None,
-                    })
+                    .filter_map(AiChatRequestPart::text)
                     .collect::<Vec<_>>()
                     .join("\n")
             })
@@ -6490,6 +6661,7 @@ where
                 options.extra_body_selections,
                 cancellation,
                 observer.as_mut(),
+                Some(options.publish_usage),
                 |delta| {
                     output_started |= !delta.is_empty();
                     on_delta(delta)
@@ -6589,8 +6761,11 @@ fn record_agent_tool_call(
         let started_at_ms = existing.started_at_ms.unwrap_or(observed_at_ms);
         call.text_offset_utf16 = existing.text_offset_utf16;
         call.started_at_ms = Some(started_at_ms);
-        call.duration_ms = (call.status != super::agent::AgentToolStatus::Running)
-            .then_some(observed_at_ms.saturating_sub(started_at_ms));
+        call.duration_ms = (call.status != super::agent::AgentToolStatus::Running).then(|| {
+            existing
+                .duration_ms
+                .unwrap_or_else(|| observed_at_ms.saturating_sub(started_at_ms))
+        });
         *existing = call;
         return index;
     }
@@ -6773,7 +6948,9 @@ pub(super) fn estimate_parts(parts: &[AiChatRequestPart]) -> u64 {
     parts
         .iter()
         .map(|part| match part {
-            AiChatRequestPart::Text(text) => estimate_text_tokens(text),
+            AiChatRequestPart::Text(text)
+            | AiChatRequestPart::Memory(text)
+            | AiChatRequestPart::FileText(text) => estimate_text_tokens(text),
             AiChatRequestPart::ImageDataUrl(_) => 2_048,
         })
         .sum()
@@ -6781,7 +6958,7 @@ pub(super) fn estimate_parts(parts: &[AiChatRequestPart]) -> u64 {
 
 // 估算刻意偏高：中文等非 ASCII 字符在常用分词器下约 1~2 token/字，
 // 统一按字符数除以 3 会显著低估，导致上下文窗口检查失效。
-fn estimate_text_tokens(text: &str) -> u64 {
+pub(super) fn estimate_text_tokens(text: &str) -> u64 {
     let (ascii, non_ascii) = text.chars().fold((0_u64, 0_u64), |counts, character| {
         if character.is_ascii() {
             (counts.0.saturating_add(1), counts.1)
@@ -6801,7 +6978,19 @@ pub(super) fn fill_missing_usage(
     output: &str,
 ) {
     usage.input_tokens.get_or_insert_with(|| {
-        bounded_token_count(messages.iter().map(|message| message.token_estimate).sum())
+        if let Some(parts) = usage.breakdown {
+            [
+                parts.system,
+                parts.tools,
+                parts.files,
+                parts.chat,
+                parts.memory,
+            ]
+            .into_iter()
+            .fold(0, u32::saturating_add)
+        } else {
+            bounded_token_count(messages.iter().map(|message| message.token_estimate).sum())
+        }
     });
     usage
         .output_tokens
@@ -7130,6 +7319,14 @@ fn message_from_row_with_attachments(
         .transpose()
         .app_error("ai.chat_invalid_data", "消息联网搜索信息无效")?;
     Ok(AiChatMessage {
+        steering_positions: serde_json::from_str(
+            row.try_get("steering_positions_json")
+                .app_error("ai.chat_invalid_data", "无法读取引导消息位置")?,
+        )
+        .app_error("ai.chat_invalid_data", "引导消息位置无效")?,
+        is_steering: row
+            .try_get("is_steering")
+            .app_error("ai.chat_invalid_data", "消息来源无效")?,
         agent_failure_message: row
             .try_get("agent_failure_message")
             .app_error("ai.chat_invalid_data", "无法读取任务失败说明")?,
@@ -7169,6 +7366,12 @@ fn message_from_row_with_attachments(
             .app_error("ai.chat_invalid_data", "消息无效")?,
         web_search,
         usage: AiChatUsage {
+            breakdown: row
+                .try_get::<Option<String>, _>("context_breakdown_json")
+                .app_error("ai.chat_invalid_data", "上下文分类记录无效")?
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()
+                .app_error("ai.chat_invalid_data", "上下文分类记录无效")?,
             input_tokens: input_tokens.map(bounded_u32).transpose()?,
             output_tokens: output_tokens.map(bounded_u32).transpose()?,
             retained_context_tokens: row
@@ -7285,6 +7488,7 @@ mod tests {
                 assistant_message_id: "assistant".into(),
                 generation_kind: AiChatGenerationKind::Chat,
                 agent_execution: true,
+                context_compression: false,
                 status: AiChatTaskStatus::Running,
             },
             CancellationToken::new(),
@@ -7330,6 +7534,7 @@ mod tests {
     fn agent_tool_updates_keep_the_original_text_position() {
         let running = AgentToolCall {
             change_summary: None,
+            mcp_tool: None,
             parent_call_id: None,
             output_ref: None,
             id: "one".into(),
@@ -7806,8 +8011,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn generated_image_is_persisted_as_an_assistant_attachment() {
+    async fn generated_image_fixture(
+        generation_kind: AiChatGenerationKind,
+    ) -> (
+        tempfile::TempDir,
+        AiChatService,
+        ActiveChatTask,
+        AiImageGenerationResult,
+    ) {
         let directory = tempfile::tempdir().expect("tempdir");
         let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
         let persistence =
@@ -7822,7 +8033,7 @@ mod tests {
         );
         let conversation = service
             .create_conversation(CreateAiChatConversationRequest {
-                agent_mode: false,
+                agent_mode: generation_kind == AiChatGenerationKind::Chat,
                 title: None,
                 group_id: None,
                 model_config_id: None,
@@ -7835,7 +8046,7 @@ mod tests {
             attachment_ids: Vec::new(),
             regenerate_assistant_message_id: None,
             web_search_enabled: false,
-            generation_kind: AiChatGenerationKind::ImageGeneration,
+            generation_kind,
             context_compression: false,
             extra_body_selections: Vec::new(),
             mcp_plugin_ids: Vec::new(),
@@ -7849,44 +8060,21 @@ mod tests {
             .inner
             .tasks
             .register(conversation.id.clone(), "ai-chat");
-        let (status, _) = watch::channel(AiChatTaskStatus::Running);
-        let active = ActiveChatTask {
-            reconnect_attempt: Default::default(),
-            sequence: Default::default(),
-            todos: Default::default(),
-            resume: false,
-            trace: None,
-            task: AiChatTask {
-                task_id: registration.id.clone(),
+        let mut active = ActiveChatTask::new(
+            AiChatTask {
+                task_id: registration.id,
                 conversation_id: conversation.id,
                 user_message_id: user.id,
                 assistant_message_id: assistant.id,
-                generation_kind: AiChatGenerationKind::ImageGeneration,
-                agent_execution: false,
+                generation_kind,
+                agent_execution: generation_kind == AiChatGenerationKind::Chat,
+                context_compression: false,
                 status: AiChatTaskStatus::Running,
             },
-            cancellation: registration.cancellation,
-            abort_handle: Arc::new(Mutex::new(None)),
-            status,
-            channel: Arc::new(Mutex::new(None)),
-            text: Arc::new(Mutex::new(String::new())),
-            text_updates: Arc::new(Notify::new()),
-            delivered_bytes: Arc::new(AtomicUsize::new(0)),
-            event_lock: Arc::new(Mutex::new(())),
-            extra_body_selections: Arc::new(Vec::new()),
-            mcp_plugin_ids: Arc::new(Vec::new()),
-            web_search_query: None,
-            image_generation_options: AiImageGenerationOptions::default(),
-            generation_kind: AiChatGenerationKind::ImageGeneration,
-            context_compression: false,
-            agent_mode: false,
-            memory_action: None,
-            project: None,
-            additional: None,
-            question: Default::default(),
-            agent_control: watch::channel(false).0,
-            tool_calls: Arc::new(Mutex::new(Vec::new())),
-        };
+            registration.cancellation,
+            None,
+        );
+        active.agent_mode = active.task.agent_execution;
         let image = AiImageGenerationResult {
             model: AiModel {
                 id: "image-model".into(),
@@ -7908,6 +8096,96 @@ mod tests {
                 .encode(b"\x89PNG\r\n\x1a\nmock-generated-image"),
         };
 
+        (directory, service, active, image)
+    }
+
+    #[tokio::test]
+    async fn model_image_appears_in_creations_while_streaming_and_replays_on_subscribe() {
+        let (_directory, service, active, image) =
+            generated_image_fixture(AiChatGenerationKind::Chat).await;
+        let events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let capture = || {
+            let events = events.clone();
+            Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                    events.lock().push(serde_json::from_str(&json).unwrap());
+                }
+                Ok(())
+            })
+        };
+        *active.channel.lock() = Some(capture());
+        service
+            .inner
+            .active
+            .lock()
+            .insert(active.task.conversation_id.clone(), active.clone());
+        let mut saved_ids = Vec::new();
+        for (call, expected_count) in [("first", 1), ("first", 1), ("second", 2)] {
+            let message = service
+                .store_generated_image(&active, image.clone(), false, Some(call))
+                .await
+                .unwrap();
+            assert_eq!(message.status, AiChatMessageStatus::Streaming);
+            assert_eq!(message.attachments.len(), expected_count);
+            assert_eq!(events.lock().len(), expected_count);
+            saved_ids = message
+                .attachments
+                .into_iter()
+                .map(|a| a.id)
+                .collect::<Vec<_>>();
+        }
+        // Older assistant image records may lack quality metadata.
+        sqlx::query("UPDATE ai_chat_attachments SET generation_quality=NULL WHERE id=?")
+            .bind(&saved_ids[0])
+            .execute(service.pool().unwrap())
+            .await
+            .unwrap();
+        for page_size in [3, 15] {
+            let page = service
+                .generated_images(ListAiGeneratedImagesRequest {
+                    page: 1,
+                    page_size,
+                    created_at_from: None,
+                    created_at_before: None,
+                    output_format: None,
+                    quality: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(page.total, 2);
+            assert!(
+                saved_ids
+                    .iter()
+                    .all(|id| page.items.iter().any(|item| &item.attachment.id == id))
+            );
+        }
+        events.lock().clear();
+        service
+            .subscribe(
+                SubscribeAiChatTaskRequest {
+                    conversation_id: active.task.conversation_id.clone(),
+                },
+                capture(),
+            )
+            .await
+            .unwrap();
+        let replay = events.lock();
+        assert_eq!(replay[0]["payload"]["type"], "started");
+        assert_eq!(replay[1]["payload"]["type"], "modelImagesSaved");
+        let attachments = replay[1]["payload"]["attachments"].as_array().unwrap();
+        assert_eq!(
+            attachments
+                .iter()
+                .map(|a| a["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            saved_ids
+        );
+    }
+
+    #[tokio::test]
+    async fn generated_image_is_persisted_as_an_assistant_attachment() {
+        let (_directory, service, active, image) =
+            generated_image_fixture(AiChatGenerationKind::ImageGeneration).await;
         let partial = service
             .complete_generated_image(&active, image.clone(), false)
             .await
@@ -8038,7 +8316,7 @@ mod tests {
         assert_eq!(memory[1].request.role, "assistant");
         assert!(matches!(
             memory[0].request.parts.as_slice(),
-            [AiChatRequestPart::Text(text)] if text.contains("继续实现上下文压缩")
+            [AiChatRequestPart::Memory(text)] if text.contains("继续实现上下文压缩")
         ));
         assert!(memory.iter().all(|message| message.sequence.is_none()));
     }
@@ -8124,13 +8402,13 @@ mod tests {
         assert_eq!(stale.code, "ai.context_summary_conflict");
         assert!(validate_structured_summary("<summary>不完整</summary>").is_err());
         let history = service
-            .request_history(&conversation.id)
+            .request_history(&conversation.id, None)
             .await
             .expect("request history");
         assert_eq!(history.len(), 3);
         assert!(matches!(
             history[0].request.parts.as_slice(),
-            [AiChatRequestPart::Text(text)] if text.contains("旧对话摘要")
+            [AiChatRequestPart::Memory(text)] if text.contains("旧对话摘要")
         ));
         assert_eq!(history[1].request.role, "assistant");
         assert_eq!(history[2].sequence, Some(4));
@@ -8206,6 +8484,7 @@ mod tests {
             },
         ];
         let mut usage = AiStreamUsage {
+            breakdown: None,
             input_tokens: Some(35),
             output_tokens: None,
         };
@@ -8728,6 +9007,40 @@ mod tests {
             .await
             .expect("insert assistant");
 
+        let (_, compression) = service
+            .create_generation_messages(
+                &StartAiChatGenerationRequest {
+                    conversation_id: conversation.id.clone(),
+                    content: "/压缩".into(),
+                    attachment_ids: vec![],
+                    regenerate_assistant_message_id: None,
+                    web_search_enabled: false,
+                    generation_kind: AiChatGenerationKind::Chat,
+                    context_compression: true,
+                    extra_body_selections: vec![],
+                    mcp_plugin_ids: vec![],
+                    image_generation_options: None,
+                },
+                &[],
+            )
+            .await
+            .expect("create manual compression");
+        let rejected = AiChatService::regeneration_user(
+            service.pool().unwrap(),
+            &conversation.id,
+            &assistant.id,
+            AiChatGenerationKind::Chat,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(rejected.code, "ai.chat_regeneration_not_latest");
+
+        sqlx::query("UPDATE ai_chat_messages SET status='completed' WHERE id=?")
+            .bind(&compression.id)
+            .execute(service.pool().unwrap())
+            .await
+            .unwrap();
+
         let (regeneration_user, regeneration_assistant) = service
             .prepare_regeneration_message(
                 &conversation.id,
@@ -8745,7 +9058,8 @@ mod tests {
             .await
             .expect("list messages");
 
-        assert_eq!(messages.items.len(), 2);
+        assert_eq!(messages.items.len(), 4);
+        assert_eq!(messages.items.last().unwrap().id, compression.id);
         assert_eq!(regeneration_user.id, user.id);
         assert_eq!(regeneration_assistant.id, assistant.id);
         assert_eq!(regeneration_assistant.content, "");
@@ -9091,6 +9405,7 @@ mod tests {
             assistant_message_id: assistant.id,
             generation_kind: AiChatGenerationKind::Chat,
             agent_execution: false,
+            context_compression: false,
             status: AiChatTaskStatus::Running,
         };
         let active = ActiveChatTask {
@@ -9111,12 +9426,12 @@ mod tests {
             text_updates: Arc::new(Notify::new()),
             delivered_bytes: Arc::new(AtomicUsize::new(0)),
             event_lock: Arc::new(Mutex::new(())),
+            model_images: Default::default(),
             extra_body_selections: Arc::new(Vec::new()),
             mcp_plugin_ids: Arc::new(Vec::new()),
             web_search_query: None,
             image_generation_options: AiImageGenerationOptions::default(),
             generation_kind: AiChatGenerationKind::Chat,
-            context_compression: false,
             agent_mode: false,
             memory_action: None,
             project: None,

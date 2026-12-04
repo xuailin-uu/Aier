@@ -1,4 +1,5 @@
 pub(crate) mod context_files;
+mod steering;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::modules::ai::{agent::AgentTodo, domain::ExtraBodySelection};
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,8 @@ use sqlx::{Row, SqlitePool};
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RunOptions {
+    #[serde(default)]
+    pub steering_closed: bool,
     pub model: String,
     pub group: Option<String>,
     #[serde(default)]
@@ -38,6 +41,10 @@ type Packed = (String, String);
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum StorageRequest {
     MemorySnapshot,
+    Steering {
+        seen: u8,
+        finish: bool,
+    },
     PutEvidence {
         call: String,
         #[serde(skip)]
@@ -298,6 +305,9 @@ impl AgentJournal {
             todos: None,
         };
         match request {
+            StorageRequest::Steering { seen, finish } => {
+                commit.reply = self.steering_updates(seen, finish).await?;
+            }
             StorageRequest::MemorySnapshot => return Err(invalid()),
             StorageRequest::PutEvidence { call, content } => {
                 if call.is_empty()

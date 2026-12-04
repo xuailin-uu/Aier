@@ -71,19 +71,6 @@ export function registerTools(definitions: Configuration["mcpTools"], remoteSlot
   return [clock, ...remote.slice(0, remoteSlots - 1), dispatch];
 }
 
-export function messageBytes(message: BaseMessage) {
-  if (ToolMessage.isInstance(message) && message.name === "read_file" && Array.isArray(message.content)) {
-    // Provider transports decode inline attachments. Base64 length is not the
-    // token count for an image or a rendered PDF.
-    return message.content.reduce((size, block) => {
-      const encoded = Buffer.byteLength(JSON.stringify(block));
-      return size + ((block.type === "image" || (block.type === "file" && block.mimeType === "application/pdf")) && typeof block.data === "string" ? Math.min(8192, encoded) : encoded);
-    }, 0);
-  }
-  const calls = "tool_calls" in message ? Buffer.byteLength(JSON.stringify(message.tool_calls ?? [])) : 0;
-  return 12 + calls + Buffer.byteLength(typeof message.content === "string" ? message.content : JSON.stringify(message.content));
-}
-
 // Chat Completions accepts inline attachments on user messages. Acknowledge
 // every tool ID before relaying attachments from the same batch.
 export function chatCompletionAttachments(messages: BaseMessage[]) {

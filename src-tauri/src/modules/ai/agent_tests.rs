@@ -253,7 +253,7 @@ async fn conversation_mode_switch_preserves_identity_metadata_and_history() {
         assert!(
             format!(
                 "{:?}",
-                chat.request_history(&conversation.id)
+                chat.request_history(&conversation.id, None)
                     .await
                     .expect("history")
             )
@@ -342,7 +342,7 @@ async fn modes_tool_history_and_restart_recovery_are_isolated() {
         .await
         .expect("tool fixture");
     let history = chat
-        .request_history(&agent.id)
+        .request_history(&agent.id, None)
         .await
         .expect("agent history");
     let text = format!("{history:?}");
@@ -351,7 +351,7 @@ async fn modes_tool_history_and_restart_recovery_are_isolated() {
     assert!(
         !format!(
             "{:?}",
-            chat.request_history(&normal.id)
+            chat.request_history(&normal.id, None)
                 .await
                 .expect("normal history")
         )
@@ -444,7 +444,7 @@ async fn historical_media_keeps_the_previous_answer_in_the_followup_context() {
     .await
     .unwrap();
 
-    let history = chat.request_history(&agent.id).await.unwrap();
+    let history = chat.request_history(&agent.id, None).await.unwrap();
     assert_eq!(history.len(), 3);
     let [
         AiChatRequestPart::Text(records),
@@ -2596,6 +2596,178 @@ async fn t11_network_exhaustion_releases_task_and_regenerates_empty_reply() {
 }
 
 #[tokio::test]
+async fn steering_preserves_turn_order_and_serializes_final_admission() {
+    use crate::infrastructure::ai_agent_repository::StorageRequest;
+    let (_dir, chat, _ai, model, _) = fixture("http://127.0.0.1:1").await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let (user, assistant) = chat
+        .create_generation_messages(&request(&conv.id, "first"), &[])
+        .await
+        .unwrap();
+    let mut compression = request(&conv.id, "/压缩");
+    compression.context_compression = true;
+    let (compression_user, compression_reply) = chat
+        .create_generation_messages(&compression, &[])
+        .await
+        .unwrap();
+    sqlx::query("UPDATE ai_chat_messages SET status='completed' WHERE id IN (?, ?)")
+        .bind(&assistant.id)
+        .bind(&compression_reply.id)
+        .execute(chat.pool().unwrap())
+        .await
+        .unwrap();
+    chat.prepare_regeneration_message(&conv.id, &assistant.id, AiChatGenerationKind::Chat)
+        .await
+        .unwrap();
+    let store = AgentJournal::new(
+        chat.pool().unwrap(),
+        &conv.id,
+        &uuid::Uuid::new_v4().to_string(),
+    );
+    let options = RunOptions {
+        model: model.id,
+        group: None,
+        directories: None,
+        trace_order: None,
+        plugins: vec![],
+        selections: vec![],
+        recover_tool_traces: false,
+        steering_closed: false,
+    };
+    store
+        .start(&user.id, &assistant.id, &options)
+        .await
+        .unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    let wrong = AgentJournal::new(chat.pool().unwrap(), "other", &store.task);
+    assert!(
+        wrong
+            .append_steering(&id, "update", 2000, || (4, 1))
+            .await
+            .is_err()
+    );
+    let active = ActiveChatTask::new(
+        AiChatTask {
+            conversation_id: conv.id.clone(),
+            task_id: store.task.clone(),
+            user_message_id: user.id.clone(),
+            assistant_message_id: assistant.id.clone(),
+            generation_kind: AiChatGenerationKind::Chat,
+            agent_execution: true,
+            context_compression: false,
+            status: AiChatTaskStatus::Running,
+        },
+        CancellationToken::new(),
+        None,
+    );
+    active.text.lock().push_str("先🔎看");
+    active.publish_agent_tool(
+        serde_json::from_value(
+            json!({"id":"read", "name":"read_file", "arguments":"{}", "status":"running"}),
+        )
+        .unwrap(),
+        None,
+    );
+    chat.inner
+        .active
+        .lock()
+        .insert(conv.id.clone(), active.clone());
+    let steer = || ControlAgentRequest {
+        conversation_id: conv.id.clone(),
+        task_id: store.task.clone(),
+        action: AgentAction::Steer {
+            id: id.clone(),
+            content: "update".into(),
+        },
+    };
+    chat.control_agent(steer()).await.unwrap();
+    active.text.lock().push_str("后续");
+    chat.control_agent(steer()).await.unwrap();
+    assert!(
+        store
+            .append_steering(&id, "different", 2000, || (4, 1))
+            .await
+            .is_err()
+    );
+    assert!(!user.is_steering && !assistant.is_steering);
+    let inserted = chat.message(&id).await.unwrap();
+    assert!(inserted.is_steering);
+    assert_eq!(inserted.sequence, user.sequence + 1);
+    let fork = chat
+        .branch_conversation(BranchAiChatRequest {
+            source_conversation_id: conv.id.clone(),
+            through_message_id: None,
+        })
+        .await
+        .unwrap();
+    let history = chat
+        .messages(ListAiChatMessagesRequest {
+            conversation_id: fork.id,
+            before_sequence: None,
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    let flags: Vec<_> = history
+        .items
+        .iter()
+        .map(|message| message.is_steering)
+        .collect();
+    assert_eq!(flags, [false, true, false, false, false]);
+    let positions = &history.items[2].steering_positions;
+    assert_eq!(positions.len(), 1);
+    assert_eq!(positions[0].sequence, inserted.sequence);
+    assert_eq!(positions[0].text_offset_utf16, 4);
+    assert_eq!(positions[0].tool_count, 1);
+    assert_eq!(
+        chat.message(&assistant.id).await.unwrap().sequence,
+        user.sequence + 2
+    );
+    for compression in [compression_user, compression_reply] {
+        let moved = chat.message(&compression.id).await.unwrap();
+        assert!(moved.context_compression);
+        assert_eq!(moved.sequence, compression.sequence + 1);
+    }
+    assert_eq!(
+        store
+            .storage(StorageRequest::Steering {
+                seen: 0,
+                finish: true
+            })
+            .await
+            .unwrap()
+            .reply,
+        json!([[id, "update"]])
+    );
+    let late = uuid::Uuid::new_v4().to_string();
+    let (close, send) = tokio::join!(
+        store.storage(StorageRequest::Steering {
+            seen: 1,
+            finish: true
+        }),
+        store.append_steering(&late, "late", 2000, || (4, 1))
+    );
+    let received = close.unwrap().reply;
+    if send.is_ok() {
+        assert_eq!(received, json!([[late, "late"]]));
+        store
+            .storage(StorageRequest::Steering {
+                seen: 2,
+                finish: true,
+            })
+            .await
+            .unwrap();
+    } else {
+        assert_eq!(received, json!([]));
+    }
+    let err = store
+        .append_steering(&uuid::Uuid::new_v4().to_string(), "closed", 2000, || (4, 1))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "ai.agent_steering_closed");
+}
+
+#[tokio::test]
 async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt() {
     use crate::infrastructure::ai_agent_repository::StorageRequest;
     let (_dir, chat, _ai, model, _) = fixture("http://127.0.0.1:1").await;
@@ -2613,6 +2785,7 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
     };
     let journal = next();
     let options = RunOptions {
+        steering_closed: false,
         directories: None,
         trace_order: None,
         recover_tool_traces: false,
@@ -2716,11 +2889,57 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
             .code,
         "ai.agent_checkpoint_invalid"
     );
+    let digest = "a".repeat(64);
+    let key = format!("skill-browse-{digest}");
+    journal
+        .begin_operation(&key, "skills.browse", &json!({"screenshot":true}))
+        .await
+        .unwrap();
+    assert_eq!(journal.screenshot(&digest).await.unwrap(), None);
+    journal
+        .finish_operation(&key, r#"{"png":"YWJj"}"#, false)
+        .await
+        .unwrap();
+    assert!(unrelated.screenshot(&digest).await.is_err());
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let scope = crate::modules::ai::sandbox::Scope {
+        project: None,
+        store: &journal,
+        slots: Arc::new(Semaphore::new(1)),
+        cancellation: &cancel,
+    };
+    let mut sandbox = crate::modules::ai::sandbox::Sandbox::default();
+    for (path, expected) in [
+        (
+            format!("/screenshots/{digest}.png"),
+            json!({"error":null,"data":"YWJj"}),
+        ),
+        (
+            format!("/screenshots/../{digest}.png"),
+            json!({"error":"file_not_found"}),
+        ),
+        (
+            format!("/screenshots/{digest}.jpg"),
+            json!({"error":"file_not_found"}),
+        ),
+    ] {
+        let result = sandbox
+            .call(
+                &scope,
+                "read_file",
+                "inspect",
+                json!({"operation":"download","path":path}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result, expected);
+    }
     let regenerated = next();
     regenerated
         .start(&user.id, &assistant.id, &options)
         .await
         .unwrap();
+    assert_eq!(regenerated.screenshot(&digest).await.unwrap(), None);
     assert!(regenerated.storage(get()).await.unwrap().reply.is_null());
     assert_eq!(
         regenerated
@@ -2986,6 +3205,101 @@ async fn windows_execute_through_chat_and_original_wsl_default() {
         server.abort();
         let _ = server.await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires a bundled Agent and an isolated Responses fixture"]
+async fn agent_selected_hosted_images_roundtrip() {
+    let port: u16 = std::env::var("TOOLBOX_IMAGE_FIXTURE_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let fixture: Value = serde_json::from_slice(
+        &std::fs::read(std::env::var_os("TOOLBOX_IMAGE_FIXTURE_CONFIG").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let model_name = fixture["model"].as_str().unwrap();
+    let (_directory, chat, ai, model, _) = model_fixture(
+        &format!("http://127.0.0.1:{port}/v1"),
+        "fixture-only",
+        model_name,
+        AiApiFormat::Responses,
+        Arc::new(TestDataProtector),
+    )
+    .await;
+    ai.update_model(crate::modules::ai::domain::UpdateAiModelRequest {
+        id: model.id.clone(),
+        provider_id: model.provider_id,
+        model_id: model.model_id,
+        display_name: model.display_name,
+        icon: None,
+        category: AiModelCategory::Multimodal,
+        is_default: true,
+        config: serde_json::from_value(fixture["config"].clone()).unwrap(),
+    })
+    .await
+    .unwrap();
+    let conversation = conversation(&chat, true, &model.id).await;
+    let mut input = request(&conversation.id, "生成2张苹果手机的1:1尺寸的高清图片");
+    input.extra_body_selections = serde_json::from_value(fixture["selections"].clone()).unwrap();
+    let task = chat
+        .start_generation(ai, None, input, Channel::new(|_| Ok(())))
+        .await
+        .unwrap();
+    let message = tokio::time::timeout(Duration::from_secs(620), async {
+        loop {
+            let message = chat.message(&task.assistant_message_id).await.unwrap();
+            if message.status != AiChatMessageStatus::Streaming {
+                break message;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        message.status,
+        AiChatMessageStatus::Completed,
+        "{:?}",
+        message.agent_failure_message
+    );
+    let completed = message
+        .tool_calls
+        .iter()
+        .filter(|call| call.name == "image_generation" && call.status == AgentToolStatus::Completed)
+        .count();
+    assert_eq!(
+        completed,
+        2,
+        "tool records: {:?}",
+        message
+            .tool_calls
+            .iter()
+            .map(|c| (&c.name, &c.status))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(message.attachments.len(), 2);
+    for (index, attachment) in message.attachments.iter().enumerate() {
+        let preview = chat.read_attachment_preview(&attachment.id).await.unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(preview.data_base64)
+            .unwrap();
+        assert_eq!(
+            validate_attachment(&preview.media_type, &bytes).unwrap().0,
+            AiChatAttachmentKind::Image
+        );
+        if let Some(dir) = std::env::var_os("TOOLBOX_IMAGE_FIXTURE_OUTPUT") {
+            let ext = preview.media_type.strip_prefix("image/").unwrap();
+            let path = PathBuf::from(dir).join(format!("iphone-{}.{ext}", index + 1));
+            use std::io::Write;
+            std::fs::File::create_new(path)
+                .unwrap()
+                .write_all(&bytes)
+                .unwrap();
+        }
+    }
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
 }
 
 #[cfg(windows)]

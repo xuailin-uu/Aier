@@ -208,6 +208,8 @@ GitHub MCP 的远端写入先由宿主展示实际仓库和参数。合并工具
 
 排查短问题输入用量偏高，或从发送到首次工具调用变慢时，在 LangSmith 打开同一轮的两个模型子记录，查看请求的 `instructions`、`input` 和服务返回的 `usage.attribution.request_fields`（如有）。同一服务的旧请求曾在缺省 `instructions` 时每次额外计入 4,380 个输入 token。[Windows 实测、全部样本与复测入口](./measurements/2026-11-24-responses-instructions.md)
 
+Responses 生图依据《技术参考》第 5 节的服务端工具机制和《生产实践》第 5 节的流式投影约定。Rust 从本轮模型参数选择中提取已支持的托管工具。主 Agent 合并托管工具和本地函数，子代理和只读模式独立装配。锁定的 `@langchain/openai 1.6.3` 会把图片同时放入消息内容和工具输出，桌面在 SDK 转换前取走最终图片，并按调用 ID 去重。Rust 校验并保存附件，复用原图预览与存储配额。验收检查最终 HTTP 工具清单、仅含图片的响应、重复终态事件、重新读取助手附件和只读模式隔离。
+
 ## Agent 失败诊断日志
 
 Agent 链路通过 `ai_agent::diagnostics` 写入现有 `%APPDATA%\com.toolsdesktop.app\logs\web-search-performance.log`，并输出至开发终端。沿用全局日志预算：每文件 10 MiB、共保留 5 个文件、1024 行有界异步队列；队列满时允许丢弃，日志不可用不改变任务结果。默认 `info` 级别记录步骤，主动设置更高的 `RUST_LOG` 级别会过滤步骤日志。

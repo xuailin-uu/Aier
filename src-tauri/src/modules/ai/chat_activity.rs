@@ -1,7 +1,8 @@
 //! Translate provider-reported activity into the same ordered records as local tools.
 use std::collections::HashMap;
 
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
 use super::{
     agent::{AgentToolCall, AgentToolStatus},
@@ -36,7 +37,63 @@ impl<'a> ChatStreamObserver<'a> {
 }
 
 #[derive(Default)]
-pub(super) struct ProviderCalls(HashMap<String, AgentToolCall>);
+pub(super) struct ProviderCalls {
+    calls: HashMap<String, AgentToolCall>,
+    input_fragments: HashMap<String, Option<String>>,
+    anthropic_search_block: Option<(u64, String)>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SearchDetails {
+    pub input: Option<Value>,
+    pub results: Option<Value>,
+    pub input_delta: Option<String>,
+}
+
+fn text_fields(value: &Value, keys: &[&str]) -> Map<String, Value> {
+    keys.iter()
+        .filter_map(|&key| {
+            let text = value[key].as_str()?;
+            Some((
+                key.to_owned(),
+                Value::String(text.chars().take(2048).collect()),
+            ))
+        })
+        .collect()
+}
+
+fn search_arguments(value: &Value) -> Option<String> {
+    let mut fields = text_fields(value, &["type", "query", "url", "pattern"]);
+    if let Some(queries) = value["queries"].as_array() {
+        fields.insert(
+            "queries".into(),
+            Value::Array(
+                queries
+                    .iter()
+                    .take(16)
+                    .filter_map(Value::as_str)
+                    .map(|query| Value::String(query.chars().take(2048).collect()))
+                    .collect(),
+            ),
+        );
+    }
+    (!fields.is_empty()).then(|| Value::Object(fields).to_string())
+}
+
+fn search_results(value: &Value) -> Option<String> {
+    if let Some(items) = value.as_array() {
+        let rows: Vec<_> = items
+            .iter()
+            .take(32)
+            .map(|item| text_fields(item, &["type", "url", "title", "snippet", "page_age"]))
+            .filter(|fields| !fields.is_empty())
+            .collect();
+        return Some(json!(rows).to_string());
+    }
+    let error = text_fields(value, &["type", "error_code"]);
+    (!error.is_empty()).then(|| Value::Object(error).to_string())
+}
 
 impl ProviderCalls {
     fn observe(
@@ -67,20 +124,71 @@ impl ProviderCalls {
                         _ => None,
                     }
                 {
-                    self.update(&event["item_id"], "web_search", status, &mut publish);
+                    self.update(
+                        &event["item_id"],
+                        "web_search",
+                        status,
+                        SearchDetails::default(),
+                        &mut publish,
+                    );
                 }
             }
             AiApiFormat::AnthropicMessages if kind == "content_block_start" => {
                 let block = &event["content_block"];
+                self.anthropic_search_block = None;
                 if block["type"] == "server_tool_use" && block["name"] == "web_search" {
-                    self.update(&block["id"], "web_search", Running, &mut publish);
+                    self.anthropic_search_block = event["index"].as_u64().zip(
+                        block["id"]
+                            .as_str()
+                            .filter(|id| id.len() <= 128)
+                            .map(str::to_owned),
+                    );
+                    self.update(
+                        &block["id"],
+                        "web_search",
+                        Running,
+                        SearchDetails {
+                            input: block.get("input").cloned(),
+                            ..Default::default()
+                        },
+                        &mut publish,
+                    );
                 } else if block["type"] == "web_search_tool_result" {
                     let status = if block["content"]["type"] == "web_search_tool_result_error" {
                         Failed
                     } else {
                         Completed
                     };
-                    self.update(&block["tool_use_id"], "web_search", status, &mut publish);
+                    self.update(
+                        &block["tool_use_id"],
+                        "web_search",
+                        status,
+                        SearchDetails {
+                            results: block.get("content").cloned(),
+                            ..Default::default()
+                        },
+                        &mut publish,
+                    );
+                }
+            }
+            AiApiFormat::AnthropicMessages
+                if kind == "content_block_delta"
+                    && event["delta"]["type"] == "input_json_delta" =>
+            {
+                if let Some((index, id)) = &self.anthropic_search_block
+                    && Some(*index) == event["index"].as_u64()
+                    && let Some(fragment) = event["delta"]["partial_json"].as_str()
+                {
+                    let id = id.clone();
+                    self.record(
+                        &id,
+                        "web_search",
+                        Running,
+                        SearchDetails {
+                            input_delta: Some(fragment.into()),
+                            ..Default::default()
+                        },
+                    );
                 }
             }
             _ => {}
@@ -106,7 +214,15 @@ impl ProviderCalls {
             _ if added => Running,
             _ => Interrupted,
         };
-        self.update(&item["id"], name, status, publish);
+        let details = SearchDetails {
+            input: item.get("action").cloned(),
+            results: item
+                .get("results")
+                .or_else(|| item["action"].get("sources"))
+                .cloned(),
+            ..Default::default()
+        };
+        self.update(&item["id"], name, status, details, publish);
     }
 
     fn update(
@@ -114,9 +230,13 @@ impl ProviderCalls {
         id: &Value,
         name: &str,
         status: AgentToolStatus,
+        details: SearchDetails,
         publish: &mut impl FnMut(AgentToolCall),
     ) {
-        if let Some(call) = id.as_str().and_then(|id| self.record(id, name, status)) {
+        if let Some(call) = id
+            .as_str()
+            .and_then(|id| self.record(id, name, status, details))
+        {
             publish(call);
         }
     }
@@ -126,24 +246,66 @@ impl ProviderCalls {
         id: &str,
         name: &str,
         status: AgentToolStatus,
+        details: SearchDetails,
     ) -> Option<AgentToolCall> {
-        if id.is_empty() || id.len() > 128 || !matches!(name, "web_search" | "code_interpreter") {
+        if id.is_empty()
+            || id.len() > 128
+            || !matches!(name, "web_search" | "code_interpreter" | "image_generation")
+        {
             return None;
         }
-        if let Some(call) = self.0.get_mut(id) {
-            if call.name != name || call.status != AgentToolStatus::Running || call.status == status
-            {
-                return None;
-            }
+        let is_new = !self.calls.contains_key(id);
+        if is_new && self.calls.len() >= 64 {
+            return None;
+        }
+        let call = self
+            .calls
+            .entry(id.into())
+            .or_insert_with(|| AgentToolCall::activity(name, status));
+        if call.name != name {
+            return None;
+        }
+        let mut changed = is_new;
+        if call.status == AgentToolStatus::Running && call.status != status {
             call.status = status;
-            return Some(call.clone());
+            changed = true;
         }
-        if self.0.len() >= 64 {
-            return None;
+        if name == "web_search" {
+            if let Some(delta) = details.input_delta
+                && call.status == AgentToolStatus::Running
+            {
+                let buffer = self
+                    .input_fragments
+                    .entry(id.into())
+                    .or_insert_with(|| Some(String::new()));
+                if let Some(input) = buffer {
+                    if input.len().saturating_add(delta.len()) <= 64 * 1024 {
+                        input.push_str(&delta);
+                    } else {
+                        *buffer = None;
+                    }
+                }
+            }
+            let input = details.input.or_else(|| {
+                if status == AgentToolStatus::Running {
+                    return None;
+                }
+                serde_json::from_str(&self.input_fragments.remove(id)??).ok()
+            });
+            if let Some(args) = input.as_ref().and_then(search_arguments)
+                && call.arguments != args
+            {
+                call.arguments = args;
+                changed = true;
+            }
+            if let Some(output) = details.results.as_ref().and_then(search_results)
+                && call.output.as_ref() != Some(&output)
+            {
+                call.output = Some(output);
+                changed = true;
+            }
         }
-        let call = AgentToolCall::activity(name, status);
-        self.0.insert(id.into(), call.clone());
-        Some(call)
+        changed.then(|| call.clone())
     }
 }
 
@@ -153,7 +315,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn provider_search_updates_one_record_and_keeps_query_private() {
+    fn provider_search_enriches_the_same_receipt_after_completion() {
         let mut calls = ProviderCalls::default();
         let mut updates = Vec::new();
         let item = json!({"type":"web_search_call","id":"ws_1","action":{"query":"private query"}});
@@ -161,15 +323,44 @@ mod tests {
             json!({"type":"response.output_item.added","item":item}),
             json!({"type":"response.web_search_call.searching","item_id":"ws_1"}),
             json!({"type":"response.web_search_call.completed","item_id":"ws_1"}),
-            json!({"type":"response.completed","response":{"output":[item]}}),
+            json!({"type":"response.completed","response":{"output":[{"type":"web_search_call","id":"ws_1","status":"completed","action":{"query":"private query","sources":[{"url":"https://example.org/"}]}}]}}),
         ] {
             calls.observe(AiApiFormat::Responses, &event, |call| updates.push(call));
         }
-        assert_eq!(updates.len(), 2);
+        assert_eq!(updates.len(), 3);
         assert_eq!(updates[0].id, updates[1].id);
         assert_eq!(updates[0].status, AgentToolStatus::Running);
         assert_eq!(updates[1].status, AgentToolStatus::Completed);
-        assert_eq!(updates[0].arguments, "{}");
+        assert_eq!(updates[2].id, updates[0].id);
+        assert_eq!(updates[2].arguments, r#"{"query":"private query"}"#);
+        assert_eq!(
+            updates[2].output.as_deref(),
+            Some(r#"[{"url":"https://example.org/"}]"#)
+        );
+    }
+
+    #[test]
+    fn anthropic_search_collects_split_input_and_only_public_source_fields() {
+        let mut calls = ProviderCalls::default();
+        let mut updates = Vec::new();
+        for event in [
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","name":"web_search","id":"s","input":{}}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":"}}),
+            json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"unrelated"}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"fixtures\"}"}}),
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"s","content":[{"url":"https://example.org","title":"Example","encrypted_content":"hidden"}]}}),
+        ] {
+            calls.observe(AiApiFormat::AnthropicMessages, &event, |call| {
+                updates.push(call)
+            });
+        }
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[1].arguments, r#"{"query":"fixtures"}"#);
+        let result: Value = serde_json::from_str(updates[1].output.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            result,
+            json!([{"url":"https://example.org", "title":"Example"}])
+        );
     }
 
     #[test]
@@ -189,5 +380,9 @@ mod tests {
         assert_eq!(updates.len(), 2);
         assert_eq!(updates[1].id, updates[0].id);
         assert_eq!(updates[1].status, AgentToolStatus::Failed);
+        assert_eq!(
+            updates[1].output.as_deref(),
+            Some(r#"{"type":"web_search_tool_result_error"}"#)
+        );
     }
 }

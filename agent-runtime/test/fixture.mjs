@@ -87,7 +87,7 @@ export async function runSidecar(payload, { command = bundled, cwd, frame, initi
   }
 }
 
-export function sse(format, { text = "", calls = [], truncated = false, serverSearch = false } = {}) {
+export function sse(format, { text = "", calls = [], truncated = false, serverSearch = false, images = [] } = {}) {
   const events = [];
   const send = (type, object) => events.push((format === "chatCompletions" ? "" : "event: " + type + "\n") +
     "data: " + JSON.stringify(object) + "\n\n");
@@ -106,9 +106,12 @@ export function sse(format, { text = "", calls = [], truncated = false, serverSe
     if (serverSearch) {
       for (const content_block of [
         { type: "server_tool_use", id: "ws", name: "web_search", input: {} },
-        { type: "web_search_tool_result", tool_use_id: "ws", content: [] },
+        { type: "web_search_tool_result", tool_use_id: "ws", content: [{ type: "web_search_result", url: "https://example.org/", title: "Example", encrypted_content: "hidden" }] },
       ]) {
         event("content_block_start", { index, content_block });
+        if (content_block.type === "server_tool_use") {
+          for (const partial_json of ['{"query":', '"fixtures"}']) event("content_block_delta", { index, delta: { type: "input_json_delta", partial_json } });
+        }
         event("content_block_stop", { index: index++ });
       }
     }
@@ -128,10 +131,19 @@ export function sse(format, { text = "", calls = [], truncated = false, serverSe
     const response = { id: "resp", object: "response", created_at: 1, model: "fixture-model", status: "in_progress", output: [] };
     const event = (type, data) => send(type, { type, sequence_number: events.length, ...data });
     event("response.created", { response });
+    for (const [index, data] of images.entries()) {
+      const item = { type: "image_generation_call", id: "image_" + index, status: "in_progress", result: null };
+      event("response.output_item.added", { output_index: index, item });
+      item.status = "completed";
+      item.result = data;
+      event("response.output_item.done", { output_index: index, item });
+      response.output.push(item);
+    }
     if (serverSearch) {
       const item = { type: "web_search_call", id: "ws", status: "in_progress" };
       event("response.output_item.added", { output_index: 0, item });
       item.status = "completed";
+      item.action = { type: "search", query: "fixtures", sources: [{ type: "url", url: "https://example.org/" }] };
       event("response.output_item.done", { output_index: 0, item });
       response.output.push(item);
     }

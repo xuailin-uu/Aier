@@ -35,6 +35,7 @@ pub(crate) fn validate_agent_plugin_ids(ids: &[String]) -> AppResult<()> {
 #[derive(Clone)]
 struct Client {
     id: String,
+    display_name: String,
     requests: mpsc::Sender<ToolRequest>,
 }
 
@@ -72,6 +73,11 @@ impl Drop for ConnectedMcpSession {
 impl AgentMcpSession {
     pub(crate) fn tools(&self) -> &[AgentMcpTool] {
         &self.tools
+    }
+
+    pub(crate) fn tool_names(&self, alias: &str) -> Option<(&str, &str)> {
+        let (index, original) = self.routes.get(alias)?;
+        Some((&self.clients[*index].display_name, original))
     }
 
     pub(crate) async fn github_write(
@@ -441,7 +447,11 @@ impl McpPluginService {
                 let worker = tokio::spawn(guard.run(channels, parent));
                 let index = session.clients.len();
                 connection.workers.push(worker);
-                session.clients.push(Client { id: id.clone(), requests });
+                session.clients.push(Client {
+                    id: id.clone(),
+                    display_name: record.display_name.clone(),
+                    requests,
+                });
                 let (tools, peer) = tokio::select! {
                     biased;
                     _ = cancellation.cancelled() => return Err(operation_cancelled()),

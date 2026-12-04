@@ -1,13 +1,41 @@
 import { ChatOpenAICompletions, ChatOpenAIResponses, type OpenAIClient } from "@langchain/openai";
 import { ChatAnthropic } from "@langchain/anthropic";
 import { BaseCallbackHandler, type HandleLLMNewTokenCallbackFields, type NewTokenIndices } from "@langchain/core/callbacks/base";
+import { AIMessageChunk } from "@langchain/core/messages";
 import { AgentFailure, errorCode, type Configuration, type RunControl } from "./protocol.js";
+
+// Only source metadata belongs in a receipt. Anthropic result blocks also contain encrypted page data.
+function sourceRows(value: unknown) {
+  if (!Array.isArray(value)) return value;
+  return value.slice(0, 32).map(row => Object.fromEntries(
+    ["type", "url", "title", "snippet", "page_age"].flatMap(key =>
+      typeof row?.[key] === "string" ? [[key, row[key].slice(0, 2048)]] : []),
+  ));
+}
+
+// The serialized request is a diagnostic copy. Strip inline pixels in all
+// three wire formats without touching the SDK request or usage accounting.
+function omitTraceImages(value: unknown): unknown {
+  if (typeof value === "string" && /^data:image\/[^,]+;base64,/i.test(value)) return "[image omitted]";
+  if (Array.isArray(value)) return value.map(omitTraceImages);
+  if (!value || typeof value !== "object") return value;
+  const block = value as Record<string, unknown>;
+  if (block.type === "base64" && String(block.media_type).startsWith("image/")) {
+    return { ...block, data: "[image omitted]" };
+  }
+  return Object.fromEntries(Object.entries(block).map(([key, item]) => [key, omitTraceImages(item)]));
+}
 
 export class ModelStream extends BaseCallbackHandler {
   name = "desktop_model_stream";
   private providerBytes = 0;
+  private readonly imageIds = new Set<string>();
+  imageRequests = 0;
+  get imageCount() { return this.imageIds.size; }
   get receivedBytes(): number { return this.providerBytes; }
   requestSignal: AbortSignal | undefined;
+  measureContext?: (body: Record<string, unknown>) => Promise<void>;
+  onUsageChunk?: (input: number, output: number) => Promise<void>;
   retryAfter: string | null = null;
   textBytes = 0;
   step = 0;
@@ -24,25 +52,56 @@ export class ModelStream extends BaseCallbackHandler {
   async trace(field: "inputs" | "outputs", content: unknown) {
     if (this.traceContents) await this.control.emit({ type: "modelTrace", step: this.step, field, content });
   }
-  private async providerActivity(id: unknown, name: "web_search" | "code_interpreter", status: "running" | "completed" | "failed" | "interrupted") {
+  async providerActivity(id: unknown, name: "web_search" | "code_interpreter" | "image_generation", status: "running" | "completed" | "failed" | "interrupted",
+    search?: { input?: unknown; results?: unknown; inputDelta?: string }) {
     if (this.visible && typeof id === "string" && id.length > 0 && id.length <= 128) {
-      await this.control.emit({ type: "providerActivity", id, name, status });
+      await this.control.emit({ type: "providerActivity", id, name, status, search });
     }
   }
 
-  async observeResponse(event: OpenAIClient.Responses.ResponseStreamEvent) {
+  async observeResponse(event: OpenAIClient.Responses.ResponseStreamEvent, imagesEnabled: boolean) {
     if (!this.visible) return;
-    if (event.type === "response.web_search_call.in_progress" || event.type === "response.web_search_call.searching"
+    if (event.type === "response.image_generation_call.in_progress" || event.type === "response.image_generation_call.generating") {
+      if (!imagesEnabled) throw new AgentFailure("ai.agent_tool_not_allowed");
+      await this.providerActivity(event.item_id, "image_generation", "running");
+    } else if (event.type === "response.web_search_call.in_progress" || event.type === "response.web_search_call.searching"
       || event.type === "response.web_search_call.completed") {
       await this.providerActivity(event.item_id, "web_search", event.type.endsWith(".completed") ? "completed" : "running");
     } else {
       const items = event.type === "response.output_item.added" || event.type === "response.output_item.done" ? [event.item]
         : event.type === "response.completed" || event.type === "response.incomplete" ? event.response.output ?? [] : [];
       for (const item of items) {
+        if (item.type === "image_generation_call") {
+          if (!imagesEnabled) throw new AgentFailure("ai.agent_tool_not_allowed");
+          // The SDK also puts result into message content and tool_outputs. Keep bytes out of graph checkpoints and traces.
+          const data = item.result;
+          item.result = null;
+          this.providerBytes += 1;
+          if (event.type === "response.output_item.added") {
+            await this.providerActivity(item.id, "image_generation", "running");
+          } else if (!this.imageIds.has(item.id)) {
+            if (item.status !== "completed" || !data || !item.id || item.id.length > 128) {
+              throw new AgentFailure("ai.agent_incomplete_response");
+            }
+            if (this.imageIds.size >= 4 || data.length > 4 * Math.ceil(20 * 1024 * 1024 / 3)) {
+              throw new AgentFailure("ai.response_too_large");
+            }
+            await this.control.emit({ type: "generatedImage", id: item.id, data });
+            this.imageIds.add(item.id);
+            await this.providerActivity(item.id, "image_generation", "completed");
+          }
+          continue;
+        }
         if (item.type !== "web_search_call" && item.type !== "code_interpreter_call") continue;
         const status = item.status === "completed" || item.status === "failed" ? item.status
           : event.type === "response.output_item.added" && item.status !== "incomplete" ? "running" : "interrupted";
-        await this.providerActivity(item.id, item.type === "web_search_call" ? "web_search" : "code_interpreter", status);
+        if (item.type === "web_search_call") {
+          const { sources, ...input } = item.action?.type === "search" ? item.action : { ...item.action, sources: undefined };
+          const results = "results" in item ? item.results : sources;
+          await this.providerActivity(item.id, "web_search", status, { input, results: sourceRows(results) });
+        } else {
+          await this.providerActivity(item.id, "code_interpreter", status);
+        }
       }
     }
   }
@@ -52,6 +111,9 @@ export class ModelStream extends BaseCallbackHandler {
     this.control.abort.signal.throwIfAborted();
     const chunk = fields?.chunk;
     const message = chunk && "message" in chunk ? chunk.message : undefined;
+    if (this.onUsageChunk && AIMessageChunk.isInstance(message) && message.usage_metadata) {
+      await this.onUsageChunk(message.usage_metadata.input_tokens, message.usage_metadata.output_tokens);
+    }
     const size = JSON.stringify(message ? [message.content, message.additional_kwargs,
       "tool_call_chunks" in message ? message.tool_call_chunks : []] : token);
     this.providerBytes += Buffer.byteLength(size);
@@ -64,18 +126,6 @@ export class ModelStream extends BaseCallbackHandler {
       throw error;
     }
     await this.control.emit({ type: "activity" });
-    // The Anthropic adapter preserves native server-tool blocks in these message chunks.
-    if (this.visible && Array.isArray(message?.content)) {
-      for (const block of message.content) {
-        if (block.type === "server_tool_use" && block.name === "web_search") {
-          await this.providerActivity(block.id, "web_search", "running");
-        } else if (block.type === "web_search_tool_result") {
-          const result = block.content;
-          const failed = result && typeof result === "object" && "type" in result && result.type === "web_search_tool_result_error";
-          await this.providerActivity(block.tool_use_id, "web_search", failed ? "failed" : "completed");
-        }
-      }
-    }
     if (delta && this.visible && !this.suppressText) {
       this.lastTextStep = this.step;
       await this.control.emit({ type: "delta", text: delta });
@@ -83,10 +133,45 @@ export class ModelStream extends BaseCallbackHandler {
   }
 }
 
+class AgentAnthropicModel extends ChatAnthropic {
+  constructor(options: ConstructorParameters<typeof ChatAnthropic>[0], private readonly observer: ModelStream) {
+    super(options);
+  }
+
+  override async *_streamResponseChunks(...args: Parameters<ChatAnthropic["_streamResponseChunks"]>) {
+    let search: { index: unknown; id: string } | undefined;
+    for await (const chunk of super._streamResponseChunks(...args)) {
+      const message = chunk.message;
+      if (AIMessageChunk.isInstance(message) && Array.isArray(message.content)) {
+        for (const block of message.content) {
+          if (block.type === "server_tool_use" && block.name === "web_search" && typeof block.id === "string") {
+            search = { index: block.index, id: block.id };
+            await this.observer.providerActivity(search.id, "web_search", "running", { input: block.input });
+          } else if (block.type === "input_json_delta" && search && block.index === search.index && typeof block.input === "string") {
+            // The pinned adapter also emits these hosted fragments as anonymous local tool calls.
+            // Keep the native content for history and exclude only this block from local dispatch.
+            message.tool_call_chunks = [];
+            message.tool_calls = [];
+            message.invalid_tool_calls = [];
+            await this.observer.providerActivity(search.id, "web_search", "running", { inputDelta: block.input });
+          } else if (block.type === "web_search_tool_result") {
+            const result = block.content;
+            const failed = result && typeof result === "object" && "type" in result && result.type === "web_search_tool_result_error";
+            await this.observer.providerActivity(block.tool_use_id, "web_search", failed ? "failed" : "completed", { results: sourceRows(result) });
+            search = undefined;
+          }
+        }
+      }
+      yield chunk;
+    }
+  }
+}
+
 // The pinned LangChain chunk converter skips response.failed and error events.
 // Inspect terminal events after the SDK decodes SSE and before it converts successful chunks.
 class AgentResponsesModel extends ChatOpenAIResponses {
-  constructor(options: ConstructorParameters<typeof ChatOpenAIResponses>[0], private readonly streamObserver: ModelStream) {
+  constructor(options: ConstructorParameters<typeof ChatOpenAIResponses>[0], private readonly streamObserver: ModelStream,
+    private readonly hostedTools: OpenAIClient.Responses.Tool[] = []) {
     super(options);
   }
 
@@ -94,6 +179,12 @@ class AgentResponsesModel extends ChatOpenAIResponses {
     const params = super.invocationParams(options);
     // The pinned Responses adapter drops a string-valued required choice during conversion.
     if (options?.tool_choice === "required") params.tool_choice = "required";
+    if (this.hostedTools.length && (!params.tool_choice || params.tool_choice === "auto")) {
+      params.tools = [...(params.tools ?? []), ...this.hostedTools];
+      if (this.hostedTools.some(tool => tool.type === "web_search" || tool.type === "web_search_preview")) {
+        params.include = [...new Set([...(params.include ?? []), "web_search_call.action.sources" as const])];
+      }
+    }
     if (options?.desktopMemory) params.instructions = [params.instructions, options.desktopMemory].filter(Boolean).join("\n\n");
     return params;
   }
@@ -105,22 +196,26 @@ class AgentResponsesModel extends ChatOpenAIResponses {
   override async completionWithRetry(request: OpenAIClient.Responses.ResponseCreateParams, options?: OpenAIClient.RequestOptions):
     Promise<OpenAIClient.Responses.Response | AsyncIterable<OpenAIClient.Responses.ResponseStreamEvent>> {
     if (!request.stream) return super.completionWithRetry(request, options);
-    const events = await super.completionWithRetry(request, options);
     const observer = this.streamObserver;
+    const imagesEnabled = request.tools?.some(tool => tool.type === "image_generation") ?? false;
+    // A disconnected request may already be generating a billable image before the first SSE frame.
+    if (imagesEnabled) observer.imageRequests++;
+    const events = await super.completionWithRetry(request, options);
     return (async function* () {
       for await (const event of events) {
         if (event.type === "response.failed" || event.type === "error") {
           const reason = errorCode(event.type === "error" ? event : event.response.error);
           throw new AgentFailure(reason === "ai.agent_runtime_interrupted" ? "ai.provider_stream_failed" : reason);
         }
-        await observer.observeResponse(event);
+        if (event.type === "response.image_generation_call.partial_image") continue;
+        await observer.observeResponse(event, imagesEnabled);
         yield event;
       }
     })();
   }
 }
 
-export function createModel(config: Configuration, stream: ModelStream, systemPrompt: string, timeout = 60_000) {
+export function createModel(config: Configuration, stream: ModelStream, systemPrompt: string, timeout = 60_000, hostedTools?: Configuration["hostedTools"]) {
   const params = { ...config.parameters };
   for (const key of ["model", "messages", "input", "stream", "stream_options", "tools"]) delete params[key];
   const output = params.max_output_tokens ?? params.max_tokens ?? Math.min(4096, Math.max(1, Math.floor(config.contextLimit / 4)));
@@ -136,10 +231,14 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
       const suffix = new URL(url).pathname.endsWith("/messages/count_tokens") ? "/messages/count_tokens" : "/messages";
       url = baseURL + suffix;
     }
-    if (stream.traceContents && !new URL(url).pathname.endsWith("/count_tokens")) {
+    if ((stream.traceContents || stream.measureContext) && !new URL(url).pathname.endsWith("/count_tokens")) {
       // Only the JSON request body crosses the trace boundary. Headers and client configuration stay in the SDK.
       const body = typeof init?.body === "string" ? init.body : input instanceof Request ? await input.clone().text() : undefined;
-      if (body) await stream.trace("inputs", JSON.parse(body));
+      if (body) {
+        const payload = JSON.parse(body);
+        await stream.measureContext?.(payload);
+        if (stream.traceContents) await stream.trace("inputs", omitTraceImages(payload));
+      }
     }
     const signals = [init?.signal, stream.requestSignal].filter((signal): signal is AbortSignal => !!signal);
     const response = await fetch(url, { ...init, signal: AbortSignal.any(signals), redirect: "manual" });
@@ -152,15 +251,15 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
   };
   const client = { baseURL, timeout, maxRetries: 0, fetch: transport };
   if (config.format === "anthropicMessages") {
-    return { output, model: new ChatAnthropic({ ...common, anthropicApiUrl: baseURL, invocationKwargs: params,
-      clientOptions: { ...client, defaultHeaders: { Authorization: "Bearer " + config.apiKey } } }) };
+    return { output, model: new AgentAnthropicModel({ ...common, anthropicApiUrl: baseURL, invocationKwargs: params,
+      clientOptions: { ...client, defaultHeaders: { Authorization: "Bearer " + config.apiKey } } }, stream) };
   }
   const options = { ...common, timeout, configuration: client, modelKwargs: params };
   if (config.format === "responses") {
     const extra = params.instructions;
     if (extra != null && typeof extra !== "string") throw new AgentFailure("ai.agent_invalid_request");
     const instructions = extra ? extra + "\n\n" + systemPrompt : systemPrompt;
-    return { output, model: new AgentResponsesModel({ ...options, modelKwargs: { ...params, instructions } }, stream) };
+    return { output, model: new AgentResponsesModel({ ...options, modelKwargs: { ...params, instructions } }, stream, hostedTools) };
   }
   return { output, model: new ChatOpenAICompletions(options) };
 }

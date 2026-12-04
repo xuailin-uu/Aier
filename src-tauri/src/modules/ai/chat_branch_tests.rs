@@ -60,6 +60,19 @@ async fn branch_chat_copies_prefix_and_attachments_and_continues_independently()
     let source = conversation(&service, None).await;
     let user = append(&service, &source.id, AiChatRole::User, "第一问").await;
     let answer = append(&service, &source.id, AiChatRole::Assistant, "第一答").await;
+    let breakdown = ContextTokenBreakdown {
+        system: 9,
+        tools: 10,
+        files: 11,
+        chat: 12,
+        memory: 13,
+    };
+    sqlx::query("UPDATE ai_chat_messages SET context_breakdown_json=? WHERE id=?")
+        .bind(serde_json::to_string(&breakdown).unwrap())
+        .bind(&answer.id)
+        .execute(service.pool().unwrap())
+        .await
+        .unwrap();
     let future = append(&service, &source.id, AiChatRole::User, "后续内容").await;
     service
         .persist_context_summary(&source.id, "后续摘要", future.sequence, 3, "model", None)
@@ -100,6 +113,7 @@ async fn branch_chat_copies_prefix_and_attachments_and_continues_independently()
         .items;
     assert_eq!(messages[0].content, user.content);
     assert_eq!(messages[1].content, answer.content);
+    assert_eq!(messages[1].usage.breakdown, Some(breakdown));
     assert_ne!(messages[1].id, answer.id);
     assert_ne!(messages[0].attachments[0].id, attachment.id);
     let full = service
@@ -121,14 +135,14 @@ async fn branch_chat_copies_prefix_and_attachments_and_continues_independently()
         3
     );
     service.delete_conversation(&source.id).await.unwrap();
-    let history = service.request_history(&fork.id).await.unwrap();
+    let history = service.request_history(&fork.id, None).await.unwrap();
     assert_eq!(history.len(), 3);
     assert!(
         history[0]
             .request
             .parts
             .iter()
-            .any(|p| matches!(p, AiChatRequestPart::Text(t) if t.contains("hello")))
+            .any(|p| matches!(p, AiChatRequestPart::FileText(t) if t.contains("hello")))
     );
     assert!(
         matches!(&history[2].request.parts[..], [AiChatRequestPart::Text(t)] if t == "分支追问")

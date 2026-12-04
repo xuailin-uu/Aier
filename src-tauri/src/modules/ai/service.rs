@@ -67,6 +67,10 @@ pub struct AiInvocationService {
 pub type AiService = AiInvocationService;
 
 pub(super) struct AgentInvocation<'a> {
+    pub image_chat: (
+        &'a super::chat::AiChatService,
+        &'a super::chat::ActiveChatTask,
+    ),
     pub user_message: &'a str,
     pub skill_scratch: std::path::PathBuf,
     pub tool_calls: &'a parking_lot::Mutex<Vec<super::agent::AgentToolCall>>,
@@ -184,7 +188,18 @@ pub struct AiImageGenerationRequest {
 #[derive(Debug, Clone)]
 pub enum AiChatRequestPart {
     Text(String),
+    FileText(String),
+    Memory(String),
     ImageDataUrl(String),
+}
+
+impl AiChatRequestPart {
+    pub(super) fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) | Self::FileText(text) | Self::Memory(text) => Some(text),
+            Self::ImageDataUrl(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -193,8 +208,76 @@ pub struct AiChatRequestMessage {
     pub parts: Vec<AiChatRequestPart>,
 }
 
+impl super::chat::ContextTokenBreakdown {
+    pub(super) fn add_message(&mut self, message: &AiChatRequestMessage) {
+        for part in &message.parts {
+            let count = super::chat::estimate_parts(std::slice::from_ref(part));
+            let bucket = match part {
+                AiChatRequestPart::Memory(_) => &mut self.memory,
+                AiChatRequestPart::FileText(_) | AiChatRequestPart::ImageDataUrl(_) => {
+                    &mut self.files
+                }
+                AiChatRequestPart::Text(_) if message.role == "system" => &mut self.system,
+                AiChatRequestPart::Text(_) => &mut self.chat,
+            };
+            *bucket = bucket.saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
+        }
+    }
+}
+
+fn estimate_value(value: &Value) -> u32 {
+    if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
+        return 0;
+    }
+    let count = match value.as_str() {
+        Some(text) => super::chat::estimate_text_tokens(text),
+        None => super::chat::estimate_text_tokens(&value.to_string()),
+    };
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+fn request_breakdown(
+    messages: &[AiChatRequestMessage],
+    body: &Value,
+) -> super::chat::ContextTokenBreakdown {
+    let mut counts = super::chat::ContextTokenBreakdown::default();
+    for message in messages {
+        counts.add_message(message);
+    }
+    counts.system = counts
+        .system
+        .saturating_add(estimate_value(&body["instructions"]))
+        .saturating_add(estimate_value(&body["system"]));
+    counts.tools = estimate_value(&body["tools"]);
+    // Protocol adapters may prepend instructions or append a tool exchange after
+    // rendering the typed history. Count those additions from the final request.
+    let mut history = messages.iter().peekable();
+    for item in body
+        .get("input")
+        .or_else(|| body.get("messages"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let role = item["role"].as_str();
+        if history.peek().is_some_and(|m| Some(m.role) == role) {
+            history.next();
+            continue;
+        }
+        if matches!(role, Some("system" | "developer")) {
+            counts.system = counts
+                .system
+                .saturating_add(estimate_value(&item["content"]));
+        } else {
+            counts.chat = counts.chat.saturating_add(estimate_value(item));
+        }
+    }
+    counts
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct AiStreamUsage {
+    pub breakdown: Option<super::chat::ContextTokenBreakdown>,
     pub input_tokens: Option<u32>,
     pub output_tokens: Option<u32>,
 }
@@ -537,6 +620,7 @@ impl AiInvocationService {
                 StreamCompletionPolicy::FirstEvidence,
                 "test_model",
                 None,
+                None,
                 |_| Ok(()),
             )
             .await?;
@@ -829,6 +913,7 @@ impl AiInvocationService {
                 StreamCompletionPolicy::CompleteText,
                 "stream_text",
                 None,
+                None,
                 |_| Ok(()),
             )
             .await?;
@@ -873,6 +958,7 @@ impl AiInvocationService {
                 StreamCompletionPolicy::CompleteText,
                 "stream_title",
                 None,
+                None,
                 |_| Ok(()),
             ),
         )
@@ -910,6 +996,7 @@ impl AiInvocationService {
         E: FnMut(super::agent::AgentEvent) -> AppResult<()> + Send,
     {
         let AgentInvocation {
+            image_chat,
             user_message,
             skill_scratch,
             tool_calls,
@@ -970,6 +1057,24 @@ impl AiInvocationService {
             &options,
             selections,
         )?;
+        // Only provider-executed tools can be added here. Local functions remain owned by the Agent registry.
+        let hosted_tools: Vec<_> = body["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|tool| {
+                !read_only_command
+                    && credentials.provider.api_format == AiApiFormat::Responses
+                    && matches!(
+                        tool["type"].as_str(),
+                        Some("image_generation" | "web_search" | "web_search_preview")
+                    )
+            })
+            .cloned()
+            .collect();
+        let image_enabled = hosted_tools
+            .iter()
+            .any(|tool| tool["type"] == "image_generation");
         if let Some(parameters) = body.as_object_mut() {
             for key in [
                 "model",
@@ -1032,14 +1137,22 @@ impl AiInvocationService {
             "apiKey": credentials.api_key.as_str(),
             "format": credentials.provider.api_format,
             "parameters": body,
+            "hostedTools": hosted_tools,
             "supportsVision": model.config.capabilities.supports_vision,
             "contextLimit": model.config.effective_chat_context_window(),
             "hasConversationSummary": has_conversation_summary,
             "desktopMemory": !read_only_command,
+            "steering": !read_only_command,
             "windowsShell": cfg!(windows) && !read_only_command,
             "mcpManagement": mcp_manager.is_some(),
             "mcpTools": mcp_session.as_ref().map(|session| session.tools()).unwrap_or_default(),
-            "messages": messages.iter().map(|message| render_chat_request_message(AiApiFormat::ChatCompletions, message)).collect::<AppResult<Vec<_>>>()?,
+            "messages": messages.iter().map(|message| {
+                let mut rendered = render_chat_request_message(AiApiFormat::ChatCompletions, message)?;
+                let mut counts = super::chat::ContextTokenBreakdown::default();
+                counts.add_message(message);
+                rendered["contextParts"] = json!(counts);
+                Ok(rendered)
+            }).collect::<AppResult<Vec<_>>>()?,
         });
         if !unavailable.is_empty() {
             configuration["unavailableMcp"] = json!(unavailable);
@@ -1083,6 +1196,7 @@ impl AiInvocationService {
             cancellation,
             control,
             super::agent::RuntimeLaunch {
+                image_chat: image_enabled.then_some((image_chat.0, image_chat.1, &model)),
                 #[cfg(windows)]
                 user_message,
                 journal: Some((journal, tool_calls)),
@@ -1123,6 +1237,7 @@ impl AiInvocationService {
         extra_body_selections: &[ExtraBodySelection],
         cancellation: &CancellationToken,
         mut observer: Option<&mut ChatStreamObserver<'_>>,
+        publish_usage: Option<&(dyn Fn(super::chat::AiChatUsage) + Sync)>,
         mut on_delta: F,
     ) -> AppResult<AiStreamResult>
     where
@@ -1162,25 +1277,58 @@ impl AiInvocationService {
             &options,
             extra_body_selections,
         )?;
+        if format == AiApiFormat::Responses
+            && body["tools"].as_array().is_some_and(|tools| {
+                tools.iter().any(|tool| {
+                    matches!(
+                        tool["type"].as_str(),
+                        Some("web_search" | "web_search_preview")
+                    )
+                })
+            })
+        {
+            if body["include"].is_null() {
+                body["include"] = json!([]);
+            }
+            if let Some(include) = body["include"].as_array_mut()
+                && !include
+                    .iter()
+                    .any(|item| item == "web_search_call.action.sources")
+            {
+                include.push(json!("web_search_call.action.sources"));
+            }
+        }
         if let Some(q) = observer.as_deref_mut() {
             q.questions.configure(format, &mut body)?;
         }
-        self.stream_prepared(
-            PreparedTextInvocation {
-                credentials,
-                endpoint,
-                body,
-                format,
-                model,
-            },
-            cancellation,
-            StreamSlotPolicy::Foreground,
-            StreamCompletionPolicy::CompleteText,
-            "stream_chat",
-            observer,
-            &mut on_delta,
-        )
-        .await
+        let breakdown = request_breakdown(messages, &body);
+        let limit = model.config.effective_chat_context_window();
+        let publish = |usage: &AiStreamUsage| {
+            if let Some(send) = publish_usage {
+                send(breakdown.snapshot(limit, usage.input_tokens, usage.output_tokens));
+            }
+        };
+        publish(&AiStreamUsage::default());
+        let mut result = self
+            .stream_prepared(
+                PreparedTextInvocation {
+                    credentials,
+                    endpoint,
+                    body,
+                    format,
+                    model,
+                },
+                cancellation,
+                StreamSlotPolicy::Foreground,
+                StreamCompletionPolicy::CompleteText,
+                "stream_chat",
+                observer,
+                Some(&publish),
+                &mut on_delta,
+            )
+            .await?;
+        result.usage.breakdown = Some(breakdown);
+        Ok(result)
     }
 
     pub async fn summarize_chat_context(
@@ -1230,6 +1378,7 @@ impl AiInvocationService {
             StreamCompletionPolicy::CompleteText,
             "summarize_chat_context",
             None,
+            None,
             |_| Ok(()),
         )
         .await
@@ -1243,6 +1392,7 @@ impl AiInvocationService {
         completion_policy: StreamCompletionPolicy,
         action: &'static str,
         mut observer: Option<&mut ChatStreamObserver<'_>>,
+        on_usage: Option<&(dyn Fn(&AiStreamUsage) + Sync)>,
         mut on_delta: F,
     ) -> AppResult<AiStreamResult>
     where
@@ -1394,6 +1544,8 @@ impl AiInvocationService {
         let mut raw = Vec::new();
         let mut output = String::new();
         let mut usage = AiStreamUsage::default();
+        let mut published_counts = (None, None);
+        let mut published_at: Option<Instant> = None;
         let mut finish_reason = None;
         let mut first_evidence = None;
         let mut first_evidence_logged = false;
@@ -1439,6 +1591,15 @@ impl AiInvocationService {
                 &mut on_delta,
             )
             .map_err(|error| with_request_id(error, &request_id))?;
+            let counts = (usage.input_tokens, usage.output_tokens);
+            if let Some(send) = on_usage
+                && counts != published_counts
+                && published_at.is_none_or(|at| at.elapsed() >= Duration::from_millis(125))
+            {
+                send(&usage);
+                published_counts = counts;
+                published_at = Some(Instant::now());
+            }
             if progress.activity {
                 activity_deadline = tokio::time::Instant::now() + idle_timeout;
             }
@@ -1813,18 +1974,11 @@ fn render_chat_request_message(
     format: AiApiFormat,
     message: &AiChatRequestMessage,
 ) -> AppResult<Value> {
-    if message
-        .parts
-        .iter()
-        .all(|part| matches!(part, AiChatRequestPart::Text(_)))
-    {
+    if message.parts.iter().all(|part| part.text().is_some()) {
         let content = message
             .parts
             .iter()
-            .filter_map(|part| match part {
-                AiChatRequestPart::Text(text) => Some(text.as_str()),
-                AiChatRequestPart::ImageDataUrl(_) => None,
-            })
+            .filter_map(AiChatRequestPart::text)
             .collect::<Vec<_>>()
             .join("\n");
         return Ok(json!({"role": message.role, "content": content}));
@@ -1834,21 +1988,30 @@ fn render_chat_request_message(
         .parts
         .iter()
         .map(|part| match (format, part) {
-            (AiApiFormat::ChatCompletions, AiChatRequestPart::Text(text)) => {
-                Ok(json!({"type": "text", "text": text}))
-            }
+            (
+                AiApiFormat::ChatCompletions,
+                AiChatRequestPart::Text(text)
+                | AiChatRequestPart::FileText(text)
+                | AiChatRequestPart::Memory(text),
+            ) => Ok(json!({"type": "text", "text": text})),
             (AiApiFormat::ChatCompletions, AiChatRequestPart::ImageDataUrl(url)) => {
                 Ok(json!({"type": "image_url", "image_url": {"url": url}}))
             }
-            (AiApiFormat::Responses, AiChatRequestPart::Text(text)) => {
-                Ok(json!({"type": "input_text", "text": text}))
-            }
+            (
+                AiApiFormat::Responses,
+                AiChatRequestPart::Text(text)
+                | AiChatRequestPart::FileText(text)
+                | AiChatRequestPart::Memory(text),
+            ) => Ok(json!({"type": "input_text", "text": text})),
             (AiApiFormat::Responses, AiChatRequestPart::ImageDataUrl(url)) => {
                 Ok(json!({"type": "input_image", "image_url": url}))
             }
-            (AiApiFormat::AnthropicMessages, AiChatRequestPart::Text(text)) => {
-                Ok(json!({"type": "text", "text": text}))
-            }
+            (
+                AiApiFormat::AnthropicMessages,
+                AiChatRequestPart::Text(text)
+                | AiChatRequestPart::FileText(text)
+                | AiChatRequestPart::Memory(text),
+            ) => Ok(json!({"type": "text", "text": text})),
             (AiApiFormat::AnthropicMessages, AiChatRequestPart::ImageDataUrl(url)) => {
                 let (media_type, data) = parse_base64_data_url(url)?;
                 Ok(json!({
@@ -2535,6 +2698,7 @@ fn usage_from_json(format: AiApiFormat, value: &Value) -> AiStreamUsage {
             .and_then(|value| u32::try_from(value).ok())
     };
     AiStreamUsage {
+        breakdown: None,
         input_tokens: number(&["prompt_tokens", "input_tokens"]),
         output_tokens: number(&["completion_tokens", "output_tokens"]),
     }
@@ -3560,6 +3724,7 @@ mod tests {
                 &[],
                 &CancellationToken::new(),
                 None,
+                None,
                 |_| Ok(()),
             )
             .await
@@ -3631,6 +3796,30 @@ mod tests {
                     {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
                 ]
             })
+        );
+    }
+
+    #[test]
+    fn classifies_the_final_request_without_guessing_from_user_text() {
+        let messages = [AiChatRequestMessage {
+            role: "user",
+            parts: vec![
+                AiChatRequestPart::Memory("earlier summary".into()),
+                AiChatRequestPart::Text("--- 附件：not-a-file ---".into()),
+                AiChatRequestPart::FileText("actual file".into()),
+                AiChatRequestPart::ImageDataUrl("data:image/png;base64,AA==".into()),
+            ],
+        }];
+        let body = json!({ "instructions":"runtime rules", "tools":[{"name":"lookup"}], "input":[
+            {"role":"user","content":"rendered history"}, {"role":"assistant","content":"follow-up"}] });
+        let counts = request_breakdown(&messages, &body);
+        assert_eq!(counts.system, estimate_value(&body["instructions"]));
+        assert_eq!(counts.tools, estimate_value(&body["tools"]));
+        assert_eq!(counts.memory, estimate_value(&json!("earlier summary")));
+        assert_eq!(counts.files, estimate_value(&json!("actual file")) + 2048);
+        assert_eq!(
+            counts.chat,
+            estimate_value(&json!("--- 附件：not-a-file ---")) + estimate_value(&body["input"][1])
         );
     }
 
@@ -3742,6 +3931,7 @@ mod tests {
             test_service(&base_url, AiApiFormat::ChatCompletions, config).await;
         let cancellation = CancellationToken::new();
         let mut deltas = String::new();
+        let receipts = parking_lot::Mutex::new(Vec::new());
         let result = service
             .stream_chat(
                 Some(&model.id),
@@ -3758,6 +3948,7 @@ mod tests {
                 }],
                 &cancellation,
                 None,
+                Some(&|usage| receipts.lock().push(usage)),
                 |delta| {
                     deltas.push_str(delta);
                     Ok(())
@@ -3765,6 +3956,12 @@ mod tests {
             )
             .await
             .expect("stream chat");
+        let snapshots = receipts.lock();
+        assert_eq!(snapshots[0].input_tokens, None);
+        assert_eq!(snapshots[0].breakdown.unwrap().files, 2048);
+        assert_eq!(snapshots.last().unwrap().input_tokens, Some(12));
+        assert_eq!(snapshots.last().unwrap().breakdown, result.usage.breakdown);
+        drop(snapshots);
         let request = request.await.expect("mock request");
         let request_body: Value =
             serde_json::from_str(request.split("\r\n\r\n").nth(1).expect("request body"))
@@ -3914,6 +4111,7 @@ mod tests {
                     &[],
                     &worker_cancellation,
                     None,
+                    None,
                     |_| Ok(()),
                 )
                 .await
@@ -3963,6 +4161,7 @@ mod tests {
                     }],
                     &[],
                     &worker_cancellation,
+                    None,
                     None,
                     |_| Ok(()),
                 )
