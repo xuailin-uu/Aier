@@ -19,9 +19,21 @@ const call: AgentToolCall = {
 };
 
 describe("Agent 文本展示顺序", () => {
+  it("keeps the active indicator and streaming text below a steering input", () => {
+    const prefix = renderToStaticMarkup(<AgentExecution segment="beforeSteering" calls={[]} content="已经输出" status="streaming" />);
+    expect(prefix).toContain("已经输出");
+    expect(prefix).toContain('data-streaming="false"');
+    expect(prefix).not.toContain("正在思考");
+    const next = renderToStaticMarkup(<AgentExecution segment="afterSteering" calls={[]} content="" status="streaming" />);
+    expect(next).toContain("正在思考");
+    const output = renderToStaticMarkup(<AgentExecution segment="afterSteering" calls={[]} content="后续输出" status="streaming" />);
+    expect(output).toContain('data-streaming="true"');
+  });
+
   it("并行子智能体各显示一个大理石头像、任务及运行状态", () => {
+    const seeds = ["1375bf37a862eecc07871fe0f4cdaa", "ffab145721a492fa748acbddf01d26"];
     const calls = ["researcher", "verifier"].map((role, index): AgentToolCall => ({
-      ...call, id: "subagent:" + index, name: "task", status: index === 0 ? "running" : "completed",
+      ...call, id: "subagent:" + seeds[index]?.padEnd(64, "a"), name: "task", status: index === 0 ? "running" : "completed",
       arguments: JSON.stringify({ subagent_type: role, description: index === 0 ? "查找来源" : "核对结果" }),
     }));
     const html = renderToStaticMarkup(<AgentExecution calls={calls} content="" status="streaming" />);
@@ -30,9 +42,12 @@ describe("Agent 文本展示顺序", () => {
     expect(html).toContain("复核子智能体 · 核对结果");
     expect(html).toContain('data-status="running">执行中');
     expect(html).toContain('data-status="completed">已完成');
-    expect(html).toContain("var(--ai-chat-subagent-avatar-");
+    const paletteValues = (markup: string) => [...markup.matchAll(/--ai-chat-subagent-avatar-color-[1-5]:(#[0-9a-f]{6})/g)]
+      .map(match => match[1]);
+    expect(paletteValues(html)).toEqual(seeds.flatMap(seed => seed.match(/.{6}/g)?.map(color => "#" + color) ?? []));
     const paused = renderToStaticMarkup(<AgentExecution calls={calls} content="" status="streaming" taskStatus="paused" />);
     expect(paused).toContain("Agent 已暂停");
+    expect(paletteValues(paused)).toEqual(paletteValues(html));
     expect(paused).not.toContain('data-shimmer="true"');
   });
 
@@ -83,6 +98,48 @@ describe("Agent 文本展示顺序", () => {
     }
     expect(view("failed", 5)).not.toContain("正在重连");
   });
+  it("简洁模式以正文为界，各段仅显示最近的工具", () => {
+    const calls: AgentToolCall[] = [
+      call,
+      { ...call, id: "cmd", name: "execute", arguments: '{"command":"pwd"}' },
+      { ...call, id: "next", name: "web_search", textOffsetUtf16: 8, status: "running" },
+    ];
+    const html = renderToStaticMarkup(<AgentExecution display="compact" calls={calls} content="先查🔎然后搜索" status="streaming" />);
+    expect(html.match(/data-compact="true"/g)).toHaveLength(2);
+    expect(html.match(/aria-expanded="false"/g)).toHaveLength(2);
+    expect(html).toMatch(/先查🔎.*?运行命令.*?pwd.*?然后搜索.*?正在搜索网页/s);
+    expect(html).not.toContain("查询日期时间");
+  });
+
+  it("简洁模式优先显示最近仍在执行的调用，并在同一工具行显示暂停和重连状态", () => {
+    const first = { ...call, status: "running" as const };
+    const second = { ...first, id: "next", name: "web_search" };
+    const last = { ...call, id: "done", name: "execute" };
+    const view = (calls: AgentToolCall[], props: Partial<React.ComponentProps<typeof AgentExecution>> = {}) =>
+      renderToStaticMarkup(<AgentExecution display="compact" calls={calls} content="" status="streaming" {...props} />);
+    expect(view([first, second, last])).toContain("正在搜索网页");
+    for (const [props, label] of [
+      [{ taskStatus: "paused" }, "Agent 已暂停"], [{ reconnectAttempt: 2 }, "正在重连"],
+    ] as const) {
+      const html = view([call, last], props);
+      expect(html.match(/<button/g)).toHaveLength(1);
+      expect(html.split("<button")[1]?.split("</button>")[0]).toContain(label);
+    }
+    expect(view([])).not.toContain("<button");
+  });
+
+  it("简洁模式的思考提示独立位于工具行下方，新工具开始或正文继续时消失", () => {
+    const view = (calls: AgentToolCall[], content: string) =>
+      renderToStaticMarkup(<AgentExecution display="compact" calls={calls} content={content} status="streaming" />);
+    const afterTools = view([call], "先做检查");
+    expect(afterTools.match(/<button/g)).toHaveLength(1);
+    expect(afterTools.match(/正在思考/g)).toHaveLength(1);
+    expect(afterTools).toMatch(/查询日期时间.*?<\/button>.*?<\/div><span class="ai-chat-agent-current-stage" data-status="thinking"/s);
+    const next: AgentToolCall = { ...call, id: "next", name: "web_search", status: "running" };
+    expect(view([call, next], "先做检查")).not.toContain("正在思考");
+    expect(view([call], "先做检查接着输出")).not.toContain("正在思考");
+  });
+
   it("连续输出的文字保持原有顺序且不显示正在思考", () => {
     const html = renderToStaticMarkup(
       <AgentExecution calls={[call]} content="过程说明最新输出" status="streaming" />,
@@ -92,10 +149,13 @@ describe("Agent 文本展示顺序", () => {
     expect(html).not.toContain("正在思考");
   });
 
-  it("MCP 行同时显示服务和工具名称，结束后停止闪光", () => {
-    const active = { ...call, name: "mcp__search__lookup", status: "running" as const };
+  it.each([
+    ["mcp__search__lookup", "{}", "search MCP · lookup"],
+    ["selected_mcp", '{"request":{"target":"mcp__Exa_MCP_dee0__web_search_exa_ee5e","input":{}}}', "Exa MCP · web_search_exa"],
+  ])("MCP 调用 %s 显示服务和工具名称，结束后停止闪光", (name, args, label) => {
+    const active = { ...call, name, arguments: args, status: "running" as const };
     const html = renderToStaticMarkup(<AgentExecution calls={[active]} content="" status="streaming" />);
-    expect(html).toContain('data-shimmer="true">正在调用 search MCP · lookup');
+    expect(html).toContain(`data-shimmer="true">正在调用 ${label}`);
     expect(html).not.toContain("正在思考");
     const completed = renderToStaticMarkup(<AgentExecution calls={[{ ...active, status: "completed" }]} content="结果" status="completed" />);
     expect(completed).not.toContain('data-shimmer="true"');
@@ -143,8 +203,7 @@ describe("Agent 文本展示顺序", () => {
     const active = renderToStaticMarkup(<AgentExecution calls={[first, second, third]} content="" status="streaming" />);
     expect(active).toContain("正在运行命令");
     expect(active).toContain("data-command=\"summary\"");
-    expect(active).toContain('dir="ltr">pwd</code>');
-    expect(active).not.toContain("second");
+    expect(active).toContain('dir="ltr">pwd printf &#x27;second&#x27;</code>');
     expect(active).not.toContain("newest");
     expect(active.match(/ai-chat-agent-tool__trigger/g)).toHaveLength(1);
     const continued = renderToStaticMarkup(
@@ -152,6 +211,32 @@ describe("Agent 文本展示顺序", () => {
     );
     expect(continued).toContain('dir="ltr">echo newest</code>');
     expect(continued).not.toContain("正在运行命令");
+  });
+
+  it("命令摘要包含 heredoc 正文并保持单行", () => {
+    const command = "python3 - <<'PY'\nimport os\nprint(os.getcwd())\nPY";
+    const html = renderToStaticMarkup(<AgentExecution calls={[{
+      ...call, name: "execute", arguments: JSON.stringify({ command, timeoutMs: 1000 }),
+    }]} content="" status="streaming" />);
+    expect(html).toContain('dir="ltr">python3 - &lt;&lt;&#x27;PY&#x27; import os print(os.getcwd()) PY</code>');
+  });
+
+  it("执行中显示已处理，终态与历史回放显示用时", () => {
+    const start = Date.parse("2026-12-01T12:00:00Z");
+    vi.spyOn(Date, "now").mockReturnValue(start + 9000);
+    try {
+      const render = (status: "streaming" | "completed" | "failed" | "cancelled") => renderToStaticMarkup(
+        <AgentExecution calls={[call]} content="结果" status={status} createdAt={new Date(start).toISOString()}
+          updatedAt={new Date(start + 6000).toISOString()} />,
+      );
+      expect(render("streaming")).toContain(">已处理 9秒<");
+      for (const status of ["completed", "failed", "cancelled"] as const) {
+        expect(render(status)).toContain(">用时 6秒<");
+      }
+      expect(render("completed")).toContain('aria-label="用时 6秒，执行过程"');
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("模型尚未给出文字时，先显示接收反馈，再按真实调用提供进度", () => {

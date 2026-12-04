@@ -49,9 +49,18 @@ The database connection tree uses the original Redis SVG from
 [Devicon](https://github.com/devicons/devicon/blob/master/icons/redis/redis-original.svg).
 Brand names and logos remain the property of their respective owners.
 
+## Bencho Context meter
+
+The colourful context usage popup adapts the React component and styles by
+Lorenzo Cabra. [Context meter](https://bencho.dev/blocks/context-meter) · [Bencho licence](https://bencho.dev/licence)
+
+## MIT licence for the Devicon Redis icon and Bencho Context meter
+
 The MIT License (MIT)
 
 Copyright (c) 2015 konpa
+
+Copyright (c) 2026 Lorenzo Cabra (Context meter)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
 this software and associated documentation files (the "Software"), to deal in

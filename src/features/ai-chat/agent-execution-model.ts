@@ -9,8 +9,8 @@ export type AgentToolPresentation =
   | { kind: "mcp"; integrationName: string; toolName: string };
 
 export type AgentActivityIconName = "call-tool" | "run-command" | "code-thinking" | "memory"
-  | "web-search" | "edit-files" | "list-files" | "read-file" | "code-searching"
-  | "read-skill" | "image-scanning" | "approved" | "denied" | "mcp";
+  | "search-files" | "web-search" | "edit-files" | "list-files" | "read-file" | "code-searching"
+  | "read-skill" | "image-generation" | "image-scanning" | "approved" | "denied" | "mcp";
 
 export type ToolStageModel = {
   kind: "tool";
@@ -19,7 +19,10 @@ export type ToolStageModel = {
   label: string;
   runningLabel: string;
   command?: string;
+  mcpTarget?: string;
+  mcpNames?: { service: string; tool: string };
   mcpOperation?: string | null;
+  displayArguments?: string;
   delegation?: { role: string; objective: string; tools: ToolStageModel[] };
   file?: { verb: string; name: string; path: string };
 };
@@ -52,38 +55,24 @@ function readableIdentifier(value: string): string {
   return readable || value;
 }
 
-function withoutInternalAliasHash(value: string): string {
-  return value.replace(/_[0-9a-f]{4}$/i, "");
-}
-
 export function presentAgentTool(name: string): AgentToolPresentation {
-  const doubleUnderscore = /^mcp__([^]+?)__(.+)$/i.exec(name);
-  const colon = /^mcp:([^:]+):(.+)$/i.exec(name);
-  const match = doubleUnderscore ?? colon;
+  const match = /^mcp__(.{1,16}?)_[0-9a-f]{4}__(.{1,29})_[0-9a-f]{4}$/i.exec(name)
+    ?? /^mcp__(.+?)__(.+)$/i.exec(name) ?? /^mcp:([^:]+):(.+)$/i.exec(name);
   if (match?.[1] && match[2]) {
-    const internalHashedAlias = doubleUnderscore !== null
-      && /_[0-9a-f]{4}$/i.test(match[1])
-      && /_[0-9a-f]{4}$/i.test(match[2]);
-    const integrationIdentifier = internalHashedAlias
-      ? withoutInternalAliasHash(match[1])
-      : match[1];
-    const toolIdentifier = internalHashedAlias
-      ? withoutInternalAliasHash(match[2])
-      : match[2];
     return {
       kind: "mcp",
       integrationName: readableIdentifier(
-        integrationIdentifier.replace(/(?:_mcp|-mcp)$/i, ""),
+        match[1].replace(/(?:_mcp|-mcp)$/i, ""),
       ),
-      toolName: readableIdentifier(toolIdentifier),
+      toolName: match[2],
     };
   }
   return { kind: "tool", toolName: lookupActivity(name.toLowerCase())?.[1] ?? readableIdentifier(name) };
 }
 
-// Planning calls update the composer through committed todo snapshots.
+// Planning and evidence retrieval are represented by todo snapshots and tool receipts.
 export function isVisibleAgentTool(call: AgentToolCall): boolean {
-  return call.name !== "write_todos";
+  return call.name !== "write_todos" && call.name !== "read_evidence";
 }
 
 export function latestAgentFileChange(calls: AgentToolCall[]) {
@@ -168,7 +157,7 @@ export function buildAgentExecutionLayout(
     : taskStatus === "pausing" ? "pausing"
       : taskStatus === "cancelling" ? "cancelling"
         : !calls.length && !content.trim() ? "starting" : "thinking";
-  if (state === "thinking" && calls.some(call => call.status === "running")) return { stages, result };
+  if (state === "thinking" && visibleCalls.some(call => call.status === "running")) return { stages, result };
   // Visible text already signals progress. A new tool boundary consumes this
   // trailing segment and allows the waiting indicator to appear again.
   if (state === "thinking" && trailingText.trim()) return { stages, result };
@@ -177,8 +166,8 @@ export function buildAgentExecutionLayout(
 
 const activities: Readonly<Record<string, readonly [AgentActivityIconName, string]>> = {
   ls: ["list-files", "列出文件"], list_project_files: ["list-files", "浏览项目目录"],
-  glob: ["code-searching", "匹配文件路径"], grep: ["code-searching", "搜索文件内容"],
-  task: ["code-searching", "检索上下文"], read_evidence: ["code-searching", "检索工具证据"],
+  glob: ["code-searching", "匹配文件路径"], grep: ["search-files", "搜索文件内容"],
+  task: ["code-searching", "检索上下文"],
   code_search: ["code-searching", "搜索代码"], search_files: ["code-searching", "搜索文件"],
   read_file: ["read-file", "读取文件"], read_project_file: ["read-file", "读取项目源码"],
   create_file: ["edit-files", "创建文件"], write_file: ["edit-files", "写入文件"], edit_file: ["edit-files", "编辑文件"],
@@ -194,8 +183,9 @@ const activities: Readonly<Record<string, readonly [AgentActivityIconName, strin
   search_web: ["web-search", "搜索网页"], web_search_preview: ["web-search", "搜索网页"],
   read_skill: ["read-skill", "阅读技能"], skill: ["read-skill", "调用技能"],
   invoke_skill: ["read-skill", "调用技能"], call_skill: ["read-skill", "调用技能"],
+  image_generation: ["image-generation", "生成图片"],
   view_image: ["image-scanning", "查看图片"], analyze_image: ["image-scanning", "分析图片"],
-  selected_mcp: ["mcp", "调用所选 MCP 工具"], manage_mcp: ["mcp", "管理 MCP 服务"],
+  selected_mcp: ["mcp", "调用 MCP 工具"], manage_mcp: ["mcp", "管理 MCP 服务"],
   current_datetime: ["call-tool", "查询日期时间"], ask_user_question: ["call-tool", "询问用户问题"],
 };
 
@@ -209,7 +199,9 @@ const shellLabels = new Map([
 const commandTools = new Set(["execute", "exec_command", "run_command", "sandbox_execute", "mcp__task_bash"]);
 
 function sameOperation(first: ToolStageModel, next: ToolStageModel) {
-  return !first.delegation && !next.delegation && first.call.name === next.call.name && first.icon === next.icon
+  if (first.delegation || next.delegation) return false;
+  if (first.mcpTarget || next.mcpTarget) return first.mcpTarget === next.mcpTarget;
+  return first.call.name === next.call.name && first.icon === next.icon
     && (first.file?.verb ?? first.label) === (next.file?.verb ?? next.label)
     && first.mcpOperation !== null && first.mcpOperation === next.mcpOperation;
 }
@@ -217,6 +209,7 @@ function sameOperation(first: ToolStageModel, next: ToolStageModel) {
 export function summarizeOperations(tools: Extract<AgentExecutionStage, { kind: "operations" }>["tools"], live = false) {
   const first = tools[0];
   const active = live && tools.some(tool => tool.call.status === "running");
+  if (first.mcpNames) return active ? `正在调用 ${first.mcpNames.service}` : first.mcpNames.service;
   if (!first.file) return active ? first.runningLabel : first.label;
 
   const files = new Map<string, string>();
@@ -233,21 +226,23 @@ export function summarizeOperations(tools: Extract<AgentExecutionStage, { kind: 
   return (active ? "正在" : "") + first.file.verb + " " + names.join("、");
 }
 
-// A dispatch tool can represent several distinct MCP operations under one registered name.
-function dispatchedMcpOperation(call: AgentToolCall): string | null {
+function mcpRequest(args: string): Record<string, unknown> | undefined {
   try {
-    const parsed: unknown = JSON.parse(call.arguments);
-    if (!parsed || typeof parsed !== "object" || !("request" in parsed)) return null;
+    const parsed: unknown = JSON.parse(args);
+    if (!parsed || typeof parsed !== "object" || !("request" in parsed)) return undefined;
     const request = parsed.request;
-    if (!request || typeof request !== "object") return null;
-    if (call.name === "selected_mcp") return "target" in request && typeof request.target === "string" ? request.target : null;
-    if (!("action" in request)) return null;
-    if (request.action === "call") return "tool" in request && typeof request.tool === "string" ? "call:" + request.tool : null;
-    if (request.action === "setEnabled") return "enabled" in request && typeof request.enabled === "boolean" ? "setEnabled:" + request.enabled : null;
-    return typeof request.action === "string" ? request.action : null;
+    return request && typeof request === "object" && !Array.isArray(request)
+      ? request as Record<string, unknown> : undefined;
   } catch {
-    return null;
+    return undefined;
   }
+}
+
+function managedMcpOperation(request: Record<string, unknown> | undefined): string | null {
+  if (!request) return null;
+  if (request.action === "call") return typeof request.tool === "string" ? "call:" + request.tool : null;
+  if (request.action === "setEnabled") return typeof request.enabled === "boolean" ? "setEnabled:" + request.enabled : null;
+  return typeof request.action === "string" ? request.action : null;
 }
 
 function writeVerb(call: AgentToolCall, path: string) {
@@ -289,13 +284,24 @@ function delegationAssignment(call: AgentToolCall) {
 }
 
 function describeTool(call: AgentToolCall): ToolStageModel {
-  const presentation = presentAgentTool(call.name);
-  if (presentation.kind === "mcp") {
-    const label = `${presentation.integrationName} MCP · ${presentation.toolName}`;
-    return { kind: "tool", call, icon: "mcp", label, runningLabel: `正在调用 ${label}` };
+  const name = call.name.toLowerCase();
+  const selectedMcp = name === "selected_mcp";
+  const request = selectedMcp || name === "manage_mcp" ? mcpRequest(call.arguments) : undefined;
+  const target = selectedMcp ? (typeof request?.target === "string" ? request.target : undefined) : call.name;
+  const presentation = presentAgentTool(target ?? call.name);
+  if (presentation.kind === "mcp" || call.mcpTool) {
+    const serviceName = call.mcpTool?.serviceName ?? (presentation.kind === "mcp" ? presentation.integrationName : "MCP");
+    const service = /(?:^|\s)MCP$/i.test(serviceName) ? serviceName : `${serviceName} MCP`;
+    const tool = call.mcpTool?.toolName ?? presentation.toolName;
+    const label = `${service} · ${tool}`;
+    const input = selectedMcp ? request?.input : undefined;
+    const displayArguments = input && typeof input === "object" && !Array.isArray(input) ? JSON.stringify(input) : undefined;
+    return {
+      kind: "tool", call, icon: "mcp", label, mcpNames: { service, tool }, runningLabel: `正在调用 ${label}`,
+      ...(target && { mcpTarget: target }), ...(displayArguments && { displayArguments }),
+    };
   }
 
-  const name = call.name.toLowerCase();
   const activity = lookupActivity(name);
   let [icon, label] = activity ?? ["call-tool", presentation.toolName];
   let file: ToolStageModel["file"];
@@ -318,7 +324,7 @@ function describeTool(call: AgentToolCall): ToolStageModel {
       if (icon === "read-file" && /(?:^|[\\/])SKILL\.md$/i.test(path)) [icon, label] = ["read-skill", "阅读技能"];
       else if (/(?:^|[\\/])(?:MEMORY\.md$|memories[\\/])/i.test(path))
         [icon, label] = ["memory", icon === "read-file" ? "读取记忆" : "更新记忆"];
-      else if (icon === "read-file" && /\.(?:png|jpe?g|gif|webp)$/i.test(path))
+      else if (icon === "read-file" && /\.(?:png|jpe?g|gif|webp|heic|heif)$/i.test(path))
         [icon, label] = ["image-scanning", "查看图片"];
       const filename = path.split(/[\\/]/).filter(Boolean).at(-1);
       if (filename) {
@@ -333,7 +339,8 @@ function describeTool(call: AgentToolCall): ToolStageModel {
   const tool: ToolStageModel = {
     kind: "tool", call, icon, label, runningLabel, ...(file && { file }), ...(command && { command }),
   };
-  if (name === "selected_mcp" || name === "manage_mcp") tool.mcpOperation = dispatchedMcpOperation(call);
+  if (selectedMcp) tool.mcpOperation = null;
+  if (name === "manage_mcp") tool.mcpOperation = managedMcpOperation(request);
   return tool;
 }
 

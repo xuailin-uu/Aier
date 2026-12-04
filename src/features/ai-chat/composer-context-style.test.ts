@@ -10,6 +10,7 @@ const contextSource = readFileSync(
   "utf8",
 );
 const aiChatPageSource = readFileSync(new URL("./AiChatPage.tsx", import.meta.url), "utf8");
+const popupSource = readFileSync(new URL("./ContextUsagePopup.tsx", import.meta.url), "utf8");
 const commandMenuSource = readFileSync(
   new URL("./ComposerCommandMenu.tsx", import.meta.url),
   "utf8",
@@ -58,7 +59,8 @@ describe("输入面板工具按钮样式", () => {
     expect(appStyles).toMatch(
       /\.ai-element-context__compress:hover:not\(:disabled\) \{[^}]*background:var\(--chat-composer-control-hover\);/,
     );
-    expect(aiChatPageSource).toContain("ai-element-context__compress");
+    expect(popupSource).toContain("ai-element-context__compress");
+    expect(aiChatPageSource).toContain("<ContextUsagePopup");
     expect(aiChatPageSource).toContain("forceContextCompression: true");
   });
 

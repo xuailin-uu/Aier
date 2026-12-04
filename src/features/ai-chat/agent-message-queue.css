@@ -1,0 +1,71 @@
+.ai-chat-agent-composer > .agent-queue {
+  margin-inline: var(--space-3);
+  max-height: min(var(--ai-chat-queue-max-height), 24vh);
+  overflow: auto;
+  padding: 0 var(--ui-scrollbar-content-gap);
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: var(--chat-composer-radius) var(--chat-composer-radius) 0 0;
+  background: var(--ai-chat-queue-surface);
+  color: var(--foreground);
+}
+.agent-queue + .ai-chat-agent-dock { border-top-left-radius: 0; border-top-right-radius: 0; }
+.agent-queue table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.agent-queue tr { border: 0; }
+.agent-queue td { height: var(--ai-chat-queue-row-height); padding: var(--space-1); }
+.agent-queue tr:hover { background: var(--ai-chat-queue-row-hover); }
+.agent-queue tr:has(.agent-queue__text:focus-visible) { background: var(--ai-chat-queue-row-hover); }
+.agent-queue tr:is([data-dragging], [data-editing]) { background: var(--ai-chat-queue-row-selected); }
+.agent-queue .agent-queue__handle { width: calc(var(--ai-chat-row-action-size) + var(--space-2)); }
+.agent-queue .agent-queue__actions { width: calc(3 * var(--ai-chat-row-action-size) + 2em + var(--space-2)); text-align: right; }
+.agent-queue .icon-button { display: inline-flex; align-items: center; justify-content: center; width: var(--ai-chat-row-action-size); height: var(--ai-chat-row-action-size); vertical-align: middle; }
+.agent-queue .agent-queue__send { display: inline-flex; width: auto; gap: var(--space-1); padding-inline: var(--space-1); }
+.agent-queue .agent-queue__handle button { touch-action: none; cursor: grab; }
+.agent-queue .agent-queue__handle button:active { cursor: grabbing; }
+.agent-queue .agent-queue__text {
+  display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: var(--space-1); border: 0; background: transparent; text-align: start; color: inherit; font: inherit; cursor: text;
+}
+.agent-queue textarea {
+  display: block;
+  width: 100%;
+  field-sizing: content;
+  max-height: var(--ai-chat-queue-editor-max-height);
+  padding: var(--space-1);
+  resize: none;
+  appearance: none;
+  background: transparent;
+  color: var(--foreground);
+  caret-color: currentColor;
+  font: inherit;
+}
+.agent-queue :is(textarea, .agent-queue__text),
+.agent-queue :is(textarea, .agent-queue__text):is(:hover, :focus, :focus-visible, :active) {
+  border: 0;
+  outline: none;
+  box-shadow: none;
+}
+.agent-queue .agent-queue__text:focus-visible { text-decoration: underline dotted; text-underline-offset: var(--space-1); }
+.agent-queue .icon-button,
+.agent-queue .icon-button:is(:hover, :active, :focus-visible, :disabled) {
+  color: var(--ai-chat-queue-action);
+  background: transparent;
+  box-shadow: none;
+}
+.agent-queue .icon-button:not(:disabled):is(:hover, :focus-visible) { background: var(--ai-chat-queue-action-hover); }
+.agent-queue .icon-button:not(:disabled):active { background: var(--ai-chat-queue-action-active); }
+.agent-queue .icon-button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ai-chat-queue-action);
+  outline-offset: var(--focus-ring-inset-offset);
+}
+.agent-queue button:disabled { opacity: var(--control-disabled-opacity); cursor: default; }
+@media (hover: hover) {
+  .agent-queue tr:not(:hover, :focus-within, [data-editing]) .agent-queue__actions > button { opacity: 0; }
+}
+.agent-queue small { margin-inline: var(--space-2); color: var(--muted-foreground); }
+.agent-queue::-webkit-scrollbar { width: var(--ui-scrollbar-size); }
+.agent-queue::-webkit-scrollbar-track, .agent-queue::-webkit-scrollbar-corner { background: var(--ai-chat-queue-surface); }
+.agent-queue::-webkit-scrollbar-thumb { background: var(--ui-scrollbar-thumb); border-radius: var(--radius-full); }
+.agent-queue::-webkit-scrollbar-thumb:hover { background: var(--ui-scrollbar-thumb-hover); }
+.agent-queue::-webkit-scrollbar-thumb:active { background: var(--ui-scrollbar-thumb-active); }
+.agent-queue::-webkit-scrollbar-button { display: none; width: 0; height: 0; }

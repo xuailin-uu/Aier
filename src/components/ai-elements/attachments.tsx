@@ -143,24 +143,6 @@ export function AttachmentPreview({
   );
 }
 
-export function ImageGenerationPlaceholders() {
-  return (
-    <div
-      aria-label="正在生成图片"
-      className="ai-chat-image-generation-placeholder-frame"
-      role="status"
-    >
-      <AntImage
-        className="ai-chat-image-generation-placeholder"
-        height="100%"
-        placeholder={{ progress: true }}
-        preview={false}
-        width="100%"
-      />
-    </div>
-  );
-}
-
 export type AttachmentInfoProps = HTMLAttributes<HTMLDivElement> & {
   showMediaType?: boolean;
 };

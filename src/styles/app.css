@@ -5964,7 +5964,7 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.ai-chat-agent-dock__progress { grid-column: 3; justify-self: end; justify-content: flex-end; max-width: 100%; }
+.ai-chat-agent-dock__progress { grid-column: 3; justify-self: end; justify-content: flex-end; max-width: min(100%, var(--ai-chat-todo-summary-max-width)); }
 .ai-chat-agent-dock svg, .ai-chat-agent-dock__count { flex-shrink: 0; }
 .ai-chat-agent-dock__count, .ai-chat-todo-list header span {
   color: var(--muted-foreground);
@@ -6527,22 +6527,12 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   border-radius: inherit;
 }
 
-.ai-chat-image-generation-placeholder-frame {
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
+.ai-chat-generated-gallery__progress {
+  --ai-chat-activity-icon-size: var(--ai-chat-generated-progress-icon-size);
 
-.ai-chat-image-generation-placeholder-frame .ant-image,
-.ai-chat-image-generation-placeholder {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.ai-chat-image-generation-placeholder {
-  border-radius: inherit;
-  background: var(--muted);
+  display: grid;
+  place-items: center;
+  color: var(--muted-foreground);
 }
 
 .ai-chat-generated-gallery__thumbnails {
@@ -6678,12 +6668,7 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   .ai-chat-sidebar__skeleton-row .ant-skeleton-input,
   .ai-chat-creation-image__skeleton .ant-skeleton-image,
   .ai-chat-history-image-skeleton .ant-skeleton-image,
-  .ai-chat-generated-gallery__skeleton .ant-skeleton-image,
-  .ai-chat-image-generation-placeholder-frame .ant-image-progress-ink-1,
-  .ai-chat-image-generation-placeholder-frame .ant-image-progress-ink-1::before,
-  .ai-chat-image-generation-placeholder-frame .ant-image-progress-ink-1::after,
-  .ai-chat-image-generation-placeholder-frame .ant-image-progress-ink-2,
-  .ai-chat-image-generation-placeholder-frame .ant-image-progress-ink-2::before {
+  .ai-chat-generated-gallery__skeleton .ant-skeleton-image {
     animation: none;
   }
 }
@@ -6737,11 +6722,16 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   color: var(--menu-muted-foreground);
 }
 
+.ai-chat-composer :is(.ai-chat-model > button, .ai-chat-extra-body-control) {
+  box-sizing: border-box;
+  height: var(--ai-chat-composer-selector-height);
+  padding-block: 0;
+}
+
 .ai-chat-extra-body-control {
   display: inline-flex;
   min-width: 0;
   max-width: 14rem;
-  height: 1.75rem;
   align-items: center;
   gap: var(--space-1);
   padding: 0 var(--space-2);

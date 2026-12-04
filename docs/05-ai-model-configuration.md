@@ -7,8 +7,10 @@
 - `/chat/completions`、`/responses` 与 `/messages` 的所有文本生成（普通对话、供应商测试、自动标题）必须强制 `stream: true` 并只接受 `text/event-stream`；HTTP 2xx 的同步 JSON 响应返回稳定错误，禁止聚合后伪装成流。`/models` 是非生成型元数据查询，不适用 SSE。
 - `anthropicMessages` 使用原生 Anthropic Messages API：通过 `x-api-key` 和 `anthropic-version: 2023-06-01` 鉴权，并同时携带 `Authorization: Bearer`，以兼容要求 Bearer 鉴权的 Anthropic 兼容网关；消息端点为 `/messages`，Anthropic 要求的 `max_tokens` 未配置时默认使用 4,096（受模型上下文窗口限制）。
 - Anthropic 兼容网关的消息根地址若以 `/anthropic` 或 `/anthropic/v1` 结尾，模型目录请求在该端点返回 4xx 时，会用 Bearer 鉴权重试网关 API 根的 `/models`；消息请求仍使用配置的 Anthropic 根地址。
-- `model`、`messages` / `input`、`tools`、Token、温度、`top_p`、频率/存在惩罚等标准字段由协议序列化器生成，`extra_body` 不得覆盖；Anthropic Messages 不发送 OpenAI 专用的频率/存在惩罚字段。
+- `model`、`messages` / `input`、Token、温度、`top_p`、频率/存在惩罚等标准字段由协议序列化器生成，`extra_body` 不得覆盖；Anthropic Messages 不发送 OpenAI 专用的频率/存在惩罚字段。
 - 所有非标准参数只来自模型配置的通用 `extra_body` 参数列表，不创建厂商专用请求入口。SDK 语义中的 `extra_body` 在最终 HTTP 请求中合并为扩展顶层键。
+
+普通 Agent 使用 Responses 协议时，会读取本轮 `extra_body.tools` 选中的 `image_generation`、`web_search` 和 `web_search_preview`，与桌面注册的函数工具一起发送。生图结果作为当前助手回复的图片附件保存。计划模式、安全审查、上下文摘要及只读子代理各自使用限定的工具清单。
 
 ## 2. 通用参数定义
 
@@ -67,7 +69,7 @@
 ## 3. 校验与兼容
 
 - 拒绝空键、重复键、控制字符和超过长度限制的内容。
-- 拒绝 `model`、`messages`、`input`、`tools`、Token、温度、`top_p` 等标准请求键。
+- 拒绝 `model`、`messages`、`input`、Token、温度、`top_p` 等标准请求键。
 - 默认值必须匹配声明类型；单选值必须属于候选项，多选数组中的每项都必须属于候选项，候选项不得为空或重复。
 - JSON 默认值受 32 KiB 配置总大小和最大 8 层嵌套限制。
 - 每个模型最多配置 32 个 `extra_body` 参数。
@@ -89,3 +91,18 @@
 - 聊天错误先把任务置为终态并释放会话，再异步、有界持久化失败消息；前端生成态只由启动中/活动任务决定，不能由残留 `streaming` 消息推导。取消先等待 500ms 协作退出，仍未结束则中止 worker，并在 1 秒内让调用方得到终态。
 
 协议字段差异参考 [OpenAI 从 Chat Completions 迁移到 Responses](https://developers.openai.com/api/docs/guides/migrate-to-responses) 与 [Anthropic Messages API](https://docs.anthropic.com/en/api/messages)。
+
+
+### 上下文窗口用量弹窗
+
+「设置 → AI → 通用 → 上下文窗口用量」中的显示偏好同时用于主聊天和侧聊。多彩弹窗的每个分段来自本次请求，数字是本地 Token 估算。供应商一般只返回总输入和总输出。已记录的输入、输出列在图下方，缺少计数时沿用聊天的估算回退。
+
+| 分类 | 纳入统计的内容 |
+| --- | --- |
+| System 系统提示 | 最终请求的 system、developer、instructions，含已启用的技能指令 |
+| Tools 工具定义 | 本次发送的工具名称、描述和参数 schema，包含最终筛选出的 MCP 工具 |
+| Files 文件内容 | 本次携带的文本、图片附件，以及仍在上下文中的文件读取和内容搜索结果；媒体块使用本地预算估算 |
+| Chat 对话 | 用户与助手消息、工具调用参数、其余工具回执，以及当前回复的输出 Token |
+| Memory 记忆 | 实际注入的记忆投影、历史摘要及其确认消息；压缩后的保留窗口单独核算 |
+
+普通聊天和侧聊在 Rust 完成协议组装后采集分类，在 SSE 用量更新时发布快照。Agent 在 SDK 发送主模型请求时采集，收到该次模型用量后更新，摘要请求和子代理消耗单独归属。应用只保存五个整数，重新生成时清除原快照；旧消息缺少明细时显示汇总。实现对应《Deep Agents 与 LangChain 技术参考》第 7、15 节与《Deep Agents 常见生产实践》第 5 节，前端订阅现有有序用量事件。

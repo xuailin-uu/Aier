@@ -122,7 +122,8 @@
   flex: 0 0 3rem;
   width: 3rem;
   max-width: 3rem;
-  height: var(--control-height-sm);
+  box-sizing: border-box;
+  height: var(--ai-chat-composer-selector-height);
   align-items: center;
   justify-content: center;
   gap: var(--space-1);

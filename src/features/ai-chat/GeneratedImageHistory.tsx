@@ -303,7 +303,7 @@ export function GeneratedImageSidebarSection({
       outputFormat: null,
       quality: null,
     })),
-    staleTime: 30_000,
+    refetchOnMount: "always",
   });
   const images = query.data?.items ?? [];
 
@@ -419,6 +419,7 @@ export function GeneratedImageHistory({
   const [quality, setQuality] = useState<QualityFilter>("all");
   const invalidDateRange = Boolean(dateFrom && dateTo && dateFrom > dateTo);
   const query = useQuery({
+    refetchOnMount: "always",
     queryKey: [
       ...generatedImageHistoryQueryKey,
       "page",
@@ -543,7 +544,7 @@ export function GeneratedImageHistory({
           <div className="ai-chat-creations__state">
             <Images aria-hidden="true" size={28} />
             <strong>{filtersActive ? "没有符合筛选条件的图片" : "还没有创作"}</strong>
-            <span>{filtersActive ? "调整日期、格式或质量后再试试。" : "在对话中使用 /生图 后，作品会显示在这里。"}</span>
+            <span>{filtersActive ? "调整日期、格式或质量后再试试。" : "在对话中使用 /生图 或模型的生图工具后，作品会显示在这里。"}</span>
           </div>
         ) : (
           <div className="ai-chat-creations__grid">

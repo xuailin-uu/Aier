@@ -4,7 +4,6 @@ export {
   AttachmentPreview,
   AttachmentRemove,
   Attachments,
-  ImageGenerationPlaceholders,
   type AttachmentData,
 } from "./attachments";
 export {

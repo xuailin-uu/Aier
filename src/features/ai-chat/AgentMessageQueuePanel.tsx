@@ -1,0 +1,85 @@
+import { useEffect, useRef } from "react";
+import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
+import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { Check, CornerDownRight, GripVertical, LoaderCircle, Pencil, Trash2, X } from "lucide-react";
+import { Table, TableBody, TableCell, TableRow } from "../../components/ui";
+import { agentMessageQueue as queue, maxFollowupBytes, type QueuedMessage } from "./agent-message-queue";
+import "./agent-message-queue.css";
+
+function QueueRow({ item, running }: { item: QueuedMessage; running: boolean }) {
+  const editing = item.draft !== undefined;
+  const sending = item.status === "sending";
+  const sortable = useSortable({ id: item.id, disabled: editing || sending });
+  const valid = !!item.draft?.trim() && new TextEncoder().encode(item.draft).length <= maxFollowupBytes;
+  const save = () => {
+    if (valid && item.draft !== undefined) queue.update(item.id, { content: item.draft.trim(), draft: undefined });
+  };
+  const cancel = () => queue.update(item.id, { draft: undefined });
+  const edit = () => queue.update(item.id, { draft: item.content });
+  return <TableRow ref={sortable.setNodeRef} style={{ transform: CSS.Transform.toString(sortable.transform), transition: sortable.transition }}
+    data-dragging={sortable.isDragging || undefined} data-editing={editing || undefined}>
+    <TableCell className="agent-queue__handle">
+      <button type="button" className="icon-button" ref={sortable.setActivatorNodeRef} disabled={editing || sending}
+        {...sortable.attributes} {...sortable.listeners} aria-label="调整消息顺序" title="拖动排序，或按空格后使用方向键">
+        <GripVertical size={14} />
+      </button>
+    </TableCell>
+    <TableCell>
+      {editing
+        ? <textarea aria-label="编辑排队消息" rows={1} maxLength={maxFollowupBytes} autoFocus value={item.draft}
+            onChange={event => queue.update(item.id, { draft: event.target.value })}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Escape") { event.preventDefault(); cancel(); }
+              if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); save(); }
+            }} />
+        : <button type="button" className="agent-queue__text" disabled={sending} onClick={edit} title={item.content}>{item.content}</button>}
+    </TableCell>
+    <TableCell className="agent-queue__actions">
+      {editing ? <>
+        <button type="button" className="icon-button" aria-label="保存消息" title="保存消息" disabled={!valid} onClick={save}><Check size={15} /></button>
+        <button type="button" className="icon-button" aria-label="取消编辑" title="取消编辑" onClick={cancel}><X size={15} /></button>
+      </> : sending ? <LoaderCircle size={14} className="is-spinning" aria-label="正在发送" /> : <>
+        <button type="button" className="icon-button agent-queue__send" aria-label="立即发送这条消息" title="立即发送这条消息"
+          onClick={() => queue.update(item.id, { immediate: true, status: "waiting" })}><CornerDownRight size={14} />{running ? "引导" : "发送"}</button>
+        <button type="button" className="icon-button" aria-label="编辑消息" title="编辑消息" onClick={edit}><Pencil size={14} /></button>
+        <button type="button" className="icon-button" aria-label="移除消息" title="移除消息"
+          onClick={() => queue.remove(item.id)}><Trash2 size={14} /></button>
+      </>}
+    </TableCell>
+  </TableRow>;
+}
+
+export function AgentMessageQueuePanel({ items, running }: { items: QueuedMessage[]; running: boolean }) {
+  const dragging = useRef<string | null>(null);
+  function finishDrag() {
+    if (dragging.current) queue.update(dragging.current, { dragging: false });
+    dragging.current = null;
+  }
+  useEffect(() => finishDrag, []);
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
+  return <section className="agent-queue" aria-label="待发送消息">
+    <DndContext sensors={sensors} collisionDetection={closestCenter}
+      accessibility={{ screenReaderInstructions: { draggable: "按空格开始排序，用上下方向键移动，按空格确认，按 Escape 取消。" },
+        announcements: {
+          onDragStart: () => "已开始调整消息顺序",
+          onDragOver: ({ over }) => over ? "第 " + (items.findIndex(item => item.id === over.id) + 1) + " 位" : undefined,
+          onDragEnd: () => "已完成排序",
+          onDragCancel: () => "已取消排序",
+        } }}
+      onDragStart={({ active }) => {
+      dragging.current = String(active.id);
+      queue.update(dragging.current, { dragging: true });
+    }} onDragCancel={finishDrag} onDragEnd={({ active, over }) => {
+      if (over) queue.reorder(String(active.id), String(over.id));
+      finishDrag();
+    }}>
+      <SortableContext items={items.map(item => item.id)} strategy={verticalListSortingStrategy}>
+        <Table aria-label="消息队列"><TableBody>{items.map(item => <QueueRow key={item.id} item={item} running={running} />)}</TableBody></Table>
+      </SortableContext>
+    </DndContext>
+    {items.some(item => item.status === "held") && <small role="status">队列已保留，可选择消息立即发送。</small>}
+  </section>;
+}

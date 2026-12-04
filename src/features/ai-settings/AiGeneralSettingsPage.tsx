@@ -3,7 +3,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CircleAlert,
   FileArchive,
+  ListCollapse,
+  ListOrdered,
   LoaderCircle,
+  Palette,
   Save,
   Terminal,
 } from "lucide-react";
@@ -21,7 +24,19 @@ import {
   SelectValue,
   showSaveSuccessToast,
 } from "../../components/ui";
+import {
+  isAgentProcessDisplay,
+  saveAgentProcessDisplay,
+  useAgentProcessDisplay,
+  type AgentProcessDisplay,
+} from "../../stores/agent-process-display";
 import { commands, type AiGeneralSettings } from "../../lib/ipc/bindings";
+import {
+  isContextPopupStyle,
+  saveContextPopupStyle,
+  useContextPopupStyle,
+  type ContextPopupStyle,
+} from "../../stores/context-popup-style";
 import {
   MAX_CONTEXT_COMPRESSION_MAX_TOKENS,
   MIN_CONTEXT_COMPRESSION_MAX_TOKENS,
@@ -34,6 +49,8 @@ import {
   readProjectTerminalPreference,
   saveProjectTerminalPreference,
 } from "./project-terminal-preference";
+
+import { saveAgentMessageDelivery, useAgentMessageDelivery, type AgentMessageDelivery } from "./agent-delivery-preference";
 
 export const aiGeneralSettingsQueryKey = ["ai", "general-settings"] as const;
 
@@ -86,6 +103,32 @@ export function AiGeneralSettingsPage() {
     }
   };
 
+  const savedDisplay = useAgentProcessDisplay();
+  const [displayDraft, setDisplayDraft] = useState<AgentProcessDisplay | null>(null);
+  const display = displayDraft ?? savedDisplay;
+  const saveDisplay = () => {
+    setNotice(null);
+    try {
+      saveAgentProcessDisplay(display);
+      setDisplayDraft(null);
+      showSaveSuccessToast("对话过程展示方式已保存。");
+    } catch {
+      setNotice({ kind: "error", message: "无法保存对话过程展示方式。" });
+    }
+  };
+
+  const savedDelivery = useAgentMessageDelivery();
+  const [delivery, setDelivery] = useState<AgentMessageDelivery>(savedDelivery);
+  const saveDelivery = () => {
+    setNotice(null);
+    try {
+      saveAgentMessageDelivery(delivery);
+      showSaveSuccessToast("消息发送方式已保存。");
+    } catch {
+      setNotice({ kind: "error", message: "无法保存消息发送方式。" });
+    }
+  };
+
   const [savedTerminal, setSavedTerminal] = useState(readProjectTerminalPreference);
   const [terminal, setTerminal] = useState(savedTerminal);
   const saveTerminal = () => {
@@ -99,12 +142,26 @@ export function AiGeneralSettingsPage() {
     }
   };
 
+  const savedPopupStyle = useContextPopupStyle();
+  const [popupDraft, setPopupDraft] = useState<ContextPopupStyle | null>(null);
+  const popupStyle = popupDraft ?? savedPopupStyle;
+  const savePopupStyle = () => {
+    setNotice(null);
+    try {
+      saveContextPopupStyle(popupStyle);
+      setPopupDraft(null);
+      showSaveSuccessToast("上下文用量弹窗样式已保存。");
+    } catch {
+      setNotice({ kind: "error", message: "无法保存上下文用量弹窗样式。" });
+    }
+  };
+
   return (
     <section className="ai-settings ai-general-settings" aria-labelledby="ai-general-heading">
       <header className="settings-section-heading">
         <div>
           <h2 id="ai-general-heading">通用</h2>
-          <p>配置所有 AI 会话共用的上下文处理策略。</p>
+          <p>配置消息发送、对话过程展示、上下文与项目终端。</p>
         </div>
       </header>
 
@@ -117,6 +174,66 @@ export function AiGeneralSettingsPage() {
           <span>{notice.message}</span>
         </div>
       )}
+
+      <Card
+        className="ai-general-settings__card"
+        bodyStyle={{ padding: "var(--space-4)" }}
+        header={(
+          <div className="ai-general-settings__card-heading">
+            <span className="ai-general-settings__card-icon" aria-hidden="true"><ListCollapse size={18} /></span>
+            <div>
+              <h3>对话过程展示方式</h3>
+              <p>简洁模式在两段 Agent 正文之间用一行更新进度，展开可查看每次工具调用。</p>
+            </div>
+          </div>
+        )}
+      >
+        <div className="ai-general-settings__row">
+          <div className="ai-general-settings__field">
+            <label htmlFor="ai-agent-process-display">展示方式</label>
+            <Select value={display} onValueChange={value => {
+              if (isAgentProcessDisplay(value)) setDisplayDraft(value === savedDisplay ? null : value);
+            }}>
+              <SelectTrigger id="ai-agent-process-display" className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="compact">简洁</SelectItem>
+                <SelectItem value="detailed">详细</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <Button className="settings-action settings-action--primary" disabled={display === savedDisplay} onClick={saveDisplay}>
+            <Save aria-hidden="true" size={15} />保存
+          </Button>
+        </div>
+      </Card>
+
+      <Card
+        className="ai-general-settings__card"
+        bodyStyle={{ padding: "var(--space-4)" }}
+        header={<div className="ai-general-settings__card-heading">
+          <span className="ai-general-settings__card-icon" aria-hidden="true"><ListOrdered size={18} /></span>
+          <div><h3>Agent 执行期间的消息</h3>
+            <p>排队消息将在本轮结束后依次发送。立即发送的消息会在 Agent 下一次请求模型时生效。</p></div>
+        </div>}
+      >
+        <div className="ai-general-settings__row">
+          <div className="ai-general-settings__field">
+            <label htmlFor="ai-agent-message-delivery">发送方式</label>
+            <Select value={delivery} onValueChange={value => {
+              if (value === "queue" || value === "immediate") setDelivery(value);
+            }}>
+              <SelectTrigger id="ai-agent-message-delivery" className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="queue">默认排队</SelectItem>
+                <SelectItem value="immediate">立即发送</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <Button className="settings-action settings-action--primary" disabled={delivery === savedDelivery} onClick={saveDelivery}>
+            <Save aria-hidden="true" size={15} />保存
+          </Button>
+        </div>
+      </Card>
 
       <Card
         className="ai-general-settings__card"
@@ -146,6 +263,35 @@ export function AiGeneralSettingsPage() {
             </Select>
           </div>
           <Button className="settings-action settings-action--primary" disabled={terminal === savedTerminal} onClick={saveTerminal}>
+            <Save aria-hidden="true" size={15} />保存
+          </Button>
+        </div>
+      </Card>
+
+      <Card
+        className="ai-general-settings__card"
+        bodyStyle={{ padding: "var(--space-4)" }}
+        header={(
+          <div className="ai-general-settings__card-heading">
+            <span className="ai-general-settings__card-icon" aria-hidden="true"><Palette size={18} /></span>
+            <div><h3>上下文窗口用量</h3></div>
+          </div>
+        )}
+      >
+        <div className="ai-general-settings__row">
+          <div className="ai-general-settings__field">
+            <label htmlFor="ai-context-popup-style">弹窗样式</label>
+            <Select value={popupStyle} onValueChange={(value) => {
+              if (isContextPopupStyle(value)) setPopupDraft(value === savedPopupStyle ? null : value);
+            }}>
+              <SelectTrigger id="ai-context-popup-style" className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="default">默认</SelectItem>
+                <SelectItem value="colorful">多彩</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <Button className="settings-action settings-action--primary" disabled={popupStyle === savedPopupStyle} onClick={savePopupStyle}>
             <Save aria-hidden="true" size={15} />保存
           </Button>
         </div>

@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
+import { conversationDisplayOrder, emptyMessagePages } from "./message-cache";
 import { ChatMessageToolbar } from "./ChatMessageToolbar";
 import type { AiChatMessage } from "../../lib/ipc/bindings";
 
@@ -51,4 +52,19 @@ it("有本轮净差异时只在回复终态显示差异入口", () => {
   expect(renderToStaticMarkup(
     <ChatMessageToolbar {...props} message={{ ...message, toolCalls: [change, undo] }} />,
   )).not.toContain('aria-label="代码差异"');
+});
+
+it("手动压缩在同一条回复尾部显示，重生成按钮保留并在压缩结束后可用", () => {
+  const reply = { ...message, status: "completed" as const, content: "原始回复" };
+  for (const status of ["streaming", "completed", "failed", "cancelled"] as const) {
+    const compression = { ...reply, id: "compact", sequence: 4, contextCompression: true, status };
+    const rows = conversationDisplayOrder(emptyMessagePages([reply, compression]).pages);
+    expect(rows).toHaveLength(1);
+    const row = rows[0]!;
+    expect(row.contextCompressions).toEqual([compression]);
+    const html = renderToStaticMarkup(<ChatMessageToolbar {...props} message={row} busy={status === "streaming"} />);
+    const button = html.match(/<button[^>]*aria-label="重新生成消息"[^>]*>/)?.[0];
+    expect(button).toBeDefined();
+    expect(button?.includes("disabled")).toBe(status === "streaming");
+  }
 });

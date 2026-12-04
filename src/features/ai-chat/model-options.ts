@@ -1,4 +1,11 @@
-import { DEFAULT_CHAT_CONTEXT_WINDOW, type AiModel } from "../../lib/ipc/bindings";
+import { DEFAULT_CHAT_CONTEXT_WINDOW, type AiChatUsage, type AiModel } from "../../lib/ipc/bindings";
+
+export function chatUsageTokens(usage: AiChatUsage): number | null {
+  const estimate = usage.breakdown && Object.values(usage.breakdown).reduce((sum, count) => sum + count, 0);
+  const input = usage.inputTokens ?? estimate;
+  if (input == null && usage.outputTokens === null) return null;
+  return (input ?? 0) + (usage.outputTokens ?? 0);
+}
 
 type SelectableModelFields = Pick<AiModel, "category" | "providerName">;
 type ModelCapabilities = AiModel["config"]["capabilities"];

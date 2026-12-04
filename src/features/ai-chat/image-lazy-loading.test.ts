@@ -130,7 +130,7 @@ describe("AI 会话图片一次性懒加载", () => {
   it("历史生图结果读取时使用骨架屏，生成中继续使用生图动画", () => {
     expect(gallerySource).toContain('import Skeleton from "antd/es/skeleton";');
     expect(gallerySource).toContain("{generating ? (");
-    expect(gallerySource).toContain("<ImageGenerationPlaceholders />");
+    expect(gallerySource).toContain('<AgentActivityIcon name="image-generation" playing />');
     expect(gallerySource).toContain(
       "<Skeleton.Image active styles={generatedImageSkeletonStyles} />",
     );

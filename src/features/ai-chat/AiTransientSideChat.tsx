@@ -39,13 +39,6 @@ import {
   AttachmentPreview,
   AttachmentRemove,
   Attachments,
-  Context,
-  ContextContent,
-  ContextContentBody,
-  ContextContentHeader,
-  ContextInputUsage,
-  ContextOutputUsage,
-  ContextTrigger,
   Message,
   MessageContent,
   MessageResponse,
@@ -79,6 +72,7 @@ import {
   pastedImageFiles,
 } from "./attachment-media-type";
 import { ComposerParameterControls } from "./ComposerParameterControls";
+import { ContextUsagePopup } from "./ContextUsagePopup";
 import {
   activeExtraBodyControls,
   buildExtraBodySelections,
@@ -87,6 +81,7 @@ import {
 } from "./extra-body-controls";
 import {
   chatContextLimit,
+  chatUsageTokens,
   groupModelsByProvider,
   modelCapabilityKinds,
   type ModelCapabilityKind,
@@ -121,11 +116,6 @@ type TransientMessage = {
 
 function emptyUsage(): AiChatUsage {
   return { inputTokens: null, outputTokens: null, contextLimit: null, trimmedTurns: 0 };
-}
-
-function usedTokens(usage: AiChatUsage): number | null {
-  if (usage.inputTokens === null && usage.outputTokens === null) return null;
-  return (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
 }
 
 async function fileBase64(file: File): Promise<string> {
@@ -288,9 +278,9 @@ export function AiTransientSideChat({
       attachmentMediaKind(attachment.fileName, attachment.mediaType) === "image",
   ) && !model?.config.capabilities.supportsVision;
   const usageMessage = [...messages].reverse().find(
-    (message) => message.role === "assistant" && usedTokens(message.usage) !== null,
+    (message) => message.role === "assistant" && chatUsageTokens(message.usage) !== null,
   );
-  const used = usageMessage ? usedTokens(usageMessage.usage) ?? 0 : 0;
+  const used = usageMessage ? chatUsageTokens(usageMessage.usage) : null;
   const contextLimit = chatContextLimit(model, usageMessage?.usage.contextLimit);
   const latestMessageKey = messages.at(-1)?.content ?? "";
 
@@ -737,23 +727,11 @@ export function AiTransientSideChat({
             ))}
           </div>
           <div className="ai-chat-composer__actions">
-            <Context
+            <ContextUsagePopup
               maxTokens={contextLimit}
-              trimmedTurns={usageMessage?.usage.trimmedTurns}
               usage={usageMessage?.usage}
               usedTokens={used}
-            >
-              <ContextTrigger aria-label="查看当前上下文用量" />
-              <ContextContent align="end">
-                <ContextContentHeader />
-                {usageMessage && (
-                  <ContextContentBody>
-                    <ContextInputUsage />
-                    <ContextOutputUsage />
-                  </ContextContentBody>
-                )}
-              </ContextContent>
-            </Context>
+            />
             {sending ? (
               <button
                 className="ai-chat-send"

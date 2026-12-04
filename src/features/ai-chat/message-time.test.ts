@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import {
   formatElapsedDuration,
   formatMessageDateTime,
-  formatProcessedDuration,
   formatProcessingDuration,
   formatToolDuration,
   resolveToolDurationMs,
@@ -15,13 +14,12 @@ import {
 const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
 const agentThinkingSource = readFileSync(new URL("./AgentThinking.tsx", import.meta.url), "utf8");
 
-describe("formatProcessedDuration", () => {
+describe("Agent 处理耗时", () => {
   it("按完整秒显示处理耗时并在一分钟处进位", () => {
-    expect(formatElapsedDuration(10_000, 10_999)).toBe("0分钟0秒");
-    expect(formatElapsedDuration(10_000, 11_000)).toBe("0分钟1秒");
-    expect(formatElapsedDuration(10_000, 69_999)).toBe("0分钟59秒");
+    expect(formatElapsedDuration(10_000, 10_999)).toBe("0秒");
+    expect(formatElapsedDuration(10_000, 11_000)).toBe("1秒");
+    expect(formatElapsedDuration(10_000, 69_999)).toBe("59秒");
     expect(formatElapsedDuration(10_000, 70_000)).toBe("1分钟0秒");
-    expect(formatProcessedDuration("1分钟0秒")).toBe("已处理 1分钟0秒");
   });
 
   it("按真实时间差计算长任务耗时，不依赖刷新次数", () => {
@@ -68,19 +66,13 @@ describe("formatProcessedDuration", () => {
       running: false,
       now: 10_000,
     })).toBeNull();
-    const durationComponent = agentThinkingSource.slice(
-      agentThinkingSource.indexOf("function ProcessingDuration("),
-      agentThinkingSource.indexOf("function ToolPayload("),
-    );
-    expect(durationComponent).toContain("if (duration === null) return null;");
-    expect(durationComponent).toContain("formatProcessedDuration(duration)");
-    expect(durationComponent).not.toContain('duration ?? "0分钟0秒"');
+
   });
 
   it("系统时钟回拨或无效时间不会显示负数和 NaN", () => {
-    expect(formatElapsedDuration(10_000, 9_000)).toBe("0分钟0秒");
-    expect(formatElapsedDuration(Number.NaN, 10_000)).toBe("0分钟0秒");
-    expect(formatElapsedDuration(10_000, Number.POSITIVE_INFINITY)).toBe("0分钟0秒");
+    expect(formatElapsedDuration(10_000, 9_000)).toBe("0秒");
+    expect(formatElapsedDuration(Number.NaN, 10_000)).toBe("0秒");
+    expect(formatElapsedDuration(10_000, Number.POSITIVE_INFINITY)).toBe("0秒");
   });
 
   it("将浅灰分割线放在耗时文字和完成摘要下方", () => {

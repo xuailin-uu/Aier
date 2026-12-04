@@ -48,7 +48,7 @@ function sameTocItems(current: readonly TOCItem[], next: readonly TOCItem[]): bo
 export function CurrentResponseToc({ messages, scrollRoot }: CurrentResponseTocProps) {
   const [items, setItems] = useState<TOCItem[]>([]);
   const responseMessages = useMemo(
-    () => messages.filter((message) => message.role === "assistant"),
+    () => messages.filter((message) => message.role === "assistant" && !message.contextCompression),
     [messages],
   );
   const responseAnchorIds = useMemo(

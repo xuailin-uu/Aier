@@ -1,0 +1,143 @@
+/* Bencho Context meter, MIT. The slab, ink, edge, UI font and focus signal
+   use the corresponding desktop theme tokens on the portalled card. */
+.context-meter-popover {
+  width: min(var(--context-meter-width), var(--radix-popover-content-available-width));
+  max-height: var(--radix-popover-content-available-height);
+  overflow: auto;
+  border: 1px solid var(--popover-border);
+  border-radius: var(--context-meter-radius);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-family: var(--font-sans);
+}
+
+.context-meter {
+  --ctx-input: var(--context-meter-input);
+  --ctx-output: var(--context-meter-output);
+  --ctx-retained: var(--context-meter-retained);
+  --ctx-room: var(--context-meter-room);
+  --ctx-system: var(--context-meter-system);
+  --ctx-tools: var(--context-meter-tools);
+  --ctx-files: var(--context-meter-files);
+  --ctx-chat: var(--context-meter-chat);
+  --ctx-memory: var(--context-meter-memory);
+  --ctx-wash: color-mix(in srgb, var(--popover-foreground) 6%, var(--popover));
+  --ctx-wash-active: color-mix(in srgb, var(--popover-foreground) 14%, var(--popover));
+  container-type: inline-size;
+  padding: var(--space-4);
+}
+
+.context-meter .ctx-head, .context-meter .ctx-actions, .context-meter .ctx-chip {
+  display: flex;
+  align-items: center;
+}
+.context-meter .ctx-head { justify-content: space-between; gap: var(--space-2); }
+.context-meter .ctx-head h3 { margin: 0; font-size: var(--text-lg); font-weight: var(--weight-medium); letter-spacing: -.01em; }
+.context-meter .ctx-actions { gap: var(--space-1); }
+.context-meter .ctx-figure { display: flex; align-items: baseline; gap: 6px; margin: var(--space-3) 0 var(--space-4); }
+/* Proportional figures, no tracking: tabular gave the 1 an 8's width. */
+.context-meter .ctx-num { position: relative; font-size: 1.875rem; line-height: 1.07; font-weight: var(--weight-medium); font-variant-numeric: proportional-nums; }
+/* The odometer: each digit a wheel, a window one line tall. */
+.context-meter .ctx-roll { display: inline-flex; line-height: 1; }
+.context-meter .ctx-wheel { position: relative; display: inline-block; height: 1.15em; overflow: hidden; }
+.context-meter .ctx-digit { display: block; line-height: 1.15em; }
+.context-meter .ctx-sym { line-height: 1.15em; }
+.context-meter .ctx-of, .context-meter .ctx-percent, .context-meter .ctx-empty {
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+.context-meter .ctx-percent { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.context-meter .ctx-empty { margin: 0; }
+.context-meter [data-kind="input"] { --ctx-kind: var(--ctx-input); }
+.context-meter [data-kind="output"] { --ctx-kind: var(--ctx-output); }
+.context-meter [data-kind="retained"] { --ctx-kind: var(--ctx-retained); }
+.context-meter [data-kind="room"] { --ctx-kind: var(--ctx-room); }
+.context-meter [data-kind="system"] { --ctx-kind: var(--ctx-system); }
+.context-meter [data-kind="tools"] { --ctx-kind: var(--ctx-tools); }
+.context-meter [data-kind="files"] { --ctx-kind: var(--ctx-files); }
+.context-meter [data-kind="chat"] { --ctx-kind: var(--ctx-chat); }
+.context-meter [data-kind="memory"] { --ctx-kind: var(--ctx-memory); }
+.context-meter .ctx-note { margin: var(--space-3) 0 0; color: var(--muted-foreground); font-size: var(--text-xs); }
+.context-meter .ctx-note span { display: block; }
+
+/* One stacked bar, a segment per kind and the room left as a faint tail. */
+.context-meter .ctx-bar { display: flex; gap: 3px; height: 2.5rem; }
+.context-meter .ctx-bar > i {
+  display: block;
+  min-width: 2px;
+  flex-basis: 0;
+  background: var(--ctx-kind);
+  border-radius: 2px;
+  /* The width is a real flex-grow transition, so the corners stay true. */
+  transition: flex-grow 820ms cubic-bezier(.65, 0, .2, 1), opacity 220ms ease;
+}
+.context-meter .ctx-bar > :first-child { border-start-start-radius: 6px; border-end-start-radius: 6px; }
+.context-meter .ctx-bar > :last-child { border-start-end-radius: 6px; border-end-end-radius: 6px; }
+/* The field fills down each column, then across. At full width, 20 fixed
+   tracks of 11px on a 3px gap keep neighbouring squares the same size. */
+.context-meter .ctx-grid {
+  --ctx-dot: min(11px, calc((100cqi - 57px) / 20));
+  display: grid;
+  grid-auto-flow: column;
+  grid-template: repeat(10, var(--ctx-dot)) / repeat(20, var(--ctx-dot));
+  justify-content: center;
+  gap: 3px;
+}
+.context-meter .ctx-grid i { position: relative; background: var(--ctx-kind); border-radius: 2px; transition: opacity 220ms ease; }
+/* A dot changing kind never blends two colours: one solid colour grows over
+   the other. Draining, the old colour shrinks away to the empty dot. */
+.context-meter .ctx-grid i[data-swap]::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.context-meter .ctx-grid i[data-swap="fill"] { background: var(--ctx-was); }
+.context-meter .ctx-grid i[data-swap="fill"]::after {
+  background: var(--ctx-kind);
+  animation: context-meter-grow 340ms cubic-bezier(.34, 1.2, .64, 1) var(--ctx-delay) both;
+}
+.context-meter .ctx-grid i[data-swap="drain"]::after {
+  background: var(--ctx-was);
+  animation: context-meter-grow 240ms cubic-bezier(.55, 0, .75, .4) var(--ctx-delay) reverse both;
+}
+@keyframes context-meter-grow { from { scale: 0; } to { scale: 1; } }
+/* The field gives under the press as the bar does: down to its floor at
+   38% of 760ms and a touch past on the way back. Two names restart it
+   on consecutive compression receipts, without remounting the bands. */
+@media (prefers-reduced-motion: no-preference) {
+  .context-meter[data-wave] :is(.ctx-grid, .ctx-bar) { animation: context-meter-press-a 760ms cubic-bezier(.33, 0, .2, 1); }
+  .context-meter[data-wave="2"] :is(.ctx-grid, .ctx-bar) { animation-name: context-meter-press-b; }
+}
+@keyframes context-meter-press-a { 0%, 100% { scale: 1; } 38% { scale: .965; } 72% { scale: 1.01; } }
+@keyframes context-meter-press-b { 0%, 100% { scale: 1; } 38% { scale: .965; } 72% { scale: 1.01; } }
+/* Only the fade: growing the lit dots ate into the 3px gaps. */
+.context-meter [data-dim] { opacity: .22; }
+.context-meter .ctx-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--space-4); }
+.context-meter :is(.ctx-chip, .ctx-view, .ai-element-context__compress) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  height: var(--control-height-sm);
+  padding: 0 var(--space-3);
+  gap: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--ctx-wash);
+  color: var(--popover-foreground);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition: background-color 160ms ease, scale 260ms cubic-bezier(.34, 1.56, .64, 1);
+}
+.context-meter .ctx-view { width: var(--control-height-sm); padding: 0; }
+.context-meter .ctx-chip { height: var(--control-height); }
+.context-meter .ctx-swatch { width: var(--space-2); height: var(--space-2); border-radius: 2px; background: var(--ctx-kind); }
+.context-meter .ctx-swatch[data-kind="room"] { box-shadow: inset 0 0 0 1px var(--border-strong); }
+/* Keyed to data-on, so hovering a kind in the field presses its chip too. */
+.context-meter .ctx-chip[data-on], .context-meter button:hover:not(:disabled) { background: var(--ctx-wash-active); color: var(--popover-foreground); }
+.context-meter .ctx-chip[data-on], .context-meter button:active:enabled { scale: .975; }
+.context-meter button:focus-visible { outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-offset); }
+.context-meter button:disabled { cursor: not-allowed; opacity: var(--control-disabled-opacity); }
+@media (prefers-reduced-motion: reduce) {
+  .context-meter .ctx-grid i, .context-meter .ctx-bar > i, .context-meter button { transition: none; }
+  .context-meter .ctx-grid i[data-swap]::after { display: none; }
+  .context-meter .ctx-grid i[data-swap="fill"] { background: var(--ctx-kind); }
+  .context-meter :is(.ctx-chip[data-on], button:active:enabled) { scale: 1; }
+}

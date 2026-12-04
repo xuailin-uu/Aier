@@ -23,16 +23,7 @@ describe("生成图片画廊", () => {
   });
 
   it("只在主图保留一个加载动画且缩略图没有遮罩层", () => {
-    const placeholderStart = attachmentsSource.indexOf(
-      "export function ImageGenerationPlaceholders",
-    );
-    const placeholderEnd = attachmentsSource.indexOf(
-      "export type AttachmentInfoProps",
-      placeholderStart,
-    );
-    const placeholderSource = attachmentsSource.slice(placeholderStart, placeholderEnd);
-    expect(placeholderSource.match(/<AntImage/g)).toHaveLength(1);
-    expect(placeholderSource).not.toContain("Array.from");
+    expect(gallerySource.match(/<AgentActivityIcon name="image-generation" playing \/>/g)).toHaveLength(1);
     expect(gallerySource).toContain('<img alt="" src={resource.url} />');
     expect(gallerySource).toContain('aria-pressed={selected}');
     expect(gallerySource).not.toContain("ai-chat-generated-gallery__selected");

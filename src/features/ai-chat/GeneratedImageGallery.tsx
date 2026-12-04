@@ -9,7 +9,8 @@ import {
   useState,
 } from "react";
 
-import { ImageGenerationPlaceholders, MessageAction } from "../../components/ai-elements";
+import { MessageAction } from "../../components/ai-elements";
+import { AgentActivityIcon } from "./AgentActivityIcon";
 import { commands, type AiChatAttachment } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import { observeElementNearViewport } from "./image-lazy-visibility";
@@ -302,7 +303,9 @@ export function GeneratedImageGallery({
     >
       <div className="ai-chat-generated-gallery__main">
         {generating ? (
-          <ImageGenerationPlaceholders />
+          <div className="ai-chat-generated-gallery__progress" role="status" aria-label="正在生成图片">
+            <AgentActivityIcon name="image-generation" playing />
+          </div>
         ) : !selectedImage && !selectedResource?.error ? (
           <div className="ai-chat-generated-gallery__skeleton" role="status">
             <Skeleton.Image active styles={generatedImageSkeletonStyles} />

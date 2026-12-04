@@ -5,11 +5,8 @@ export function formatElapsedDuration(startedAt: number, now: number): string {
   const elapsed = Number.isFinite(startedAt) && Number.isFinite(now)
     ? Math.max(0, Math.floor((now - startedAt) / 1_000))
     : 0;
+  if (elapsed < 60) return `${elapsed}秒`;
   return `${Math.floor(elapsed / 60)}分钟${elapsed % 60}秒`;
-}
-
-export function formatProcessedDuration(duration: string): string {
-  return `已处理 ${duration}`;
 }
 
 export function formatToolDuration(durationMs: number): string {

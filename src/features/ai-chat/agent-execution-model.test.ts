@@ -26,6 +26,15 @@ function toolCall(
   };
 }
 
+const exaTool = "mcp__Exa_MCP_dee0__web_search_exa_ee5e";
+
+function selectedMcp(id: string, target: string, query: string): AgentToolCall {
+  return {
+    ...toolCall(id, "completed", "selected_mcp"),
+    arguments: JSON.stringify({ request: { target, input: { query } } }),
+  };
+}
+
 describe("Agent 执行链路", () => {
   it("把交错的子工具归到各自的委派行，保持主回复边界及旧记录", () => {
     const task = (id: string, role: string, objective: string): AgentToolCall => ({
@@ -118,6 +127,13 @@ describe("Agent 执行链路", () => {
     expect(stages.map((stage) => stage.kind)).toEqual(["tool"]);
   });
 
+  it("检索历史证据时只显示通常的生成状态，终态只显示正文", () => {
+    const pending = toolCall("evidence", "running", "read_evidence");
+    expect(buildAgentExecutionStages([pending], "streaming")).toEqual([{ kind: "current", state: "thinking" }]);
+    expect(buildAgentExecutionLayout([{ ...pending, status: "completed" }], "已找到依据", "completed"))
+      .toEqual({ stages: [], result: "已找到依据" });
+  });
+
   it("工具结束后保留实际记录，并只追加一个后续思考状态", () => {
     const stages = buildAgentExecutionStages([
       toolCall("one", "completed"),
@@ -152,7 +168,7 @@ describe("Agent 执行链路", () => {
     expect(presentation).toEqual({
       kind: "mcp",
       integrationName: "github",
-      toolName: "search issues",
+      toolName: "search_issues",
     });
   });
 
@@ -160,13 +176,49 @@ describe("Agent 执行链路", () => {
     expect(presentAgentTool("mcp__github__search_issues")).toEqual({
       kind: "mcp",
       integrationName: "github",
-      toolName: "search issues",
+      toolName: "search_issues",
     });
     expect(presentAgentTool("mcp:github_dead:search_dead")).toEqual({
       kind: "mcp",
       integrationName: "github dead",
-      toolName: "search dead",
+      toolName: "search_dead",
     });
+  });
+
+  it("旧转发记录展示真实目标和工具参数，保留各次回执", () => {
+    const first = selectedMcp("first", exaTool, "first query");
+    const second = selectedMcp("second", exaTool, "second query");
+    const lookup = toolCall("evidence", "completed", "read_evidence");
+    const stages = buildAgentExecutionStages([first, lookup, second], "completed");
+    expect(stages).toHaveLength(1);
+    expect(stages[0]).toMatchObject({ kind: "operations", tools: [
+      { call: first, label: "Exa MCP · web_search_exa", displayArguments: '{"query":"first query"}' },
+      { call: second, label: "Exa MCP · web_search_exa", displayArguments: '{"query":"second query"}' },
+    ] });
+  });
+
+  it("直调和转发共享目标身份，宿主提供的原始名称优先于别名", () => {
+    const alias = "mcp__tool_dee0__look_up_ee5e";
+    const mcpTool = { serviceName: "本地资料 MCP", toolName: "look-up.full_name" };
+    const direct = { ...toolCall("direct", "completed", alias), mcpTool };
+    const routed = { ...selectedMcp("routed", alias, "query"), mcpTool };
+    const otherService = selectedMcp("other", "mcp__tool_beef__look_up_ee5e", "query");
+    const stages = buildAgentExecutionStages([direct, routed, otherService], "completed");
+    expect(stages.map(stage => stage.kind)).toEqual(["operations", "tool"]);
+    expect(stages[0]).toMatchObject({ tools: [
+      { call: direct, label: "本地资料 MCP · look-up.full_name" },
+      { call: routed, label: "本地资料 MCP · look-up.full_name" },
+    ] });
+  });
+
+  it("隐藏证据调用时保留它和下一次调用之间的正文顺序", () => {
+    const first = selectedMcp("first", exaTool, "first query");
+    const lookup = toolCall("evidence", "completed", "read_evidence");
+    const second = { ...selectedMcp("second", exaTool, "second query"), textOffsetUtf16: 2 };
+    const { stages, result } = buildAgentExecutionLayout([first, lookup, second], "说明结果", "completed");
+    expect(stages.map(stage => stage.kind)).toEqual(["tool", "text", "tool"]);
+    expect(stages[1]).toEqual({ kind: "text", content: "说明" });
+    expect(result).toBe("结果");
   });
 
   it("按工具发生时的 UTF-16 文本位置交错执行记录并保留最终回复", () => {
@@ -227,11 +279,14 @@ describe("工具调用顺序", () => {
 describe("活动图标和连续命令", () => {
   it.each([
     ["ls", "{}", "list-files"], ["write_file", "{}", "edit-files"],
-    ["grep", "{}", "code-searching"], ["read_evidence", "{}", "code-searching"],
+    ["grep", "{}", "search-files"],
     ["remember_repair", "{}", "memory"], ["update_memory", "{}", "memory"],
     ["read_file", '{"file_path":"/project/SKILL.md"}', "read-skill"],
     ["read_project_file", '{"path":"MEMORY.md"}', "memory"],
     ["read_file", '{"file_path":"photo.PNG"}', "image-scanning"], ["skill", "{}", "read-skill"],
+    ["read_file", '{"file_path":"/screenshots/page.png"}', "image-scanning"],
+    ["analyze_image", "{}", "image-scanning"],
+    ["image_generation", "{}", "image-generation"],
     ["execute", "{}", "code-thinking"], ["run_script", "{}", "code-thinking"],
     ["execute", '{"runtime":"windows-cmd"}', "run-command"],
     ["web_search", "{}", "web-search"], ["code_interpreter", "{}", "code-thinking"],
@@ -291,7 +346,7 @@ it.each([
   ["execute", { runtime: "windows-cmd" }, "execute", { runtime: "windows-pwsh" }],
   ["read_file", { path: "a.ts" }, "read_file", { path: "SKILL.md" }],
   ["mcp__alpha__list", {}, "mcp__beta__list", {}],
-  ["selected_mcp", { request: { target: "alpha" } }, "selected_mcp", { request: { target: "beta" } }],
+  ["selected_mcp", { request: { target: exaTool } }, "selected_mcp", { request: { target: "mcp__Exa_MCP_beef__web_search_exa_ee5e" } }],
   ["manage_mcp", { request: { action: "list" } }, "manage_mcp", { request: { action: "inspect" } }],
   ["manage_mcp", { request: { action: "call", tool: "alpha" } }, "manage_mcp", { request: { action: "call", tool: "beta" } }],
   ["manage_mcp", { request: { action: "setEnabled", enabled: true } }, "manage_mcp", { request: { action: "setEnabled", enabled: false } }],

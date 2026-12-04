@@ -6,7 +6,7 @@
   background-color: currentColor;
   mask-image: var(--activity-mask);
   mask-repeat: no-repeat;
-  mask-size: calc(var(--activity-frames, 1) * 100%) 100%;
+  mask-size: calc(var(--activity-frames, 1) * 100%) var(--activity-sheet-height, 100%);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -39,6 +39,25 @@
   color: var(--destructive);
 }
 
+.ai-chat-agent-tool__trigger[data-compact] {
+  gap: var(--ai-chat-compact-progress-gap);
+  white-space: nowrap;
+}
+
+.ai-chat-agent-tool__trigger[data-compact] > .ai-chat-agent-current-stage {
+  width: auto;
+  max-width: 60%;
+  padding: 0;
+}
+
+.ai-chat-agent-tool__trigger[data-compact] > .ai-chat-agent-stage__label,
+.ai-chat-agent-tool__trigger[data-compact] > .ai-chat-agent-current-stage > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @keyframes ai-chat-activity-frames {
   to { mask-position: calc(-1 * var(--activity-frames) * var(--ai-chat-activity-icon-size)) 0; }
 }
@@ -57,6 +76,10 @@
 
 .ai-chat-activity-icon[data-icon="edit-files"] {
   --activity-mask: url("./assets/codex-activity-icons-complete/static/svg/edit-files.svg");
+}
+
+.ai-chat-activity-icon[data-icon="search-files"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/static/svg/search-files.svg");
 }
 
 .ai-chat-activity-icon[data-icon="list-files"] {
@@ -103,4 +126,29 @@
   --activity-mask: url("./assets/codex-activity-icons-complete/webview/assets/image-scanning.a22d32ccff.webp");
   --activity-frames: 100;
   --activity-cycle: 1.66667s;
+}
+
+.ai-chat-activity-icon[data-icon="image-generation"] {
+  --activity-mask: url("./assets/codex-activity-icons-complete/webview/assets/image-generation.cd27d84510.webp");
+  --activity-frames: 100;
+  --activity-sheet-height: 400%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ai-chat-activity-icon[data-icon="image-generation"][data-playing="true"] {
+    animation: ai-chat-image-generation-frames var(--ai-chat-image-generation-cycle) linear infinite;
+  }
+}
+
+/* The sheet contains four rows of 100 square frames, in reading order. */
+@keyframes ai-chat-image-generation-frames {
+  0%, 25%, 50%, 75% { animation-timing-function: steps(100, jump-none); }
+  0% { mask-position: 0 0; }
+  24.999% { mask-position: 100% 0; }
+  25% { mask-position: 0 33.333333%; }
+  49.999% { mask-position: 100% 33.333333%; }
+  50% { mask-position: 0 66.666667%; }
+  74.999% { mask-position: 100% 66.666667%; }
+  75% { mask-position: 0 100%; }
+  100% { mask-position: 100% 100%; }
 }
