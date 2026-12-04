@@ -861,6 +861,20 @@ async fn legacy_staged_edits_keep_verification_budget_and_interrupted_receipt() 
 async fn native_filesystem_tools_share_the_verified_project_copy() {
     let (base, requests, server) = mock_provider().await;
     let (dir, chat, ai, model, _) = fixture(&base).await;
+    let mut config = model.config.clone();
+    config.capabilities.supports_vision = true;
+    ai.update_model(crate::modules::ai::domain::UpdateAiModelRequest {
+        id: model.id.clone(),
+        provider_id: model.provider_id,
+        model_id: model.model_id,
+        display_name: model.display_name,
+        icon: None,
+        category: AiModelCategory::Multimodal,
+        is_default: true,
+        config,
+    })
+    .await
+    .unwrap();
     let project = dir.path().join("native-tools");
     std::fs::create_dir_all(project.join("nested")).unwrap();
     std::fs::write(project.join("nested/formatter.py"), "before\n").unwrap();

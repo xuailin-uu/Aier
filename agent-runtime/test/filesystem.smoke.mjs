@@ -39,7 +39,8 @@ for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
       const data = pixels[ext];
       const url = "data:" + mime + ";base64," + data;
       const sdk = JSON.parse(outputs.find(f => f.call.id === id).call.output)[0];
-      assert.deepEqual([sdk.type, sdk.mimeType, sdk.data], ["image", mime, data]);
+      assert.deepEqual(sdk, { type: "image", mimeType: mime, path: "/project/pixel." + ext, bytes: Buffer.from(data, "base64").length });
+      assert.ok(!JSON.stringify(frames.filter(f => ["tool", "modelTrace"].includes(f.type))).includes(data));
       if (format === "chatCompletions") {
         const ack = body.messages.find(m => m.role === "tool" && m.tool_call_id === id);
         assert.equal(typeof ack.content, "string");

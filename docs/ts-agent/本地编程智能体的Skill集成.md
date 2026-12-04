@@ -19,7 +19,15 @@
 - CLI 锁文件保留来源和修订权威。应用自己的安装记录只保存已核验目标及文件哈希，用于发现修改和判断目录归属。更新前保留安装快照及锁文件条目，检测到本地修改时跳过写入。已有修订可在相同来源下用 `owner/repo@commit` 重新安装；管理回执记录变更文件哈希及原始备份引用。
 - `reload` 刷新目录，活跃任务仍可使用其已保存的正文、脚本和资源。再次激活才使用刷新后的内容。摘要压缩后会按预算重新投影仍活跃的固定修订，放不下的正文标记 `needs-reload`。任务结束释放内存状态和进程，检查点记录由既有会话存储负责。
 
+用户级安装使用 `scope: "user"`。省略目标时使用桌面 Agent 读取的共享目录。已由其他安装器登记的用户级技能可以直接激活。扫描和激活会分别核验目录联接的实际目标，允许同名的用户 Codex 技能目录、明确配置的技能根目录，以及 Windows Ego Lite 安装版本中的官方技能目录。CLI 写操作继续校验实际安装路径和归属。对共享目标重复调用安装时，可以将已登记目录作为来源；宿主重新读取固定修订、核对内容哈希并返回 `alreadyInstalled`。Ego Lite 官方无版本限定的来源也支持这项核验。
+
+超过 12 KiB 的说明以首段和续读位置进入模型上下文。Agent 通过 `skills.read` 的 `nextOffset` 读取固定修订的剩余内容。安装预检和落盘核验使用完整内容哈希。
+
 ## 运行与诊断
+
+主 Agent 首次直接读取某项技能资源或请求其浏览能力时，运行时先通过宿主激活并固定该修订，再执行原操作。子代理仍只能读取父任务显式委派的技能。
+
+Windows 上，用 `skills.activate` 加载 `ego-browser` 后，`skills.browse` 接受一个 HTTP(S) 地址。Rust 宿主在确认目标后，以参数数组调用已安装的 Ego Lite 程序，检查当前版本指南，读取网页标题和有限的可见文本，关闭本次标签页并保存回执。需要视觉证据时，可选传入 `screenshot: true`。宿主核对当前模型的视觉输入能力并在浏览确认中说明截图用途。成功后使用 `read_file` 读取返回的本任务截图路径，详见[执行中读图](../06-ai-agent-mode.md#工具接口与预算)。
 
 `run` 根据已激活 `scripts/` 下的扩展名选择 Python、Node 或 Bash。脚本文件和参数按数组传入 WSL Task Shell。只读技能挂载通过 `SKILL_DIR` 提供，`SKILL_WORKSPACE_DIR` 指向工作范围，`cwd` 可定位到授权工作区或其中的目录。`env` 用于非敏感的 `SKILL_*` 配置。前台执行沿用原来的项目读写与暂存规则。后台执行固定项目只读视图，使用 `taskId` 查询、收取 `/work` 产物或取消。收取时检测并发文件修改，防止覆盖任务期间的编辑。
 
@@ -41,7 +49,7 @@ toolbox:
 - Rust 的 `skills::registry::tests` 覆盖同名歧义、无效元数据、路径逃逸和本地修改后的修订快照。聊天集成场景 `skill_host_workflow_repairs_a_dependency_and_verifies_the_artifact` 通过回环模型、实际任务沙盒和 SQLite 回执验证环境修复、前后台产物与取消。另一个宿主场景会通过确认面板后执行真实跨 Agent 安装。
 - CLI 实测使用隔离项目和用户目录。分别核验 `find`、Codex/Claude Code/Pi 安装位置，以及 `check` 报告旧版后由 `update` 切换锁文件修订。前端入口沿用 Agent 聊天与宿主确认回执。
 
-## 本次验证记录
+## 2026-12-02 基线验证
 
 - WSL 隔离项目使用真实 Vercel CLI 搜索和安装 `web-design-guidelines`。Codex 与 Pi 使用同一共享目录，Claude Code 使用链接。另用隔离用户目录验证 `--global --copy`，独立副本与共享文件内容一致。
 - 历史修订 `ba46938889d4e58635362fb8f618e1178ac3ec46` 的隔离安装可由 `check` 识别为可更新，`update` 写入 `5a37a6329fbad3666c3207392a6a7c0110e92efb`。后者是本次验证观察到的修订。
@@ -49,3 +57,26 @@ toolbox:
 - 前端 `pnpm test --maxWorkers=2` 通过 913 项，`pnpm build` 及生成契约检查通过。Windows 桌面 WebView 与真实模型自动选择留待实际使用验证。本次未执行专项性能检测。
 - `cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features binding-export --lib skill_host_ -- --ignored --nocapture --test-threads=1` 的两条宿主联调用例均通过。第一条完成搜索、确认、跨 Agent 安装、检查、更新和切换激活修订，第二条完成依赖修复、前后台脚本产物回读和取消。
 - Agent runtime 全量 smoke 测试 133 项通过、2 项跳过。Rust 常规库测试 827 项通过、70 项忽略，1 项会话恢复排序断言失败。在接入前的测试二进制中可复现同一断言。
+
+## 2026-12-03 Windows 实际调用验收
+
+最近两条相关消息来自同一个会话。第一条询问浏览器技能，`skills.search` 找到 `user/ego-browser`，`inspect` 报告目录包含重解析点。第二条要求安装并浏览推特，CLI 清单已经列出全局安装，Agent 随后尝试移动目录联接，确认被拒绝后改用 Windows PowerShell 操作浏览器。两轮都有最终回复。第二轮缺少技能激活和浏览回执。
+
+在隔离聊天数据库中，通过 Windows 的 `AiChatService::start_generation` 向已授权的真实模型发送原话：
+
+> ego-browser这个skill给我安装一下然后测试调用一下浏览推特，这是因为我安装在别的地方，
+
+排查时还观察到模型把已登记目录当作安装来源、先读取后激活，以及根据技能名推测远程仓库。工具现可核验已登记目录，首次读取会固定修订，启动上下文也会指明已完成的全局安装和浏览入口。
+
+一次完整重放依次产生 `skills.inspect`、`skills.search`、`skills.install`、`skills.activate` 和 `skills.browse` 的成功回执。已有目录通过内容核验，Ego Lite 0.6.4.23 返回 `https://x.com/`、标题“X。尽是新鲜事 / X”和非空可见正文。测试按域名确认本次浏览，并检查整轮工具记录没有 `execute`。本机使用原有的用户级目录联接，官方来源与已登记本地路径均可作为重复安装核验的输入。最终构建连续 3 次原话重放均只有两次工具调用，即 `skills.activate` 和 `skills.browse`，三次都返回同一页面标题和非空正文。CLI 同时报告有可用的 Ego Lite 升级。
+
+10 个新装用例分别使用独立的 Windows 用户目录。每轮核对远程搜索中的来源和名称、确认面板的用户范围、CLI 安装前后的内容哈希、每个目标回执、实际 `SKILL.md` 和激活修订。样本包括 `brainstorming`、`requesting-code-review`、`writing-plans`、`systematic-debugging`、`dispatching-parallel-agents`、`receiving-code-review`、`finishing-a-development-branch`、`verification-before-completion`、`test-driven-development` 和 `using-git-worktrees`。最终 10 项全部通过。加上 3 次原话重放和 2 次已有安装核验，15 次真实模型验收均无失败工具调用。验收结束后，隔离安装目录、测试宿主进程和本轮浏览器空间均已释放。
+
+| 验证中使用的项目 | 当日 GitHub Star | 用途 |
+| --- | ---: | --- |
+| [obra/superpowers](https://github.com/obra/superpowers) | 331,200 | 10 个真实搜索和用户级安装样本，含超过 12 KiB 的技能正文 |
+| [citrolabs/ego-lite](https://github.com/citrolabs/ego-lite) | 25,862 | 已安装的 Windows 浏览器技能与原话重放 |
+
+真实模型验收入口为 `skill_live_tests.rs` 中的 `live_skill_acceptance`。运行时测试覆盖首次读取的隐式激活、修订复用及上下文子代理连续读取 20 份证据。Windows 宿主测试使用聊天服务、SQLite、捆绑的 Node 和 Vercel CLI；可见聊天窗口的按钮未单独操作。
+
+回归命令为 `pnpm --filter @tools-desktop/agent-runtime test`（155 项通过，2 项按条件跳过），以及 Cargo 的 `skills::registry`（WSL 4 项通过）、`skill_host_`（2 项宿主联调通过）。Windows 注册表与链接验证 5 项通过，桌面二进制通过 `cargo check --locked --manifest-path src-tauri/Cargo.toml --bin tools-desktop`。

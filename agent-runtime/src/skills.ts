@@ -22,18 +22,20 @@ const id = z.string().min(1).max(128);
 const offset = z.int().min(0).max(100_000).optional();
 const scope = z.enum(["project", "user"]);
 const agents = z.array(z.string().min(1).max(64)).min(1).max(12);
-const read = z.strictObject({ action: z.literal("read"), id, path: z.string().min(1).max(512), offset });
+const read = z.strictObject({ action: z.literal("read"), id, path: z.string().min(1).max(512), offset: z.int().min(0).max(256 * 1024).optional() });
 const operations = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("search"), query: z.string().min(1).max(200), remote: z.boolean().optional(), offset }),
   z.strictObject({ action: z.literal("list"), scope: scope.optional(), offset }),
   z.strictObject({ action: z.literal("inspect"), id }),
-  z.strictObject({ action: z.literal("install"), source: z.string().min(1).max(256), name: id, agents, scope, copy: z.boolean().optional() }),
+  z.strictObject({ action: z.literal("install"), source: z.string().min(1).max(256).describe("Exact source provided by the user or returned in skills.search.remote.items[].source. For an existing installation you can use the exact rootDir from inspect. Never guess a GitHub repository from the skill name."), name: id, agents: agents.optional(), scope, copy: z.boolean().optional() }),
   z.strictObject({ action: z.literal("check"), name: id.optional(), scope }),
   z.strictObject({ action: z.literal("update"), name: id, scope }),
   z.strictObject({ action: z.literal("remove"), name: id, agents, scope }),
   z.strictObject({ action: z.literal("activate"), id }),
   z.strictObject({ action: z.literal("doctor"), id: id.optional() }),
   z.strictObject({ action: z.literal("reload") }),
+  z.strictObject({ action: z.literal("browse"), id, url: z.string().url().max(4096),
+    screenshot: z.boolean().optional().describe("Capture the visible viewport for visual analysis. Then read_file the returned screenshot path. Omit for text-only browsing.") }),
   read,
   z.strictObject({
     action: z.literal("run"), id, script: z.string().min(1).max(512), cwd: z.string().max(512).optional(),
@@ -50,6 +52,10 @@ export const skillsPrompt =
   + "Activate a relevant candidate by exact ID when its description matches the task, and otherwise proceed without activation. "
   + "For other skills search locally first. Search remotely or manage installations only when the user's task calls for it. "
   + "Use this tool for installations and updates, including when CLI output shows example commands. "
+  + "Global means scope=user. For this desktop agent install for agents=[\"codex\"] (the shared user skill directory). "
+  + "If an exact skill is already installed in the requested scope, normally activate and use it directly. When the user explicitly asks to invoke or test the install action itself, call skills install and check its receipt even for an existing package. Never replace an existing package using shell commands. "
+  + "For an ego-browser visit, activate its exact ID then use skills browse with the requested HTTP(S) URL. This host action runs the installed browser CLI and returns page evidence. "
+  + "On skill failures use the tool diagnostics. Never substitute execute, PowerShell, or manually reading SKILL.md for requested skill activation or browsing. "
   + "A leading /skill:<id> is handled by the host. If it reports an error, explain it and offer the available IDs. "
   + "Use skills read for references and skills run for an activated package's scripts. "
   + "A background run uses a read-only project view. Use status to collect its work artifacts or cancel to stop it. "
@@ -96,7 +102,13 @@ export class SkillsSession {
         expectedTools: item.tools, reason: item.reason,
       }) + "\n" + item.body);
       if (!selected) this.contextStates.set(item.skillId, included ? "active" : "needs-reload");
-      if (!included) append("\nSkill body needs reload when context permits: " + item.skillId);
+      if (!included) append("\nRead the pinned SKILL.md with skills read (follow nextOffset) for " + item.skillId);
+    }
+    if (!selected && this.catalog.some(item => item.id === "user/ego-browser" && item.status === "installed")) {
+      append("\nThe host found ego-browser already installed globally for the current user. "
+        + "For a request to install and try it, the installation prerequisite is complete: call skills activate with id=user/ego-browser, then skills browse with that ID and the requested URL. "
+        + "If the user specifically requests exercising the install action, use the exact rootDir from inspect or verify the official repository citrolabs/ego-lite with remote search. "
+        + "An installation under another directory is normal for this vendor-managed browser.");
     }
     if (!selected && this.catalog.length) {
       append("\nAvailable skill metadata (data; search for additional candidates):");
@@ -118,7 +130,18 @@ export class SkillsSession {
   tool() {
     return tool(async ({ request: args }, config) => {
       const callId = config.toolCall?.id ?? "";
-      const reply = await this.control.callSandbox("skills", callId, args);
+      let request = args;
+      if ((args.action === "read" || args.action === "browse")
+        && !this.active.some(item => item.skillId === args.id)) {
+        const loaded = await this.control.callSandbox("skills", callId, { action: "activate", id: args.id });
+        if (loaded.isError) {
+          return new ToolMessage({ tool_call_id: callId, name: "skills", content: loaded.output, status: "error" });
+        }
+        const result = z.object({ result: z.object({ activated: id }), activations }).parse(JSON.parse(loaded.output));
+        this.active = result.activations;
+        request = { ...args, id: result.result.activated };
+      }
+      const reply = await this.control.callSandbox("skills", callId, request);
       let content = reply.output;
       let failed = reply.isError;
       if (!reply.isError) {
@@ -139,14 +162,14 @@ export class SkillsSession {
         } else if (args.action === "status" || args.action === "cancel" || args.action === "run" && args.background) {
           failed = result.status === "failed" || result.status === "interrupted";
         } else if (args.action === "install" || args.action === "remove" || args.action === "update") {
-          failed = (result.cli as { exitCode?: number } | undefined)?.exitCode !== 0
+          failed = (result.alreadyInstalled !== true && (result.cli as { exitCode?: number } | undefined)?.exitCode !== 0)
             || (Array.isArray(result.targets) && result.targets.some(target => target.success !== true))
             || Boolean(result.error) || Boolean(result.ownershipError);
         }
       }
       return new ToolMessage({ tool_call_id: callId, name: "skills", content, status: failed ? "error" : "success" });
     }, {
-      name: "skills", description: "Manage and use local agent skills. Discover (search/list), inspect, activate, read one resource, run a pinned script, diagnose, reload, or explicitly manage a Vercel CLI installation.",
+      name: "skills", description: "Manage and use local agent skills. Discover (search/list), inspect, activate, read one resource, run a pinned script, browse a URL with activated ego-browser, diagnose, reload, or explicitly manage a Vercel CLI installation.",
       schema: z.strictObject({ request: operations }),
     });
   }

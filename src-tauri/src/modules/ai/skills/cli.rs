@@ -106,23 +106,7 @@ async fn drain(mut stream: impl AsyncRead + Unpin) -> AppResult<(String, bool)> 
     loop {
         let count = stream.read(&mut chunk).await.map_err(|_| io_failed())?;
         if count == 0 {
-            // CLI diagnostics can include userinfo in transport errors. Only allow
-            // printable lines without URL authentication or query credentials.
-            let text = String::from_utf8_lossy(&data);
-            let sanitized = text
-                .lines()
-                .map(|line| {
-                    if line.contains("://") && (line.contains('@') || line.contains('?'))
-                        || line.to_ascii_lowercase().contains("authorization:")
-                    {
-                        "[已脱敏的 CLI 输出]"
-                    } else {
-                        line
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            return Ok((sanitized, truncated));
+            return Ok((String::from_utf8_lossy(&data).into_owned(), truncated));
         }
         let keep = count.min(OUTPUT_LIMIT - data.len());
         truncated |= keep != count;
@@ -130,17 +114,43 @@ async fn drain(mut stream: impl AsyncRead + Unpin) -> AppResult<(String, bool)> 
     }
 }
 
+// Remote installer diagnostics may contain authenticated URLs. The browser adapter
+// only returns its bounded structured page receipt and never forwards process logs.
+fn sanitize_cli_log(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            if line.contains("://") && (line.contains('@') || line.contains('?'))
+                || line.to_ascii_lowercase().contains("authorization:")
+            {
+                "[已脱敏的 CLI 输出]"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 impl Cli {
     pub async fn run(&self, args: Vec<String>) -> AppResult<Output> {
-        let _permit = CLI_SLOT.try_acquire().map_err(|_| {
-            failure(
-                "ai.skill_cli_busy",
-                "另一项 Skill CLI 操作正在运行，请等待其完成",
-            )
-        })?;
-        self.check_cancelled()?;
+        let mut command =
+            Command::new(
+                self.runtime
+                    .join(if cfg!(windows) { "node.exe" } else { "node" }),
+            );
+        command
+            .args(["--max-old-space-size=224", "--v8-pool-size=2"])
+            .arg(self.runtime.join("skills-cli/bin/cli.mjs"))
+            .args(args);
+        let mut output = self.run_program(command).await?;
+        output.stdout = sanitize_cli_log(&output.stdout);
+        output.stderr = sanitize_cli_log(&output.stderr);
+        Ok(output)
+    }
+
+    pub(super) async fn scratch_dir(&self) -> AppResult<tempfile::TempDir> {
         let temp_root = self.temp.clone();
-        let temp = blocking(self.slots.clone(), move || {
+        blocking(self.slots.clone(), move || {
             std::fs::create_dir_all(&temp_root).map_err(|_| io_failed())?;
             if !plain_dir(&temp_root) {
                 return Err(io_failed());
@@ -150,16 +160,19 @@ impl Cli {
                 .tempdir_in(temp_root)
                 .map_err(|_| io_failed())
         })
-        .await?;
-        let node = self
-            .runtime
-            .join(if cfg!(windows) { "node.exe" } else { "node" });
-        let entry = self.runtime.join("skills-cli/bin/cli.mjs");
-        let mut command = Command::new(node);
+        .await
+    }
+
+    pub(super) async fn run_program(&self, mut command: Command) -> AppResult<Output> {
+        let _permit = CLI_SLOT.try_acquire().map_err(|_| {
+            failure(
+                "ai.skill_cli_busy",
+                "另一项 Skill CLI 操作正在运行，请等待其完成",
+            )
+        })?;
+        self.check_cancelled()?;
+        let temp = self.scratch_dir().await?;
         command
-            .args(["--max-old-space-size=224", "--v8-pool-size=2"])
-            .arg(entry)
-            .args(args)
             .current_dir(&self.cwd)
             .env_clear()
             .env("HOME", &self.home)

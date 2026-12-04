@@ -712,6 +712,10 @@ impl Sandbox {
         scope: &Scope<'_>,
         path: Option<&str>,
     ) -> AppResult<Self> {
+        // Browser captures live only in the task journal. Reading one needs no project snapshot.
+        if path.is_some_and(|p| p.starts_with("/screenshots/")) {
+            return Ok(Self::default());
+        }
         self.initialize(scope).await?;
         if let Some(path) = path {
             self.materialize(scope, path).await?;
@@ -1018,6 +1022,18 @@ impl Sandbox {
             return Err(invalid());
         }
         match op {
+            Primitive::Download { ref path }
+                if tool == "read_file" && path.starts_with("/screenshots/") =>
+            {
+                let digest = path
+                    .strip_prefix("/screenshots/")
+                    .and_then(|p| p.strip_suffix(".png"))
+                    .unwrap_or("");
+                return Ok(match scope.store.screenshot(digest).await? {
+                    Some(data) => json!({"error":null,"data":data}),
+                    None => json!({"error":"file_not_found"}),
+                });
+            }
             Primitive::ContextRead {
                 path,
                 offset,

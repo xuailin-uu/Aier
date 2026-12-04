@@ -146,6 +146,42 @@ pub(super) fn safe_under(base: &Path, target: &Path) -> bool {
     true
 }
 
+// Resolve only the installed package entry. Nested resources and all CLI write paths
+// retain their no-reparse checks. A project cannot opt itself into a host directory.
+pub(super) fn package_dir(
+    base: &Path,
+    dir: &Path,
+    source: &str,
+    custom: &[PathBuf],
+) -> Option<PathBuf> {
+    if safe_under(base, dir) && plain_dir(dir) {
+        return Some(dir.to_owned());
+    }
+    if source != "user" || !safe_under(base, dir.parent()?) {
+        return None;
+    }
+    let target = dir.canonicalize().ok()?;
+    let name = dir.file_name()?;
+    let local = base.join(".codex/skills");
+    let known_roots = custom
+        .iter()
+        .filter(|p| p.is_absolute() && p.parent().is_some_and(|b| safe_under(b, p)))
+        .chain(std::iter::once(&local).filter(|p| safe_under(base, p)));
+    for root in known_roots {
+        if let Ok(root) = root.canonicalize()
+            && target == root.join(name)
+            && plain_dir(&target)
+        {
+            return Some(target);
+        }
+    }
+    #[cfg(windows)]
+    if name == "ego-browser" && super::browser::vendor_directory(&target).is_some() {
+        return Some(target);
+    }
+    None
+}
+
 fn open(path: &Path) -> std::io::Result<File> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() || reparse(&meta) {
@@ -253,6 +289,7 @@ impl Registry {
                 &project.join(".agents/skills"),
                 &project.join("skills-lock.json"),
                 false,
+                custom,
             );
         }
         if let Some(home) = home {
@@ -262,6 +299,7 @@ impl Registry {
                 &home.join(".agents/skills"),
                 &home.join(".agents/.skill-lock.json"),
                 false,
+                custom,
             );
         }
         for root in custom.iter().take(MAX_ROOTS) {
@@ -270,9 +308,14 @@ impl Registry {
                 &hash(root.to_string_lossy().as_bytes())[..12]
             );
             match root.parent().filter(|_| root.is_absolute()) {
-                Some(base) => {
-                    registry.add_root(&key, base, root, &root.join("skills-lock.json"), true)
-                }
+                Some(base) => registry.add_root(
+                    &key,
+                    base,
+                    root,
+                    &root.join("skills-lock.json"),
+                    true,
+                    custom,
+                ),
                 None => registry.diagnostics.push(format!(
                     "配置的 Skill 目录必须是绝对路径：{}",
                     root.display()
@@ -289,6 +332,7 @@ impl Registry {
         root: &Path,
         lockfile: &Path,
         required: bool,
+        custom: &[PathBuf],
     ) {
         if self.records.len() >= MAX_ENTRIES {
             return;
@@ -337,7 +381,6 @@ impl Registry {
                 continue;
             };
             let dir = entry.path();
-            let manifest = dir.join("SKILL.md");
             if !entry
                 .file_type()
                 .is_ok_and(|kind| kind.is_dir() || kind.is_symlink())
@@ -374,8 +417,8 @@ impl Registry {
                 requirements: Requirements::default(),
                 installation,
             };
-            let metadata = if plain_dir(&dir) {
-                open(&manifest)
+            let metadata = if let Some(package) = package_dir(base, &dir, source, custom) {
+                open(&package.join("SKILL.md"))
                     .map_err(|_| "SKILL.md 缺失、不可读或是重解析点".to_owned())
                     .and_then(frontmatter)
             } else {
@@ -616,6 +659,29 @@ mod tests {
         assert_ne!(previous.record.content_hash, current.record.content_hash);
         assert_eq!(previous.files["scripts/run.py"], b"first");
         assert_eq!(current.files["scripts/run.py"], b"second");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_skill_links_only_read_packages_in_known_roots() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().unwrap();
+        let global = home.path().join(".agents/skills");
+        fs::create_dir_all(&global).unwrap();
+        let origin = skill(
+            &home.path().join(".codex/skills"),
+            "sample",
+            b"---\nname: sample\ndescription: Linked skill\n---\nInstructions",
+        );
+        let entry = global.join("sample");
+        symlink(&origin, &entry).unwrap();
+        let registry = Registry::scan(None, Some(home.path()), &[]);
+        assert_eq!(registry.resolve("user/sample").unwrap().status, "installed");
+        assert_eq!(package_dir(home.path(), &entry, "project", &[]), None);
+        assert!(!safe_under(home.path(), &entry));
+        fs::remove_file(&entry).unwrap();
+        symlink(home.path(), &entry).unwrap();
+        assert_eq!(package_dir(home.path(), &entry, "user", &[]), None);
     }
 
     #[cfg(unix)]

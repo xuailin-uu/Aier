@@ -121,3 +121,66 @@ test("updating and reloading preserves the active Skill until explicit reactivat
   });
   assert.equal(result.text, "new revision activated", JSON.stringify(result.frames.at(-1)));
 });
+
+test("the first parent read pins the skill and later reads reuse that revision", async t => {
+  const server = await provider(({ body }, step) => {
+    if (step > 1) assert.ok(body.messages[0].content.includes(skill.body));
+    return step > 2 ? sse(format, { text: "read complete" })
+      : sse(format, { calls: [{ id: "read-" + step, name: "skills",
+        args: { request: { action: "read", id, path: "SKILL.md", offset: step - 1 } } }] });
+  });
+  t.after(() => server.close());
+  const actions = [];
+  const result = await runSidecar(config(server.url, { session, skillsEnabled: true }), {
+    frame: host({ catalog, activations: [] }, args => {
+      actions.push(args.action);
+      return args.action === "activate" ? { result: { activated: id }, activations: [skill] }
+        : { skillId: id, revision: skill.revision, text: "page", nextOffset: null };
+    }),
+  });
+  assert.equal(result.text, "read complete");
+  assert.deepEqual(actions, ["activate", "read", "read"]);
+});
+
+test("a text-only user request can capture a viewport and inspect its pixels in the same turn", async t => {
+  const browser = "user/ego-browser";
+  const screenshot = "/screenshots/" + "a".repeat(64) + ".png";
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWJiaGD4DwAAAP//y74BWwAAAAZJREFUAwACjgGC7W1GIgAAAABJRU5ErkJggg==";
+  const browse = { action: "browse", id: browser, url: "https://example.test/", screenshot: true };
+  const server = await provider(({ body }, step) => {
+    if (step === 1) return sse(format, { calls: [{ id: "capture", name: "skills", args: { request: browse } }] });
+    if (step === 2) return sse(format, { calls: [{ id: "inspect", name: "read_file",
+      args: { file_path: JSON.parse(body.messages.at(-1).content).screenshot } }] });
+    return sse(format, { text: "inspected" });
+  });
+  t.after(() => server.close());
+  const requests = [];
+  const result = await runSidecar(config(server.url, { session, skillsEnabled: true, supportsVision: true,
+    messages: [{ role: "user", content: "Check the rendered canvas." }] }), {
+    frame: host({ catalog: [], activations: [{ ...skill, skillId: browser }] }, args => {
+      requests.push(args);
+      return args.action === "browse" ? { screenshot, page: { text: "" } } : { data, error: null };
+    }),
+  });
+  assert.equal(result.text, "inspected", JSON.stringify(result.frames.at(-1)));
+  assert.match(server.requests[0].body.messages[0].content, /screenshot=true/);
+  assert.deepEqual(requests, [browse, { operation: "download", path: screenshot }]);
+  assert.equal(server.requests[2].body.messages.at(-1).content.at(-1).image_url.url, "data:image/png;base64," + data);
+});
+
+test("models without vision recover without capturing or downloading images", async t => {
+  const server = await provider((_request, step) => sse(format, step === 1 ? { calls: [
+    { id: "capture", name: "skills", args: { request: { action: "browse", id: "user/ego-browser", url: "https://example.test/", screenshot: true } } },
+    { id: "inspect", name: "read_file", args: { file_path: "/work/preview.PNG" } },
+  ] } : { text: "Visual check unavailable" }));
+  t.after(() => server.close());
+  const requests = [];
+  const result = await runSidecar(config(server.url, { session, skillsEnabled: true, supportsVision: false }), {
+    frame: host({ catalog: [], activations: [] }, args => { requests.push(args); return {}; }),
+  });
+  assert.equal(result.text, "Visual check unavailable", JSON.stringify(result.frames.at(-1)));
+  assert.deepEqual(requests, []);
+  const failures = result.frames.filter(f => f.type === "tool" && f.call.status === "failed");
+  assert.equal(failures.length, 2);
+  for (const f of failures) assert.match(f.call.output, /ai.model_no_vision/);
+});

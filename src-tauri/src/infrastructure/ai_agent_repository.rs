@@ -610,6 +610,26 @@ impl AgentJournal {
             .transpose()
     }
 
+    pub(crate) async fn screenshot(&self, digest: &str) -> AppResult<Option<String>> {
+        self.verify_owner(true).await?;
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(None);
+        }
+        // Read only completed browser receipts owned by this task. Never reserve
+        // an operation on a lookup, even for a missing or guessed reference.
+        sqlx::query_scalar(
+            "SELECT json_extract(json_extract(receipt, '$[0]'), '$.png')
+             FROM ai_agent_operations WHERE task_id=? AND call_id=? AND name='skills.browse'
+             AND json_extract(receipt, '$[1]')=0",
+        )
+        .bind(&self.task)
+        .bind(format!("skill-browse-{digest}"))
+        .fetch_optional(&self.pool)
+        .await
+        .map(Option::flatten)
+        .app_error("ai.chat_read_failed", "无法读取当前任务的网页截图")
+    }
+
     pub async fn sandbox_receipts(&self) -> AppResult<Vec<(String, String)>> {
         self.verify_owner(true).await?;
         let rows: Vec<(String, String)> = sqlx::query_as(

@@ -1,3 +1,4 @@
+mod browser;
 mod cli;
 mod ownership;
 mod registry;
@@ -28,6 +29,7 @@ const MAX_PAGE: usize = 30;
 pub(crate) struct Launch<'a> {
     pub(super) user_message: &'a str,
     pub(super) scratch: PathBuf,
+    pub(super) supports_vision: bool,
     pub(super) resume: bool,
 }
 
@@ -73,6 +75,7 @@ enum Request {
     Install {
         source: String,
         name: String,
+        #[serde(default = "desktop_agents")]
         agents: Vec<String>,
         scope: InstallScope,
         #[serde(default)]
@@ -90,6 +93,12 @@ enum Request {
         name: String,
         agents: Vec<String>,
         scope: InstallScope,
+    },
+    Browse {
+        id: String,
+        url: String,
+        #[serde(default)]
+        screenshot: bool,
     },
     Activate {
         id: String,
@@ -144,6 +153,10 @@ enum Job {
         handle: tokio::task::JoinHandle<AppResult<SkillBackgroundResult>>,
     },
     Collected(Value),
+}
+
+fn desktop_agents() -> Vec<String> {
+    vec!["codex".into()]
 }
 
 fn invalid() -> crate::error::AppErrorDto {
@@ -321,14 +334,15 @@ impl Session {
         .ok_or_else(invalid)?
         .to_path_buf();
         let reason = reason.to_owned();
+        let custom = self.custom.clone();
         blocking(scope.slots.clone(), move || {
-            if !safe_under(&base, &record.root_dir) {
-                return Err(failure(
-                    "ai.skill_blocked",
-                    "Skill 目录超出范围或包含重解析点",
-                ));
-            }
-            registry::snapshot(&record, &reason)
+            let mut record = record;
+            let resolved = registry::package_dir(&base, &record.root_dir, &record.source, &custom)
+                .ok_or_else(|| failure("ai.skill_blocked", "Skill 目录失效或链接目标未经注册"))?;
+            let installed_path = std::mem::replace(&mut record.root_dir, resolved);
+            let mut snapshot = registry::snapshot(&record, &reason)?;
+            snapshot.record.root_dir = installed_path;
+            Ok(snapshot)
         })
         .await
     }
@@ -340,13 +354,13 @@ impl Session {
         id: &str,
         reason: &str,
     ) -> AppResult<String> {
-        let snapshot = self.snapshot(scope, id, reason).await?;
+        let mut snapshot = self.snapshot(scope, id, reason).await?;
         let key = snapshot.record.id.clone();
         if snapshot.body.len() > MAX_BODY_BYTES {
-            return Err(failure(
-                "ai.skill_body_limit",
-                "Skill 正文超过单条激活预算 12 KiB",
-            ));
+            // Keep the full manifest in the pinned files and only project its first page.
+            let end = snapshot.body.floor_char_boundary(MAX_RESOURCE_BYTES);
+            snapshot.body.truncate(end);
+            snapshot.body.push_str(&format!("\n[Continue reading this revision with skills read, path SKILL.md, byte offset {end}.]"));
         }
         if self.active.get(&key).is_some_and(|old| {
             old.record.content_hash == snapshot.record.content_hash
@@ -527,6 +541,25 @@ impl Session {
                     "active":self.active.get(&snapshot.record.id).map(|active| &active.record.revision)}),
                 )
             }
+            Request::Browse {
+                id,
+                url,
+                screenshot,
+            } => {
+                if screenshot && !launch.supports_vision {
+                    return Err(failure(
+                        "ai.model_no_vision",
+                        "当前模型不支持读图，请使用网页文本",
+                    ));
+                }
+                let pin = self.pinned(&id)?;
+                if pin.record.name != "ego-browser" {
+                    return Err(invalid());
+                }
+                let url = super::message_links::validate_link(&url)?;
+                let cli = self.cli(scope, launch, Some(InstallScope::User))?;
+                browser::visit(&cli, &url, &pin.record, scope, call, screenshot, on_event).await
+            }
             Request::Activate { id } => {
                 let id = self.activate(scope, call, &id, "automatic").await?;
                 Ok(json!({"result":{"activated":id},"activations":snapshots(&self.active)}))
@@ -697,8 +730,11 @@ impl Session {
                 scope: location,
                 copy,
             } => {
-                if !valid_source(&source) {
-                    return Err(invalid());
+                if !valid_source(&source) && !Path::new(&source).is_absolute() {
+                    return Err(failure(
+                        "ai.skill_source_invalid",
+                        "请使用 GitHub owner/repo 或本范围已登记的 Skill 安装目录",
+                    ));
                 }
                 self.mutate(
                     scope,
@@ -1055,6 +1091,68 @@ impl Session {
             placements.paths.keys().cloned().collect()
         };
         let paths = std::sync::Arc::new(placements);
+        if let Mutation::Install { source, copy, .. } = &mutation {
+            let local = Path::new(source).is_absolute();
+            let id = format!(
+                "{}/{name}",
+                if location.global() { "user" } else { "project" }
+            );
+            let shared = requested
+                .iter()
+                .all(|agent| paths.paths.get(agent) == Some(&paths.canonical));
+            if shared
+                && !copy
+                && let Some(record) = self.registry.records.get(&id)
+            {
+                let registered = record.root_dir.clone();
+                let source = source.clone();
+                let existing = blocking(scope.slots.clone(), move || {
+                    let Ok(resolved) = registered.canonicalize() else {
+                        return Ok(None);
+                    };
+                    let same_path = Path::new(&source) == registered
+                        || dunce::simplified(&resolved) == dunce::simplified(Path::new(&source));
+                    #[cfg(windows)]
+                    let from_vendor = source
+                        .trim_start_matches("https://github.com/")
+                        .eq_ignore_ascii_case("citrolabs/ego-lite")
+                        && browser::vendor_directory(&resolved).is_some();
+                    #[cfg(not(windows))]
+                    let from_vendor = false;
+                    let linked = std::fs::symlink_metadata(&registered)
+                        .is_ok_and(|meta| registry::reparse(&meta));
+                    Ok(
+                        (same_path || from_vendor).then_some(if linked {
+                            "link"
+                        } else {
+                            "shared"
+                        }),
+                    )
+                })
+                .await?;
+                if let Some(kind) = existing {
+                    let snapshot = self.snapshot(scope, &id, "install-verification").await?;
+                    let targets = requested
+                        .iter()
+                        .map(|agent| {
+                            json!({
+                                "agent":agent, "success":true,
+                                "placement":{"kind":kind,"path":paths.canonical,"installed":true}
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    return Ok(json!({"alreadyInstalled":true,"cliVersion":version,
+                        "registered":snapshot.record,"targets":targets}));
+                }
+            }
+            // Never pass a model-provided local directory to the remote installer.
+            if local {
+                return Err(failure(
+                    "ai.skill_source_invalid",
+                    "该路径与所选目标的已登记安装不匹配。请用 skills 搜索并选择 GitHub 来源。",
+                ));
+            }
+        }
         let state_root = paths.base.clone();
         let scratch = launch.scratch.clone();
         let label = name.to_owned();
@@ -1207,9 +1305,6 @@ impl Session {
                     let registry = Registry::scan(Some(&cwd), None, &[]);
                     let record = registry.resolve(&format!("project/{name}"))?;
                     let candidate = registry::snapshot(record, "install-preview")?;
-                    if candidate.body.len() > MAX_BODY_BYTES {
-                        return Err(failure("ai.skill_body_limit", "候选 Skill 正文超过激活预算"));
-                    }
                     Ok(candidate.record)
                 }).await?;
                 Some(preview)

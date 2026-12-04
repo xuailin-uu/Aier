@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(windows)]
+#[path = "skill_live_tests.rs"]
+mod skill_live;
+
 #[path = "agent_delegation_tests.rs"]
 mod delegation;
 

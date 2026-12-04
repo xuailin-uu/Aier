@@ -38,6 +38,7 @@ export const configuration = z.strictObject({
   model: z.string().min(1), baseUrl: z.url(), apiKey: z.string(),
   format: z.enum(["chatCompletions", "responses", "anthropicMessages"]),
   parameters: z.record(z.string(), z.unknown()),
+  supportsVision: z.boolean().optional(),
   session: z.strictObject({ thread: z.uuid(), task: z.uuid().optional(), resume: z.boolean() }).optional(),
   traceContents: z.boolean().optional(),
   contextLimit: z.int().positive(),

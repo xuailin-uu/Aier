@@ -1032,6 +1032,7 @@ impl AiInvocationService {
             "apiKey": credentials.api_key.as_str(),
             "format": credentials.provider.api_format,
             "parameters": body,
+            "supportsVision": model.config.capabilities.supports_vision,
             "contextLimit": model.config.effective_chat_context_window(),
             "hasConversationSummary": has_conversation_summary,
             "desktopMemory": !read_only_command,
@@ -1088,6 +1089,7 @@ impl AiInvocationService {
                 skills: (!read_only_command).then_some(super::skills::Launch {
                     user_message,
                     scratch: skill_scratch,
+                    supports_vision: model.config.capabilities.supports_vision,
                     resume,
                 }),
                 blocking_slots,

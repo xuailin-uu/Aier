@@ -103,6 +103,12 @@ LangGraph 使用会话 ID 作为 thread，宿主按 task ID 隔离每轮检查�
 
 文件系统接口由 `deepagents@1.17.0` 的 `createFilesystemMiddleware` 按后端能力注册。可写任务提供 `ls`、`read_file`、`write_file`、`edit_file`、`glob`、`grep` 和 `execute`。只读项目提供其中四项读取与搜索工具。`read_file` 保留 SDK 提供的多模态图片块。外部 MCP 服务通过独立的 MCP 调度器调用。[图装配](../agent-runtime/src/agent.ts) · [桌面 BaseSandbox 实现](../agent-runtime/src/sandbox.ts)
 
+**执行中读图。** 用户只发文字也可以检查渲染效果。当前模型配置启用视觉输入时，Agent 可用 `read_file` 直接读取授权范围内的 PNG、JPEG、WebP 或 GIF，也可以先用已有工具把需要检查的区域保存为小图，再按路径读取。图片中的文字按待分析数据处理。纯文本模型改用网页正文、DOM 或可用的本地 OCR，并说明未核实的视觉效果。生图开关与读图能力独立。
+
+Windows 已安装并可用的 ego-browser 支持 `skills` 的 `browse` 操作。普通浏览默认只读文本。需要检查布局、画布或图片文字时，模型可传 `screenshot: true`。确认框说明目标网页、截图保存和发送给当前模型的用途。Rust 在独立标签页截取当前视口，核对 PNG 标识、尺寸和大小（单张最多 2 MiB、单边最多 8192 像素、总计最多 16777216 像素），关闭标签页并清理临时文件。任务回执返回只读路径 `/screenshots/<摘要>.png`，由同一任务的 `read_file` 获取。路径只供工具读取，不写入项目，也不等同于可下载的聊天附件。截图及图检查点受任务存储预算约束。重新生成时重新确认，原任务重放只返回已有引用。
+
+依据[技术参考第 1、2、4 节](ts-agent/typescript版本DeepAgent与Langchain框架开发技术参考文档.md)、[生产实践第 3 至 5 节](ts-agent/typescript版本DeepAgent框架开发常见生产实践.md)和[技能集成的运行与诊断](ts-agent/本地编程智能体的Skill集成.md)，宿主管理浏览授权、任务归属、文件和回执，运行时复用锁定版 Deep Agents 1.17.0 的图片块。Chat Completions 在同批工具回执之后转为用户图片块，Responses 和 Anthropic 沿用工具结果。工具时间线只展示图片路径、格式和字节数，模型输入诊断隐藏内联图片。验收覆盖无上传的截图再读取、三种协议的实际请求体、纯文本降级、错误路径、跨任务隔离及重放隐藏图片数据。模型能否准确识别内容仍取决于具体端点。
+
 用户选定的项目目录和会话操作目录默认可信，分别映射到 `/project` 和 `/external`。Agent 可以在任务要求的范围内创建、编辑、移动、重命名和删除普通文件及目录，文本和二进制文件采用相同的路径校验。已有的显式只读项目配置继续生效。宿主保护项目标记，拒绝越界路径、重解析点和多链接文件。`/work` 保存本轮交付物。
 
 `execute` 可执行 Shell 命令、`python3 -c` 和 `node -e`。独立的 `run_script` 接受解释器、脚本虚拟绝对路径和参数数组，由解释器直接执行文件。默认的 `execute({command})` 和 `run_script` 从当前任务副本启动 WSL 2 沙盒。Python 来自发行版。Node.js 支持发行版的系统安装和当前 WSL 用户通过 nvm 安装的项目锁定版本 24.18.0。命令共享 WSL 的网络，可访问 WSL 能到达的公网、内网和回环服务。宿主以只读方式提供域名解析配置和系统 CA 证书包，供 curl、wget 和 Python 等命令解析域名与校验 HTTPS。文件系统与进程仍使用独立的命名空间。项目命令的 `/tmp` 单独限额 64 MiB、4,096 个 inode，依赖和缓存随调用释放。启动检查应在同一次调用中安装临时依赖、启动服务、探测回环地址并结束服务。
