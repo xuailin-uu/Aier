@@ -153,6 +153,7 @@ fn main() {
         "upload_ai_chat_attachment",
         "remove_ai_chat_attachment",
         "read_ai_chat_attachment",
+        "save_ai_generated_image",
         "start_ai_chat_generation",
         "subscribe_ai_chat_task",
         "cancel_ai_chat_task",

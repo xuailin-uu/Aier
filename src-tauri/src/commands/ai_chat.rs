@@ -329,6 +329,25 @@ pub async fn remove_ai_chat_attachment(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn save_ai_generated_image<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    request: ReadAiChatAttachmentRequest,
+) -> AppResult<bool> {
+    if window.label() != "main" {
+        return Err(crate::error::AppErrorDto::new(
+            "ai.image_export_forbidden",
+            "当前窗口无权保存生成图片",
+        ));
+    }
+    state
+        .ai_chat
+        .save_generated_image(&window, &request.attachment_id)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn read_ai_chat_attachment(
     state: State<'_, AppState>,
     request: ReadAiChatAttachmentRequest,

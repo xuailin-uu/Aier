@@ -38,6 +38,9 @@ use crate::modules::web_search::domain::{
 };
 use crate::tasks::{TaskRegistration, TaskRegistry, TaskState};
 
+#[path = "chat_image_export.rs"]
+mod image_export;
+
 #[cfg(test)]
 #[path = "agent_tests.rs"]
 pub(crate) mod agent_tests;

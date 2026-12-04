@@ -99,6 +99,11 @@
   --ai-chat-creation-thumbnail-size: 5rem;
   --ai-chat-scope-picker-width: 16rem;
   --ai-chat-scope-picker-list-height: 16rem;
+  --ai-chat-generated-save-inset: var(--space-2);
+  --ai-chat-generated-save-background: var(--popover);
+  --ai-chat-generated-save-foreground: var(--popover-foreground);
+  --ai-chat-generated-save-hover: var(--muted);
+  --ai-chat-generated-save-active: var(--accent);
   --ai-chat-todo-surface: color-mix(in oklab, var(--primary) 5%, var(--card));
   --ai-chat-todo-border: color-mix(in oklab, var(--primary) 22%, var(--border));
   --ai-chat-todo-track: color-mix(in oklab, var(--primary) 11%, var(--card));

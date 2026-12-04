@@ -1,3 +1,4 @@
+import { useSaveGeneratedImage } from "./save-generated-image";
 import { useQuery } from "@tanstack/react-query";
 import AntImage from "antd/es/image";
 import Skeleton from "antd/es/skeleton";
@@ -410,6 +411,7 @@ export function GeneratedImageHistory({
 }: {
   onOpenConversation: (conversation: AiChatConversation) => void;
 }) {
+  const saveImage = useSaveGeneratedImage();
   const [page, setPage] = useState(1);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -570,7 +572,7 @@ export function GeneratedImageHistory({
                   </article>
                 </ContextMenuTrigger>
                 <ContextMenuContent>
-                  <ContextMenuItem disabled>
+                  <ContextMenuItem disabled={saveImage.isPending} onSelect={() => saveImage.mutate(image.attachment.id)}>
                     <Download aria-hidden="true" size={14} />
                     下载
                   </ContextMenuItem>

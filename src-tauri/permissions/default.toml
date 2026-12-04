@@ -209,6 +209,7 @@ permissions = [
   "allow-upload-ai-chat-attachment",
   "allow-remove-ai-chat-attachment",
   "allow-read-ai-chat-attachment",
+  "allow-save-ai-generated-image",
   "allow-start-ai-chat-generation",
   "allow-subscribe-ai-chat-task",
   "allow-cancel-ai-chat-task",

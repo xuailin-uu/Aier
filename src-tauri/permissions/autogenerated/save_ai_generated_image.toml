@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-ai-generated-image"
+description = "Enables the save_ai_generated_image command without any pre-configured scope."
+commands.allow = ["save_ai_generated_image"]
+
+[[permission]]
+identifier = "deny-save-ai-generated-image"
+description = "Denies the save_ai_generated_image command without any pre-configured scope."
+commands.deny = ["save_ai_generated_image"]

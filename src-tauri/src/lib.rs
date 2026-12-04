@@ -39,10 +39,10 @@ use commands::ai_chat::{
     prepare_ai_chat_project, read_ai_agent_diff_files, read_ai_agent_diff_text,
     read_ai_chat_attachment, read_ai_project_file, read_ai_tool_output_page,
     release_ai_chat_project, remove_ai_chat_attachment, rename_ai_chat_conversation,
-    rename_ai_chat_group, search_ai_chat_conversations, set_ai_chat_conversation_mode,
-    set_ai_chat_conversation_model, set_ai_chat_conversation_pinned, set_ai_chat_work_directory,
-    start_ai_chat_generation, start_ai_transient_chat, subscribe_ai_chat_task,
-    update_ai_side_browser, upload_ai_chat_attachment,
+    rename_ai_chat_group, save_ai_generated_image, search_ai_chat_conversations,
+    set_ai_chat_conversation_mode, set_ai_chat_conversation_model, set_ai_chat_conversation_pinned,
+    set_ai_chat_work_directory, start_ai_chat_generation, start_ai_transient_chat,
+    subscribe_ai_chat_task, update_ai_side_browser, upload_ai_chat_attachment,
 };
 use commands::api_capture::{
     acknowledge_api_capture, clear_api_capture, disconnect_api_capture, export_api_capture_curl,
@@ -381,6 +381,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             upload_ai_chat_attachment,
             remove_ai_chat_attachment,
             read_ai_chat_attachment,
+            save_ai_generated_image::<CommandMetadataRuntime>,
             start_ai_chat_generation,
             subscribe_ai_chat_task,
             cancel_ai_chat_task,

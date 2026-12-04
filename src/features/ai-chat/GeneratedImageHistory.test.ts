@@ -71,7 +71,7 @@ describe("我的创作", () => {
     expect(historySource).toContain('className="ai-chat-creations__grid"');
     expect(historySource).toContain("<ContextMenu");
     expect(historySource).toContain("<ContextMenuTrigger asChild>");
-    expect(historySource).toContain("<ContextMenuItem disabled>");
+    expect(historySource).toContain("onSelect={() => saveImage.mutate(image.attachment.id)}");
     expect(historySource).toContain("下载");
     expect(historySource).toContain(
       "<ContextMenuItem onSelect={() => onOpenConversation(image.conversation)}>",

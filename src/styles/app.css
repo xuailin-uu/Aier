@@ -6467,6 +6467,8 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 }
 
 .ai-chat-generated-gallery__main {
+  position: relative;
+  isolation: isolate;
   display: grid;
   width: 100%;
   min-width: 0;
@@ -6476,6 +6478,24 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--muted);
+}
+
+.ai-chat-generated-gallery__main > .ai-chat-generated-gallery__save {
+  position: absolute;
+  z-index: 2;
+  inset-inline-end: var(--ai-chat-generated-save-inset);
+  inset-block-end: var(--ai-chat-generated-save-inset);
+  color: var(--ai-chat-generated-save-foreground);
+  background: var(--ai-chat-generated-save-background);
+}
+
+.ai-chat-generated-gallery__main > .ai-chat-generated-gallery__save:hover:not(:disabled) {
+  color: var(--ai-chat-generated-save-foreground);
+  background: var(--ai-chat-generated-save-hover);
+}
+
+.ai-chat-generated-gallery__main > .ai-chat-generated-gallery__save:active:not(:disabled) {
+  background: var(--ai-chat-generated-save-active);
 }
 
 .ai-chat-generated-gallery__main .ant-image {

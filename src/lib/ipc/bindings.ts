@@ -210,6 +210,7 @@ export const commands = {
 	uploadAiChatAttachment: (request: UploadAiChatAttachmentRequest) => typedError<AiChatAttachment, AppErrorDto>(__TAURI_INVOKE("upload_ai_chat_attachment", { request })),
 	removeAiChatAttachment: (request: RemoveAiChatAttachmentRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("remove_ai_chat_attachment", { request })),
 	readAiChatAttachment: (request: ReadAiChatAttachmentRequest) => typedError<AiChatAttachmentPreview, AppErrorDto>(__TAURI_INVOKE("read_ai_chat_attachment", { request })),
+	saveAiGeneratedImage: (request: ReadAiChatAttachmentRequest) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("save_ai_generated_image", { request })),
 	startAiChatGeneration: (request: StartAiChatGenerationRequest, onEvent: Channel<AiChatStreamEvent_Deserialize>) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("start_ai_chat_generation", { request, onEvent })),
 	subscribeAiChatTask: (request: SubscribeAiChatTaskRequest, onEvent: Channel<AiChatStreamEvent_Deserialize>) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("subscribe_ai_chat_task", { request, onEvent })),
 	cancelAiChatTask: (request: CancelAiChatTaskRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("cancel_ai_chat_task", { request })),

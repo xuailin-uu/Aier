@@ -38,6 +38,18 @@ describe("生成图片画廊", () => {
     expect(gallerySource).not.toContain("ai-chat-generated-gallery__selected");
   });
 
+  it("只在主图右下角显示带可访问名称的保存按钮", () => {
+    const main = gallerySource.slice(
+      gallerySource.indexOf('className="ai-chat-generated-gallery__main"'),
+      gallerySource.indexOf("{showThumbnails && ("),
+    );
+    expect(main).toContain('tooltip="保存原图"');
+    expect(main).toContain('disabled={saveImage.isPending}');
+    expect(main).toContain('saveImage.mutate(selectedImage.attachment.id)');
+    expect(main).not.toContain(">保存原图<");
+    expect(appCss).toMatch(/\.ai-chat-generated-gallery__main > \.ai-chat-generated-gallery__save\s*\{[^}]*inset-inline-end:[^}]*inset-block-end:/s);
+  });
+
   it("使用透明黑色遮罩弱化未选中的缩略图", () => {
     expect(appCss).toMatch(
       /\.ai-chat-generated-gallery__thumbnail::after\s*\{[^}]*background:\s*var\(--overlay\);[^}]*content:\s*"";/s,

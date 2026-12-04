@@ -1,6 +1,6 @@
 import AntImage from "antd/es/image";
 import Skeleton from "antd/es/skeleton";
-import { ImageOff } from "lucide-react";
+import { Download, ImageOff } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -9,10 +9,11 @@ import {
   useState,
 } from "react";
 
-import { ImageGenerationPlaceholders } from "../../components/ai-elements";
+import { ImageGenerationPlaceholders, MessageAction } from "../../components/ai-elements";
 import { commands, type AiChatAttachment } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import { observeElementNearViewport } from "./image-lazy-visibility";
+import { useSaveGeneratedImage } from "./save-generated-image";
 
 type GeneratedImageResource = {
   error: string | null;
@@ -205,6 +206,7 @@ export function GeneratedImageGallery({
   attachments,
   generating,
 }: GeneratedImageGalleryProps) {
+  const saveImage = useSaveGeneratedImage();
   const galleryRef = useRef<HTMLDivElement>(null);
   const [isVisible, setIsVisible] = useState(false);
   const [resources, setResources] = useState<Record<string, GeneratedImageResource>>({});
@@ -344,6 +346,16 @@ export function GeneratedImageGallery({
             <ImageOff aria-hidden="true" size={24} />
             <span>重新加载图片</span>
           </button>
+        )}
+        {selectedImage && !generating && (
+          <MessageAction
+            className="ai-chat-generated-gallery__save"
+            disabled={saveImage.isPending}
+            onClick={() => saveImage.mutate(selectedImage.attachment.id)}
+            tooltip="保存原图"
+          >
+            <Download aria-hidden="true" size={14} />
+          </MessageAction>
         )}
       </div>
       {showThumbnails && (
