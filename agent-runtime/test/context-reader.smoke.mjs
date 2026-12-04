@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { dirname } from "node:path";
 import test from "node:test";
-import { config, provider, runSidecar, sse, toolDef } from "./fixture.mjs";
+import { bundled, config, provider, runSidecar, sse, toolDef } from "./fixture.mjs";
 
 const delegate = { id: "call_parent", name: "task", args: {
   description: "Inspect the supplied receipt and summarize the relevant facts.", subagent_type: "context-reader",
 } };
 const source = "52f393ca-647d-48ad-a5a9-72c9bd68318c";
 
-async function run(t, format, replies, overrides = {}) {
+async function run(t, format, replies, overrides = {}, { sandbox = false } = {}) {
   const server = await provider((_request, index) => replies[index - 1]
     ? sse(format, replies[index - 1]) : { status: 400, data: "{}" });
   t.after(() => server.close());
@@ -16,6 +17,9 @@ async function run(t, format, replies, overrides = {}) {
   const result = await runSidecar(config(server.url, {
     format, session: { thread: randomUUID(), task: source, resume: false }, ...overrides,
   }), { frame(event, { write }) {
+    if (sandbox && event.type === "sandboxRequest") {
+      write({ sandboxResult: { id: event.id, output: JSON.stringify({ output: "", exitCode: 0, truncated: false }), isError: false } });
+    }
     if (event.type !== "storage") return;
     const r = event.request;
     const value = r.op === "admit" ? ++counts[r.kind] : r.op === "readEvidence" ? { text: "PRIVATE_RECEIPT" } : null;
@@ -59,20 +63,28 @@ for (const format of ["responses", "anthropicMessages"]) {
   });
 }
 
-for (const [name, args, expected] of [
-  ["task", delegate.args, "ai.agent_tool_not_allowed"],
-  ["read_file", { file_path: "/conversation/messages/private.txt" }, "ai.agent_tool_arguments_invalid"],
-]) {
-  test("rejects a reader request outside its scope: " + name, async t => {
-    const result = await run(t, "chatCompletions", [
-      { calls: [delegate] }, { calls: [{ id: "child_call", name, args }] },
-    ]);
-    assert.deepEqual(result.frames.at(-1), { type: "error", code: expected });
-    assert.equal(result.requests.length, 2);
-    assert.equal(result.counts.tool, 1);
-    assert.ok(!result.frames.some(frame => frame.type === "sandboxRequest"));
-  });
-}
+test("context-reader completes long investigations past the previous graph step limit", async t => {
+  const reads = Array.from({ length: 20 }, (_, index) => ({
+    calls: [{ id: "read-" + index, name: "read_evidence", args: { source, call: "file-" + index, offset: 0 } }],
+  }));
+  const result = await run(t, "chatCompletions", [
+    { calls: [delegate] }, ...reads, { text: "Reviewed all twenty receipts." }, { text: "done" },
+  ]);
+  assert.equal(result.text, "done");
+  assert.deepEqual(result.counts, { model: 23, tool: 21 });
+});
+
+test("a child may list its default workspace with the root shortcut", async t => {
+  const result = await run(t, "chatCompletions", [
+    { calls: [delegate] },
+    { calls: [{ id: "list", name: "ls", args: { path: "/" } }] },
+    { text: "Workspace listing complete." }, { text: "done" },
+  ], {}, { sandbox: true });
+  assert.equal(result.text, "done");
+  const child = result.frames.find(frame => frame.type === "tool" && frame.call.name === "ls");
+  assert.equal(JSON.parse(child.call.arguments).path, "/work");
+  assert.equal(result.frames.filter(frame => frame.type === "sandboxRequest").length, 1);
+});
 
 test("rejects provider IDs in the host's private reader receipt namespace", async t => {
   const result = await run(t, "chatCompletions", [
@@ -82,21 +94,21 @@ test("rejects provider IDs in the host's private reader receipt namespace", asyn
   assert.equal(result.counts.tool, 0);
 });
 
-test("delegation uses a spare slot without displacing existing MCP calls at the 32-tool limit", async t => {
+test("delegation stays registered when MCP tools fill the remaining slots", async t => {
   for (const count of [18, 19, 20]) {
     const definitions = Array.from({ length: count }, (_, index) => toolDef("mcp__read_" + String(index).padStart(2, "0")));
     const result = await run(t, "chatCompletions", [{ text: "done" }], { mcpTools: definitions });
     assert.equal(result.text, "done");
     const names = result.requests[0].tools.map(item => item.function.name);
     assert.equal(names.length, 32);
-    assert.equal(names.includes("task"), count === 18);
-    assert.equal(names.includes("selected_mcp"), count > 19);
-    const direct = definitions.slice(0, count > 19 ? 18 : count).map(definition => definition.name);
+    assert.ok(names.includes("task"));
+    assert.equal(names.includes("selected_mcp"), count > 18);
+    const direct = definitions.slice(0, count > 18 ? 17 : count).map(definition => definition.name);
     assert.deepEqual(names.filter(name => name.startsWith("mcp__")).sort(), direct);
   }
 });
 
-test("explicit delegation runs independent child graphs together and preserves scoped receipts", async t => {
+test("explicit 使用多智能体 runs independent child graphs even with a full MCP selection", async t => {
   const requests = [
     { id: "parallel-research", name: "task", args: { subagent_type: "researcher", description: "Survey public sources about dashboards." } },
     { id: "parallel-verify", name: "task", args: { subagent_type: "verifier", description: "Verify the fixture evidence." } },
@@ -115,6 +127,9 @@ test("explicit delegation runs independent child graphs together and preserves s
           assert.equal(body.tool_choice, "required");
           return sse("chatCompletions", parentCalls === 1 ? { text: "Premature final answer." } : { calls: requests });
         }
+        assert.equal(names.length, 32);
+        assert.ok(names.includes("task") && names.includes("selected_mcp"));
+        assert.match(body.tools.find(item => item.function.name === "selected_mcp").function.description, /mcp__read_30/);
         const input = JSON.stringify(body.messages);
         assert.match(input, /Research report/);
         assert.match(input, /Verification report/);
@@ -144,8 +159,10 @@ test("explicit delegation runs independent child graphs together and preserves s
     session: { thread: randomUUID(), task: source, resume: false },
     project: { context: "Fixture", timezone: null, writable: false, tempDirectory: "." },
     delegationWebSearch: true,
+    windowsShell: true,
+    mcpTools: Array.from({ length: 31 }, (_, index) => toolDef("mcp__read_" + String(index).padStart(2, "0"))),
     messages: [{ role: "user", content: "PARENT_HISTORY" }, { role: "assistant", content: "Ready." },
-      { role: "user", content: "请使用两个子智能体调查和复核。" }],
+      { role: "user", content: "使用多智能体对项目进行分析检查" }],
   }), { timeoutMs: 12000, frame(event, { write }) {
     if (event.type === "storage") {
       const { request, id } = event;
@@ -179,6 +196,31 @@ test("explicit delegation runs independent child graphs together and preserves s
   assert.ok(tools.lastIndexOf(children[1]) < firstParentResult);
 });
 
+test("使用多智能体 still requires delegation after the first child reports", async t => {
+  const second = { id: "verify", name: "task", args: { subagent_type: "verifier", description: "Check the report independently." } };
+  const result = await run(t, "chatCompletions", [
+    { calls: [delegate] }, { text: "First report." },
+    { text: "Premature final answer." }, { calls: [second] }, { text: "Second report." },
+    { text: "Integrated reports." },
+  ], { messages: [{ role: "user", content: "使用多智能体对项目进行分析检查" }] });
+  assert.equal(result.text, "Integrated reports.");
+  for (const index of [0, 2, 3]) {
+    assert.deepEqual(result.requests[index].tools.map(item => item.function.name), ["task"]);
+    assert.equal(result.requests[index].tool_choice, "required");
+  }
+  assert.equal(result.frames.filter(frame => frame.type === "tool" && frame.call.name === "task"
+    && frame.call.status === "completed").length, 2);
+});
+
+test("questions and negative instructions about multiple agents leave delegation optional", async t => {
+  for (const content of ["使用多智能体会增加模型开销吗？", "不要使用多智能体，直接检查项目。", "使用智能体分析项目。"]) {
+    const result = await run(t, "chatCompletions", [{ text: "done" }], { messages: [{ role: "user", content }] });
+    assert.equal(result.text, "done");
+    assert.notEqual(result.requests[0].tool_choice, "required");
+    assert.equal(result.frames.some(frame => frame.type === "tool" && frame.call.name === "task"), false);
+  }
+});
+
 test("one empty subagent report is marked failed while the sibling result reaches the parent", async t => {
   const server = await provider(({ body }) => {
     const prompt = body.messages.find(message => message.role === "system")?.content ?? "";
@@ -208,3 +250,86 @@ test("one empty subagent report is marked failed while the sibling result reache
   assert.deepEqual(result.frames.filter(frame => frame.type === "tool" && frame.call.status !== "running")
     .map(frame => frame.call.status).sort(), ["completed", "failed"]);
 });
+
+for (const invalid of ["json", "scope", "tool", "size", "id"]) for (const corrects of [true, false]) {
+  test(`market research isolates child call validation (${invalid}), correction succeeds=${corrects}`, async t => {
+    const delegates = ["researcher", "verifier"].map(role => ({
+      id: role, name: "task", args: { subagent_type: role, description: "Investigate " + role + " evidence." },
+    }));
+    const search = { id: "search", name: "search_web", args: { query: "public market evidence" } };
+    const toolReply = sse("chatCompletions", { calls: [search] });
+    const invalidReply = {
+      json: { data: toolReply.data.replace(JSON.stringify(JSON.stringify(search.args)), JSON.stringify('{"query":"DO_NOT_REPLAY"]')) },
+      scope: sse("chatCompletions", { calls: [{ id: "invalid-scope", name: "read_file", args: { file_path: "/conversation/messages/DO_NOT_REPLAY.txt" } }] }),
+      tool: sse("chatCompletions", { calls: [{ id: "unregistered", name: "execute", args: { command: "DO_NOT_REPLAY" } }] }),
+      size: sse("chatCompletions", { calls: [{ id: "oversized", name: "grep", args: { path: "/work", pattern: "DO_NOT_REPLAY".repeat(1300) } }] }),
+      id: sse("chatCompletions", { calls: [{ ...search, id: "subagent:DO_NOT_REPLAY" }] }),
+    }[invalid];
+    assert.notEqual(invalidReply.data, toolReply.data);
+    const useParentMcp = invalid === "tool" && !corrects;
+    const marketTool = "mcp__fixture_market";
+    let parentQueries = 0;
+    let attempts = 0;
+    let searched = 0;
+    const server = await provider(({ body }) => {
+      const prompt = body.messages.find(message => message.role === "system")?.content ?? "";
+      if (prompt.includes("Desktop Agent instructions")) {
+        const last = body.messages.at(-1);
+        if (last.role !== "tool") return sse("chatCompletions", { calls: delegates });
+        if (useParentMcp && last.tool_call_id !== "parent-evidence") {
+          return sse("chatCompletions", { calls: [{ id: "parent-evidence", name: marketTool, args: { value: 1 } }] });
+        }
+        return sse("chatCompletions", { text: "Integrated verified evidence." });
+      }
+      if (prompt.includes("You are the verifier")) return sse("chatCompletions", { text: "Independent evidence." });
+      attempts++;
+      if (JSON.stringify(body.messages).includes("DO_NOT_REPLAY")) return { status: 400, data: "{}" };
+      if (body.messages.at(-1).role === "tool") return sse("chatCompletions", { text: "Research evidence." });
+      return attempts === 1 || !corrects ? invalidReply : toolReply;
+    });
+    t.after(() => server.close());
+    const counts = { model: 0, tool: 0 };
+    const project = { context: "Fixture project", timezone: null, writable: false };
+    const payload = config(server.url, {
+      session: { thread: randomUUID(), task: source, resume: false },
+      project: { ...project, tempDirectory: "." },
+      delegationWebSearch: !useParentMcp,
+      mcpTools: useParentMcp ? [toolDef(marketTool)] : [],
+      messages: [{ role: "user", content: "使用多智能体研究最近几个月半导体和科技以及整个市场行情下跌严重" }],
+    });
+    const runtime = [...bundled.slice(0, -1), "--permission", "--allow-fs-read=" + dirname(bundled[0]), bundled.at(-1)];
+    const { text, frames } = await runSidecar(payload, {
+      command: [...runtime, "--prewarm-project"],
+      writeInitial(pipe) { pipe.write(JSON.stringify({ ...project, mcpTools: [] }) + "\n"); },
+      frame(event, { write }) {
+        if (event.prepared) write(payload);
+        if (event.type === "storage") write({ storageResult: {
+          id: event.id, value: event.request.op === "admit" ? ++counts[event.request.kind] : null,
+        } });
+        if (event.type === "sandboxRequest") {
+          searched++;
+          assert.equal(event.name, search.name);
+          assert.deepEqual(event.arguments, search.args);
+          write({ sandboxResult: { id: event.id, output: "Public search result.", isError: false } });
+        }
+        if (event.type === "mcpRequest") {
+          parentQueries++;
+          assert.equal(event.name, marketTool);
+          assert.equal(event.callId, "parent-evidence");
+          write({ mcpResult: { id: event.id, output: "MCP public market evidence.", isError: false } });
+        }
+      },
+    });
+    assert.ok(frames.some(frame => frame.prepared === true));
+    assert.equal(frames.at(-1)?.type, "done", JSON.stringify(frames.slice(-4)));
+    assert.equal(text, "Integrated verified evidence.");
+    assert.equal(searched, corrects ? 1 : 0);
+    assert.equal(parentQueries, useParentMcp ? 1 : 0);
+    assert.equal(attempts, corrects ? 3 : 2);
+    assert.ok(!frames.some(frame => frame.type === "tool" && frame.call.arguments.includes("DO_NOT_REPLAY")));
+    const receipts = frames.filter(frame => frame.type === "tool" && frame.call.name === "task" && frame.call.status !== "running")
+      .map(frame => [JSON.parse(frame.call.arguments).subagent_type, frame.call.status]).sort();
+    assert.deepEqual(receipts, [["researcher", corrects ? "completed" : "failed"], ["verifier", "completed"]]);
+    assert.match(JSON.stringify(server.requests.at(-1).body.messages), /Independent evidence/);
+  });
+}

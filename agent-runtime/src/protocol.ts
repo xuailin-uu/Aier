@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
 export const FRAME_LIMIT = 64 * 1024 * 1024;
+export const TOOL_ARGUMENT_LIMIT = 16 * 1024;
 export const RESULT_LIMIT = 10 * 1024 * 1024;
 // Rust owns the 60 s decision deadline. Allow time on either side for the private pipe.
 export const QUESTION_REPLY_MS = 70_000;
