@@ -753,6 +753,21 @@ async fn mcp_agent_management_plan_handoff_is_scoped_and_manual_list_is_shared()
     manager.approve_connection(id);
     let connected = manager.call(connect, &cancel).await.unwrap();
     let tools: serde_json::Value = serde_json::from_str(&connected.output).unwrap();
+    let alias = &tools["tools"][0]["name"];
+    let schema = manager
+        .call(json!({"action":"describe","tool":alias}), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&schema.output).unwrap(),
+        tools["tools"][0]
+    );
+    assert!(
+        manager
+            .call(json!({"action":"describe","tool":"unknown"}), &cancel)
+            .await
+            .is_err()
+    );
     let reply = manager
         .call(
             json!({"action":"call","tool": tools["tools"][0]["name"], "arguments":{"value":21}}),

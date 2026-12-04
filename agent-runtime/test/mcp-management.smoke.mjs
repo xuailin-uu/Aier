@@ -91,3 +91,38 @@ test("stdio setup can use just the package and pinned version", async t => {
   assert.ok(dispatched);
   assert.equal(run.frames.at(-1).type, "done");
 });
+
+test("a newly installed MCP can be described and called in the same turn without preselection", async t => {
+  const alias = "mcp__docs_abcd__lookup_1234";
+  const requests = [
+    { action: "install", planId: "3550f355-0dee-4a8e-b279-75248a833b49", optionId: "remote-0" },
+    { action: "connect", pluginId: "installed" },
+    { action: "describe", tool: alias },
+    { action: "call", tool: alias, arguments: { page: 42 } },
+  ];
+  const replies = [
+    { pluginId: "installed", enabled: true, testStatus: "healthy" },
+    { tools: [{ name: alias }] },
+    { name: alias, inputSchema: { type: "object", properties: { page: { type: "integer" } } } },
+    { content: [{ type: "text", text: "verified-page" }] },
+  ];
+  const server = await provider(({ body }, step) => {
+    assert.ok(body.tools.some(t => t.function.name === "manage_mcp"));
+    if (step > 1) assert.deepEqual(JSON.parse(body.messages.at(-1).content), replies[step - 2]);
+    const request = requests[step - 1];
+    return sse("chatCompletions", request
+      ? { calls: [{ id: "step-" + step, name: "manage_mcp", args: { request } }] }
+      : { text: "Verified." });
+  });
+  t.after(() => server.close());
+  let index = 0;
+  const run = await runSidecar(config(server.url, { mcpManagement: true }), {
+    frame(event, { write }) {
+      if (event.type !== "mcpRequest") return;
+      assert.deepEqual(event.arguments, requests[index]);
+      write({ mcpResult: { id: event.id, output: JSON.stringify(replies[index++]), isError: false } });
+    },
+  });
+  assert.equal(index, requests.length);
+  assert.equal(run.frames.at(-1).type, "done");
+});

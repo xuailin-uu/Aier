@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::agent::{AgentMcpSession, ConnectedMcpSession, McpToolReply};
+use super::agent::{AgentMcpSession, AgentMcpTool, ConnectedMcpSession, McpToolReply};
 use super::*;
 use crate::modules::mcp_market::{McpMarketService, domain::McpMarketSearchRequest};
 
@@ -57,6 +57,9 @@ enum ManagementRequest {
     },
     Connect {
         plugin_id: String,
+    },
+    Describe {
+        tool: String,
     },
     Call {
         tool: String,
@@ -112,6 +115,23 @@ impl McpPluginService {
             connection: None,
         }
     }
+}
+
+fn management_owner() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+// The Agent archives results above 4096 bytes and only shows their prefix.
+// Keep every callable alias visible, even for 31 tools with large schemas.
+fn connected_tools(tools: &[AgentMcpTool]) -> Value {
+    let full = json!({"tools": tools});
+    if full.to_string().len() <= 4096 {
+        return full;
+    }
+    json!({
+        "tools": tools.iter().map(|tool| json!({"name":tool.name})).collect::<Vec<_>>(),
+        "schemas": "Use manage_mcp action describe with the returned tool alias for its live inputSchema before calling."
+    })
 }
 
 // Only metadata crosses the model boundary. In particular, never serialize McpPluginDetail,
@@ -297,7 +317,8 @@ impl AgentMcpManager {
         request: ManagementRequest,
         cancellation: &CancellationToken,
     ) -> AppResult<McpToolReply> {
-        let owner_id = format!("agent-mcp-{}", uuid::Uuid::new_v4());
+        // The market requires a bare UUID. Plugin operations accept the same format.
+        let owner_id = management_owner();
         let service = self.service.clone();
         let output = match request {
             ManagementRequest::Search { query, source } => {
@@ -498,7 +519,18 @@ impl AgentMcpManager {
                         "当前对话尚未获准使用该 MCP 服务",
                     ));
                 }
-                json!({"tools": self.session()?.tools()})
+                connected_tools(self.session()?.tools())
+            }
+            ManagementRequest::Describe { tool } => {
+                let definition = self
+                    .session()?
+                    .tools()
+                    .iter()
+                    .find(|item| item.name == tool)
+                    .ok_or_else(|| {
+                        AppErrorDto::new("mcp_plugin.tool_not_allowed", "当前连接没有该 MCP 工具")
+                    })?;
+                json!(definition)
             }
             ManagementRequest::Call { tool, arguments } => {
                 return self.session()?.call(&tool, arguments).await;
@@ -514,6 +546,36 @@ impl AgentMcpManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn management_owner_works_in_both_catalog_and_plugin_operations() {
+        let owner = management_owner();
+        crate::modules::mcp_market::domain::validate_owner(&owner).unwrap();
+        validate_owner(&owner).unwrap();
+        assert_ne!(owner, management_owner());
+    }
+
+    #[test]
+    fn large_discovery_keeps_every_alias_visible_and_small_discovery_keeps_schemas() {
+        let mut tools = vec![AgentMcpTool {
+            name: "first".into(),
+            description: String::new(),
+            input_schema: json!({"type":"object"}),
+        }];
+        assert_eq!(
+            connected_tools(&tools)["tools"][0]["inputSchema"]["type"],
+            "object"
+        );
+        tools[0].description = "x".repeat(4096);
+        let mut tools = vec![tools[0].clone(); 31];
+        for (i, tool) in tools.iter_mut().enumerate() {
+            tool.name = format!("{i:064}");
+        }
+        let index = connected_tools(&tools);
+        assert!(index.to_string().len() <= 4096);
+        assert_eq!(index["tools"][30]["name"], tools[30].name);
+        assert!(index["schemas"].as_str().unwrap().contains("describe"));
+    }
 
     #[test]
     fn github_profiles_bind_the_official_origin_and_keep_pat_in_secret_fields() {

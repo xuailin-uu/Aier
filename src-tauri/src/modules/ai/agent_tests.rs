@@ -2987,3 +2987,7 @@ async fn windows_execute_through_chat_and_original_wsl_default() {
         let _ = server.await;
     }
 }
+
+#[cfg(windows)]
+#[path = "mcp_live_tests.rs"]
+mod mcp_live_tests;

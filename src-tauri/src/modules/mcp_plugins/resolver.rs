@@ -848,6 +848,12 @@ fn parse_server_manifest(
     {
         return Err(resolver_error("field_limit", "清单安装选项超过上限"));
     }
+    if source == McpPluginSource::Direct && server.get("version").is_none() {
+        return Err(resolver_error(
+            "manifest_invalid",
+            "发布者清单未指定版本。请在官方注册表搜索并核对同名服务，或提供固定版本的安装配置",
+        ));
+    }
     let version = required_text(&server, "version", 128)?;
     validate_exact_version(&version)?;
     let repository_url = server
@@ -2613,6 +2619,19 @@ mod tests {
         };
         assert_eq!(headers["authorization"].value, "Bearer {header.0}");
         assert_eq!(headers["x-api-key"].value, "{header.1}");
+    }
+
+    #[test]
+    fn unversioned_publisher_template_requires_a_verified_release() {
+        let result = parse_server_manifest(
+            "test",
+            &Value::Null,
+            serde_json::json!({"name":"org.example/sample","packages":[{"registryType":"npm","identifier":"sample"}]}),
+            McpPluginSource::Direct,
+        );
+        let error = result.err().unwrap();
+        assert_eq!(error.code, "mcp_plugin.manifest_invalid");
+        assert!(error.message.contains("官方注册表"));
     }
 
     #[test]
