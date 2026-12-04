@@ -24,6 +24,49 @@ import {
   parseContextWindow,
 } from "./model-config";
 
+import { decodeExtraBodyClipboard, encodeExtraBodyClipboard } from "./extra-body-clipboard";
+
+describe("extra_body 配置复制粘贴", () => {
+  const parameter = {
+    ...newExtraBodyParameterDraft(),
+    key: "reasoning",
+    value: {
+      ...newExtraBodyValueDraft("object"),
+      objectItems: [{
+        key: "effort",
+        value: {
+          ...newExtraBodyValueDraft("array"),
+          arraySelectionMode: "single" as const,
+          singleSelectionOutput: "array" as const,
+          arrayControlId: "effort",
+          arrayItems: [
+            { ...newExtraBodyArrayItemDraft("string"), stringValue: "high", itemDefaultSelected: true },
+            { ...newExtraBodyArrayItemDraft("string"), stringValue: "low", itemDescription: "低强度" },
+          ],
+        },
+      }],
+    },
+  };
+
+  it("克隆嵌套类型、默认选项和可选描述，得到独立草稿", () => {
+    const original = [parameter];
+    const copy = decodeExtraBodyClipboard(encodeExtraBodyClipboard(original));
+    expect(extraBodyDraftsToParameters(copy)).toEqual(extraBodyDraftsToParameters(original));
+    expect(createExtraBodyJsonPreview(copy).json).toBe(JSON.stringify({ reasoning: { effort: ["high"] } }, null, 2));
+    expect(copy[0]?.description).toBe("");
+    copy[0]!.value.objectItems[0]!.value.arrayItems[0]!.stringValue = "medium";
+    expect(original[0]?.value.objectItems[0]?.value.arrayItems[0]?.stringValue).toBe("high");
+  });
+
+  it("拒绝无关文本、损坏的节点、不支持的版本和超限内容", () => {
+    const encoded = encodeExtraBodyClipboard([parameter]);
+    expect(() => decodeExtraBodyClipboard('{"reasoning":"high"}')).toThrow("不是有效的");
+    expect(() => decodeExtraBodyClipboard(encoded.replace('"version":1', '"version":2'))).toThrow("不是有效的");
+    expect(() => decodeExtraBodyClipboard(encoded.replace('"stringValue":"high"', '"stringValue":true'))).toThrow("不是有效的");
+    expect(() => decodeExtraBodyClipboard("中".repeat(24 * 1024))).toThrow("大小上限");
+  });
+});
+
 describe("AI 模型配置", () => {
   it("将文本和多模态模型归入同一对话场景", () => {
     expect(categoryPurpose("text")).toBe("chat");

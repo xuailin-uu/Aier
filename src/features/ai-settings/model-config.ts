@@ -55,6 +55,7 @@ export const extraBodyArrayItemTypes: readonly ExtraBodyArrayItemType[] = [
   "object",
 ];
 
+export const maxExtraBodyParameters = 32;
 export const maxExtraBodyValueDepth = 4;
 export const maxExtraBodyCollectionItems = 64;
 
@@ -417,7 +418,6 @@ export function extraBodyDraftToParameter(
   const key = draft.key.trim();
   if (!key) throw new Error("每个 extra_body 参数都需要填写键");
   const description = draft.description.trim();
-  validateSelectableArrayDescriptions(draft.value, description, `参数 ${key}`);
   return {
     key,
     description,
@@ -428,6 +428,9 @@ export function extraBodyDraftToParameter(
 export function extraBodyDraftsToParameters(
   drafts: readonly ExtraBodyParameterDraft[],
 ): ExtraBodyParameter[] {
+  if (drafts.length > maxExtraBodyParameters) {
+    throw new Error(`extra_body 参数不能超过 ${maxExtraBodyParameters} 个`);
+  }
   const parameters = drafts.map(extraBodyDraftToParameter);
   const keys = new Set<string>();
   for (const parameter of parameters) {
@@ -566,9 +569,6 @@ export function extraBodyDraftToValue(
             throw new Error(`${label} 的 Array 选项 ID 不能为空或重复`);
           }
           itemIds.add(itemId);
-          if (!item.itemDescription.trim()) {
-            throw new Error(`${label} 的第 ${index + 1} 个 Array 选项需要填写元素描述`);
-          }
           if (item.itemDefaultSelected) defaultCount += 1;
         }
         return extraBodyDraftToValue(item, `${label}[${index}]`, depth + 1);
@@ -588,33 +588,6 @@ export function extraBodyDraftToValue(
         ...metadata,
       };
     }
-  }
-}
-
-function validateSelectableArrayDescriptions(
-  draft: ExtraBodyValueDraft,
-  displayDescription: string,
-  label: string,
-): void {
-  if (draft.valueType === "array" && draft.arraySelectionMode !== "fixed" && !displayDescription) {
-    throw new Error(`${label} 需要填写前台显示描述`);
-  }
-  if (draft.valueType === "object") {
-    for (const item of draft.objectItems) {
-      validateSelectableArrayDescriptions(
-        item.value,
-        item.value.itemDescription.trim(),
-        `${label}.${item.key.trim() || "未命名子项"}`,
-      );
-    }
-  } else if (draft.valueType === "array") {
-    draft.arrayItems.forEach((item, index) => {
-      validateSelectableArrayDescriptions(
-        item,
-        item.itemDescription.trim(),
-        `${label}[${index}]`,
-      );
-    });
   }
 }
 

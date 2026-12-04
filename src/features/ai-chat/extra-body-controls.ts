@@ -28,7 +28,7 @@ export function activeExtraBodyControls(
   for (const parameter of parameters) {
     collectControls(
       parameter.value,
-      parameter.description.trim() || "未填写参数描述",
+      parameter.description.trim() || parameter.key,
       selections,
       controls,
     );
@@ -84,7 +84,7 @@ function collectControls(
     for (const item of value.objectItems ?? []) {
       collectControls(
         item.value,
-        item.value.itemDescription?.trim() || displayLabel,
+        item.value.itemDescription?.trim() || item.key,
         selections,
         output,
       );
@@ -96,10 +96,10 @@ function collectControls(
   const items = value.arrayItems ?? [];
   const mode = value.arraySelectionMode ?? "fixed";
   if (mode === "fixed") {
-    items.forEach((item) => {
+    items.forEach((item, index) => {
       collectControls(
         item,
-        item.itemDescription?.trim() || displayLabel,
+        extraBodyOptionLabel(item, index),
         selections,
         output,
       );
@@ -109,12 +109,12 @@ function collectControls(
 
   const controlId = value.arrayControlId?.trim();
   if (!controlId) return;
-  const options = items.flatMap((item) => {
+  const options = items.flatMap((item, index) => {
     const id = item.itemId?.trim();
     if (!id) return [];
     return [{
       id,
-      label: item.itemDescription?.trim() || "未填写元素描述",
+      label: extraBodyOptionLabel(item, index),
     }];
   });
   const control: ExtraBodyControl = {
@@ -130,14 +130,15 @@ function collectControls(
   const selected = new Set(
     effectiveExtraBodySelectedItemIds(control, selections[controlId]),
   );
-  for (const item of items) {
+  items.forEach((item, index) => {
     if (item.itemId && selected.has(item.itemId)) {
-      collectControls(
-        item,
-        item.itemDescription?.trim() || displayLabel,
-        selections,
-        output,
-      );
+      collectControls(item, extraBodyOptionLabel(item, index), selections, output);
     }
-  }
+  });
+}
+
+function extraBodyOptionLabel(item: ExtraBodyValue, index: number): string {
+  const label = item.itemDescription?.trim() || item.itemLabel?.trim() || item.stringValue?.trim();
+  const primitive = item.integerValue ?? item.numberValue ?? item.booleanValue;
+  return label || (primitive == null ? `元素 ${index + 1}` : String(primitive));
 }

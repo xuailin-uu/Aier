@@ -315,6 +315,7 @@ pub struct ExtraBodyParameter {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CurrentExtraBodyParameter {
     key: String,
+    #[serde(default)]
     description: String,
     value: ExtraBodyValue,
 }
@@ -334,6 +335,7 @@ enum LegacyExtraBodyValueType {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LegacyExtraBodyParameter {
     key: String,
+    #[serde(default)]
     description: String,
     value_type: LegacyExtraBodyValueType,
     #[serde(default)]
@@ -1321,67 +1323,7 @@ fn validate_extra_body_parameter(
             "config.extraBodyParameters",
         ));
     }
-    validate_extra_body_value(&parameter.value, 1, control_ids)?;
-    validate_selectable_array_descriptions(&parameter.value, Some(parameter.description.as_str()))
-}
-
-fn validate_selectable_array_descriptions(
-    value: &ExtraBodyValue,
-    display_description: Option<&str>,
-) -> AppResult<()> {
-    if value.array_selection_mode != ExtraBodyArraySelectionMode::Fixed
-        && display_description.is_none_or(|description| description.trim().is_empty())
-    {
-        return Err(field_error(
-            "ai.missing_extra_body_control_description",
-            "可选择 Array 的参数必须填写前台显示描述",
-            "config.extraBodyParameters",
-        ));
-    }
-    if value.value_type == ExtraBodyValueType::Array
-        && value.array_selection_mode != ExtraBodyArraySelectionMode::Fixed
-        && value.array_items.iter().any(|item| {
-            item.item_description
-                .as_deref()
-                .is_none_or(|description| description.trim().is_empty())
-        })
-    {
-        return Err(field_error(
-            "ai.missing_extra_body_option_description",
-            "可选择 Array 的每个元素都必须填写描述",
-            "config.extraBodyParameters",
-        ));
-    }
-    if value
-        .item_description
-        .as_deref()
-        .is_some_and(|description| {
-            description.chars().count() > 240 || description.chars().any(char::is_control)
-        })
-    {
-        return Err(field_error(
-            "ai.invalid_extra_body_array_item",
-            "extra_body 子项描述格式无效",
-            "config.extraBodyParameters",
-        ));
-    }
-    match value.value_type {
-        ExtraBodyValueType::Object => {
-            for item in &value.object_items {
-                validate_selectable_array_descriptions(
-                    &item.value,
-                    item.value.item_description.as_deref(),
-                )?;
-            }
-        }
-        ExtraBodyValueType::Array => {
-            for item in &value.array_items {
-                validate_selectable_array_descriptions(item, item.item_description.as_deref())?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
+    validate_extra_body_value(&parameter.value, 1, control_ids)
 }
 
 fn validate_extra_body_value(
@@ -1407,6 +1349,19 @@ fn validate_extra_body_value(
         return Err(field_error(
             "ai.invalid_extra_body_value",
             "只有单选 Array 可以设置单选输出格式",
+            "config.extraBodyParameters",
+        ));
+    }
+    if value
+        .item_description
+        .as_deref()
+        .is_some_and(|description| {
+            description.chars().count() > 240 || description.chars().any(char::is_control)
+        })
+    {
+        return Err(field_error(
+            "ai.invalid_extra_body_array_item",
+            "extra_body 子项描述格式无效",
             "config.extraBodyParameters",
         ));
     }
@@ -1524,15 +1479,6 @@ fn validate_extra_body_value(
                     if item.item_default_selected {
                         default_count = default_count.saturating_add(1);
                     }
-                }
-                if item.item_description.as_deref().is_some_and(|description| {
-                    description.chars().count() > 240 || description.chars().any(char::is_control)
-                }) {
-                    return Err(field_error(
-                        "ai.invalid_extra_body_array_item",
-                        "Array 元素描述格式无效",
-                        "config.extraBodyParameters",
-                    ));
                 }
                 validate_extra_body_value(item, depth + 1, control_ids)?;
             }
@@ -2656,6 +2602,42 @@ mod tests {
             json!([[1, 2]]),
         );
         assert!(validate_extra_body_parameter(&nested_array, &mut BTreeSet::new()).is_err());
+    }
+
+    #[test]
+    fn extra_body_descriptions_are_optional_at_every_level() {
+        let parameter: ExtraBodyParameter = serde_json::from_value(json!({
+            "key": "thinking",
+            "value": {
+                "valueType": "object",
+                "objectItems": [{
+                    "key": "effort",
+                    "value": {
+                        "valueType": "array",
+                        "arraySelectionMode": "single",
+                        "arrayControlId": "effort",
+                        "arrayItemType": "string",
+                        "arrayItems": [{
+                            "valueType": "string",
+                            "stringValue": "high",
+                            "itemId": "high",
+                            "itemDefaultSelected": true
+                        }]
+                    }
+                }]
+            }
+        }))
+        .unwrap();
+        assert_eq!(parameter.description, "");
+        assert!(validate_extra_body_parameter(&parameter, &mut BTreeSet::new()).is_ok());
+        assert_eq!(
+            render_extra_body_value(&parameter.value).unwrap(),
+            json!({"effort": "high"})
+        );
+
+        let mut invalid = parameter;
+        invalid.value.object_items[0].value.item_description = Some("过".repeat(241));
+        assert!(validate_extra_body_parameter(&invalid, &mut BTreeSet::new()).is_err());
     }
 
     #[test]

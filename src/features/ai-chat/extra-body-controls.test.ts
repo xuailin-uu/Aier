@@ -60,6 +60,26 @@ describe("聊天 extra_body 动态控件", () => {
     ]);
   });
 
+  it("缺少描述时用参数名、Object 键和实际选项值区分控件", () => {
+    const source = structuredClone(parameters[0]!);
+    source.description = "";
+    const [first, second] = source.value.arrayItems!;
+    delete first!.itemDescription;
+    delete second!.itemDescription;
+    delete second!.itemLabel;
+    const nested = first!.objectItems![0]!.value;
+    delete nested.itemDescription;
+    for (const item of nested.arrayItems!) {
+      delete item.itemDescription;
+      delete item.itemLabel;
+    }
+    const controls = activeExtraBodyControls([source], {});
+    expect(controls.map((control) => control.label)).toEqual(["tools", "domains"]);
+    expect(controls.map((control) => control.options.map((option) => option.label))).toEqual([
+      ["联网搜索", "元素 2"], ["all", "docs"],
+    ]);
+  });
+
   it("使用默认值生成发送快照并过滤过期选项", () => {
     const controls = activeExtraBodyControls(parameters, {});
     expect(buildExtraBodySelections(controls, {})).toEqual([

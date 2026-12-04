@@ -76,6 +76,7 @@
   --ai-chat-search-font-size: var(--text-sm);
   --ai-chat-activity-icon-size: var(--space-4);
   --ai-chat-subagent-avatar-red: #b9030f;
+  --extra-body-action-active-background: var(--settings-navigation-active);
   --ai-chat-subagent-avatar-crimson: #9e0004;
   --ai-chat-subagent-avatar-wine: #70160e;
   --ai-chat-subagent-avatar-ink: #161917;

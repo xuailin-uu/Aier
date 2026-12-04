@@ -1,6 +1,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type FormEvent,
@@ -31,6 +32,8 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ClipboardPaste,
+  Copy,
   Cpu,
   Download,
   Eye,
@@ -55,6 +58,7 @@ import {
 } from "lucide-react";
 import { AlertDialog, Dialog } from "radix-ui";
 import { useSearchParams } from "react-router-dom";
+import { toast } from "sonner";
 
 import {
   DropdownMenu,
@@ -65,6 +69,9 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   ElementButton as Button,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   Select,
   SelectContent,
   SelectItem,
@@ -89,6 +96,7 @@ import {
   type ExtraBodyValueType,
 } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "./ipc";
+import { decodeExtraBodyClipboard, encodeExtraBodyClipboard } from "./extra-body-clipboard";
 import {
   changeExtraBodyArrayItemType,
   changeExtraBodyArrayBehavior,
@@ -107,6 +115,7 @@ import {
   extraBodyValueTypeLabels,
   extraBodyValueTypes,
   maxExtraBodyCollectionItems,
+  maxExtraBodyParameters,
   maxExtraBodyValueDepth,
   newExtraBodyArrayItemDraft,
   newExtraBodyObjectItemDraft,
@@ -1244,9 +1253,13 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
   const [frequencyPenalty, setFrequencyPenalty] = useState(initialConfig.generation.frequencyPenalty?.toString() ?? "");
   const [presencePenalty, setPresencePenalty] = useState(initialConfig.generation.presencePenalty?.toString() ?? "");
   const [dimensions, setDimensions] = useState(initialConfig.embeddingDimensions.join(", "));
-  const [extraBodyParameters, setExtraBodyParameters] = useState<ExtraBodyParameterDraft[]>(
-    (initialConfig.extraBodyParameters ?? []).map(extraBodyParameterToDraft),
-  );
+  const [extraBodyEditor, setExtraBodyEditor] = useState(() => ({
+    parameters: (initialConfig.extraBodyParameters ?? []).map(extraBodyParameterToDraft),
+    pendingPaste: null as ExtraBodyParameterDraft[] | null,
+  }));
+  const { parameters: extraBodyParameters, pendingPaste } = extraBodyEditor;
+  const [clipboardBusy, setClipboardBusy] = useState(false);
+  const extraBodyActions = useRef<HTMLDivElement>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isTextLike = category === "text" || category === "multimodal";
@@ -1258,12 +1271,38 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
   const selectedProvider = providers.find((provider) => provider.id === providerId);
   const selectedProtocol = selectedProvider?.apiFormat;
 
+  const setExtraBodyParameters = (update: (current: ExtraBodyParameterDraft[]) => ExtraBodyParameterDraft[]) => {
+    setExtraBodyEditor((current) => ({ ...current, parameters: update(current.parameters) }));
+  };
+
+  const handleExtraBodyClipboard = async (action: "copy" | "paste") => {
+    setClipboardBusy(true);
+    try {
+      if (action === "copy") {
+        await navigator.clipboard.writeText(encodeExtraBodyClipboard(extraBodyParameters));
+        toast.success("已复制 extra_body 配置");
+      } else {
+        const pasted = decodeExtraBodyClipboard(await navigator.clipboard.readText());
+        setExtraBodyEditor((current) => current.parameters.length
+          ? { ...current, pendingPaste: pasted }
+          : { parameters: pasted, pendingPaste: null });
+      }
+    } catch (clipboardError) {
+      toast.error(action === "copy" ? "无法复制 extra_body 配置" : "无法粘贴 extra_body 配置", {
+        description: errorMessage(clipboardError),
+      });
+    } finally {
+      setClipboardBusy(false);
+    }
+  };
+
   const updateExtraBodyParameter = (index: number, value: ExtraBodyParameterDraft) => {
     setExtraBodyParameters((current) => current.map((parameter, parameterIndex) => parameterIndex === index ? value : parameter));
   };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (clipboardBusy) return;
     setError(null);
     try {
       if (!providerId || !modelId.trim() || !displayName.trim()) throw new Error("请填写供应商、模型 ID 和显示名称");
@@ -1389,14 +1428,32 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                       <h3>extra_body 参数</h3>
                       <p>当前协议：{selectedProtocol === "responses" ? "Responses" : selectedProtocol === "anthropicMessages" ? "Anthropic Messages" : "Chat Completions"}。支持类型化 Object/Array 与最多 4 层嵌套，配置值会直接加入请求并覆盖同名标准字段。</p>
                     </div>
-                    <Button
-                      className="settings-action settings-action--quiet"
-                      disabled={extraBodyParameters.length >= 32}
-                      size="small"
-                      onClick={() => setExtraBodyParameters((current) => [...current, newExtraBodyParameterDraft()])}
-                    >
-                      <Plus size={14} />添加参数
-                    </Button>
+                    <div className="extra-body-parameters-heading__actions" ref={extraBodyActions}>
+                      <Button
+                        className="settings-action settings-action--quiet"
+                        disabled={submitting || clipboardBusy || extraBodyParameters.length === 0 || !!extraBodyPreview.error}
+                        size="small"
+                        onClick={() => void handleExtraBodyClipboard("copy")}
+                      >
+                        <Copy size={14} aria-hidden="true" />复制配置
+                      </Button>
+                      <Button
+                        className="settings-action settings-action--quiet extra-body-parameters-heading__paste"
+                        disabled={submitting || clipboardBusy}
+                        size="small"
+                        onClick={() => void handleExtraBodyClipboard("paste")}
+                      >
+                        <ClipboardPaste size={14} aria-hidden="true" />粘贴配置
+                      </Button>
+                      <Button
+                        className="settings-action settings-action--quiet"
+                        disabled={extraBodyParameters.length >= maxExtraBodyParameters}
+                        size="small"
+                        onClick={() => setExtraBodyParameters((current) => [...current, newExtraBodyParameterDraft()])}
+                      >
+                        <Plus size={14} aria-hidden="true" />添加参数
+                      </Button>
+                    </div>
                   </div>
                   {extraBodyParameters.length === 0 ? (
                     <div className="extra-body-parameters-empty">未配置扩展参数，请按模型接口文档按需添加。</div>
@@ -1426,12 +1483,40 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                 </section>
               </>
             )}
+            <AlertDialog.Root open={isTextLike && pendingPaste !== null} onOpenChange={(open) => {
+              if (!open) setExtraBodyEditor((current) => ({ ...current, pendingPaste: null }));
+            }}>
+              <AlertDialog.Portal>
+                <AlertDialog.Overlay className="dialog-overlay" />
+                <AlertDialog.Content className="dialog-content dialog-content--small" onCloseAutoFocus={(event) => {
+                  const pasteButton = extraBodyActions.current?.querySelector<HTMLButtonElement>(".extra-body-parameters-heading__paste");
+                  if (pasteButton) {
+                    event.preventDefault();
+                    pasteButton.focus();
+                  }
+                }}>
+                  <AlertDialog.Title>替换 extra_body 参数配置</AlertDialog.Title>
+                  <AlertDialog.Description>粘贴会替换当前编辑的 {extraBodyParameters.length} 个参数。保存模型后生效。</AlertDialog.Description>
+                  <div className="dialog-actions">
+                    <AlertDialog.Cancel className="el-button settings-action settings-action--quiet">取消</AlertDialog.Cancel>
+                    <AlertDialog.Action
+                      className="el-button settings-action settings-action--primary"
+                      onClick={() => setExtraBodyEditor((current) => current.pendingPaste
+                        ? { parameters: current.pendingPaste, pendingPaste: null }
+                        : current)}
+                    >
+                      替换
+                    </AlertDialog.Action>
+                  </div>
+                </AlertDialog.Content>
+              </AlertDialog.Portal>
+            </AlertDialog.Root>
             <div className="dialog-actions model-dialog__actions">
               {error && <p className="form-error model-dialog__error" role="alert" aria-live="polite">{error}</p>}
               <Dialog.Close className="el-button settings-action settings-action--quiet" disabled={submitting}>取消</Dialog.Close>
               <Button
                 className="settings-action settings-action--primary"
-                disabled={submitting}
+                disabled={submitting || clipboardBusy}
                 nativeType="submit"
               >
                 {submitting && <LoaderCircle className="is-spinning" size={14} />}
@@ -1551,12 +1636,10 @@ function ExtraBodyParameterEditor({ index, parameter, onChange, onDelete }: { in
       <ExtraBodyValueEditor
         depth={1}
         descriptionControl={(
-          <input
-            aria-label={`extra_body 参数 ${index + 1} 的键描述`}
-            maxLength={240}
-            placeholder="键描述（可选择数组会用于前台显示）"
+          <ExtraBodyDescription
+            label={`参数 ${index + 1} 的参数名描述`}
             value={parameter.description}
-            onChange={(event) => onChange({ ...parameter, description: event.target.value })}
+            onChange={(description) => onChange({ ...parameter, description })}
           />
         )}
         label={`参数 ${index + 1}`}
@@ -1660,6 +1743,33 @@ function ExtraBodyTypeSelect({ value, editable, label, onChange }: { value: Extr
           </DropdownMenuSub>
         </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function ExtraBodyDescription({ label, value, onChange }: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const action = `${value.trim() ? "编辑" : "添加"}${label}`;
+  return (
+    <Popover>
+      <PopoverTrigger
+        className="extra-body-tree__action"
+        type="button"
+        aria-label={action}
+        title={action}
+        data-has-description={value.trim() ? "" : undefined}
+      >
+        <FileText size={15} aria-hidden="true" />
+      </PopoverTrigger>
+      <PopoverContent align="start" className="extra-body-description-popover" aria-label={label}>
+        <label>
+          <span>中文描述（可选）</span>
+          <input maxLength={240} value={value} onChange={(event) => onChange(event.target.value)} />
+        </label>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -1794,7 +1904,7 @@ function ExtraBodyValueEditor({ depth, descriptionControl, label, nameControl, v
         ) : (
           <span className="extra-body-tree__toggle-placeholder" />
         )}
-        <div className="extra-body-tree__name">{nameControl}</div>
+        <div className="extra-body-tree__name">{nameControl}{descriptionControl}</div>
         <ExtraBodyTypeSelect value={value} editable={showType} label={label} onChange={onChange} />
         <div className="extra-body-tree__value">{valueControl}</div>
         <div className="extra-body-tree__actions">
@@ -1811,15 +1921,11 @@ function ExtraBodyValueEditor({ depth, descriptionControl, label, nameControl, v
               <GitBranchPlus size={15} />
             </button>
           )}
-          <button className="extra-body-tree__action extra-body-tree__action--remove" type="button" aria-label={`删除 ${label}`} onClick={onDelete}>
+          <button className="extra-body-tree__action" type="button" aria-label={`删除 ${label}`} onClick={onDelete}>
             <Minus size={15} />
           </button>
         </div>
       </div>
-
-      {descriptionControl && (
-        <div className="extra-body-tree__description">{descriptionControl}</div>
-      )}
 
       {isCollection && expanded && (
         <div className="extra-body-tree__children">
@@ -1848,12 +1954,10 @@ function ExtraBodyValueEditor({ depth, descriptionControl, label, nameControl, v
                 />
               )}
               descriptionControl={(
-                <input
-                  aria-label={`${label} 的子项 ${index + 1} 描述`}
-                  maxLength={240}
-                  placeholder="键描述（嵌套数组会用于前台显示）"
+                <ExtraBodyDescription
+                  label={`${label} 的子项 ${index + 1} 的键描述`}
                   value={item.value.itemDescription}
-                  onChange={(event) => updateObjectItem(index, { ...item.value, itemDescription: event.target.value })}
+                  onChange={(itemDescription) => updateObjectItem(index, { ...item.value, itemDescription })}
                 />
               )}
               value={item.value}
@@ -1868,12 +1972,10 @@ function ExtraBodyValueEditor({ depth, descriptionControl, label, nameControl, v
               label={`${label}[${index}]`}
               nameControl={<span className="extra-body-tree__array-index">元素 {index + 1}</span>}
               descriptionControl={(
-                <input
-                  aria-label={`${label} 的元素 ${index + 1} 描述`}
-                  maxLength={240}
-                  placeholder={value.arraySelectionMode === "fixed" ? "元素描述（可选）" : "输入前台显示的元素描述"}
+                <ExtraBodyDescription
+                  label={`${label} 的元素 ${index + 1} 描述`}
                   value={item.itemDescription}
-                  onChange={(event) => updateArrayItem(index, { ...item, itemDescription: event.target.value })}
+                  onChange={(itemDescription) => updateArrayItem(index, { ...item, itemDescription })}
                 />
               )}
               defaultControl={value.arraySelectionMode === "fixed" ? undefined : (
