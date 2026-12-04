@@ -6,7 +6,7 @@ import type { SnapshotEditorHandle, SnapshotEditorProps } from "./snapshot-edito
 import { convertSpreadsheet } from "./spreadsheet-transfer";
 
 /** Reuses the existing Univer editor; the adapter serializes edits back to CSV. */
-export function CloudCsvEditor({ name, binary, content, ref, ...props }: SnapshotEditorProps & { name: string; binary: boolean }) {
+export function CloudCsvEditor({ name, binary, content, ref, interactiveReadOnly, ...props }: SnapshotEditorProps & { name: string; binary: boolean; interactiveReadOnly?: boolean }) {
   const [source] = useState(() => ({ name, binary, content }));
   const [session] = useState(() => /\.csv$/i.test(name) ? new CsvDocumentSession(content, name, binary) : null);
   const [snapshot, setSnapshot] = useState<string | null>(null);
@@ -36,5 +36,5 @@ export function CloudCsvEditor({ name, binary, content, ref, ...props }: Snapsho
   }), [session, content]);
   if (error) return <p role="alert">表格解析失败：{error}</p>;
   if (snapshot === null) return <p role="status">正在解析表格…</p>;
-  return <CloudSheetEditor {...props} ref={editor} content={snapshot} readOnly={props.readOnly || !session} interactiveReadOnly={!session} />;
+  return <CloudSheetEditor {...props} ref={editor} content={snapshot} readOnly={props.readOnly || !session} interactiveReadOnly={interactiveReadOnly ?? !session} />;
 }

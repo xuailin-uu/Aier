@@ -15,23 +15,54 @@ pub(crate) fn lock_directory(path: &Path) -> io::Result<(PathBuf, Vec<File>)> {
     // Validate each opened ancestor below so a missing parent keeps its OS error.
     let path = super::collection_files::validate_local_syntax(path)
         .map_err(|_| io::ErrorKind::InvalidInput)?;
+    pin_directory_ancestry(path)
+}
+
+// WSL shares are supported by the project browser as a separate read-only
+// boundary. The project write broker still accepts only local drive paths.
+pub(crate) fn lock_browse_directory(path: &Path) -> io::Result<(PathBuf, Vec<File>)> {
+    use std::path::Component;
+    let Some(path) = crate::modules::windows_path::normalize_wsl_unc_path(path) else {
+        return lock_directory(path);
+    };
+    if !path.is_absolute()
+        || path.as_os_str().len() > 32768
+        || path.components().count() > 128
+        || path.components().any(|part| match part {
+            Component::ParentDir | Component::CurDir => true,
+            Component::Normal(name) => name.to_string_lossy().contains([':', '\0']),
+            _ => false,
+        })
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    pin_directory_ancestry(&path)
+}
+
+fn pin_directory_ancestry(path: &Path) -> io::Result<(PathBuf, Vec<File>)> {
     let mut handles = Vec::new();
     for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        if ancestor.parent().is_none() {
+        if ancestor.parent().is_none() && ancestor != path {
             continue;
         }
-        let handle = OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ.0)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
-            .open(ancestor)?;
-        let meta = handle.metadata()?;
-        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        handles.push(handle);
+        handles.push(pin_directory(ancestor)?);
     }
     Ok((path.to_owned(), handles))
+}
+
+// A caller descending from a verified root can pin just the child while it
+// continues to hold the parent's ancestry.
+pub(crate) fn pin_directory(path: &Path) -> io::Result<File> {
+    let handle = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)?;
+    let meta = handle.metadata()?;
+    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(handle)
 }
 
 pub(crate) fn matches_spelling(path: &Path, expected: &str) -> io::Result<bool> {
@@ -95,6 +126,22 @@ pub(crate) fn directory_identity(file: &File) -> io::Result<String> {
         info.nFileIndexLow,
         info.ftCreationTime.dwHighDateTime,
         info.ftCreationTime.dwLowDateTime
+    ))
+}
+
+pub(crate) fn wsl_directory_identity(file: &File, distribution: &str) -> io::Result<String> {
+    let info = handle_information(file)?;
+    if info.nFileIndexHigh == 0 && info.nFileIndexLow == 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    // The WSL UNC provider may change the reported creation time when it
+    // enumerates a directory. The file index remains stable across reads.
+    Ok(format!(
+        "wsl:{}:{:x}:{:x}:{:x}",
+        distribution.to_ascii_lowercase(),
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow
     ))
 }
 

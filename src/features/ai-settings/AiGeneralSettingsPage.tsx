@@ -5,6 +5,7 @@ import {
   FileArchive,
   LoaderCircle,
   Save,
+  Terminal,
 } from "lucide-react";
 
 import "element-theme-default/lib/button.css";
@@ -13,6 +14,11 @@ import "element-theme-default/lib/card.css";
 import {
   ElementButton as Button,
   ElementCard as Card,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   showSaveSuccessToast,
 } from "../../components/ui";
 import { commands, type AiGeneralSettings } from "../../lib/ipc/bindings";
@@ -22,6 +28,12 @@ import {
   parseContextCompressionMaxTokens,
 } from "./ai-general-settings-form";
 import { commandData, errorMessage } from "./ipc";
+import {
+  isProjectTerminalPreference,
+  projectTerminalOptions,
+  readProjectTerminalPreference,
+  saveProjectTerminalPreference,
+} from "./project-terminal-preference";
 
 export const aiGeneralSettingsQueryKey = ["ai", "general-settings"] as const;
 
@@ -74,6 +86,19 @@ export function AiGeneralSettingsPage() {
     }
   };
 
+  const [savedTerminal, setSavedTerminal] = useState(readProjectTerminalPreference);
+  const [terminal, setTerminal] = useState(savedTerminal);
+  const saveTerminal = () => {
+    setNotice(null);
+    try {
+      saveProjectTerminalPreference(terminal);
+      setSavedTerminal(terminal);
+      showSaveSuccessToast("项目终端设置已保存。");
+    } catch {
+      setNotice({ kind: "error", message: "无法保存项目终端设置。" });
+    }
+  };
+
   return (
     <section className="ai-settings ai-general-settings" aria-labelledby="ai-general-heading">
       <header className="settings-section-heading">
@@ -92,6 +117,39 @@ export function AiGeneralSettingsPage() {
           <span>{notice.message}</span>
         </div>
       )}
+
+      <Card
+        className="ai-general-settings__card"
+        bodyStyle={{ padding: "var(--space-4)" }}
+        header={(
+          <div className="ai-general-settings__card-heading">
+            <span className="ai-general-settings__card-icon" aria-hidden="true"><Terminal size={18} /></span>
+            <div>
+              <h3>项目终端</h3>
+              <p>新打开的侧边栏终端使用此设置。</p>
+            </div>
+          </div>
+        )}
+      >
+        <div className="ai-general-settings__row">
+          <div className="ai-general-settings__field">
+            <label htmlFor="ai-project-terminal-shell">默认终端</label>
+            <Select value={terminal} onValueChange={(value) => {
+              if (isProjectTerminalPreference(value)) setTerminal(value);
+            }}>
+              <SelectTrigger id="ai-project-terminal-shell" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {projectTerminalOptions.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <Button className="settings-action settings-action--primary" disabled={terminal === savedTerminal} onClick={saveTerminal}>
+            <Save aria-hidden="true" size={15} />保存
+          </Button>
+        </div>
+      </Card>
 
       {settingsQuery.isLoading ? (
         <div className="settings-state">

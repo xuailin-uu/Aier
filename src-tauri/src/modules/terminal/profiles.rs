@@ -6,7 +6,9 @@ use portable_pty::CommandBuilder;
 
 use crate::contracts::{ShellCapabilities, ShellKind, ShellProfile};
 use crate::error::{AppErrorDto, AppResult};
-use crate::modules::windows_path::{is_unc_path, normalize_wsl_unc_path};
+use crate::modules::windows_path::{
+    is_unc_path, normalize_wsl_unc_path, wsl_distribution_for_path,
+};
 
 pub struct ResolvedShell {
     pub command: CommandBuilder,
@@ -83,7 +85,14 @@ pub fn resolve_shell(kind: ShellKind, requested_cwd: Option<&str>) -> AppResult<
 
     match kind {
         ShellKind::PowerShell7 | ShellKind::WindowsPowerShell => {
-            let script = powershell_integration_script(&nonce);
+            let mut script = powershell_integration_script(&nonce);
+            if let Some(cwd) = initial_cwd
+                .as_deref()
+                .filter(|path| normalize_wsl_unc_path(path).is_some())
+            {
+                command.env("TOOLS_DESKTOP_WSL_CWD", cwd);
+                script.insert_str(0, "try { Set-Location -LiteralPath $env:TOOLS_DESKTOP_WSL_CWD -ErrorAction Stop } finally { Remove-Item Env:TOOLS_DESKTOP_WSL_CWD }\n");
+            }
             let encoded = base64::engine::general_purpose::STANDARD.encode(script.as_bytes());
             command.env("TOOLS_DESKTOP_INTEGRATION", encoded);
             command.args([
@@ -92,7 +101,10 @@ pub fn resolve_shell(kind: ShellKind, requested_cwd: Option<&str>) -> AppResult<
                 "-Command",
                 "try { $__td=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:TOOLS_DESKTOP_INTEGRATION)); Invoke-Expression $__td } finally { Remove-Item Env:TOOLS_DESKTOP_INTEGRATION -ErrorAction SilentlyContinue; Remove-Variable __td -ErrorAction SilentlyContinue }",
             ]);
-            if let Some(cwd) = &initial_cwd {
+            if let Some(cwd) = initial_cwd
+                .as_deref()
+                .filter(|path| normalize_wsl_unc_path(path).is_none())
+            {
                 command.cwd(cwd);
             }
         }
@@ -102,7 +114,24 @@ pub fn resolve_shell(kind: ShellKind, requested_cwd: Option<&str>) -> AppResult<
             command.env("PROMPT", prompt);
             command.args(["/D"]);
             if let Some(cwd) = &initial_cwd {
-                command.cwd(cwd);
+                if normalize_wsl_unc_path(cwd).is_some() {
+                    // CMD uses a temporary drive for UNC paths. Delayed expansion
+                    // passes spaces and shell metacharacters as literal path data.
+                    command.env("TOOLS_DESKTOP_WSL_CWD", cwd);
+                    command.args([
+                        "/E:ON",
+                        "/V:ON",
+                        "/K",
+                        "pushd",
+                        "!TOOLS_DESKTOP_WSL_CWD!",
+                        "||",
+                        "exit",
+                        "/b",
+                        "1",
+                    ]);
+                } else {
+                    command.cwd(cwd);
+                }
             }
         }
         ShellKind::Bash => {
@@ -112,6 +141,12 @@ pub fn resolve_shell(kind: ShellKind, requested_cwd: Option<&str>) -> AppResult<
             }
         }
         ShellKind::WslDefault => {
+            if let Some(distribution) = requested_cwd
+                .map(Path::new)
+                .and_then(wsl_distribution_for_path)
+            {
+                command.args(["--distribution", &distribution]);
+            }
             let requested = requested_cwd
                 .map(path_for_wsl_argument)
                 .transpose()?
@@ -352,9 +387,28 @@ PS1="${{PS1-}}"'\[\033]633;B;{nonce}\007\]'
 mod tests {
     use super::{
         capabilities, path_for_wsl_argument, powershell_integration_script,
-        wsl_bash_integration_script,
+        wsl_bash_integration_script, wsl_distribution_for_path,
     };
     use crate::contracts::ShellKind;
+
+    #[test]
+    fn uses_the_distribution_from_the_project_unc_path() {
+        assert_eq!(
+            wsl_distribution_for_path(std::path::Path::new(
+                r"\\wsl.localhost\Ubuntu-24.04\home\user"
+            ))
+            .as_deref(),
+            Some("Ubuntu-24.04"),
+        );
+        assert_eq!(
+            wsl_distribution_for_path(std::path::Path::new(r"\\?\UNC\wsl$\Debian\root")).as_deref(),
+            Some("Debian"),
+        );
+        assert_eq!(
+            wsl_distribution_for_path(std::path::Path::new(r"C:\Users\user")),
+            None
+        );
+    }
 
     #[test]
     fn converts_valid_windows_locations_for_wsl() {

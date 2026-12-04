@@ -1,6 +1,6 @@
 import { replyLinkUrl } from "./message-context-actions";
 
-export type CompanionTabKind = "browser" | "chat";
+export type CompanionTabKind = "browser" | "chat" | "projectFiles" | "projectTerminal";
 
 export type BrowserTabState = {
   input: string;
@@ -27,7 +27,13 @@ export type ChatCompanionTab = {
   draftRequest?: ChatDraftRequest;
 };
 
-export type CompanionTab = BrowserCompanionTab | ChatCompanionTab;
+type ProjectCompanionTab = {
+  id: string;
+  kind: "projectFiles" | "projectTerminal";
+  title: string;
+};
+
+export type CompanionTab = BrowserCompanionTab | ChatCompanionTab | ProjectCompanionTab;
 
 export const maxCompanionTabs = 8;
 export const browserHistoryLimit = 50;
@@ -35,6 +41,9 @@ export const browserHistoryLimit = 50;
 export function createCompanionTab(kind: CompanionTabKind, id: string): CompanionTab {
   if (kind === "chat") {
     return { id, kind, title: "侧边聊天" };
+  }
+  if (kind === "projectFiles" || kind === "projectTerminal") {
+    return { id, kind, title: kind === "projectFiles" ? "项目目录" : "终端" };
   }
   return {
     id,

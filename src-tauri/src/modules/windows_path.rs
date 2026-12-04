@@ -36,6 +36,11 @@ pub(crate) fn normalize_wsl_unc_path(path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(normalized))
 }
 
+pub(crate) fn wsl_distribution_for_path(path: &Path) -> Option<String> {
+    let unc = normalize_wsl_unc_path(path)?;
+    unc.to_str()?.split('\\').nth(3).map(str::to_owned)
+}
+
 pub(crate) fn is_unc_path(path: &Path) -> bool {
     path.to_string_lossy().replace('/', r"\").starts_with(r"\\")
 }

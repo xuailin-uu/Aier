@@ -1,18 +1,22 @@
 import {
   ChevronLeft,
   ArrowRight,
+  FolderTree,
   Globe2,
   Maximize2,
   MessageSquareText,
   Minimize2,
   Plus,
   RotateCw,
+  Terminal,
   X,
 } from "lucide-react";
 import * as Tabs from "radix-ui/tabs";
 import {
   type FormEvent,
   type ReactNode,
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -32,10 +36,11 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "../../components/ui";
-import type { AiModel } from "../../lib/ipc/bindings";
+import type { AiChatGroup, AiModel } from "../../lib/ipc/bindings";
 import type { ReplyContextActions } from "./ReplyContextMenu";
 import { AiTransientSideChat } from "./AiTransientSideChat";
 import { useSideBrowser } from "./use-side-browser";
+import "./project-companion.css";
 import {
   commitBrowserAddress,
   createCompanionTab,
@@ -48,6 +53,10 @@ import {
   type CompanionTabKind,
 } from "./companion-panel-model";
 
+const ProjectFilesTab = lazy(() => import("./ProjectFilesTab").then((module) => ({ default: module.ProjectFilesTab })));
+const ProjectTerminalTab = lazy(() => import("./ProjectTerminalTab").then((module) => ({ default: module.ProjectTerminalTab })));
+const tabIcons = { browser: Globe2, chat: MessageSquareText, projectFiles: FolderTree, projectTerminal: Terminal };
+
 export function useAiChatCompanionTabs() {
   const [tabs, setTabs] = useState<CompanionTab[]>([]);
   const [activeTabId, setActiveTabId] = useState("");
@@ -55,8 +64,8 @@ export function useAiChatCompanionTabs() {
   const openTab = useCallback((kind: CompanionTabKind, reuseExisting = false, content?: string): boolean => {
     const prepare = (tab: CompanionTab): CompanionTab => content === undefined ? tab
       : tab.kind === "browser" ? commitBrowserAddress(tab, content)
-        : { ...tab, draftRequest: { id: crypto.randomUUID(), text: content } };
-    if (reuseExisting) {
+        : tab.kind === "chat" ? { ...tab, draftRequest: { id: crypto.randomUUID(), text: content } } : tab;
+    if (reuseExisting || kind === "projectFiles" || kind === "projectTerminal") {
       const existing = tabs.find((tab) => tab.id === activeTabId && tab.kind === kind)
         ?? tabs.find((tab) => tab.kind === kind);
       if (existing) {
@@ -107,6 +116,8 @@ type AiChatCompanionPanelProps = ReplyContextActions & {
   visible: boolean;
   expanded: boolean;
   onToggleExpanded: () => void;
+  onExpandForFile: () => void;
+  project: AiChatGroup | undefined;
   sidebarToggle: ReactNode;
   models: AiModel[];
   tabs: CompanionTab[];
@@ -121,6 +132,8 @@ export function AiChatCompanionPanel({
   visible,
   expanded,
   onToggleExpanded,
+  onExpandForFile,
+  project,
   sidebarToggle,
   models,
   tabs,
@@ -164,18 +177,15 @@ export function AiChatCompanionPanel({
           aria-label="辅助内容标签页"
           ref={tabListRef}
         >
-          {tabs.map((tab) => (
-            <div
+          {tabs.map((tab) => {
+            const Icon = tabIcons[tab.kind];
+            return <div
               className="ai-chat-companion__tab"
               data-active={tab.id === activeTabId ? "true" : "false"}
               key={tab.id}
             >
               <Tabs.Trigger className="ai-chat-companion__tab-select" value={tab.id}>
-                {tab.kind === "browser" ? (
-                  <Globe2 size={14} aria-hidden="true" />
-                ) : (
-                  <MessageSquareText size={14} aria-hidden="true" />
-                )}
+                <Icon size={14} aria-hidden="true" />
                 <span title={tab.title}>{tab.title}</span>
               </Tabs.Trigger>
               <button
@@ -187,8 +197,8 @@ export function AiChatCompanionPanel({
               >
                 <X size={13} aria-hidden="true" />
               </button>
-            </div>
-          ))}
+            </div>;
+          })}
         </Tabs.List>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -205,6 +215,14 @@ export function AiChatCompanionPanel({
             <DropdownMenuItem onSelect={() => onAddTab("browser")}>
               <Globe2 size={14} aria-hidden="true" />
               浏览器
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onAddTab("projectFiles")}>
+              <FolderTree size={14} aria-hidden="true" />
+              项目目录
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onAddTab("projectTerminal")}>
+              <Terminal size={14} aria-hidden="true" />
+              终端
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => onAddTab("chat")}>
               <MessageSquareText size={14} aria-hidden="true" />
@@ -237,13 +255,28 @@ export function AiChatCompanionPanel({
           >
             {tab.kind === "browser" ? (
               <BrowserTab active={visible && tab.id === activeTabId} tab={tab} onChange={onUpdateTab} />
-            ) : (
+            ) : tab.kind === "chat" ? (
               <AiTransientSideChat models={models} sessionId={tab.id}
                 active={visible && tab.id === activeTabId}
                 draftRequest={tab.draftRequest}
                 onAppendToComposer={onAppendToComposer}
                 onOpenSideBrowser={onOpenSideBrowser}
                 onAskSideChat={onAskSideChat} />
+            ) : project?.projectDirectory ? (
+              <Suspense fallback={<p className="ai-project-panel__message" role="status">正在加载{tab.title}…</p>}>
+                {tab.kind === "projectFiles" ? (
+                  <ProjectFilesTab key={JSON.stringify([project.id, project.projectDirectory])}
+                    projectId={project.id} directory={project.projectDirectory}
+                    active={visible && tab.id === activeTabId} onExpandPanel={onExpandForFile} />
+                ) : (
+                  <ProjectTerminalTab key={JSON.stringify([project.id, project.projectDirectory])}
+                    paneId={tab.id} path={project.projectDirectory} visible={visible && tab.id === activeTabId} />
+                )}
+              </Suspense>
+            ) : (
+              <p className="ai-project-panel__message" role="status">
+                {project ? "请在项目菜单中选择「设置项目目录」。" : "请先在会话列表中选择项目。"}
+              </p>
             )}
           </Tabs.Content>
         ))}

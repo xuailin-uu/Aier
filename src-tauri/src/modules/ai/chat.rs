@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::projects::{self, NewProject, ProjectRun};
+pub use super::projects::{AiProjectFileContent, AiProjectFileEntry, AiProjectPathRequest};
 use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::infrastructure::ai_agent_repository::{AgentJournal, RunOptions};
@@ -818,6 +819,7 @@ struct AiChatInner {
     project_directory_grant: Mutex<Option<ProjectDirectoryGrant>>,
     project_creation: tokio::sync::Mutex<()>,
     project_picker: Arc<Semaphore>,
+    project_browser_slots: Arc<Semaphore>,
     mcp_plugins: Option<McpPluginService>,
     shutting_down: AtomicBool,
     pool: Option<SqlitePool>,
@@ -979,6 +981,9 @@ impl AiChatService {
                 project_creation: Default::default(),
                 project_directory_grant: Default::default(),
                 project_picker: Arc::new(Semaphore::new(1)),
+                // The sidebar can request the root, 12 expanded folders and one preview.
+                // Keep a small fixed queue while sharing the global blocking budget.
+                project_browser_slots: Arc::new(Semaphore::new(16)),
                 mcp_plugins,
                 shutting_down: AtomicBool::new(false),
                 pool: persistence.pool_handle(),
@@ -1182,6 +1187,53 @@ impl AiChatService {
         rows.iter().map(group_from_row).collect()
     }
 
+    async fn project_browser_binding(
+        &self,
+        request: &AiProjectPathRequest,
+    ) -> AppResult<BoundDirectory> {
+        projects::browser::validate_path(&request.relative_path)?;
+        AiScopeRepository(self.pool()?)
+            .directory(&request.project_id)
+            .await?
+            .ok_or_else(|| AppErrorDto::new("ai.project_directory_unbound", "请先为项目选择目录"))
+    }
+
+    async fn browse_project<T: Send + 'static>(
+        &self,
+        request: AiProjectPathRequest,
+        read: impl FnOnce(&BoundDirectory, &[String]) -> AppResult<T> + Send + 'static,
+    ) -> AppResult<T> {
+        let permit = self
+            .inner
+            .project_browser_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                AppErrorDto::new("ai.project_browser_busy", "正在读取多个项目项，请稍后重试")
+                    .retryable()
+            })?;
+        let binding = self.project_browser_binding(&request).await?;
+        projects::blocking(self.inner.blocking_slots.clone(), move || {
+            let _permit = permit;
+            read(&binding, &request.relative_path)
+        })
+        .await
+    }
+
+    pub async fn list_project_files(
+        &self,
+        request: AiProjectPathRequest,
+    ) -> AppResult<Vec<AiProjectFileEntry>> {
+        self.browse_project(request, projects::browser::list).await
+    }
+
+    pub async fn read_project_file(
+        &self,
+        request: AiProjectPathRequest,
+    ) -> AppResult<AiProjectFileContent> {
+        self.browse_project(request, projects::browser::read).await
+    }
+
     pub async fn prepare_project(
         &self,
         request: PrepareAiProjectRequest,
@@ -1200,18 +1252,20 @@ impl AiChatService {
         }
         let repository = AiScopeRepository(self.pool()?);
         let prepared = if let Some(directory) = repository.directory(&request.project_id).await? {
-            Some(
-                projects::blocking(self.inner.blocking_slots.clone(), move || {
-                    let path = PathBuf::from(directory.path);
-                    let assembly = if let Some(identity) = directory.identity {
-                        ProjectRun::prepare_selected(&path, &identity)?
-                    } else {
-                        ProjectRun::prepare(&path, &directory.group_id)?
-                    };
-                    Ok((path, assembly))
-                })
-                .await?,
-            )
+            projects::blocking(self.inner.blocking_slots.clone(), move || {
+                let path = PathBuf::from(&directory.path);
+                if projects::browse_only(&path) {
+                    projects::browser::verify_root(&directory)?;
+                    return Ok(None);
+                }
+                let assembly = if let Some(identity) = directory.identity {
+                    ProjectRun::prepare_selected(&path, &identity)?
+                } else {
+                    ProjectRun::prepare(&path, &directory.group_id)?
+                };
+                Ok(Some((path, assembly)))
+            })
+            .await?
         } else {
             None
         };
@@ -1298,7 +1352,7 @@ impl AiChatService {
     async fn bind_scope(&self, path: PathBuf) -> AppResult<AiChatGroup> {
         let _creation = self.inner.project_creation.lock().await;
         let selected = projects::blocking(self.inner.blocking_slots.clone(), move || {
-            projects::Selection::open(&path)
+            projects::Selection::open_project(&path)
         })
         .await?;
         let id = AiScopeRepository(self.pool()?)
@@ -1328,7 +1382,7 @@ impl AiChatService {
 
     async fn select_existing_project_directory(&self, path: PathBuf) -> AppResult<String> {
         let selected = projects::blocking(self.inner.blocking_slots.clone(), move || {
-            projects::Selection::open(&path)
+            projects::Selection::open_project(&path)
         })
         .await?;
         let display = dunce::simplified(Path::new(&selected.path))
@@ -1443,7 +1497,7 @@ impl AiChatService {
             }) => {
                 let path = path.clone();
                 let directory = projects::blocking(self.inner.blocking_slots.clone(), move || {
-                    projects::Selection::open(&path)
+                    projects::Selection::open_project(&path)
                 })
                 .await?;
                 if &directory.identity != identity {

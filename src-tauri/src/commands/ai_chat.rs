@@ -442,3 +442,36 @@ pub async fn open_ai_message_link<R: tauri::Runtime>(
     crate::modules::ai::message_links::authorize_window(window.label())?;
     crate::modules::ai::message_links::open_link(url, state.blocking_slots.clone()).await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_ai_project_files<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    request: AiProjectPathRequest,
+) -> AppResult<Vec<AiProjectFileEntry>> {
+    ensure_project_browser_window(window.label())?;
+    state.ai_chat.list_project_files(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_ai_project_file<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    request: AiProjectPathRequest,
+) -> AppResult<AiProjectFileContent> {
+    ensure_project_browser_window(window.label())?;
+    state.ai_chat.read_project_file(request).await
+}
+
+fn ensure_project_browser_window(label: &str) -> AppResult<()> {
+    if label == "main" {
+        Ok(())
+    } else {
+        Err(crate::error::AppErrorDto::new(
+            "ai.project_forbidden",
+            "当前窗口无权浏览项目目录",
+        ))
+    }
+}

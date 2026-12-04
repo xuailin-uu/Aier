@@ -105,6 +105,8 @@
   --ai-chat-todo-completed: var(--success);
   --ai-chat-todo-current: color-mix(in oklab, var(--warning) 82%, var(--foreground));
   --ai-chat-companion-action-gap: var(--space-1);
+  --ai-chat-project-tree-width: 16rem;
+  --ai-chat-project-tree-row-height: 28px;
   --cloud-search-font-size: var(--feature-sidebar-search-font-size);
   --cloud-search-icon-size: var(--feature-sidebar-search-icon-size);
   --cloud-list-row-height: 36px;

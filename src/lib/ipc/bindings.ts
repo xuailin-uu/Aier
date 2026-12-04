@@ -172,6 +172,8 @@ export const commands = {
 	reorderAiModels: (request: ReorderAiModelsRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reorder_ai_models", { request })),
 	listAiChatGroups: () => typedError<AiChatGroup[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_groups")),
 	prepareAiChatProject: (request: PrepareAiProjectRequest) => typedError<AiProjectEntry_Serialize, AppErrorDto>(__TAURI_INVOKE("prepare_ai_chat_project", { request })),
+	listAiProjectFiles: (request: AiProjectPathRequest) => typedError<AiProjectFileEntry[], AppErrorDto>(__TAURI_INVOKE("list_ai_project_files", { request })),
+	readAiProjectFile: (request: AiProjectPathRequest) => typedError<AiProjectFileContent, AppErrorDto>(__TAURI_INVOKE("read_ai_project_file", { request })),
 	releaseAiChatProject: (viewId: string) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("release_ai_chat_project", { viewId })),
 	pickAiAgentScope: () => typedError<{
 	projectDirectory: string | null,
@@ -949,6 +951,20 @@ export type AiProjectEntry_Deserialize = {
 
 export type AiProjectEntry_Serialize = {
 	resume: AiChatConversation_Serialize | null,
+};
+
+export type AiProjectFileContent = { kind: "text"; content: string } | { kind: "markdown"; content: string } | { kind: "spreadsheet"; content: string };
+
+export type AiProjectFileEntry = {
+	name: string,
+	kind: AiProjectFileKind,
+};
+
+export type AiProjectFileKind = "directory" | "file" | "unavailable";
+
+export type AiProjectPathRequest = {
+	projectId: string,
+	relativePath: string[],
 };
 
 export type AiProvider = {

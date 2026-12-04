@@ -3242,6 +3242,8 @@ export function AiChatPage() {
                   {...replyContextActions}
                   visible={companionOpen && pathname === "/ai/chat"}
                   expanded={companionExpanded}
+                  project={activeProject ? selectedGroup : undefined}
+                  onExpandForFile={() => setCompanionView("expanded")}
                   onToggleExpanded={() => setCompanionView(companionExpanded ? "split" : "expanded")}
                   sidebarToggle={companionOpen && sidebarToggle}
                   activeTabId={activeCompanionTabId}

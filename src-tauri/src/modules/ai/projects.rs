@@ -12,6 +12,13 @@ use tokio::sync::Semaphore;
 
 use crate::error::{AppErrorDto, AppResult};
 
+pub(in crate::modules::ai) mod browser;
+pub use browser::{AiProjectFileContent, AiProjectFileEntry, AiProjectPathRequest};
+
+pub(super) fn browse_only(path: &Path) -> bool {
+    path.parent().is_none() || crate::modules::windows_path::normalize_wsl_unc_path(path).is_some()
+}
+
 const MARKER: &str = ".toolbox-project";
 
 fn invalid_directory() -> AppErrorDto {
@@ -169,28 +176,31 @@ pub(super) fn lock_memory_directory(path: &Path) -> AppResult<MemoryDirectory> {
     })
 }
 
-pub(super) fn validate_leaf(name: &str) -> AppResult<()> {
+fn reserved_windows_name(name: &str) -> bool {
     let stem = name
         .split('.')
         .next()
         .unwrap_or("")
         .trim_end()
         .to_ascii_uppercase();
-    let reserved = matches!(
+    matches!(
         stem.as_str(),
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
     ) || ["COM", "LPT"].iter().any(|prefix| {
         stem.strip_prefix(prefix).is_some_and(|n| {
             n.len() == 1 && n.as_bytes()[0].is_ascii_digit() || matches!(n, "¹" | "²" | "³")
         })
-    });
+    })
+}
+
+pub(super) fn validate_leaf(name: &str) -> AppResult<()> {
     if name.is_empty()
         || name.encode_utf16().count() > 160
         || name.ends_with(['.', ' '])
         || name == "."
         || name == ".."
         || name.eq_ignore_ascii_case(MARKER)
-        || reserved
+        || reserved_windows_name(name)
         || name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
         || name.chars().any(char::is_control)
     {
@@ -216,6 +226,22 @@ struct Directory {
 impl Directory {
     fn open(path: &Path) -> AppResult<Self> {
         Self::open_existing(path)?.ok_or_else(invalid_directory)
+    }
+
+    fn open_for_browsing(path: &Path) -> AppResult<Self> {
+        #[cfg(windows)]
+        if browse_only(path) {
+            let (path, handles) =
+                crate::infrastructure::platform::windows::ai_project_files::lock_browse_directory(
+                    path,
+                )
+                .map_err(|_| invalid_directory())?;
+            return Ok(Self {
+                path,
+                _ancestors: handles,
+            });
+        }
+        Self::open(path)
     }
 
     fn open_existing(path: &Path) -> AppResult<Option<Self>> {
@@ -383,9 +409,15 @@ impl Directory {
     fn identity(&self) -> AppResult<String> {
         #[cfg(windows)]
         {
+            use crate::infrastructure::platform::windows::ai_project_files;
             let file = self._ancestors.last().ok_or_else(invalid_directory)?;
-            crate::infrastructure::platform::windows::ai_project_files::directory_identity(file)
-                .map_err(|_| invalid_directory())
+            if let Some(distribution) =
+                crate::modules::windows_path::wsl_distribution_for_path(&self.path)
+            {
+                return ai_project_files::wsl_directory_identity(file, &distribution)
+                    .map_err(|_| invalid_directory());
+            }
+            ai_project_files::directory_identity(file).map_err(|_| invalid_directory())
         }
         #[cfg(target_os = "linux")]
         {
@@ -467,19 +499,38 @@ pub(super) struct Selection {
 }
 impl Selection {
     pub fn open(path: &Path) -> AppResult<Self> {
-        let directory = Directory::open(path)?;
+        Self::from_directory(Directory::open(path)?)
+    }
+
+    pub fn open_project(path: &Path) -> AppResult<Self> {
+        Self::from_directory(Directory::open_for_browsing(path)?)
+    }
+
+    fn from_directory(directory: Directory) -> AppResult<Self> {
         let identity = directory.identity()?;
-        let marker = directory.read_input(MARKER, 64)?;
+        let marker = if browse_only(&directory.path) {
+            None
+        } else {
+            directory.read_input(MARKER, 64)?
+        };
         let path = directory
             .path
             .to_str()
             .ok_or_else(invalid_directory)?
             .to_owned();
+        let root_name = directory.path.to_string_lossy();
         let name = directory
             .path
             .file_name()
             .and_then(|n| n.to_str())
-            .ok_or_else(invalid_directory)?
+            .or_else(|| {
+                root_name
+                    .trim_end_matches(std::path::is_separator)
+                    .rsplit(std::path::is_separator)
+                    .next()
+            })
+            .filter(|name| !name.is_empty())
+            .unwrap_or("根目录")
             .chars()
             .take(64)
             .collect();

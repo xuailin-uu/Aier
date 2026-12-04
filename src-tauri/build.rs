@@ -125,6 +125,8 @@ fn main() {
         "reorder_ai_models",
         "list_ai_chat_groups",
         "prepare_ai_chat_project",
+        "list_ai_project_files",
+        "read_ai_project_file",
         "release_ai_chat_project",
         "pick_ai_agent_scope",
         "set_ai_chat_work_directory",

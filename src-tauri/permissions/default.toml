@@ -181,6 +181,8 @@ permissions = [
   "allow-reorder-ai-models",
   "allow-list-ai-chat-groups",
   "allow-prepare-ai-chat-project",
+  "allow-list-ai-project-files",
+  "allow-read-ai-project-file",
   "allow-release-ai-chat-project",
   "allow-pick-ai-agent-scope",
   "allow-set-ai-chat-work-directory",
