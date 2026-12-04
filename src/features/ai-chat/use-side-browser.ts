@@ -26,7 +26,24 @@ function update(tabId: string, next: Update) {
   })();
 }
 
-function visibleBounds(host: HTMLElement) {
+type ClientBounds = Pick<DOMRectReadOnly, "left" | "top" | "right" | "bottom">;
+
+export function sideBrowserRectsOverlap(browser: ClientBounds, menu: ClientBounds) {
+  return Math.max(browser.left, menu.left) < Math.min(browser.right, menu.right)
+    && Math.max(browser.top, menu.top) < Math.min(browser.bottom, menu.bottom);
+}
+
+function blockedByOverlay(bounds: ClientBounds) {
+  if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) {
+    return true;
+  }
+  return Array.from(document.querySelectorAll("[data-radix-popper-content-wrapper]")).some((wrapper) => {
+    const replyMenu = wrapper.querySelector("[data-ai-reply-context-menu]");
+    return !replyMenu || sideBrowserRectsOverlap(bounds, replyMenu.getBoundingClientRect());
+  });
+}
+
+function visibleBounds(host: HTMLElement): ClientBounds {
   const rect = host.getBoundingClientRect();
   let left = Math.max(0, rect.left), top = Math.max(0, rect.top);
   let right = Math.min(window.innerWidth, rect.right), bottom = Math.min(window.innerHeight, rect.bottom);
@@ -42,6 +59,10 @@ function visibleBounds(host: HTMLElement) {
       bottom = Math.min(bottom, boundary.top + node.clientTop + node.clientHeight);
     }
   }
+  return { left, top, right, bottom };
+}
+
+function nativeBounds({ left, top, right, bottom }: ClientBounds) {
   const scale = window.devicePixelRatio;
   const x = Math.ceil(left * scale), y = Math.ceil(top * scale);
   const width = Math.floor(right * scale) - x, height = Math.floor(bottom * scale) - y;
@@ -72,9 +93,9 @@ export function useSideBrowser(tabId: string, active: boolean, url: string, revi
       if (disposed) return;
       cancelAnimationFrame(frame);
       frame = 0;
-      // A child HWND paints above HTML portals, including modal backdrops.
-      const overlay = document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [data-radix-popper-content-wrapper]');
-      const bounds = !document.hidden && !overlay && visibleBounds(element);
+      // A child HWND paints above HTML portals. Reply menus normally stay in the other pane.
+      const rect = visibleBounds(element);
+      const bounds = !document.hidden && !blockedByOverlay(rect) && nativeBounds(rect);
       const action: SideBrowserAction = bounds ? { kind: "show", url, revision, ...bounds } : { kind: "hide" };
       const key = JSON.stringify(action);
       if (previous === key) return;

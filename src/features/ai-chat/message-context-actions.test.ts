@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { appendReplySelection, maxReplySelectionBytes, replyLinkUrl, selectedReplyText } from "./message-context-actions";
 
+import { sideBrowserRectsOverlap } from "./use-side-browser";
+
+describe("侧边浏览器与回复菜单", () => {
+  it("在同栏菜单未覆盖浏览器时保持原生视口可见", () => {
+    const browser = { left: 600, right: 1100, top: 120, bottom: 800 };
+    expect(sideBrowserRectsOverlap(browser, { left: 400, right: 598, top: 200, bottom: 300 })).toBe(false);
+    expect(sideBrowserRectsOverlap(browser, { left: 400, right: 600, top: 200, bottom: 300 })).toBe(false);
+    expect(sideBrowserRectsOverlap(browser, { left: 400, right: 610, top: 200, bottom: 300 })).toBe(true);
+    expect(sideBrowserRectsOverlap(browser, { left: 500, right: 700, top: 20, bottom: 100 })).toBe(false);
+  });
+});
+
 describe("回复链接与选区操作", () => {
   it("保留 HTTP/HTTPS 链接的路径、查询和片段", () => {
     expect(replyLinkUrl("https://example.com/docs?q=hello#part")).toBe("https://example.com/docs?q=hello#part");

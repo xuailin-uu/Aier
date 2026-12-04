@@ -6,7 +6,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { commands } from "../../lib/ipc/bindings";
 import { maxReplySelectionBytes, replyLinkUrl, selectedReplyText } from "./message-context-actions";
 
-type Target = { kind: "link"; url: string } | { kind: "selection"; text: string } | null;
+type Target = ({ kind: "link"; url: string } | { kind: "selection"; text: string }) & { boundary: Element | null };
 
 export type ReplyContextActions = {
   onAppendToComposer: (text: string) => void;
@@ -17,7 +17,7 @@ export type ReplyContextActions = {
 export function ReplyContextMenu({
   children, enabled = true, onAppendToComposer, onOpenSideBrowser, onAskSideChat,
 }: ReplyContextActions & { children: ReactElement; enabled?: boolean }) {
-  const [target, setTarget] = useState<Target>(null);
+  const [target, setTarget] = useState<Target | null>(null);
   const actionSelected = useRef(false);
   const run = (action: () => void | Promise<void>) => {
     actionSelected.current = true;
@@ -33,6 +33,7 @@ export function ReplyContextMenu({
       <ContextMenuTrigger asChild disabled={!enabled} onContextMenu={(event) => {
         if (!enabled) return;
         const root = event.currentTarget;
+        const boundary = root.closest("[data-reply-menu-boundary]");
         const text = selectedReplyText(root, window.getSelection(), event.clientX, event.clientY);
         if (text) {
           if (new TextEncoder().encode(text).length > maxReplySelectionBytes) {
@@ -41,12 +42,12 @@ export function ReplyContextMenu({
             toast.warning("选中文字超过 64 KiB，请缩小选区。");
             return;
           }
-          setTarget({ kind: "selection", text });
+          setTarget({ kind: "selection", text, boundary });
           return;
         }
         const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
         const url = link && root.contains(link) ? replyLinkUrl(link.getAttribute("href") ?? "") : null;
-        if (url) setTarget({ kind: "link", url });
+        if (url) setTarget({ kind: "link", url, boundary });
         else {
           setTarget(null);
           event.preventDefault();
@@ -55,9 +56,14 @@ export function ReplyContextMenu({
         {children}
       </ContextMenuTrigger>
       {target && (
-        <ContextMenuContent onCloseAutoFocus={(event) => {
-          if (actionSelected.current) event.preventDefault();
-        }}>
+        <ContextMenuContent
+          data-ai-reply-context-menu=""
+          collisionBoundary={target.boundary ?? []}
+          collisionPadding={8}
+          onCloseAutoFocus={(event) => {
+            if (actionSelected.current) event.preventDefault();
+          }}
+        >
           {target.kind === "link" ? (
             <>
               <ContextMenuItem onSelect={() => run(async () => {

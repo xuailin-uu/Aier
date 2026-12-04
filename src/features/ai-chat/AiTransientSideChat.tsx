@@ -538,7 +538,7 @@ export function AiTransientSideChat({
   };
 
   return (
-    <section className="ai-chat-side-chat" aria-label="临时侧边聊天">
+    <section className="ai-chat-side-chat" aria-label="临时侧边聊天" data-reply-menu-boundary>
       <div className="ai-chat-side-chat__messages" ref={viewportRef} aria-live="polite">
         {messages.length === 0 ? (
           <div className="ai-chat-side-chat__empty">

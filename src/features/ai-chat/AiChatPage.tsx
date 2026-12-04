@@ -2990,7 +2990,7 @@ export function AiChatPage() {
           resizeTargetMinimumSize={chatResizeTarget}
         >
           <ResizablePanel defaultSize="62%" minSize={companionSplit ? chatPaneMinSize : 0} hidden={companionExpanded} disabled={!companionSplit}>
-            <section className="ai-chat-primary-pane" aria-label="文本对话">
+            <section className="ai-chat-primary-pane" aria-label="文本对话" data-reply-menu-boundary>
               <header className="ai-chat-main__header">
                 <div>
                   <h1>{selected?.title ?? "选择或新建会话"}</h1>
