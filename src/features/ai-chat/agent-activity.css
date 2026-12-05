@@ -140,15 +140,57 @@
   }
 }
 
-/* The sheet contains four rows of 100 square frames, in reading order. */
+/* Each half of the four-row sheet has two moving stretches separated by
+ * nearly identical frames. The shared cycle token controls their playback speed.
+ * Keep easing beside its position in each keyframe so Chromium steps the mask. */
 @keyframes ai-chat-image-generation-frames {
-  0%, 25%, 50%, 75% { animation-timing-function: steps(100, jump-none); }
-  0% { mask-position: 0 0; }
-  24.999% { mask-position: 100% 0; }
-  25% { mask-position: 0 33.333333%; }
-  49.999% { mask-position: 100% 33.333333%; }
-  50% { mask-position: 0 66.666667%; }
-  74.999% { mask-position: 100% 66.666667%; }
-  75% { mask-position: 0 100%; }
-  100% { mask-position: 100% 100%; }
+  0%, 100% {
+    mask-position: 0 0;
+    animation-timing-function: step-end;
+  }
+
+  2.5% {
+    mask-position: calc(-50 * var(--ai-chat-activity-icon-size)) 0;
+    animation-timing-function: steps(45, jump-none);
+  }
+
+  21.25% {
+    mask-position: calc(-94 * var(--ai-chat-activity-icon-size)) 0;
+    animation-timing-function: step-end;
+  }
+
+  26.25% {
+    mask-position: calc(-7 * var(--ai-chat-activity-icon-size)) calc(-1 * var(--ai-chat-activity-icon-size));
+    animation-timing-function: steps(44, jump-none);
+  }
+
+  44.583333% {
+    mask-position: calc(-50 * var(--ai-chat-activity-icon-size)) calc(-1 * var(--ai-chat-activity-icon-size));
+    animation-timing-function: step-end;
+  }
+
+  50% {
+    mask-position: 0 calc(-2 * var(--ai-chat-activity-icon-size));
+    animation-timing-function: step-end;
+  }
+
+  52.5% {
+    mask-position: calc(-50 * var(--ai-chat-activity-icon-size)) calc(-2 * var(--ai-chat-activity-icon-size));
+    animation-timing-function: steps(45, jump-none);
+  }
+
+  71.25% {
+    mask-position: calc(-94 * var(--ai-chat-activity-icon-size)) calc(-2 * var(--ai-chat-activity-icon-size));
+    animation-timing-function: step-end;
+  }
+
+  76.25% {
+    mask-position: calc(-7 * var(--ai-chat-activity-icon-size)) calc(-3 * var(--ai-chat-activity-icon-size));
+    animation-timing-function: steps(44, jump-none);
+  }
+
+  94.583333% {
+    mask-position: calc(-50 * var(--ai-chat-activity-icon-size)) calc(-3 * var(--ai-chat-activity-icon-size));
+    animation-timing-function: step-end;
+  }
 }

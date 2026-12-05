@@ -29,6 +29,16 @@ describe("生成图片画廊", () => {
     expect(gallerySource).not.toContain("ai-chat-generated-gallery__selected");
   });
 
+  it("生图动画在同一关键帧声明位置和步进，静止片段不扫过中间帧", () => {
+    const css = readFileSync(new URL("./agent-activity.css", import.meta.url), "utf8");
+    const [, keyframes = ""] = css.split("@keyframes ai-chat-image-generation-frames");
+    const stops = [...keyframes.matchAll(/(?:^|\n)\s*[\d., %]+\s*\{([^{}]+)\}/g)].map(([, body = ""]) => body);
+    expect(stops).toHaveLength(10);
+    expect(stops.every(body => body.includes("mask-position:"))).toBe(true);
+    expect(stops.filter(body => body.includes("animation-timing-function: step-end;"))).toHaveLength(6);
+    expect(stops.filter(body => /animation-timing-function: steps\(4[45], jump-none\);/.test(body))).toHaveLength(4);
+  });
+
   it("只在主图右下角显示带可访问名称的保存按钮", () => {
     const main = gallerySource.slice(
       gallerySource.indexOf('className="ai-chat-generated-gallery__main"'),
