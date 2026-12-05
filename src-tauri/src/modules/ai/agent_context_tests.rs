@@ -9,6 +9,10 @@ mod delegation;
 
 // The fixture selects its next response solely from the captured wire request.
 pub(super) fn delta(body: &Value) -> Option<Value> {
+    #[cfg(windows)]
+    if let Some(reply) = skill_live::browser_delta(body) {
+        return Some(reply);
+    }
     if let Some(reply) = skills_delta(body).or_else(|| delegation::delta(body)) {
         return Some(reply);
     }

@@ -30,7 +30,7 @@ Agent 输入框输入 $ 时按需读取当前会话可用的 Skill 元数据，�
 
 主 Agent 首次直接读取某项技能资源或请求其浏览能力时，运行时先通过宿主激活并固定该修订，再执行原操作。子代理仍只能读取父任务显式委派的技能。
 
-Windows 上，用 `skills.activate` 加载 `ego-browser` 后，`skills.browse` 接受一个 HTTP(S) 地址。Rust 宿主校验目标并按任务权限处理审批，再以参数数组调用已安装的 Ego Lite 程序，检查当前版本指南，读取网页标题和有限的可见文本，关闭本次标签页并保存回执。需要视觉证据时，可选传入 `screenshot: true`。宿主核对模型的视觉输入能力。帮我批准模式下，浏览确认会说明截图用途。完全访问模式下，浏览和截图直接执行。成功后使用 `read_file` 读取返回的本任务截图路径，详见[执行中读图](../06-ai-agent-mode.md#工具接口与预算)。
+Windows 上，用 `skills.activate` 加载 `ego-browser` 后，`skills.browse` 接受一个 HTTP(S) 地址。Rust 宿主校验目标并按任务权限处理审批，再以参数数组调用已安装的 Ego Lite 程序，检查当前版本指南，读取网页标题和有限的可见文本，关闭本次标签页并保存回执。需要视觉证据时，可选传入 `screenshot: true`。宿主核对模型的视觉输入能力。帮我批准模式下，浏览确认会说明截图用途。完全访问模式下，浏览和截图直接执行。Ego Lite 已能读取页面但截图接口超时或窗口最小化时，宿主回收本次标签页，然后用临时浏览器资料启动无界面的系统 Edge 访问同一地址。截图回执通过 `screenshotSource` 标为 `egoBrowser` 或 `edgeIsolated`。隔离页面使用独立会话，画面可能与 Ego Lite 读到的文本不同。成功后使用 `read_file` 读取返回的本任务截图路径，详见[执行中读图](../06-ai-agent-mode.md#工具接口与预算)。
 
 `run` 根据已激活 `scripts/` 下的扩展名选择 Python、Node 或 Bash。脚本文件和参数按数组传入 WSL Task Shell。只读技能挂载通过 `SKILL_DIR` 提供，`SKILL_WORKSPACE_DIR` 指向工作范围，`cwd` 可定位到授权工作区或其中的目录。`env` 用于非敏感的 `SKILL_*` 配置。前台执行沿用原来的项目读写与暂存规则。后台执行固定项目只读视图，使用 `taskId` 查询、收取 `/work` 产物或取消。收取时检测并发文件修改，防止覆盖任务期间的编辑。
 

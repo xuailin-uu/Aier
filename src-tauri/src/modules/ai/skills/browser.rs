@@ -9,6 +9,7 @@ use crate::modules::ai::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
+    ffi::OsString,
     io::Read,
     path::{Path, PathBuf},
 };
@@ -89,6 +90,77 @@ fn executable(home: &Path) -> Option<PathBuf> {
     None
 }
 
+fn edge_executable() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    ["ProgramFiles(x86)", "ProgramW6432", "ProgramFiles"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .find_map(|root| {
+            let root = root.canonicalize().ok()?;
+            let path = root.join("Microsoft/Edge/Application/msedge.exe");
+            (super::registry::safe_under(&root, &path) && path.is_file()).then_some(path)
+        })
+}
+
+async fn capture_isolated_viewport(cli: &Cli, url: &reqwest::Url, dir: &Path) -> AppResult<()> {
+    let edge = crate::modules::ai::projects::blocking(cli.slots.clone(), || {
+        edge_executable().ok_or_else(|| {
+            failure(
+                "ai.skill_browser_capture_timeout",
+                "Ego Lite 未能截取网页画面，且未找到可用于隔离截图的 Microsoft Edge",
+            )
+        })
+    })
+    .await?;
+    let mut profile = OsString::from("--user-data-dir=");
+    profile.push(dir.join("edge-profile"));
+    let mut screenshot = OsString::from("--screenshot=");
+    screenshot.push(dir.join("edge-viewport.png"));
+    let mut command = Command::new(edge);
+    command
+        .args([
+            "--headless=new",
+            "--disable-gpu",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--disable-extensions",
+            "--renderer-process-limit=2",
+            "--js-flags=--max-old-space-size=128",
+            "--disable-breakpad",
+            "--noerrdialogs",
+            "--window-size=1200,920",
+            "--timeout=14000",
+        ])
+        .arg(profile)
+        .arg(screenshot)
+        .arg(url.as_str());
+    let output = cli
+        .run_program_in(command, dir, &[])
+        .await
+        .map_err(|error| {
+            if error.code == "ai.skill_cli_failed" {
+                failure(
+                    "ai.skill_browser_capture_failed",
+                    "Ego Lite 截图超时，且隔离浏览器无法启动或回收",
+                )
+            } else {
+                error
+            }
+        })?;
+    if output.exit_code != Some(0) {
+        return Err(failure(
+            "ai.skill_browser_capture_failed",
+            "Ego Lite 截图超时，隔离浏览器也未能生成网页截图",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn visit(
     cli: &Cli,
     url: &reqwest::Url,
@@ -141,7 +213,7 @@ pub(super) async fn visit(
                     format!("允许使用 ego-browser 浏览 {host} 吗？")
                 },
                 if screenshot {
-                    format!("打开 {url}，读取标题和可见文本并截取当前网页可视区域。截图在本次回复中可见，可发送给当前模型分析，可能包含登录后的页面内容。完成后关闭本次标签页。")
+                    format!("打开 {url}，读取标题和可见文本并截取当前网页可视区域。截图在本次回复中可见，可发送给当前模型分析，可能包含登录后的页面内容。Ego Lite 截图不可用时用未登录的隔离 Edge 重新打开同一地址。完成后关闭本次标签页。")
                 } else {
                     format!("打开 {url}，读取页面标题和可见文本摘要，然后关闭本次标签页。")
                 },
@@ -178,15 +250,29 @@ pub(super) async fn visit(
             .filter_map(|line| line.strip_prefix("TOOLBOX_PAGE "))
             .find_map(|data| serde_json::from_str::<Value>(data).ok());
         match page {
-            Some(page) if output.exit_code == Some(0) && page["url"].is_string() => {
+            Some(mut page) if output.exit_code == Some(0) && page["url"].is_string() => {
+                let capture_unavailable = page.as_object_mut().and_then(|page| page.remove("captureUnavailable")) == Some(Value::Bool(true));
                 let mut receipt = json!({"skillId":record.id,"revision":record.revision,"page":page});
                 if let Some(dir) = capture {
+                    let (name, source) = if capture_unavailable {
+                        capture_isolated_viewport(cli, url, dir.path()).await?;
+                        ("edge-viewport.png", "edgeIsolated")
+                    } else {
+                        ("viewport.png", "egoBrowser")
+                    };
                     let png = crate::modules::ai::projects::blocking(cli.slots.clone(), move || {
-                        read_png(&dir.path().join("viewport.png"))
+                        let result = read_png(&dir.path().join(name));
+                        dir.close().map_err(|_| failure("ai.skill_io_failed", "无法清理本次浏览的临时文件"))?;
+                        result
                     }).await?;
                     receipt["png"] = json!(png);
                     receipt["screenshot"] = json!(format!("/screenshots/{digest}.png"));
-                    receipt["next"] = json!("Use read_file with the screenshot path to inspect the viewport in this task.");
+                    receipt["screenshotSource"] = json!(source);
+                    receipt["next"] = json!(if capture_unavailable {
+                        "Use read_file to inspect the screenshot. The isolated Edge viewport was captured from a fresh visit without the Ego Lite login state, so it may differ from the page text."
+                    } else {
+                        "Use read_file with the screenshot path to inspect the viewport in this task."
+                    });
                 }
                 Ok(receipt)
             }

@@ -190,3 +190,185 @@ async fn live_skill_acceptance() {
         );
     }
 }
+
+const INSTAGRAM_URL: &str = "https://www.instagram.com/p/DVKQAdeDR4p/";
+const INSTAGRAM_PROMPT: &str =
+    "https://www.instagram.com/p/DVKQAdeDR4p/ 访问这条链接，查看页面内容";
+
+pub(super) fn browser_delta(body: &Value) -> Option<Value> {
+    let messages = body["messages"].as_array()?;
+    if !messages
+        .iter()
+        .any(|message| message["role"] == "user" && message["content"] == INSTAGRAM_PROMPT)
+    {
+        return None;
+    }
+    let last = messages.last()?;
+    let (id, tool, args) = match last["tool_call_id"].as_str() {
+        Some("instagram-browser") => {
+            let receipt: Value =
+                serde_json::from_str(last["content"].as_str()?).unwrap_or_default();
+            let Some(path) = receipt["screenshot"].as_str() else {
+                return Some(json!({"role":"assistant","content":"截图调用没有返回图片路径"}));
+            };
+            ("instagram-read", "read_file", json!({"file_path":path}))
+        }
+        Some("instagram-read") => {
+            return Some(json!({"role":"assistant","content":"截图读取已结束"}));
+        }
+        _ if messages
+            .iter()
+            .any(|message| message["tool_call_id"] == "instagram-read") =>
+        {
+            return Some(json!({"role":"assistant","content":"截图读取已结束"}));
+        }
+        _ => (
+            "instagram-browser",
+            "skills",
+            json!({"request":{"action":"browse","id":"user/ego-browser","url":INSTAGRAM_URL,"screenshot":true}}),
+        ),
+    };
+    Some(json!({"role":"assistant","tool_calls":[{
+        "index":0,"id":id,"type":"function","function":{"name":tool,"arguments":args.to_string()}
+    }]}))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Windows Ego Lite, Microsoft Edge, the native Agent runtime and access to the public Instagram post"]
+async fn live_instagram_screenshot_reaches_model_and_preview() {
+    let (base, requests, server) = bounded_provider(None, 3 * 1024 * 1024).await;
+    let (_directory, chat, ai, model, _) = project_model_fixture(
+        &base,
+        "mock-only",
+        "model-one",
+        AiApiFormat::ChatCompletions,
+        Arc::new(TestDataProtector),
+        65_536,
+        512,
+    )
+    .await;
+    let mut config = model.config;
+    config.capabilities.supports_vision = true;
+    ai.update_model(crate::modules::ai::domain::UpdateAiModelRequest {
+        id: model.id.clone(),
+        provider_id: model.provider_id,
+        model_id: model.model_id,
+        display_name: model.display_name,
+        icon: None,
+        category: AiModelCategory::Multimodal,
+        is_default: true,
+        config,
+    })
+    .await
+    .unwrap();
+    let conv = conversation(&chat, true, &model.id).await;
+    let mut input = request(&conv.id, INSTAGRAM_PROMPT);
+    input.command_permission = super::super::super::AgentCommandPermission::FullAccess;
+    let (approval_tx, mut approval_rx) = tokio::sync::mpsc::channel(1);
+    let task = chat
+        .start_generation(
+            ai,
+            None,
+            input,
+            Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+                    let event: Value = serde_json::from_str(&raw).unwrap();
+                    if event["payload"]["type"] == "questionPanel"
+                        && event["payload"]["batch"].is_object()
+                    {
+                        let _ = approval_tx.try_send(());
+                    }
+                }
+                Ok(())
+            }),
+        )
+        .await
+        .unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(95), async {
+        loop {
+            if approval_rx.try_recv().is_ok() {
+                return Err("full access unexpectedly requested approval");
+            }
+            let message = chat.message(&task.assistant_message_id).await.unwrap();
+            if message.status != AiChatMessageStatus::Streaming {
+                return Ok(message);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await;
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+    let message = outcome.expect("browser verification timed out").unwrap();
+    assert_eq!(
+        message.status,
+        AiChatMessageStatus::Completed,
+        "{:?}: {:?}",
+        message.agent_failure_code,
+        message.agent_failure_message
+    );
+    let call = message
+        .tool_calls
+        .iter()
+        .find(|call| call.id == "instagram-browser")
+        .expect("missing skills.browse tool call");
+    let output = call.output.as_deref().unwrap_or_default();
+    assert_eq!(call.status, AgentToolStatus::Completed, "{output}");
+    let receipt: Value = serde_json::from_str(output).unwrap();
+    let source = receipt["screenshotSource"].as_str().unwrap();
+    assert!(matches!(source, "egoBrowser" | "edgeIsolated"));
+    assert!(receipt.get("png").is_none());
+    assert!(
+        receipt["page"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://www.instagram.com/")
+    );
+    let path = receipt["screenshot"].as_str().unwrap();
+    let read = message
+        .tool_calls
+        .iter()
+        .find(|call| call.id == "instagram-read")
+        .unwrap();
+    assert_eq!(read.status, AgentToolStatus::Completed, "{:?}", read.output);
+    assert!(read.arguments.contains(path));
+    let png = chat
+        .agent_reply_screenshot(&conv.id, &message.id, &call.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let data_url = format!("data:image/png;base64,{png}");
+    assert!(
+        requests.lock().iter().any(|request| {
+            request["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|item| {
+                    item["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|part| part["image_url"]["url"].as_str() == Some(data_url.as_str()))
+                })
+        }),
+        "model did not receive the preview PNG"
+    );
+    use base64::Engine as _;
+    let image = base64::engine::general_purpose::STANDARD
+        .decode(png)
+        .unwrap();
+    let size = imagesize::blob_size(&image).unwrap();
+    assert!(size.width >= 300 && size.height >= 300);
+    if let Some(export_path) = std::env::var_os("TOOLBOX_QA_INSTAGRAM_PNG") {
+        std::fs::write(export_path, &image).unwrap();
+    }
+    println!(
+        "SCREENSHOT {source} {}x{} {} bytes",
+        size.width,
+        size.height,
+        image.len()
+    );
+}
