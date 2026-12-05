@@ -474,6 +474,10 @@ async fn historical_media_keeps_the_previous_answer_in_the_followup_context() {
 #[path = "agent_context_tests.rs"]
 mod context;
 
+#[cfg(target_os = "linux")]
+#[path = "agent_project_git_tests.rs"]
+mod project_git;
+
 #[cfg(windows)]
 #[path = "agent_memory_tests.rs"]
 mod memory;

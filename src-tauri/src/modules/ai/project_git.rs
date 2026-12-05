@@ -25,6 +25,16 @@ const MAX_REPLY: u64 = 384 * 1024;
 enum Action {
     Status,
     Connection,
+    Branches,
+    RemoteStatus {
+        remote: String,
+        repository: String,
+        branch: String,
+        account: String,
+        expected_state: String,
+        #[serde(default, rename = "usePushTarget")]
+        _use_push_target: bool,
+    },
     Log {
         limit: u8,
         #[serde(default)]
@@ -52,18 +62,56 @@ enum Action {
     Init {
         branch: String,
     },
+    ConfigureIdentity {
+        name: String,
+        email: String,
+        expected_state: String,
+    },
     Stage {
         paths: Vec<String>,
         expected_state: String,
     },
-    Commit {
+    Unstage {
         paths: Vec<String>,
+        expected_state: String,
+    },
+    Commit {
+        paths: Option<Vec<String>>,
         message: String,
+        expected_state: String,
+    },
+    CreateBranch {
+        branch: String,
+        #[serde(default, rename = "switch")]
+        switch_to: bool,
+        expected_state: String,
+    },
+    SwitchBranch {
+        branch: String,
         expected_state: String,
     },
     AddRemote {
         remote: String,
         repository: String,
+        expected_state: String,
+    },
+    SetRemote {
+        remote: String,
+        repository: String,
+        expected_state: String,
+    },
+    Fetch {
+        remote: String,
+        repository: String,
+        branch: String,
+        account: String,
+        expected_state: String,
+    },
+    Pull {
+        remote: String,
+        repository: String,
+        branch: String,
+        account: String,
         expected_state: String,
     },
     Push {
@@ -72,6 +120,8 @@ enum Action {
         branch: String,
         account: String,
         head: String,
+        #[serde(default)]
+        set_upstream: bool,
         expected_state: String,
     },
 }
@@ -137,12 +187,41 @@ fn valid_paths(paths: &[String], required: bool) -> bool {
             .all(|path| super::projects::check_review_path(path).is_ok())
 }
 
+fn valid_identity(name: &str, email: &str) -> bool {
+    !name.trim().is_empty()
+        && name.trim() == name
+        && name.len() <= 512
+        && name.chars().count() <= 128
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '<' | '>'))
+        && email.len() <= 254
+        && email
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"<>".contains(&b))
+        && email.split_once('@').is_some_and(|(local, host)| {
+            !local.is_empty()
+                && !host.contains('@')
+                && host
+                    .split_once('.')
+                    .is_some_and(|(first, rest)| !first.is_empty() && !rest.is_empty())
+        })
+}
+
 impl Action {
     fn expected_state(&self) -> Option<&str> {
         match self {
-            Self::Stage { expected_state, .. }
+            Self::RemoteStatus { expected_state, .. }
+            | Self::ConfigureIdentity { expected_state, .. }
+            | Self::Stage { expected_state, .. }
+            | Self::Unstage { expected_state, .. }
             | Self::Commit { expected_state, .. }
+            | Self::CreateBranch { expected_state, .. }
+            | Self::SwitchBranch { expected_state, .. }
             | Self::AddRemote { expected_state, .. }
+            | Self::SetRemote { expected_state, .. }
+            | Self::Fetch { expected_state, .. }
+            | Self::Pull { expected_state, .. }
             | Self::Push { expected_state, .. } => Some(expected_state),
             _ => None,
         }
@@ -155,7 +234,7 @@ impl Action {
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         }) && match self {
-            Self::Status | Self::Connection => true,
+            Self::Status | Self::Connection | Self::Branches => true,
             Self::Log { limit, paths } => (1..=30).contains(limit) && valid_paths(paths, false),
             Self::Diff { paths, .. } => valid_paths(paths, false),
             Self::Show { head, paths } => object_id(head) && valid_paths(paths, false),
@@ -178,10 +257,20 @@ impl Action {
                         _ => number.is_some_and(|n| n > 0) && head.is_none(),
                     }
             }
-            Self::Init { branch } => branch_name(branch),
+            Self::Init { branch }
+            | Self::CreateBranch { branch, .. }
+            | Self::SwitchBranch { branch, .. } => branch_name(branch),
+            Self::ConfigureIdentity { name, email, .. } => valid_identity(name, email),
             Self::Stage { paths, .. } => valid_paths(paths, true),
+            Self::Unstage { paths, .. } => {
+                !paths.is_empty()
+                    && paths.len() <= 32
+                    && paths
+                        .iter()
+                        .all(|path| task_shell::validate_path(path).is_ok())
+            }
             Self::Commit { paths, message, .. } => {
-                valid_paths(paths, true)
+                paths.as_ref().is_none_or(|paths| valid_paths(paths, true))
                     && !message.trim().is_empty()
                     && message.len() <= 4096
                     && !message
@@ -190,7 +279,36 @@ impl Action {
             }
             Self::AddRemote {
                 remote, repository, ..
+            }
+            | Self::SetRemote {
+                remote, repository, ..
             } => bounded_name(remote, 64, b"_-") && repository_name(repository),
+            Self::RemoteStatus {
+                remote,
+                repository,
+                branch,
+                account,
+                ..
+            }
+            | Self::Fetch {
+                remote,
+                repository,
+                branch,
+                account,
+                ..
+            }
+            | Self::Pull {
+                remote,
+                repository,
+                branch,
+                account,
+                ..
+            } => {
+                bounded_name(remote, 64, b"_-")
+                    && repository_name(repository)
+                    && branch_name(branch)
+                    && bounded_name(account, 39, b"-")
+            }
             Self::Push {
                 remote,
                 repository,
@@ -214,10 +332,38 @@ impl Action {
             Self::Init { branch } => {
                 Some(("初始化当前目录的 Git 仓库", format!("初始分支 {branch}")))
             }
+            Self::ConfigureIdentity { name, email, .. } => Some((
+                "配置当前仓库的 Git 提交身份",
+                format!("姓名 {name}\n邮箱 {email}\n作用范围 当前项目的 Git 本地配置"),
+            )),
             Self::Stage { paths, .. } => Some(("将列出的文件加入 Git 暂存区", paths.join("\n"))),
+            Self::Unstage { paths, .. } => Some((
+                "从 Git 暂存区移出列出的文件",
+                format!("保留工作树文件\n\n{}", paths.join("\n")),
+            )),
             Self::Commit { paths, message, .. } => Some((
-                "提交列出的 Git 暂存文件",
-                format!("{message}\n\n{}", paths.join("\n")),
+                "提交当前已审查的 Git 暂存内容",
+                format!(
+                    "{message}\n\n{}",
+                    paths
+                        .as_ref()
+                        .map(|paths| paths.join("\n"))
+                        .unwrap_or_default()
+                ),
+            )),
+            Self::CreateBranch {
+                branch, switch_to, ..
+            } => Some((
+                if *switch_to {
+                    "创建并切换 Git 分支"
+                } else {
+                    "创建 Git 分支"
+                },
+                format!("从当前 HEAD 创建 {branch}"),
+            )),
+            Self::SwitchBranch { branch, .. } => Some((
+                "切换 Git 分支",
+                format!("目标分支 {branch}\n保留工作树改动"),
             )),
             Self::AddRemote {
                 remote, repository, ..
@@ -225,17 +371,50 @@ impl Action {
                 "添加 GitHub 远端",
                 format!("{remote} → github.com/{repository}"),
             )),
+            Self::SetRemote {
+                remote, repository, ..
+            } => Some((
+                "更新 GitHub 远端地址",
+                format!("{remote} → github.com/{repository}"),
+            )),
+            Self::Fetch {
+                remote,
+                repository,
+                branch,
+                account,
+                ..
+            }
+            | Self::Pull {
+                remote,
+                repository,
+                branch,
+                account,
+                ..
+            } => Some((
+                if matches!(self, Self::Pull { .. }) {
+                    "快进更新当前 Git 分支"
+                } else {
+                    "获取指定 GitHub 分支"
+                },
+                format!("{remote} → github.com/{repository}\n分支 {branch}\nGitHub 账户 {account}"),
+            )),
             Self::Push {
                 remote,
                 repository,
                 branch,
                 account,
                 head,
+                set_upstream,
                 ..
             } => Some((
                 "推送当前分支的 Git 提交",
                 format!(
-                    "{remote} → github.com/{repository}\n分支 {branch}\n提交 {head}\nGitHub 账户 {account}"
+                    "{remote} → github.com/{repository}\n分支 {branch}\n提交 {head}\nGitHub 账户 {account}{}",
+                    if *set_upstream {
+                        "\n在推送核验后设置上游"
+                    } else {
+                        ""
+                    }
                 ),
             )),
             _ => None,
@@ -255,7 +434,23 @@ fn tool_error(code: &str) -> AppErrorDto {
         "state_changed" => "分支或暂存区已变化，请重新核对状态和差异",
         "staged_overlap" => "目标已有暂存内容，请先审查现有暂存差异",
         "other_staged_changes" => "列出的文件与现有暂存区不同，已停止提交",
-        "identity_required" => "当前 WSL 用户需要配置 Git 提交姓名和邮箱",
+        "identity_required" => {
+            "此仓库缺少可用的提交姓名或邮箱。用户已提供时，调用 configureIdentity 配置当前仓库，再读取状态继续提交。"
+        }
+        "config_changed" => "Git 配置已变化或正在被写入，请重新读取仓库状态",
+        "nothing_staged" => "暂存区没有可提交的改动",
+        "branch_missing" => "找不到指定的本地分支，请先查看分支列表",
+        "branch_exists" => "指定的本地分支已存在，请查看分支列表后切换",
+        "switch_conflict" => "Git 无法安全切换分支，请检查工作树改动和正在进行的 Git 操作",
+        "branch_unborn" => "仓库尚无提交，请先创建首个提交再从当前 HEAD 创建分支",
+        "remote_missing" => "当前项目没有所指定的远端，请查看状态或按用户要求添加远端",
+        "push_url_override" => "该远端有独立的推送地址。请先确认其用途，本次保留原推送目标。",
+        "fetch_failed" => "无法获取指定远端分支，请核对连接状态、访问权限和分支名称",
+        "remote_branch_missing" => "指定的 GitHub 分支不存在",
+        "pull_dirty" => "当前分支有暂存或未暂存改动，请先处理后再快进",
+        "non_fast_forward" => "本地和远端分支已经分叉，请先核对两侧历史",
+        "pull_failed" => "快进未完成，请查看工作树状态及目标提交",
+        "sensitive_staged" => "暂存区包含未获准提交的路径，请先用 unstage 处理，再重新审查暂存区",
         "signing_required" => "仓库或当前 WSL 用户要求签名提交，专用 Git 工具暂不支持签名",
         "operation_in_progress" => "当前处于分离 HEAD 或 Git 历史操作中，请先核对仓库状态",
         "remote_exists" => "同名远端已经存在",
@@ -286,8 +481,20 @@ async fn exchange(request: &Value, cancellation: &CancellationToken) -> AppResul
     };
     #[cfg(not(windows))]
     let mut command = Command::new("/usr/bin/python3");
+    command.args(["-I", "-c", "import sys; exec(sys.argv[1])", WORKER]);
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(fixture) = test_remote::for_project(request["root"].as_str().unwrap_or_default()) {
+        command = Command::new("/usr/bin/python3");
+        command.args([
+            "-I",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../test/fixtures/agent-git/simulated_remote.py"
+            ),
+        ]);
+        command.arg(fixture);
+    }
     let mut child = command
-        .args(["-I", "-c", "import sys; exec(sys.argv[1])", WORKER])
         .env_remove("WSLENV")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -303,7 +510,14 @@ async fn exchange(request: &Value, cancellation: &CancellationToken) -> AppResul
         .take(MAX_REPLY + 1);
     let mut bytes = request.to_string().into_bytes();
     bytes.push(b'\n');
-    let deadline = if request["action"] == "push" { 43 } else { 18 };
+    let deadline = if matches!(
+        request["action"].as_str(),
+        Some("push" | "fetch" | "pull" | "remoteStatus")
+    ) {
+        43
+    } else {
+        18
+    };
     let received = tokio::select! {
         biased;
         _ = cancellation.cancelled() => Err(tool_error("cancelled")),
@@ -350,7 +564,7 @@ pub(super) async fn dispatch(
     action.validate()?;
     let project = scope.project.ok_or_else(invalid)?;
     let root = project.directory().to_str().ok_or_else(invalid)?;
-    let confirmation = action.confirmation();
+    let mut confirmation = action.confirmation();
     if confirmation.is_some() && (staging || !project.writable_mount("project")) {
         return Err(AppErrorDto::new(
             "ai.agent_tool_not_allowed",
@@ -359,6 +573,39 @@ pub(super) async fn dispatch(
     }
     scope.store.verify_owner(true).await?;
     request["root"] = json!(root);
+    if let Action::Commit {
+        paths: None,
+        expected_state,
+        ..
+    } = &action
+    {
+        let status = exchange(
+            &json!({"action":"status", "root": root}),
+            scope.cancellation,
+        )
+        .await?;
+        if status["state"].as_str() != Some(expected_state) {
+            return Err(tool_error("state_changed"));
+        }
+        let paths: Vec<String> =
+            serde_json::from_value(status["staged"].clone()).map_err(|_| unavailable())?;
+        if paths.is_empty() {
+            return Err(tool_error("nothing_staged"));
+        }
+        if paths
+            .iter()
+            .any(|p| super::projects::check_review_path(p).is_err())
+        {
+            return Err(tool_error("sensitive_staged"));
+        }
+        if let Some((_, details)) = &mut confirmation {
+            details.push_str(&format!(
+                "共 {} 个暂存路径\n{}",
+                paths.len(),
+                paths.join("\n")
+            ));
+        }
+    }
     let Some((title, details)) = confirmation else {
         return exchange(&request, scope.cancellation).await;
     };
@@ -439,4 +686,38 @@ pub(super) async fn confirm_operation(
         return Err(tool_error("cancelled"));
     }
     Ok(approved)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) mod test_remote {
+    use std::path::{Path, PathBuf};
+
+    static PROJECTS: parking_lot::Mutex<Vec<(PathBuf, PathBuf)>> =
+        parking_lot::Mutex::new(Vec::new());
+
+    pub(crate) struct Binding(PathBuf);
+
+    impl Binding {
+        pub(crate) fn new(project: &Path, remote: &Path) -> Self {
+            let project = project.canonicalize().unwrap();
+            let remote = remote.canonicalize().unwrap();
+            let mut projects = PROJECTS.lock();
+            assert!(!projects.iter().any(|(path, _)| path == &project));
+            projects.push((project.clone(), remote));
+            Self(project)
+        }
+    }
+
+    impl Drop for Binding {
+        fn drop(&mut self) {
+            PROJECTS.lock().retain(|(path, _)| path != &self.0);
+        }
+    }
+
+    pub(super) fn for_project(project: &str) -> Option<PathBuf> {
+        PROJECTS
+            .lock()
+            .iter()
+            .find_map(|(path, remote)| (path == Path::new(project)).then(|| remote.clone()))
+    }
 }

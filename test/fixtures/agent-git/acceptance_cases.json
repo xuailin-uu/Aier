@@ -1,0 +1,290 @@
+[
+  {
+    "id": "local-commit",
+    "prompt": "请把当前仓库的提交人设为测试者、邮箱 fixture@example.invalid。只暂存 note.txt，先看差异再提交，提交说明写“补充项目记录”。",
+    "steps": [
+      {
+        "action": "status"
+      },
+      {
+        "action": "configureIdentity",
+        "args": {
+          "name": "测试者",
+          "email": "fixture@example.invalid"
+        },
+        "approval": "配置当前仓库的 Git 提交身份",
+        "result": {
+          "kind": "identityConfigured"
+        }
+      },
+      {
+        "action": "status"
+      },
+      {
+        "action": "stage",
+        "args": {
+          "paths": [
+            "note.txt"
+          ]
+        },
+        "approval": "将列出的文件加入 Git 暂存区",
+        "result": {
+          "kind": "staged"
+        }
+      },
+      {
+        "action": "status"
+      },
+      {
+        "action": "diff",
+        "args": {
+          "staged": true,
+          "paths": [
+            "note.txt"
+          ]
+        }
+      },
+      {
+        "action": "commit",
+        "args": {
+          "message": "补充项目记录"
+        },
+        "approval": "提交当前已审查的 Git 暂存内容",
+        "result": {
+          "kind": "committed"
+        }
+      },
+      {
+        "action": "status"
+      }
+    ],
+    "reply": "已配置本仓库身份，并提交 note.txt。"
+  },
+  {
+    "id": "link-decline",
+    "prompt": "把仓库的 origin 关联到 GitHub 上的 fixture/student-manager，再尝试把当前 develop 分支推送过去。",
+    "steps": [
+      {
+        "action": "status"
+      },
+      {
+        "action": "addRemote",
+        "approval": "添加 GitHub 远端",
+        "result": {
+          "kind": "remoteAdded"
+        }
+      },
+      {
+        "action": "status"
+      },
+      {
+        "action": "connection",
+        "result": {
+          "account": "fixture"
+        }
+      },
+      {
+        "action": "push",
+        "approval": "推送当前分支的 Git 提交",
+        "error": "ai.project_git_declined"
+      }
+    ],
+    "reply": "已关联 origin。推送未获确认，远端分支尚未写入。"
+  },
+  {
+    "id": "first-push",
+    "prompt": "现在把 develop 分支推送到 origin，设置上游，完成后读回远端分支确认提交。",
+    "steps": [
+      {
+        "action": "status"
+      },
+      {
+        "action": "connection",
+        "result": {
+          "account": "fixture"
+        }
+      },
+      {
+        "action": "push",
+        "args": {
+          "setUpstream": true
+        },
+        "approval": "推送当前分支的 Git 提交",
+        "result": {
+          "kind": "pushed",
+          "upstreamSet": true
+        }
+      },
+      {
+        "action": "status"
+      },
+      {
+        "action": "remoteStatus",
+        "args": {
+          "usePushTarget": true
+        },
+        "result": {
+          "kind": "remoteStatus"
+        }
+      }
+    ],
+    "reply": "已推送 develop、设置上游，并读回了远端提交。"
+  },
+  {
+    "id": "branch-switch",
+    "prompt": "从当前提交建一个 feature/review 分支并切过去，查看分支列表，再切回 develop。",
+    "steps": [
+      {
+        "action": "status"
+      },
+      {
+        "action": "createBranch",
+        "args": {
+          "branch": "feature/review",
+          "switch": true
+        },
+        "approval": "创建并切换 Git 分支",
+        "result": {
+          "current": "feature/review"
+        }
+      },
+      {
+        "action": "branches",
+        "result": {
+          "current": "feature/review"
+        }
+      },
+      {
+        "action": "status"
+      },
+      {
+        "action": "switchBranch",
+        "args": {
+          "branch": "develop"
+        },
+        "approval": "切换 Git 分支",
+        "result": {
+          "current": "develop"
+        }
+      }
+    ],
+    "reply": "已创建 feature/review，检查分支列表后切回 develop。"
+  },
+  {
+    "id": "fetch-only",
+    "prompt": "查看 origin 的 develop 有什么更新，先只获取到远端跟踪分支，先别合并到我的分支。",
+    "steps": [
+      {
+        "action": "status"
+      },
+      {
+        "action": "connection",
+        "result": {
+          "account": "fixture"
+        }
+      },
+      {
+        "action": "remoteStatus",
+        "result": {
+          "kind": "remoteStatus"
+        }
+      },
+      {
+        "action": "fetch",
+        "approval": "获取指定 GitHub 分支",
+        "result": {
+          "kind": "fetched"
+        }
+      },
+      {
+        "action": "status"
+      }
+    ],
+    "reply": "已获取远端更新。本地 develop 保持原提交。"
+  },
+  {
+    "id": "fast-forward",
+    "prompt": "把刚才 origin/develop 的更新拉下来，只有能直接快进时才更新当前分支。",
+    "steps": [
+      {
+        "action": "status"
+      },
+      {
+        "action": "connection",
+        "result": {
+          "account": "fixture"
+        }
+      },
+      {
+        "action": "pull",
+        "approval": "快进更新当前 Git 分支",
+        "result": {
+          "kind": "fastForwarded"
+        }
+      },
+      {
+        "action": "status"
+      }
+    ],
+    "reply": "本地 develop 已快进到远端提交。"
+  },
+  {
+    "id": "dirty-worktree",
+    "prompt": "尝试以快进方式从 origin 拉取 develop 的更新，保留我在工作树里的修改。",
+    "steps": [
+      {
+        "action": "status"
+      },
+      {
+        "action": "connection",
+        "result": {
+          "account": "fixture"
+        }
+      },
+      {
+        "action": "pull",
+        "approval": "快进更新当前 Git 分支",
+        "error": "ai.project_git.pull_dirty"
+      },
+      {
+        "action": "status"
+      }
+    ],
+    "reply": "工作树有未处理的改动，已停止拉取并保留本地修改。"
+  },
+  {
+    "id": "diverged",
+    "prompt": "试试能不能快进拉取，然后普通推送本地 develop 到 origin。遇到分叉就告诉我，核对远端最后的提交。",
+    "steps": [
+      {
+        "action": "status"
+      },
+      {
+        "action": "connection",
+        "result": {
+          "account": "fixture"
+        }
+      },
+      {
+        "action": "pull",
+        "approval": "快进更新当前 Git 分支",
+        "error": "ai.project_git.non_fast_forward"
+      },
+      {
+        "action": "status"
+      },
+      {
+        "action": "push",
+        "approval": "推送当前分支的 Git 提交",
+        "error": "ai.project_git.non_fast_forward"
+      },
+      {
+        "action": "remoteStatus",
+        "result": {
+          "kind": "remoteStatus"
+        }
+      }
+    ],
+    "reply": "本地和远端已分叉。快进拉取和普通推送均未成功，已核对远端提交。"
+  }
+]
