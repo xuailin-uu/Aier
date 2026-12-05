@@ -111,7 +111,22 @@ describe("Agent 文本展示顺序", () => {
     expect(html).not.toContain("查询日期时间");
   });
 
-  it("简洁模式优先显示最近仍在执行的调用，并在同一工具行显示暂停和重连状态", () => {
+  it("简洁模式直接显示单条 Shell 命令和 Skill 操作", () => {
+    const terminal = { ...call, id: "command", name: "execute", arguments: '{"runtime":"windows-powershell","command":"Get-Date"}' };
+    const script = { ...call, id: "skill", name: "skills",
+      arguments: '{"request":{"action":"run","id":"project/report","script":"scripts/make.py","args":["a b"]}}',
+      output: '{"skillId":"project/report","scriptPath":"/skills/aabb/scripts/make.py"}',
+    };
+    const view = (calls: AgentToolCall[]) =>
+      renderToStaticMarkup(<AgentExecution display="compact" calls={calls} content="" status="streaming" />);
+    expect(view([terminal])).toMatch(/运行命令.*?Get-Date/s);
+    expect(view([terminal])).not.toContain("PowerShell");
+    expect(view([terminal]).match(/aria-expanded="false"/g)).toHaveLength(1);
+    expect(view([script, terminal])).toMatch(/report · 运行命令.*?\/usr\/bin\/python3 -- \/skills\/aabb\/scripts\/make.py.*?Get-Date/s);
+    expect(view([script, terminal]).match(/aria-expanded="false"/g)).toHaveLength(2);
+  });
+
+  it("简洁模式优先显示最近仍在执行的调用，任务状态独立显示在工具行下方", () => {
     const first = { ...call, status: "running" as const };
     const second = { ...first, id: "next", name: "web_search" };
     const last = { ...call, id: "done", name: "execute" };
@@ -119,11 +134,19 @@ describe("Agent 文本展示顺序", () => {
       renderToStaticMarkup(<AgentExecution display="compact" calls={calls} content="" status="streaming" {...props} />);
     expect(view([first, second, last])).toContain("正在搜索网页");
     for (const [props, label] of [
-      [{ taskStatus: "paused" }, "Agent 已暂停"], [{ reconnectAttempt: 2 }, "正在重连"],
+      [{ taskStatus: "paused" }, "Agent 已暂停"],
+      [{ reconnectAttempt: 2 }, "正在重连"],
+      [{ status: "cancelled" }, "任务已终止"],
+      [{ status: "failed" }, "本轮执行已中断"],
     ] as const) {
       const html = view([call, last], props);
       expect(html.match(/<button/g)).toHaveLength(1);
-      expect(html.split("<button")[1]?.split("</button>")[0]).toContain(label);
+      const [row, after] = html.split("</button>");
+      expect(row).toContain("运行命令");
+      expect(row).not.toContain(label);
+      expect(row).not.toMatch(/lucide-(circle-pause|circle-stop|circle-x|wifi)/u);
+      expect(after).toContain(label);
+      expect(after).toContain('role="status"');
     }
     expect(view([])).not.toContain("<button");
   });
@@ -171,7 +194,7 @@ describe("Agent 文本展示顺序", () => {
       { ...call, id: "again", name: "mcp__search__lookup", textOffsetUtf16: firstText.length + nextText.length },
     ];
     const html = renderToStaticMarkup(<AgentExecution calls={calls} content={content} status="streaming" />);
-    expect(html).toMatch(/先查🔎配置.*?search MCP · lookup.*?运行 PowerShell 7 命令.*?Get-Date.*?找到配置，接着验证.*?search MCP · lookup.*?验证结束/s);
+    expect(html).toMatch(/先查🔎配置.*?search MCP · lookup.*?运行命令.*?Get-Date.*?找到配置，接着验证.*?search MCP · lookup.*?验证结束/s);
     expect(html.match(/ai-chat-agent-tool__trigger/g)).toHaveLength(3);
     expect(html).toContain('data-streaming="false">先查🔎配置');
     expect(html).toContain('data-streaming="true">验证结束');

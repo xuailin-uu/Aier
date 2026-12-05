@@ -193,13 +193,14 @@ function lookupActivity(name: string) {
   return Object.hasOwn(activities, name) ? activities[name] : undefined;
 }
 
-const shellLabels = new Map([
-  ["windows-cmd", "CMD"], ["windows-powershell", "Windows PowerShell"], ["windows-pwsh", "PowerShell 7"],
-]);
 const commandTools = new Set(["execute", "exec_command", "run_command", "sandbox_execute", "mcp__task_bash"]);
 
 function sameOperation(first: ToolStageModel, next: ToolStageModel) {
-  if (first.delegation || next.delegation) return false;
+  if (first.delegation || next.delegation || first.call.name === "skills" || next.call.name === "skills") return false;
+  if (first.call.name === "execute" && next.call.name === "execute") {
+    const runtime = (tool: ToolStageModel) => toolArguments(tool.call.arguments)?.runtime ?? "wsl-bash";
+    if (runtime(first) !== runtime(next)) return false;
+  }
   if (first.mcpTarget || next.mcpTarget) return first.mcpTarget === next.mcpTarget;
   return first.call.name === next.call.name && first.icon === next.icon
     && (first.file?.verb ?? first.label) === (next.file?.verb ?? next.label)
@@ -226,16 +227,55 @@ export function summarizeOperations(tools: Extract<AgentExecutionStage, { kind: 
   return (active ? "正在" : "") + first.file.verb + " " + names.join("、");
 }
 
-function mcpRequest(args: string): Record<string, unknown> | undefined {
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
+}
+
+function toolArguments(json: string): Record<string, unknown> | undefined {
   try {
-    const parsed: unknown = JSON.parse(args);
-    if (!parsed || typeof parsed !== "object" || !("request" in parsed)) return undefined;
-    const request = parsed.request;
-    return request && typeof request === "object" && !Array.isArray(request)
-      ? request as Record<string, unknown> : undefined;
+    return asRecord(JSON.parse(json));
   } catch {
     return undefined;
   }
+}
+
+const skillActions = new Map([
+  ["activate", "加载 Skill"], ["browse", "浏览网页"], ["read", "读取资源"], ["run", "运行命令"],
+  ["inspect", "查看详情"], ["doctor", "诊断 Skill"], ["install", "安装 Skill"],
+  ["update", "更新 Skill"], ["remove", "卸载 Skill"], ["check", "检查更新"],
+  ["search", "搜索 Skill"], ["list", "列出 Skill"], ["reload", "重新加载 Skill"],
+  ["deviceLogin", "设备授权"], ["status", "查看脚本状态"], ["cancel", "取消脚本"],
+]);
+
+function quoteScriptArgument(value: string): string {
+  return /^[a-z0-9_/.=-]+$/iu.test(value) ? value : "'" + value.replace(/'/gu, "'\"'\"'") + "'";
+}
+
+function describeSkill(call: AgentToolCall): ToolStageModel {
+  const args = toolArguments(call.arguments);
+  const request = asRecord(args?.request) ?? args;
+  const receipt = call.output ? toolArguments(call.output) : undefined;
+  const action = typeof request?.action === "string" ? request.action : "";
+  const id = receipt?.skillId ?? request?.id ?? request?.name ?? request?.provider;
+  const skillName = typeof id === "string" ? id.split("/").at(-1) : undefined;
+  let operation = skillActions.get(action) ?? "使用 Skill";
+  if (action === "browse" && request?.screenshot === true) operation = "浏览网页并截图";
+  if (action === "read" && typeof request?.path === "string") operation += " " + request.path;
+  const script = request?.script;
+  let command: string | undefined;
+  if (action === "run" && typeof script === "string") {
+    const extension = script.split(".").at(-1);
+    const program = extension === "py" ? "/usr/bin/python3" : extension === "sh" ? "/bin/bash"
+      : extension && ["js", "mjs", "cjs"].includes(extension) ? "/usr/local/bin/node" : undefined;
+    const path = typeof receipt?.scriptPath === "string" ? receipt.scriptPath : script;
+    const args = request?.args;
+    const argv = Array.isArray(args) ? args.filter((arg): arg is string => typeof arg === "string") : [];
+    command = [...(program ? [program, "--"] : []), path, ...argv].map(quoteScriptArgument).join(" ");
+  }
+  const label = skillName ? [skillName, operation].join(" · ") : operation;
+  const runningLabel = skillName ? [skillName, "正在" + operation].join(" · ") : "正在" + operation;
+  return { kind: "tool", call, icon: command ? "run-command" : "read-skill", label, runningLabel, ...(command && { command }) };
 }
 
 function managedMcpOperation(request: Record<string, unknown> | undefined): string | null {
@@ -285,8 +325,9 @@ function delegationAssignment(call: AgentToolCall) {
 
 function describeTool(call: AgentToolCall): ToolStageModel {
   const name = call.name.toLowerCase();
+  if (name === "skills") return describeSkill(call);
   const selectedMcp = name === "selected_mcp";
-  const request = selectedMcp || name === "manage_mcp" ? mcpRequest(call.arguments) : undefined;
+  const request = selectedMcp || name === "manage_mcp" ? asRecord(toolArguments(call.arguments)?.request) : undefined;
   const target = selectedMcp ? (typeof request?.target === "string" ? request.target : undefined) : call.name;
   const presentation = presentAgentTool(target ?? call.name);
   if (presentation.kind === "mcp" || call.mcpTool) {
@@ -308,17 +349,13 @@ function describeTool(call: AgentToolCall): ToolStageModel {
   let command: string | undefined;
   const isCommand = commandTools.has(name);
   if (isCommand || icon === "read-file" || icon === "edit-files") {
-    let args: Record<string, unknown> = {};
-    try {
-      const parsed: unknown = JSON.parse(call.arguments);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
-    } catch { /* Old and interrupted calls may have incomplete arguments. */ }
+    const args = toolArguments(call.arguments) ?? {};
     const path = args.file_path ?? args.filePath ?? args.path;
     if (isCommand) {
       if (typeof args.command === "string" && args.command.trim()) command = args.command;
       if (name === "execute") {
-        const shell = typeof args.runtime === "string" && shellLabels.get(args.runtime);
-        [icon, label] = shell ? ["run-command", `运行 ${shell} 命令`] : ["code-thinking", "运行命令"];
+        const windows = args.runtime === "windows-cmd" || args.runtime === "windows-powershell" || args.runtime === "windows-pwsh";
+        [icon, label] = [windows ? "run-command" : "code-thinking", "运行命令"];
       }
     } else if (typeof path === "string") {
       if (icon === "read-file" && /(?:^|[\\/])SKILL\.md$/i.test(path)) [icon, label] = ["read-skill", "阅读技能"];

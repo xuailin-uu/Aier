@@ -208,10 +208,10 @@ const subagentStatuses = {
   running: "执行中", completed: "已完成", failed: "失败", interrupted: "已中断",
 };
 
-function ToolTrigger({ icon, label, running, pulse, command, file, isGroupItem, subagent, compact, progress }: {
+function ToolTrigger({ icon, label, running, pulse, command, file, isGroupItem, subagent, compact }: {
   icon: AgentActivityIconName; label: string; running: boolean; pulse: string | undefined;
   command: string | undefined; file: ToolStageModel["file"]; isGroupItem: boolean;
-  compact?: boolean; progress?: ReactNode;
+  compact?: boolean;
   subagent?: { id: string; status: AgentToolCall["status"] } | undefined;
 }) {
   const fileIcon = file && agentFileIcon(file.name);
@@ -227,7 +227,6 @@ function ToolTrigger({ icon, label, running, pulse, command, file, isGroupItem, 
       data-subagent={subagent ? "" : undefined}
       aria-label={compact ? undefined : commandLine ? `${label} ${commandLine}` : file ? label : undefined}
     >
-      {progress}
       {subagent
         ? <Avatar name={subagent.id} variant="marble" colors={subagentColors} style={subagentAvatarStyle(subagent.id)} aria-hidden="true"
             size="var(--ai-chat-activity-icon-size)" className="ai-chat-agent-tool__avatar" />
@@ -249,8 +248,9 @@ function ToolTrigger({ icon, label, running, pulse, command, file, isGroupItem, 
 
 type OperationGroup = Extract<AgentExecutionStage, { kind: "operations" }>;
 
-function ToolStage({ stage, now, live, isGroupItem = false, groupItemLabel }: {
+function ToolStage({ stage, now, live, isGroupItem = false, groupItemLabel, compact }: {
   stage: ToolStageModel | OperationGroup; now: number; live: boolean; isGroupItem?: boolean; groupItemLabel?: string | undefined;
+  compact?: boolean;
 }) {
   const tools = stage.kind === "operations" ? stage.tools : [stage];
   const active = live ? tools.find(tool => tool.call.status === "running") : undefined;
@@ -269,6 +269,7 @@ function ToolStage({ stage, now, live, isGroupItem = false, groupItemLabel }: {
     <Collapsible.Root className="ai-chat-agent-tool">
       <ToolTrigger icon={displayed.icon} label={label} running={!!active} pulse={pulse}
         command={displayed.command} file={isGroupItem ? displayed.file : undefined} isGroupItem={isGroupItem}
+        compact={compact === true}
         subagent={delegation ? { id: displayed.call.id, status: displayed.call.status } : undefined} />
       <Collapsible.Content className={stage.kind === "operations" ? "ai-chat-agent-tool__children" : "ai-chat-agent-tool__content"}>
         {stage.kind === "operations"
@@ -292,11 +293,14 @@ function lastRunningTool(tools: ToolStageModel[]) {
   return undefined;
 }
 
-function CompactToolRun({ tools, live, now, progress }: {
-  tools: ToolStageModel[]; live: boolean; now: number; progress: ReactNode;
+function CompactToolRun({ tools, live, now }: {
+  tools: ToolStageModel[]; live: boolean; now: number;
 }) {
   const latest = tools.at(-1);
   if (!latest) return null;
+  if (tools.length === 1 && latest.command) {
+    return <ToolStage stage={latest} live={live} now={now} compact />;
+  }
   // Parallel calls can finish out of order. Show the newest call that is still running.
   const active = live ? lastRunningTool(tools) : undefined;
   const parent = active ?? latest;
@@ -307,7 +311,7 @@ function CompactToolRun({ tools, live, now, progress }: {
     : running ? tool.runningLabel : tool.label;
   return (
     <Collapsible.Root className="ai-chat-agent-tool">
-      <ToolTrigger compact progress={progress} icon={tool.icon} label={label} running={running}
+      <ToolTrigger compact icon={tool.icon} label={label} running={running}
         pulse={running ? tool.call.id : undefined} command={tool.command} file={undefined} isGroupItem={false}
         subagent={tool.delegation ? { id: tool.call.id, status: tool.call.status } : undefined} />
       <Collapsible.Content className="ai-chat-agent-tool__children">
@@ -340,24 +344,21 @@ function CurrentStage({ stage, failureCode }: {
   );
 }
 
-function ExecutionStages({ stages, streaming, animateText, now, failureCode, compact, trailingStatus }: {
+function ExecutionStages({ stages, streaming, animateText, now, failureCode, compact }: {
   failureCode?: string | null | undefined;
   stages: AgentExecutionStage[];
   streaming: boolean;
   animateText: boolean;
   now: number;
   compact: boolean;
-  trailingStatus: ReactNode;
 }) {
   const rows: ReactNode[] = [];
   let tools: ToolStageModel[] = [];
-  const finishRun = (progress?: ReactNode) => {
+  const finishRun = () => {
     const first = tools[0];
     if (first) {
-      rows.push(<CompactToolRun key={`run-${first.call.id}`} tools={tools} live={streaming} now={now} progress={progress} />);
+      rows.push(<CompactToolRun key={`run-${first.call.id}`} tools={tools} live={streaming} now={now} />);
       tools = [];
-    } else if (progress) {
-      rows.push(progress);
     }
   };
 
@@ -372,13 +373,11 @@ function ExecutionStages({ stages, streaming, animateText, now, failureCode, com
         </div>,
       );
     } else if (stage.kind === "current") {
-      const statusRow = <CurrentStage key="current" failureCode={failureCode} stage={stage} />;
-      if (stage.state === "thinking") {
-        finishRun();
-        rows.push(statusRow);
-      } else {
-        finishRun(statusRow);
-      }
+      finishRun();
+      rows.push(<CurrentStage key="current" failureCode={failureCode} stage={stage} />);
+    } else if (stage.kind === "tool" && stage.call.name === "skills") {
+      finishRun();
+      rows.push(<ToolStage key={stage.call.id} now={now} stage={stage} live={streaming} compact={compact} />);
     } else if (compact) {
       if (stage.kind === "tool") tools.push(stage);
       else tools.push(...stage.tools);
@@ -387,7 +386,7 @@ function ExecutionStages({ stages, streaming, animateText, now, failureCode, com
       rows.push(<ToolStage key={`tool-${first.call.id}`} now={now} stage={stage} live={streaming} />);
     }
   }
-  finishRun(trailingStatus);
+  finishRun();
   return <div className="ai-chat-agent-thinking__content">{rows}</div>;
 }
 
@@ -451,7 +450,7 @@ export function AgentExecution({
     </span>
   ) : null;
   const execution = <ExecutionStages failureCode={failureCode} now={now} stages={visibleStages}
-    streaming={progressing} animateText={progressing && !beforeSteering} compact={compact} trailingStatus={compact && trailingStatus} />;
+    streaming={progressing} animateText={progressing && !beforeSteering} compact={compact} />;
   return (
     <section aria-label="任务执行" className="ai-chat-agent-thinking">
       {status === "completed" ? visibleStages.length > 0 && (
@@ -469,7 +468,7 @@ export function AgentExecution({
           {execution}
         </>
       )}
-      {!compact && trailingStatus}
+      {trailingStatus}
       <AgentResult content={result} streaming={running} />
     </section>
   );

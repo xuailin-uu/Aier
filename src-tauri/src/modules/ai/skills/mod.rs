@@ -705,6 +705,7 @@ impl Session {
                     .iter()
                     .map(|(path, bytes)| (path.clone(), STANDARD.encode(bytes)))
                     .collect();
+                let script_path = format!("{dir}/{script}");
                 let command = Sandbox::prepare_skill(
                     scope,
                     call,
@@ -772,7 +773,7 @@ impl Session {
                 });
                 self.jobs
                     .insert(task_id.clone(), Job::Running { cancel, handle });
-                Ok(json!({"taskId":task_id,"status":"running"}))
+                Ok(json!({"taskId":task_id,"status":"running","scriptPath":script_path}))
             }
             Request::Status { task_id } => self.job(scope, sandbox, &task_id, false).await,
             Request::Cancel { task_id } => self.job(scope, sandbox, &task_id, true).await,

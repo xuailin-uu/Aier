@@ -1279,6 +1279,25 @@ async fn skill_host_workflow_repairs_a_dependency_and_verifies_the_artifact() {
     server.abort();
     let _ = server.await;
     assert_eq!(message.content, "Skill artifact verified", "{message:?}");
+    let activation = message
+        .tool_calls
+        .iter()
+        .find(|call| call.name == "skills" && call.id.starts_with("activity:"))
+        .unwrap();
+    let activation: Value = serde_json::from_str(&activation.arguments).unwrap();
+    assert_eq!(activation["request"]["id"], "project/workflow-fixture");
+    let script = message
+        .tool_calls
+        .iter()
+        .find(|call| call.id == "run-pinned")
+        .unwrap();
+    let receipt: Value = serde_json::from_str(script.output.as_deref().unwrap()).unwrap();
+    assert!(
+        receipt["scriptPath"]
+            .as_str()
+            .unwrap()
+            .ends_with("/scripts/create.py")
+    );
     for call in [
         "probe-ready",
         "run-pinned",
