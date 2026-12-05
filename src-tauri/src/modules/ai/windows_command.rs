@@ -15,7 +15,11 @@ use tokio::sync::Semaphore;
 use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
 use super::{
-    agent::AgentEvent, agent_questions::QuestionSession, projects::blocking, sandbox::Scope,
+    agent::AgentEvent,
+    agent_questions::{QuestionSession, wait_for_user},
+    chat::AgentCommandPermission,
+    projects::blocking,
+    sandbox::Scope,
 };
 use crate::{
     contracts::ShellKind,
@@ -255,6 +259,7 @@ pub(super) async fn dispatch(
     id: &str,
     arguments: &Value,
     user_message: &str,
+    permission: AgentCommandPermission,
     on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
 ) -> AppResult<Value> {
     let req: Request = serde_json::from_value(arguments.clone()).map_err(|_| invalid())?;
@@ -323,7 +328,7 @@ pub(super) async fn dispatch(
             Ok((program, cwd, direct, command, handles, executable))
         })
         .await?;
-    let requires_confirmation = direct.is_none() && !from_user;
+    let requires_confirmation = permission.requires_confirmation(direct.is_some() || from_user);
     let title = requires_confirmation
         .then(|| confirmation_title(runtime, &command, req.description.as_deref()))
         .transpose()?;
@@ -354,19 +359,12 @@ pub(super) async fn dispatch(
     let result = async {
         let source = if let Some(query) = direct {
             Source::Direct(query)
-        } else if from_user {
+        } else if !requires_confirmation {
             Source::Shell(command)
         } else {
             let details = format!("解释器：{label}（{}）\n工作目录：{}\n超时：{timeout} 毫秒\n\n{command}", program.display(), cwd.display());
-            let question = Arc::new(QuestionSession::windows_command(title.ok_or_else(invalid)?, details)?);
-            on_event(AgentEvent::QuestionPanel(Some(question.clone())))?;
-            let approved = tokio::select! {
-                biased;
-                _ = scope.cancellation.cancelled() => false,
-                answer = question.connection_approved() => answer,
-            };
-            on_event(AgentEvent::QuestionPanel(None))?;
-            if !approved {
+            let question = QuestionSession::windows_command(title.ok_or_else(invalid)?, details)?;
+            if !wait_for_user(question, scope.cancellation, on_event).await? {
                 return Err(AppErrorDto::new("ai.windows_command_declined", "本条 Windows 命令未获确认，已跳过；请勿重试本条命令"));
             }
             Source::Shell(command)

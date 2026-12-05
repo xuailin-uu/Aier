@@ -1,5 +1,5 @@
 //! Broker the current project's Git operations without exposing its metadata to the task shell.
-use std::{process::Stdio, sync::Arc, time::Duration};
+use std::{process::Stdio, time::Duration};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -9,7 +9,13 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{agent::AgentEvent, agent_questions::QuestionSession, sandbox::Scope, task_shell};
+use super::{
+    agent::AgentEvent,
+    agent_questions::{QuestionSession, approve_operation},
+    chat::AgentCommandPermission,
+    sandbox::Scope,
+    task_shell,
+};
 use crate::error::{AppErrorDto, AppResult};
 
 const WORKER: &str = include_str!("project_git.py");
@@ -558,6 +564,7 @@ pub(super) async fn dispatch(
     id: &str,
     mut request: Value,
     staging: bool,
+    permission: AgentCommandPermission,
     on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
 ) -> AppResult<Value> {
     let action: Action = serde_json::from_value(request.clone()).map_err(|_| invalid())?;
@@ -622,6 +629,7 @@ pub(super) async fn dispatch(
         return serde_json::from_str(&output).map_err(|_| unavailable());
     }
     let result = if confirm(
+        permission,
         title,
         format!("项目 {root}\n\n{details}"),
         scope.cancellation,
@@ -656,36 +664,16 @@ pub(super) async fn dispatch(
 }
 
 pub(super) async fn confirm(
+    permission: AgentCommandPermission,
     title: &str,
     details: String,
     cancellation: &CancellationToken,
     on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
 ) -> AppResult<bool> {
-    confirm_operation(
-        QuestionSession::project_git(title, details)?,
-        cancellation,
-        on_event,
-    )
+    approve_operation(permission, cancellation, on_event, || {
+        QuestionSession::project_git(title, details)
+    })
     .await
-}
-
-pub(super) async fn confirm_operation(
-    question: QuestionSession,
-    cancellation: &CancellationToken,
-    on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
-) -> AppResult<bool> {
-    let question = Arc::new(question);
-    on_event(AgentEvent::QuestionPanel(Some(question.clone())))?;
-    let approved = tokio::select! {
-        biased;
-        _ = cancellation.cancelled() => false,
-        approved = question.connection_approved() => approved,
-    };
-    on_event(AgentEvent::QuestionPanel(None))?;
-    if cancellation.is_cancelled() {
-        return Err(tool_error("cancelled"));
-    }
-    Ok(approved)
 }
 
 #[cfg(all(test, target_os = "linux"))]

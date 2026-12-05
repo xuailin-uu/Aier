@@ -321,6 +321,7 @@ async fn t09_pages_obey_thread_ownership_byte_boundaries_and_replay() {
                 &a.id,
                 &RunOptions {
                     steering_closed: false,
+                    command_permission: Default::default(),
                     model: model.into(),
                     group: None,
                     directories: None,
@@ -1470,21 +1471,21 @@ async fn skill_host_installs_verified_sources_without_a_provider_target() {
             "local-skill",
             directory.display().to_string(),
             "local",
-            false,
+            Some(false),
         ),
         (
             "local-skill",
             directory.display().to_string(),
             "local",
-            true,
+            Some(true),
         ),
         (
             "archive-skill",
             archive.display().to_string(),
             "local",
-            true,
+            None,
         ),
-        ("download-skill", url, "download", true),
+        ("download-skill", url, "download", Some(true)),
     ] {
         let conv = chat
             .create_conversation(CreateAiChatConversationRequest {
@@ -1510,45 +1511,55 @@ async fn skill_host_installs_verified_sources_without_a_provider_target() {
             }
             Ok(())
         });
+        let mut request = request(&conv.id, &prompt);
+        if approve.is_none() {
+            request.command_permission = super::super::AgentCommandPermission::FullAccess;
+        }
         let task = chat
-            .start_generation(ai.clone(), None, request(&conv.id, &prompt), channel)
+            .start_generation(ai.clone(), None, request, channel)
             .await
             .unwrap();
-        let batch = match tokio::time::timeout(Duration::from_secs(45), receive.recv()).await {
-            Ok(Some(batch)) => batch,
-            other => panic!(
-                "missing source confirmation {other:?}: {:?}",
-                chat.message(&task.assistant_message_id).await.unwrap()
-            ),
-        };
-        let details = batch["commandDetails"].as_str().unwrap();
-        assert!(
-            details.contains(&source) && details.contains("共享 Skill 目录"),
-            "{details}"
-        );
-        assert!(!details.to_ascii_lowercase().contains("codex"), "{details}");
         let installed = project.join(".agents/skills").join(name).join("SKILL.md");
-        assert!(!installed.exists());
-        chat.control_agent(ControlAgentRequest {
-            conversation_id: conv.id.clone(),
-            task_id: task.task_id.clone(),
-            action: AgentAction::AnswerQuestion {
-                id: batch["id"].as_str().unwrap().into(),
-                index: 0,
-                answer: crate::modules::ai::agent_questions::AgentQuestionAnswer::Choice(
-                    usize::from(!approve),
+        if let Some(approve) = approve {
+            let batch = match tokio::time::timeout(Duration::from_secs(45), receive.recv()).await {
+                Ok(Some(batch)) => batch,
+                other => panic!(
+                    "missing source confirmation {other:?}: {:?}",
+                    chat.message(&task.assistant_message_id).await.unwrap()
                 ),
-            },
-        })
-        .await
-        .unwrap();
-        let message = terminal_message(&chat, &task).await;
+            };
+            let details = batch["commandDetails"].as_str().unwrap();
+            assert!(
+                details.contains(&source) && details.contains("共享 Skill 目录"),
+                "{details}"
+            );
+            assert!(!details.to_ascii_lowercase().contains("codex"), "{details}");
+            assert!(!installed.exists());
+            chat.control_agent(ControlAgentRequest {
+                conversation_id: conv.id.clone(),
+                task_id: task.task_id.clone(),
+                action: AgentAction::AnswerQuestion {
+                    id: batch["id"].as_str().unwrap().into(),
+                    index: 0,
+                    answer: crate::modules::ai::agent_questions::AgentQuestionAnswer::Choice(
+                        usize::from(!approve),
+                    ),
+                },
+            })
+            .await
+            .unwrap();
+        }
+        let message = tokio::select! {
+            biased;
+            Some(batch) = receive.recv() => panic!("unexpected Skill approval: {batch:?}"),
+            message = terminal_message(&chat, &task) => message,
+        };
         let install = message
             .tool_calls
             .iter()
             .find(|call| call.id == "install-source")
             .unwrap();
-        if !approve {
+        if approve == Some(false) {
             assert_eq!(install.status, AgentToolStatus::Failed);
             assert!(
                 install

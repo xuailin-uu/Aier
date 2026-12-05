@@ -628,6 +628,7 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
             image_chat: None,
             #[cfg(windows)]
             user_message: "",
+            command_permission: Default::default(),
             journal: None,
             skills: None,
             blocking_slots: fixture.blocking_slots.clone(),

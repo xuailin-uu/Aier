@@ -6728,6 +6728,25 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   padding-block: 0;
 }
 
+.ai-chat-composer .ai-chat-command-permission {
+  flex: 0 0 auto;
+  height: var(--ai-chat-composer-selector-height);
+  gap: var(--space-1);
+  padding: 0 var(--ai-chat-command-permission-padding);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  background: transparent;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.ai-chat-composer .ai-chat-command-permission:is(:hover, :active, [data-state="open"]):not(:disabled) {
+  background: var(--chat-composer-control-hover);
+}
+.ai-chat-composer .ai-chat-command-permission:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+}
+
 .ai-chat-extra-body-control {
   display: inline-flex;
   min-width: 0;

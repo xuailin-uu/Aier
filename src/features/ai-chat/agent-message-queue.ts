@@ -1,11 +1,12 @@
 import { arrayMove } from "@dnd-kit/sortable";
-import type { ExtraBodySelection } from "../../lib/ipc/bindings";
+import type { AgentCommandPermission, ExtraBodySelection } from "../../lib/ipc/bindings";
 
 export type QueuedMessage = {
   id: string;
   conversationId: string;
   content: string;
   mcpPluginIds: string[];
+  commandPermission?: AgentCommandPermission;
   extraBodySelections: ExtraBodySelection[];
   immediate: boolean;
   draft?: string | undefined;

@@ -626,6 +626,7 @@ pub(crate) struct RuntimeLaunch<'a> {
     )>,
     #[cfg(windows)]
     pub user_message: &'a str,
+    pub command_permission: super::chat::AgentCommandPermission,
     pub skills: Option<super::skills::Launch<'a>>,
     pub journal: Option<(&'a AgentJournal, &'a parking_lot::Mutex<Vec<AgentToolCall>>)>,
     pub blocking_slots: Arc<Semaphore>,
@@ -895,6 +896,7 @@ where
         image_chat,
         #[cfg(windows)]
         user_message,
+        command_permission,
         journal,
         skills: skill_launch,
         blocking_slots,
@@ -1620,6 +1622,7 @@ where
                                 &call_id,
                                 arguments,
                                 sandbox.is_staging(),
+                                command_permission,
                                 &mut on_event,
                             )
                             .await;
@@ -1641,6 +1644,7 @@ where
                                 &call_id,
                                 &arguments,
                                 user_message,
+                                command_permission,
                                 &mut on_event,
                             )
                             .await;
@@ -1754,15 +1758,14 @@ where
                                 if let Some((plugin_id, name)) =
                                     manager.connection_consent(&arguments).await?
                                 {
-                                    let prompt = Arc::new(QuestionSession::mcp_connection(&name)?);
-                                    on_event(AgentEvent::QuestionPanel(Some(prompt.clone())))?;
-                                    let approved = tokio::select! {
-                                        biased;
-                                        _ = cancellation.cancelled() => false,
-                                        approved = prompt.connection_approved() => approved,
-                                    };
-                                    on_event(AgentEvent::QuestionPanel(None))?;
-                                    if !approved {
+                                    if !super::agent_questions::approve_operation(
+                                        command_permission,
+                                        cancellation,
+                                        &mut on_event,
+                                        || QuestionSession::mcp_connection(&name),
+                                    )
+                                    .await?
+                                    {
                                         return Err(AppErrorDto::new(
                                             "mcp_plugin.tool_not_allowed",
                                             "本次连接未获用户授权",
@@ -1773,6 +1776,7 @@ where
                                 if let Some((title, details)) =
                                     manager.github_write(&arguments).await?
                                     && !super::project_git::confirm(
+                                        command_permission,
                                         title,
                                         details,
                                         cancellation,
@@ -1805,6 +1809,7 @@ where
                             let reply = async {
                                 if let Some((title, details)) = confirmation?
                                     && !super::project_git::confirm(
+                                        command_permission,
                                         title,
                                         details,
                                         cancellation,

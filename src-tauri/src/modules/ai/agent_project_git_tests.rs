@@ -75,43 +75,17 @@ async fn natural_language_project_git_configures_local_identity_and_commits_stag
     });
     let prompt =
         "姓名：测试者，邮箱：fixture@example.invalid，直接帮我配置当前仓库然后提交已暂存的文件。";
+    let mut request = request(&conversation.id, prompt);
+    request.command_permission = super::super::AgentCommandPermission::FullAccess;
     let task = chat
-        .start_generation(ai, None, request(&conversation.id, prompt), channel)
+        .start_generation(ai, None, request, channel)
         .await
         .unwrap();
-    for title in [
-        "配置当前仓库的 Git 提交身份",
-        "提交当前已审查的 Git 暂存内容",
-    ] {
-        let batch = tokio::select! {
-            Some(batch) = decisions.recv() => batch,
-            message = terminal_message(&chat, &task) => panic!("缺少确认: {message:?}"),
-        };
-        assert!(
-            batch["questions"][0]["question"]
-                .as_str()
-                .unwrap()
-                .contains(title)
-        );
-        let details = batch["commandDetails"].as_str().unwrap();
-        assert!(details.contains("student_manager-fixture"));
-        if title.contains("暂存") {
-            assert!(details.contains("14 个暂存路径"));
-            assert!(!details.contains(".env"));
-        }
-        chat.control_agent(ControlAgentRequest {
-            conversation_id: conversation.id.clone(),
-            task_id: task.task_id.clone(),
-            action: AgentAction::AnswerQuestion {
-                id: batch["id"].as_str().unwrap().into(),
-                index: 0,
-                answer: crate::modules::ai::agent_questions::AgentQuestionAnswer::Choice(0),
-            },
-        })
-        .await
-        .unwrap();
-    }
-    let result = terminal_message(&chat, &task).await;
+    let result = tokio::select! {
+        biased;
+        Some(batch) = decisions.recv() => panic!("完全访问仍弹出审批: {batch:?}"),
+        result = terminal_message(&chat, &task) => result,
+    };
     assert_eq!(result.status, AiChatMessageStatus::Completed, "{result:?}");
     assert_eq!(result.content, "已配置当前仓库身份并提交。");
     assert_eq!(result.tool_calls.len(), 6);

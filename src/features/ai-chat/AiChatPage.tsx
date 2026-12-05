@@ -201,6 +201,7 @@ import {
   type AiChatMessagePage,
   type AiChatStreamEvent,
   type AiChatTask,
+  type AgentCommandPermission,
   type StartAiChatGenerationRequest,
   type AgentQuestionBatch,
   type PromptEntry,
@@ -596,6 +597,7 @@ export function AiChatPage() {
     useState<string | null>(null);
   const [commandMenuDismissed, setCommandMenuDismissed] = useState(false);
   const [selectedCommandId, setSelectedCommandId] = useState<ComposerCommandId | null>(null);
+  const [commandPermission, setCommandPermission] = useState<AgentCommandPermission>("askApproval");
   const [promptPickerOpen, setPromptPickerOpen] = useState(false);
   const [mcpPickerOpen, setMcpPickerOpen] = useState(false);
   useChatMcpPage();
@@ -1923,6 +1925,7 @@ export function AiChatPage() {
         generationKind,
         contextCompression: false,
         mcpPluginIds: generationKind === "chat" && !message.webSearch ? selectedMcpPluginIds : [],
+        commandPermission,
         extraBodySelections: generationKind === "chat"
           ? buildExtraBodySelections(extraBodyControls, extraBodySelectionState)
           : [],
@@ -2164,6 +2167,7 @@ export function AiChatPage() {
         await startMessage({
           conversationId, content: item.content, regenerateAssistantMessageId: null, attachmentIds: [],
           generationKind: "chat", mcpPluginIds: item.mcpPluginIds, extraBodySelections: item.extraBodySelections,
+          commandPermission: item.commandPermission ?? "askApproval",
         }, [], true);
       }
       agentMessageQueue.remove(item.id);
@@ -2197,6 +2201,7 @@ export function AiChatPage() {
       try {
         agentMessageQueue.add({
           conversationId: selected.id, content: input, immediate: deliveryMode === "immediate",
+          commandPermission,
           mcpPluginIds: [...selectedMcpPluginIds],
           extraBodySelections: buildExtraBodySelections(extraBodyControls, extraBodySelectionState),
         });
@@ -2351,6 +2356,7 @@ export function AiChatPage() {
       attachmentIds: remoteAttachments.map(attachment => attachment.id), regenerateAssistantMessageId: null,
       webSearchEnabled, generationKind, contextCompression,
       mcpPluginIds: agentExecution ? selectedMcpPluginIds : [],
+      commandPermission,
       extraBodySelections: generationKind === "chat" && !contextCompression
         ? buildExtraBodySelections(extraBodyControls, extraBodySelectionState) : [],
       imageGenerationOptions: generationKind === "imageGeneration" ? imageGenerationOptions : null,
@@ -2694,26 +2700,28 @@ export function AiChatPage() {
                 : CHAT_ATTACHMENT_INPUT_ACCEPT}
               onChange={(event) => void changeAttachments(event)}
             />
-            <button
-              type="button"
-              className="ai-chat-mcp-selection"
-              aria-label={`选择 MCP 服务，已选 ${selectedMcpPluginIds.length} 个`}
-              title={`已选 ${selectedMcpPluginIds.length} 个 MCP 服务`}
-              aria-haspopup="dialog"
-              aria-expanded={surfaceMcpPickerOpen}
-              aria-controls={surfaceMcpPickerOpen ? commandMenuListId : undefined}
-              data-state={surfaceMcpPickerOpen ? "open" : "closed"}
-              disabled={isGenerating || !selected}
-              onClick={() => {
-                setActiveComposerSurface(surface);
-                setPromptPickerOpen(false);
-                setCommandMenuDismissed(true);
-                setMcpPickerOpen(!surfaceMcpPickerOpen);
-              }}
-            >
-              <ComposerCommandIcon id="mcp" />
-              <span aria-live="polite">{selectedMcpPluginIds.length}</span>
-            </button>
+            {selected?.agentMode && !translationMode && (
+              <Select
+                disabled={isGenerating}
+                value={commandPermission}
+                onValueChange={(value) => {
+                  if (value === "askApproval" || value === "fullAccess") setCommandPermission(value);
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="ai-chat-command-permission"
+                  aria-label="Agent 执行权限"
+                  title={commandPermission === "fullAccess" ? "操作无需手动审批" : "风险操作在执行前询问"}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent side="top" align="start">
+                  <SelectItem value="askApproval">帮我批准</SelectItem>
+                  <SelectItem value="fullAccess">完全访问</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
             <div className={translationMode ? "ai-chat-translation-controls" : "ai-chat-model"}>
               {translationMode ? (
                 <>

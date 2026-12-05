@@ -1526,6 +1526,10 @@ impl Sandbox {
                         .finish_operation(&count_id, "null", false)
                         .await?;
                 }
+                let skill_script_path = match (&command, skill) {
+                    (Invocation::Script { file_path, .. }, Some(_)) => Some(file_path.clone()),
+                    _ => None,
+                };
                 let run = self
                     .run(
                         scope,
@@ -1540,6 +1544,7 @@ impl Sandbox {
                 let mut logs = json!({"partial":self.partial,"listingTruncated":self.listing_truncated,"catalogFiles":self.catalog.len(),"sandboxMoves":run.moves,"stdout":run.stdout,"stderr":run.stderr,"exitCode":run.exit_code,"error":run.error,"artifacts":[]});
                 if let Some(skill) = skill {
                     logs["skillId"] = json!(skill.id);
+                    logs["scriptPath"] = json!(skill_script_path);
                     logs["revision"] = json!(skill.revision);
                     logs["cwd"] = json!(skill.cwd);
                     logs["taskId"] = json!(scope.store.task);

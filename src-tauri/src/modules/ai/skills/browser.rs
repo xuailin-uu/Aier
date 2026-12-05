@@ -1,7 +1,10 @@
 use super::{cli::Cli, failure, registry::Record};
 use crate::error::AppResult;
 use crate::modules::ai::{
-    agent::AgentEvent, agent_questions::QuestionSession, project_git, sandbox::Scope,
+    agent::AgentEvent,
+    agent_questions::{QuestionSession, approve_operation},
+    chat::AgentCommandPermission,
+    sandbox::Scope,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -92,7 +95,7 @@ pub(super) async fn visit(
     record: &Record,
     scope: &Scope<'_>,
     call: &str,
-    screenshot: bool,
+    (screenshot, permission): (bool, AgentCommandPermission),
     on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
 ) -> AppResult<Value> {
     let digest = if screenshot {
@@ -104,7 +107,7 @@ pub(super) async fn visit(
     let mut intent = json!({"skillId":record.id, "revision":record.revision, "url":url.as_str()});
     // Preserve the original text-only operation identity across upgrades.
     if screenshot {
-        // A regenerated attempt must request fresh permission and capture its own page.
+        // A regenerated attempt captures its own page under the new task's permission.
         intent["screenshot"] = json!(true);
         intent["task"] = json!(scope.store.task);
     }
@@ -129,20 +132,21 @@ pub(super) async fn visit(
             })
         })
         .await?;
-        let host = url.host_str().unwrap_or_default();
-        let question = QuestionSession::skill(
-            if screenshot {
-                format!("允许截取 {host} 的网页画面供当前模型分析吗？")
-            } else {
-                format!("允许使用 ego-browser 浏览 {host} 吗？")
-            },
-            if screenshot {
-                format!("打开 {url}，读取标题和可见文本并截取当前网页可视区域。截图在本次回复中可见，并可发送给当前模型分析，可能包含登录后的页面内容。完成后关闭本次标签页。")
-            } else {
-                format!("打开 {url}，读取页面标题和可见文本摘要，然后关闭本次标签页。")
-            },
-        )?;
-        if !project_git::confirm_operation(question, scope.cancellation, on_event).await? {
+        if !approve_operation(permission, scope.cancellation, on_event, || {
+            let host = url.host_str().unwrap_or_default();
+            QuestionSession::skill(
+                if screenshot {
+                    format!("允许截取 {host} 的网页画面供当前模型分析吗？")
+                } else {
+                    format!("允许使用 ego-browser 浏览 {host} 吗？")
+                },
+                if screenshot {
+                    format!("打开 {url}，读取标题和可见文本并截取当前网页可视区域。截图在本次回复中可见，可发送给当前模型分析，可能包含登录后的页面内容。完成后关闭本次标签页。")
+                } else {
+                    format!("打开 {url}，读取页面标题和可见文本摘要，然后关闭本次标签页。")
+                },
+            )
+        }).await? {
             return Err(failure("ai.skill_declined", "本次浏览未获授权"));
         }
         let mut guide = Command::new(&exe);

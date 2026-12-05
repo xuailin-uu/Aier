@@ -481,6 +481,8 @@ export type AgentChangeSummary = {
 	uncounted: number,
 };
 
+export type AgentCommandPermission = "askApproval" | "fullAccess";
+
 export type AgentDiffFile = {
 	path: string,
 	kind: AgentDiffKind,
@@ -4347,6 +4349,7 @@ export type StartAiChatGenerationRequest = {
 	contextCompression?: boolean,
 	extraBodySelections?: ExtraBodySelection[],
 	mcpPluginIds?: string[],
+	commandPermission?: AgentCommandPermission,
 	imageGenerationOptions?: AiImageGenerationOptions | null,
 };
 

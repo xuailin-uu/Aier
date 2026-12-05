@@ -126,6 +126,26 @@ async fn conversation(
     .expect("conversation")
 }
 
+#[test]
+fn command_permission_defaults_to_confirmation_and_is_restored_from_run_options() {
+    use super::AgentCommandPermission;
+    let mut options = json!({
+        "model": "fixture", "group": null, "trace_order": null, "plugins": [], "selections": []
+    });
+    let legacy: crate::infrastructure::ai_agent_repository::RunOptions =
+        serde_json::from_value(options.clone()).unwrap();
+    assert!(legacy.command_permission.requires_confirmation(false));
+    assert!(!legacy.command_permission.requires_confirmation(true));
+    options["command_permission"] = json!("fullAccess");
+    let explicit: crate::infrastructure::ai_agent_repository::RunOptions =
+        serde_json::from_value(options).unwrap();
+    assert_eq!(
+        explicit.command_permission,
+        AgentCommandPermission::FullAccess
+    );
+    assert!(!explicit.command_permission.requires_confirmation(false));
+}
+
 fn request(conversation_id: &str, content: &str) -> StartAiChatGenerationRequest {
     StartAiChatGenerationRequest {
         conversation_id: conversation_id.into(),
@@ -137,6 +157,7 @@ fn request(conversation_id: &str, content: &str) -> StartAiChatGenerationRequest
         context_compression: false,
         extra_body_selections: vec![],
         mcp_plugin_ids: Vec::new(),
+        command_permission: Default::default(),
         image_generation_options: None,
     }
 }
@@ -699,6 +720,9 @@ async fn bounded_provider(
                 "Windows PowerShell fixture" => Some(
                     json!({"runtime":"windows-powershell","command":"Write-Output ('中文' + [System.Environment]::OSVersion.Platform)"}),
                 ),
+                "Windows full access fixture" => Some(
+                    json!({"runtime":"windows-powershell","command":"Write-Output ('full-access-' + 42)"}),
+                ),
                 "Windows pwsh fixture" => Some(
                     json!({"runtime":"windows-pwsh","command":"Write-Output ('pwsh-' + $PSVersionTable.PSVersion.Major)","cwd":std::env::temp_dir(),"timeoutMs":15000}),
                 ),
@@ -751,6 +775,7 @@ async fn bounded_provider(
             } else if let Some(mut args) = host_fixture {
                 if let Some(object) = args.as_object_mut()
                     && object.contains_key("runtime")
+                    && last_prompt != "Windows full access fixture"
                 {
                     object.insert(
                         "description".into(),
@@ -2637,6 +2662,7 @@ async fn steering_preserves_turn_order_and_serializes_final_admission() {
         selections: vec![],
         recover_tool_traces: false,
         steering_closed: false,
+        command_permission: Default::default(),
     };
     store
         .start(&user.id, &assistant.id, &options)
@@ -2790,6 +2816,7 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
     let journal = next();
     let options = RunOptions {
         steering_closed: false,
+        command_permission: Default::default(),
         directories: None,
         trace_order: None,
         recover_tool_traces: false,
@@ -3004,6 +3031,12 @@ async fn windows_execute_through_chat_and_original_wsl_default() {
             AgentToolStatus::Completed,
         ),
         (
+            "Windows full access fixture",
+            None,
+            "full-access-42",
+            AgentToolStatus::Completed,
+        ),
+        (
             "Windows pwsh fixture",
             Some(0),
             "pwsh-7",
@@ -3112,8 +3145,12 @@ async fn windows_execute_through_chat_and_original_wsl_default() {
             }
             Ok(())
         });
+        let mut request = request(&conversation.id, prompt);
+        if prompt == "Windows full access fixture" {
+            request.command_permission = super::AgentCommandPermission::FullAccess;
+        }
         let task = chat
-            .start_generation(ai.clone(), None, request(&conversation.id, prompt), channel)
+            .start_generation(ai.clone(), None, request, channel)
             .await
             .unwrap();
         if let Some(index) = decision {

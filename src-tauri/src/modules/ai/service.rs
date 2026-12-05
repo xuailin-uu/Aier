@@ -78,6 +78,7 @@ pub(super) struct AgentInvocation<'a> {
     pub resume: bool,
     pub security_review: bool,
     pub plan_mode: bool,
+    pub command_permission: super::chat::AgentCommandPermission,
     pub delegation_web_search: Option<&'a crate::modules::web_search::WebSearchService>,
     pub trace_contents: bool,
     pub worker: &'a mut Option<super::agent::RuntimeWorker>,
@@ -1004,6 +1005,7 @@ impl AiInvocationService {
             resume,
             security_review,
             plan_mode,
+            command_permission,
             delegation_web_search,
             trace_contents,
             worker,
@@ -1199,10 +1201,12 @@ impl AiInvocationService {
                 image_chat: image_enabled.then_some((image_chat.0, image_chat.1, &model)),
                 #[cfg(windows)]
                 user_message,
+                command_permission,
                 journal: Some((journal, tool_calls)),
                 skills: (!read_only_command).then_some(super::skills::Launch {
                     user_message,
                     scratch: skill_scratch,
+                    command_permission,
                     supports_vision: model.config.capabilities.supports_vision,
                     resume,
                 }),

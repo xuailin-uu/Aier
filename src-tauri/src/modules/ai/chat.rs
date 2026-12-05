@@ -668,6 +668,20 @@ pub struct ReadAiChatAttachmentRequest {
     pub attachment_id: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentCommandPermission {
+    #[default]
+    AskApproval,
+    FullAccess,
+}
+
+impl AgentCommandPermission {
+    pub(super) fn requires_confirmation(self, trusted_command: bool) -> bool {
+        self == Self::AskApproval && !trusted_command
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StartAiChatGenerationRequest {
@@ -685,6 +699,8 @@ pub struct StartAiChatGenerationRequest {
     pub extra_body_selections: Vec<ExtraBodySelection>,
     #[serde(default)]
     pub mcp_plugin_ids: Vec<String>,
+    #[serde(default)]
+    pub command_permission: AgentCommandPermission,
     #[serde(default)]
     pub image_generation_options: Option<AiImageGenerationOptions>,
 }
@@ -902,6 +918,7 @@ pub(crate) struct ActiveChatTask {
     model_images: Arc<Mutex<Vec<AiChatAttachment>>>,
     extra_body_selections: Arc<Vec<ExtraBodySelection>>,
     mcp_plugin_ids: Arc<Vec<String>>,
+    command_permission: AgentCommandPermission,
     web_search_query: Option<String>,
     image_generation_options: AiImageGenerationOptions,
     generation_kind: AiChatGenerationKind,
@@ -964,6 +981,7 @@ impl ActiveChatTask {
             model_images: Default::default(),
             extra_body_selections: Default::default(),
             mcp_plugin_ids: Default::default(),
+            command_permission: Default::default(),
             web_search_query: None,
             image_generation_options: Default::default(),
             agent_mode: false,
@@ -1191,6 +1209,7 @@ impl AiChatService {
                         additional,
                         extra_body_selections: Arc::new(options.selections),
                         mcp_plugin_ids: Arc::new(options.plugins),
+                        command_permission: options.command_permission,
                         text: Arc::new(Mutex::new(message.content)),
                         tool_calls: Arc::new(Mutex::new(message.tool_calls)),
                         todos: Arc::new(Mutex::new(message.todos)),
@@ -3093,6 +3112,11 @@ impl AiChatService {
             context_compression: request.context_compression,
             status: AiChatTaskStatus::Running,
         };
+        let command_permission = if agent_mode && !read_only_command {
+            request.command_permission
+        } else {
+            AgentCommandPermission::default()
+        };
         if agent_mode && !request.context_compression {
             let journal = AgentJournal::new(self.pool()?, &task.conversation_id, &task.task_id);
             let options = RunOptions {
@@ -3111,6 +3135,7 @@ impl AiChatService {
                     request.mcp_plugin_ids.clone()
                 },
                 selections: request.extra_body_selections.clone(),
+                command_permission,
             };
             if let Err(error) = journal
                 .start(&task.user_message_id, &task.assistant_message_id, &options)
@@ -3129,6 +3154,7 @@ impl AiChatService {
             .flatten();
         let active = ActiveChatTask {
             memory_action,
+            command_permission,
             trace,
             extra_body_selections: Arc::new(request.extra_body_selections.clone()),
             mcp_plugin_ids: if read_only_command {
@@ -4661,6 +4687,7 @@ impl AiChatService {
                             &active.task.task_id,
                         ),
                         resume: active.resume,
+                        command_permission: active.command_permission,
                         security_review: review.is_some(),
                         plan_mode: plan.is_some(),
                         delegation_web_search: active.web_search_query.as_ref().and(web_search),
@@ -7958,6 +7985,7 @@ mod tests {
                     context_compression: false,
                     extra_body_selections: Vec::new(),
                     mcp_plugin_ids: Vec::new(),
+                    command_permission: Default::default(),
                     image_generation_options: Some(AiImageGenerationOptions {
                         count: EXPECTED_REQUESTS as u8,
                         ..AiImageGenerationOptions::default()
@@ -8065,6 +8093,7 @@ mod tests {
             context_compression: false,
             extra_body_selections: Vec::new(),
             mcp_plugin_ids: Vec::new(),
+            command_permission: Default::default(),
             image_generation_options: Some(AiImageGenerationOptions::default()),
         };
         let (user, assistant) = service
@@ -8855,6 +8884,7 @@ mod tests {
                 context_compression: false,
                 extra_body_selections: Vec::new(),
                 mcp_plugin_ids: Vec::new(),
+                command_permission: Default::default(),
                 image_generation_options: None,
             })
             .await
@@ -8871,6 +8901,7 @@ mod tests {
                     context_compression: false,
                     extra_body_selections: Vec::new(),
                     mcp_plugin_ids: Vec::new(),
+                    command_permission: Default::default(),
                     image_generation_options: None,
                 },
                 &selected,
@@ -8953,6 +8984,7 @@ mod tests {
             context_compression: false,
             extra_body_selections: Vec::new(),
             mcp_plugin_ids: Vec::new(),
+            command_permission: Default::default(),
             image_generation_options: None,
         };
         let selected = service
@@ -9034,6 +9066,7 @@ mod tests {
                     context_compression: true,
                     extra_body_selections: vec![],
                     mcp_plugin_ids: vec![],
+                    command_permission: Default::default(),
                     image_generation_options: None,
                 },
                 &[],
@@ -9444,6 +9477,7 @@ mod tests {
             model_images: Default::default(),
             extra_body_selections: Arc::new(Vec::new()),
             mcp_plugin_ids: Arc::new(Vec::new()),
+            command_permission: Default::default(),
             web_search_query: None,
             image_generation_options: AiImageGenerationOptions::default(),
             generation_kind: AiChatGenerationKind::Chat,
@@ -9578,6 +9612,7 @@ mod tests {
                     context_compression: false,
                     extra_body_selections: Vec::new(),
                     mcp_plugin_ids: Vec::new(),
+                    command_permission: Default::default(),
                     image_generation_options: None,
                 },
                 channel,
@@ -9709,6 +9744,7 @@ mod tests {
                     context_compression: false,
                     extra_body_selections: Vec::new(),
                     mcp_plugin_ids: Vec::new(),
+                    command_permission: Default::default(),
                     image_generation_options: None,
                 },
                 channel,

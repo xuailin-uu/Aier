@@ -1,15 +1,59 @@
-//! One bounded clarification batch belonging to the active chat task.
-use std::{collections::HashSet, time::Duration};
+//! Bounded user interactions belonging to the active chat task.
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use specta::Type;
 use tokio::{sync::Notify, time::Instant};
+use tokio_util::sync::CancellationToken;
+
+use super::{agent::AgentEvent, chat::AgentCommandPermission};
 
 use crate::error::{AppErrorDto, AppResult};
 
 const WAIT: Duration = Duration::from_secs(60);
+
+pub(super) async fn approve_operation(
+    permission: AgentCommandPermission,
+    cancellation: &CancellationToken,
+    on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
+    prompt: impl FnOnce() -> AppResult<QuestionSession> + Send,
+) -> AppResult<bool> {
+    if cancellation.is_cancelled() {
+        return Err(cancelled());
+    }
+    if !permission.requires_confirmation(false) {
+        return Ok(true);
+    }
+    wait_for_user(prompt()?, cancellation, on_event).await
+}
+
+pub(super) async fn wait_for_user(
+    question: QuestionSession,
+    cancellation: &CancellationToken,
+    on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
+) -> AppResult<bool> {
+    if cancellation.is_cancelled() {
+        return Err(cancelled());
+    }
+    let question = Arc::new(question);
+    on_event(AgentEvent::QuestionPanel(Some(question.clone())))?;
+    let approved = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => false,
+        approved = question.connection_approved() => approved,
+    };
+    on_event(AgentEvent::QuestionPanel(None))?;
+    if cancellation.is_cancelled() {
+        return Err(cancelled());
+    }
+    Ok(approved)
+}
+
+fn cancelled() -> AppErrorDto {
+    AppErrorDto::new("ai.cancelled", "Agent 操作已取消")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
@@ -287,6 +331,59 @@ impl QuestionSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn operation_approval_respects_task_permission() {
+        let token = CancellationToken::new();
+        let mut unexpected_event = |_| panic!("full access opened a manual approval panel");
+        assert!(
+            approve_operation(
+                AgentCommandPermission::FullAccess,
+                &token,
+                &mut unexpected_event,
+                || panic!("full access constructed a manual approval prompt"),
+            )
+            .await
+            .unwrap()
+        );
+
+        for index in [0, 1] {
+            let mut visibility = Vec::new();
+            let approved = approve_operation(
+                AgentCommandPermission::AskApproval,
+                &token,
+                &mut |event| {
+                    match event {
+                        AgentEvent::QuestionPanel(Some(prompt)) => {
+                            visibility.push(true);
+                            let batch = prompt.snapshot().unwrap();
+                            prompt
+                                .answer(&batch.id, Some((0, AgentQuestionAnswer::Choice(index))))?;
+                        }
+                        AgentEvent::QuestionPanel(None) => visibility.push(false),
+                        _ => panic!("unexpected event in operation approval"),
+                    }
+                    Ok(())
+                },
+                || QuestionSession::skill("允许截取网页画面吗？".into(), "仅用于本次测试。".into()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(approved, index == 0);
+            assert_eq!(visibility, [true, false]);
+        }
+
+        token.cancel();
+        let error = approve_operation(
+            AgentCommandPermission::FullAccess,
+            &token,
+            &mut unexpected_event,
+            || panic!("cancelled task constructed a manual approval prompt"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "ai.cancelled");
+    }
 
     #[tokio::test]
     async fn mcp_connection_requires_an_actual_affirmative_choice() {

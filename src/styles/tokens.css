@@ -103,6 +103,7 @@
   --ai-chat-creation-thumbnail-size: 5rem;
   --ai-chat-todo-summary-max-width: 14rem;
   --ai-chat-composer-selector-height: var(--control-height-sm);
+  --ai-chat-command-permission-padding: var(--space-1);
   --ai-chat-scope-picker-width: 16rem;
   --ai-chat-scope-picker-list-height: 16rem;
   --ai-chat-queue-surface: var(--card);

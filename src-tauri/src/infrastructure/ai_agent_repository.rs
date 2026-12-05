@@ -1,7 +1,9 @@
 pub(crate) mod context_files;
 mod steering;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
-use crate::modules::ai::{agent::AgentTodo, domain::ExtraBodySelection};
+use crate::modules::ai::{
+    agent::AgentTodo, chat::AgentCommandPermission, domain::ExtraBodySelection,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Row, SqlitePool};
@@ -20,6 +22,12 @@ pub(crate) struct RunOptions {
     pub recover_tool_traces: bool,
     pub plugins: Vec<String>,
     pub selections: Vec<ExtraBodySelection>,
+    #[serde(default, skip_serializing_if = "is_default_command_permission")]
+    pub command_permission: AgentCommandPermission,
+}
+
+fn is_default_command_permission(value: &AgentCommandPermission) -> bool {
+    *value == AgentCommandPermission::default()
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

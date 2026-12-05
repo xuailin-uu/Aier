@@ -7,8 +7,8 @@ mod source;
 
 use super::{
     agent::{AgentEvent, runtime_directory},
-    agent_questions::QuestionSession,
-    project_git,
+    agent_questions::{QuestionSession, approve_operation},
+    chat::AgentCommandPermission,
     projects::blocking,
     sandbox::{Sandbox, Scope, SkillBackgroundResult},
 };
@@ -32,6 +32,7 @@ const MAX_PAGE: usize = 30;
 pub(crate) struct Launch<'a> {
     pub(super) user_message: &'a str,
     pub(super) scratch: PathBuf,
+    pub(super) command_permission: AgentCommandPermission,
     pub(super) supports_vision: bool,
     pub(super) resume: bool,
 }
@@ -556,7 +557,7 @@ impl Session {
                 }
                 scope.store.verify_owner(true).await?;
                 let cli = self.cli(scope, launch, Some(InstallScope::User))?;
-                device::login(&cli, provider, scope, on_event).await
+                device::login(&cli, provider, scope, launch.command_permission, on_event).await
             }
             Request::Browse {
                 id,
@@ -575,7 +576,16 @@ impl Session {
                 }
                 let url = super::message_links::validate_link(&url)?;
                 let cli = self.cli(scope, launch, Some(InstallScope::User))?;
-                browser::visit(&cli, &url, &pin.record, scope, call, screenshot, on_event).await
+                browser::visit(
+                    &cli,
+                    &url,
+                    &pin.record,
+                    scope,
+                    call,
+                    (screenshot, launch.command_permission),
+                    on_event,
+                )
+                .await
             }
             Request::Activate { id } => {
                 let id = self.activate(scope, call, &id, "automatic").await?;
@@ -1283,7 +1293,7 @@ impl Session {
                 paths.canonical.display(), source.as_ref().map_or("CLI 锁文件", InstallSource::display));
             if local {
                 details.push_str("\n将读取该来源，校验 Skill 后安装。");
-                confirm_skill(&title, &details, scope, on_event).await?;
+                confirm_skill(&title, &details, scope, launch.command_permission, on_event).await?;
             }
             let preview = if let Some(source) = &source {
                 let preview = preview_install(&cli, location, source, name).await?;
@@ -1297,7 +1307,7 @@ impl Session {
                     details.push_str("\n兼容要求：");
                     details.push_str(preview.record.compatibility.as_deref().unwrap_or("未声明"));
                 }
-                confirm_skill(&title, &details, scope, on_event).await?;
+                confirm_skill(&title, &details, scope, launch.command_permission, on_event).await?;
             }
             cli.check_cancelled()?;
             let backup_paths = paths.clone();
@@ -1446,10 +1456,14 @@ async fn confirm_skill(
     title: &str,
     details: &str,
     scope: &Scope<'_>,
+    permission: AgentCommandPermission,
     on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
 ) -> AppResult<()> {
-    let session = QuestionSession::skill(title.to_owned(), details.to_owned())?;
-    if !project_git::confirm_operation(session, scope.cancellation, on_event).await? {
+    if !approve_operation(permission, scope.cancellation, on_event, || {
+        QuestionSession::skill(title.to_owned(), details.to_owned())
+    })
+    .await?
+    {
         return Err(failure("ai.skill_declined", "本次 Skill 操作未获授权"));
     }
     Ok(())

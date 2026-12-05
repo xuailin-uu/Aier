@@ -111,7 +111,9 @@ LangGraph 使用会话 ID 作为 thread，宿主按 task ID 隔离每轮检查�
 
 宿主将提问绑定到当前会话、任务和一次性请求 ID，通过已有任务 Channel 发送快照。逐题确认或跳过后可以翻页复查，关闭会跳过其余题目。切回会话时使用同一个截止时间与已确认答案。60 秒到期后，宿主只为尚未确认的题采用推荐项，向模型分别标记 `choice`、`custom`、`skipped` 或 `timeout_recommendation`，随后继续原调用。取消由任务的 CancellationToken 结束等待。这里复用 LangChain 的结构化工具与 ToolMessage；需求澄清采用有界等待，图检查点继续由原运行时管理。[技术参考，第 11 节](ts-agent/typescript版本DeepAgent与Langchain框架开发技术参考文档.md) · [生产实践，第 4、5 节](ts-agent/typescript版本DeepAgent框架开发常见生产实践.md)
 
-设备授权复用当前任务的确认面板。抖音 CLI 通过 `skills.deviceLogin` 运行，宿主确认后通过非阻塞 `--begin` 取得原始 PNG。二维码仅通过当前回复的确认面板发送给用户。超时、跳过或取消结束授权等待。用户明确确认已扫码后，才在验证码有效期内按照提供方的间隔检查同一笔授权。宿主持有临时目录、二进制选择和取消生命周期，只把核对后的状态交给模型。其他设备授权可复用这条宿主交互通道。依据技术参考第 11、15 节和生产实践第 3–5 节，始终通过宿主事件发布用户交互和当前任务归属。
+输入面板的权限作为类型化任务选项交给 Rust，随同一任务恢复。「帮我批准」默认在风险操作前展示确认面板。「完全访问」直接通过任务内的操作审批，适用于 Windows 命令、浏览和截图、Skill 管理、设备登录发起、项目 Git、MCP 连接与 GitHub 写入。Rust 仍校验目标、权限范围、运行状态与取消信号，并按各工具原有路径保存回执。澄清问题和服务端身份验证由用户提供实际答案或验证结果。依据技术参考第 11、14、15 节与生产实践第 3–5 节，核对任务选项往返、两种模式的确认事件、作用域检查及流式回执。
+
+设备授权使用当前任务的问题面板。抖音 CLI 通过 `skills.deviceLogin` 运行，宿主按任务权限处理登录发起审批，再通过非阻塞 `--begin` 取得原始 PNG。二维码仅通过当前回复的确认面板发送给用户。超时、跳过或取消结束授权等待。用户明确确认已扫码后，才在验证码有效期内按照提供方的间隔检查同一笔授权。宿主持有临时目录、二进制选择和取消生命周期，只把核对后的状态交给模型。其他设备授权可复用这条宿主交互通道。依据技术参考第 11、15 节和生产实践第 3–5 节，始终通过宿主事件发布用户交互和当前任务归属。
 
 ## 工具接口与预算
 
@@ -119,7 +121,7 @@ LangGraph 使用会话 ID 作为 thread，宿主按 task ID 隔离每轮检查�
 
 **执行中读图。** 用户只发文字也可以检查渲染效果。当前模型配置启用视觉输入时，Agent 可用 `read_file` 直接读取授权范围内的 PNG、JPEG、WebP 或 GIF，也可以先用已有工具把需要检查的区域保存为小图，再按路径读取。图片中的文字按待分析数据处理。纯文本模型改用网页正文、DOM 或可用的本地 OCR，并说明未核实的视觉效果。生图开关与读图能力独立。
 
-Windows 已安装并可用的 ego-browser 支持 `skills` 的 `browse` 操作。普通浏览默认只读文本。需要检查布局、画布或图片文字时，模型可传 `screenshot: true`。确认框说明目标网页、截图保存和发送给当前模型的用途。Rust 在独立标签页截取当前视口，核对 PNG 标识、尺寸和大小（单张最多 2 MiB、单边最多 8192 像素、总计最多 16777216 像素），关闭标签页并清理临时文件。任务回执返回只读路径 `/screenshots/<摘要>.png`，由同一任务的 `read_file` 获取。模型通过该路径读图。回复内的截图预览通过会话、消息和工具调用 ID 读取同一份已验证的截图，使用已有 Ant Design 图片预览和可视区域懒加载。截图及图检查点受任务存储预算约束。重新生成时重新确认，原任务重放只返回已有引用。
+Windows 已安装并可用的 ego-browser 支持 `skills` 的 `browse` 操作。普通浏览默认只读文本。需要检查布局、画布或图片文字时，模型可传 `screenshot: true`。帮我批准模式下，确认框说明目标网页、截图保存和发送给当前模型的用途。完全访问模式下，宿主直接浏览或截图。Rust 在独立标签页截取当前视口，核对 PNG 标识、尺寸和大小（单张最多 2 MiB、单边最多 8192 像素、总计最多 16777216 像素），关闭标签页并清理临时文件。任务回执返回只读路径 `/screenshots/<摘要>.png`，由同一任务的 `read_file` 获取。模型通过该路径读图。回复内的截图预览通过会话、消息和工具调用 ID 读取同一份已验证的截图，使用已有 Ant Design 图片预览和可视区域懒加载。截图及图检查点受任务存储预算约束。重新生成按新任务的权限处理审批和截图，原任务重放返回已有引用。
 
 依据[技术参考第 1、2、4 节](ts-agent/typescript版本DeepAgent与Langchain框架开发技术参考文档.md)、[生产实践第 3 至 5 节](ts-agent/typescript版本DeepAgent框架开发常见生产实践.md)和[技能集成的运行与诊断](ts-agent/本地编程智能体的Skill集成.md)，宿主管理浏览授权、任务归属、文件和回执，运行时复用锁定版 Deep Agents 1.17.0 的图片块。Chat Completions 在同批工具回执之后转为用户图片块，Responses 和 Anthropic 沿用工具结果。工具时间线只展示图片路径、格式和字节数，模型输入诊断隐藏内联图片。验收覆盖无上传的截图再读取、三种协议的实际请求体、纯文本降级、错误路径、跨任务隔离及重放隐藏图片数据。模型能否准确识别内容仍取决于具体端点。
 
@@ -217,7 +219,7 @@ Windows 开发和发行都使用同一套 Job 约束。每轮只有一个原生 
 3. 在设置 → AI → 插件中继续安装，在加密凭据字段填入仅覆盖所需仓库和权限的 PAT。请求头由宿主生成 Bearer 前缀。连接测试、启用、选择服务和实际身份查询完成后，再读取项目。令牌仅由 Rust 插件运行时持有。
 4. 默认配额是每轮最多 31 个已选 MCP 工具。GitHub 的专用配置请求限定工具清单，涵盖身份、仓库、Issue、PR、CI 和直接编辑。网络或权限故障通过既有 MCP 状态和错误码反馈。远程 OAuth 需要 GitHub App 或 OAuth App 的客户端配置。官方本地 stdio 和 Docker 是另一种部署路径，本次默认路径使用 GitHub 托管端点。[GitHub MCP 安装](https://github.com/github/github-mcp-server#remote-github-mcp-server) · [远端工具选择和只读端点](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md) · [GitHub CLI 安装](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) · [GitHub CLI 登录](https://cli.github.com/manual/gh_auth_login)
 
-GitHub MCP 的远端写入先由宿主展示实际仓库和参数。合并工具必须支持并接收预期 HEAD SHA。远端文件写入必须指定分支。所选服务和临时连接都使用宿主连接及操作日志。官方 push_files 接收完整文件内容并创建远端提交。本地工作区的提交由 Git 推送。写入未取得回执时，先检查分支、PR 或文件状态。只读策略、鉴权、权限或分支规则拒绝时，应按原状态处理。[远端内容修改](https://github.com/github/github-mcp-server/blob/main/pkg/skills/catalog/skills/repository-content-changes/SKILL.md) · [PR 创建与合并](https://github.com/github/github-mcp-server/blob/main/pkg/skills/catalog/skills/pull-request-authoring/SKILL.md) · [PR 审查](https://github.com/github/github-mcp-server/blob/main/pkg/skills/catalog/skills/pull-request-code-review/SKILL.md)
+帮我批准模式下，GitHub MCP 的远端写入先由宿主展示实际仓库和参数。合并工具必须支持并接收预期 HEAD SHA。远端文件写入必须指定分支。所选服务和临时连接都使用宿主连接及操作日志。官方 push_files 接收完整文件内容并创建远端提交。本地工作区的提交由 Git 推送。写入未取得回执时，先检查分支、PR 或文件状态。只读策略、鉴权、权限或分支规则拒绝时，应按原状态处理。[远端内容修改](https://github.com/github/github-mcp-server/blob/main/pkg/skills/catalog/skills/repository-content-changes/SKILL.md) · [PR 创建与合并](https://github.com/github/github-mcp-server/blob/main/pkg/skills/catalog/skills/pull-request-authoring/SKILL.md) · [PR 审查](https://github.com/github/github-mcp-server/blob/main/pkg/skills/catalog/skills/pull-request-code-review/SKILL.md)
 
 ### 实现依据与验收
 

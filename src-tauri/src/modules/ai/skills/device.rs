@@ -1,7 +1,7 @@
 use super::{cli::Cli, failure};
 use crate::{
     error::AppResult,
-    modules::ai::{agent::AgentEvent, sandbox::Scope},
+    modules::ai::{agent::AgentEvent, chat::AgentCommandPermission, sandbox::Scope},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -16,17 +16,18 @@ pub(super) async fn login(
     cli: &Cli,
     provider: Provider,
     scope: &Scope<'_>,
+    permission: AgentCommandPermission,
     on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
 ) -> AppResult<Value> {
     #[cfg(windows)]
     {
         match provider {
-            Provider::DouyinOpenCli => douyin::login(cli, scope, on_event).await,
+            Provider::DouyinOpenCli => douyin::login(cli, scope, permission, on_event).await,
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = (cli, provider, scope, on_event);
+        let _ = (cli, provider, scope, permission, on_event);
         Err(failure(
             "ai.skill_device_unsupported",
             "当前系统不支持此设备授权工具",
@@ -38,7 +39,10 @@ pub(super) async fn login(
 mod douyin {
     use super::super::{browser::read_png, registry::safe_under};
     use super::*;
-    use crate::modules::ai::{agent_questions::QuestionSession, project_git, projects::blocking};
+    use crate::modules::ai::{
+        agent_questions::{QuestionSession, approve_operation, wait_for_user},
+        projects::blocking,
+    };
     use serde_json::json;
     use std::{
         path::{Path, PathBuf},
@@ -72,6 +76,7 @@ mod douyin {
     pub(super) async fn login(
         cli: &Cli,
         scope: &Scope<'_>,
+        permission: AgentCommandPermission,
         on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
     ) -> AppResult<Value> {
         let _lease = LOGIN.try_acquire().map_err(|_| {
@@ -93,11 +98,12 @@ mod douyin {
             }
         })
         .await?;
-        let permission = QuestionSession::device_start(
-            "允许发起抖音 CLI 登录吗？".into(),
-            "使用当前 Windows 用户的抖音 CLI 请求默认的全部授权范围。需要扫码时，二维码会在本次回复中限时显示。".into(),
-        )?;
-        if !project_git::confirm_operation(permission, scope.cancellation, on_event).await? {
+        if !approve_operation(permission, scope.cancellation, on_event, || {
+            QuestionSession::device_start(
+                "允许发起抖音 CLI 登录吗？".into(),
+                "使用当前 Windows 用户的抖音 CLI 请求默认的全部授权范围。需要扫码时，二维码会在本次回复中限时显示。".into(),
+            )
+        }).await? {
             return Err(failure("ai.skill_declined", "本次登录未获授权"));
         }
         let temp = cli.scratch_dir().await?;
@@ -156,7 +162,7 @@ mod douyin {
             image,
             deadline.saturating_duration_since(Instant::now()),
         )?;
-        if !project_git::confirm_operation(question, scope.cancellation, on_event).await? {
+        if !wait_for_user(question, scope.cancellation, on_event).await? {
             return Err(if Instant::now() >= deadline {
                 expired()
             } else {
