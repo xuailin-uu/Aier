@@ -43,6 +43,9 @@ pub struct AgentQuestionBatch {
     expires_at_ms: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     command_details: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    authorization_image: Option<String>,
 }
 
 pub(crate) struct QuestionSession {
@@ -87,6 +90,7 @@ impl QuestionSession {
                 answers: vec![None; questions.len()],
                 questions,
                 command_details: None,
+                authorization_image: None,
                 expires_at_ms: chrono::Utc::now().timestamp_millis() + WAIT.as_millis() as i64,
             }),
             deadline: Instant::now() + WAIT,
@@ -141,6 +145,46 @@ impl QuestionSession {
             "仅授权本次列出的 Skill 操作及其共享目录影响。",
             "跳过本次 Skill 操作。",
         )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn device_start(description: String, details: String) -> AppResult<Self> {
+        Self::operation(
+            description,
+            details,
+            "仅允许发起本次设备授权。",
+            "不发起设备授权。",
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn device_authorization(
+        service: &str,
+        png_base64: String,
+        wait: Duration,
+    ) -> AppResult<Self> {
+        let mut session = Self::new(
+            uuid::Uuid::new_v4().to_string(),
+            vec![AgentQuestion {
+                question: format!("使用{service}扫一扫完成登录"),
+                options: vec![
+                    AgentQuestionOption {
+                        label: "已扫码，检查结果".into(),
+                        description: "在手机确认后检查这次登录。".into(),
+                    },
+                    AgentQuestionOption {
+                        label: "取消登录".into(),
+                        description: "结束本次授权等待。".into(),
+                    },
+                ],
+                recommended_index: 1,
+            }],
+        )?;
+        session.deadline = Instant::now() + wait;
+        let batch = session.batch.get_mut();
+        batch.expires_at_ms = chrono::Utc::now().timestamp_millis() + wait.as_millis() as i64;
+        batch.authorization_image = Some(png_base64);
+        Ok(session)
     }
 
     fn operation(

@@ -168,7 +168,22 @@ impl Cli {
         .await
     }
 
-    pub(super) async fn run_program(&self, mut command: Command) -> AppResult<Output> {
+    pub(super) async fn run_program(&self, command: Command) -> AppResult<Output> {
+        let temp = self.scratch_dir().await?;
+        let result = self.run_program_in(command, temp.path(), &[]).await;
+        blocking(self.slots.clone(), move || {
+            temp.close().map_err(|_| io_failed())
+        })
+        .await?;
+        result
+    }
+
+    pub(super) async fn run_program_in(
+        &self,
+        mut command: Command,
+        temp: &Path,
+        environment: &[(&str, &Path)],
+    ) -> AppResult<Output> {
         let _permit = CLI_SLOT.try_acquire().map_err(|_| {
             failure(
                 "ai.skill_cli_busy",
@@ -176,7 +191,6 @@ impl Cli {
             )
         })?;
         self.check_cancelled()?;
-        let temp = self.scratch_dir().await?;
         command
             .current_dir(&self.cwd)
             .env_clear()
@@ -184,9 +198,9 @@ impl Cli {
             .env("USERPROFILE", &self.home)
             .env("APPDATA", self.home.join("AppData/Roaming"))
             .env("LOCALAPPDATA", self.home.join("AppData/Local"))
-            .env("TMPDIR", temp.path())
-            .env("TEMP", temp.path())
-            .env("TMP", temp.path())
+            .env("TMPDIR", temp)
+            .env("TEMP", temp)
+            .env("TMP", temp)
             .env("CI", "true")
             .env("NO_COLOR", "1")
             .env("DISABLE_TELEMETRY", "1")
@@ -221,6 +235,9 @@ impl Cli {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
             }
+        }
+        for (key, value) in environment {
+            command.env(key, value);
         }
         #[cfg(windows)]
         command.creation_flags(0x0800_0004); // CREATE_NO_WINDOW | CREATE_SUSPENDED
@@ -300,10 +317,6 @@ impl Cli {
             .await
             .map_err(|_| io_failed())?
             .map_err(|_| io_failed())?;
-        blocking(self.slots.clone(), move || {
-            temp.close().map_err(|_| io_failed())
-        })
-        .await?;
         if let Some(error) = launch_error {
             return Err(error);
         }

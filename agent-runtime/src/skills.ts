@@ -41,6 +41,7 @@ const operations = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("activate"), id }),
   z.strictObject({ action: z.literal("doctor"), id: id.optional() }),
   z.strictObject({ action: z.literal("reload") }),
+  z.strictObject({ action: z.literal("deviceLogin"), provider: z.literal("douyin-open-cli") }),
   z.strictObject({ action: z.literal("browse"), id, url: z.string().url().max(4096),
     screenshot: z.boolean().optional().describe("Capture the visible viewport for visual analysis. Then read_file the returned screenshot path. Omit for text-only browsing.") }),
   read,
@@ -61,6 +62,7 @@ export const skillsPrompt =
   + "Use this tool for installations and updates, including when CLI output shows example commands. "
   + "Global means scope=user. Omit agents to install in the desktop Agent shared directory; select external targets only when requested. "
   + "If an exact skill is already installed in the requested scope, normally activate and use it directly. When the user explicitly asks to invoke or test the install action itself, call skills install and check its receipt even for an existing package. Never replace an existing package using shell commands. "
+  + "For a request to log in to Douyin CLI, call skills deviceLogin with provider=douyin-open-cli. The host displays the original QR code in the current reply and verifies the result. Do not open an external image viewer or ask for a token. "
   + "For an ego-browser visit, activate its exact ID then use skills browse with the requested HTTP(S) URL. This host action runs the installed browser CLI and returns page evidence. "
   + "On skill failures use the tool diagnostics. Never substitute execute, PowerShell, or manually reading SKILL.md for requested skill activation or browsing. "
   + "A leading /skill:<id> is handled by the host. If it reports an error, explain it and offer the available IDs. "

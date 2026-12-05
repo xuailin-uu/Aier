@@ -1,3 +1,4 @@
+import AntImage from "antd/es/image";
 import { ChevronLeft, ChevronRight, CircleHelp, Pencil, X } from "lucide-react";
 import { Collapsible } from "radix-ui";
 import { toast } from "sonner";
@@ -23,6 +24,7 @@ export function AgentQuestionPanel({ batch, onAnswer }: Props) {
   }, []);
   const question = batch.questions[page];
   const details = batch.commandDetails;
+  const authorizationImage = batch.authorizationImage;
   const seconds = Math.max(0, Math.ceil((batch.expiresAtMs - now) / 1000));
   if (!question || !seconds) return null;
   const answer = drafts[page] ?? batch.answers[page];
@@ -53,11 +55,11 @@ export function AgentQuestionPanel({ batch, onAnswer }: Props) {
   }
 
   return (
-    <section className="ai-chat-questions" aria-labelledby={heading}>
+    <section className={authorizationImage ? "ai-chat-questions ai-chat-questions--authorization" : "ai-chat-questions"} aria-labelledby={heading}>
       <header>
-        <CircleHelp aria-hidden="true" size={16} /><span>{details ? "操作确认" : "问题"}</span>
-        <span className="ai-chat-questions__timeout" title={details ? "到时跳过本次操作" : "到时将为未回答的问题采用推荐项"}>
-          {seconds} 秒后{details ? "跳过" : "采用推荐项"}
+        <CircleHelp aria-hidden="true" size={16} /><span>{authorizationImage ? "设备授权" : details ? "操作确认" : "问题"}</span>
+        <span className="ai-chat-questions__timeout" title={authorizationImage ? "二维码的剩余有效期" : details ? "到时跳过本次操作" : "到时将为未回答的问题采用推荐项"}>
+          {seconds} 秒后{authorizationImage ? "过期" : details ? "跳过" : "采用推荐项"}
         </span>
         {!details && <>
           <button type="button" className="icon-button" aria-label="上一题" disabled={sending || page === 0}
@@ -71,7 +73,14 @@ export function AgentQuestionPanel({ batch, onAnswer }: Props) {
       </header>
       <div className="ai-chat-questions__body">
         <h3 id={heading}>{question.question}</h3>
-        {details ? <>
+        {authorizationImage ? (
+          <AntImage
+            rootClassName="ai-chat-authorization-image"
+            alt="设备授权登录二维码"
+            preview={false}
+            src={`data:image/png;base64,${authorizationImage}`}
+          />
+        ) : details ? <>
           <p>{question.options[0]?.description}</p>
           <Collapsible.Root className="ai-chat-agent-tool">
             <Collapsible.Trigger className="ai-chat-agent-tool__trigger">
@@ -93,7 +102,7 @@ export function AgentQuestionPanel({ batch, onAnswer }: Props) {
         </ToggleGroup>}
       </div>
       <footer>
-        {details ? <>
+        {details || authorizationImage ? <>
           <button type="button" className="ai-chat-questions__skip" disabled={sending}
             onClick={() => void submit({ choice: 1 })}>{question.options[1]?.label}</button>
           <button type="button" className="ai-chat-questions__submit" disabled={sending}

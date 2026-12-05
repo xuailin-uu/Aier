@@ -385,6 +385,14 @@ function AgentReplyScreenshot({ conversationId, messageId, callId }: {
   );
 }
 
+function renderTaskQuestions(task: AiChatTask, batch: AgentQuestionBatch) {
+  return <AgentQuestionPanel key={batch.id} batch={batch} onAnswer={async action => {
+    await commandData(commands.controlAiAgentTask({
+      conversationId: task.conversationId, taskId: task.taskId, action,
+    }));
+  }} />;
+}
+
 type StoredMessageAttachmentCardProps = {
   attachment: AiChatAttachment;
 };
@@ -2984,13 +2992,7 @@ export function AiChatPage() {
     const showQuestions = activeTask && questions?.taskId === activeTask.taskId && activeTask.status !== "cancelling";
     return (
       <div className="ai-chat-agent-composer">
-        {showQuestions && (
-          <AgentQuestionPanel key={questions.batch.id} batch={questions.batch} onAnswer={async action => {
-            await commandData(commands.controlAiAgentTask({
-              conversationId: activeTask.conversationId, taskId: activeTask.taskId, action,
-            }));
-          }} />
-        )}
+        {showQuestions && !questions.batch.authorizationImage && renderTaskQuestions(activeTask, questions.batch)}
         {!!selectedQueue.length && <AgentMessageQueuePanel key={selectedId} items={selectedQueue} running={runningAgent} />}
         {selected && <div className="ai-chat-agent-dock">
           <AgentScopePicker
@@ -3175,6 +3177,10 @@ export function AiChatPage() {
                       </ReplyContextMenu>
                     </Message>
                   );
+                  const deviceQuestion = activeTask?.assistantMessageId === message.id
+                    && activeTask.status !== "cancelling"
+                    && questionPanels[activeTask.conversationId]?.taskId === activeTask.taskId
+                    ? questionPanels[activeTask.conversationId]?.batch : undefined;
                   const source = message.sourceReply ?? message;
                   const generatedImage =
                     message.role === "assistant" &&
@@ -3258,6 +3264,7 @@ export function AiChatPage() {
                         )}
                         </MessageContent>
                       </ReplyContextMenu>
+                      {activeTask && deviceQuestion?.authorizationImage && renderTaskQuestions(activeTask, deviceQuestion)}
                       {message.role === "assistant" && message.toolCalls.filter(isAgentScreenshotCall).map(call => (
                         <AgentReplyScreenshot
                           key={call.id}

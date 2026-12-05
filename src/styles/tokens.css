@@ -77,6 +77,7 @@
   --ai-chat-compact-progress-gap: var(--space-1);
   --ai-chat-activity-icon-size: var(--space-4);
   --ai-chat-image-generation-cycle: 8.462s;
+  --ai-chat-authorization-image-size: 14rem;
   --ai-chat-reply-screenshot-size: 36rem;
   --extra-body-action-active-background: var(--settings-navigation-active);
   --ai-chat-subagent-avatar-color-1: var(--decorative-blue);

@@ -12285,6 +12285,12 @@ button.settings-action.settings-action--primary.el-button {
   background: var(--card);
   font-size: var(--text-sm);
 }
+.ai-chat-questions--authorization { max-height: none; }
+.ai-chat-questions--authorization .ai-chat-authorization-image {
+  display: block;
+  inline-size: min(100%, var(--ai-chat-authorization-image-size));
+  margin-block: var(--space-2);
+}
 .ai-chat-reply-screenshot {
   max-inline-size: min(100%, var(--ai-chat-reply-screenshot-size));
   color: var(--muted-foreground);

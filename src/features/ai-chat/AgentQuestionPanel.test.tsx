@@ -42,3 +42,25 @@ it("Windows 确认默认显示影响和两个直接操作，原始命令折叠",
   expect(html).toContain('aria-expanded="false"');
   for (const label of ["Restart-Service", "提交", "自定义回答"]) expect(html).not.toContain(label);
 });
+
+it("设备授权展示原图和显式确认，过期后移除二维码", () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWJiaGD4DwAAAP//y74BWwAAAAZJREFUAwACjgGC7W1GIgAAAABJRU5ErkJggg==";
+  const batch = {
+    questions: [{
+      question: "使用抖音扫一扫完成登录",
+      options: [
+        { label: "已扫码，检查结果", description: "核对本次授权" },
+        { label: "取消登录", description: "结束授权等待" },
+      ],
+      recommendedIndex: 1,
+    }],
+    answers: [null],
+    authorizationImage: png,
+  };
+  const html = render(batch);
+  expect(html).toContain("data:image/png;base64," + png);
+  expect(html).toContain('alt="设备授权登录二维码"');
+  expect(html).toContain("已扫码，检查结果");
+  expect(html).not.toContain("采用推荐项");
+  expect(render({ ...batch, expiresAtMs: Date.now() - 1 })).toBe("");
+});

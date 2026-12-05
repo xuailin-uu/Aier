@@ -13,7 +13,7 @@ use tokio::process::Command;
 
 const MAX_SCREENSHOT: u64 = 2 * 1024 * 1024;
 
-fn read_png(path: &Path) -> AppResult<String> {
+pub(super) fn read_png(path: &Path) -> AppResult<String> {
     let invalid = || failure("ai.skill_browser_failed", "网页截图缺失或格式无效");
     let meta = path.symlink_metadata().map_err(|_| invalid())?;
     if !meta.is_file() || super::registry::reparse(&meta) {

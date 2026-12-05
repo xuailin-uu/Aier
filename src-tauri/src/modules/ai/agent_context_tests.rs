@@ -1012,6 +1012,19 @@ fn skills_delta(body: &Value) -> Option<Value> {
         .find(|message| message["role"] == "user")
         .and_then(|message| message["content"].as_str())
         .unwrap_or_default();
+    if latest_user == "Douyin device authorization fixture" {
+        return if messages.last()?["role"] == "user" {
+            Some(json!({"role":"assistant","tool_calls":[{
+                "index":0,"id":"douyin-auth","type":"function","function":{
+                    "name":"skills","arguments":json!({
+                        "request":{"action":"deviceLogin","provider":"douyin-open-cli"}
+                    }).to_string()
+                }
+            }]}))
+        } else {
+            Some(json!({"role":"assistant","content":"Device authorization fixture finished"}))
+        };
+    }
     if let Some(input) = latest_user.strip_prefix("Skill source fixture ") {
         let input: Value = serde_json::from_str(input).ok()?;
         let last = messages.last()?;
@@ -1580,6 +1593,116 @@ async fn skill_host_installs_verified_sources_without_a_provider_target() {
     chat.wait_for_shutdown().await;
     downloads.abort();
     let _ = downloads.await;
+    server.abort();
+    let _ = server.await;
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires real Windows Douyin CLI, explicit isolated credential directory, and bundled Agent runtime"]
+async fn skill_host_streams_douyin_device_image_only_to_the_active_reply() {
+    use base64::Engine;
+    let auth_dir =
+        std::path::PathBuf::from(std::env::var_os("TOOLBOX_QA_DOUYIN_AUTH_DIR").unwrap());
+    assert!(auth_dir.starts_with(std::env::temp_dir()) && !auth_dir.exists());
+    let (base, requests, server) = mock_provider().await;
+    let (_root, chat, ai, model, _) = fixture(&base).await;
+    let conversation = conversation(&chat, true, &model.id).await;
+    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+    let channel = Channel::new(move |body| {
+        if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+            let event: Value = serde_json::from_str(&raw).unwrap();
+            if event["payload"]["type"] == "questionPanel" {
+                let _ = send.send(event);
+            }
+        }
+        Ok(())
+    });
+    let task = chat
+        .start_generation(
+            ai,
+            None,
+            request(&conversation.id, "Douyin device authorization fixture"),
+            channel,
+        )
+        .await
+        .unwrap();
+    let mut image = None;
+    let mut cleared = false;
+    for choice in [0, 1] {
+        let event = tokio::time::timeout(Duration::from_secs(60), async {
+            while let Some(event) = receive.recv().await {
+                if event["payload"]["batch"].is_object() {
+                    return event;
+                }
+            }
+            panic!("task finished before device interaction");
+        })
+        .await
+        .unwrap();
+        assert_eq!(event["conversationId"], conversation.id);
+        assert_eq!(event["taskId"], task.task_id);
+        let batch = &event["payload"]["batch"];
+        if choice == 1 {
+            let base64 = batch["authorizationImage"]
+                .as_str()
+                .expect("Douyin device PNG");
+            let png = base64::engine::general_purpose::STANDARD
+                .decode(base64)
+                .unwrap();
+            assert_eq!(
+                imagesize::image_type(&png).unwrap(),
+                imagesize::ImageType::Png
+            );
+            let dimensions = imagesize::blob_size(&png).unwrap();
+            assert!(dimensions.width >= 120 && dimensions.width == dimensions.height);
+            assert!(batch["expiresAtMs"].as_i64().unwrap() > chrono::Utc::now().timestamp_millis());
+            assert_eq!(
+                batch["questions"][0]["options"][0]["label"],
+                "已扫码，检查结果"
+            );
+            println!(
+                "Device image streamed in active reply: {}x{} PNG",
+                dimensions.width, dimensions.height
+            );
+            std::fs::write(
+                auth_dir.parent().unwrap().join("device-event.json"),
+                batch.to_string(),
+            )
+            .unwrap();
+            image = Some(base64.to_owned());
+        }
+        chat.control_agent(ControlAgentRequest {
+            conversation_id: conversation.id.clone(),
+            task_id: task.task_id.clone(),
+            action: AgentAction::AnswerQuestion {
+                id: batch["id"].as_str().unwrap().into(),
+                index: 0,
+                answer: crate::modules::ai::agent_questions::AgentQuestionAnswer::Choice(choice),
+            },
+        })
+        .await
+        .unwrap();
+    }
+    let message = terminal_message(&chat, &task).await;
+    while let Ok(event) = receive.try_recv() {
+        cleared |= event["payload"]["batch"].is_null();
+    }
+    assert!(cleared);
+    let image = image.unwrap();
+    assert!(
+        requests
+            .lock()
+            .iter()
+            .all(|request| !request.to_string().contains(&image))
+    );
+    assert!(message.tool_calls.iter().all(|call| {
+        call.output.as_deref().is_none_or(|receipt| {
+            !receipt.contains(&image) && !receipt.contains("verification_url")
+        })
+    }));
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
     server.abort();
     let _ = server.await;
 }

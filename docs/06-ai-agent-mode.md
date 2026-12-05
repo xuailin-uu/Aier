@@ -111,6 +111,8 @@ LangGraph 使用会话 ID 作为 thread，宿主按 task ID 隔离每轮检查�
 
 宿主将提问绑定到当前会话、任务和一次性请求 ID，通过已有任务 Channel 发送快照。逐题确认或跳过后可以翻页复查，关闭会跳过其余题目。切回会话时使用同一个截止时间与已确认答案。60 秒到期后，宿主只为尚未确认的题采用推荐项，向模型分别标记 `choice`、`custom`、`skipped` 或 `timeout_recommendation`，随后继续原调用。取消由任务的 CancellationToken 结束等待。这里复用 LangChain 的结构化工具与 ToolMessage；需求澄清采用有界等待，图检查点继续由原运行时管理。[技术参考，第 11 节](ts-agent/typescript版本DeepAgent与Langchain框架开发技术参考文档.md) · [生产实践，第 4、5 节](ts-agent/typescript版本DeepAgent框架开发常见生产实践.md)
 
+设备授权复用当前任务的确认面板。抖音 CLI 通过 `skills.deviceLogin` 运行，宿主确认后通过非阻塞 `--begin` 取得原始 PNG。二维码仅通过当前回复的确认面板发送给用户。超时、跳过或取消结束授权等待。用户明确确认已扫码后，才在验证码有效期内按照提供方的间隔检查同一笔授权。宿主持有临时目录、二进制选择和取消生命周期，只把核对后的状态交给模型。其他设备授权可复用这条宿主交互通道。依据技术参考第 11、15 节和生产实践第 3–5 节，始终通过宿主事件发布用户交互和当前任务归属。
+
 ## 工具接口与预算
 
 文件系统接口由 `deepagents@1.17.0` 的 `createFilesystemMiddleware` 按后端能力注册。可写任务提供 `ls`、`read_file`、`write_file`、`edit_file`、`glob`、`grep` 和 `execute`。只读项目提供其中四项读取与搜索工具。`read_file` 保留 SDK 提供的多模态图片块。外部 MCP 服务通过独立的 MCP 调度器调用。[图装配](../agent-runtime/src/agent.ts) · [桌面 BaseSandbox 实现](../agent-runtime/src/sandbox.ts)

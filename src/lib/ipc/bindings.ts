@@ -530,6 +530,7 @@ export type AgentQuestionBatch_Deserialize = {
 	answers: (AgentQuestionAnswer | null)[],
 	expiresAtMs: number,
 	commandDetails: string | null,
+	authorizationImage?: string | null,
 };
 
 export type AgentQuestionBatch_Serialize = {
@@ -538,6 +539,7 @@ export type AgentQuestionBatch_Serialize = {
 	answers: (AgentQuestionAnswer | null)[],
 	expiresAtMs: number,
 	commandDetails?: string | null,
+	authorizationImage?: string | null,
 };
 
 export type AgentQuestionOption = {

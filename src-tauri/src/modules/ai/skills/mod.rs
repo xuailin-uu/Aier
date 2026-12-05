@@ -1,5 +1,6 @@
 mod browser;
 mod cli;
+mod device;
 mod ownership;
 mod registry;
 mod source;
@@ -95,6 +96,9 @@ enum Request {
         name: String,
         agents: Vec<String>,
         scope: InstallScope,
+    },
+    DeviceLogin {
+        provider: device::Provider,
     },
     Browse {
         id: String,
@@ -542,6 +546,17 @@ impl Session {
                     json!({"skill":snapshot.record,"resources":snapshot.files.keys().collect::<Vec<_>>(),
                     "active":self.active.get(&snapshot.record.id).map(|active| &active.record.revision)}),
                 )
+            }
+            Request::DeviceLogin { provider } => {
+                if sandbox.is_staging() {
+                    return Err(failure(
+                        "ai.agent_tool_not_allowed",
+                        "项目变更待验证时无法发起登录",
+                    ));
+                }
+                scope.store.verify_owner(true).await?;
+                let cli = self.cli(scope, launch, Some(InstallScope::User))?;
+                device::login(&cli, provider, scope, on_event).await
             }
             Request::Browse {
                 id,
