@@ -150,6 +150,8 @@ import { formatMessageDateTime } from "./message-time";
 import {
   composerCommand,
   composerCommandQuery,
+  composerSkillQuery,
+  isComposerSkillInvocation,
   matchingComposerCommands,
   planModeInput,
   planModeMarkdown,
@@ -597,6 +599,7 @@ export function AiChatPage() {
     useState<string | null>(null);
   const [commandMenuDismissed, setCommandMenuDismissed] = useState(false);
   const [selectedCommandId, setSelectedCommandId] = useState<ComposerCommandId | null>(null);
+  const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
   const [commandPermission, setCommandPermission] = useState<AgentCommandPermission>("askApproval");
   const [promptPickerOpen, setPromptPickerOpen] = useState(false);
   const [mcpPickerOpen, setMcpPickerOpen] = useState(false);
@@ -834,6 +837,19 @@ export function AiChatPage() {
     ?? (selected ? pendingRef.current[selected.id]?.agentExecution === true : false);
   const isGenerating = Boolean(activeTask)
     || Boolean(selectedId && startingIds.has(selectedId));
+  const skillQuery = selected?.agentMode && !activeCommand && !translationMode ? composerSkillQuery(input) : null;
+  const skillMenuOpen = skillQuery !== null && !commandMenuDismissed && (!isGenerating || runningAgent);
+  const installedSkills = useQuery({
+    queryKey: ["ai-chat", "installed-skills", selected?.id, selectedGroup?.projectDirectory, selected?.additionalDirectory],
+    enabled: skillMenuOpen,
+    queryFn: () => selected ? commandData(commands.listAiInstalledSkills(selected.id)) : Promise.resolve([]),
+    gcTime: 60_000,
+    retry: false,
+  });
+  const skillMatches = useMemo(() => installedSkills.data?.filter(skill =>
+    [skill.id, skill.name, skill.description].some(value => value.toLowerCase().includes(skillQuery ?? ""))
+  ).slice(0, 50) ?? [], [installedSkills.data, skillQuery]);
+  const highlightedSkill = skillMatches.find(skill => skill.id === selectedSkillId) ?? skillMatches[0];
   const commandMenuOpen =
     commandQuery !== null
     && !commandMenuDismissed
@@ -2049,8 +2065,37 @@ export function AiChatPage() {
     setNotice(null);
   };
 
+  const selectSkill = (id: string) => {
+    setCommandMenuDismissed(true);
+    setSelectedSkillId(null);
+    setInput("$" + id + " ");
+    setNotice(null);
+    pendingComposerFocusRef.current = activeComposerSurface;
+  };
+
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;
+    if (skillMenuOpen) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        if (highlightedSkill) {
+          const index = skillMatches.indexOf(highlightedSkill);
+          const direction = event.key === "ArrowDown" ? 1 : -1;
+          setSelectedSkillId(skillMatches[(index + direction + skillMatches.length) % skillMatches.length]?.id ?? null);
+        }
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setCommandMenuDismissed(true);
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey && (highlightedSkill || skillQuery === "")) {
+        event.preventDefault();
+        if (highlightedSkill) selectSkill(highlightedSkill.id);
+        return;
+      }
+    }
     if (commandMenuOpen) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
@@ -2200,7 +2245,7 @@ export function AiChatPage() {
       if (!input.trim() || isUploading || attachments.length) return;
       try {
         agentMessageQueue.add({
-          conversationId: selected.id, content: input, immediate: deliveryMode === "immediate",
+          conversationId: selected.id, content: input, immediate: deliveryMode === "immediate" && !isComposerSkillInvocation(input),
           commandPermission,
           mcpPluginIds: [...selectedMcpPluginIds],
           extraBodySelections: buildExtraBodySelections(extraBodyControls, extraBodySelectionState),
@@ -2519,7 +2564,8 @@ export function AiChatPage() {
     const surfacePromptPickerOpen =
       promptPickerOpen && activeComposerSurface === surface;
     const surfaceMcpPickerOpen = mcpPickerOpen && activeComposerSurface === surface;
-    const surfaceComposerMenuOpen = surfaceCommandMenuOpen || surfacePromptPickerOpen || surfaceMcpPickerOpen;
+    const surfaceSkillMenuOpen = skillMenuOpen && activeComposerSurface === surface;
+    const surfaceComposerMenuOpen = surfaceCommandMenuOpen || surfacePromptPickerOpen || surfaceMcpPickerOpen || surfaceSkillMenuOpen;
     const commandMenuListId = `ai-chat-command-menu-list-${surface}`;
     const surfaceFileInputRef = primaryFileInputRef;
     const selectedTranslationConfig = eligibleTranslationProviderConfigs.find(
@@ -2585,6 +2631,15 @@ export function AiChatPage() {
         {notice && <p className="ai-chat-notice">{notice}</p>}
         <ComposerCommandMenu
           commands={commandMatches}
+          skillPicker={surfaceSkillMenuOpen ? {
+            items: skillMatches,
+            selectedId: highlightedSkill?.id ?? null,
+            status: installedSkills.isPending ? "正在读取已安装的 Skill…"
+              : installedSkills.isError ? "无法读取已安装的 Skill"
+              : skillQuery ? "没有匹配的 Skill" : "尚未安装 Skill",
+            onHighlight: setSelectedSkillId,
+            onSelect: selectSkill,
+          } : undefined}
           content={surfaceMcpPickerOpen ? (
             <McpPicker listId={commandMenuListId} selectedIds={selectedMcpPluginIds}
               disabled={isGenerating || !selected}
@@ -2665,7 +2720,7 @@ export function AiChatPage() {
                   ? "描述你想如何修改这些图片…"
                   : activeCommand.promptPlaceholder
                 : model
-                  ? "输入消息，或输入 / 使用命令…"
+                  ? selected?.agentMode ? "输入消息，或输入 / 使用命令、$ 选择 Skill…" : "输入消息，或输入 / 使用命令…"
                   : "请先配置对话模型"}
               onKeyDown={handleComposerKeyDown}
             />

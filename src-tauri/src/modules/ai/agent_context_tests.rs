@@ -1258,11 +1258,19 @@ async fn skill_host_workflow_repairs_a_dependency_and_verifies_the_artifact() {
         })
         .await
         .unwrap();
+    let skills = serde_json::to_value(chat.list_installed_skills(&conv.id).await.unwrap()).unwrap();
+    assert!(
+        skills
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|skill| skill["id"] == "project/workflow-fixture")
+    );
     let task = chat
         .start_generation(
             ai,
             None,
-            request(&conv.id, "/skill:project/workflow-fixture build artifact"),
+            request(&conv.id, "$project/workflow-fixture build artifact"),
             Channel::new(|_| Ok(())),
         )
         .await

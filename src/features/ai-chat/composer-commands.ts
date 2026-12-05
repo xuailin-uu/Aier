@@ -128,6 +128,16 @@ export function composerCommandQuery(input: string): string | null {
   return /\s/u.test(query) ? null : query.trim().toLocaleLowerCase("zh-CN");
 }
 
+export function composerSkillQuery(input: string): string | null {
+  if (!input.startsWith("$")) return null;
+  const query = input.slice(1);
+  return /\s/u.test(query) ? null : query.toLowerCase();
+}
+
+export function isComposerSkillInvocation(input: string): boolean {
+  return /^\s*(?:\/skill:[^\s]+|\$(?:project|user|configured-[\da-f]{12})\/[a-z0-9][a-z0-9-]{0,63})(?=\s|$)/u.test(input);
+}
+
 export function matchingComposerCommands(query: string): readonly ComposerCommand[] {
   return composerCommands.filter((command) => !query ||
     [command.trigger, command.label, ...command.keywords].some((value) =>

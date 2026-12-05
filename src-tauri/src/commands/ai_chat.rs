@@ -261,6 +261,15 @@ pub async fn read_ai_tool_output_page(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn list_ai_installed_skills(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> AppResult<Vec<InstalledSkill>> {
+    state.ai_chat.list_installed_skills(&conversation_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn read_ai_agent_reply_screenshot(
     state: State<'_, AppState>,
     conversation_id: String,

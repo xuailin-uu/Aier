@@ -1471,9 +1471,20 @@ where
                             available,
                         )
                         .await;
-                        let result = result.map(|(session, value)| {
+                        let result = result.and_then(|(session, value)| {
+                            if !launch.resume
+                                && let Some(skill_id) = value["explicit"]["id"].as_str()
+                            {
+                                let mut call =
+                                    AgentToolCall::activity("skills", AgentToolStatus::Completed);
+                                call.arguments = serde_json::json!({
+                                    "request": {"action": "activate", "id": skill_id}
+                                })
+                                .to_string();
+                                on_event(AgentEvent::Tool { call, step: None })?;
+                            }
                             skill_session = Some(session);
-                            value
+                            Ok(value)
                         });
                         send_sandbox_reply(&mut input, id, result).await?;
                         continue;

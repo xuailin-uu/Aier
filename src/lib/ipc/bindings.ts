@@ -205,6 +205,7 @@ export const commands = {
 	before: string,
 	after: string,
 } | null, AppErrorDto>(__TAURI_INVOKE("read_ai_agent_diff_text", { conversationId, messageId, callId, path })),
+	listAiInstalledSkills: (conversationId: string) => typedError<InstalledSkill[], AppErrorDto>(__TAURI_INVOKE("list_ai_installed_skills", { conversationId })),
 	readAiAgentReplyScreenshot: (conversationId: string, messageId: string, callId: string) => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("read_ai_agent_reply_screenshot", { conversationId, messageId, callId })),
 	listAiGeneratedImages: (request: ListAiGeneratedImagesRequest) => typedError<AiGeneratedImagePage_Serialize, AppErrorDto>(__TAURI_INVOKE("list_ai_generated_images", { request })),
 	appendAiChatMessage: (request: AppendAiChatMessageRequest) => typedError<AiChatMessage_Serialize, AppErrorDto>(__TAURI_INVOKE("append_ai_chat_message", { request })),
@@ -2657,6 +2658,12 @@ export type InstallMcpPluginRequest = {
 	planId: string,
 	optionId: string,
 	values?: { [key in string]: string },
+};
+
+export type InstalledSkill = {
+	id: string,
+	name: string,
+	description: string,
 };
 
 export type JsonValue = null | boolean | number | null | string | JsonValue[] | { [key in string]: JsonValue };

@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::projects::{self, NewProject, ProjectRun};
 pub use super::projects::{AiProjectFileContent, AiProjectFileEntry, AiProjectPathRequest};
+pub use super::skills::InstalledSkill;
 use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::infrastructure::ai_agent_repository::{AgentJournal, RunOptions};
@@ -2239,6 +2240,43 @@ impl AiChatService {
                 })?
             })?;
             project(&snapshot)
+        })
+        .await
+    }
+
+    pub async fn list_installed_skills(
+        &self,
+        conversation_id: &str,
+    ) -> AppResult<Vec<InstalledSkill>> {
+        let permit = self
+            .inner
+            .project_browser_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                AppErrorDto::new("ai.project_browser_busy", "正在读取项目，请稍后重试").retryable()
+            })?;
+        let conversation = self.conversation(conversation_id).await?;
+        if !conversation.agent_mode {
+            return Ok(Vec::new());
+        }
+        let scopes = AiScopeRepository(self.pool()?);
+        let project = match conversation.group_id.as_deref() {
+            Some(group) => scopes.directory(group).await?,
+            None => None,
+        };
+        let project = match project {
+            Some(project) => Some(project),
+            None => scopes.additional(conversation_id).await?,
+        };
+        projects::blocking(self.inner.blocking_slots.clone(), move || {
+            let _permit = permit;
+            if let Some(project) = &project {
+                projects::browser::verify_root(project)?;
+            }
+            Ok(super::skills::installed(
+                project.as_ref().map(|project| Path::new(&project.path)),
+            ))
         })
         .await
     }

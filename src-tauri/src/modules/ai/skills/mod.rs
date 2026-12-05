@@ -219,10 +219,52 @@ fn snapshots(active: &BTreeMap<String, Snapshot>) -> Value {
     })).collect::<Vec<_>>())
 }
 
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledSkill {
+    id: String,
+    name: String,
+    description: String,
+}
+
+fn local_roots() -> (Option<PathBuf>, Vec<PathBuf>) {
+    let home = std::env::home_dir().filter(|path| path.is_absolute());
+    let custom = std::env::var_os("TOOLBOX_SKILL_DIRS")
+        .map(|value| std::env::split_paths(&value).take(16).collect())
+        .unwrap_or_default();
+    (home, custom)
+}
+
+pub(super) fn installed(project: Option<&Path>) -> Vec<InstalledSkill> {
+    let (home, custom) = local_roots();
+    Registry::scan(project, home.as_deref(), &custom)
+        .records
+        .into_values()
+        .filter(|record| record.status == "installed")
+        .map(|record| InstalledSkill {
+            id: record.id,
+            name: record.name,
+            description: record.description.chars().take(160).collect(),
+        })
+        .collect()
+}
+
 fn split_directive(message: &str) -> Option<(&str, &str)> {
-    let source = message.strip_prefix("/skill:")?;
+    let explicit = message.strip_prefix("/skill:");
+    let source = explicit.or_else(|| message.strip_prefix('$'))?;
     let end = source.find(char::is_whitespace).unwrap_or(source.len());
-    Some((&source[..end], source[end..].trim_start()))
+    let id = &source[..end];
+    if explicit.is_none() {
+        let (scope, name) = id.split_once('/')?;
+        let configured_scope = scope.strip_prefix("configured-").is_some_and(|hash| {
+            hash.len() == 12 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
+        if !(matches!(scope, "project" | "user") || configured_scope) || !registry::valid_name(name)
+        {
+            return None;
+        }
+    }
+    Some((id, source[end..].trim_start()))
 }
 
 impl Session {
@@ -233,10 +275,7 @@ impl Session {
         tools: BTreeSet<String>,
     ) -> AppResult<(Self, Value)> {
         let project = scope.project.map(|run| run.directory().to_path_buf());
-        let home = std::env::home_dir().filter(|path| path.is_absolute());
-        let custom = std::env::var_os("TOOLBOX_SKILL_DIRS")
-            .map(|value| std::env::split_paths(&value).take(16).collect())
-            .unwrap_or_default();
+        let (home, custom) = local_roots();
         let mut session = Self {
             project,
             home,

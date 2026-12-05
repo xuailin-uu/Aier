@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   composerCommandQuery,
+  composerSkillQuery,
+  isComposerSkillInvocation,
   matchingComposerCommands,
   planModeInput,
   securityReviewScope,
@@ -9,6 +11,15 @@ import {
 } from "./composer-commands";
 
 describe("composer commands", () => {
+  it("matches a leading Skill token and keeps loaded Skill requests as new turns", () => {
+    expect(composerSkillQuery("$")).toBe("");
+    expect(composerSkillQuery("$PRO")).toBe("pro");
+    expect(composerSkillQuery("$project/report use last month's numbers")).toBeNull();
+    expect(isComposerSkillInvocation("$project/report use last month's numbers")).toBe(true);
+    expect(isComposerSkillInvocation("/skill:report check the result")).toBe(true);
+    expect(isComposerSkillInvocation("$env:USERPROFILE")).toBe(false);
+  });
+
   it("finds the installed MCP service picker from /mcp", () => {
     expect(composerCommandQuery("/MCP")).toBe("mcp");
     expect(matchingComposerCommands("mcp").map((command) => command.id)).toEqual(["mcp"]);

@@ -3,6 +3,7 @@ import { BookOpenText, ClipboardList, FileArchive, Globe2, ImagePlus, Languages,
 import { useMemo, type ReactNode, type RefObject } from "react";
 
 import { Popover, PopoverAnchor, PopoverContent } from "../../components/ui";
+import type { InstalledSkill } from "../../lib/ipc/bindings";
 import type { ComposerCommand, ComposerCommandId } from "./composer-commands";
 
 type ComposerCommandMenuProps = {
@@ -14,6 +15,13 @@ type ComposerCommandMenuProps = {
   anchorToComposer?: boolean;
   open: boolean;
   selectedId: ComposerCommandId | null;
+  skillPicker?: {
+    items: readonly InstalledSkill[];
+    selectedId: string | null;
+    status: string;
+    onHighlight: (id: string) => void;
+    onSelect: (id: string) => void;
+  } | undefined;
   children: ReactNode;
   onOpenChange: (open: boolean) => void;
   onSelectedIdChange: (id: ComposerCommandId) => void;
@@ -54,6 +62,7 @@ export function ComposerCommandMenu({
   onSelectedIdChange,
   open,
   selectedId,
+  skillPicker,
 }: ComposerCommandMenuProps) {
   // Keep the textarea mounted when switching between command, prompt and MCP menus.
   const anchorRef = useMemo(() => ({
@@ -75,13 +84,6 @@ export function ComposerCommandMenu({
             : matchComposerWidth ? " ai-chat-command-menu--composer-width" : ""
         }`}
         onOpenAutoFocus={content ? undefined : (event) => event.preventDefault()}
-        onInteractOutside={(event) => {
-          const target = event.target;
-          // Let the toolbar button toggle its own panel without an outside-click race.
-          if (anchorToComposer && target instanceof Element
-            && composerAnchorRef?.current?.contains(target)
-            && target.closest(".ai-chat-mcp-selection")) event.preventDefault();
-        }}
         onEscapeKeyDown={() => {
           if (anchorToComposer) {
             composerAnchorRef?.current?.querySelector("textarea")?.focus();
@@ -93,16 +95,35 @@ export function ComposerCommandMenu({
         {content ?? (
           <Command
             className="ai-chat-command-menu__command"
-            label="输入命令"
+            label={skillPicker ? "选择已安装的 Skill" : "输入命令"}
             onValueChange={(value) => {
-              const command = commands.find((item) => item.id === value);
-              if (command) onSelectedIdChange(command.id);
+              if (skillPicker) {
+                if (value) skillPicker.onHighlight(value);
+              } else {
+                const command = commands.find((item) => item.id === value);
+                if (command) onSelectedIdChange(command.id);
+              }
             }}
             shouldFilter={false}
-            value={selectedId ?? ""}
+            value={(skillPicker ? skillPicker.selectedId : selectedId) ?? ""}
           >
             <Command.List className="ai-chat-command-menu__list" id={listId}>
-              {commands.length === 0 ? (
+              {skillPicker ? (
+                skillPicker.items.length === 0 ? (
+                  <Command.Empty className="ai-chat-command-menu__empty">{skillPicker.status}</Command.Empty>
+                ) : skillPicker.items.map((skill) => (
+                  <Command.Item
+                    className="ai-chat-command-menu__item"
+                    key={skill.id}
+                    onSelect={() => skillPicker.onSelect(skill.id)}
+                    value={skill.id}
+                  >
+                    <span className="ai-chat-command-menu__icon"><BookOpenText size={18} aria-hidden="true" /></span>
+                    <span className="ai-chat-command-menu__name" title={skill.id}>{skill.name}</span>
+                    <span className="ai-chat-command-menu__description">{skill.id} · {skill.description}</span>
+                  </Command.Item>
+                ))
+              ) : commands.length === 0 ? (
                 <Command.Empty className="ai-chat-command-menu__empty">
                   没有匹配命令
                 </Command.Empty>

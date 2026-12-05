@@ -1,4 +1,5 @@
 import { arrayMove } from "@dnd-kit/sortable";
+import { isComposerSkillInvocation } from "./composer-commands";
 import type { AgentCommandPermission, ExtraBodySelection } from "../../lib/ipc/bindings";
 
 export type QueuedMessage = {
@@ -62,7 +63,8 @@ export class AgentMessageQueue {
   claim(conversationId: string, running: boolean) {
     const rows = this.items.filter(item => item.conversationId === conversationId);
     if (rows.some(item => item.status === "sending" || item.dragging)) return;
-    const priority = rows.find(item => item.immediate && item.status === "waiting" && item.draft === undefined);
+    const priority = rows.find(item => item.immediate && item.status === "waiting" && item.draft === undefined
+      && (!running || !isComposerSkillInvocation(item.content)));
     const next = priority ?? (running ? undefined : rows[0]);
     if (next?.status !== "waiting" || next.draft !== undefined) return;
     this.update(next.id, { status: "sending" });
