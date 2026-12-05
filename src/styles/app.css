@@ -12285,6 +12285,12 @@ button.settings-action.settings-action--primary.el-button {
   background: var(--card);
   font-size: var(--text-sm);
 }
+.ai-chat-reply-screenshot {
+  max-inline-size: min(100%, var(--ai-chat-reply-screenshot-size));
+  color: var(--muted-foreground);
+}
+.ai-chat-reply-screenshot .ant-image { max-inline-size: 100%; }
+.ai-chat-reply-screenshot .ant-image-img { max-inline-size: 100%; height: auto; }
 .ai-chat-questions :is(header, footer, label) { display: flex; align-items: center; gap: var(--space-2); }
 .ai-chat-questions header { color: var(--muted-foreground); font-size: var(--text-xs); }
 .ai-chat-questions__timeout { margin-left: auto; font-variant-numeric: tabular-nums; }

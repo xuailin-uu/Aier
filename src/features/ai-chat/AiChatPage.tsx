@@ -1,5 +1,6 @@
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { Channel } from "@tauri-apps/api/core";
+import AntImage from "antd/es/image";
 import Skeleton from "antd/es/skeleton";
 import {
   useInfiniteQuery,
@@ -345,6 +346,43 @@ async function imageThumbnailDataUrl(source: string): Promise<string> {
   canvas.width = 0;
   canvas.height = 0;
   return thumbnail;
+}
+
+function isAgentScreenshotCall(call: AiChatMessage["toolCalls"][number]): boolean {
+  if (call.name !== "skills" || call.status !== "completed") return false;
+  try {
+    const { request } = JSON.parse(call.arguments);
+    return request?.action === "browse" && request.screenshot === true;
+  } catch {
+    return false;
+  }
+}
+
+function AgentReplyScreenshot({ conversationId, messageId, callId }: {
+  conversationId: string;
+  messageId: string;
+  callId: string;
+}) {
+  const container = useRef<HTMLDivElement>(null);
+  const [data, setData] = useState<string | null>(null);
+  useEffect(() => {
+    const element = container.current;
+    if (!element) return;
+    let cancelled = false;
+    setData(null);
+    const stop = observeElementNearViewport(element, () => {
+      void commandData(commands.readAiAgentReplyScreenshot(conversationId, messageId, callId))
+        .then(image => { if (!cancelled) setData(image ?? ""); })
+        .catch(() => { if (!cancelled) setData(""); });
+    });
+    return () => { cancelled = true; stop(); };
+  }, [conversationId, messageId, callId]);
+  return (
+    <div ref={container} className="ai-chat-reply-screenshot">
+      {data ? <AntImage alt="Agent 网页截图" src={`data:image/png;base64,${data}`} />
+        : data === "" ? <small>截图无法读取</small> : null}
+    </div>
+  );
 }
 
 type StoredMessageAttachmentCardProps = {
@@ -3220,6 +3258,14 @@ export function AiChatPage() {
                         )}
                         </MessageContent>
                       </ReplyContextMenu>
+                      {message.role === "assistant" && message.toolCalls.filter(isAgentScreenshotCall).map(call => (
+                        <AgentReplyScreenshot
+                          key={call.id}
+                          conversationId={message.conversationId}
+                          messageId={source.id}
+                          callId={call.id}
+                        />
+                      ))}
                       {(resultImages.length > 0 || (generatedImage && message.status === "streaming")) && (
                         <GeneratedImageGallery
                           attachments={resultImages}

@@ -2893,7 +2893,12 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
             .code,
         "ai.agent_checkpoint_invalid"
     );
-    let digest = "a".repeat(64);
+    use sha2::{Digest, Sha256};
+    let call = "visible-screenshot";
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(format!("{}\0{call}", journal.task).as_bytes())
+    );
     let key = format!("skill-browse-{digest}");
     journal
         .begin_operation(&key, "skills.browse", &json!({"screenshot":true}))
@@ -2904,6 +2909,24 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
         .finish_operation(&key, r#"{"png":"YWJj"}"#, false)
         .await
         .unwrap();
+    assert_eq!(
+        chat.agent_reply_screenshot(&conv.id, &assistant.id, call)
+            .await
+            .unwrap(),
+        Some("YWJj".into())
+    );
+    assert_eq!(
+        chat.agent_reply_screenshot(&uuid::Uuid::new_v4().to_string(), &assistant.id, call)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        chat.agent_reply_screenshot(&conv.id, &assistant.id, "wrong-call")
+            .await
+            .unwrap(),
+        None
+    );
     assert!(unrelated.screenshot(&digest).await.is_err());
     let cancel = tokio_util::sync::CancellationToken::new();
     let scope = crate::modules::ai::sandbox::Scope {
@@ -2943,6 +2966,12 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
         .start(&user.id, &assistant.id, &options)
         .await
         .unwrap();
+    assert_eq!(
+        chat.agent_reply_screenshot(&conv.id, &assistant.id, call)
+            .await
+            .unwrap(),
+        None
+    );
     assert_eq!(regenerated.screenshot(&digest).await.unwrap(), None);
     assert!(regenerated.storage(get()).await.unwrap().reply.is_null());
     assert_eq!(

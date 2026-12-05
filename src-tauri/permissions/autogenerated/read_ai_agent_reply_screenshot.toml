@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-read-ai-agent-reply-screenshot"
+description = "Enables the read_ai_agent_reply_screenshot command without any pre-configured scope."
+commands.allow = ["read_ai_agent_reply_screenshot"]
+
+[[permission]]
+identifier = "deny-read-ai-agent-reply-screenshot"
+description = "Denies the read_ai_agent_reply_screenshot command without any pre-configured scope."
+commands.deny = ["read_ai_agent_reply_screenshot"]

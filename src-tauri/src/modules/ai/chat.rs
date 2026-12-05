@@ -2224,6 +2224,21 @@ impl AiChatService {
         .await
     }
 
+    pub async fn agent_reply_screenshot(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+        call_id: &str,
+    ) -> AppResult<Option<String>> {
+        crate::infrastructure::ai_agent_repository::AgentJournal::reply_screenshot(
+            self.pool()?,
+            conversation_id,
+            message_id,
+            call_id,
+        )
+        .await
+    }
+
     pub async fn agent_diff_files(
         &self,
         conversation: String,

@@ -261,6 +261,20 @@ pub async fn read_ai_tool_output_page(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn read_ai_agent_reply_screenshot(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    message_id: String,
+    call_id: String,
+) -> AppResult<Option<String>> {
+    state
+        .ai_chat
+        .agent_reply_screenshot(&conversation_id, &message_id, &call_id)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn read_ai_agent_diff_files(
     state: State<'_, AppState>,
     conversation_id: String,

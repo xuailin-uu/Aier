@@ -205,6 +205,7 @@ export const commands = {
 	before: string,
 	after: string,
 } | null, AppErrorDto>(__TAURI_INVOKE("read_ai_agent_diff_text", { conversationId, messageId, callId, path })),
+	readAiAgentReplyScreenshot: (conversationId: string, messageId: string, callId: string) => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("read_ai_agent_reply_screenshot", { conversationId, messageId, callId })),
 	listAiGeneratedImages: (request: ListAiGeneratedImagesRequest) => typedError<AiGeneratedImagePage_Serialize, AppErrorDto>(__TAURI_INVOKE("list_ai_generated_images", { request })),
 	appendAiChatMessage: (request: AppendAiChatMessageRequest) => typedError<AiChatMessage_Serialize, AppErrorDto>(__TAURI_INVOKE("append_ai_chat_message", { request })),
 	uploadAiChatAttachment: (request: UploadAiChatAttachmentRequest) => typedError<AiChatAttachment, AppErrorDto>(__TAURI_INVOKE("upload_ai_chat_attachment", { request })),

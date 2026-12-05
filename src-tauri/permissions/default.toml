@@ -204,6 +204,7 @@ permissions = [
   "allow-read-ai-tool-output-page",
   "allow-read-ai-agent-diff-files",
   "allow-read-ai-agent-diff-text",
+  "allow-read-ai-agent-reply-screenshot",
   "allow-list-ai-generated-images",
   "allow-append-ai-chat-message",
   "allow-upload-ai-chat-attachment",

@@ -640,6 +640,46 @@ impl AgentJournal {
         .app_error("ai.chat_read_failed", "无法读取当前任务的网页截图")
     }
 
+    pub(crate) async fn reply_screenshot(
+        pool: &SqlitePool,
+        thread: &str,
+        message: &str,
+        call: &str,
+    ) -> AppResult<Option<String>> {
+        use sha2::{Digest, Sha256};
+        checkpoint_id(thread)?;
+        checkpoint_id(message)?;
+        if call.is_empty() || call.len() > 128 || call.starts_with("context-reader:") {
+            return Ok(None);
+        }
+        let task: Option<String> = sqlx::query_scalar(
+            "SELECT r.task_id FROM ai_chat_messages m JOIN ai_agent_runs r
+             ON r.task_id=m.agent_task_id AND r.assistant_id=m.id AND r.thread_id=m.conversation_id
+             WHERE m.id=? AND m.conversation_id=?",
+        )
+        .bind(message)
+        .bind(thread)
+        .fetch_optional(pool)
+        .await
+        .app_error("ai.chat_read_failed", "无法定位这条回复的截图任务")?;
+        let Some(task) = task else { return Ok(None) };
+        let key = format!(
+            "skill-browse-{:x}",
+            Sha256::digest(format!("{task}\0{call}").as_bytes())
+        );
+        sqlx::query_scalar(
+            "SELECT json_extract(json_extract(receipt, '$[0]'), '$.png')
+             FROM ai_agent_operations WHERE task_id=? AND call_id=? AND name='skills.browse'
+             AND json_extract(receipt, '$[1]')=0",
+        )
+        .bind(task)
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .map(Option::flatten)
+        .app_error("ai.chat_read_failed", "无法读取这条回复的网页截图")
+    }
+
     pub async fn sandbox_receipts(&self) -> AppResult<Vec<(String, String)>> {
         self.verify_owner(true).await?;
         let rows: Vec<(String, String)> = sqlx::query_as(
