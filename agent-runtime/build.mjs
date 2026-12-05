@@ -16,6 +16,31 @@ const { metafile } = await build({ absWorkingDir: base,
   bundle: true, metafile: true, platform: "node",
   alias: { "toolbox-skills-upstream": path.join(skillsDir, "dist/_chunks/remove.mjs") },
   plugins: [{
+    name: "desktop-skill-sources",
+    setup(build) {
+      build.onLoad({ filter: /[\\/]skills[\\/]dist[\\/]_chunks[\\/]remove\.mjs$/ }, async ({ path }) => {
+        const contents = await readFile(path, "utf8");
+        const protocols = 'const ALLOWED_GIT_PROTOCOLS = "https:http:ssh:git:file";';
+        const archiveFallback = /\b(function isHostedArtifactUrl\(input\) \{[\s\S]*?)\n\t\treturn false;\n\t\} catch/;
+        const registryLookup = 'await resolveWellKnownSkills(parsed.url, includeInternal) || await resolveSkills';
+        if (![protocols, registryLookup].every(pattern => contents.includes(pattern))
+            || !archiveFallback.test(contents)) {
+          throw new Error("Recheck the pinned skills source adapter");
+        }
+        // Keep Git submodules away from host files. Local packages are staged by Rust.
+        const patched = contents.replace(protocols, 'const ALLOWED_GIT_PROTOCOLS = "https:http:ssh:git";')
+          .replace(archiveFallback, (_, body) => body + "\n\t\t" +
+            String.raw`return /\.(md|zip|tar|tar\.gz|tgz)$/i.test(parsed.pathname);` + "\n\t} catch")
+          // A missing scoped index may be an explicit artifact URL. Ignore only
+          // this diagnostic so archive and integrity failures still reach the caller.
+          .replace(registryLookup, `await resolveWellKnownSkills(parsed.url, includeInternal).catch(error => {
+            if (diagnostics.SKILLS_WELLKNOWN_SCOPE_NOT_FOUND.is(error)) return null;
+            throw error;
+          }) || await resolveSkills`);
+        return { loader: "js", contents: patched };
+      });
+    },
+  }, {
     name: "deepagents-permission-probe",
     setup(build) {
       build.onLoad({ filter: /[\\/]deepagents[\\/]dist[\\/]src-[^\\/]+\.js$/ }, async ({ path }) => {

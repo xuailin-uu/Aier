@@ -1012,6 +1012,29 @@ fn skills_delta(body: &Value) -> Option<Value> {
         .find(|message| message["role"] == "user")
         .and_then(|message| message["content"].as_str())
         .unwrap_or_default();
+    if let Some(input) = latest_user.strip_prefix("Skill source fixture ") {
+        let input: Value = serde_json::from_str(input).ok()?;
+        let last = messages.last()?;
+        let name = input["name"].as_str()?;
+        let (id, request) = match last["tool_call_id"].as_str() {
+            None => (
+                "install-source",
+                json!({"action": "install", "source":input["source"],
+                "name": name, "scope":"project"}),
+            ),
+            Some("install-source") if last["content"].as_str()?.contains("previewMatches") => (
+                "activate-source",
+                json!({"action":"activate","id":format!("project/{name}")}),
+            ),
+            _ => {
+                return Some(json!({"role":"assistant","content":"Skill source fixture finished"}));
+            }
+        };
+        return Some(
+            json!({"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function",
+            "function":{"name":"skills","arguments":json!({"request":request}).to_string()}}]}),
+        );
+    }
     if latest_user == "Skill CLI host fixture"
         || latest_user.ends_with("Skill CLI revision fixture")
     {
@@ -1186,7 +1209,16 @@ fn skills_delta(body: &Value) -> Option<Value> {
 #[ignore = "requires bundled desktop runtime and WSL task isolation; uses isolated SQLite and loopback model"]
 async fn skill_host_workflow_repairs_a_dependency_and_verifies_the_artifact() {
     let (base, requests, server) = mock_provider().await;
-    let (root, chat, ai, model, _) = fixture(&base).await;
+    let (root, chat, ai, model, _) = project_model_fixture(
+        &base,
+        "mock-only",
+        "model-one",
+        AiApiFormat::ChatCompletions,
+        Arc::new(TestDataProtector),
+        65_536,
+        512,
+    )
+    .await;
     let project = root.path().join("skills-workflow");
     let skill = project.join(".agents/skills/workflow-fixture");
     std::fs::create_dir_all(skill.join("scripts")).unwrap();
@@ -1370,4 +1402,184 @@ async fn skill_host_cli_installs_and_verifies_every_approved_target() {
         .find(|call| call.id == "activate-current")
         .unwrap();
     assert!(active.output.as_ref().unwrap().contains(revision));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bundled desktop runtime; uses a loopback model and disposable Skill sources"]
+async fn skill_host_installs_verified_sources_without_a_provider_target() {
+    use std::io::Write;
+
+    let (base, requests, server) = mock_provider().await;
+    let (root, chat, ai, model, _) = fixture(&base).await;
+    let project = root.path().join("skill-project");
+    std::fs::create_dir(&project).unwrap();
+    let scope = chat.bind_scope(project.clone()).await.unwrap();
+
+    let manifest =
+        |name| format!("---\nname: {name}\ndescription: Source fixture\n---\nPreflight.\n");
+    let directory = root.path().join("local source");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(directory.join("SKILL.md"), manifest("local-skill")).unwrap();
+    let archive = root.path().join("release.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    zip.start_file(
+        "wrapped/skill/SKILL.md",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(manifest("archive-skill").as_bytes()).unwrap();
+    zip.finish().unwrap();
+
+    let fetched = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let requests_to_asset = fetched.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/assets/SKILL.md", listener.local_addr().unwrap());
+    let downloads = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = [0u8; 4096];
+            let length = stream.read(&mut request).await.unwrap();
+            let (status, bytes) = if request[..length].starts_with(b"GET /assets/SKILL.md ") {
+                requests_to_asset.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                ("200 OK", manifest("download-skill"))
+            } else {
+                ("404 Not Found", String::new())
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bytes}",
+                bytes.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+
+    for (name, source, source_type, approve) in [
+        (
+            "local-skill",
+            directory.display().to_string(),
+            "local",
+            false,
+        ),
+        (
+            "local-skill",
+            directory.display().to_string(),
+            "local",
+            true,
+        ),
+        (
+            "archive-skill",
+            archive.display().to_string(),
+            "local",
+            true,
+        ),
+        ("download-skill", url, "download", true),
+    ] {
+        let conv = chat
+            .create_conversation(CreateAiChatConversationRequest {
+                agent_mode: true,
+                title: Some("Skill sources".into()),
+                group_id: Some(scope.id.clone()),
+                model_config_id: Some(model.id.clone()),
+            })
+            .await
+            .unwrap();
+        let prompt = format!(
+            "Skill source fixture {}",
+            json!({"name":name,"source":source})
+        );
+        let (send, mut receive) = tokio::sync::mpsc::channel(2);
+        let channel = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+                let event: Value = serde_json::from_str(&raw).unwrap();
+                let batch = &event["payload"]["batch"];
+                if event["payload"]["type"] == "questionPanel" && batch.is_object() {
+                    let _ = send.try_send(batch.clone());
+                }
+            }
+            Ok(())
+        });
+        let task = chat
+            .start_generation(ai.clone(), None, request(&conv.id, &prompt), channel)
+            .await
+            .unwrap();
+        let batch = match tokio::time::timeout(Duration::from_secs(45), receive.recv()).await {
+            Ok(Some(batch)) => batch,
+            other => panic!(
+                "missing source confirmation {other:?}: {:?}",
+                chat.message(&task.assistant_message_id).await.unwrap()
+            ),
+        };
+        let details = batch["commandDetails"].as_str().unwrap();
+        assert!(
+            details.contains(&source) && details.contains("共享 Skill 目录"),
+            "{details}"
+        );
+        assert!(!details.to_ascii_lowercase().contains("codex"), "{details}");
+        let installed = project.join(".agents/skills").join(name).join("SKILL.md");
+        assert!(!installed.exists());
+        chat.control_agent(ControlAgentRequest {
+            conversation_id: conv.id.clone(),
+            task_id: task.task_id.clone(),
+            action: AgentAction::AnswerQuestion {
+                id: batch["id"].as_str().unwrap().into(),
+                index: 0,
+                answer: crate::modules::ai::agent_questions::AgentQuestionAnswer::Choice(
+                    usize::from(!approve),
+                ),
+            },
+        })
+        .await
+        .unwrap();
+        let message = terminal_message(&chat, &task).await;
+        let install = message
+            .tool_calls
+            .iter()
+            .find(|call| call.id == "install-source")
+            .unwrap();
+        if !approve {
+            assert_eq!(install.status, AgentToolStatus::Failed);
+            assert!(
+                install
+                    .output
+                    .as_deref()
+                    .unwrap()
+                    .contains("ai.skill_declined")
+            );
+            assert!(!installed.exists());
+            continue;
+        }
+        assert_eq!(install.status, AgentToolStatus::Completed, "{message:?}");
+        let receipt: Value = serde_json::from_str(install.output.as_deref().unwrap()).unwrap();
+        assert_eq!(receipt["previewMatches"], true);
+        assert_eq!(receipt["targets"][0]["agent"], "universal");
+        assert_eq!(receipt["targets"][0]["success"], true);
+        assert_eq!(std::fs::read_to_string(installed).unwrap(), manifest(name));
+        assert!(
+            message
+                .tool_calls
+                .iter()
+                .any(|call| call.id == "activate-source"
+                    && call.status == AgentToolStatus::Completed),
+            "{message:?}"
+        );
+        let lock: Value =
+            serde_json::from_slice(&std::fs::read(project.join("skills-lock.json")).unwrap())
+                .unwrap();
+        let entry = &lock["skills"][name];
+        assert_eq!(entry["sourceType"], source_type);
+        assert_eq!(entry["sourceUrl"], source);
+    }
+    assert_eq!(fetched.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(
+        requests
+            .lock()
+            .iter()
+            .filter_map(|wire| wire["messages"][0]["content"].as_str())
+            .all(|system| !system.to_ascii_lowercase().contains("codex"))
+    );
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    downloads.abort();
+    let _ = downloads.await;
+    server.abort();
+    let _ = server.await;
 }

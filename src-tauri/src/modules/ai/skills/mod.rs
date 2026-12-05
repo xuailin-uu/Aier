@@ -2,6 +2,7 @@ mod browser;
 mod cli;
 mod ownership;
 mod registry;
+mod source;
 
 use super::{
     agent::{AgentEvent, runtime_directory},
@@ -16,6 +17,7 @@ use cli::{Cli, Output, Targets, target_path, target_state};
 use registry::{Record, Registry, Snapshot, failure, hash, safe_relative, safe_under, valid_name};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use source::InstallSource;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -156,7 +158,7 @@ enum Job {
 }
 
 fn desktop_agents() -> Vec<String> {
-    vec!["codex".into()]
+    vec!["universal".into()]
 }
 
 fn invalid() -> crate::error::AppErrorDto {
@@ -730,12 +732,6 @@ impl Session {
                 scope: location,
                 copy,
             } => {
-                if !valid_source(&source) && !Path::new(&source).is_absolute() {
-                    return Err(failure(
-                        "ai.skill_source_invalid",
-                        "请使用 GitHub owner/repo 或本范围已登记的 Skill 安装目录",
-                    ));
-                }
                 self.mutate(
                     scope,
                     launch,
@@ -999,9 +995,9 @@ impl Placements {
     fn new(cli: &Cli, location: InstallScope, targets: Targets, name: &str) -> Self {
         let global = location.global();
         let base = cli.root(global).to_path_buf();
-        let canonical = base.join(".agents/skills").join(name);
+        let canonical = base.join(".agents").join("skills").join(name);
         let lockfile = if global {
-            base.join(".agents/.skill-lock.json")
+            base.join(".agents").join(".skill-lock.json")
         } else {
             base.join("skills-lock.json")
         };
@@ -1091,8 +1087,11 @@ impl Session {
             placements.paths.keys().cloned().collect()
         };
         let paths = std::sync::Arc::new(placements);
-        if let Mutation::Install { source, copy, .. } = &mutation {
-            let local = Path::new(source).is_absolute();
+        let source = match &mutation {
+            Mutation::Install { source, .. } => Some(InstallSource::parse(source, &cli.cwd)?),
+            _ => None,
+        };
+        if let (Some(source), Mutation::Install { copy, .. }) = (&source, &mutation) {
             let id = format!(
                 "{}/{name}",
                 if location.global() { "user" } else { "project" }
@@ -1105,7 +1104,7 @@ impl Session {
                 && let Some(record) = self.registry.records.get(&id)
             {
                 let registered = record.root_dir.clone();
-                let source = source.clone();
+                let source = source.argument().to_owned();
                 let existing = blocking(scope.slots.clone(), move || {
                     let Ok(resolved) = registered.canonicalize() else {
                         return Ok(None);
@@ -1144,13 +1143,6 @@ impl Session {
                     return Ok(json!({"alreadyInstalled":true,"cliVersion":version,
                         "registered":snapshot.record,"targets":targets}));
                 }
-            }
-            // Never pass a model-provided local directory to the remote installer.
-            if local {
-                return Err(failure(
-                    "ai.skill_source_invalid",
-                    "该路径与所选目标的已登记安装不匹配。请用 skills 搜索并选择 GitHub 来源。",
-                ));
             }
         }
         let state_root = paths.base.clone();
@@ -1207,27 +1199,8 @@ impl Session {
             Ok(report)
         })
         .await?;
-        let source = match &mutation {
-            Mutation::Install { source, .. } => Some(source.as_str()),
-            _ => None,
-        };
         let args = match &mutation {
-            Mutation::Install { source, copy, .. } => {
-                let mut args = vec![
-                    "add".into(),
-                    source.clone(),
-                    "--skill".into(),
-                    name.into(),
-                    "--yes".into(),
-                    "--json".into(),
-                    "--agent".into(),
-                ];
-                args.extend(requested.clone());
-                if *copy {
-                    args.push("--copy".into());
-                }
-                with_global(args, location)
-            }
+            Mutation::Install { .. } => Vec::new(),
             Mutation::Update => vec![
                 "update".into(),
                 location.flag().into(),
@@ -1247,7 +1220,12 @@ impl Session {
             }
         };
         let key = format!("skill-cli-{}", hash(call.as_bytes()));
-        let intent = json!({"args":args,"cwd":cli.cwd,"cliVersion":version});
+        let intent = if let Some(source) = &source {
+            json!({"source": source.display(), "sourceHash": hash(source.argument().as_bytes()),
+                "name":name, "targets":requested, "cwd":cli.cwd, "cliVersion":version})
+        } else {
+            json!({"args":args,"cwd":cli.cwd,"cliVersion":version})
+        };
         if let Some((saved, failed)) = scope
             .store
             .begin_operation(&key, "skills.cli", &intent)
@@ -1275,54 +1253,45 @@ impl Session {
             if matches!(mutation, Mutation::Update) && existing.is_none_or(|row| row["status"] == "untracked") {
                 return Err(failure("ai.skill_not_tracked", "仅能更新已登记的 Skill，请先检查 CLI 锁文件"));
             }
-            if let (Some(existing), Some(source)) = (existing, source) {
-                let existing_source = existing["source"].as_str();
-                let source_repo = source.strip_prefix("https://github.com/").unwrap_or(source).split('@').next().unwrap_or_default();
-                if existing_source.is_none_or(|value| !value.eq_ignore_ascii_case(source_repo)) {
+            let install_baseline = if source.is_some() {
+                let paths = paths.clone();
+                Some(blocking(scope.slots.clone(), move || Ok(backup_hash(&backup(&paths)?))).await?)
+            } else { None };
+            let local = source.as_ref().is_some_and(InstallSource::is_local);
+            let target_details = if requested.len() > 12 { "所有当前归属的目标".into() } else {
+                requested.iter().map(|target| if target == "universal" { "共享 Skill 目录" } else { target })
+                    .collect::<Vec<_>>().join(", ")
+            };
+            let title = format!("允许{} Skill「{}」吗？", mutation.verb(), name);
+            let mut details = format!("范围：{}\n目录：{}\n目标：{}\n共享目录：{}\n来源：{}",
+                if location.global() {"当前用户"} else {"当前项目"}, paths.base.display(), target_details,
+                paths.canonical.display(), source.as_ref().map_or("CLI 锁文件", InstallSource::display));
+            if local {
+                details.push_str("\n将读取该来源，校验 Skill 后安装。");
+                confirm_skill(&title, &details, scope, on_event).await?;
+            }
+            let preview = if let Some(source) = &source {
+                let preview = preview_install(&cli, location, source, name).await?;
+                if existing.is_some_and(|existing| !same_install_source(existing, &preview.lock.entry)) {
                     return Err(failure("ai.skill_install_conflict", "同一范围已有同名 Skill，请使用原来源或其他安装范围"));
                 }
-            }
-            let preview = if let Some(source) = source {
-                let mut cli = cli.clone();
-                let parent = cli.temp.clone();
-                let temp = blocking(scope.slots.clone(), move || {
-                    std::fs::create_dir_all(&parent).app_error("ai.skill_io_failed", "无法准备 Skill 临时目录")?;
-                    tempfile::Builder::new().prefix("skill-preview-").tempdir_in(parent)
-                        .app_error("ai.skill_io_failed", "无法创建 Skill 临时目录")
-                }).await?;
-                cli.cwd = temp.path().to_path_buf();
-                cli.home = cli.cwd.clone();
-                cli.temp = cli.cwd.clone();
-                let preview = cli.run(vec!["add".into(), source.into(), "--skill".into(), name.into(),
-                    "--yes".into(), "--json".into(), "--agent".into(), "universal".into()]).await?;
-                if preview.exit_code != Some(0) {
-                    return Err(failure("ai.skill_preview_failed", format!("Skill 来源或目标技能无法预检（退出码 {:?}）", preview.exit_code)));
-                }
-                let name = name.to_owned();
-                let cwd = cli.cwd.clone();
-                let preview = blocking(scope.slots.clone(), move || {
-                    let _temp = temp;
-                    let registry = Registry::scan(Some(&cwd), None, &[]);
-                    let record = registry.resolve(&format!("project/{name}"))?;
-                    let candidate = registry::snapshot(record, "install-preview")?;
-                    Ok(candidate.record)
-                }).await?;
                 Some(preview)
             } else { None };
-            let target_details = if requested.len() > 12 { "所有当前归属的目标".into() } else { requested.join(", ") };
-            let title = format!("允许{} Skill「{}」吗？", mutation.verb(), name);
-            let details = format!("范围：{}\n目录：{}\n目标：{}\n共享目录：{}\n来源：{}\n兼容要求：{}",
-                if location.global() {"当前用户"} else {"当前项目"}, paths.base.display(), target_details,
-                paths.canonical.display(), source.unwrap_or("CLI 锁文件"),
-                preview.as_ref().and_then(|p| p.compatibility.as_deref()).unwrap_or("未声明"));
-            if !project_git::confirm_operation(QuestionSession::skill(title, details)?, scope.cancellation, on_event).await? {
-                return Err(failure("ai.skill_declined", "本次 Skill 操作未获授权"));
+            if !local {
+                if let Some(preview) = &preview {
+                    details.push_str("\n兼容要求：");
+                    details.push_str(preview.record.compatibility.as_deref().unwrap_or("未声明"));
+                }
+                confirm_skill(&title, &details, scope, on_event).await?;
             }
             cli.check_cancelled()?;
             let backup_paths = paths.clone();
             let previous = blocking(scope.slots.clone(), move || backup(&backup_paths)).await?;
+            if install_baseline.as_ref().is_some_and(|before| before != &backup_hash(&previous)) {
+                return Err(failure("ai.skill_modified", "安装预检期间目标目录或 CLI 锁文件发生变化，请重新核对后安装。"));
+            }
             let before_hashes = file_hashes(&previous);
-            if known.as_ref().is_some_and(|state| state.files != before_hashes) {
+            if known.as_ref().is_some_and(|state| !same_installation_files(&state.files, &before_hashes)) {
                 return Err(failure("ai.skill_modified", "检测到共享目录或目标副本有本地修改，已保留现有文件。"));
             }
             if let Some((_, failed)) = scope.store.begin_operation(&format!("{key}-backup"), "skills.backup", &json!({"name": name})).await? {
@@ -1330,7 +1299,14 @@ impl Session {
             } else {
                 scope.store.finish_operation(&format!("{key}-backup"), &previous.to_string(), false).await?;
             }
-            let output = cli.run(args).await?;
+            let output = match (&mutation, &preview) {
+                (Mutation::Install { copy, .. }, Some(preview)) => {
+                    cli.install(json!({"source":preview.record.root_dir, "name":name,
+                        "manifestName":preview.record.name, "agents":requested,
+                        "global":location.global(), "copy":copy,"staged":true})).await?
+                }
+                _ => cli.run(args).await?,
+            };
             let paths_after = paths.clone();
             let after_ids = requested.clone();
             let removal = matches!(mutation, Mutation::Remove { .. });
@@ -1348,10 +1324,27 @@ impl Session {
             let registered = self.registry.records.contains_key(&id);
             let preview_matches = if let Some(expected) = &preview {
                 match self.snapshot(scope, &id, "install-verification").await {
-                    Ok(snapshot) => Some(expected.content_hash == snapshot.record.content_hash),
+                    Ok(snapshot) => Some(expected.record.content_hash == snapshot.record.content_hash),
                     Err(_) => Some(false),
                 }
             } else { None };
+            if let (Mutation::Install { copy, .. }, Some(preview), Some(true)) =
+                (&mutation, &preview, preview_matches)
+                && preview.lock.entry.is_object()
+                && report.values().any(|target| target["installed"] == true)
+            {
+                let paths = paths.clone();
+                let name = name.to_owned();
+                let lock = preview.lock.clone();
+                let expected = previous["lock"].clone();
+                let copy = *copy;
+                let global = location.global();
+                let cancellation = scope.cancellation.clone();
+                blocking(scope.slots.clone(), move || {
+                    publish_install_lock(&paths, &name, lock, expected, global, copy, &cancellation)
+                }).await?;
+                self.reload(scope).await?;
+            }
             let canonical_files = &after_backup["directories"][paths.canonical.to_string_lossy().as_ref()]["files"];
             let targets = report.iter().filter(|(agent, state)| !matches!(mutation, Mutation::Update)
                     || state["installed"] == true || before.get(*agent).is_some_and(|old| old["installed"] == true))
@@ -1422,6 +1415,230 @@ impl Session {
     }
 }
 
+struct InstallPreview {
+    _staging: tempfile::TempDir,
+    record: Record,
+    lock: InstallLock,
+}
+
+#[derive(Clone)]
+struct InstallLock {
+    entry: Value,
+    version: Value,
+}
+
+async fn confirm_skill(
+    title: &str,
+    details: &str,
+    scope: &Scope<'_>,
+    on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
+) -> AppResult<()> {
+    let session = QuestionSession::skill(title.to_owned(), details.to_owned())?;
+    if !project_git::confirm_operation(session, scope.cancellation, on_event).await? {
+        return Err(failure("ai.skill_declined", "本次 Skill 操作未获授权"));
+    }
+    Ok(())
+}
+
+async fn preview_install(
+    cli: &Cli,
+    location: InstallScope,
+    source: &InstallSource,
+    name: &str,
+) -> AppResult<InstallPreview> {
+    let staging = cli.scratch_dir().await?;
+    let mut cli = cli.clone();
+    cli.cwd = staging.path().to_path_buf();
+    cli.home = cli.cwd.clone();
+    cli.temp = cli.cwd.clone();
+    let local = source.is_local();
+    let original = source.argument().to_owned();
+    let (input, local_file) = if local {
+        let path = cli.cwd.clone();
+        let source = source.clone();
+        blocking(cli.slots.clone(), move || {
+            let (input, file) = source.stage_local(&path)?;
+            Ok((input.to_string_lossy().into_owned(), file))
+        })
+        .await?
+    } else {
+        (original.clone(), false)
+    };
+    let result = cli
+        .install(
+            json!({"source": input, "name":name, "agents":desktop_agents(),
+        "global": location.global(), "localFile":local_file}),
+        )
+        .await?;
+    if result.exit_code != Some(0) || result.truncated {
+        let diagnostic: String = result.stderr.trim().chars().take(320).collect();
+        return Err(failure(
+            "ai.skill_preview_failed",
+            format!(
+                "Skill 来源或目标技能无法预检（退出码 {:?}） {}",
+                result.exit_code, diagnostic
+            ),
+        ));
+    }
+    let name = name.to_owned();
+    let root = cli.cwd;
+    blocking(cli.slots, move || {
+        let global = location.global();
+        let registry = if global {
+            Registry::scan(None, Some(&root), &[])
+        } else {
+            Registry::scan(Some(&root), None, &[])
+        };
+        let id = format!("{}/{name}", if global { "user" } else { "project" });
+        let candidate = registry::snapshot(registry.resolve(&id)?, "install-preview")?;
+        let lock_path = root.join(if global {
+            ".agents/.skill-lock.json"
+        } else {
+            "skills-lock.json"
+        });
+        let lockfile = registry::lock(&lock_path).unwrap_or(Value::Null);
+        let mut lock = lockfile["skills"]
+            .get(&name)
+            .cloned()
+            .unwrap_or(Value::Null);
+        if local {
+            let entry = lock.as_object_mut().ok_or_else(|| {
+                failure("ai.skill_preview_failed", "CLI 未登记本地 Skill 的预检来源")
+            })?;
+            entry.insert("source".into(), json!(original));
+            entry.insert("sourceUrl".into(), json!(original));
+            entry.insert("sourceType".into(), json!("local"));
+            entry.remove("skillPath");
+        }
+        Ok(InstallPreview {
+            _staging: staging,
+            record: candidate.record,
+            lock: InstallLock {
+                entry: lock,
+                version: lockfile["version"].clone(),
+            },
+        })
+    })
+    .await
+}
+
+fn same_install_source(existing: &Value, candidate: &Value) -> bool {
+    if existing["sourceType"] != candidate["sourceType"] {
+        return false;
+    }
+    let github = existing["sourceType"] == "github";
+    let windows_path = cfg!(windows) && existing["sourceType"] == "local";
+    let identity = |entry: &Value| match entry.get("sourceUrl") {
+        Some(url) if url.is_string() && !github => url.clone(),
+        _ => entry["source"].clone(),
+    };
+    let old = identity(existing);
+    let new = identity(candidate);
+    match (old.as_str(), new.as_str()) {
+        (Some(old), Some(new)) if github || windows_path => old.eq_ignore_ascii_case(new),
+        (Some(old), Some(new)) => old == new,
+        _ => false,
+    }
+}
+
+fn publish_install_lock(
+    paths: &Placements,
+    name: &str,
+    approved: InstallLock,
+    expected: Value,
+    global: bool,
+    copy: bool,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> AppResult<()> {
+    use std::io::ErrorKind;
+
+    let InstallLock { mut entry, version } = approved;
+
+    if !safe_under(&paths.base, &paths.lockfile) {
+        return Err(failure("ai.skill_target_invalid", "CLI 锁文件包含重解析点"));
+    }
+    let current = match registry::read(&paths.lockfile, 256 * 1024) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error).app_error("ai.skill_io_failed", "无法读取 CLI 锁文件"),
+    };
+    if json!(current.as_ref().map(|bytes| STANDARD.encode(bytes))) != expected {
+        return Err(failure(
+            "ai.skill_modified",
+            "安装期间 CLI 锁文件发生变化，已保留该文件",
+        ));
+    }
+    let mut lock = match &current {
+        Some(bytes) => serde_json::from_slice(bytes)
+            .app_error("ai.skill_state_invalid", "CLI 锁文件格式无效")?,
+        None => json!({"version":version, "skills":{}}),
+    };
+    if version.as_u64() > lock["version"].as_u64() {
+        lock["version"] = version;
+    }
+    let entries = lock["skills"]
+        .as_object_mut()
+        .ok_or_else(|| failure("ai.skill_state_invalid", "CLI 锁文件缺少 Skill 清单"))?;
+    if copy {
+        entry["installMode"] = json!("copy");
+    }
+    if global {
+        let now = chrono::Utc::now().to_rfc3339();
+        entry["installedAt"] = entries
+            .get(name)
+            .and_then(|old| old.get("installedAt"))
+            .cloned()
+            .unwrap_or_else(|| json!(now));
+        entry["updatedAt"] = json!(now);
+    }
+    entries.insert(name.to_owned(), entry);
+    let bytes = serde_json::to_vec_pretty(&lock)
+        .app_error("ai.skill_state_invalid", "无法编码 CLI 锁文件")?;
+    #[cfg(windows)]
+    {
+        use super::task_writeback::{Change, Entry, WritebackBudget};
+        use crate::infrastructure::platform::windows::ai_project_files::commit_scoped_candidates;
+
+        // The project broker retains the destination directory's ancestry pins.
+        // Its transaction verifies and updates the file without renaming over those pins.
+        let relative = paths
+            .lockfile
+            .strip_prefix(&paths.base)
+            .map_err(|_| invalid())?;
+        let change = Change {
+            path: format!("/project/{}", relative.to_string_lossy().replace('\\', "/")),
+            before: current.as_deref().map(|bytes| Entry::File(hash(bytes))),
+            after: Some(Entry::File(hash(&bytes))),
+            moved_from: None,
+            copied_from: None,
+            bytes,
+        };
+        commit_scoped_candidates(
+            &[change],
+            |_| Ok(&paths.base),
+            &WritebackBudget::new(cancellation.clone()),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Write;
+        let mut staged =
+            tempfile::NamedTempFile::new_in(paths.lockfile.parent().ok_or_else(invalid)?)
+                .app_error("ai.skill_io_failed", "无法暂存 CLI 锁文件")?;
+        staged
+            .write_all(&bytes)
+            .and_then(|()| staged.as_file().sync_all())
+            .app_error("ai.skill_io_failed", "无法写入 CLI 锁文件")?;
+        if cancellation.is_cancelled() {
+            return Err(failure("ai.cancelled", "本次 Skill 安装已取消"));
+        }
+        staged
+            .persist(&paths.lockfile)
+            .app_error("ai.skill_io_failed", "无法发布 CLI 锁文件")?;
+        Ok(())
+    }
+}
+
 fn backup(paths: &Placements) -> AppResult<Value> {
     use std::collections::btree_map::Entry;
     let mut directories = BTreeMap::new();
@@ -1459,6 +1676,47 @@ fn backup(paths: &Placements) -> AppResult<Value> {
         None
     };
     Ok(json!({"directories":directories,"lockfile":paths.lockfile,"lock":lock}))
+}
+
+fn same_installation_files(
+    expected: &BTreeMap<String, String>,
+    observed: &BTreeMap<String, String>,
+) -> bool {
+    #[cfg(windows)]
+    {
+        // Older receipts could contain the same path with both separator spellings.
+        fn by_path(files: &BTreeMap<String, String>) -> BTreeMap<&Path, &str> {
+            files
+                .iter()
+                .map(|(path, hash)| (Path::new(path), hash.as_str()))
+                .collect()
+        }
+        by_path(expected) == by_path(observed)
+    }
+    #[cfg(not(windows))]
+    {
+        expected == observed
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn skill_installation_files_compare_legacy_windows_separators() {
+    let native = r"D:\home\.agents\skills\example\SKILL.md";
+    let mixed = r"D:\home\.agents/skills\example/SKILL.md";
+    let old = BTreeMap::from([(native.into(), "old".into()), (mixed.into(), "old".into())]);
+    assert!(same_installation_files(
+        &old,
+        &BTreeMap::from([(native.into(), "old".into())])
+    ));
+    assert!(!same_installation_files(
+        &old,
+        &BTreeMap::from([(native.into(), "changed".into())])
+    ));
+}
+
+fn backup_hash(backup: &Value) -> String {
+    hash(backup.to_string().as_bytes())
 }
 
 fn file_hashes(backup: &Value) -> BTreeMap<String, String> {

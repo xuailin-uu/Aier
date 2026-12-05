@@ -148,6 +148,11 @@ impl Cli {
         Ok(output)
     }
 
+    pub(super) async fn install(&self, request: Value) -> AppResult<Output> {
+        self.run(vec!["--toolbox-install".into(), request.to_string()])
+            .await
+    }
+
     pub(super) async fn scratch_dir(&self) -> AppResult<tempfile::TempDir> {
         let temp_root = self.temp.clone();
         blocking(self.slots.clone(), move || {

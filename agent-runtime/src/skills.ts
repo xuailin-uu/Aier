@@ -27,7 +27,14 @@ const operations = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("search"), query: z.string().min(1).max(200), remote: z.boolean().optional(), offset }),
   z.strictObject({ action: z.literal("list"), scope: scope.optional(), offset }),
   z.strictObject({ action: z.literal("inspect"), id }),
-  z.strictObject({ action: z.literal("install"), source: z.string().min(1).max(256).describe("Exact source provided by the user or returned in skills.search.remote.items[].source. For an existing installation you can use the exact rootDir from inspect. Never guess a GitHub repository from the skill name."), name: id, agents: agents.optional(), scope, copy: z.boolean().optional() }),
+  z.strictObject({
+    action: z.literal("install"),
+    source: z.string().min(1).max(2048).describe("Exact Skill source. Use a host path to a Skill directory, SKILL.md or archive, a repository URL/reference, or an HTTP(S) Skill file, archive or registry URL. Use the source supplied by the user or verified during the task."),
+    name: id,
+    agents: agents.optional().describe("Specific external installation targets requested by the user. Omit for the desktop Agent's shared directory."),
+    scope,
+    copy: z.boolean().optional(),
+  }),
   z.strictObject({ action: z.literal("check"), name: id.optional(), scope }),
   z.strictObject({ action: z.literal("update"), name: id, scope }),
   z.strictObject({ action: z.literal("remove"), name: id, agents, scope }),
@@ -52,7 +59,7 @@ export const skillsPrompt =
   + "Activate a relevant candidate by exact ID when its description matches the task, and otherwise proceed without activation. "
   + "For other skills search locally first. Search remotely or manage installations only when the user's task calls for it. "
   + "Use this tool for installations and updates, including when CLI output shows example commands. "
-  + "Global means scope=user. For this desktop agent install for agents=[\"codex\"] (the shared user skill directory). "
+  + "Global means scope=user. Omit agents to install in the desktop Agent shared directory; select external targets only when requested. "
   + "If an exact skill is already installed in the requested scope, normally activate and use it directly. When the user explicitly asks to invoke or test the install action itself, call skills install and check its receipt even for an existing package. Never replace an existing package using shell commands. "
   + "For an ego-browser visit, activate its exact ID then use skills browse with the requested HTTP(S) URL. This host action runs the installed browser CLI and returns page evidence. "
   + "On skill failures use the tool diagnostics. Never substitute execute, PowerShell, or manually reading SKILL.md for requested skill activation or browsing. "
@@ -107,7 +114,7 @@ export class SkillsSession {
     if (!selected && this.catalog.some(item => item.id === "user/ego-browser" && item.status === "installed")) {
       append("\nThe host found ego-browser already installed globally for the current user. "
         + "For a request to install and try it, the installation prerequisite is complete: call skills activate with id=user/ego-browser, then skills browse with that ID and the requested URL. "
-        + "If the user specifically requests exercising the install action, use the exact rootDir from inspect or verify the official repository citrolabs/ego-lite with remote search. "
+        + "If the user specifically requests exercising the install action, use the exact rootDir from inspect or the verified official source. "
         + "An installation under another directory is normal for this vendor-managed browser.");
     }
     if (!selected && this.catalog.length) {

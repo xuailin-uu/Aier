@@ -9,17 +9,18 @@
 | [技术参考 §13 技能与渐进加载、§7.1 压缩与恢复](./typescript版本DeepAgent与Langchain框架开发技术参考文档.md)，以及 [Skill 专题的源优先级与子智能体](./智能体skill技能.md) | 锁定版 `deepagents@1.17.0` 的技能中间件按来源顺序覆盖同名技能。桌面注册表保留跨来源的独立 ID。启动读取 YAML 头部，激活后才读取完整正文与资源。技能正文使用独立的模型上下文预算，任务检查点恢复从宿主保存的修订快照重建。 |
 | [技术参考 §8、§11、§14、§16](./typescript版本DeepAgent与Langchain框架开发技术参考文档.md)，以及 [生产实践 §1、§3–5](./typescript版本DeepAgent框架开发常见生产实践.md) | Rust 管理注册表目录、确认和 CLI 进程。复用 Agent 任务存储、进程取消、WSL Task Shell、资源边界、工作区事务和证据回执。TypeScript 装配单个工具并投影候选与正文。在模型请求中，只会优先排列本轮已注册且被激活技能声明的 schema。MCP 凭据由各自的宿主连接持有。打包时让锁定 SDK 的 Linux `/proc/self/fd` 探测先检查 Node 已有读取权限。 |
 | [子智能体专题 §3](./智能体的子代理与异步.md) | 复用既有同步 `context-reader`。父任务委派说明首行可写 `Skills: project/one, user/two`。子智能体获得指定的已激活修订、只读资源入口和现有工作目录范围。子任务返回短报告和必要的证据或产物引用。 |
-| [Vercel CLI 命令与锁文件](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) | 锁定 `skills@1.9.1` 并随 Agent Node 运行时打包。使用参数数组调用 CLI 的 `find/list/add/check/update/remove`。按锁定 CLI 实现解析实际安装目录，区分共享目录、链接和独立副本。 |
+| [Vercel CLI 命令与锁文件](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) | 锁定 `skills@1.9.1` 并随 Agent Node 运行时打包。搜索、列表、检查、更新和卸载继续使用 CLI。新装通过同一捆绑进程调用锁定版公开接口 `installSkills`，支持 CLI 的 JSON 新装模式尚未覆盖的通用技能站点。安装沿用锁定库的实际目标目录和锁文件格式。 |
 
 ## 发现、管理与修订
 
 - 依次扫描项目 `.agents/skills/`、用户 `~/.agents/skills/`，以及桌面进程环境变量 `TOOLBOX_SKILL_DIRS` 指定的绝对目录。多路径采用宿主的 PATH 分隔符。配置来源 ID 含目录哈希。错误技能保留诊断，其他记录继续可用。
 - 启动候选按当前消息相关度与项目来源排序。目录摘要、激活正文、资源读取各有上限。未完整读取的记录以 CLI 锁哈希或头部指纹登记，并给出 `hashVerified: false`。检查详情或激活后计算正文与资源的完整内容哈希。
-- `skills` 工具使用 `request.action` 选择操作，提供 `search/list/inspect/install/check/update/remove/activate/doctor/reload` 及 `read/run/status/cancel`。远程管理接受明确的 GitHub 来源、技能名、安装范围与目标，下载候选进行预检后用现有确认面板授权。安装后复核目标路径和内容，失败目标可以单独重试。
-- CLI 锁文件保留来源和修订权威。应用自己的安装记录只保存已核验目标及文件哈希，用于发现修改和判断目录归属。更新前保留安装快照及锁文件条目，检测到本地修改时跳过写入。已有修订可在相同来源下用 `owner/repo@commit` 重新安装；管理回执记录变更文件哈希及原始备份引用。
+- `skills` 工具提供 `search/list/inspect/install/check/update/remove/activate/doctor/reload` 及 `read/run/status/cancel`。新装传入确切来源、技能名和范围，可使用本机技能目录、`SKILL.md`、ZIP 或 tar.gz 发布包、Git 仓库引用、HTTP(S) 直链或技能站点。仓库来源不限定托管商。相对本机路径以 `./` 开头并在所选范围内解析。下载和解包遵循锁定 SDK 的预算，进入注册表的文件仍遵循宿主的大小、数量和重解析点校验。
+- 本地导入先确认来源和写入范围，再读取文件。远程来源先在隔离目录预检，确认时显示来源、写入范围和已声明的兼容要求。应用用预检通过的文件落盘，逐一核对目标与文件哈希，再由 Rust 原子发布预检生成的来源和修订记录。Windows 复用项目文件事务，在保留目录固定句柄时更新锁文件。预检或确认期间目标目录或锁文件发生变化时，宿主要求重新核对后再试。
+- CLI 锁文件保留来源和修订。应用另存安装目标及哈希，用于发现本地修改。远程 Git 仓库可用其支持的分支、标签或提交引用重新安装。供应商本地包可用原目录或文件重新安装。管理回执记录变更文件哈希及原始备份引用。
 - `reload` 刷新目录，活跃任务仍可使用其已保存的正文、脚本和资源。再次激活才使用刷新后的内容。摘要压缩后会按预算重新投影仍活跃的固定修订，放不下的正文标记 `needs-reload`。任务结束释放内存状态和进程，检查点记录由既有会话存储负责。
 
-用户级安装使用 `scope: "user"`。省略目标时使用桌面 Agent 读取的共享目录。已由其他安装器登记的用户级技能可以直接激活。扫描和激活会分别核验目录联接的实际目标，允许同名的用户 Codex 技能目录、明确配置的技能根目录，以及 Windows Ego Lite 安装版本中的官方技能目录。CLI 写操作继续校验实际安装路径和归属。对共享目标重复调用安装时，可以将已登记目录作为来源；宿主重新读取固定修订、核对内容哈希并返回 `alreadyInstalled`。Ego Lite 官方无版本限定的来源也支持这项核验。
+用户级安装使用 `scope: "user"`。省略 `agents` 时使用桌面 Agent 读取的共享目录。只有用户指定外部 Agent 时才传明确目标。已由其他安装器登记的用户级技能可以直接激活。扫描和激活会分别核验目录联接的实际目标，允许同名的用户 Codex 技能目录、明确配置的技能根目录，以及 Windows Ego Lite 安装版本中的官方技能目录。CLI 写操作继续校验实际安装路径和归属。对共享目标重复调用安装时，可以将已登记目录作为来源；宿主重新读取固定修订、核对内容哈希并返回 `alreadyInstalled`。Ego Lite 官方无版本限定的来源也支持这项核验。
 
 超过 12 KiB 的说明以首段和续读位置进入模型上下文。Agent 通过 `skills.read` 的 `nextOffset` 读取固定修订的剩余内容。安装预检和落盘核验使用完整内容哈希。
 

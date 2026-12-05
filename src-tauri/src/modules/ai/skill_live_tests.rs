@@ -43,7 +43,7 @@ async fn live_skill_acceptance() {
             "citrolabs/ego-lite".into()
         };
         format!(
-            "验证已有安装的幂等行为：请实际调用 skills.install，以 {source} 为 source，将 ego-browser 安装到当前用户的 Codex 共享目录，核对已安装回执，再激活并报告。"
+            "验证已有安装的幂等行为：请实际调用 skills.install，以 {source} 为 source，将 ego-browser 安装到当前用户的桌面 Agent 共享技能目录，核对已安装回执，再激活并报告。"
         )
     } else if browser {
         ORIGINAL.into()
