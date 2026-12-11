@@ -1,7 +1,9 @@
 pub mod agent;
+pub(crate) mod agent_charts;
 pub(crate) mod agent_memory;
 pub mod agent_questions;
 mod agent_repair;
+pub(crate) mod agent_reply_ui;
 mod agent_retry;
 mod agent_trace;
 pub mod chat;

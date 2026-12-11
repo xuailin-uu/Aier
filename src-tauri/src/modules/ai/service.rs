@@ -1198,7 +1198,8 @@ impl AiInvocationService {
             cancellation,
             control,
             super::agent::RuntimeLaunch {
-                image_chat: image_enabled.then_some((image_chat.0, image_chat.1, &model)),
+                chat: image_chat,
+                image_model: image_enabled.then_some(&model),
                 #[cfg(windows)]
                 user_message,
                 command_permission,

@@ -1,4 +1,5 @@
 import type {
+  AgentReplySurface,
   AgentToolCall,
   AiChatMessageStatus,
   AiChatTaskStatus,
@@ -31,6 +32,7 @@ export type AgentExecutionStage =
   | ToolStageModel
   | { kind: "operations"; tools: [ToolStageModel, ToolStageModel, ...ToolStageModel[]] }
   | { kind: "text"; content: string }
+  | { kind: "surface"; item: AgentReplySurface }
   | {
       kind: "current";
       state: "starting" | "thinking" | "pausing" | "paused" | "cancelling" | "failed" | "cancelled";
@@ -96,9 +98,29 @@ export function buildAgentExecutionLayout(
   content: string,
   status: AiChatMessageStatus,
   taskStatus?: AiChatTaskStatus,
+  replySurfaces: readonly AgentReplySurface[] = [],
 ): AgentExecutionLayout {
   const stages: AgentExecutionStage[] = [];
   let contentOffset = 0;
+  let surfaceIndex = 0;
+
+  const pushTextThrough = (offset: number) => {
+    let boundary = Math.min(content.length, Math.max(contentOffset, offset));
+    // A replacement text snapshot can be shorter or have a different surrogate pair layout.
+    const nextUnit = content.charCodeAt(boundary);
+    const previousUnit = content.charCodeAt(boundary - 1);
+    if (nextUnit >= 0xdc00 && nextUnit <= 0xdfff && previousUnit >= 0xd800 && previousUnit <= 0xdbff) boundary--;
+    const text = content.slice(contentOffset, boundary);
+    if (text.trim()) stages.push({ kind: "text", content: text });
+    contentOffset = boundary;
+  };
+
+  const pushSurfacesThrough = (toolCount: number) => {
+    for (let surface = replySurfaces[surfaceIndex]; surface && surface.toolCount <= toolCount; surface = replySurfaces[++surfaceIndex]) {
+      pushTextThrough(surface.textOffsetUtf16);
+      stages.push({ kind: "surface", item: surface });
+    }
+  };
 
   const visibleCalls = calls.filter(isVisibleAgentTool);
   const delegates = new Map<string, ToolStageModel>();
@@ -110,7 +132,9 @@ export function buildAgentExecutionLayout(
       delegates.set(call.id, stage);
     }
   }
-  for (const call of visibleCalls) {
+  for (const [index, call] of calls.entries()) {
+    pushSurfacesThrough(index);
+    if (!isVisibleAgentTool(call)) continue;
     const parent = call.parentCallId && delegates.get(call.parentCallId)?.delegation;
     if (parent) {
       parent.tools.push(describeTool(call));
@@ -118,12 +142,7 @@ export function buildAgentExecutionLayout(
     }
     const offset = call.textOffsetUtf16;
     const hasOffset = typeof offset === "number" && Number.isSafeInteger(offset);
-    const requestedOffset = hasOffset ? offset : contentOffset;
-    const callOffset = Math.min(content.length, Math.max(contentOffset, requestedOffset));
-    const precedingText = content.slice(contentOffset, callOffset);
-    if (precedingText.trim()) {
-      stages.push({ kind: "text", content: precedingText });
-    }
+    pushTextThrough(hasOffset ? offset : contentOffset);
     const tool = delegates.get(call.id) ?? describeTool(call);
     const previous = stages.at(-1);
     const previousTool = previous?.kind === "operations" ? previous.tools[0]
@@ -136,8 +155,8 @@ export function buildAgentExecutionLayout(
     } else {
       stages.push(tool);
     }
-    contentOffset = callOffset;
   }
+  pushSurfacesThrough(Number.POSITIVE_INFINITY);
 
   const trailingText = content.slice(contentOffset);
   // Until completion this is another execution text segment, not a separate
@@ -187,6 +206,8 @@ const activities: Readonly<Record<string, readonly [AgentActivityIconName, strin
   view_image: ["image-scanning", "查看图片"], analyze_image: ["image-scanning", "分析图片"],
   selected_mcp: ["mcp", "调用 MCP 工具"], manage_mcp: ["mcp", "管理 MCP 服务"],
   current_datetime: ["call-tool", "查询日期时间"], ask_user_question: ["call-tool", "询问用户问题"],
+  render_chart: ["call-tool", "生成图表"],
+  render_ui: ["call-tool", "生成交互界面"],
 };
 
 function lookupActivity(name: string) {

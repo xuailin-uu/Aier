@@ -766,7 +766,29 @@ async fn bounded_provider(
                     .any(|m| m["content"] == "Windows repeated fixture")
                     && messages.iter().filter(|m| m["role"] == "tool").count() == 1
             });
-            let delta = if last_prompt == "plan mode fixture" {
+            let messages = body["messages"].as_array().unwrap();
+            let chart_kind = messages.iter().find_map(|message| {
+                let text = message["content"].as_str()?;
+                if message["role"] != "user" {
+                    return None;
+                }
+                let (kind, _) = text.strip_prefix("chart fixture ")?.split_once('\n')?;
+                matches!(kind, "line" | "bar").then_some(kind)
+            });
+            let delta = if let Some(kind) = chart_kind {
+                if has_tool_result {
+                    if let Some((ready, release)) = gate.take() {
+                        ready.notify_one();
+                        release.notified().await;
+                    }
+                    json!({"role":"assistant","content":"线上 4 月最高（180），门店 3 月最高（110）。"})
+                } else {
+                    let arguments = json!({"kind":kind,"title":"月度销量","categories":["2026-01","2026-02","2026-03","2026-04"],
+                        "series":[{"label":"线上销量","values":[120,150,135,180]},{"label":"门店销量","values":[90,95,110,105]}]});
+                    json!({"role":"assistant","content":"销量概况。\n\n","tool_calls":[{"index":0,"id":"chart-test","type":"function",
+                        "function":{"name":"render_chart","arguments":arguments.to_string()}}]})
+                }
+            } else if last_prompt == "plan mode fixture" {
                 json!({"role":"assistant","content":"<proposed_plan>\n# 项目计划\n\n## 概述\n规划范围。\n## 关键实现变更\n复用现有入口。\n## 测试与验收\n验证新旧入口。\n## 假设与默认选择\n沿用现有配置。\n</proposed_plan>"})
             } else if last_prompt == "Windows repeated fixture" || repeated_windows_call {
                 let args = json!({"runtime":"windows-powershell","command":"[guid]::NewGuid().ToString()",
@@ -867,6 +889,139 @@ async fn bounded_provider(
         }
     });
     (base, requests, worker)
+}
+
+#[tokio::test]
+#[ignore = "requires bundled Agent sidecar and loopback chart provider"]
+async fn agent_chart_csv_streams_and_reopens_from_sqlite() {
+    let csv = include_str!("../../../../test/fixtures/agent-chart/sales.csv");
+    for kind in ["line", "bar"] {
+        let ready = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let (base, requests, provider) =
+            gated_provider(Some((ready.clone(), release.clone()))).await;
+        let (_root, chat, ai, model, _) = fixture(&base).await;
+        let conversation = conversation(&chat, true, &model.id).await;
+        let events = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let captured = events.clone();
+        let request = request(&conversation.id, &format!("chart fixture {kind}\n{csv}"));
+        let task = chat
+            .start_generation(
+                ai,
+                None,
+                request,
+                Channel::new(move |body| {
+                    if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+                        captured.lock().push(serde_json::from_str(&raw).unwrap());
+                    }
+                    Ok(())
+                }),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(20), ready.notified())
+            .await
+            .expect("model received committed tool receipt");
+
+        let streamed = events
+            .lock()
+            .iter()
+            .find_map(|e| {
+                (e["payload"]["type"] == "replySurfaceSnapshot")
+                    .then(|| e["payload"]["replySurfaces"][0].clone())
+            })
+            .expect("chart must stream before the final model response");
+        let chart = &streamed["surface"]["createSurface"]["dataModel"]["chart"];
+        assert_eq!(chart["kind"], kind);
+        assert_eq!(
+            chart["categories"],
+            json!(["2026-01", "2026-02", "2026-03", "2026-04"])
+        );
+        assert_eq!(
+            chart["series"][0]["values"],
+            json!([120.0, 150.0, 135.0, 180.0])
+        );
+        assert_eq!(
+            chart["series"][1]["values"],
+            json!([90.0, 95.0, 110.0, 105.0])
+        );
+        assert_eq!(
+            streamed["textOffsetUtf16"],
+            "销量概况。\n\n".encode_utf16().count()
+        );
+        assert_eq!(
+            chat.message(&task.assistant_message_id)
+                .await
+                .unwrap()
+                .status,
+            AiChatMessageStatus::Streaming
+        );
+        let captured = events.clone();
+        chat.subscribe(
+            SubscribeAiChatTaskRequest {
+                conversation_id: conversation.id.clone(),
+            },
+            Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+                    captured.lock().push(serde_json::from_str(&raw).unwrap());
+                }
+                Ok(())
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            events
+                .lock()
+                .iter()
+                .filter(|e| e["payload"]["type"] == "replySurfaceSnapshot")
+                .count(),
+            2
+        );
+
+        release.notify_one();
+        let done = terminal_message(&chat, &task).await;
+        assert_eq!(done.status, AiChatMessageStatus::Completed);
+        assert!(done.content.contains("180") && done.content.contains("110"));
+        assert_eq!(json!(done.reply_surfaces), json!([streamed]));
+        let history = chat
+            .messages(ListAiChatMessagesRequest {
+                conversation_id: conversation.id,
+                before_sequence: None,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        let reopened = history
+            .items
+            .iter()
+            .find(|message| message.id == task.assistant_message_id)
+            .unwrap();
+        assert_eq!(reopened.reply_surfaces, done.reply_surfaces);
+        let requests = requests.lock();
+        assert!(
+            requests[0]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["function"]["name"] == "render_chart")
+        );
+        assert!(
+            requests[1]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["role"] == "tool"
+                    && message["content"]
+                        .as_str()
+                        .is_some_and(|content| content.contains("surfaceId")))
+        );
+        drop(requests);
+        chat.shutdown();
+        chat.wait_for_shutdown().await;
+        provider.abort();
+        let _ = provider.await;
+    }
 }
 
 #[tokio::test]

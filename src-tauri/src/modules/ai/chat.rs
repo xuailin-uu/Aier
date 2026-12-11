@@ -388,6 +388,8 @@ pub struct SteeringPosition {
     pub sequence: u32,
     pub text_offset_utf16: u32,
     pub tool_count: u32,
+    #[serde(default)]
+    pub chart_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -403,6 +405,8 @@ pub struct AiChatMessage {
     pub agent_failure_message: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<super::agent::AgentTodo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_surfaces: Vec<super::agent_reply_ui::AgentReplySurface>,
     pub tool_calls: Vec<super::agent::AgentToolCall>,
     pub id: String,
     pub conversation_id: String,
@@ -462,6 +466,9 @@ pub enum AiChatStreamPayload {
     },
     TodoSnapshot {
         todos: Vec<super::agent::AgentTodo>,
+    },
+    ReplySurfaceSnapshot {
+        reply_surfaces: Vec<super::agent_reply_ui::AgentReplySurface>,
     },
     QuestionPanel {
         batch: Option<super::agent_questions::AgentQuestionBatch>,
@@ -917,6 +924,7 @@ pub(crate) struct ActiveChatTask {
     delivered_bytes: Arc<AtomicUsize>,
     event_lock: Arc<Mutex<()>>,
     model_images: Arc<Mutex<Vec<AiChatAttachment>>>,
+    reply_surfaces: Arc<Mutex<Vec<super::agent_reply_ui::AgentReplySurface>>>,
     extra_body_selections: Arc<Vec<ExtraBodySelection>>,
     mcp_plugin_ids: Arc<Vec<String>>,
     command_permission: AgentCommandPermission,
@@ -933,6 +941,14 @@ pub(crate) struct ActiveChatTask {
 }
 
 impl ActiveChatTask {
+    pub(super) fn reply_surface_position(&self) -> (String, u32, u32) {
+        let _guard = self.event_lock.lock();
+        send_unsent_text_unlocked(self);
+        let text = self.text.lock().clone();
+        let offset = text.encode_utf16().count() as u32;
+        (text, offset, self.tool_calls.lock().len() as u32)
+    }
+
     fn set_question(&self, question: Option<Arc<super::agent_questions::QuestionSession>>) {
         let _guard = self.event_lock.lock();
         *self.question.lock() = question;
@@ -980,6 +996,7 @@ impl ActiveChatTask {
             delivered_bytes: Default::default(),
             event_lock: Default::default(),
             model_images: Default::default(),
+            reply_surfaces: Default::default(),
             extra_body_selections: Default::default(),
             mcp_plugin_ids: Default::default(),
             command_permission: Default::default(),
@@ -1214,6 +1231,7 @@ impl AiChatService {
                         text: Arc::new(Mutex::new(message.content)),
                         tool_calls: Arc::new(Mutex::new(message.tool_calls)),
                         todos: Arc::new(Mutex::new(message.todos)),
+                        reply_surfaces: Arc::new(Mutex::new(message.reply_surfaces)),
                         model_images: Arc::new(Mutex::new(message.attachments)),
                         ..ActiveChatTask::new(task, reservation.cancellation(), None)
                     };
@@ -2115,7 +2133,7 @@ impl AiChatService {
             return Err(AppErrorDto::new("ai.chat_not_found", "会话不存在"));
         }
         let limit = usize::from(request.limit.clamp(1, 100));
-        let rows = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,is_steering,steering_positions_json,agent_failure_code,agent_failure_message,input_tokens,output_tokens,context_limit,retained_context_tokens,context_breakdown_json,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?")
+        let rows = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,charts_json,is_steering,steering_positions_json,agent_failure_code,agent_failure_message,input_tokens,output_tokens,context_limit,retained_context_tokens,context_breakdown_json,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?")
             .bind(&request.conversation_id).bind(i64::from(request.before_sequence.unwrap_or(u32::MAX)))
             .bind(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)).fetch_all(self.pool()?).await
             .app_error("ai.chat_read_failed", "无法读取消息")?;
@@ -3325,6 +3343,13 @@ impl AiChatService {
                 AiChatStreamPayload::ToolCalls {
                     calls: active.tool_calls.lock().clone(),
                 },
+            );
+        }
+        let reply_surfaces = active.reply_surfaces.lock().clone();
+        if !reply_surfaces.is_empty() {
+            send_active_unlocked(
+                &active,
+                AiChatStreamPayload::ReplySurfaceSnapshot { reply_surfaces },
             );
         }
         Ok(task)
@@ -4817,6 +4842,18 @@ impl AiChatService {
                                     );
                                 }
                             }
+                            super::agent::AgentEvent::ReplySurfaceSnapshot { reply_surfaces } => {
+                                let _guard = event_active.event_lock.lock();
+                                send_unsent_text_unlocked(&event_active);
+                                event_active
+                                    .reply_surfaces
+                                    .lock()
+                                    .clone_from(&reply_surfaces);
+                                send_active_unlocked(
+                                    &event_active,
+                                    AiChatStreamPayload::ReplySurfaceSnapshot { reply_surfaces },
+                                );
+                            }
                             super::agent::AgentEvent::TextSnapshot { text } => {
                                 let _guard = event_active.event_lock.lock();
                                 *event_active.text.lock() = text.clone();
@@ -5656,7 +5693,7 @@ impl AiChatService {
         }
         let now = Utc::now().to_rfc3339();
         sqlx::query(
-            "UPDATE ai_chat_messages SET status = 'streaming', content = '', tool_calls_json = '[]', todos_json='[]', steering_positions_json='[]', agent_task_id=NULL, agent_failure_code=NULL, agent_failure_message=NULL, model_snapshot = NULL, \
+            "UPDATE ai_chat_messages SET status = 'streaming', content = '', tool_calls_json = '[]', todos_json='[]', charts_json='[]', steering_positions_json='[]', agent_task_id=NULL, agent_failure_code=NULL, agent_failure_message=NULL, model_snapshot = NULL, \
              input_tokens = NULL, output_tokens = NULL, context_limit = NULL, retained_context_tokens = NULL, context_breakdown_json = NULL, trimmed_turns = 0, \
              updated_at = ? WHERE id = ?",
         )
@@ -5725,7 +5762,7 @@ impl AiChatService {
     }
 
     async fn message(&self, id: &str) -> AppResult<AiChatMessage> {
-        let row = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,is_steering,steering_positions_json,agent_failure_code,agent_failure_message,input_tokens,output_tokens,context_limit,retained_context_tokens,context_breakdown_json,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE id=?")
+        let row = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,charts_json,is_steering,steering_positions_json,agent_failure_code,agent_failure_message,input_tokens,output_tokens,context_limit,retained_context_tokens,context_breakdown_json,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE id=?")
             .bind(id).fetch_optional(self.pool()?).await.app_error("ai.chat_read_failed", "无法读取消息")?
             .ok_or_else(|| AppErrorDto::new("ai.chat_message_not_found", "聊天消息不存在"))?;
         self.message_from_row(&row).await
@@ -7418,6 +7455,11 @@ fn message_from_row_with_attachments(
                 .app_error("ai.chat_invalid_data", "待办记录无效")?,
         )
         .app_error("ai.chat_invalid_data", "待办记录无效")?,
+        reply_surfaces: serde_json::from_str(
+            row.try_get("charts_json")
+                .app_error("ai.chat_invalid_data", "无法读取回复组件")?,
+        )
+        .app_error("ai.chat_invalid_data", "回复组件记录无效")?,
         tool_calls: serde_json::from_str(
             &row.try_get::<String, _>("tool_calls_json")
                 .app_error("ai.chat_invalid_data", "工具记录无效")?,
@@ -9513,6 +9555,7 @@ mod tests {
             delivered_bytes: Arc::new(AtomicUsize::new(0)),
             event_lock: Arc::new(Mutex::new(())),
             model_images: Default::default(),
+            reply_surfaces: Default::default(),
             extra_body_selections: Arc::new(Vec::new()),
             mcp_plugin_ids: Arc::new(Vec::new()),
             command_permission: Default::default(),

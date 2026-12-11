@@ -79,6 +79,11 @@
   --ai-chat-image-generation-cycle: 8.462s;
   --ai-chat-authorization-image-size: 14rem;
   --ai-chat-reply-screenshot-size: 36rem;
+  --ai-chat-chart-height: clamp(14rem, 38vh, 20rem);
+  --ai-chat-chart-series-1: var(--decorative-blue);
+  --ai-chat-chart-series-2: var(--decorative-green);
+  --ai-chat-chart-series-3: var(--decorative-purple);
+  --ai-chat-chart-series-4: var(--decorative-rose);
   --extra-body-action-active-background: var(--settings-navigation-active);
   --ai-chat-subagent-avatar-color-1: var(--decorative-blue);
   --ai-chat-subagent-avatar-color-2: var(--decorative-green);

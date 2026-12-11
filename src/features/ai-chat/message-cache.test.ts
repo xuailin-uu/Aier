@@ -1,7 +1,8 @@
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 
-import type { AiChatMessage } from "../../lib/ipc/bindings";
+import type { AgentReplySurface, AiChatMessage } from "../../lib/ipc/bindings";
+import { buildAgentExecutionLayout } from "./agent-execution-model";
 import {
   appendCachedMessages,
   conversationDisplayOrder,
@@ -38,6 +39,42 @@ function message(id: string, sequence: number, content = id): AiChatMessage {
 }
 
 describe("AI chat message cache", () => {
+  it("places replySurfaces at the committed stream positions even when a steering input shares the text offset", () => {
+    const plot = (id: string): AgentReplySurface => ({
+      textOffsetUtf16: 3,
+      toolCount: 0,
+      surface: {
+        version: "1.0",
+        createSurface: {
+          surfaceId: id,
+          catalogId: "urn:tools-desktop:a2ui:charts:v1",
+          components: [{ id: "root", component: "Chart", data: { "@path": "/chart" } }],
+          dataModel: { chart: { kind: "line", title: id, categories: ["1 月"], series: [{ label: "销量", values: [0] }] } },
+        },
+      },
+    });
+    const steer = { ...message("steer", 1), role: "user" as const, isSteering: true };
+    const reply = {
+      ...message("reply", 2, "先📈再写"),
+      replySurfaces: [plot("first"), plot("second")],
+      steeringPositions: [{ sequence: 1, textOffsetUtf16: 3, toolCount: 0, chartCount: 1 }],
+    };
+    const [prefix, update, tail] = conversationDisplayOrder(emptyMessagePages([steer, reply]).pages);
+    expect(update?.id).toBe("steer");
+    expect(prefix?.replySurfaces?.map(chart => chart.surface.createSurface.surfaceId)).toEqual(["first"]);
+    expect(tail?.replySurfaces?.map(chart => [chart.surface.createSurface.surfaceId, chart.textOffsetUtf16])).toEqual([["second", 0]]);
+    for (const status of ["streaming", "completed", "cancelled"] as const) {
+      const { stages, result } = buildAgentExecutionLayout([], reply.content, status, undefined, [plot("first")]);
+      expect(stages[0]).toEqual({ kind: "text", content: "先📈" });
+      expect(stages[1]).toMatchObject({ kind: "surface" });
+      expect(status === "completed" ? result : stages[2]).toEqual(
+        status === "completed" ? "再写" : { kind: "text", content: "再写" },
+      );
+    }
+    const replaced = buildAgentExecutionLayout([], "📈后", "streaming", undefined, [{ ...plot("first"), textOffsetUtf16: 1 }]);
+    expect(replaced.stages[1]).toEqual({ kind: "text", content: "📈后" });
+  });
+
   it("keeps live and restored output on the correct side of each steering input across pages", () => {
     const prompt = { ...message("prompt", 0), role: "user" as const };
     const first = { ...prompt, id: "steer", sequence: 1, isSteering: true };

@@ -26,15 +26,23 @@ function interleaveSteering(reply: AiChatMessage, steering: AiChatMessage[]): Di
   const rows: DisplayMessage[] = [];
   let textStart = 0;
   let toolStart = 0;
-  function fragment(textEnd: number, toolEnd: number): DisplayMessage {
+  let chartStart = 0;
+  const replyCharts = reply.replySurfaces ?? [];
+  function fragment(textEnd: number, toolEnd: number, chartEnd: number): DisplayMessage {
     const content = reply.content.slice(textStart, textEnd);
     const toolCalls = reply.toolCalls.slice(toolStart, toolEnd).map(call =>
       textStart && call.textOffsetUtf16 !== null
         ? { ...call, textOffsetUtf16: Math.max(0, call.textOffsetUtf16 - textStart) }
         : call);
+    const replySurfaces = replyCharts.slice(chartStart, chartEnd).map(chart => ({
+      ...chart,
+      textOffsetUtf16: Math.max(0, chart.textOffsetUtf16 - textStart),
+      toolCount: Math.max(0, chart.toolCount - toolStart),
+    }));
     textStart = textEnd;
     toolStart = toolEnd;
-    return { ...reply, sourceReply: reply, content, toolCalls };
+    chartStart = chartEnd;
+    return { ...reply, sourceReply: reply, content, toolCalls, ...(reply.replySurfaces && { replySurfaces }) };
   }
 
   for (const input of steering) {
@@ -42,13 +50,14 @@ function interleaveSteering(reply: AiChatMessage, steering: AiChatMessage[]): Di
     if (position) {
       const textEnd = Math.max(textStart, Math.min(position.textOffsetUtf16, reply.content.length));
       const toolEnd = Math.max(toolStart, Math.min(position.toolCount, reply.toolCalls.length));
-      if (textEnd > textStart || toolEnd > toolStart) {
-        rows.push({ ...fragment(textEnd, toolEnd), id: `${reply.id}-before-${input.id}`, beforeSteering: true });
+      const chartEnd = Math.max(chartStart, Math.min(position.chartCount ?? 0, replyCharts.length));
+      if (textEnd > textStart || toolEnd > toolStart || chartEnd > chartStart) {
+        rows.push({ ...fragment(textEnd, toolEnd, chartEnd), id: `${reply.id}-before-${input.id}`, beforeSteering: true });
       }
     }
     rows.push(input);
   }
-  rows.push(fragment(reply.content.length, reply.toolCalls.length));
+  rows.push(fragment(reply.content.length, reply.toolCalls.length, replyCharts.length));
   return rows;
 }
 

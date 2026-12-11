@@ -83,7 +83,8 @@ impl AgentJournal {
         sqlx::query(
             "UPDATE ai_chat_messages SET sequence=sequence+1,
                      steering_positions_json=json_insert(steering_positions_json,'$[#]',
-                        json_object('sequence',?,'textOffsetUtf16',?,'toolCount',?)) WHERE id=?",
+                        json_object('sequence',?,'textOffsetUtf16',?,'toolCount',?,
+                          'chartCount',json_array_length(charts_json))) WHERE id=?",
         )
         .bind(sequence)
         .bind(text_offset as i64)

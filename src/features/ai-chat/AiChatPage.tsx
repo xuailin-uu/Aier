@@ -1242,6 +1242,15 @@ export function AiChatPage() {
         ? { ...message, todos: payload.todos } : message);
       return;
     }
+    if (payload.type === "replySurfaceSnapshot") {
+      const task = activeTasksRef.current[conversationId];
+      if (task?.taskId !== event.taskId) return;
+      const pendingText = pendingTextUpdatesRef.current.get(conversationId);
+      pendingTextUpdatesRef.current.delete(conversationId);
+      mapCachedMessages(queryClient, conversationId, (message) => message.id === task.assistantMessageId
+        ? { ...applyPendingText(message, pendingText), replySurfaces: payload.replySurfaces } : message);
+      return;
+    }
     if (payload.type === "toolCalls") {
       const task = activeTasksRef.current[conversationId];
       if (!task || task.taskId !== event.taskId) return;
@@ -1918,6 +1927,7 @@ export function AiChatPage() {
             ...candidate,
             steeringPositions: [],
             todos: [],
+            replySurfaces: [],
             agentFailureCode: null,
             agentFailureMessage: null,
             content: "",
@@ -3229,12 +3239,14 @@ export function AiChatPage() {
                       <MessageContent>{renderContextCompressionStatus(message)}</MessageContent>
                     </Message>
                   );
-                  if (message.beforeSteering && !message.content.trim() && !message.toolCalls.some(isVisibleAgentTool)) return null;
+                  if (message.beforeSteering && !message.content.trim() && !message.replySurfaces?.length
+                    && !message.toolCalls.some(isVisibleAgentTool)) return null;
                   if (message.beforeSteering) return (
                     <Message from="assistant" id={messageAnchorId(message.id)} key={message.id}>
                       <ReplyContextMenu {...replyContextActions} enabled>
                         <MessageContent>
                           <AgentExecution segment="beforeSteering" display={processDisplay} calls={message.toolCalls}
+                            replySurfaces={message.replySurfaces} onUiAction={appendSelectionToComposer}
                             content={message.content} status={message.status} />
                         </MessageContent>
                       </ReplyContextMenu>
@@ -3256,7 +3268,7 @@ export function AiChatPage() {
                     : message.attachments;
                   const showAgentExecution = message.role === "assistant"
                     && !generatedImage
-                    && (Boolean(message.agentFailureCode) || message.toolCalls.some(isVisibleAgentTool)
+                    && (Boolean(message.agentFailureCode) || !!message.replySurfaces?.length || message.toolCalls.some(isVisibleAgentTool)
                       || generationStartsRef.current.has(message.id)
                       || (activeTask?.assistantMessageId === message.id && activeTask.agentExecution
                         && message.status === "streaming"));
@@ -3297,6 +3309,8 @@ export function AiChatPage() {
                               scanningImage={scanningImage}
                               webSearchStatus={message.webSearch?.status}
                               calls={message.toolCalls}
+                              replySurfaces={message.replySurfaces}
+                              onUiAction={appendSelectionToComposer}
                               content={message.content}
                               status={message.status}
                               taskStatus={activeTask?.assistantMessageId === message.id ? activeTask.status : undefined}

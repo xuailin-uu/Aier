@@ -1,0 +1,32 @@
+.ai-chat-chart {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-3);
+  color: var(--card-foreground);
+  background: var(--card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+
+.ai-chat-chart figcaption {
+  margin-block-end: var(--space-2);
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.ai-chat-chart__unit {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
+.ai-chat-chart__plot {
+  height: var(--ai-chat-chart-height);
+  min-width: 0;
+  font-size: var(--text-xs);
+}
+
+.ai-chat-chart .recharts-surface:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}

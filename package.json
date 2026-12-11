@@ -23,6 +23,8 @@
     "agent:bundle": "cmd /d /c scripts\\windows\\agent-runtime.cmd bundle"
   },
   "dependencies": {
+    "@a2ui/react": "0.17.0",
+    "@a2ui/web_core": "0.17.0",
     "@ant-design/x": "2.9.0",
     "@ant-design/x-markdown": "2.9.0",
     "@codemirror/autocomplete": "6.20.3",
@@ -76,8 +78,10 @@
     "radix-ui": "1.6.7",
     "react": "19.2.8",
     "react-dom": "19.2.8",
+    "react-is": "19.2.8",
     "react-resizable-panels": "4.12.3",
     "react-router-dom": "7.18.2",
+    "recharts": "3.8.0",
     "remark-directive": "3.0.1",
     "rxjs": "7.8.2",
     "sonner": "^2.0.8",
@@ -88,6 +92,7 @@
     "turndown-plugin-gfm": "1.0.2",
     "use-stick-to-bottom": "1.1.6",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "zod": "3.25.76",
     "zustand": "5.0.15"
   },
   "devDependencies": {

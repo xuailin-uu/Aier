@@ -279,6 +279,10 @@ pub(crate) enum AgentEvent {
     TodoSnapshot {
         todos: serde_json::Value,
     },
+    #[serde(skip)]
+    ReplySurfaceSnapshot {
+        reply_surfaces: Vec<super::agent_reply_ui::AgentReplySurface>,
+    },
     TextSnapshot {
         text: String,
     },
@@ -619,11 +623,11 @@ impl RuntimeWorker {
 }
 
 pub(crate) struct RuntimeLaunch<'a> {
-    pub(crate) image_chat: Option<(
+    pub(crate) chat: (
         &'a super::chat::AiChatService,
         &'a super::chat::ActiveChatTask,
-        &'a super::domain::AiModel,
-    )>,
+    ),
+    pub(crate) image_model: Option<&'a super::domain::AiModel>,
     #[cfg(windows)]
     pub user_message: &'a str,
     pub command_permission: super::chat::AgentCommandPermission,
@@ -893,7 +897,8 @@ where
     E: FnMut(AgentEvent) -> AppResult<()> + Send,
 {
     let RuntimeLaunch {
-        image_chat,
+        chat,
+        image_model,
         #[cfg(windows)]
         user_message,
         command_permission,
@@ -909,6 +914,7 @@ where
         plan_mode,
         delegation_web_search,
     } = launch;
+    let image_chat = image_model.map(|model| (chat.0, chat.1, model));
     let calls = journal.map(|(_, calls)| calls);
     let journal = journal.map(|(store, _)| store);
     let started = std::time::Instant::now();
@@ -1190,7 +1196,60 @@ where
                         }
                         other => other,
                     };
-                    let committed = if matches!(request, StorageRequest::MemorySnapshot) {
+                    let committed = if let StorageRequest::PublishSurface { call, surface } =
+                        request
+                    {
+                        let published: AppResult<_> = async {
+                            use super::agent_reply_ui::{AgentReplySurface, ReplySurface};
+                            use sha2::{Digest, Sha256};
+
+                            if security_review || plan_mode {
+                                return Err(invalid_tool_order());
+                            }
+                            let tool = active_tools
+                                .get(&call)
+                                .filter(|tool| {
+                                    matches!(tool.name.as_str(), "render_chart" | "render_ui")
+                                        && tool.parent.is_none()
+                                })
+                                .ok_or_else(invalid_tool_order)?;
+                            let prefix = if tool.name == "render_chart" {
+                                "chart"
+                            } else {
+                                "view"
+                            };
+                            let id = format!(
+                                "{prefix}-{:x}",
+                                Sha256::digest(format!("{}\n{call}", store.task))
+                            );
+                            let surface = ReplySurface::admit(&tool.name, surface, id.clone())?;
+                            let (text, text_offset_utf16, tool_count) =
+                                chat.1.reply_surface_position();
+                            let reply_surfaces = store
+                                .persist_reply_surface(
+                                    AgentReplySurface {
+                                        surface,
+                                        text_offset_utf16,
+                                        tool_count,
+                                    },
+                                    &text,
+                                )
+                                .await?;
+                            on_event(AgentEvent::ReplySurfaceSnapshot { reply_surfaces })?;
+                            Ok(id)
+                        }
+                        .await;
+                        let reply = match published {
+                            Ok(id) => serde_json::json!({ "surfaceId": id }),
+                            Err(error) => {
+                                serde_json::json!({ "code": error.code, "message": error.message })
+                            }
+                        };
+                        crate::infrastructure::ai_agent_repository::StorageCommit {
+                            reply,
+                            todos: None,
+                        }
+                    } else if matches!(request, StorageRequest::MemorySnapshot) {
                         store.verify_owner(true).await?;
                         let memory = memory.cloned().ok_or_else(|| {
                             AppErrorDto::new("ai.agent_protocol_error", "本轮无记忆范围")
@@ -1340,6 +1399,9 @@ where
                             || name == "manage_mcp" && mcp_manager.is_some()
                             || name == "current_datetime"
                             || name == "read_evidence"
+                            || matches!(name.as_str(), "render_chart" | "render_ui")
+                                && !security_review
+                                && !plan_mode
                             || name == "skills" && skill_launch.is_some()
                             || name == "project_git"
                                 && project.is_some()

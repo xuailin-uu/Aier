@@ -95,15 +95,17 @@ test("rejects provider IDs in the host's private reader receipt namespace", asyn
 });
 
 test("delegation stays registered when MCP tools fill the remaining slots", async t => {
-  for (const count of [18, 19, 20]) {
+  for (const count of [16, 17, 18, 20]) {
     const definitions = Array.from({ length: count }, (_, index) => toolDef("mcp__read_" + String(index).padStart(2, "0")));
     const result = await run(t, "chatCompletions", [{ text: "done" }], { mcpTools: definitions });
     assert.equal(result.text, "done");
     const names = result.requests[0].tools.map(item => item.function.name);
     assert.equal(names.length, 32);
     assert.ok(names.includes("task"));
-    assert.equal(names.includes("selected_mcp"), count > 18);
-    const direct = definitions.slice(0, count > 18 ? 17 : count).map(definition => definition.name);
+    assert.ok(names.includes("render_chart"));
+    assert.ok(names.includes("render_ui"));
+    assert.equal(names.includes("selected_mcp"), count > 16);
+    const direct = definitions.slice(0, count > 16 ? 15 : count).map(definition => definition.name);
     assert.deepEqual(names.filter(name => name.startsWith("mcp__")).sort(), direct);
   }
 });

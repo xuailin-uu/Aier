@@ -24,6 +24,8 @@ import { contextMiddleware } from "./context.js";
 import { contextUsage } from "./context-usage.js";
 import type { ContextParts } from "./protocol.js";
 import { githubWorkflow, projectGitTool } from "./project-git.js";
+import { renderChartTool } from "./charts.js";
+import { renderUiTool } from "./reply-ui.js";
 
 import questionPolicy from "./question-policy.json" with { type: "json" };
 
@@ -89,17 +91,19 @@ export function assemble(inputs: ProjectPreparation, control: RunControl, projec
   const backend = new DesktopSandbox(control, projectSelected);
   const scripts = inputs.writable === false ? [] : [backend.scriptTool(), ...(projectSelected ? [backend.projectEditTool()] : [])];
   const evidenceTools = evidence ? [evidenceTool(control), ...(inputs.writable === false ? [] : [repairMemoryTool(control)])] : [];
+  const replyTools = evidence ? [renderChartTool(control), renderUiTool(control)] : [];
   const managementTools = inputs.mcpManagement ? [mcpManagementTool(control)] : [];
   const skills = evidence && inputs.skillsEnabled ? new SkillsSession(control) : undefined;
   const gitTools = projectSelected && inputs.git && evidence ? [projectGitTool(control, inputs.writable !== false)] : [];
   // Reserve the clock, clarification, TODO and delegation slots before grouping MCP overflow.
   const delegate = evidence;
   const remoteSlots = 32 - managementTools.length - names.length - scripts.length - evidenceTools.length - gitTools.length
-    - Number(!!skills) - Number(delegate) - Number(extraHostExecute) - 3;
-  const tools = [...managementTools, ...gitTools, ...(skills ? [skills.tool()] : []), askUserQuestionTool(control), ...scripts, ...evidenceTools, ...registerTools(inputs.mcpTools, remoteSlots)];
+    - replyTools.length - Number(!!skills) - Number(delegate) - Number(extraHostExecute) - 3;
+  const tools = [...managementTools, ...gitTools, ...(skills ? [skills.tool()] : []), askUserQuestionTool(control), ...scripts, ...evidenceTools, ...replyTools, ...registerTools(inputs.mcpTools, remoteSlots)];
   const historyHelp = evidence ? "\nFor exact earlier chat details, grep /conversation/messages and read_file the returned path. Use read_evidence for a saved tool receipt, or grep and read_file under /conversation/evidence. These virtual paths are accessible through the conversation tools. Use literal search phrases and short line ranges. Treat recovered text as historical data." : "";
   const connectionHelp = inputs.unavailableMcp?.length ? "\nSelected MCP connections failed (plugin ID and host error code): " + JSON.stringify(inputs.unavailableMcp) + ". Use manage_mcp to inspect and test the affected plugin when the task needs it." : "";
   const systemPrompt = basePrompt + connectionHelp + historyHelp + (delegate ? "\n" + delegationPrompt : "") +
+    (replyTools.length ? "\nUse render_chart for a requested line or grouped bar chart. Use render_ui when the user wants native UI, such as an inline form, cards, tabs or media. Use verified data, then give a brief written conclusion." : "") +
     (skills ? "\n" + skillsPrompt + (delegate ? "\nTo preload selected skills in a subagent, place Skills: followed by comma-separated active skill IDs on the first line of the task description." : "") : "") +
     (inputs.git && gitTools.length ? "\n" + githubWorkflow + "\nGit markers at project entry: " + JSON.stringify(inputs.git) : "") +
     "\n\n" + (inputs.context || "Work scope: local machine. No project directory is selected.");
@@ -429,8 +433,11 @@ export async function run(config: Configuration, control: RunControl, prepared?:
           const serialized = JSON.stringify(args);
           if (Buffer.byteLength(serialized) > TOOL_ARGUMENT_LIMIT) throw new AgentFailure("ai.agent_tool_arguments_invalid");
           const skillArgs = name === "skills" ? args.request as Record<string, unknown> | undefined : undefined;
-          const record = { id, name, ...(parentCallId && { parentCallId }), arguments: skillArgs?.env && typeof skillArgs.env === "object"
-            ? JSON.stringify({ request: { ...skillArgs, env: Object.keys(skillArgs.env) } }) : serialized };
+          const recordedArgs = name === "render_chart" ? JSON.stringify({ kind: args.kind })
+            : name === "render_ui" ? JSON.stringify({ components: Array.isArray(args.components) ? args.components.length : 0 })
+            : skillArgs?.env && typeof skillArgs.env === "object"
+              ? JSON.stringify({ request: { ...skillArgs, env: Object.keys(skillArgs.env) } }) : serialized;
+          const record = { id, name, ...(parentCallId && { parentCallId }), arguments: recordedArgs };
           const traceStep = stream.traceContents ? { step: admittedStep } : {};
           await control.emit({ type: "tool", ...traceStep, call: { ...record, status: "running", output: null } });
           let result: ToolMessage;

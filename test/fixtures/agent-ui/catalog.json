@@ -1,0 +1,30 @@
+{
+  "components": [
+    { "id": "root", "component": "Column", "children": ["heading", "card", "items", "divider", "tabs", "modal"] },
+    { "id": "heading", "component": "Row", "children": ["info", "title"], "align": "center" },
+    { "id": "info", "component": "Icon", "name": "info" },
+    { "id": "title", "component": "Text", "text": "**AI 回复组件验收**", "variant": "body" },
+    { "id": "card", "component": "Card", "child": "description" },
+    { "id": "description", "component": "Text", "text": "使用 **同一份示例界面** 验证基础组件。" },
+    { "id": "items", "component": "List", "children": ["item"], "direction": "vertical" },
+    { "id": "item", "component": "Text", "text": "示例列表项" },
+    { "id": "divider", "component": "Divider", "axis": "horizontal" },
+    { "id": "tabs", "component": "Tabs", "tabs": [{"title":"表单","child":"form"},{"title":"媒体","child":"media"}] },
+    { "id": "form", "component": "Column", "children": ["name", "allowed", "choice", "volume", "date", "submit"] },
+    { "id": "name", "component": "TextField", "label": "名称", "value": {"@path":"/form/name"} },
+    { "id": "allowed", "component": "CheckBox", "label": "包含摘要", "value": {"@path":"/form/summary"} },
+    { "id": "choice", "component": "ChoicePicker", "label": "类别", "options": [{"label":"线上","value":"online"},{"label":"门店","value":"store"}], "value": {"@path":"/form/channel"} },
+    { "id": "volume", "component": "Slider", "label": "数量", "min":0, "max":100, "value":{"@path":"/form/count"} },
+    { "id": "date", "component": "DateTimeInput", "label": "日期", "enableDate":true, "value":{"@path":"/form/date"} },
+    { "id": "submit", "component": "Button", "variant": "primary", "child": "submitLabel", "action":{"event":{"name":"submit","context":{"name":{"@path":"/form/name"},"summary":{"@path":"/form/summary"},"channel":{"@path":"/form/channel"},"count":{"@path":"/form/count"},"date":{"@path":"/form/date"}}}} },
+    { "id": "submitLabel", "component": "Text", "text": "添加到对话草稿" },
+    { "id": "media", "component": "Column", "children": ["image", "video", "audio"] },
+    { "id": "image", "component": "Image", "description":"示例图片", "url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j5foAAAAASUVORK5CYII=" },
+    { "id": "video", "component": "Video", "url": "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.webm" },
+    { "id": "audio", "component": "AudioPlayer", "description": "示例音频", "url": "https://interactive-examples.mdn.mozilla.net/media/cc0-audio/t-rex-roar.mp3" },
+    { "id": "modal", "component": "Modal", "trigger": "modalTrigger", "content": "modalContent" },
+    { "id": "modalTrigger", "component": "Text", "text": "打开说明" },
+    { "id": "modalContent", "component": "Text", "text": "这里是弹窗说明。" }
+  ],
+  "dataModel": { "form": { "name": "示例", "summary": false, "channel": ["online"], "count": 30, "date": "2026-12-10" } }
+}
