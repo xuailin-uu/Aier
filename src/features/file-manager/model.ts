@@ -27,16 +27,16 @@ export function resolveFileView(
   return entryCount <= LARGE_ICON_ENTRY_LIMIT ? "grid" : "list";
 }
 
+const names = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+
 export function sortFileEntries(
   entries: DirectoryEntry[],
   option: FileSortOption = "nameAsc",
+  folderSizes?: ReadonlyMap<string, number>,
 ): DirectoryEntry[] {
   return [...entries].sort((left, right) => {
     if (left.isDirectory !== right.isDirectory) return left.isDirectory ? -1 : 1;
-    const nameOrder = left.name.localeCompare(right.name, "zh-CN", {
-      numeric: true,
-      sensitivity: "base",
-    });
+    const nameOrder = names.compare(left.name, right.name);
     if (option === "nameAsc") return nameOrder;
     if (option === "nameDesc") return -nameOrder;
 
@@ -49,7 +49,10 @@ export function sortFileEntries(
     }
 
     const direction = option === "sizeDesc" ? -1 : 1;
-    const sizeOrder = ((left.sizeBytes ?? -1) - (right.sizeBytes ?? -1)) * direction;
+    const leftSize = folderSizes?.get(left.entryRef) ?? left.sizeBytes;
+    const rightSize = folderSizes?.get(right.entryRef) ?? right.sizeBytes;
+    if ((leftSize === null) !== (rightSize === null)) return leftSize === null ? 1 : -1;
+    const sizeOrder = ((leftSize ?? 0) - (rightSize ?? 0)) * direction;
     return sizeOrder || nameOrder;
   });
 }
@@ -71,17 +74,25 @@ export function formatFileSize(sizeBytes: number | null): string {
   return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${unit}`;
 }
 
-export function formatModifiedAt(value: string | null): string {
+export function formatModifiedAt(value: string | null, now = new Date()): string {
   if (!value) return "—";
   const date = new Date(value);
-  if (Number.isNaN(date.valueOf())) return "—";
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
+  if (!Number.isFinite(date.getTime())) return "—";
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const day = date.toDateString();
+  const relative = day === now.toDateString() ? "今天" : day === yesterday.toDateString() ? "昨天" : "";
+  if (relative) return relative + " " + String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
+  const year = date.getFullYear() === now.getFullYear() ? "" : date.getFullYear() + "年";
+  return year + (date.getMonth() + 1) + "月" + date.getDate() + "日";
+}
+
+export function fileTypeLabel(entry: DirectoryEntry, registered?: string | null) {
+  if (entry.isSymlink) return "链接";
+  if (entry.isDirectory) return "文件夹";
+  const dot = entry.name.lastIndexOf(".");
+  const extension = dot > 0 ? entry.name.slice(dot + 1) : "";
+  return registered || (extension ? extension.toUpperCase() + " 文件" : "文件");
 }
 
 export function pathBreadcrumbs(displayPath: string): PathBreadcrumb[] {

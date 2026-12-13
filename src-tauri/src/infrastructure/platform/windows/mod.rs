@@ -13,6 +13,14 @@ pub(crate) mod collection_io;
 pub mod database_clients;
 pub mod environment_variables;
 pub mod everything;
+#[cfg(windows)]
+pub(crate) mod file_actions;
+#[cfg(windows)]
+pub(crate) mod file_manager;
+#[cfg(windows)]
+pub(crate) mod file_shell;
 pub mod network;
 pub mod port_processes;
+#[cfg(windows)]
+pub(crate) mod recycle_bin;
 pub(crate) mod side_browser;

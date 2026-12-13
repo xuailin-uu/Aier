@@ -23,7 +23,7 @@ const sharedTextEditorStyles = readFileSync(
 const fileManagerStyles = readFileSync(new URL("./file-manager.css", import.meta.url), "utf8");
 
 describe("file manager layout integration", () => {
-  it("renders search results inside the left current-directory pane", () => {
+  it("keeps search in the right workspace alongside the protected directory view", () => {
     const columnsStart = fileManagerSource.indexOf('className="file-manager-columns"');
     const searchPaneStart = fileManagerSource.indexOf(
       '<section className="file-entry-pane file-entry-pane--search"',
@@ -32,7 +32,11 @@ describe("file manager layout integration", () => {
     const searchResultsStart = fileManagerSource.indexOf("<FileSearchResults", searchPaneStart);
 
     expect(columnsStart).toBeGreaterThan(-1);
-    expect(searchPaneStart).toBeGreaterThan(columnsStart);
+    const sidebar = fileManagerSource.indexOf("<FileSidebar", columnsStart);
+    const content = fileManagerSource.indexOf('id="file-manager-content"', sidebar);
+    expect(sidebar).toBeGreaterThan(columnsStart);
+    expect(content).toBeGreaterThan(sidebar);
+    expect(searchPaneStart).toBeGreaterThan(content);
     expect(searchResultsStart).toBeGreaterThan(searchPaneStart);
   });
 
@@ -44,12 +48,20 @@ describe("file manager layout integration", () => {
     expect(fileManagerSource).not.toContain('className="file-manager-statusbar"');
   });
 
+  it("hosts view controls in the breadcrumb toolbar and supports nested list expansion", () => {
+    expect(fileManagerSource).not.toContain("statusBarTargets.right");
+    expect(fileManagerSource.indexOf("<FileViewControls")).toBeGreaterThan(fileManagerSource.indexOf("</PathBreadcrumbs>"));
+    expect(entryPaneSource).toContain('aria-expanded={open}');
+    expect(entryPaneSource).toContain('role={tree ? "treeitem" : "option"}');
+    expect(entryPaneSource).not.toContain("file-entry-sort");
+  });
+
   it("keeps type and size columns aligned while folder names take the remaining width", () => {
     expect(entryPaneSource).toContain("data-directory={entry.isDirectory || undefined}");
-    expect(entryPaneSource).toContain('entry.isDirectory ? "文件夹" : "文件"');
+    expect(entryPaneSource).toContain('fileTypeLabel(entry, details?.typeName)');
     expect(entryPaneSource).toContain('className="file-list-item__size"');
     expect(fileManagerStyles).toMatch(
-      /\.file-list-item\s*\{[\s\S]*?grid-template-columns:\s*1\.25rem minmax\(0, 1fr\) 7\.75rem 3rem 4\.25rem;/,
+      /\.file-list-item\s*\{[\s\S]*?grid-template-columns:\s*1\.25rem minmax\(0, 1fr\) 6\.75rem 7rem 5rem;/,
     );
   });
 

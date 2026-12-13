@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-change-file-favorite"
+description = "Enables the change_file_favorite command without any pre-configured scope."
+commands.allow = ["change_file_favorite"]
+
+[[permission]]
+identifier = "deny-change-file-favorite"
+description = "Denies the change_file_favorite command without any pre-configured scope."
+commands.deny = ["change_file_favorite"]

@@ -1,3 +1,5 @@
+pub(crate) mod actions;
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -15,10 +17,11 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::contracts::{
-    DirectoryEntry, DirectoryListing, DirectoryLocation, DirectoryScope, DirectorySize,
-    FileConflictStrategy, FileDrive, FileMutationResult, FilePreview, FilePreviewKind,
-    FileProviderKind, FormattedTerminalPath, SaveTextFileRequest, SaveTextFileResponse, ShellKind,
-    TextFileContent, TextFileEncoding, TransferEntriesRequest,
+    ChangeFileFavoriteRequest, DirectoryEntry, DirectoryListing, DirectoryLocation, DirectoryScope,
+    DirectorySize, FileConflictStrategy, FileDrive, FileItemDetails, FileLocationKind,
+    FileMutationResult, FilePreview, FilePreviewKind, FileProviderKind, FormattedTerminalPath,
+    SaveTextFileRequest, SaveTextFileResponse, ShellKind, TextFileContent, TextFileEncoding,
+    TransferEntriesRequest,
 };
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::modules::terminal::TerminalService;
@@ -43,6 +46,7 @@ pub(crate) struct ComputerDrive {
 pub struct FileBrowserService {
     terminal: TerminalService,
     scope_lifecycle: Arc<Mutex<()>>,
+    folder_search: Arc<Mutex<CancellationToken>>,
     scopes: Arc<RwLock<HashMap<String, DirectoryScopeState>>>,
     entries: Arc<RwLock<EntryRegistry>>,
     recoveries: Arc<RwLock<HashMap<String, RecoveryHandle>>>,
@@ -82,6 +86,8 @@ pub(crate) struct FileRecoveryRecord {
     pub root: PathBuf,
     pub original: PathBuf,
     pub stored: PathBuf,
+    pub size_bytes: Option<i64>,
+    pub is_directory: bool,
     pub created_at: String,
 }
 
@@ -90,6 +96,7 @@ impl FileBrowserService {
         Self {
             terminal,
             scope_lifecycle: Arc::default(),
+            folder_search: Arc::default(),
             scopes: Arc::default(),
             entries: Arc::default(),
             recoveries: Arc::default(),
@@ -140,25 +147,48 @@ impl FileBrowserService {
     }
 
     pub fn list_file_drives(&self) -> Vec<FileDrive> {
-        self.list_computer_drives()
+        let drives = self
+            .list_computer_drives()
             .into_iter()
             .map(|drive| FileDrive {
                 id: drive.id,
                 label: drive.label,
                 display_path: drive.root.to_string_lossy().into_owned(),
+                kind: FileLocationKind::Disk,
+                free_bytes: None,
+                total_bytes: None,
             })
-            .collect()
+            .collect::<Vec<_>>();
+        #[cfg(windows)]
+        return crate::infrastructure::platform::windows::file_manager::locations(drives);
+        #[cfg(not(windows))]
+        drives
     }
 
     pub fn open_computer_scope(&self, drive_id: &str) -> AppResult<DirectoryScope> {
+        // Resolve the identifier against the host again. A display path from the
+        // WebView never creates a scope, including for WSL and redirected folders.
         let drive = computer_drive(drive_id)?;
-        let root = validate_existing_directory(&drive.root)?;
+        let initial = validate_existing_directory(&drive.root)?;
+        let provider = provider_for(&initial);
+        let root = browser_scope_root(&initial, provider)?;
+        if provider == FileProviderKind::Windows
+            && !self
+                .list_computer_drives()
+                .iter()
+                .any(|disk| disk.root == root)
+        {
+            return Err(AppErrorDto::new(
+                "file.drive_invalid",
+                "仅支持本机磁盘上的文件夹",
+            ));
+        }
         self.open_rooted_scope(
             &format!("file-manager:{}", drive.id),
-            root.clone(),
-            root.clone(),
+            initial.clone(),
             root,
-            FileProviderKind::Windows,
+            initial,
+            provider,
             false,
         )
     }
@@ -372,6 +402,72 @@ impl FileBrowserService {
             directory_ref: self.insert_entry(&handle.scope_id, directory.clone())?,
             display_path: directory.to_string_lossy().into_owned(),
         })
+    }
+
+    pub fn file_item_details(&self, entry_ref: &str) -> AppResult<FileItemDetails> {
+        let (handle, scope) = self.resolve(entry_ref)?;
+        let (path, metadata) = validate_in_scope_with_metadata(&scope, &handle.path, false)?;
+        if !metadata.is_file() {
+            return Err(AppErrorDto::new("file.not_file", "所选项目不是文件"));
+        }
+        #[cfg(windows)]
+        return crate::infrastructure::platform::windows::file_shell::details(
+            &path,
+            metadata.len(),
+        );
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            Ok(FileItemDetails {
+                type_name: None,
+                thumbnail_url: None,
+            })
+        }
+    }
+
+    pub fn file_favorites(
+        &self,
+        request: Option<ChangeFileFavoriteRequest>,
+    ) -> AppResult<Vec<String>> {
+        let change = match request {
+            None => None,
+            Some(ChangeFileFavoriteRequest::Pin { entry_ref }) => {
+                let (handle, scope) = self.resolve(&entry_ref)?;
+                if !scope.session_id.starts_with("file-manager:") {
+                    return Err(AppErrorDto::new(
+                        "file.scope_invalid",
+                        "仅支持文件管理中的文件夹",
+                    ));
+                }
+                let (path, metadata) =
+                    validate_in_scope_with_metadata(&scope, &handle.path, false)?;
+                if !metadata.is_dir() {
+                    return Err(AppErrorDto::new("file.not_directory", "所选项目不是目录"));
+                }
+                Some((path, true))
+            }
+            Some(ChangeFileFavoriteRequest::Unpin { path }) => {
+                // A requested path is only a lookup key into the live Shell collection.
+                if path.is_empty()
+                    || path.len() > 32768
+                    || path.contains('\0')
+                    || !Path::new(&path).is_absolute()
+                {
+                    return Err(AppErrorDto::new("file.favorite_invalid", "收藏夹位置无效"));
+                }
+                Some((PathBuf::from(path), false))
+            }
+        };
+        #[cfg(windows)]
+        return crate::infrastructure::platform::windows::file_shell::favorites(change);
+        #[cfg(not(windows))]
+        {
+            let _ = change;
+            Err(AppErrorDto::new(
+                "file.shell_unavailable",
+                "需要 Windows 文件资源管理器",
+            ))
+        }
     }
 
     pub fn calculate_directory_size(&self, entry_ref: &str) -> AppResult<DirectorySize> {
@@ -676,9 +772,28 @@ impl FileBrowserService {
                 }
                 FileProviderKind::Wsl => {
                     let recovery_id = uuid::Uuid::new_v4().to_string();
-                    let recovery_root = scope.recovery_base.join(".tools-desktop-recovery");
+                    // A distribution root is often not writable by its default user.
+                    let base = if scope.session_id.starts_with("file-manager:") {
+                        path.parent().ok_or_else(|| {
+                            AppErrorDto::new("file.path_invalid", "无法确定原目录")
+                        })?
+                    } else {
+                        &scope.recovery_base
+                    };
+                    let metadata =
+                        fs::symlink_metadata(&path).app_error("file.not_found", "项目不存在")?;
+                    let recovery_root = base.join(".tools-desktop-recovery");
                     fs::create_dir_all(&recovery_root)
                         .app_error("file.recovery_failed", "无法创建 WSL 恢复区")?;
+                    if validate_existing_directory(&recovery_root)? != recovery_root
+                        || fs::symlink_metadata(&recovery_root)
+                            .map_or(true, |m| is_reparse_point(&m))
+                    {
+                        return Err(AppErrorDto::new(
+                            "file.recovery_scope_invalid",
+                            "WSL 恢复区路径无效",
+                        ));
+                    }
                     let file_name = path.file_name().and_then(OsStr::to_str).unwrap_or("entry");
                     let stored = recovery_root.join(format!("{recovery_id}-{file_name}"));
                     move_verified(&path, &stored)?;
@@ -691,6 +806,8 @@ impl FileBrowserService {
                                 provider: FileProviderKind::Wsl,
                                 root: scope.root.clone(),
                                 original: path,
+                                size_bytes: (!metadata.is_dir()).then_some(metadata.len() as i64),
+                                is_directory: metadata.is_dir(),
                                 stored,
                                 created_at: Utc::now().to_rfc3339(),
                             },
@@ -736,6 +853,22 @@ impl FileBrowserService {
         })
     }
 
+    pub(crate) fn include_session_recoveries(&self, records: &mut Vec<FileRecoveryRecord>) {
+        // Keep items recoverable even when protected persistence was unavailable
+        // when they were moved. Never expose the internal storage path to the UI.
+        let persisted = records
+            .iter()
+            .map(|record| record.id.clone())
+            .collect::<HashSet<_>>();
+        records.extend(
+            self.recoveries
+                .read()
+                .values()
+                .filter(|handle| !persisted.contains(&handle.record.id))
+                .map(|handle| handle.record.clone()),
+        );
+    }
+
     pub(crate) fn recovery_record(&self, recovery_id: &str) -> Option<FileRecoveryRecord> {
         self.recoveries
             .read()
@@ -751,36 +884,18 @@ impl FileBrowserService {
         &self,
         recovery: FileRecoveryRecord,
     ) -> AppResult<FileMutationResult> {
-        if recovery.provider != FileProviderKind::Wsl {
-            return Err(AppErrorDto::new(
-                "file.recovery_provider_invalid",
-                "恢复记录的文件系统类型无效",
-            ));
-        }
-        let root = validate_existing_directory(&recovery.root)?;
-        ensure_lexically_within(&root, &recovery.original)?;
-        ensure_lexically_within(&root, &recovery.stored)?;
-        let metadata = fs::symlink_metadata(&recovery.stored)
-            .app_error("file.recovery_not_found", "恢复区项目不存在")?;
-        if is_reparse_point(&metadata) {
-            return Err(AppErrorDto::new(
-                "file.reparse_point_denied",
-                "恢复区项目包含不受支持的重解析点",
-            ));
-        }
-        let stored = dunce::canonicalize(&recovery.stored)
-            .app_error("file.recovery_not_found", "恢复区项目不存在")?;
-        let is_recovery_item = stored
+        let stored = checked_recovery_path(&recovery)?;
+        let parent = recovery
+            .original
             .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == ".tools-desktop-recovery");
-        if !is_recovery_item {
+            .ok_or_else(|| AppErrorDto::new("file.path_invalid", "无法确定原目录"))?;
+        if validate_existing_directory(parent)? != parent {
             return Err(AppErrorDto::new(
                 "file.recovery_scope_invalid",
-                "恢复记录已超出应用恢复区",
+                "原目录已变化",
             ));
         }
-        if recovery.original.exists() {
+        if recovery.original.try_exists().unwrap_or(true) {
             return Err(AppErrorDto::new("file.conflict", "原位置已有同名项目"));
         }
         move_verified(&stored, &recovery.original)?;
@@ -789,6 +904,21 @@ impl FileBrowserService {
             skipped: 0,
             recovery_ids: Vec::new(),
         })
+    }
+
+    pub(crate) fn change_wsl_recovery(
+        &self,
+        record: FileRecoveryRecord,
+        restore: bool,
+    ) -> AppResult<()> {
+        let id = record.id.clone();
+        if restore {
+            self.restore_record(record)?;
+        } else {
+            remove_path(&checked_recovery_path(&record)?)?;
+        }
+        self.recoveries.write().remove(&id);
+        Ok(())
     }
 
     pub fn reveal(&self, entry_ref: &str) -> AppResult<()> {
@@ -1114,6 +1244,18 @@ fn is_supported_computer_drive_type(drive_type: u32) -> bool {
 }
 
 fn computer_drive(drive_id: &str) -> AppResult<ComputerDrive> {
+    #[cfg(windows)]
+    if let Some(location) =
+        crate::infrastructure::platform::windows::file_manager::special_locations()
+            .into_iter()
+            .find(|location| location.id == drive_id)
+    {
+        return Ok(ComputerDrive {
+            id: location.id,
+            label: location.label,
+            root: location.display_path.into(),
+        });
+    }
     available_computer_drives()
         .into_iter()
         .find(|drive| drive.id.eq_ignore_ascii_case(drive_id))
@@ -1415,9 +1557,40 @@ fn ensure_not_scope_root(scope: &DirectoryScopeState, path: &Path) -> AppResult<
     Ok(())
 }
 
+fn checked_recovery_path(record: &FileRecoveryRecord) -> AppResult<PathBuf> {
+    let invalid = || AppErrorDto::new("file.recovery_scope_invalid", "恢复记录已超出应用恢复区");
+    if record.provider != FileProviderKind::Wsl
+        || normalize_wsl_unc_path(&record.root).is_none()
+        || uuid::Uuid::try_parse(&record.id).is_err()
+    {
+        return Err(invalid());
+    }
+    let root = validate_existing_directory(&record.root)?;
+    ensure_lexically_within(&root, &record.original)?;
+    ensure_lexically_within(&root, &record.stored)?;
+    let base = record.stored.parent().ok_or_else(invalid)?;
+    if base.file_name() != Some(OsStr::new(".tools-desktop-recovery"))
+        || !record.stored.file_name().is_some_and(|name| {
+            name.to_string_lossy()
+                .starts_with(&format!("{}-", record.id))
+        })
+        || validate_existing_directory(base)? != base
+    {
+        return Err(invalid());
+    }
+    let metadata = fs::symlink_metadata(&record.stored)
+        .app_error("file.recovery_not_found", "恢复区项目不存在")?;
+    if is_reparse_point(&metadata) {
+        return Err(invalid());
+    }
+    Ok(record.stored.clone())
+}
+
 fn is_recovery_area(scope: &DirectoryScopeState, path: &Path) -> bool {
     scope.provider == FileProviderKind::Wsl
-        && path.starts_with(scope.recovery_base.join(".tools-desktop-recovery"))
+        && path
+            .components()
+            .any(|part| part.as_os_str() == ".tools-desktop-recovery")
 }
 
 fn ensure_not_recovery_area(scope: &DirectoryScopeState, path: &Path) -> AppResult<()> {
@@ -1586,7 +1759,7 @@ fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
 
-fn to_wsl_path(path: &str) -> AppResult<String> {
+pub(crate) fn to_wsl_path(path: &str) -> AppResult<String> {
     let normalized = normalize_wsl_unc_path(Path::new(path))
         .map(|path| path.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|| path.replace('\\', "/"));

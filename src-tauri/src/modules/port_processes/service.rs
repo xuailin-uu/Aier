@@ -768,7 +768,7 @@ impl PortProcessService {
     }
 
     #[cfg(windows)]
-    async fn collect_wsl(&self) -> AppResult<(SourceCollection, Option<String>)> {
+    pub(crate) async fn running_wsl_distributions(&self) -> AppResult<Vec<String>> {
         let executable = wsl_executable()?;
         let output = self
             .run_external(
@@ -777,12 +777,19 @@ impl PortProcessService {
                 MAX_WSL_OUTPUT,
             )
             .await?;
-        let mut distros = decode_windows_output(&output.stdout)
+        let distros = decode_windows_output(&output.stdout)
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .map(str::to_string)
             .collect::<Vec<_>>();
+        Ok(distros)
+    }
+
+    #[cfg(windows)]
+    async fn collect_wsl(&self) -> AppResult<(SourceCollection, Option<String>)> {
+        let executable = wsl_executable()?;
+        let mut distros = self.running_wsl_distributions().await?;
         let mut truncated = false;
         if distros.len() > MAX_WSL_DISTROS {
             distros.truncate(MAX_WSL_DISTROS);

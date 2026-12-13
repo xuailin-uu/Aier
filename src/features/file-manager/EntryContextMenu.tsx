@@ -1,0 +1,279 @@
+import { useRef, type KeyboardEvent, type ReactNode } from "react";
+import {
+  Archive,
+  ChevronRight,
+  ClipboardPaste,
+  Copy,
+  Ellipsis,
+  FilePlus2,
+  FolderOpen,
+  FolderPlus,
+  Link,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Scissors,
+  SquareTerminal,
+  Terminal,
+  Trash2,
+  XCircle,
+} from "lucide-react";
+import { toast } from "sonner";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger,
+} from "../../components/ui";
+import type { DirectoryEntry, FileEntryAction } from "../../lib/ipc/bindings";
+import { pathBreadcrumbs } from "./model";
+
+export type EntryMenuActions = {
+  clipboardAvailable: boolean;
+  onPin?: ((entry: DirectoryEntry) => void) | undefined;
+  onCopy: (entry: DirectoryEntry) => void;
+  onCut: (entry: DirectoryEntry) => void;
+  onPaste: (ref: string) => void;
+  onRename: (entry: DirectoryEntry) => void;
+  onDelete: (entry: DirectoryEntry, permanent: boolean) => void;
+  onReveal: (entry: DirectoryEntry) => void;
+  onCreate: (ref: string, kind: "file" | "folder") => void;
+  onSearch: (entry: DirectoryEntry) => void;
+  onAction: (entry: DirectoryEntry, action: Exclude<FileEntryAction, { action: "deletePermanently" }>) => void;
+  onSystemMenu: (entry: DirectoryEntry) => void;
+};
+
+const terminals = [
+  ["cmd", "命令提示符", SquareTerminal],
+  ["windowsPowerShell", "Windows PowerShell(I)", Terminal],
+  ["wslDefault", "WSL", SquareTerminal],
+] as const;
+
+async function copyPath(path: string) {
+  try {
+    await navigator.clipboard.writeText(path);
+    toast.success("已复制路径");
+  } catch {
+    toast.error("无法写入剪贴板");
+  }
+}
+
+function moveAcrossIcons(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("[role=menuitem]:not([data-disabled])"));
+  const index = buttons.indexOf(event.target as HTMLElement);
+  if (index < 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  buttons[(index + (event.key === "ArrowLeft" ? -1 : 1) + buttons.length) % buttons.length]?.focus();
+}
+
+type Props = EntryMenuActions & {
+  entry: DirectoryEntry;
+  children: ReactNode;
+  pinned: boolean;
+  onSelect: () => void | boolean;
+};
+
+export function EntryContextMenu({
+  entry,
+  children,
+  clipboardAvailable,
+  pinned,
+  onPin,
+  onSelect,
+  onCopy,
+  onCut,
+  onPaste,
+  onRename,
+  onDelete,
+  onReveal,
+  onCreate,
+  onSearch,
+  onAction,
+  onSystemMenu,
+}: Props) {
+  const afterClose = useRef<(() => void) | null>(null);
+  const folder = entry.isDirectory && !entry.isSymlink;
+  const disabled = entry.isSymlink;
+  const path = entry.displayPath;
+  const parent = folder ? pathBreadcrumbs(path).at(-2)?.path : null;
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger
+        asChild
+        onContextMenu={(event) => {
+          // Avoid opening a second focus trap over the unsaved changes dialog.
+          if (onSelect() === false) event.preventDefault();
+        }}
+      >
+        {children}
+      </ContextMenuTrigger>
+      <ContextMenuContent
+        className="file-manager-scroll-surface fm-entry-menu"
+        onCloseAutoFocus={(event) => {
+          // Hand over focus only after Radix releases the menu's focus scope.
+          const next = afterClose.current;
+          if (!next) return;
+          afterClose.current = null;
+          event.preventDefault();
+          next();
+        }}
+      >
+        <div className="fm-entry-tools" role="group" aria-label="快捷操作" onKeyDown={moveAcrossIcons}>
+          {folder && (
+            <ContextMenuItem aria-label="新建文件夹" title="新建文件夹" onSelect={() => onCreate(entry.entryRef, "folder")}>
+              <FolderPlus />
+            </ContextMenuItem>
+          )}
+          <ContextMenuItem aria-label="剪切" title="剪切 (Ctrl+X)" disabled={disabled} onSelect={() => onCut(entry)}>
+            <Scissors />
+          </ContextMenuItem>
+          <ContextMenuItem aria-label="复制" title="复制 (Ctrl+C)" disabled={disabled} onSelect={() => onCopy(entry)}>
+            <Copy />
+          </ContextMenuItem>
+          {folder && (
+            <ContextMenuItem
+              aria-label="粘贴到此处"
+              title="粘贴到此处"
+              disabled={!clipboardAvailable}
+              onSelect={() => onPaste(entry.entryRef)}
+            >
+              <ClipboardPaste />
+            </ContextMenuItem>
+          )}
+          <ContextMenuItem aria-label="重命名" title="重命名 (F2)" disabled={disabled} onSelect={() => onRename(entry)}>
+            <Pencil />
+          </ContextMenuItem>
+          <ContextMenuItem
+            aria-label="删除"
+            title="删除，移到回收站 (Delete)"
+            disabled={disabled}
+            onSelect={() => onDelete(entry, false)}
+          >
+            <Trash2 />
+          </ContextMenuItem>
+        </div>
+        <ContextMenuSeparator />
+        {folder && (
+          <>
+            <ContextMenuSub>
+              <ContextMenuSubTrigger>
+                <Plus />
+                新建
+              </ContextMenuSubTrigger>
+              <ContextMenuSubContent className="file-manager-scroll-surface fm-entry-submenu">
+                <ContextMenuItem onSelect={() => onCreate(entry.entryRef, "file")}>
+                  <FilePlus2 />
+                  新建文件
+                </ContextMenuItem>
+                <ContextMenuItem onSelect={() => onCreate(entry.entryRef, "folder")}>
+                  <FolderPlus />
+                  新建文件夹
+                </ContextMenuItem>
+              </ContextMenuSubContent>
+            </ContextMenuSub>
+            <ContextMenuItem
+              onSelect={() => {
+                afterClose.current = () => onSearch(entry);
+              }}
+            >
+              <Search />
+              在此文件夹中搜索
+            </ContextMenuItem>
+            {onPin && (
+              <ContextMenuItem onSelect={() => onPin(entry)}>
+                {pinned ? <PinOff /> : <Pin />}
+                {pinned ? "取消收藏" : "添加到收藏夹"}
+              </ContextMenuItem>
+            )}
+            <ContextMenuSub>
+              <ContextMenuSubTrigger>
+                <SquareTerminal />
+                在终端中打开
+              </ContextMenuSubTrigger>
+              <ContextMenuSubContent className="file-manager-scroll-surface fm-entry-submenu">
+                {terminals.map(([shell, label, Icon]) => (
+                  <ContextMenuItem key={shell} onSelect={() => onAction(entry, { action: "openTerminal", shell })}>
+                    <Icon />
+                    {label}
+                  </ContextMenuItem>
+                ))}
+              </ContextMenuSubContent>
+            </ContextMenuSub>
+            <ContextMenuSub>
+              <ContextMenuSubTrigger title={"压缩为“" + entry.name + ".*”"}>
+                <Archive />
+                <span className="fm-entry-archive">压缩为“{entry.name}.”</span>
+              </ContextMenuSubTrigger>
+              <ContextMenuSubContent className="file-manager-scroll-surface fm-entry-submenu">
+                {(["zip", "rar", "tar"] as const).map((format) => (
+                  <ContextMenuItem
+                    key={format}
+                    title={entry.name + "." + format}
+                    onSelect={() => onAction(entry, { action: "archive", format })}
+                  >
+                    <Archive />
+                    {format}
+                  </ContextMenuItem>
+                ))}
+              </ContextMenuSubContent>
+            </ContextMenuSub>
+          </>
+        )}
+        {parent ? (
+          <ContextMenuSub>
+            <ContextMenuSubTrigger>
+              <Link />
+              复制路径
+            </ContextMenuSubTrigger>
+            <ContextMenuSubContent className="file-manager-scroll-surface fm-entry-submenu fm-entry-paths">
+              {[path, parent].map((value) => (
+                <ContextMenuItem key={value} title={value} onSelect={() => void copyPath(value)}>
+                  <span>{value}</span>
+                </ContextMenuItem>
+              ))}
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+        ) : (
+          <ContextMenuItem onSelect={() => void copyPath(path)}>
+            <Link />
+            复制路径
+          </ContextMenuItem>
+        )}
+        <ContextMenuItem disabled={disabled} onSelect={() => onReveal(entry)}>
+          <FolderOpen />在 Windows 文件资源管理器中显示
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem variant="destructive" disabled={disabled} onSelect={() => onDelete(entry, true)}>
+          <XCircle />
+          永久删除
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem
+          disabled={disabled}
+          aria-haspopup="menu"
+          onSelect={() => {
+            afterClose.current = () => onSystemMenu(entry);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowRight") {
+              event.preventDefault();
+              event.currentTarget.click();
+            }
+          }}
+        >
+          <Ellipsis />
+          更多选项
+          <ChevronRight className="ml-auto" />
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}

@@ -14,6 +14,7 @@ pub mod parser_engines;
 pub mod port_processes;
 pub mod prompts;
 pub mod quick_drafts;
+pub(crate) mod recycle_bin;
 pub mod terminal;
 pub mod terminal_assets;
 pub mod terminal_connections;

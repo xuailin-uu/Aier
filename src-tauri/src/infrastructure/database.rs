@@ -40,6 +40,10 @@ struct FileRecoveryPayload {
     root: std::path::PathBuf,
     original: std::path::PathBuf,
     stored: std::path::PathBuf,
+    #[serde(default)]
+    size_bytes: Option<i64>,
+    #[serde(default)]
+    is_directory: bool,
 }
 
 impl Persistence {
@@ -326,6 +330,8 @@ impl Persistence {
             root: record.root.clone(),
             original: record.original.clone(),
             stored: record.stored.clone(),
+            size_bytes: record.size_bytes,
+            is_directory: record.is_directory,
         };
         let json = serde_json::to_vec(&payload)
             .app_error("storage.serialize_failed", "无法保存文件恢复记录")?;
@@ -371,7 +377,7 @@ impl Persistence {
             .next())
     }
 
-    async fn load_file_recoveries(
+    pub(crate) async fn load_file_recoveries(
         &self,
         recovery_id: Option<&str>,
     ) -> AppResult<Vec<FileRecoveryRecord>> {
@@ -411,6 +417,8 @@ impl Persistence {
                 root: payload.root,
                 original: payload.original,
                 stored: payload.stored,
+                size_bytes: payload.size_bytes,
+                is_directory: payload.is_directory,
                 created_at: row.try_get("created_at").map_err(invalid_row)?,
             });
         }
@@ -807,6 +815,8 @@ mod tests {
 
         let recovery = FileRecoveryRecord {
             id: "recovery-1".into(),
+            size_bytes: Some(42),
+            is_directory: false,
             provider: crate::contracts::FileProviderKind::Wsl,
             root: PathBuf::from(r"\\wsl.localhost\Ubuntu\home\user"),
             original: PathBuf::from(r"\\wsl.localhost\Ubuntu\home\user\file.txt"),
@@ -834,6 +844,8 @@ mod tests {
             .expect("load recovery")
             .expect("recovery exists");
         assert_eq!(restored.stored, recovery.stored);
+        assert_eq!(restored.size_bytes, Some(42));
+        assert!(!restored.is_directory);
         persistence
             .delete_file_recovery(&recovery.id)
             .await

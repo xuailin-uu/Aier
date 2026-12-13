@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-run-file-entry-action"
+description = "Enables the run_file_entry_action command without any pre-configured scope."
+commands.allow = ["run_file_entry_action"]
+
+[[permission]]
+identifier = "deny-run-file-entry-action"
+description = "Denies the run_file_entry_action command without any pre-configured scope."
+commands.deny = ["run_file_entry_action"]

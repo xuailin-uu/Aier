@@ -29,6 +29,16 @@
   --feature-sidebar-menu-icon-size: 1.1875rem;
   --feature-sidebar-tree-indent: var(--space-4);
   --feature-sidebar-tree-icon-size: 1.125rem;
+  --file-menu-action-size: var(--control-height-sm);
+  --file-menu-action-foreground: oklch(from var(--muted-foreground) l 0 0);
+  --file-menu-action-hover: color-mix(in srgb, var(--file-menu-action-foreground) 14%, transparent);
+  --file-view-button-size: calc(var(--control-height-sm) - var(--space-1));
+  --file-directory-indent: var(--feature-sidebar-tree-indent);
+  --file-thumbnail-size: 2.75rem;
+  --file-recycle-row-height: 44px;
+  --file-drive-icon: color-mix(in oklab, var(--decorative-blue) 38%, var(--split-pane-muted-foreground));
+  --file-space-track: color-mix(in oklab, var(--foreground) 10%, transparent);
+  --file-space-used: oklch(0.61 0.214 357);
   --table-row-divider-width: 1px;
 
   --database-control-height: var(--control-height-sm);
@@ -452,6 +462,7 @@
 }
 
 [data-theme="dark"] {
+  --file-space-used: oklch(0.73 0.177 355);
   color-scheme: dark;
 
   --upload-panel-background: #262626;

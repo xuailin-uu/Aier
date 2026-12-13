@@ -654,21 +654,24 @@ fn scoped_query(query: &str, drive_ids: &[String]) -> String {
 }
 
 fn with_file_type_filter(query: String, file_type: Option<&EverythingFileType>) -> String {
-    let extensions = match file_type {
-        None => return query,
-        Some(EverythingFileType::Document) => {
-            "doc;docx;odt;pdf;rtf;txt;md;xls;xlsx;ods;csv;ppt;pptx;odp"
-        }
-        Some(EverythingFileType::Image) => "jpg;jpeg;png;gif;bmp;webp;svg;ico;tif;tiff;heic;avif",
-        Some(EverythingFileType::Audio) => "mp3;wav;flac;aac;m4a;ogg;wma;opus",
-        Some(EverythingFileType::Video) => "mp4;mkv;avi;mov;wmv;webm;m4v;mpeg;mpg",
-        Some(EverythingFileType::Code) => {
+    match file_type {
+        None => query,
+        Some(kind) => format!("{query} ext:{}", file_extensions(kind)),
+    }
+}
+
+pub(crate) fn file_extensions(file_type: &EverythingFileType) -> &'static str {
+    match file_type {
+        EverythingFileType::Document => "doc;docx;odt;pdf;rtf;txt;md;xls;xlsx;ods;csv;ppt;pptx;odp",
+        EverythingFileType::Image => "jpg;jpeg;png;gif;bmp;webp;svg;ico;tif;tiff;heic;avif",
+        EverythingFileType::Audio => "mp3;wav;flac;aac;m4a;ogg;wma;opus",
+        EverythingFileType::Video => "mp4;mkv;avi;mov;wmv;webm;m4v;mpeg;mpg",
+        EverythingFileType::Code => {
             "c;h;cpp;hpp;cs;java;kt;kts;go;rs;py;js;jsx;ts;tsx;vue;svelte;html;htm;css;scss;less;json;yaml;yml;toml;xml;sql;sh;ps1;bat;cmd"
         }
-        Some(EverythingFileType::Archive) => "zip;7z;rar;tar;gz;bz2;xz;tgz",
-        Some(EverythingFileType::Executable) => "exe;msi;com;scr;appx;msix",
-    };
-    format!("{query} ext:{extensions}")
+        EverythingFileType::Archive => "zip;7z;rar;tar;gz;bz2;xz;tgz",
+        EverythingFileType::Executable => "exe;msi;com;scr;appx;msix",
+    }
 }
 
 fn to_search_response(response: RawSearchResponse, elapsed: Duration) -> FileSearchResponse {

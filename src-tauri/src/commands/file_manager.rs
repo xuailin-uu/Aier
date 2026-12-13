@@ -5,8 +5,10 @@ use tokio::sync::Semaphore;
 
 use crate::app::AppState;
 use crate::contracts::{
-    DirectoryScope, EverythingStatus, FileDrive, FilePreview, FileSearchResponse,
-    OpenFileManagerScopeRequest, ReadFilePreviewRequest, SearchEverythingFilesRequest,
+    ChangeFileFavoriteRequest, ChangeRecycleBinRequest, DirectoryScope, EverythingStatus,
+    FileDrive, FileEntryAction, FileItemDetails, FilePreview, FileSearchResponse,
+    OpenFileManagerScopeRequest, ReadFilePreviewRequest, RecycleBinItem,
+    SearchEverythingFilesRequest,
 };
 use crate::error::{AppErrorDto, AppResult};
 
@@ -37,7 +39,126 @@ pub async fn list_file_drives(state: State<'_, AppState>) -> AppResult<Vec<FileD
     // It covers cached/hot-reloaded webviews that miss the one-shot
     // `frontend_ready` command while keeping startup idempotent.
     state.mark_frontend_ready();
-    Ok(state.files.list_file_drives())
+    let files = state.files.clone();
+    blocking(
+        state.blocking_slots.clone(),
+        "无法读取本机位置",
+        move || Ok(files.list_file_drives()),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_file_favorites(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    let files = state.files.clone();
+    blocking(
+        state.blocking_slots.clone(),
+        "无法读取 Windows 收藏夹",
+        move || files.file_favorites(None),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn change_file_favorite(
+    state: State<'_, AppState>,
+    request: ChangeFileFavoriteRequest,
+) -> AppResult<Vec<String>> {
+    let files = state.files.clone();
+    blocking(
+        state.blocking_slots.clone(),
+        "无法同步 Windows 收藏夹",
+        move || files.file_favorites(Some(request)),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_file_item_details(
+    state: State<'_, AppState>,
+    entry_ref: String,
+) -> AppResult<FileItemDetails> {
+    let files = state.files.clone();
+    blocking(
+        state.blocking_slots.clone(),
+        "无法读取文件属性",
+        move || files.file_item_details(&entry_ref),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_wsl_drive_space(state: State<'_, AppState>) -> AppResult<Vec<FileDrive>> {
+    #[cfg(windows)]
+    {
+        use crate::infrastructure::platform::windows::file_manager::{
+            read_capacity, special_locations,
+        };
+        let running = state.port_processes.running_wsl_distributions().await?;
+        blocking(
+            state.blocking_slots.clone(),
+            "无法读取 WSL 容量",
+            move || {
+                let mut drives = special_locations()
+                    .into_iter()
+                    .filter(|item| {
+                        item.kind == crate::contracts::FileLocationKind::Wsl
+                            && running.contains(&item.label)
+                    })
+                    .collect::<Vec<_>>();
+                for drive in &mut drives {
+                    read_capacity(drive);
+                }
+                Ok(drives)
+            },
+        )
+        .await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        Ok(Vec::new())
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_recycle_bin(state: State<'_, AppState>) -> AppResult<Vec<RecycleBinItem>> {
+    let mut records = if state.persistence.is_available() {
+        state.persistence.load_file_recoveries(None).await?
+    } else {
+        Vec::new()
+    };
+    let files = state.files.clone();
+    blocking(
+        state.blocking_slots.clone(),
+        "无法读取回收站",
+        move || {
+            files.include_session_recoveries(&mut records);
+            crate::modules::recycle_bin::list(records)
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn change_recycle_bin(
+    state: State<'_, AppState>,
+    request: ChangeRecycleBinRequest,
+) -> AppResult<()> {
+    crate::modules::recycle_bin::change(
+        request,
+        state.files.clone(),
+        state.persistence.clone(),
+        state.blocking_slots.clone(),
+        state.tasks.clone(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -105,11 +226,95 @@ pub async fn search_everything_files(
     state: State<'_, AppState>,
     request: SearchEverythingFilesRequest,
 ) -> AppResult<FileSearchResponse> {
-    let drives = state
-        .files
-        .list_computer_drives()
-        .into_iter()
-        .map(|drive| drive.id)
-        .collect();
+    let files = state.files.clone();
+    let drives = blocking(
+        state.blocking_slots.clone(),
+        "无法读取搜索盘符",
+        move || {
+            Ok(files
+                .list_computer_drives()
+                .into_iter()
+                .map(|drive| drive.id)
+                .collect())
+        },
+    )
+    .await?;
     state.everything.search(request, drives).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn run_file_entry_action<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    entry_ref: String,
+    action: FileEntryAction,
+) -> AppResult<()> {
+    check_manager_window(&window)?;
+    state
+        .files
+        .run_entry_action(
+            entry_ref,
+            action,
+            state.tasks.clone(),
+            state.blocking_slots.clone(),
+        )
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn search_file_folder<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    entry_ref: String,
+    request: Option<SearchEverythingFilesRequest>,
+) -> AppResult<Option<FileSearchResponse>> {
+    check_manager_window(&window)?;
+    state
+        .files
+        .search_folder(
+            entry_ref,
+            request,
+            state.tasks.clone(),
+            state.blocking_slots.clone(),
+        )
+        .await
+}
+
+fn check_manager_window<R: tauri::Runtime>(window: &tauri::Window<R>) -> AppResult<()> {
+    if window.label() != "main" {
+        return Err(AppErrorDto::new(
+            "file.window_denied",
+            "当前窗口无法操作文件",
+        ));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn show_native_file_menu<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    entry_ref: String,
+) -> AppResult<bool> {
+    check_manager_window(&window)?;
+    let files = state.files.clone();
+    let path = blocking(
+        state.blocking_slots.clone(),
+        "无法打开系统菜单",
+        move || files.action_path(&entry_ref),
+    )
+    .await?;
+    #[cfg(windows)]
+    return crate::infrastructure::platform::windows::file_actions::show_menu(window, path).await;
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err(AppErrorDto::new(
+            "platform.windows_required",
+            "此操作仅支持 Windows",
+        ))
+    }
 }

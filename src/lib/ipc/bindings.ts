@@ -316,6 +316,30 @@ export const commands = {
 	revealEntry: (request: EntryRefRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reveal_entry", { request })),
 	formatEntryForTerminal: (request: FormatEntryForTerminalRequest) => typedError<FormattedTerminalPath, AppErrorDto>(__TAURI_INVOKE("format_entry_for_terminal", { request })),
 	listFileDrives: () => typedError<FileDrive[], AppErrorDto>(__TAURI_INVOKE("list_file_drives")),
+	listFileFavorites: () => typedError<string[], AppErrorDto>(__TAURI_INVOKE("list_file_favorites")),
+	runFileEntryAction: (entryRef: string, action: FileEntryAction) => typedError<null, AppErrorDto>(__TAURI_INVOKE("run_file_entry_action", { entryRef, action })),
+	showNativeFileMenu: (entryRef: string) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("show_native_file_menu", { entryRef })),
+	searchFileFolder: (entryRef: string, request: {
+	query: string,
+	driveIds: string[],
+	regex?: boolean,
+	matchCase?: boolean,
+	fileType?: EverythingFileType | null,
+	limit: number,
+	offset?: number,
+} | null) => typedError<{
+	requestId: string,
+	items: FileSearchResult[],
+	totalCount: number,
+	offset: number,
+	hasMore: boolean,
+	elapsedMs: number,
+} | null, AppErrorDto>(__TAURI_INVOKE("search_file_folder", { entryRef, request })),
+	changeFileFavorite: (request: ChangeFileFavoriteRequest) => typedError<string[], AppErrorDto>(__TAURI_INVOKE("change_file_favorite", { request })),
+	readFileItemDetails: (entryRef: string) => typedError<FileItemDetails, AppErrorDto>(__TAURI_INVOKE("read_file_item_details", { entryRef })),
+	listWslDriveSpace: () => typedError<FileDrive[], AppErrorDto>(__TAURI_INVOKE("list_wsl_drive_space")),
+	listRecycleBin: () => typedError<RecycleBinItem[], AppErrorDto>(__TAURI_INVOKE("list_recycle_bin")),
+	changeRecycleBin: (request: ChangeRecycleBinRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("change_recycle_bin", { request })),
 	openFileManagerScope: (request: OpenFileManagerScopeRequest) => typedError<DirectoryScope, AppErrorDto>(__TAURI_INVOKE("open_file_manager_scope", { request })),
 	getEverythingStatus: (refresh: boolean | null) => typedError<EverythingStatus, AppErrorDto>(__TAURI_INVOKE("get_everything_status", { refresh })),
 	retryEverythingConnection: () => typedError<EverythingStatus, AppErrorDto>(__TAURI_INVOKE("retry_everything_connection")),
@@ -1248,6 +1272,14 @@ export type ChangeCloudDocumentRequest = {
 	id: string,
 	expectedRevision: string,
 	change: CloudDocumentChange,
+};
+
+export type ChangeFileFavoriteRequest = { action: "pin"; entryRef: string } | { action: "unpin"; path: string };
+
+export type ChangeRecycleBinRequest = {
+	ids: string[],
+	action: RecycleBinAction,
+	confirmed: boolean,
 };
 
 export type ChangeTerminalDirectoryRequest = {
@@ -2632,13 +2664,27 @@ export type FetchAiModelsResponse = {
 	truncated: boolean,
 };
 
+export type FileArchiveFormat = "zip" | "rar" | "tar";
+
 export type FileConflictStrategy = "skip" | "keepBoth" | "replace";
 
 export type FileDrive = {
 	id: string,
 	label: string,
 	displayPath: string,
+	kind: FileLocationKind,
+	freeBytes: number | null,
+	totalBytes: number | null,
 };
+
+export type FileEntryAction = { action: "archive"; format: FileArchiveFormat } | { action: "openTerminal"; shell: ShellKind } | { action: "deletePermanently"; confirmed: boolean; displayPath: string; isDirectory: boolean };
+
+export type FileItemDetails = {
+	typeName: string | null,
+	thumbnailUrl: string | null,
+};
+
+export type FileLocationKind = "disk" | "profile" | "favorite" | "wsl";
 
 export type FileMutationResult = {
 	changedEntries: DirectoryEntry[],
@@ -3919,6 +3965,17 @@ export type RecentTerminalCommand = {
 export type RecordTerminalCommandRequest = {
 	shellKind: ShellKind,
 	command: string,
+};
+
+export type RecycleBinAction = "restore" | "purge";
+
+export type RecycleBinItem = {
+	id: string,
+	name: string,
+	originalLocation: string,
+	deletedAt: string | null,
+	sizeBytes: number | null,
+	isDirectory: boolean,
 };
 
 export type RedisAuthentication = "none" | "password" | "usernamePassword";

@@ -551,10 +551,96 @@ pub struct DirectoryListing {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub enum FileArchiveFormat {
+    Zip,
+    Rar,
+    Tar,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum FileEntryAction {
+    Archive {
+        format: FileArchiveFormat,
+    },
+    OpenTerminal {
+        shell: ShellKind,
+    },
+    DeletePermanently {
+        confirmed: bool,
+        display_path: String,
+        is_directory: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileItemDetails {
+    pub type_name: Option<String>,
+    pub thumbnail_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ChangeFileFavoriteRequest {
+    Pin { entry_ref: String },
+    Unpin { path: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct FileDrive {
     pub id: String,
     pub label: String,
     pub display_path: String,
+    pub kind: FileLocationKind,
+    pub free_bytes: Option<i64>,
+    pub total_bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum FileLocationKind {
+    Disk,
+    Profile,
+    Favorite,
+    Wsl,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RecycleBinItem {
+    pub id: String,
+    pub name: String,
+    pub original_location: String,
+    pub deleted_at: Option<String>,
+    pub size_bytes: Option<i64>,
+    pub is_directory: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum RecycleBinAction {
+    Restore,
+    Purge,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChangeRecycleBinRequest {
+    pub ids: Vec<String>,
+    pub action: RecycleBinAction,
+    pub confirmed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, tauri_specta::Event)]

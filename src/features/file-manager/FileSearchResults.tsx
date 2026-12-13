@@ -9,6 +9,7 @@ import { formatFileSize } from "./model";
 const SEARCH_RESULT_ROW_HEIGHT = 44;
 
 type FileSearchResultsProps = {
+  scoped?: boolean;
   response: FileSearchResponse | null;
   loading: boolean;
   error: string | null;
@@ -19,6 +20,7 @@ type FileSearchResultsProps = {
 };
 
 export function FileSearchResults({
+  scoped,
   response,
   loading,
   error,
@@ -41,7 +43,7 @@ export function FileSearchResults({
     <section className="file-search-results" aria-label="文件搜索结果">
       {loading && results.length === 0 ? (
         <div className="file-search-state" role="status">
-          <LoaderCircle className="is-spinning" size={18} /> 正在由 Everything 检索…
+          <LoaderCircle className="is-spinning" size={18} /> {scoped ? "正在搜索此文件夹…" : "正在由 Everything 检索…"}
         </div>
       ) : error && results.length === 0 ? (
         <div className="file-search-state file-search-state--error" role="alert">

@@ -98,9 +98,11 @@ use commands::file_browser::{
     upload_remote_files,
 };
 use commands::file_manager::{
-    get_everything_status, list_file_drives, open_everything_download_page,
-    open_file_manager_scope, read_file_preview, retry_everything_connection,
-    search_everything_files,
+    change_file_favorite, change_recycle_bin, get_everything_status, list_file_drives,
+    list_file_favorites, list_recycle_bin, list_wsl_drive_space, open_everything_download_page,
+    open_file_manager_scope, read_file_item_details, read_file_preview,
+    retry_everything_connection, run_file_entry_action, search_everything_files,
+    search_file_folder, show_native_file_menu,
 };
 use commands::knowledge::{
     cancel_knowledge_document, create_knowledge_base, delete_knowledge_base,
@@ -465,6 +467,15 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             reveal_entry,
             format_entry_for_terminal,
             list_file_drives,
+            list_file_favorites,
+            run_file_entry_action::<CommandMetadataRuntime>,
+            show_native_file_menu::<CommandMetadataRuntime>,
+            search_file_folder::<CommandMetadataRuntime>,
+            change_file_favorite,
+            read_file_item_details,
+            list_wsl_drive_space,
+            list_recycle_bin,
+            change_recycle_bin,
             open_file_manager_scope,
             get_everything_status,
             retry_everything_connection,
