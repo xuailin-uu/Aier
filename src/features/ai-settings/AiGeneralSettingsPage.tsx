@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { MemorySettings } from "./MemorySettings";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -183,6 +184,7 @@ export function AiGeneralSettingsPage() {
           </SettingsRow>
         )}
       </SettingsGroup>
+      <MemorySettings />
       <SettingsGroup title="项目">
         <SettingsRow title="项目终端" description="选择新建终端时使用的 Shell。">
           <Select

@@ -110,6 +110,8 @@ fn main() {
         "cancel_mcp_plugin_operation",
         "read_credential_field",
         "get_ai_general_settings",
+        "list_ai_memories",
+        "change_ai_memory",
         "update_ai_general_settings",
         "list_ai_providers",
         "create_ai_provider",

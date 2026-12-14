@@ -892,6 +892,7 @@ struct ProjectDirectoryGrant {
 }
 
 struct AiChatInner {
+    memory_worker: super::memory_worker::MemoryWorker,
     trace_exporter: super::agent_trace::Exporter,
     prewarm: super::warm_agent::ProjectPrewarm,
     project_directory_grant: Mutex<Option<ProjectDirectoryGrant>>,
@@ -937,6 +938,7 @@ pub(crate) struct ActiveChatTask {
     generation_kind: AiChatGenerationKind,
     agent_mode: bool,
     memory_action: Option<super::agent_memory::Action>,
+    memory_only: bool,
     project: Option<BoundDirectory>,
     additional: Option<BoundDirectory>,
     question: Arc<Mutex<Option<Arc<super::agent_questions::QuestionSession>>>>,
@@ -1012,6 +1014,7 @@ impl ActiveChatTask {
             image_generation_options: Default::default(),
             agent_mode: false,
             memory_action: None,
+            memory_only: false,
             project: None,
             additional: None,
             question: Default::default(),
@@ -1071,6 +1074,7 @@ impl AiChatService {
         Self {
             mcp_catalog: None,
             inner: Arc::new(AiChatInner {
+                memory_worker: Default::default(),
                 trace_exporter: Default::default(),
                 prewarm: Default::default(),
                 project_creation: Default::default(),
@@ -1109,7 +1113,37 @@ impl AiChatService {
             .ok_or_else(|| AppErrorDto::new("storage.unavailable", "本地存储不可用"))
     }
 
+    pub(crate) fn start_memory(&self, ai: Arc<AiService>) {
+        if let Some(pool) = &self.inner.pool {
+            self.inner
+                .memory_worker
+                .start(pool.clone(), ai, self.inner.tasks.clone())
+        }
+    }
+    pub async fn memory_page(&self, offset: u32) -> AppResult<super::memory::AiMemoryPage> {
+        crate::infrastructure::ai_memory_repository::Memories(self.pool()?)
+            .page(offset)
+            .await
+    }
+    pub async fn change_memory(&self, request: super::memory::AiMemoryChange) -> AppResult<()> {
+        let stop = matches!(
+            request,
+            super::memory::AiMemoryChange::Configure {
+                contribute: false,
+                ..
+            }
+        );
+        crate::infrastructure::ai_memory_repository::Memories(self.pool()?)
+            .change(request)
+            .await?;
+        if stop {
+            self.inner.memory_worker.cancel_current()
+        }
+        self.inner.memory_worker.wake();
+        Ok(())
+    }
     pub fn shutdown(&self) {
+        self.inner.memory_worker.shutdown();
         self.inner.prewarm.shutdown();
         self.inner.shutting_down.store(true, Ordering::Release);
         for starting in self.inner.starting.lock().values() {
@@ -1122,6 +1156,7 @@ impl AiChatService {
     }
 
     pub async fn wait_for_shutdown(&self) {
+        self.inner.memory_worker.join().await;
         self.inner.prewarm.release(None).await;
         let starting: Vec<_> = self
             .inner
@@ -3173,7 +3208,22 @@ impl AiChatService {
         } else {
             None
         };
-        let (user, assistant) = cancellable_chat_start(&startup_cancellation, async {
+        let eligible = !read_only_command
+            && !request.context_compression
+            && request.regenerate_assistant_message_id.is_none()
+            && request.generation_kind == AiChatGenerationKind::Chat;
+        let memory_action = (eligible && agent_mode)
+            .then(|| super::agent_memory::explicit_action(&request.content))
+            .flatten();
+        let collect = eligible
+            && memory_action.is_none()
+            && !request.content.trim().is_empty()
+            && !super::memory::prohibited(&request.content)
+            && !super::memory::sensitive(&request.content);
+        if collect {
+            self.start_memory(ai.clone());
+        }
+        let (user, assistant, queued) = cancellable_chat_start(&startup_cancellation, async {
             if let Some(assistant_id) = request.regenerate_assistant_message_id.as_deref() {
                 self.prepare_regeneration_message(
                     &request.conversation_id,
@@ -3181,9 +3231,14 @@ impl AiChatService {
                     request.generation_kind,
                 )
                 .await
+                .map(|(u, a)| (u, a, false))
             } else {
-                self.create_generation_messages(&request, &attachments)
-                    .await
+                self.create_messages_with_memory(
+                    &request,
+                    &attachments,
+                    collect.then_some((&model.id, &model.provider_id)),
+                )
+                .await
             }
         })
         .await?;
@@ -3262,14 +3317,13 @@ impl AiChatService {
                 return Err(error);
             }
         }
-        let memory_action = (agent_mode
-            && !read_only_command
-            && !request.context_compression
-            && request.regenerate_assistant_message_id.is_none()
-            && request.generation_kind == AiChatGenerationKind::Chat)
-            .then(|| super::agent_memory::explicit_action(&user.content))
-            .flatten();
+        if queued {
+            self.inner.memory_worker.wake();
+        }
         let active = ActiveChatTask {
+            memory_only: collect
+                && attachments.is_empty()
+                && super::memory::pure_request(&user.content),
             memory_action,
             command_permission,
             trace,
@@ -3466,7 +3520,7 @@ impl AiChatService {
             validate_message(content, MAX_USER_MESSAGE_BYTES)?;
             let journal =
                 AgentJournal::new(self.pool()?, &request.conversation_id, &request.task_id);
-            if active.memory_action.is_some() {
+            if active.memory_action.is_some() || active.memory_only {
                 return Err(AppErrorDto::new("ai.agent_steering_closed", "本轮即将结束"));
             }
             journal
@@ -3477,6 +3531,7 @@ impl AiChatService {
                     (text_offset, active.tool_calls.lock().len())
                 })
                 .await?;
+            self.inner.memory_worker.wake();
             let mut task = active.task.clone();
             task.status = *active.status.borrow();
             return Ok(task);
@@ -3869,6 +3924,7 @@ impl AiChatService {
                         .tasks
                         .set_state(&active.task.task_id, TaskState::Completed);
                     self.finish_task(&active, AiChatTaskStatus::Completed);
+                    self.inner.memory_worker.wake();
                     let message_id = &active.task.assistant_message_id;
                     let message = match self.message(message_id).await {
                         Err(error) if active.agent_mode && error.code == "ai.chat_read_failed" => {
@@ -3885,7 +3941,10 @@ impl AiChatService {
                         }
                         Err(error) => self.send_terminal_read_failure(&active, error),
                     }
-                    if !active.task.context_compression && active.memory_action.is_none() {
+                    if !active.task.context_compression
+                        && active.memory_action.is_none()
+                        && !active.memory_only
+                    {
                         let service = self.clone();
                         let title_ai = ai.clone();
                         let title_active = active.clone();
@@ -4521,6 +4580,32 @@ impl AiChatService {
             active.text_updates.notify_one();
             return Ok(result);
         }
+        if active.memory_only && !active.resume {
+            use super::agent::{AgentToolCall, AgentToolStatus};
+            let mut call = AgentToolCall::activity("update_memory", AgentToolStatus::Running);
+            active.publish_agent_tool(call.clone(), None);
+            let text = self
+                .inner
+                .memory_worker
+                .receipt(self.pool()?, &active.task.user_message_id)
+                .await?;
+            call.status = if text.contains("未保存") {
+                AgentToolStatus::Failed
+            } else {
+                AgentToolStatus::Completed
+            };
+            active.publish_agent_tool(call, None);
+            *active.text.lock() = text.clone();
+            active.text_updates.notify_one();
+            return Ok(AiStreamResult {
+                retained_context_tokens: None,
+                model,
+                text,
+                usage: AiStreamUsage::default(),
+                evidence: None,
+                finish_reason: Some("stop".into()),
+            });
+        }
         if let Some(action) = active.memory_action.as_ref().filter(|_| !active.resume) {
             let project = if action.requires_project() {
                 self.open_agent_project(active, None, false).await?
@@ -5098,6 +5183,32 @@ impl AiChatService {
             let llm_task_id = active.task.task_id.clone();
             let llm_conversation_id = active.task.conversation_id.clone();
             let mut first_token_logged = false;
+            let repo = crate::infrastructure::ai_memory_repository::Memories(self.pool()?);
+            let projected = repo
+                .project(
+                    &active.task.conversation_id,
+                    &active.task.assistant_message_id,
+                    "",
+                )
+                .await
+                .unwrap_or_default();
+            let cost = estimate_text_tokens(&projected.text);
+            let included = !projected.text.is_empty()
+                && cost + messages.iter().map(|m| m.token_estimate).sum::<u64>() <= target;
+            if included {
+                messages.insert(
+                    0,
+                    RequestHistoryMessage {
+                        request: AiChatRequestMessage {
+                            role: "system",
+                            parts: vec![AiChatRequestPart::Memory(projected.text)],
+                        },
+                        is_user: false,
+                        sequence: None,
+                        token_estimate: cost,
+                    },
+                );
+            }
             let result = stream_chat_history(
                 ai,
                 Some(model_id),
@@ -5163,6 +5274,18 @@ impl AiChatService {
             )
             .await;
 
+            if included {
+                messages.remove(0);
+                if result.is_ok() {
+                    let _ = repo
+                        .usage(
+                            &active.task.assistant_message_id,
+                            &projected.versions,
+                            "sent",
+                        )
+                        .await;
+                }
+            }
             let should_compress = result.as_ref().is_err_and(|error| {
                 error.code == "ai.context_length_exceeded"
                     && !provider_compression_attempted
@@ -5717,11 +5840,22 @@ impl AiChatService {
         Ok(result)
     }
 
+    #[cfg(test)]
     async fn create_generation_messages(
         &self,
         request: &StartAiChatGenerationRequest,
         attachments: &[StoredAttachment],
     ) -> AppResult<(AiChatMessage, AiChatMessage)> {
+        self.create_messages_with_memory(request, attachments, None)
+            .await
+            .map(|(u, a, _)| (u, a))
+    }
+    async fn create_messages_with_memory(
+        &self,
+        request: &StartAiChatGenerationRequest,
+        attachments: &[StoredAttachment],
+        memory_model: Option<(&str, &str)>,
+    ) -> AppResult<(AiChatMessage, AiChatMessage, bool)> {
         let mut transaction = self
             .pool()?
             .begin()
@@ -5759,6 +5893,19 @@ impl AiChatService {
             .execute(&mut *transaction)
             .await
             .app_error("ai.chat_write_failed", "无法更新会话")?;
+        let queued = if let Some((model, provider)) = memory_model {
+            crate::infrastructure::ai_memory_repository::enqueue(
+                &mut transaction,
+                &request.conversation_id,
+                &user_id,
+                &assistant_id,
+                model,
+                provider,
+            )
+            .await?
+        } else {
+            false
+        };
         transaction
             .commit()
             .await
@@ -5766,6 +5913,7 @@ impl AiChatService {
         Ok((
             self.message(&user_id).await?,
             self.message(&assistant_id).await?,
+            queued,
         ))
     }
 
@@ -9764,6 +9912,7 @@ mod tests {
             generation_kind: AiChatGenerationKind::Chat,
             agent_mode: false,
             memory_action: None,
+            memory_only: false,
             project: None,
             additional: None,
             question: Default::default(),

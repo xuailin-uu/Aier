@@ -191,6 +191,8 @@ export const commands = {
 	renameAiChatGroup: (request: RenameAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_group", { request })),
 	deleteAiChatGroup: (request: AiChatGroupIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_group", { request })),
 	listAiChatConversations: (request: ListAiChatConversationsRequest) => typedError<AiChatConversationPage_Serialize, AppErrorDto>(__TAURI_INVOKE("list_ai_chat_conversations", { request })),
+	listAiMemories: (offset: number) => typedError<AiMemoryPage, AppErrorDto>(__TAURI_INVOKE("list_ai_memories", { offset })),
+	changeAiMemory: (request: AiMemoryChange) => typedError<null, AppErrorDto>(__TAURI_INVOKE("change_ai_memory", { request })),
 	searchAiChatConversations: (request: SearchAiChatConversationsRequest) => typedError<AiChatConversation_Serialize[], AppErrorDto>(__TAURI_INVOKE("search_ai_chat_conversations", { request })),
 	createAiChatConversation: (request: CreateAiChatRequest) => typedError<AiChatConversation_Serialize, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_conversation", { request })),
 	renameAiChatConversation: (request: RenameAiChatConversationRequest) => typedError<AiChatConversation_Serialize, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_conversation", { request })),
@@ -936,6 +938,35 @@ export type AiImageGenerationOptions = {
 };
 
 export type AiImageGenerationQuality = "auto" | "low" | "medium" | "high";
+
+export type AiMemoryChange = { action: "configure"; recall: boolean; contribute: boolean } | { action: "edit"; id: string; revision: number; rule: string } | { action: "lock"; id: string; revision: number; locked: boolean } | { action: "forget"; id: string; revision: number } | { action: "retry" };
+
+export type AiMemoryEntry = {
+	id: string,
+	topic: string,
+	rule: string,
+	project: string | null,
+	revision: number,
+	locked: boolean,
+	state: string,
+	kind: string,
+	evidence: number,
+	uses: number,
+	origin: string | null,
+	expires: string | null,
+};
+
+export type AiMemoryPage = {
+	recall: boolean,
+	contribute: boolean,
+	pending: number,
+	failed: number,
+	inputTokens: number,
+	outputTokens: number,
+	requests: number,
+	total: number,
+	entries: AiMemoryEntry[],
+};
 
 export type AiModel = AiModel_Serialize | AiModel_Deserialize;
 

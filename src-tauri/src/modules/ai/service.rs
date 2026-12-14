@@ -951,6 +951,62 @@ impl AiInvocationService {
         })
     }
 
+    pub(super) async fn judge_memory(
+        &self,
+        model: &str,
+        provider: &str,
+        prompt: &str,
+        cancel: &CancellationToken,
+    ) -> AppResult<AiStreamResult> {
+        let options = TextInvocationOptions {
+            semantic: SemanticAiOptions {
+                thinking_enabled: Some(false),
+                ..Default::default()
+            },
+            use_model_generation_defaults: false,
+            use_model_semantic_defaults: false,
+            ..Default::default()
+        };
+        let mut prepared = self
+            .prepare_text_invocation(Some(model), prompt, &options)
+            .await?;
+        if prepared.model.provider_id != provider || prepared.model.id != model {
+            return Err(AppErrorDto::new(
+                "ai.memory_provider_changed",
+                "原记忆判断模型已变更，未发送请求",
+            ));
+        }
+        // Build a fresh tool-free request. Never inherit provider conversation IDs,
+        // previous responses, tools or model extra_body from the main session.
+        let name = &prepared.model.model_id;
+        prepared.body = match prepared.format {
+            AiApiFormat::Responses => {
+                json!({"model":name,"input":prompt,"max_output_tokens":1024,"store":false})
+            }
+            AiApiFormat::ChatCompletions | AiApiFormat::AnthropicMessages => {
+                json!({"model":name,"messages":[{"role":"user","content":prompt}],"max_tokens":1024})
+            }
+        };
+        configure_text_stream_body(&mut prepared.body, prepared.format)?;
+        let result = self
+            .stream_prepared(
+                prepared,
+                cancel,
+                StreamSlotPolicy::Background,
+                StreamCompletionPolicy::CompleteText,
+                "judge_memory",
+                None,
+                None,
+                |_| Ok(()),
+            )
+            .await?;
+        if result.finish_reason.as_deref().is_some_and(|r| r != "stop") || result.text.len() > 16384
+        {
+            return Err(super::memory::invalid());
+        }
+        Ok(result)
+    }
+
     pub async fn invoke_title_text(
         &self,
         configured_model_id: &str,
@@ -1403,7 +1459,11 @@ impl AiInvocationService {
                 cancellation,
                 StreamSlotPolicy::Foreground,
                 StreamCompletionPolicy::CompleteText,
-                "stream_chat",
+                if messages.first().is_some_and(|m| m.role == "system") {
+                    "stream_memory_chat"
+                } else {
+                    "stream_chat"
+                },
                 observer,
                 Some(&publish),
                 &mut on_delta,
@@ -1488,8 +1548,12 @@ impl AiInvocationService {
         } else {
             (STREAM_FIRST_TOKEN_TIMEOUT, STREAM_IDLE_TIMEOUT)
         };
-        let request_id =
-            log_stream_request_body(&prepared.model, prepared.format, &prepared.body, action);
+        let private = matches!(action, "judge_memory" | "stream_memory_chat");
+        let request_id = if private {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            log_stream_request_body(&prepared.model, prepared.format, &prepared.body, action)
+        };
         let _background_permit = match slot_policy {
             StreamSlotPolicy::Foreground | StreamSlotPolicy::ModelTest => None,
             StreamSlotPolicy::Background => Some(
@@ -1589,6 +1653,18 @@ impl AiInvocationService {
         if !response.status().is_success() {
             let status = response.status();
             log_http_status_failure(&request_id, action, status, request_started);
+            if private {
+                let mut error = status_error(status);
+                if action == "judge_memory" && status == StatusCode::TOO_MANY_REQUESTS {
+                    error.field = response
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|h| h.to_str().ok())
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .map(|seconds| seconds.to_string());
+                }
+                return Err(with_request_id(error, &request_id));
+            }
             let error = tokio::select! {
                 _ = self.shutdown.cancelled() => with_request_id(cancelled_error(), &request_id),
                 _ = cancellation.cancelled() => with_request_id(cancelled_error(), &request_id),
@@ -2026,6 +2102,36 @@ fn configure_chat_stream_body(
     let object = body
         .as_object_mut()
         .ok_or_else(|| AppErrorDto::new("ai.invalid_request", "无法构造模型请求"))?;
+    let messages = if format != AiApiFormat::ChatCompletions
+        && messages.first().is_some_and(|m| m.role == "system")
+    {
+        let preference = messages[0]
+            .parts
+            .iter()
+            .filter_map(AiChatRequestPart::text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let key = if format == AiApiFormat::Responses {
+            "instructions"
+        } else {
+            "system"
+        };
+        match object.get_mut(key) {
+            Some(Value::Array(blocks)) if format == AiApiFormat::AnthropicMessages => {
+                blocks.push(json!({"type":"text","text":preference}))
+            }
+            Some(Value::String(existing)) => {
+                existing.push('\n');
+                existing.push_str(&preference);
+            }
+            _ => {
+                object.insert(key.into(), Value::String(preference));
+            }
+        }
+        &messages[1..]
+    } else {
+        messages
+    };
     let rendered: Vec<Value> = messages
         .iter()
         .map(|message| render_chat_request_message(format, message))
@@ -3619,6 +3725,106 @@ mod tests {
         assert_eq!(result.response_excerpt, "OK from Anthropic");
         assert_eq!(result.evidence, AiProviderTestEvidence::Text);
         assert_eq!(result.api_format, AiApiFormat::AnthropicMessages);
+    }
+
+    #[test]
+    fn memory_ordinary_chat_uses_native_system_fields_once() {
+        for format in [
+            AiApiFormat::ChatCompletions,
+            AiApiFormat::AnthropicMessages,
+            AiApiFormat::Responses,
+        ] {
+            let mut body = json!({});
+            let messages = [
+                AiChatRequestMessage {
+                    role: "system",
+                    parts: vec![AiChatRequestPart::Memory("memory-unique".into())],
+                },
+                AiChatRequestMessage {
+                    role: "user",
+                    parts: vec![AiChatRequestPart::Text("hello".into())],
+                },
+            ];
+            configure_chat_stream_body(
+                &mut body,
+                format,
+                &messages,
+                &AiModelConfig::default(),
+                &TextInvocationOptions::default(),
+                &[],
+            )
+            .unwrap();
+            assert_eq!(body.to_string().matches("memory-unique").count(), 1);
+            assert_eq!(
+                match format {
+                    AiApiFormat::ChatCompletions => body["messages"][0]["content"].as_str(),
+                    AiApiFormat::Responses => body["instructions"].as_str(),
+                    AiApiFormat::AnthropicMessages => body["system"].as_str(),
+                },
+                Some("memory-unique")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_worker_uses_an_independent_request_and_survives_restart() {
+        use crate::infrastructure::ai_memory_repository::{Memories, enqueue};
+        use crate::modules::ai::{memory::AiMemoryChange, memory_worker::MemoryWorker};
+        let message = "以后验收只看桌面";
+        let judgment = json!({"items":[{"quote":message,"intent":"remember","topic":"验收范围","rule":"仅验证桌面端","personal":true,"relation":"new"}]});
+        let event =
+            json!({"choices":[{"delta":{"content":judgment.to_string()},"finish_reason":"stop"}]});
+        let (url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: format!("data: {event}\n\ndata: [DONE]\n\n"),
+            headers: vec![("Content-Type".into(), "text/event-stream".into())],
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (dir, service, _, model) =
+            test_service(&url, AiApiFormat::ChatCompletions, AiModelConfig::default()).await;
+        let path = dir.path().join("memory.sqlite");
+        let open = || Persistence::for_test(&path, Arc::new(TestDataProtector));
+        let pool = open().await.pool_handle().unwrap();
+        let repo = Memories(&pool);
+        repo.change(AiMemoryChange::Configure {
+            recall: true,
+            contribute: true,
+        })
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO ai_chat_conversations(id,title,created_at,updated_at) VALUES('a','test','1','1')").execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO ai_chat_messages(id,conversation_id,sequence,role,content,created_at,updated_at) VALUES('u','a',0,'user',?,'1','1'),('r','a',1,'assistant','','1','1')").bind(message).execute(&mut *tx).await.unwrap();
+        enqueue(&mut tx, "a", "u", "r", &model.id, &model.provider_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let worker = MemoryWorker::default();
+        worker.start(pool.clone(), Arc::new(service), Default::default());
+        let receipt = tokio::time::timeout(Duration::from_secs(6), worker.receipt(&pool, "u"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt, "已记住。");
+        let request = request.await.unwrap();
+        let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert!(
+            body["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains(message)
+        );
+        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+        for key in ["tools", "conversation", "previous_response_id"] {
+            assert!(body.get(key).is_none());
+        }
+        worker.join().await;
+        pool.close().await;
+        let reopened = open().await.pool_handle().unwrap();
+        let view = Memories(&reopened).project("a", "r", "").await.unwrap();
+        assert!(view.text.contains("仅验证桌面端"));
+        assert_eq!(Memories(&reopened).page(0).await.unwrap().requests, 1);
     }
 
     #[tokio::test]

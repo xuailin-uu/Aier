@@ -89,7 +89,7 @@ impl AgentJournal {
         .bind(sequence)
         .bind(text_offset as i64)
         .bind(tool_count as i64)
-        .bind(assistant_id)
+        .bind(&assistant_id)
         .execute(&mut *tx)
         .await
         .app_error("ai.chat_write_failed", "无法更新回复顺序")?;
@@ -103,6 +103,13 @@ impl AgentJournal {
             .execute(&mut *tx)
             .await
             .app_error("ai.chat_write_failed", "无法更新会话")?;
+        crate::infrastructure::ai_memory_repository::steer(
+            &mut tx,
+            &self.thread,
+            id,
+            &assistant_id,
+        )
+        .await?;
         tx.commit()
             .await
             .app_error("ai.chat_write_failed", "无法提交补充消息")

@@ -2,9 +2,25 @@ use crate::app::AppState;
 use crate::contracts::EmptyResponse;
 use crate::error::AppResult;
 use crate::modules::ai::chat::*;
+use crate::modules::ai::memory::{AiMemoryChange, AiMemoryPage};
 use crate::modules::ai::transient_chat::*;
 use tauri::State;
 use tauri::ipc::Channel;
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_ai_memories(state: State<'_, AppState>, offset: u32) -> AppResult<AiMemoryPage> {
+    state.ai_chat.memory_page(offset).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn change_ai_memory(
+    state: State<'_, AppState>,
+    request: AiMemoryChange,
+) -> AppResult<()> {
+    state.ai_chat.change_memory(request).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn detach_ai_project_directory(

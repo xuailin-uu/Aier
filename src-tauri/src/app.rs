@@ -162,6 +162,7 @@ impl AppState {
             Some(mcp_plugins.clone()),
         )
         .with_mcp_catalog(mcp_market.clone());
+        ai_chat.start_memory(ai.clone());
         let ai_transient_chat = AiTransientChatService::new(tasks.clone(), blocking_slots.clone());
         let knowledge = KnowledgeService::new(
             KnowledgeRepository::from_persistence(&persistence),

@@ -1270,7 +1270,9 @@ where
                         | StorageRequest::ReadEvidence { .. } => {
                             Some("ai.agent_evidence_unavailable")
                         }
-                        StorageRequest::MemorySnapshot => Some("ai.agent_memory_unavailable"),
+                        StorageRequest::MemorySnapshot | StorageRequest::MemoryDelivered { .. } => {
+                            Some("ai.agent_memory_unavailable")
+                        }
                         _ => None,
                     };
                     let saved: AppResult<_> = async {
@@ -1391,11 +1393,12 @@ where
                         let memory = memory.cloned().ok_or_else(|| {
                             AppErrorDto::new("ai.agent_protocol_error", "本轮无记忆范围")
                         })?;
-                        let text = super::projects::blocking(blocking_slots.clone(), move || {
-                            Ok(memory.snapshot())
+                        let (text, rules) = super::projects::blocking(blocking_slots.clone(), move || {
+                            Ok(memory.snapshot_with_rules())
                         })
                         .await?;
-                        if !text.is_empty() && !reported_memory {
+                        let view = store.memory_view(&text, &rules).await?;
+                        if view.as_str().is_none_or(|v| !v.is_empty()) && !reported_memory {
                             reported_memory = true;
                             on_event(AgentEvent::Tool {
                                 step: None,
@@ -1406,7 +1409,7 @@ where
                             })?;
                         }
                         crate::infrastructure::ai_agent_repository::StorageCommit {
-                            reply: serde_json::json!(text),
+                            reply: view,
                             todos: None,
                         }
                     } else {

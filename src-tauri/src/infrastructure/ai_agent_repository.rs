@@ -53,6 +53,9 @@ type Packed = (String, String);
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum StorageRequest {
     MemorySnapshot,
+    MemoryDelivered {
+        versions: Vec<String>,
+    },
     PublishSurface {
         call: String,
         surface: Value,
@@ -120,6 +123,24 @@ fn checkpoint_id(id: &str) -> AppResult<()> {
 }
 
 impl AgentJournal {
+    pub async fn memory_view(&self, legacy: &str, rules: &str) -> AppResult<serde_json::Value> {
+        let reply: String = sqlx::query_scalar(
+            "SELECT assistant_id FROM ai_agent_runs WHERE task_id=? AND thread_id=?",
+        )
+        .bind(&self.task)
+        .bind(&self.thread)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| invalid())?;
+        let view = super::ai_memory_repository::Memories(&self.pool)
+            .project_with_rules(&self.thread, &reply, legacy, rules)
+            .await?;
+        if view.versions.is_empty() {
+            Ok(json!(view.text))
+        } else {
+            Ok(json!(view))
+        }
+    }
     pub fn new(pool: &SqlitePool, thread: &str, task: &str) -> Self {
         Self {
             pool: pool.clone(),
@@ -400,6 +421,19 @@ impl AgentJournal {
         match request {
             StorageRequest::Steering { seen, finish } => {
                 commit.reply = self.steering_updates(seen, finish).await?;
+            }
+            StorageRequest::MemoryDelivered { versions } => {
+                let reply: String = sqlx::query_scalar(
+                    "SELECT assistant_id FROM ai_agent_runs WHERE task_id=? AND thread_id=?",
+                )
+                .bind(&self.task)
+                .bind(&self.thread)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| invalid())?;
+                super::ai_memory_repository::Memories(&self.pool)
+                    .usage(&reply, &versions, "sent")
+                    .await?;
             }
             StorageRequest::MemorySnapshot | StorageRequest::PublishSurface { .. } => {
                 return Err(invalid());

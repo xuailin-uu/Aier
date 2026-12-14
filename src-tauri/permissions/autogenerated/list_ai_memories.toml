@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-ai-memories"
+description = "Enables the list_ai_memories command without any pre-configured scope."
+commands.allow = ["list_ai_memories"]
+
+[[permission]]
+identifier = "deny-list-ai-memories"
+description = "Denies the list_ai_memories command without any pre-configured scope."
+commands.deny = ["list_ai_memories"]

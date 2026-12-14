@@ -584,8 +584,15 @@ impl Memory {
         Ok("已记住经验证的替代方法".into())
     }
 
+    #[cfg(all(test, windows))]
     pub fn snapshot(&self) -> String {
+        self.snapshot_with_rules().0
+    }
+
+    /// Unmanaged directory instructions also apply when memory recall is off.
+    pub fn snapshot_with_rules(&self) -> (String, String) {
         let mut text = String::new();
+        let mut required = String::new();
         let mut push = |part: &str| {
             if text.len() + part.len() <= PROJECT_BYTES {
                 text.push_str(part);
@@ -626,7 +633,11 @@ impl Memory {
                     continue;
                 };
                 if path != "AGENTS.md" {
-                    push(&format!("目录规则 /{mount}/{path}\n{prefix}{suffix}\n"));
+                    let directory = format!("目录规则 /{mount}/{path}\n{prefix}{suffix}\n");
+                    if required.len() + directory.len() <= PROJECT_BYTES {
+                        required.push_str(&directory);
+                    }
+                    push(&directory);
                 }
                 if let Ok(entries) = project_entries(body) {
                     for (key, value) in entries {
@@ -647,7 +658,7 @@ impl Memory {
                 ));
             }
         }
-        text
+        (text, required)
     }
 }
 

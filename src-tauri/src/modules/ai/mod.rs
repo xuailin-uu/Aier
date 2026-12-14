@@ -11,6 +11,8 @@ mod chat_activity;
 mod chat_questions;
 mod context_files;
 pub mod domain;
+pub mod memory;
+mod memory_worker;
 pub mod message_links;
 mod project_git;
 mod project_startup;

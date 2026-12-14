@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-change-ai-memory"
+description = "Enables the change_ai_memory command without any pre-configured scope."
+commands.allow = ["change_ai_memory"]
+
+[[permission]]
+identifier = "deny-change-ai-memory"
+description = "Denies the change_ai_memory command without any pre-configured scope."
+commands.deny = ["change_ai_memory"]
