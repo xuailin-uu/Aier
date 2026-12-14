@@ -195,13 +195,10 @@ impl Plan {
         temp.as_file().sync_all().map_err(|_| journal_error())?;
         temp.persist_noclobber(path).map_err(|_| journal_error())?;
         let result = system.write(&journal.installed).and_then(|()| {
-            let current = system.read()?;
-            // The values may already be restored while the WinINet refresh failed.
-            // Reapplying identical original values retries that client notification.
-            if current == journal.installed || current == journal.original {
+            if system.read()? == journal.installed {
                 Ok(())
             } else {
-                Err(error("proxy_changed", "系统代理被其他应用覆盖，捕获未启动"))
+                Err(error("proxy_changed", "系统代理接管未生效，捕获未启动"))
             }
         });
         if result.is_err() {
@@ -381,6 +378,7 @@ mod tests {
     struct Fake {
         state: RefCell<Settings>,
         fail_next: Cell<bool>,
+        ignore_next_write: Cell<bool>,
         writes: Cell<u32>,
     }
     impl Fake {
@@ -393,6 +391,7 @@ mod tests {
                     pac: String::new(),
                 }),
                 fail_next: Cell::new(false),
+                ignore_next_write: Cell::new(false),
                 writes: Cell::new(0),
             }
         }
@@ -403,7 +402,9 @@ mod tests {
         }
         fn write(&self, settings: &Settings) -> AppResult<()> {
             self.writes.set(self.writes.get() + 1);
-            *self.state.borrow_mut() = settings.clone();
+            if !self.ignore_next_write.replace(false) {
+                *self.state.borrow_mut() = settings.clone();
+            }
             if self.fail_next.replace(false) {
                 Err(error("test", "notification failed after write"))
             } else {
@@ -471,6 +472,22 @@ mod tests {
                 .activate_with(&path, &system, &TestDataProtector)
                 .is_err()
         );
+        assert!(system.read().unwrap() == original);
+        assert!(!path.exists());
+    }
+    #[test]
+    fn activation_requires_capture_settings_in_readback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proxy.dpapi");
+        let system = Fake::new();
+        let original = system.read().unwrap();
+        system.ignore_next_write.set(true);
+        let error = Plan::from_settings(original.clone(), address())
+            .unwrap()
+            .activate_with(&path, &system, &TestDataProtector)
+            .unwrap_err();
+
+        assert_eq!(error.code, "capture.proxy_changed");
         assert!(system.read().unwrap() == original);
         assert!(!path.exists());
     }
