@@ -148,6 +148,31 @@ impl WebSearchService {
         })
     }
 
+    pub(crate) async fn editor_key(
+        &self,
+        provider: Option<WebSearchProviderKind>,
+    ) -> AppResult<String> {
+        match provider {
+            Some(provider) => Ok(self
+                .repository
+                .provider_credentials(provider, false)
+                .await?
+                .api_key
+                .to_string()),
+            None => self
+                .repository
+                .firecrawl_credentials(false)
+                .await?
+                .map(|credentials| credentials.api_key.to_string())
+                .ok_or_else(|| {
+                    AppErrorDto::new(
+                        "web_search.firecrawl_api_key_missing",
+                        "尚未保存 Firecrawl API Key",
+                    )
+                }),
+        }
+    }
+
     pub async fn get_settings(&self) -> AppResult<WebSearchSettings> {
         self.repository.get_settings().await
     }

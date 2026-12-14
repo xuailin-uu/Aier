@@ -445,6 +445,14 @@ impl TranslationService {
         })
     }
 
+    pub(crate) async fn editor_credential(
+        &self,
+        provider: TranslationProviderKind,
+        field: TranslationCredentialField,
+    ) -> AppResult<String> {
+        self.repository.editor_credential(provider, field).await
+    }
+
     pub async fn get_settings(&self) -> AppResult<TranslationSettings> {
         self.repository.get_settings().await
     }

@@ -4527,19 +4527,58 @@ a:focus-visible {
 
 .settings-password-field {
   position: relative;
+  display: block;
   width: 100%;
+  min-width: 0;
+  --secret-action-space: calc(var(--control-height-sm) * 2 + var(--space-3));
+}
+.settings-password-field[data-password="true"] {
+  --secret-action-space: calc(var(--control-height-sm) + var(--space-2));
+}
+.dialog-content .settings-password-field > input.settings-field-control {
+  min-width: 0;
+  padding-right: var(--secret-action-space);
+}
+.settings-password-field > input[hidden],
+.settings-password-field .copy-button__label { display: none; }
+.settings-password-field > input::-ms-reveal { display: none; }
+
+.settings-password-field__preview {
+  position: absolute;
+  inset: 1px var(--secret-action-space) 1px var(--space-1);
+  padding-left: var(--space-2);
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  color: var(--muted-foreground);
+  background: var(--card);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.settings-password-field > input:focus ~ .settings-password-field__preview { display: none; }
+.settings-password-field:has(.settings-password-field__preview) > input:not(:focus) {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
 }
 
-.settings-password-field .settings-field-control {
-  padding-right: calc(var(--control-height) + var(--space-1));
-}
-
-.settings-password-field__toggle {
+.settings-password-field__actions {
   position: absolute;
   top: 50%;
   right: var(--space-1);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  transform: translateY(-50%);
+}
+
+.settings-password-field__actions .settings-password-field__toggle {
   display: grid;
   width: var(--control-height-sm);
+  min-width: 0;
+  min-height: 0;
+  box-shadow: none;
   height: var(--control-height-sm);
   place-items: center;
   padding: 0;
@@ -4548,20 +4587,24 @@ a:focus-visible {
   color: var(--muted-foreground);
   background: transparent;
   cursor: pointer;
-  transform: translateY(-50%);
 }
 
-.settings-password-field__toggle:hover:not(:disabled) {
+.settings-password-field__actions .settings-password-field__toggle:hover:not(:disabled) {
   color: var(--foreground);
   background: var(--muted);
 }
 
-.settings-password-field__toggle:focus-visible {
+.settings-password-field__actions .settings-password-field__toggle:is(:active, [aria-pressed="true"]):not(:disabled) {
+  color: var(--foreground);
+  background: var(--settings-navigation-active);
+}
+
+.settings-password-field__actions .settings-password-field__toggle:focus-visible {
   outline: var(--focus-ring-width) solid var(--ring);
   outline-offset: var(--focus-ring-offset);
 }
 
-.settings-password-field__toggle:disabled {
+.settings-password-field__actions .settings-password-field__toggle:disabled {
   cursor: not-allowed;
   opacity: var(--control-disabled-opacity);
 }

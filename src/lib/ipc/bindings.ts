@@ -155,6 +155,7 @@ export const commands = {
 	previewUninstallMcpPlugin: (request: PreviewUninstallMcpPluginRequest) => typedError<McpPluginUninstallPreview, AppErrorDto>(__TAURI_INVOKE("preview_uninstall_mcp_plugin", { request })),
 	uninstallMcpPlugin: (request: UninstallMcpPluginRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("uninstall_mcp_plugin", { request })),
 	cancelMcpPluginOperation: (ownerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_mcp_plugin_operation", { ownerId })),
+	readCredentialField: (field: CredentialField, preview: boolean) => typedError<string, AppErrorDto>(__TAURI_INVOKE("read_credential_field", { field, preview })),
 	getAiGeneralSettings: () => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("get_ai_general_settings")),
 	updateAiGeneralSettings: (request: UpdateAiGeneralSettingsRequest) => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("update_ai_general_settings", { request })),
 	listAiProviders: () => typedError<AiProvider[], AppErrorDto>(__TAURI_INVOKE("list_ai_providers")),
@@ -2078,6 +2079,8 @@ export type CreatePromptRequest = {
 export type CreatePromptTagRequest = {
 	name: string,
 };
+
+export type CredentialField = { type: "provider"; providerId: string } | { type: "vector"; engine: VectorDatabaseEngine } | { type: "search"; provider: WebSearchProviderKind } | { type: "firecrawl" } | { type: "mineru" } | { type: "translation"; provider: TranslationProviderKind; field: TranslationCredentialField } | { type: "mcp"; pluginId: string; fieldId: string } | { type: "cloudPassword" } | { type: "terminalPassword"; assetId: string } | { type: "databasePassword"; id: string } | { type: "collectionRow"; nodeId: string; purpose: CollectionSecretPurpose; draft: string | null } | { type: "databaseSsh"; id: string; passphrase: boolean } | { type: "collectionAuth"; nodeId: string; kind: CollectionAuthType; draft: string | null };
 
 export type DatabaseColumnEdit = {
 	column: string,

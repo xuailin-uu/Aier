@@ -82,6 +82,7 @@ use commands::cloud_documents::{
     save_cloud_document, save_cloud_sync_settings, sync_cloud_documents,
     test_cloud_sync_connection, upload_cloud_documents,
 };
+use commands::credential_field::read_credential_field;
 use commands::environment_variables::{
     delete_environment_variable, list_environment_variables, open_environment_directory,
     open_environment_settings, restore_environment_variable_change, save_environment_variable,
@@ -339,6 +340,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             preview_uninstall_mcp_plugin::<CommandMetadataRuntime>,
             uninstall_mcp_plugin::<CommandMetadataRuntime>,
             cancel_mcp_plugin_operation::<CommandMetadataRuntime>,
+            read_credential_field::<CommandMetadataRuntime>,
             get_ai_general_settings,
             update_ai_general_settings,
             list_ai_providers,

@@ -172,6 +172,16 @@ impl ApiCollectionRepository {
         let _operation = self.admit()?;
         Ok(self.read_environments().await?.view())
     }
+    pub(super) async fn editor_variables(&self, id: &str) -> AppResult<Vec<StoredKeyValue>> {
+        self.read_environments()
+            .await?
+            .sets
+            .into_iter()
+            .find(|set| set.id == id)
+            .map(|set| set.variables)
+            .ok_or_else(|| error("not_found", "环境变量集合不存在"))
+    }
+
     pub(super) async fn environment_node(&self, id: &str) -> AppResult<CollectionNode> {
         let archive = self.read_environments().await?;
         let set = archive

@@ -108,6 +108,7 @@ fn main() {
         "preview_uninstall_mcp_plugin",
         "uninstall_mcp_plugin",
         "cancel_mcp_plugin_operation",
+        "read_credential_field",
         "get_ai_general_settings",
         "update_ai_general_settings",
         "list_ai_providers",

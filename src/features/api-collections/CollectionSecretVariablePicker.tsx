@@ -23,7 +23,7 @@ export function CollectionSecretVariablePicker({ input, onDirty, disabled = fals
     if (field.value[to] === "]") to += 1;
     const text = `[${name}]`;
     if (field.value.length - (to-from) + text.length > 8192) return;
-    field.setRangeText(text, from, to, "end"); onDirty(); setOpen(false); field.focus();
+    field.setRangeText(text, from, to, "end"); field.dispatchEvent(new Event("input", { bubbles: true })); onDirty(); setOpen(false); field.focus();
   };
   // Keep listeners owned by React through the surrounding dialog's event handler.
   return <Popover open={open} onOpenChange={setOpen}><PopoverAnchor asChild><span className="collection-secret-variable-anchor"><button type="button" className="icon-button" aria-label="插入变量" title="插入变量" disabled={disabled || !items.length} onClick={() => { range.current = null; setNames(null); setSelected(items[0]?.name ?? ""); setOpen(value => !value); }}><Braces size={15} /></button></span></PopoverAnchor><PopoverContent className="collection-secret-variable-menu" side="right" align="start" onOpenAutoFocus={event => event.preventDefault()} onCloseAutoFocus={event => { event.preventDefault(); input.current?.focus(); }}>

@@ -45,6 +45,7 @@ export function CopyButton({
 }: CopyButtonProps) {
   const [state, setState] = useState<CopyState>("idle");
   const resetTimerRef = useRef<number | null>(null);
+  const mounted = useRef(false);
   const copyInFlightRef = useRef(false);
 
   const clearResetTimer = useCallback(() => {
@@ -53,7 +54,13 @@ export function CopyButton({
     resetTimerRef.current = null;
   }, []);
 
-  useEffect(() => clearResetTimer, [clearResetTimer]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearResetTimer();
+    };
+  }, [clearResetTimer]);
 
   const scheduleReset = useCallback(() => {
     clearResetTimer();
@@ -77,7 +84,7 @@ export function CopyButton({
       onCopyError?.(error);
     } finally {
       copyInFlightRef.current = false;
-      scheduleReset();
+      if (mounted.current) scheduleReset();
     }
   }, [onCopyError, onCopySuccess, scheduleReset, text]);
 

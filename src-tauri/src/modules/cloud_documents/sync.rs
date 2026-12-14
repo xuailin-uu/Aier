@@ -196,6 +196,10 @@ impl CloudDocumentService {
         self.auto_sync_notify.notify_one();
         Ok(saved)
     }
+    pub(crate) async fn editor_password(&self) -> AppResult<String> {
+        Ok(self.sync_credentials(None).await?.1.to_string())
+    }
+
     async fn sync_credentials(
         &self,
         request: Option<SaveCloudSyncSettingsRequest>,

@@ -7,7 +7,8 @@ describe("供应商 API Key 预览", () => {
     expect(formatProviderApiKeyPreview("sk-proj-1234567890abcdef")).toBe("sk-pro••••••cdef");
   });
 
-  it("不足十一位时不重复首尾字符", () => {
-    expect(formatProviderApiKeyPreview("1234567890")).toBe("1234567890");
+  it("短密钥全部遮盖，按 Unicode 字符截取", () => {
+    expect(formatProviderApiKeyPreview("1234567890")).toBe("••••••");
+    expect(formatProviderApiKeyPreview("🔑12345隐藏6789")).toBe("🔑12345••••••6789");
   });
 });

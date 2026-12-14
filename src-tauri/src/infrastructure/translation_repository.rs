@@ -370,6 +370,31 @@ impl TranslationRepository {
             .app_error("translation.storage_write_failed", "无法提交翻译测试状态")
     }
 
+    // Editing is allowed before all fields have been supplied or tested.
+    pub(crate) async fn editor_credential(
+        &self,
+        provider: TranslationProviderKind,
+        field: TranslationCredentialField,
+    ) -> AppResult<String> {
+        if !required_credential_fields(provider).contains(&field)
+            || field == TranslationCredentialField::Region
+        {
+            return Err(AppErrorDto::new(
+                "translation.invalid_field",
+                "该服务没有此密钥字段",
+            ));
+        }
+        let protected: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT protected_credentials FROM translation_providers WHERE provider = ?",
+        )
+        .bind(provider.as_storage_key())
+        .fetch_one(self.pool()?)
+        .await
+        .app_error("translation.storage_read_failed", "无法读取翻译供应商凭证")?;
+        let bundle = self.bundle_from_protected(protected.as_deref())?;
+        bundle.value(field).map(str::to_owned)
+    }
+
     pub async fn provider_credentials(
         &self,
         provider: TranslationProviderKind,
@@ -560,11 +585,7 @@ where
 }
 
 fn mask_value(value: &str) -> String {
-    if value.chars().count() <= 4 {
-        return "••••".to_string();
-    }
-    let suffix = value.chars().rev().take(4).collect::<Vec<_>>();
-    format!("••••{}", suffix.into_iter().rev().collect::<String>())
+    crate::modules::credential_field::mask_key(value)
 }
 
 fn truncate_utf8(value: &str, max_bytes: usize) -> String {
@@ -615,6 +636,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn editor_credential_checks_provider_and_field_even_for_partial_config() {
+        let (_directory, repository) = repository().await;
+        let provider = TranslationProviderKind::Tencent;
+        repository
+            .update_provider(&UpdateTranslationProviderRequest {
+                provider,
+                enabled: false,
+                credential_changes: tencent_changes().into_iter().take(1).collect(),
+            })
+            .await
+            .expect("save one field");
+        assert_eq!(
+            repository
+                .editor_credential(provider, TranslationCredentialField::SecretId)
+                .await
+                .unwrap(),
+            "secret-id"
+        );
+        for field in [
+            TranslationCredentialField::Region,
+            TranslationCredentialField::AppKey,
+            TranslationCredentialField::SecretKey,
+        ] {
+            assert!(repository.editor_credential(provider, field).await.is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn credentials_are_protected_and_never_returned_in_full() {
         let (_directory, repository) = repository().await;
         let settings = repository
@@ -635,7 +684,7 @@ mod tests {
             field
                 .masked_value
                 .as_deref()
-                .is_some_and(|value| value.starts_with("••••"))
+                .is_some_and(|value| value.contains("••••••"))
         }));
         let debug = format!("{settings:?}");
         assert!(!debug.contains("secret-key"));
@@ -676,8 +725,8 @@ mod tests {
 
     #[test]
     fn short_credentials_are_never_returned_in_full() {
-        assert_eq!(mask_value("key"), "••••");
-        assert_eq!(mask_value("1234"), "••••");
-        assert_eq!(mask_value("12345"), "••••2345");
+        assert_eq!(mask_value("key"), "••••••");
+        assert_eq!(mask_value("1234"), "••••••");
+        assert_eq!(mask_value("12345"), "••••••");
     }
 }

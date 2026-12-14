@@ -1,3 +1,4 @@
+import type { OpenCollectionSecret } from "./CollectionSecretDialog";
 import { CollectionVariableInput } from "./CollectionVariableEditor";
 import { useEffect, useRef } from "react";
 import { useMutation } from "@tanstack/react-query";
@@ -6,7 +7,7 @@ import { Tabs } from "radix-ui";
 import { Check, ChevronDown, LockKeyhole, ScanEye } from "lucide-react";
 import { toast } from "sonner";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
-import { commands, type CollectionAuthType, type CollectionConfiguration, type CollectionDefinition, type CollectionHttpConfiguration, type CollectionSecretPurpose, type EffectiveCollectionRow } from "../../lib/ipc/bindings";
+import { commands, type CollectionAuthType, type CollectionConfiguration, type CollectionDefinition, type CollectionHttpConfiguration, type EffectiveCollectionRow } from "../../lib/ipc/bindings";
 import { collectionData, collectionError, type CollectionPanelSection } from "./api";
 import { CollectionDefaultHeaders, CollectionHttpBody } from "./CollectionHttpBody";
 import { CollectionHttpSettings } from "./CollectionHttpSettings";
@@ -15,7 +16,7 @@ import { CollectionScriptPanel } from "./CollectionScriptPanel";
 
 
 const authLabels: Record<CollectionAuthType, string> = { none: "无", inherit: "继承", basic: "Basic Auth", bearer: "Bearer Token", apiKey: "API Key" };
-type Props = { definition: CollectionDefinition; revision: number; owner?: string | undefined; onHttpChange: (http: CollectionHttpConfiguration) => void; canChange: (draft: CollectionDefinition) => boolean; section: CollectionPanelSection; onSection: (value: CollectionPanelSection) => void; onChange: (configuration: CollectionConfiguration) => void; onSave: () => void; onSecret: (purpose: CollectionSecretPurpose, title: string, onStored: (id: string) => void) => void };
+type Props = { definition: CollectionDefinition; revision: number; owner?: string | undefined; onHttpChange: (http: CollectionHttpConfiguration) => void; canChange: (draft: CollectionDefinition) => boolean; section: CollectionPanelSection; onSection: (value: CollectionPanelSection) => void; onChange: (configuration: CollectionConfiguration) => void; onSave: () => void; onSecret: OpenCollectionSecret };
 
 function EffectiveRows({ rows, title }: { rows: EffectiveCollectionRow[]; title: string }) {
   const scroll = useRef<HTMLDivElement>(null);
@@ -51,7 +52,7 @@ export function CollectionConfigurationPanel({ definition, revision, owner, onHt
       {auth.kind === "inherit" && <p>使用最近父级的显式授权；参数和请求头独立继承。</p>}
       {auth.kind === "basic" && <label className="field-label">用户名<CollectionVariableInput aria-label="用户名" value={auth.username} maxLength={256} autoComplete="off" onValueChange={username => onChange({ ...configuration, authorization: { ...auth, username } })} /></label>}
       {auth.kind === "apiKey" && <><label className="field-label">名称<CollectionVariableInput aria-label="API Key 名称" value={auth.keyName} maxLength={256} onValueChange={keyName => onChange({ ...configuration, authorization: { ...auth, keyName } })} /></label><label className="field-label">位置<Select value={auth.location} onValueChange={location => { if (location === "header" || location === "query") onChange({ ...configuration, authorization: { ...auth, location } }); }}><SelectTrigger aria-label="API Key 位置"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="header">Header</SelectItem><SelectItem value="query">Query</SelectItem></SelectContent></Select></label></>}
-      {auth.kind !== "none" && auth.kind !== "inherit" && <div className="field-label"><span>{auth.kind === "basic" ? "密码" : auth.kind === "bearer" ? "Token" : "值"}</span><button type="button" className="collection-secret-value" onClick={() => onSecret({ type: "authorization", kind: auth.kind }, auth.kind === "basic" ? "设置 Basic Auth 密码" : auth.kind === "bearer" ? "设置 Bearer Token" : "设置 API Key", secretDraft => onChange({ ...configuration, authorization: { ...auth, hasSecret: true, secretDraft } }))}><LockKeyhole size={14} />{auth.hasSecret ? "已设置 · 更换" : "点击填写"}</button></div>}
+      {auth.kind !== "none" && auth.kind !== "inherit" && <div className="field-label"><span>{auth.kind === "basic" ? "密码" : auth.kind === "bearer" ? "Token" : "值"}</span><button type="button" className="collection-secret-value" onClick={() => onSecret({ type: "authorization", kind: auth.kind }, auth.kind === "basic" ? "设置 Basic Auth 密码" : auth.kind === "bearer" ? "设置 Bearer Token" : "设置 API Key", secretDraft => onChange({ ...configuration, authorization: { ...auth, hasSecret: true, secretDraft } }))}><LockKeyhole size={14} />{auth.hasSecret ? "查看或更换" : "点击填写"}</button></div>}
     </div></Tabs.Content>
-  </Tabs.Root>{preview.data && <div className="collection-effective-preview" aria-label="有效配置预览"><div className="collection-config-toolbar"><strong>有效配置</strong><span className="collection-spacer" /><button type="button" className="button button--secondary" onClick={() => preview.reset()}>收起</button></div><p>授权：{authLabels[preview.data.authorization.kind]}{preview.data.authorizationSource ? ` · 来自 ${preview.data.authorizationSource.name}` : ""}{preview.data.authorization.hasSecret ? " · 已配置敏感值" : ""}</p><EffectiveRows rows={preview.data.parameters} title="参数" /><EffectiveRows rows={preview.data.headers} title="请求头" /><p>已启用脚本：{preview.data.scripts.map(source => source.name).join(" → ") || "无"}</p></div>}</div>;
+  </Tabs.Root>{preview.data && <div className="collection-effective-preview" aria-label="有效配置预览"><div className="collection-config-toolbar"><strong>有效配置</strong><span className="collection-spacer" /><button type="button" className="button button--secondary" onClick={() => preview.reset()}>收起</button></div><p>授权：{authLabels[preview.data.authorization.kind]}{preview.data.authorizationSource ? ` · 来自 ${preview.data.authorizationSource.name}` : ""}{preview.data.authorization.hasSecret ? " · 含敏感值" : ""}</p><EffectiveRows rows={preview.data.parameters} title="参数" /><EffectiveRows rows={preview.data.headers} title="请求头" /><p>已启用脚本：{preview.data.scripts.map(source => source.name).join(" → ") || "无"}</p></div>}</div>;
 }

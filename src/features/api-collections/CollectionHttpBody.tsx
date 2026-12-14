@@ -1,9 +1,10 @@
+import type { OpenCollectionSecret } from "./CollectionSecretDialog";
 import { CollectionVariableInput } from "./CollectionVariableEditor";
 import { lazy, Suspense, useState } from "react";
 import { Eye, EyeOff, FileUp, LockKeyhole, X } from "lucide-react";
 import { toast } from "sonner";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
-import { commands, type CollectionBodyKind, type CollectionDefaultHeaderKind, type CollectionDefinition, type CollectionHttpConfiguration, type CollectionSecretPurpose } from "../../lib/ipc/bindings";
+import { commands, type CollectionBodyKind, type CollectionDefaultHeaderKind, type CollectionDefinition, type CollectionHttpConfiguration } from "../../lib/ipc/bindings";
 import { collectionData, collectionError } from "./api";
 import { collectionSize } from "./http-api";
 import { CollectionKeyValueTable } from "./CollectionKeyValueTable";
@@ -11,7 +12,7 @@ import { CollectionKeyValueTable } from "./CollectionKeyValueTable";
 const CodeEditor = lazy(async () => ({ default: (await import("./CollectionVariableEditor")).CollectionVariableEditor }));
 const kinds: Record<CollectionBodyKind, string> = { none: "无", json: "JSON", text: "text", raw: "raw", xml: "XML", formData: "form-data", file: "文件" };
 const names: Record<CollectionDefaultHeaderKind, string> = { requestId: "request-Id", host: "Host", userAgent: "User-Agent", connection: "Connection", accept: "Accept", acceptEncoding: "Accept-Encoding", contentLength: "Content-Length", contentType: "Content-Type" };
-type Props = { definition: CollectionDefinition; owner?: string | undefined; onChange: (http: CollectionHttpConfiguration) => void; canChange: (draft: CollectionDefinition) => boolean; onSave: () => void; onSecret: (purpose: CollectionSecretPurpose, title: string, onStored: (id: string) => void) => void };
+type Props = { definition: CollectionDefinition; owner?: string | undefined; onChange: (http: CollectionHttpConfiguration) => void; canChange: (draft: CollectionDefinition) => boolean; onSave: () => void; onSecret: OpenCollectionSecret };
 
 export function CollectionHttpBody({ definition, owner, onChange, canChange, onSave, onSecret }: Props) {
   const [picking, setPicking] = useState(false);

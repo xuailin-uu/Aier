@@ -187,6 +187,28 @@ impl TerminalAssetRepository {
         self.authentication_from_stored(&stored, authentication, password)
     }
 
+    pub(crate) fn editor_password(&self, asset_id: &str) -> AppResult<String> {
+        let _guard = self.lock.lock();
+        let stored = self.load()?;
+        let authentication = stored
+            .library
+            .assets
+            .iter()
+            .find(|asset| asset.id == asset_id)
+            .and_then(|asset| match &asset.input.target {
+                TerminalAssetTarget::Ssh {
+                    authentication: auth @ SshAuthentication::Password { .. },
+                    ..
+                } => Some(auth),
+                _ => None,
+            })
+            .ok_or_else(|| AppErrorDto::new("ssh.password_required", "此资产未保存 SSH 密码"))?;
+        match self.authentication_from_stored(&stored, authentication, None)? {
+            PreparedAuthentication::Password(password) => Ok(password.to_string()),
+            _ => Err(storage_error()),
+        }
+    }
+
     pub fn prepare_ssh_asset(&self, asset_id: &str) -> AppResult<PreparedSshAsset> {
         let _guard = self.lock.lock();
         let stored = self.load()?;

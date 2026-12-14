@@ -167,6 +167,9 @@ permissions = [
   "allow-mutate-ssh-private-key",
 
   "allow-list-ai-providers",
+  "allow-read-credential-field",
+  "allow-get-ai-general-settings",
+  "allow-update-ai-general-settings",
   "allow-create-ai-provider",
   "allow-update-ai-provider",
   "allow-reveal-ai-provider-api-key",

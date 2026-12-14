@@ -97,11 +97,45 @@ async fn protected_credentials_roundtrip_masked_and_copy_is_independent() {
         )
         .await,
     );
+    let header_field = CollectionSecretPurpose::Header {
+        row_id: header.id.clone(),
+    };
+    assert!(
+        repo.editor_row(&root.id, header_field.clone(), header.secret_draft.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        repo.editor_authorization(&node.id, CollectionAuthType::Basic, Some(token.clone()))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        repo.editor_authorization(&node.id, CollectionAuthType::Bearer, Some(token.clone()))
+            .await
+            .unwrap(),
+        "private-auth-fixture"
+    );
     config.headers.push(header);
     let saved = save(&repo, &node, config).await;
     let json = serde_json::to_string(&saved).unwrap();
     assert!(!json.contains("private-"));
     assert!(!json.contains(&token));
+    assert_eq!(
+        repo.editor_row(&node.id, header_field, None).await.unwrap(),
+        ("private-header-fixture".to_string(), true)
+    );
+    assert!(
+        repo.editor_authorization(&node.id, CollectionAuthType::ApiKey, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        repo.editor_authorization(&node.id, CollectionAuthType::Bearer, None)
+            .await
+            .unwrap(),
+        "private-auth-fixture"
+    );
     assert!(saved.configuration.authorization.has_secret);
     assert!(saved.configuration.headers[0].has_secret);
     assert!(repo.secret_drafts.lock().unwrap().entries.is_empty());

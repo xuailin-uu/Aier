@@ -230,6 +230,34 @@ impl ManagedDatabaseService {
         Ok(views)
     }
 
+    pub(crate) async fn editor_ssh_password(
+        &self,
+        id: &str,
+        passphrase: bool,
+    ) -> AppResult<String> {
+        self.accepting()?;
+        validate_id(id)?;
+        let session = self.0.ephemeral_ssh_credentials.read().get(id).cloned();
+        let credentials = match session {
+            Some(value) => Some(value),
+            None => self.0.repository.ssh_credentials(id).await?,
+        };
+        match (credentials.as_ref(), passphrase) {
+            (Some(DatabaseSshCredentials::Password { password }), false) => Ok(password.clone()),
+            (
+                Some(DatabaseSshCredentials::PrivateKey {
+                    passphrase: Some(value),
+                    ..
+                }),
+                true,
+            ) => Ok(value.clone()),
+            _ => Err(AppErrorDto::new(
+                "database.ssh_password_missing",
+                "未保存该 SSH 口令",
+            )),
+        }
+    }
+
     pub async fn reveal_password(&self, owner: &str, id: &str) -> AppResult<String> {
         self.accepting()?;
         if owner != "main" {

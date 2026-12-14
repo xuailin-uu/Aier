@@ -16,3 +16,4 @@ export * from "./Sonner";
 export * from "./Switch";
 export * from "./Table";
 export * from "./ToggleGroup";
+export * from "./SecretField";

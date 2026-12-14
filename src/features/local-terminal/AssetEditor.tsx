@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog } from "radix-ui";
 import { FolderOpen, KeyRound, LoaderCircle, PlugZap, Server, Terminal, X } from "lucide-react";
 import { toast } from "sonner";
-import { ConfirmDialog, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
+import { SecretField, ConfirmDialog, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
 import { commands, type ShellKind, type ShellProfile, type SshAuthentication, type TerminalAsset, type TerminalAssetInput, type TerminalAssetLibrary } from "../../lib/ipc/bindings";
 import { assetKindLabels, type AssetKind } from "./asset-model";
 import { PrivateKeyPicker } from "./PrivateKeyPicker";
@@ -110,7 +110,7 @@ export function AssetEditor({ request, profiles, library, pending, error, onClos
                 <label className="field-label">校验方式<Select value={method} onValueChange={(value) => { if (passwordRef.current) passwordRef.current.value = ""; setMethod(value as SshAuthentication["method"]); setTestError(null); if (value === "privateKey") setPickerOpen(true); }} disabled={pending || testing}>
                   <SelectTrigger aria-label="SSH 校验方式"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="password">密码</SelectItem><SelectItem value="privateKey">私钥</SelectItem><SelectItem value="none">不验证</SelectItem></SelectContent>
                 </Select></label>
-                {method === "password" && <label className="field-label">密码 Password<input ref={passwordRef} type="password" required={!credentialId} maxLength={4096} autoComplete="new-password" placeholder={credentialId ? "已保存密码，留空保持不变" : "输入 SSH 密码"} /></label>}
+                {method === "password" && <label className="field-label">密码 Password<SecretField label="SSH 密码" password saved={request.asset && credentialId ? { type: "terminalPassword", assetId: request.asset.id } : undefined} ref={passwordRef} required={!credentialId} maxLength={4096} autoComplete="new-password" placeholder={credentialId ? "已保存密码，留空保持不变" : "输入 SSH 密码"} /></label>}
                 {method === "privateKey" && <div className="field-label">私钥<button type="button" className="terminal-asset-editor__key" onClick={() => setPickerOpen(true)}><KeyRound size={16} /><span>{selectedKey?.name ?? "请选择私钥"}</span><span className="terminal-asset-editor__key-type">{selectedKey?.algorithm}</span><FolderOpen size={16} /></button></div>}
                 {method === "none" && <p className="terminal-asset-editor__hint">不发送登录凭据；服务器必须允许无凭据认证。</p>}
               </>}

@@ -72,6 +72,16 @@ impl ParserEngineService {
         })
     }
 
+    pub(crate) async fn editor_key(&self) -> AppResult<String> {
+        self.repository
+            .api_key()
+            .await?
+            .map(|key| key.to_string())
+            .ok_or_else(|| {
+                AppErrorDto::new("parser_engine.api_key_missing", "尚未保存 MinerU API Key")
+            })
+    }
+
     pub async fn get_settings(&self) -> AppResult<ParserEngineSettings> {
         self.repository.get_settings().await
     }

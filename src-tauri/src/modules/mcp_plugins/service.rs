@@ -388,6 +388,26 @@ impl McpPluginService {
             .await
     }
 
+    pub(crate) async fn editor_secret(&self, plugin_id: &str, field_id: &str) -> AppResult<String> {
+        validate_plugin_id(plugin_id)?;
+        let record = self.0.repository.get(plugin_id).await?;
+        if field_id.starts_with("__")
+            || !record
+                .install_spec
+                .fields
+                .iter()
+                .any(|field| field.secret && field.id == field_id)
+        {
+            return Err(invalid_request("只能查看插件表单中声明的密钥"));
+        }
+        record
+            .secrets
+            .get(field_id)
+            .filter(|value| !value.is_empty())
+            .cloned()
+            .ok_or_else(|| invalid_request("该字段尚未保存凭据"))
+    }
+
     pub async fn get(&self, request: McpPluginIdRequest) -> AppResult<McpPluginDetail> {
         validate_plugin_id(&request.plugin_id)?;
         record_detail(self.0.repository.get(&request.plugin_id).await?)
@@ -1184,6 +1204,13 @@ fn record_summary(record: McpPluginRecord) -> AppResult<McpPluginSummary> {
     })
 }
 
+fn is_password_field(field: &McpConfigField) -> bool {
+    let name = format!("{} {}", field.id, field.label).to_lowercase();
+    ["password", "passwd", "passphrase", "pwd", "密码", "口令"]
+        .iter()
+        .any(|word| name.contains(word))
+}
+
 fn record_detail(record: McpPluginRecord) -> AppResult<McpPluginDetail> {
     let values = record.config.clone();
     let secret_configured = record
@@ -1205,7 +1232,7 @@ fn record_detail(record: McpPluginRecord) -> AppResult<McpPluginDetail> {
         .install_spec
         .fields
         .iter()
-        .filter(|field| field.secret)
+        .filter(|field| field.secret && !field.id.starts_with("__") && !is_password_field(field))
         .filter_map(|field| {
             record
                 .secrets

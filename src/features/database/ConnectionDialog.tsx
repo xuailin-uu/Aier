@@ -2,10 +2,10 @@ import { useDatabaseNotice } from "./use-database-notice";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog, RadioGroup, Tabs } from "radix-ui";
-import { Eye, EyeOff, FilePlus2, FolderOpen, LoaderCircle, Zap, X } from "lucide-react";
+import { FilePlus2, FolderOpen, LoaderCircle, Zap, X } from "lucide-react";
 import { toast } from "sonner";
 
-import { ConfirmDialog, Table, TableHeader, TableBody, TableRow, TableHead, TableCell, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, showSaveSuccessToast } from "../../components/ui";
+import { SecretField, ConfirmDialog, Table, TableHeader, TableBody, TableRow, TableHead, TableCell, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, showSaveSuccessToast } from "../../components/ui";
 import { commands, type DatabaseConnectionConfig, type DatabaseConnectionView, type DatabasePasswordChange, type DatabaseSshConfig, type DatabaseSshCredentials, type RedisConnectionOptions, type MongoConnectionOptions } from "../../lib/ipc/bindings";
 import { databaseData, databaseError } from "./api";
 import { resolveMongoOptions } from "./mongo-options";
@@ -48,9 +48,6 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
   const [feedback, setFeedback] = useState("");
   useDatabaseNotice(feedback);
   const [section, setSection] = useState("general");
-  const [showPassword, setShowPassword] = useState(false);
-  const [revealing, setRevealing] = useState(false);
-  const [passwordLoaded, setPasswordLoaded] = useState(false);
   const databaseScroll = useRef<HTMLDivElement>(null);
   const databaseVirtual = useVirtualizer({ count: databases.length, getScrollElement: () => databaseScroll.current, getItemKey: (index) => databases[index] ?? index, estimateSize: () => 32, overscan: 6 });
   const databaseRows = databases.length > 50 ? databaseVirtual.getVirtualItems() : databases.map((_, index) => ({ index, start: index * 32, end: (index + 1) * 32 }));
@@ -175,17 +172,6 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
       if (mounted.current) setPending(null);
     }
   }
-  async function togglePassword() {
-    if (showPassword) { setShowPassword(false); return; }
-    if (connection?.hasPassword && passwordMode === "keep" && !passwordLoaded) {
-      setRevealing(true);
-      try {
-        const value = await databaseData(commands.revealDatabasePassword(connection.id));
-        if (mounted.current) { setPassword(value); setPasswordLoaded(true); setShowPassword(true); }
-      } catch (error) { if (mounted.current) toast.error(databaseError(error)); }
-      finally { if (mounted.current) setRevealing(false); }
-    } else setShowPassword(true);
-  }
   async function save(event: FormEvent) {
     event.preventDefault(); setPending("save");
     try {
@@ -211,9 +197,9 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
             </div>
             <Tabs.Root value={section} onValueChange={setSection} className="database-connection-dialog__tabs">
               <Tabs.List className="database-table-designer__navigation" aria-label="连接配置分类"><Tabs.Trigger value="general">常规</Tabs.Trigger><Tabs.Trigger value="advanced">高级</Tabs.Trigger><Tabs.Trigger value="databases">自定义数据库</Tabs.Trigger></Tabs.List>
-              <Tabs.Content value="general" data-connection-section="general" forceMount hidden={section !== "general"}><fieldset className="database-connection-dialog__fields" disabled={pending !== null || revealing}>
+              <Tabs.Content value="general" data-connection-section="general" forceMount hidden={section !== "general"}><fieldset className="database-connection-dialog__fields" disabled={pending !== null}>
               <label className="field-label database-connection-dialog__wide">连接名称<input required maxLength={80} value={config.name} onChange={(event) => change("name", event.target.value)} /></label>
-              <div className="field-label database-connection-dialog__wide"><span id="database-engine-label">数据库类型</span><RadioGroup.Root className="database-connection-dialog__engines" aria-labelledby="database-engine-label" name="database-engine" value={config.engine} disabled={pending !== null || revealing} onValueChange={(value) => {
+              <div className="field-label database-connection-dialog__wide"><span id="database-engine-label">数据库类型</span><RadioGroup.Root className="database-connection-dialog__engines" aria-labelledby="database-engine-label" name="database-engine" value={config.engine} disabled={pending !== null} onValueChange={(value) => {
                 if (value !== "mySql" && value !== "postgresql" && value !== "sqlite" && value !== "redis" && value !== "mongoDb") return;
                 setConfig((current) => ({
                   ...current,
@@ -232,7 +218,7 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
                   tlsMode: "disabled",
                   tlsCaCertificate: null,
                 }));
-                if (value === "sqlite") { setPasswordMode("clear"); setPassword(""); setShowPassword(false); } else if (passwordMode === "clear") setPasswordMode(connection?.hasPassword ? "keep" : "replace");
+                if (value === "sqlite") { setPasswordMode("clear"); setPassword(""); } else if (passwordMode === "clear") setPasswordMode(connection?.hasPassword ? "keep" : "replace");
                 invalidateDatabases(); setFeedback("");
                 }}>{databaseTypes.map((engine) => <RadioGroup.Item key={engine.value} value={engine.value}><img src={`/database-icons/${engine.icon}.svg`} width={18} height={18} alt="" draggable={false} /><span>{engine.label}</span></RadioGroup.Item>)}</RadioGroup.Root></div>
               {config.engine === "sqlite" ? <>
@@ -269,11 +255,20 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
               <label className="field-label">{config.engine === "redis" && config.redis?.deployment === "sentinel" ? "哨兵主机名" : config.engine === "redis" && config.redis?.deployment === "cluster" ? "集群入口主机名" : "主机名"}<input required maxLength={253} value={config.host} onChange={(event) => change("host", event.target.value)} /></label>
               <label className="field-label">端口<input required type="number" min={1} max={65535} value={config.port} onChange={(event) => change("port", Number(event.target.value))} /></label>
               {(config.engine !== "redis" || config.redis?.authentication === "usernamePassword") && (config.engine !== "mongoDb" || config.mongo?.authentication === "password") && <label className="field-label">用户名<input required maxLength={128} autoComplete="off" value={config.username} onChange={(event) => change("username", event.target.value)} /></label>}
-              {(config.engine !== "redis" || config.redis?.authentication !== "none") && (config.engine !== "mongoDb" || config.mongo?.authentication === "password") && <div className="field-label"><label htmlFor="database-password">密码</label><div className="database-connection-dialog__password"><input id="database-password" required={config.engine === "redis" && config.redis?.authentication !== "none" && !(connection?.hasPassword && passwordMode === "keep")} type={showPassword ? "text" : "password"} autoComplete="new-password" placeholder={connection?.hasPassword && passwordMode === "keep" && !passwordLoaded ? "已保存密码，留空保留" : ""} value={password} disabled={revealing} onChange={(event) => { setPassword(event.target.value); setPasswordMode("replace"); invalidateDatabases(); setFeedback(""); }} /><button type="button" className="icon-button" aria-label={showPassword ? "隐藏密码" : "显示密码"} title={showPassword ? "隐藏密码" : "显示密码"} aria-pressed={showPassword} disabled={pending !== null || revealing} onClick={() => { void togglePassword(); }}>{revealing ? <LoaderCircle className="is-spinning" size={16} /> : showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button></div></div>}
+              {(config.engine !== "redis" || config.redis?.authentication !== "none") && (config.engine !== "mongoDb" || config.mongo?.authentication === "password") && <div className="field-label"><label htmlFor="database-password">密码</label><SecretField
+                key={connection?.id ?? "new"}
+                id="database-password"
+                label="密码"
+                password
+                saved={connection?.hasPassword && passwordMode === "keep" ? { type: "databasePassword", id: connection.id } : undefined}
+                required={config.engine === "redis" && config.redis?.authentication !== "none" && !(connection?.hasPassword && passwordMode === "keep")}
+                value={password}
+                onChange={(event) => { setPassword(event.target.value); setPasswordMode("replace"); invalidateDatabases(); setFeedback(""); }}
+              /></div>}
               </>}
               <label className="field-label database-connection-dialog__wide">备注<textarea maxLength={2000} value={config.note} onChange={(event) => change("note", event.target.value)} /></label>
 </fieldset></Tabs.Content>
-              <Tabs.Content value="advanced" data-connection-section="advanced" forceMount hidden={section !== "advanced"}><fieldset className="database-connection-dialog__fields" disabled={pending !== null || revealing}>
+              <Tabs.Content value="advanced" data-connection-section="advanced" forceMount hidden={section !== "advanced"}><fieldset className="database-connection-dialog__fields" disabled={pending !== null}>
                 <label className="field-label">连接超时（秒）<input required type="number" min={1} max={60} value={config.connectTimeoutSeconds} onChange={(event) => change("connectTimeoutSeconds", Number(event.target.value))} /></label>
                 {config.engine !== "sqlite" && <>
                   <label className="database-connection-dialog__toggle"><input type="checkbox" checked={!!config.ssh} onChange={(event) => { setSshCredentialsEdited(true); change("ssh", event.target.checked ? { host: "", port: 22, username: "", authentication: "password", savePassword: true, hostKeyFingerprint: null } : null); }} />使用 SSH 隧道</label>
@@ -282,9 +277,9 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
                     <label className="field-label">端口<input required type="number" min={1} max={65535} value={config.ssh.port} onChange={(event) => changeSsh({ port: Number(event.target.value) })} /></label>
                     <label className="field-label">用户名<input required maxLength={128} autoComplete="off" value={config.ssh.username} onChange={(event) => changeSsh({ username: event.target.value })} /></label>
                     <div className="field-label database-connection-dialog__wide"><span id="database-ssh-auth-label">验证方法</span><RadioGroup.Root className="database-connection-dialog__auth" aria-labelledby="database-ssh-auth-label" orientation="horizontal" value={config.ssh.authentication} disabled={pending !== null} onValueChange={(value) => { if (value === "password" || value === "privateKey") { setSshCredentialsEdited(true); setSshPassword(""); setSshPrivateKey(""); setSshPassphrase(""); changeSsh({ authentication: value }); } }}>{[{ value: "password", label: "密码" }, { value: "privateKey", label: "私钥" }].map((method) => <label key={method.value}><RadioGroup.Item value={method.value} aria-label={`SSH ${method.label}验证`}><RadioGroup.Indicator /></RadioGroup.Item>{method.label}</label>)}</RadioGroup.Root></div>
-                    {config.ssh.authentication === "password" ? <label className="field-label">密码<input type="password" autoComplete="new-password" maxLength={4096} placeholder={connection?.config.ssh?.savePassword && !sshCredentialsEdited ? "留空保留已保存的 SSH 密码" : ""} value={sshPassword} onChange={(event) => { setSshPassword(event.target.value); setSshCredentialsEdited(true); invalidateDatabases(); }} /></label> : <>
+                    {config.ssh.authentication === "password" ? <label className="field-label">密码<SecretField label="SSH 密码" password saved={connection?.config.ssh?.authentication === "password" && !sshCredentialsEdited ? { type: "databaseSsh", id: connection.id, passphrase: false } : undefined} maxLength={4096} placeholder={connection?.config.ssh?.savePassword && !sshCredentialsEdited ? "留空保留已保存的 SSH 密码" : ""} value={sshPassword} onChange={(event) => { setSshPassword(event.target.value); setSshCredentialsEdited(true); invalidateDatabases(); }} /></label> : <>
                       <label className="field-label">私钥<textarea rows={4} maxLength={65536} autoComplete="off" spellCheck={false} value={sshPrivateKey} placeholder={connection?.config.ssh?.savePassword && !sshCredentialsEdited ? "留空保留已保存的私钥" : "粘贴 OpenSSH 或 PEM 私钥"} onChange={(event) => { setSshPrivateKey(event.target.value); setSshCredentialsEdited(true); invalidateDatabases(); }} /></label>
-                      <label className="field-label">私钥口令<input type="password" autoComplete="new-password" maxLength={4096} value={sshPassphrase} onChange={(event) => { setSshPassphrase(event.target.value); setSshCredentialsEdited(true); invalidateDatabases(); }} /></label>
+                      <label className="field-label">私钥口令<SecretField label="私钥口令" password saved={connection?.config.ssh?.authentication === "privateKey" && !sshCredentialsEdited ? { type: "databaseSsh", id: connection.id, passphrase: true } : undefined} maxLength={4096} value={sshPassphrase} onChange={(event) => { setSshPassphrase(event.target.value); setSshCredentialsEdited(true); invalidateDatabases(); }} /></label>
                     </>}
                     <label className="database-connection-dialog__toggle"><input type="checkbox" checked={config.ssh.savePassword} onChange={(event) => changeSsh({ savePassword: event.target.checked })} />{config.ssh.authentication === "password" ? "保存密码" : "保存私钥和口令"}</label>
                   </div>}
@@ -300,7 +295,7 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
                 </div>}
               </Tabs.Content>
             </Tabs.Root>
-            <div className="dialog-actions database-connection-dialog__actions"><div className="database-connection-dialog__test-actions"><button className="button database-connection-test-button" type="button" disabled={pending !== null || revealing || config.engine === "sqlite" && !config.sqliteFileToken} onClick={() => { void test(); }}>{pending === "test" || pending === "load" ? <LoaderCircle className="is-spinning" size={14} aria-hidden="true" /> : <Zap size={14} aria-hidden="true" />}测试连接</button><label className="database-connection-dialog__toggle"><Switch checked={config.autoConnect} disabled={pending !== null || revealing} onCheckedChange={(value) => change("autoConnect", value)} />启动时自动连接</label>{(pending === "test" || pending === "load") && <button type="button" className="button button--secondary" onClick={() => { if (testId.current) void commands.cancelDatabaseConnectionTest(testId.current).catch(() => undefined); }}>停止测试</button>}</div><Dialog.Close className="button button--secondary" disabled={pending !== null || revealing}>取消</Dialog.Close><button className="button button--primary" type="submit" disabled={pending !== null || revealing || config.engine === "sqlite" && !config.sqliteFileToken}>{pending === "save" ? "保存中…" : "保存"}</button></div>
+            <div className="dialog-actions database-connection-dialog__actions"><div className="database-connection-dialog__test-actions"><button className="button database-connection-test-button" type="button" disabled={pending !== null || config.engine === "sqlite" && !config.sqliteFileToken} onClick={() => { void test(); }}>{pending === "test" || pending === "load" ? <LoaderCircle className="is-spinning" size={14} aria-hidden="true" /> : <Zap size={14} aria-hidden="true" />}测试连接</button><label className="database-connection-dialog__toggle"><Switch checked={config.autoConnect} disabled={pending !== null} onCheckedChange={(value) => change("autoConnect", value)} />启动时自动连接</label>{(pending === "test" || pending === "load") && <button type="button" className="button button--secondary" onClick={() => { if (testId.current) void commands.cancelDatabaseConnectionTest(testId.current).catch(() => undefined); }}>停止测试</button>}</div><Dialog.Close className="button button--secondary" disabled={pending !== null}>取消</Dialog.Close><button className="button button--primary" type="submit" disabled={pending !== null || config.engine === "sqlite" && !config.sqliteFileToken}>{pending === "save" ? "保存中…" : "保存"}</button></div>
           </form>
           <ConfirmDialog open={hostConfirmation !== null} pending={pending !== null} title="确认 SSH 主机指纹" description={`请核对 ${hostConfirmation?.config.ssh?.host ?? ""} 的主机指纹：${hostConfirmation?.fingerprint ?? ""}`} confirmLabel="信任并继续" confirmVariant="primary" onOpenChange={(open) => { if (!open) setHostConfirmation(null); }} onConfirm={async () => { const confirmation = hostConfirmation; if (!confirmation?.config.ssh) return; const next = { ...confirmation.config, ssh: { ...confirmation.config.ssh, hostKeyFingerprint: confirmation.fingerprint } }; setConfig(next); setHostConfirmation(null); await test(confirmation.feedback, next); }} />
         </Dialog.Content>

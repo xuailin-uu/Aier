@@ -1,3 +1,4 @@
+import type { OpenCollectionSecret } from "./CollectionSecretDialog";
 import { CollectionVariableInput } from "./CollectionVariableEditor";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -6,7 +7,7 @@ import { Dialog, Tabs, ToggleGroup } from "radix-ui";
 import { FileInput, Info, Radio, Send, Square, X } from "lucide-react";
 import { toast } from "sonner";
 import { CopyButton, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
-import { commands, type CollectionDefinition, type CollectionSecretPurpose, type CollectionWsConfiguration, type CollectionWsFormat, type CollectionWsSession } from "../../lib/ipc/bindings";
+import { commands, type CollectionDefinition, type CollectionWsConfiguration, type CollectionWsFormat, type CollectionWsSession } from "../../lib/ipc/bindings";
 import { collectionData, collectionError, type CollectionPanelSection } from "./api";
 import { CollectionKeyValueTable } from "./CollectionKeyValueTable";
 import { collectionSize } from "./http-api";
@@ -16,7 +17,7 @@ const noop = () => undefined;
 const formats: Record<CollectionWsFormat, string> = { text: "text", json: "JSON", xml: "XML", binaryBase64: "Binary (Base64)", binaryHex: "Binary (Hex)", binaryFile: "Binary (File)" };
 export const collectionWsLabels = { connecting: "连接中", connected: "已连接", closing: "断开中", disconnected: "已断开", failed: "连接失败" } as const;
 function report(error: unknown) { if (error && typeof error === "object" && "code" in error && ["collection.request_cancelled", "collection.channel_closed", "collection.closing"].includes(String(error.code))) return; toast.error(collectionError(error)); }
-type Props = { definition: CollectionDefinition; owner: string; session: CollectionWsSession | undefined; section: CollectionPanelSection; onSection: (value: CollectionPanelSection) => void; onChange: (definition: CollectionDefinition) => void; canChange: (definition: CollectionDefinition) => boolean; onSave: () => void; onConnect: () => Promise<unknown>; onDisconnect: () => Promise<unknown>; onSecret: (purpose: CollectionSecretPurpose, title: string, onStored: (id: string) => void) => void; followReason: string; problem: boolean; onReconnect: () => void; releasing: boolean };
+type Props = { definition: CollectionDefinition; owner: string; session: CollectionWsSession | undefined; section: CollectionPanelSection; onSection: (value: CollectionPanelSection) => void; onChange: (definition: CollectionDefinition) => void; canChange: (definition: CollectionDefinition) => boolean; onSave: () => void; onConnect: () => Promise<unknown>; onDisconnect: () => Promise<unknown>; onSecret: OpenCollectionSecret; followReason: string; problem: boolean; onReconnect: () => void; releasing: boolean };
 
 export function CollectionWebsocketEditor(props: Props) {
   const { definition, owner, session } = props;

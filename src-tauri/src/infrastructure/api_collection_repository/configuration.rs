@@ -167,6 +167,89 @@ impl ApiCollectionRepository {
         Ok(id)
     }
 
+    pub(crate) async fn editor_row(
+        &self,
+        node: &str,
+        purpose: CollectionSecretPurpose,
+        draft: Option<String>,
+    ) -> AppResult<(String, bool)> {
+        let _operation = self.admit()?;
+        validate_id(node)?;
+        let row_id = match &purpose {
+            CollectionSecretPurpose::Authorization { .. } => {
+                return Err(error("invalid_auth", "授权凭据不属于键值行"));
+            }
+            CollectionSecretPurpose::Parameter { row_id }
+            | CollectionSecretPurpose::Header { row_id }
+            | CollectionSecretPurpose::FormData { row_id } => row_id,
+        };
+        validate_id(row_id)?;
+        // A draft has no trusted field name until saved. Never infer password
+        // preview permissions from a WebView-supplied key.
+        if let Some(id) = draft {
+            return self
+                .secret(&id, node, purpose)
+                .await
+                .map(|value| (value, false));
+        }
+        let rows = match self.payload(node).await {
+            Ok((_, payload)) => match &purpose {
+                CollectionSecretPurpose::Parameter { .. } => {
+                    payload.configuration.map(|c| c.parameters)
+                }
+                CollectionSecretPurpose::Header { .. } => payload.configuration.map(|c| c.headers),
+                CollectionSecretPurpose::FormData { .. } => {
+                    payload.http.map(|http| http.body.form_data)
+                }
+                CollectionSecretPurpose::Authorization { .. } => None,
+            }
+            .unwrap_or_default(),
+            Err(cause)
+                if cause.code == "collection.not_found"
+                    && matches!(purpose, CollectionSecretPurpose::Parameter { .. }) =>
+            {
+                self.editor_variables(node).await?
+            }
+            Err(cause) => return Err(cause),
+        };
+        let row = rows
+            .into_iter()
+            .find(|row| row.id == *row_id && row.secret)
+            .ok_or_else(|| error("not_found", "未保存此字段的敏感值"))?;
+        let key = row.key.to_lowercase().replace(['-', '_', ' '], "");
+        let is_key = ["key", "secret", "token", "authorization", "密钥"]
+            .iter()
+            .any(|suffix| key.ends_with(suffix))
+            && !["password", "passwd", "passphrase", "pwd", "密码", "口令"]
+                .iter()
+                .any(|word| key.contains(word));
+        Ok((row.value, is_key))
+    }
+
+    pub(crate) async fn editor_authorization(
+        &self,
+        node: &str,
+        kind: CollectionAuthType,
+        draft: Option<String>,
+    ) -> AppResult<String> {
+        let _operation = self.admit()?;
+        if matches!(kind, CollectionAuthType::Inherit | CollectionAuthType::None) {
+            return Err(error("invalid_auth", "该授权类型没有独立凭据"));
+        }
+        let (_, payload) = self.payload(node).await?;
+        if let Some(id) = draft {
+            return self
+                .secret(&id, node, CollectionSecretPurpose::Authorization { kind })
+                .await;
+        }
+        payload
+            .configuration
+            .map(|value| value.authorization)
+            .filter(|auth| auth.kind == kind)
+            .and_then(|auth| auth.secret)
+            .ok_or_else(|| error("invalid_auth", "未保存该授权凭据"))
+    }
+
     async fn secret(
         &self,
         id: &str,
