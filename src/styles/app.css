@@ -7589,87 +7589,6 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   background: var(--warning);
 }
 
-.prompt-library-page {
-  width: 100%;
-  height: 100%;
-  padding: var(--space-5);
-  overflow: auto;
-}
-
-.prompt-library-heading {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: var(--space-4);
-  margin-bottom: var(--space-2);
-}
-
-.prompt-library-heading h1 {
-  margin: 0;
-  font-size: var(--text-xl);
-  font-weight: var(--weight-semibold);
-}
-
-.prompt-library-toolbar {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-2);
-}
-
-.prompt-search-field {
-  display: flex;
-  width: clamp(10rem, 24vw, 20rem);
-  height: var(--control-height);
-  min-width: 0;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--input);
-  border-radius: var(--radius-sm);
-  color: var(--muted-foreground);
-  background: var(--background);
-}
-
-.prompt-search-field:focus-within,
-.prompt-metadata-row input:focus,
-.prompt-metadata-dialog__create input:focus {
-  border-color: var(--ring);
-  outline: 0;
-}
-
-.prompt-search-field input {
-  width: 100%;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  color: var(--foreground);
-  background: transparent;
-  font: inherit;
-}
-
-.prompt-library-filter {
-  width: clamp(7rem, 11vw, 9rem);
-  min-width: 0;
-  background: var(--card);
-}
-
-.prompt-library-summary {
-  display: flex;
-  min-height: 2.25rem;
-  align-items: center;
-  gap: var(--space-3);
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-}
-
-.prompt-library-summary span + span::before {
-  margin-right: var(--space-3);
-  color: var(--border);
-  content: "•";
-}
-
 .prompt-library-notice {
   margin-bottom: var(--space-3);
   padding: var(--space-2) var(--space-3);
@@ -7691,7 +7610,7 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 .prompt-card-grid {
   display: grid;
   width: 100%;
-  grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.5rem), 1fr));
   gap: var(--space-4);
 }
 
@@ -7699,10 +7618,6 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   position: relative;
   min-width: 0;
   height: 100%;
-}
-
-.prompt-card-sortable.is-dragging {
-  opacity: 0.56;
 }
 
 .prompt-card-sortable > .prompt-card {
@@ -7725,16 +7640,13 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
     background-color var(--duration-fast) var(--ease-standard);
 }
 
-.prompt-card:hover,
-.prompt-card:focus-within {
+.prompt-card-sortable:is(:hover, :has(:focus-visible)) .prompt-card {
   border-color: var(--border-strong);
-  background: var(--muted);
+  background: var(--split-pane-item-hover);
 }
 
-.prompt-card:hover .prompt-card__category,
-.prompt-card:focus-within .prompt-card__category {
-  color: var(--foreground);
-  background: var(--background);
+.prompt-card-sortable:is(:hover, :has(:focus-visible)) :is(.prompt-card__category, .prompt-card__tags span) {
+  background: var(--split-pane-content-background);
 }
 
 .prompt-card__header,
@@ -7759,54 +7671,59 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   align-items: center;
   gap: var(--space-1);
   overflow: hidden;
-  padding-left: calc(1.5rem + var(--space-1));
 }
 
 .prompt-card__drag-handle {
   position: absolute;
   z-index: 4;
-  top: var(--space-4);
-  left: var(--space-4);
+  /* Keep the grip in the card gutter without shifting the category on hover. */
+  top: calc(var(--space-4) + var(--space-1));
+  left: 1px;
   display: grid;
-  width: 1.5rem;
-  height: 1.5rem;
+  width: var(--space-6);
+  height: var(--space-6);
   flex: 0 0 auto;
   place-items: center;
-  padding: 0;
+  padding: 0 var(--space-2) 0 0;
   border: 0;
   border-radius: var(--radius-xs);
   color: var(--muted-foreground);
   background: transparent;
   cursor: grab;
   touch-action: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) var(--ease-standard);
 }
 
-.prompt-card__drag-handle:hover,
-.prompt-card__drag-handle:focus-visible {
+.prompt-card-sortable:is(:hover, :has(:focus-visible), [data-drag-source]) .prompt-card__drag-handle:not(:disabled) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.prompt-card__drag-handle:is(:hover, :focus-visible):not(:disabled) {
   color: var(--foreground);
-  background: var(--muted);
-  outline: 0;
 }
 
-.prompt-card__drag-handle:active {
+.prompt-card__drag-handle:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-inset-offset);
+}
+
+.prompt-card__drag-handle:active:not(:disabled) {
   cursor: grabbing;
 }
 
-.prompt-card__drag-handle:disabled {
-  cursor: not-allowed;
-  opacity: var(--control-disabled-opacity);
-}
-
 .prompt-card__category {
-  display: inline-flex;
+  display: block;
   width: fit-content;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-full);
-  color: var(--accent-foreground);
-  background: var(--accent);
+  color: var(--foreground);
+  background: var(--prompt-badge-background);
   font-size: var(--text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -7861,7 +7778,7 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   padding: 0 var(--space-1);
   border-radius: var(--radius-xs);
   color: var(--muted-foreground);
-  background: var(--muted);
+  background: var(--prompt-badge-background);
   font-size: var(--text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -7975,6 +7892,7 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 
 .prompt-pagination {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: var(--space-3);
@@ -8013,13 +7931,12 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 .prompt-pagination__page:focus-visible {
   color: var(--foreground);
   background: var(--muted);
-  outline: 0;
 }
 
 .prompt-pagination__page.is-active {
   border-color: var(--border);
-  color: var(--primary-foreground);
-  background: var(--primary);
+  color: var(--foreground);
+  background: var(--split-pane-item-selected);
 }
 
 .prompt-pagination__ellipsis {
@@ -9512,46 +9429,6 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 
 }
 
-.prompt-metadata-dialog {
-  width: min(36rem, calc(100vw - 2rem));
-}
-
-.prompt-metadata-dialog__create {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--space-2);
-  margin-top: var(--space-4);
-}
-
-.prompt-metadata-dialog__create input,
-.prompt-metadata-row input {
-  width: 100%;
-  min-width: 0;
-  height: var(--control-height);
-  padding: 0 var(--space-2);
-  border: 1px solid var(--input);
-  border-radius: var(--radius-sm);
-  outline: 0;
-  color: var(--foreground);
-  background: var(--background);
-  font: inherit;
-}
-
-.prompt-metadata-list {
-  display: grid;
-  max-height: 22rem;
-  gap: var(--space-2);
-  margin-top: var(--space-3);
-  overflow: auto;
-}
-
-.prompt-metadata-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 6.5rem 2rem 2rem;
-  align-items: center;
-  gap: var(--space-2);
-}
-
 input[aria-invalid="true"],
 textarea[aria-invalid="true"],
 [data-slot="select-trigger"][aria-invalid="true"] {
@@ -9569,20 +9446,6 @@ textarea[aria-invalid="true"]:focus {
   border-color: var(--destructive);
   outline: 0;
   box-shadow: none;
-}
-
-.prompt-metadata-row > span {
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-  text-align: right;
-  white-space: nowrap;
-}
-
-.prompt-metadata-dialog__empty {
-  padding: var(--space-6);
-  color: var(--muted-foreground);
-  font-size: var(--text-sm);
-  text-align: center;
 }
 
 /* Port and process workspace */
@@ -10453,26 +10316,6 @@ span.port-process-application-icon {
     --file-table-min-width: 19rem;
   }
 
-  .prompt-library-heading {
-    gap: var(--space-2);
-  }
-
-  .prompt-search-field {
-    width: 8rem;
-  }
-
-  .prompt-library-filter {
-    width: 6.5rem;
-  }
-
-  .prompt-library-create {
-    width: 2rem;
-    padding: 0;
-  }
-
-  .prompt-library-create span {
-    display: none;
-  }
 }
 
 .ai-element-model-selector__capabilities {

@@ -190,6 +190,10 @@
   --ui-scrollbar-thumb-active: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
   --cloud-scrollbar-thumb: var(--ui-scrollbar-thumb);
   --cloud-scrollbar-thumb-hover: var(--ui-scrollbar-thumb-hover);
+  --prompt-badge-background: var(--split-pane-sidebar-background);
+  --prompt-metadata-count-width: 7rem;
+  --prompt-metadata-date-width: 11rem;
+  --prompt-metadata-actions-width: var(--cloud-home-actions-column-width);
   --cloud-home-table-min-width: 56rem;
   --cloud-home-meta-column-width: 6rem;
   --cloud-home-date-column-width: 10rem;

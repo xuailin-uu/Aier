@@ -12,7 +12,7 @@ const textEntryDialog = readFileSync(new URL("../components/ui/TextEntryDialog.t
 const networkPage = readFileSync(new URL("./network/NetworkPage.tsx", import.meta.url), "utf8");
 const portProcessesPage = readFileSync(new URL("./port-processes/PortProcessesPage.tsx", import.meta.url), "utf8");
 const promptLibrary = readFileSync(new URL("./prompts/PromptLibraryPage.tsx", import.meta.url), "utf8");
-const promptMetadataDialog = readFileSync(new URL("./prompts/PromptMetadataDialog.tsx", import.meta.url), "utf8");
+const promptMetadataTable = readFileSync(new URL("./prompts/PromptMetadataTable.tsx", import.meta.url), "utf8");
 const promptPreviewDialog = readFileSync(new URL("./prompts/PromptPreviewDialog.tsx", import.meta.url), "utf8");
 const quickDraftPage = readFileSync(new URL("./quick-drafts/QuickDraftPage.tsx", import.meta.url), "utf8");
 const aiEntityIcon = readFileSync(new URL("./ai-settings/AiEntityIcon.tsx", import.meta.url), "utf8");
@@ -30,7 +30,7 @@ describe("前台功能区弹窗操作按钮", () => {
     expect(networkPage.match(/workspace-dialog/g)).toHaveLength(5);
     expect(portProcessesPage.match(/workspace-dialog/g)).toHaveLength(1);
     expect(promptLibrary.match(/workspace-dialog/g)).toHaveLength(1);
-    expect(promptMetadataDialog.match(/workspace-dialog/g)).toHaveLength(2);
+    expect(promptMetadataTable).not.toMatch(/Dialog|workspace-dialog/);
     expect(promptPreviewDialog.match(/workspace-dialog/g)).toHaveLength(1);
     expect(quickDraftPage).toContain('contentClassName="workspace-dialog"');
     expect(aiEntityIcon).toContain('className="lobe-icon-dialog__footer dialog-actions"');
