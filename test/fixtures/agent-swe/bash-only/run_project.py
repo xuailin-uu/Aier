@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 import signal
 import subprocess
-from threading import Timer
+import sys
 from time import monotonic
 from uuid import uuid4
 
@@ -22,6 +22,9 @@ import docker
 from swebench.harness import run_evaluation
 
 from calibrate import LABEL, REVISION, TEST_TIMEOUT_SECONDS, isolated_client, load_verified, terminate
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from execution_evidence import Deadline, validated_budget
 
 
 WORKTREE_BYTES = 128 * 1024 * 1024
@@ -107,7 +110,7 @@ def verified_isolation(container):
     return observation
 
 
-def perform_call(worktree, event, seen):
+def perform_call(worktree, event, seen, remaining=65):
     args = event.get("arguments", {})
     command = args.get("command")
     call_id = event.get("callId")
@@ -118,8 +121,12 @@ def perform_call(worktree, event, seen):
     if not isinstance(command, str) or not command.strip() or len(command.encode()) > 16384:
         raise ValueError("Invalid shell command")
     seen.add(call_id)
-    activate = 'source /opt/miniconda3/etc/profile.d/conda.sh && conda activate testbed && exec timeout -k 2s 60s bash --noprofile --norc -c "$1"'
-    code, data = exec_bounded(worktree, ["bash", "--noprofile", "--norc", "-c", activate, "bash", command], COMMAND_OUTPUT)
+    grace = min(2, remaining / 4)
+    duration = max(0.001, min(60, remaining - grace))
+    activate = ('source /opt/miniconda3/etc/profile.d/conda.sh && conda activate testbed '
+                '&& exec timeout -k "$2" "$3" bash --noprofile --norc -c "$1"')
+    code, data = exec_bounded(worktree, ["bash", "--noprofile", "--norc", "-c", activate, "bash", command,
+                                         f"{grace:.3f}s", f"{duration:.3f}s"], COMMAND_OUTPUT)
     excerpt = data
     truncated = len(data) > MODEL_OBSERVATION_BYTES
     if truncated:
@@ -138,43 +145,59 @@ def run_agent(command, config, task, worktree, evidence, state):
     env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR", "WSLENV", "SSL_CERT_FILE") if key in os.environ}
     env.update({"NODE_OPTIONS": "", "NODE_DISABLE_COMPILE_CACHE": "1", "UV_THREADPOOL_SIZE": "2",
                 "LANGSMITH_TRACING": "false", "LANGCHAIN_TRACING_V2": "false"})
-    seen = set()
+    seen, requests = set(), set()
     with subprocess.Popen(command + ["--swe-bench-bash-only"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, text=True, encoding="utf-8", env=env) as child:
-        timeout = Timer(CASE_SECONDS, lambda: child.kill() if child.poll() is None else None)
-        timeout.start()
+                          stderr=subprocess.DEVNULL, text=True, encoding="utf-8", env=env) as child, Deadline(child, CASE_SECONDS) as deadline:
         try:
             def send(value):
-                child.stdin.write(json.dumps(value) + "\n")
-                child.stdin.flush()
+                try:
+                    child.stdin.write(json.dumps(value) + "\n")
+                    child.stdin.flush()
+                except BrokenPipeError:
+                    if not deadline.budget:
+                        raise
 
             send(payload)
             for line in child.stdout:
+                if deadline.budget:
+                    break
                 event = json.loads(line)
                 kind = event.get("type")
                 if kind == "sandboxRequest":
-                    reply, result = perform_call(worktree, event, seen)
+                    remaining = deadline.remaining()
+                    if not remaining:
+                        break
+                    reply, result = perform_call(worktree, event, seen, remaining)
                     state["toolDispatches"] = len(seen)
                     evidence.write(json.dumps({**event, "result": result}) + "\n")
-                    send(reply)
+                    if not deadline.budget:
+                        send(reply)
                 elif kind == "modelTrace" and event["field"] == "inputs":
                     tools = [tool["function"]["name"] for tool in event["content"].get("tools", [])]
                     if tools != ["execute"]:
                         raise ValueError("Provider tool list differs from Bash Only")
-                    state["modelRequests"] += 1
-                    evidence.write(json.dumps({"type": "modelTools", "step": event["step"], "tools": tools}) + "\n")
+                    if event["step"] not in requests:
+                        requests.add(event["step"])
+                        state["modelRequests"] = len(requests)
+                        evidence.write(json.dumps({"type": "modelTools", "step": event["step"], "tools": tools}) + "\n")
                 elif kind in ("diagnostic", "done", "error"):
                     evidence.write(json.dumps(event) + "\n")
                     if kind in ("done", "error"):
                         state["terminal"] = event
+                    if kind == "error":
+                        state["budget"] = validated_budget(event.get("budget"))
                 elif kind in ("mcpRequest", "storage", "modelTracePart"):
                     raise ValueError(f"Unexpected benchmark sidecar frame: {kind}")
                 evidence.flush()
             child.wait(timeout=5)
-            if child.returncode != 0 or "terminal" not in state:
+            if deadline.budget:
+                state["terminal"] = {"type": "error", "code": "AGENT_DEADLINE", "budget": deadline.budget}
+                state["budget"] = deadline.budget
+                evidence.write(json.dumps(state["terminal"]) + "\n")
+                evidence.flush()
+            elif child.returncode != 0 or "terminal" not in state:
                 raise RuntimeError("Agent sidecar ended without a clean terminal frame")
         finally:
-            timeout.cancel()
             if child.poll() is None:
                 child.kill()
                 child.wait(timeout=5)

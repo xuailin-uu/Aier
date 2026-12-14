@@ -488,6 +488,116 @@ PYTHON"#});
 
 #[cfg(windows)]
 #[tokio::test]
+async fn g09_pending_ntfs_writeback_preserves_external_edits_and_reuses_receipts() {
+    use crate::modules::ai::sandbox::{Sandbox, Scope};
+    use sha2::{Digest, Sha256};
+    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    for boundary in ["external-edit", "committed-no-receipt", "deferred-copy"] {
+        let (dir, project, store) = writeback_fixture().await;
+        let root = dir.path().join("project");
+        let same_name = dir.path().join("data.py");
+        let unrelated = root.join("notes.md");
+        std::fs::write(&same_name, "another project").unwrap();
+        std::fs::write(&unrelated, "uncommitted edit").unwrap();
+        let target = root.join("data.py");
+        let token = CancellationToken::new();
+        let scope = Scope {
+            project: Some(&project),
+            store: &store,
+            slots: Arc::new(Semaphore::new(4)),
+            cancellation: &token,
+        };
+        let mut before = Sandbox::default();
+        before
+            .call(
+                &scope,
+                "read_file",
+                "origin",
+                json!({"operation":"download", "path":"/project/data.py"}),
+            )
+            .await
+            .unwrap();
+        let (path, prior, after, copy_from, delta) = if boundary == "deferred-copy" {
+            (
+                "/project/copy.py",
+                None,
+                json!({"file":digest(b"old")}),
+                Some("/project/data.py"),
+                json!({}),
+            )
+        } else {
+            (
+                "/project/data.py",
+                Some(json!({"file":digest(b"old")})),
+                json!({"file":digest(b"candidate")}),
+                None,
+                json!({"/project/data.py":STANDARD.encode(b"candidate")}),
+            )
+        };
+        let args = json!({"operation":"run", "command":"true"});
+        let key_id = format!("native-{}", digest(boundary.as_bytes()));
+        let key = json!({"tool":"execute", "hash":digest(args.to_string().as_bytes())});
+        assert!(
+            store
+                .begin_operation(&key_id, "sandbox.change", &key)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let manifest = json!({"staging": false, "result":{"exitCode":0}, "delta":delta, "effects":[{
+            "path":path, "before":prior, "after":after, "copiedFrom":copy_from
+        }]});
+        store.prepare_writeback(&key_id, &manifest).await.unwrap();
+        match boundary {
+            "external-edit" => std::fs::write(&target, "external author's bytes").unwrap(),
+            "committed-no-receipt" => std::fs::write(&target, "candidate").unwrap(),
+            _ => (),
+        }
+        let old_modified = std::fs::metadata(&target).unwrap().modified().unwrap();
+        let mut fresh = Sandbox::default();
+        let result = fresh.call(&scope, "execute", boundary, args.clone()).await;
+        if boundary == "external-edit" {
+            assert_eq!(result.unwrap_err().code, "ai.task_writeback_conflict");
+            assert_eq!(std::fs::read(&target).unwrap(), b"external author's bytes");
+            assert_eq!(
+                store.pending_writeback(&key_id, &key).await.unwrap(),
+                Some(manifest)
+            );
+        } else {
+            assert_eq!(result.unwrap(), json!({"exitCode":0}));
+            let mut replay = Sandbox::default();
+            assert_eq!(
+                replay
+                    .call(&scope, "execute", boundary, args)
+                    .await
+                    .unwrap(),
+                json!({"exitCode":0})
+            );
+            assert_eq!(store.operation_count("sandbox.change").await.unwrap(), 1);
+            assert!(
+                store
+                    .pending_writeback(&key_id, &key)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            if boundary == "deferred-copy" {
+                assert_eq!(std::fs::read(root.join("copy.py")).unwrap(), b"old");
+            } else {
+                assert_eq!(std::fs::read(&target).unwrap(), b"candidate");
+            }
+        }
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().modified().unwrap(),
+            old_modified
+        );
+        assert_eq!(std::fs::read(&same_name).unwrap(), b"another project");
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"uncommitted edit");
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
 #[ignore = "WSL task environment and local NTFS required"]
 async fn trusted_directory_organizes_files_beyond_the_initial_snapshot() {
     use crate::modules::ai::sandbox::{Sandbox, Scope};
