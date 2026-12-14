@@ -46,6 +46,7 @@ import {
   Scale,
   Search,
   Server,
+  SlidersHorizontal,
   Square,
   Star,
   Store,
@@ -57,6 +58,7 @@ import {
   ElementButton as Button,
   ElementCard as Card,
   ElementPagination,
+  Popover, PopoverContent, PopoverTrigger,
   Select,
   SelectContent,
   SelectItem,
@@ -770,7 +772,6 @@ export function McpMarketPage() {
   const [pageSize, setPageSize] = useState(20);
   const [identifier, setIdentifier] = useState<string | null>(null);
   const [installIdentifier, setInstallIdentifier] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [paused, setPaused] = useState(false);
   const [catalogFallback, setCatalogFallback] = useState<{
@@ -778,7 +779,7 @@ export function McpMarketPage() {
     totalCount: number;
   } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [columns, setColumns] = useState(1);
+  const columns = 1;
 
   const installedPluginsQuery = useQuery({
     ...queryOptions,
@@ -924,7 +925,7 @@ export function McpMarketPage() {
   const virtualizer = useVirtualizer({
     count: Math.ceil(items.length / columns),
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 278,
+    estimateSize: () => 112,
     overscan: 2,
   });
 
@@ -967,16 +968,6 @@ export function McpMarketPage() {
   ]);
   useEffect(() => retainMarketQueries(queryClient), [queryClient]);
   useEffect(() => {
-    const element = scrollRef.current;
-    if (!element) return;
-    const observer = new ResizeObserver(([entry]) => {
-      const width = entry?.contentRect.width ?? 0;
-      setColumns(width >= 840 ? 3 : width >= 540 ? 2 : 1);
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-  useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
   }, [category, currentPage, pageSize, q, serviceType, sort]);
   useEffect(
@@ -990,7 +981,6 @@ export function McpMarketPage() {
   const resetPagination = () => {
     setPaused(false);
     setPage(1);
-    setNotice(null);
   };
   const search = () => {
     const nextQuery = draft.trim();
@@ -1000,110 +990,123 @@ export function McpMarketPage() {
   };
   const cancel = async () => {
     setCancelling(true);
-    setNotice(null);
     try {
       await requests.cancelAll();
       await queryClient.cancelQueries({ queryKey: prefix });
       setPaused(true);
     } catch (failure) {
-      setNotice(errorMessage(failure));
+      toast.error(errorMessage(failure));
     } finally {
       setCancelling(false);
     }
   };
 
   return (
-    <section
-      className="ai-settings ai-settings--model-pool mcp-market"
-      aria-labelledby="mcp-market-heading"
-    >
+    <section className="ai-settings ai-settings--model-pool mcp-market" aria-labelledby="mcp-market-heading">
       <header className="settings-section-heading">
         <div>
           <h2 id="mcp-market-heading">MCP 市场</h2>
           <p>从 LobeHub 发现 MCP 服务，按分类、服务类型与真实市场数据筛选。</p>
         </div>
       </header>
-      {notice && (
-        <p className="settings-notice settings-notice--error" role="alert">
-          {notice}
-        </p>
-      )}
       <div className="model-pool-layout">
-        <ConfigProvider theme={marketSkeletonTheme}>
-        <aside className="model-pool-filters" aria-label="MCP 市场筛选">
-          <div className="model-pool-filters__heading">
-            <h3>分类</h3>
-            <span>
-              {categoryCountQuery.isFetching
-                ? "正在统计"
-                : categoryCountQuery.isError
-                  ? "统计失败"
-                  : "固定分类"}
-            </span>
-          </div>
-          <ScrollArea.Root className="mcp-market__category-scroll">
-            <ScrollArea.Viewport className="mcp-market__category-viewport">
-              <ToggleGroup
-                type="single"
-                orientation="vertical"
-                aria-label="MCP 服务分类"
-                className="mcp-market__categories"
-                value={category}
-                disabled={controlsDisabled}
-                onValueChange={(value) => {
-                  if (!value) return;
-                  resetPagination();
-                  setCategory(value as MarketCategoryId);
-                }}
-              >
-                {marketCategories.map(({ id, label, icon: Icon }) => {
-                  const count = id === "all" ? catalogTotal : categoryCountsReady ? categoryCounts[id] : undefined;
-                  const showSkeleton = count === undefined && !categoryCountQuery.isError && !error && !paused;
-                  return (
-                    <ToggleGroupItem key={id} value={id}>
-                      <Icon size={16} aria-hidden="true" />
-                      <span className="mcp-market__category-label">{label}</span>
-                      <span className={`mcp-market__category-count${showSkeleton ? " mcp-market__category-count--loading" : ""}`} aria-busy={showSkeleton}>
-                        {showSkeleton ? (
-                          <>
-                            <span className="sr-only">数量加载中</span>
-                            <Skeleton.Input active block size="small" className="mcp-market__category-count-skeleton" aria-hidden="true" />
-                          </>
-                        ) : formatMarketCount(count) ?? "—"}
-                      </span>
-                    </ToggleGroupItem>
-                  );
-                })}
-              </ToggleGroup>
-            </ScrollArea.Viewport>
-            <ScrollArea.Scrollbar orientation="vertical" className="mcp-market__scrollbar">
-              <ScrollArea.Thumb className="mcp-market__scroll-thumb" />
-            </ScrollArea.Scrollbar>
-          </ScrollArea.Root>
-          <div className="mcp-market__type-filter">
-            <h3>服务类型</h3>
-            <ToggleGroup
-              type="single"
-              aria-label="MCP 服务类型"
-              value={serviceType}
-              disabled={controlsDisabled}
-              onValueChange={(value) => {
-                if (!value) return;
-                resetPagination();
-                setServiceType(value as MarketServiceType);
-              }}
-            >
-              {marketServiceTypes.map((option) => (
-                <ToggleGroupItem key={option.value} value={option.value}>
-                  {option.label}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-          </div>
-        </aside>
-        </ConfigProvider>
         <div className="model-pool-results">
           <div className="model-pool-results__toolbar mcp-market__controls">
+            <Popover>
+              <PopoverTrigger
+                className="settings-icon"
+                aria-label="MCP 市场筛选"
+                data-filtered={category !== "all" || serviceType !== "all"}
+              >
+                <SlidersHorizontal size={17} />
+              </PopoverTrigger>
+              <PopoverContent align="start" className="settings-filter-panel mcp-market-filter">
+                <ConfigProvider theme={marketSkeletonTheme}>
+                  <div className="model-pool-filters__heading">
+                    <h3>分类</h3>
+                    <span>
+                      {categoryCountQuery.isFetching
+                        ? "正在统计"
+                        : categoryCountQuery.isError
+                          ? "统计失败"
+                          : "固定分类"}
+                    </span>
+                  </div>
+                  <ScrollArea.Root className="mcp-market__category-scroll">
+                    <ScrollArea.Viewport className="mcp-market__category-viewport">
+                      <ToggleGroup
+                        type="single"
+                        orientation="vertical"
+                        aria-label="MCP 服务分类"
+                        className="mcp-market__categories"
+                        value={category}
+                        disabled={controlsDisabled}
+                        onValueChange={(value) => {
+                          if (!value) return;
+                          resetPagination();
+                          setCategory(value as MarketCategoryId);
+                        }}
+                      >
+                        {marketCategories.map(({ id, label, icon: Icon }) => {
+                          const count =
+                            id === "all" ? catalogTotal : categoryCountsReady ? categoryCounts[id] : undefined;
+                          const showSkeleton =
+                            count === undefined && !categoryCountQuery.isError && !error && !paused;
+                          return (
+                            <ToggleGroupItem key={id} value={id}>
+                              <Icon size={16} aria-hidden="true" />
+                              <span className="mcp-market__category-label">{label}</span>
+                              <span
+                                className={`mcp-market__category-count${showSkeleton ? " mcp-market__category-count--loading" : ""}`}
+                                aria-busy={showSkeleton}
+                              >
+                                {showSkeleton ? (
+                                  <>
+                                    <span className="sr-only">数量加载中</span>
+                                    <Skeleton.Input
+                                      active
+                                      block
+                                      size="small"
+                                      className="mcp-market__category-count-skeleton"
+                                      aria-hidden="true"
+                                    />
+                                  </>
+                                ) : (
+                                  (formatMarketCount(count) ?? "—")
+                                )}
+                              </span>
+                            </ToggleGroupItem>
+                          );
+                        })}
+                      </ToggleGroup>
+                    </ScrollArea.Viewport>
+                    <ScrollArea.Scrollbar orientation="vertical" className="mcp-market__scrollbar">
+                      <ScrollArea.Thumb className="mcp-market__scroll-thumb" />
+                    </ScrollArea.Scrollbar>
+                  </ScrollArea.Root>
+                  <div className="mcp-market__type-filter">
+                    <h3>服务类型</h3>
+                    <ToggleGroup
+                      type="single"
+                      aria-label="MCP 服务类型"
+                      value={serviceType}
+                      disabled={controlsDisabled}
+                      onValueChange={(value) => {
+                        if (!value) return;
+                        resetPagination();
+                        setServiceType(value as MarketServiceType);
+                      }}
+                    >
+                      {marketServiceTypes.map((option) => (
+                        <ToggleGroupItem key={option.value} value={option.value}>
+                          {option.label}
+                        </ToggleGroupItem>
+                      ))}
+                    </ToggleGroup>
+                  </div>
+                </ConfigProvider>
+              </PopoverContent>
+            </Popover>
             <form
               className="mcp-market__search"
               role="search"
@@ -1166,9 +1169,7 @@ export function McpMarketPage() {
             </div>
           </div>
           <div className="mcp-market__results-scroll" ref={scrollRef} aria-busy={fetching}>
-            {fetching && !error && pageQuery.data === undefined && (
-              <MarketCardSkeletons columns={columns} />
-            )}
+            {fetching && !error && pageQuery.data === undefined && <MarketCardSkeletons columns={columns} />}
             {error && (
               <div className="settings-state model-pool-results__empty" role="alert">
                 <p>{errorMessage(error)}</p>
@@ -1176,9 +1177,7 @@ export function McpMarketPage() {
                   className="settings-action settings-action--quiet"
                   size="small"
                   disabled={fetching}
-                  onClick={() =>
-                    void (pageQuery.error ? pageQuery.refetch() : catalogQuery.refetch())
-                  }
+                  onClick={() => void (pageQuery.error ? pageQuery.refetch() : catalogQuery.refetch())}
                 >
                   重试
                 </Button>
@@ -1189,26 +1188,19 @@ export function McpMarketPage() {
                 获取已取消，切换分类、提交搜索或选择页码可重新读取。
               </p>
             )}
-            {!paused &&
-              !fetching &&
-              !error &&
-              pageQuery.data !== undefined &&
-              items.length === 0 && (
-                <div className="settings-state model-pool-results__empty" role="status">
-                  <Store size={24} aria-hidden="true" />
-                  <h3>当前页未找到服务</h3>
-                  <p>
-                    {serviceType === "all"
-                      ? "试试其他关键词或分类。"
-                      : "当前页没有该服务类型，可切换页码或筛选条件。"}
-                  </p>
-                </div>
-              )}
+            {!paused && !fetching && !error && pageQuery.data !== undefined && items.length === 0 && (
+              <div className="settings-state model-pool-results__empty" role="status">
+                <Store size={24} aria-hidden="true" />
+                <h3>当前页未找到服务</h3>
+                <p>
+                  {serviceType === "all"
+                    ? "试试其他关键词或分类。"
+                    : "当前页没有该服务类型，可切换页码或筛选条件。"}
+                </p>
+              </div>
+            )}
             {!error && items.length > 0 && (
-              <div
-                className="mcp-market__virtual-list"
-                style={{ height: virtualizer.getTotalSize() }}
-              >
+              <div className="mcp-market__virtual-list" style={{ height: virtualizer.getTotalSize() }}>
                 {virtualizer.getVirtualItems().map((row) => (
                   <div
                     key={row.key}
@@ -1220,18 +1212,16 @@ export function McpMarketPage() {
                       gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
                     }}
                   >
-                    {items
-                      .slice(row.index * columns, (row.index + 1) * columns)
-                      .map((item) => (
-                        <MarketCard
-                          installed={installedByMarketIdentifier.has(item.identifier)}
-                          key={item.identifier}
-                          item={item}
-                          onOpen={() => {
-                            setIdentifier(item.identifier);
-                          }}
-                        />
-                      ))}
+                    {items.slice(row.index * columns, (row.index + 1) * columns).map((item) => (
+                      <MarketCard
+                        installed={installedByMarketIdentifier.has(item.identifier)}
+                        key={item.identifier}
+                        item={item}
+                        onOpen={() => {
+                          setIdentifier(item.identifier);
+                        }}
+                      />
+                    ))}
                   </div>
                 ))}
               </div>
@@ -1248,9 +1238,7 @@ export function McpMarketPage() {
                 ) : (
                   <>
                     <strong>{items.length}</strong>
-                    <span>
-                      {" "}个当前页匹配，共 {formatMarketCount(totalCount)} 个分类结果
-                    </span>
+                    <span> 个当前页匹配，共 {formatMarketCount(totalCount)} 个分类结果</span>
                   </>
                 )}
               </div>
@@ -1318,9 +1306,7 @@ export function McpMarketPage() {
             {detailQuery.isFetching && !detailQuery.data && !detailQuery.error && (
               <div className="settings-state" role="status">
                 <Dialog.Title className="sr-only">MCP 服务详情</Dialog.Title>
-                <Dialog.Description className="sr-only">
-                  正在读取所选服务的市场资料。
-                </Dialog.Description>
+                <Dialog.Description className="sr-only">正在读取所选服务的市场资料。</Dialog.Description>
                 <LoaderCircle size={18} className="is-spinning" aria-hidden="true" />
                 正在读取详情…
               </div>
@@ -1329,9 +1315,7 @@ export function McpMarketPage() {
               <div className="mcp-market-detail__error" role="alert">
                 <Dialog.Title>MCP 服务详情</Dialog.Title>
                 <Dialog.Description>无法读取所选服务的市场资料。</Dialog.Description>
-                <p className="settings-notice settings-notice--error">
-                  {errorMessage(detailQuery.error)}
-                </p>
+                <p className="settings-notice settings-notice--error">{errorMessage(detailQuery.error)}</p>
                 <Button
                   className="settings-action settings-action--quiet"
                   size="small"
@@ -1346,23 +1330,25 @@ export function McpMarketPage() {
               <MarketDetailView
                 detail={detailQuery.data}
                 installedPluginId={installedByMarketIdentifier.get(detailQuery.data.identifier) ?? null}
-                installPanel={installIdentifier === detailQuery.data.identifier ? (
-                  <McpInstallPanel
-                    key={detailQuery.data.identifier}
-                    identifier={detailQuery.data.identifier}
-                    displayName={detailQuery.data.name}
-                    onInstalled={(plugin) => {
-                      setInstallIdentifier(null);
-                      void queryClient.invalidateQueries({ queryKey: ["mcp-plugins"] });
-                      navigate(`/settings/ai/plugins?plugin=${encodeURIComponent(plugin.id)}`);
-                    }}
-                    onManage={(pluginId) => {
-                      setInstallIdentifier(null);
-                      navigate(`/settings/ai/plugins?plugin=${encodeURIComponent(pluginId)}`);
-                    }}
-                    onClose={() => setInstallIdentifier(null)}
-                  />
-                ) : undefined}
+                installPanel={
+                  installIdentifier === detailQuery.data.identifier ? (
+                    <McpInstallPanel
+                      key={detailQuery.data.identifier}
+                      identifier={detailQuery.data.identifier}
+                      displayName={detailQuery.data.name}
+                      onInstalled={(plugin) => {
+                        setInstallIdentifier(null);
+                        void queryClient.invalidateQueries({ queryKey: ["mcp-plugins"] });
+                        navigate(`/settings/ai/plugins?plugin=${encodeURIComponent(plugin.id)}`);
+                      }}
+                      onManage={(pluginId) => {
+                        setInstallIdentifier(null);
+                        navigate(`/settings/ai/plugins?plugin=${encodeURIComponent(pluginId)}`);
+                      }}
+                      onClose={() => setInstallIdentifier(null)}
+                    />
+                  ) : undefined
+                }
                 onInstall={() => {
                   setInstallIdentifier(detailQuery.data.identifier);
                 }}

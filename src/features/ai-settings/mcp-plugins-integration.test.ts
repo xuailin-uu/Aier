@@ -55,7 +55,7 @@ describe("MCP 插件安装与管理入口", () => {
     expect(configFields).toContain('kind: field.pathKind ?? "directory"');
     expect(configFields).toContain("ownerId,");
     expect(configFields).toContain('readOnly={field.kind === "path"}');
-    expect(configFields).toContain("`${secretPreview}；输入新值可替换`");
+    expect(configFields).toContain("preview={secretPreviews[field.id]}");
   });
 
   it("沿用设置页语义令牌和统一弹窗按钮", () => {
@@ -64,17 +64,17 @@ describe("MCP 插件安装与管理入口", () => {
     expect(styles).not.toContain("--font-weight-");
     expect(installPanel).toContain("settings-action--primary");
     expect(installPanel).toContain("settings-action--quiet");
-    expect(plugins).toContain("settings-action--edit");
+    expect(plugins).toContain("<SettingsEntry");
     expect(plugins).toContain("settings-action--delete");
     expect(plugins).toContain("showSaveSuccessToast");
     expect(plugins).toContain("mcp-plugin-editor__last-test");
   });
 
-  it("列表显示安装时间和操作表头", () => {
-    expect(plugins).toContain('<th className="mcp-plugins__installed-at">安装时间</th>');
+  it("插件行显示安装时间，并提供配置、测试和卸载入口", () => {
     expect(plugins).toContain('dateTime={plugin.installedAt}');
-    expect(plugins).toContain('<th className="settings-table__actions-column">操作</th>');
-    expect(plugins).toContain('<td className="settings-table__actions-column">');
+    expect(plugins).toContain('onEdit={() => openEditor(plugin.id, "configuration")}');
+    expect(plugins).toContain('run: () => void testPlugin(plugin)');
+    expect(plugins).toContain('run: () => void previewUninstall(plugin)');
   });
 
   it("插件配置头部沿用市场详情的标签与链接样式", () => {

@@ -17,3 +17,4 @@ export * from "./Switch";
 export * from "./Table";
 export * from "./ToggleGroup";
 export * from "./SecretField";
+export * from "./Settings";

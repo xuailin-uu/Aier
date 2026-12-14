@@ -1,9 +1,11 @@
 import {
-  ChevronLeft,
+  ArrowLeft,
   RefreshCw,
   Cpu,
   Database,
   Globe2,
+  Check,
+  SlidersHorizontal,
   Monitor,
   Moon,
   Paintbrush,
@@ -19,23 +21,23 @@ import {
   Languages,
   type LucideIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 
 import "element-theme-default/lib/button.css";
-import "element-theme-default/lib/card.css";
-import "element-theme-default/lib/radio.css";
-
+import "../styles/settings.css";
 import {
   ElementButton as Button,
-  ElementCard as Card,
-  ElementRadio as Radio,
+  ToggleGroup,
+  ToggleGroupItem,
+  SettingsRow,
+  SettingsGroup,
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
 } from "../components/ui";
-import {
-  useUiStore,
-  type NavigationLayout,
-  type ThemePreference,
-} from "../stores/ui-store";
+import { useUiStore, type NavigationLayout, type ThemePreference } from "../stores/ui-store";
 import { useWorkspaceTabsStore } from "../stores/workspace-tabs-store";
 import { useWorkspaceProtection } from "../components/shell/WorkspaceProtection";
 
@@ -119,13 +121,17 @@ export function SettingsPage() {
   const navigate = useNavigate();
   const lastWorkPath = useWorkspaceTabsStore((state) => state.lastWorkPath);
   const [menuSearch, setMenuSearch] = useState("");
+  const [category, setCategory] = useState("全部");
+  const content = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    content.current?.scrollTo(0, 0);
+  }, [location.pathname]);
   const normalizedMenuSearch = menuSearch.trim().toLocaleLowerCase();
   const filteredNavigationGroups = settingsNavigationGroups
+    .filter((group) => category === "全部" || group.label === category)
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) =>
-        item.label.toLocaleLowerCase().includes(normalizedMenuSearch),
-      ),
+      items: group.items.filter((item) => item.label.toLocaleLowerCase().includes(normalizedMenuSearch)),
     }))
     .filter((group) => group.items.length > 0);
 
@@ -137,12 +143,15 @@ export function SettingsPage() {
             <Button
               className="settings-navigation__back"
               type="text"
-              onClick={() => void protection.request([location.pathname], () => navigate(lastWorkPath), "navigate")}
+              onClick={() =>
+                void protection.request([location.pathname], () => navigate(lastWorkPath), "navigate")
+              }
             >
               <span className="sr-only">返回设置前的工作页面</span>
-              <ChevronLeft size={18} aria-hidden="true" />
+              <ArrowLeft size={17} aria-hidden="true" />
+              返回应用
             </Button>
-            <h1 className="settings-navigation__title">设置</h1>
+            <h1 className="sr-only">设置</h1>
           </header>
           <form
             className="settings-navigation__search"
@@ -161,6 +170,23 @@ export function SettingsPage() {
                 onChange={(event) => setMenuSearch(event.target.value)}
               />
             </label>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                className="settings-icon"
+                aria-label={"筛选设置分类，当前" + category}
+                data-filtered={category !== "全部"}
+              >
+                <SlidersHorizontal size={16} />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                {["全部", ...settingsNavigationGroups.map((group) => group.label)].map((label) => (
+                  <DropdownMenuItem key={label} onSelect={() => setCategory(label)}>
+                    {label}
+                    {category === label && <Check size={15} />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </form>
           <nav className="settings-navigation__menu" aria-label="设置分类">
             {filteredNavigationGroups.map((group) => (
@@ -173,14 +199,14 @@ export function SettingsPage() {
                     return (
                       <Button
                         className={
-                          isActive
-                            ? "settings-navigation__item is-active"
-                            : "settings-navigation__item"
+                          isActive ? "settings-navigation__item is-active" : "settings-navigation__item"
                         }
                         key={item.path}
                         data-workspace-path={item.path}
                         type="text"
-                        onClick={() => void protection.request([location.pathname], () => navigate(item.path), "navigate")}
+                        onClick={() =>
+                          void protection.request([location.pathname], () => navigate(item.path), "navigate")
+                        }
                       >
                         <item.icon size={16} aria-hidden="true" />
                         {item.label}
@@ -198,8 +224,10 @@ export function SettingsPage() {
           </nav>
         </aside>
 
-        <div className="settings-content">
-          <Outlet />
+        <div className="settings-content" ref={content}>
+          <div className="settings-column">
+            <Outlet />
+          </div>
         </div>
       </section>
     </div>
@@ -219,75 +247,59 @@ export function AppearanceSettingsPage() {
         <p>主题与功能区布局会立即应用，并在下次启动时继续使用。</p>
       </div>
 
-      <Card
-        className="appearance-setting-card"
-        bodyStyle={{ padding: "var(--space-4)" }}
-        header={(
-          <div className="appearance-setting-group__heading">
-            <h3 id="theme-setting-heading">界面主题</h3>
-            <p>选择跟随系统，或固定使用浅色、深色模式。</p>
-          </div>
-        )}
-      >
-        <div className="theme-options" role="group" aria-label="界面主题">
-          {themeOptions.map((option) => {
-            const isSelected = theme === option.value;
-
-            return (
-              <Radio
-                checked={isSelected}
-                className={isSelected ? "theme-option is-selected" : "theme-option"}
-                key={option.value}
-                value={option.value}
-                onChange={() => setTheme(option.value)}
-              >
-                <span className="theme-option__icon" aria-hidden="true">
-                  <option.icon size={18} />
+      <SettingsGroup title="主题">
+        <SettingsRow
+          title="界面主题"
+          description={themeOptions.find((option) => option.value === theme)?.description}
+        >
+          <ToggleGroup
+            className="settings-thumbnails"
+            type="single"
+            value={theme}
+            aria-label="界面主题"
+            onValueChange={(value) => {
+              const option = themeOptions.find((item) => item.value === value);
+              if (option) setTheme(option.value);
+            }}
+          >
+            {themeOptions.map((option) => (
+              <ToggleGroupItem key={option.value} value={option.value}>
+                <span aria-hidden="true" className={"settings-mini " + option.value}>
+                  <i />
+                  <b />
+                  <em />
+                  <option.icon size={14} />
                 </span>
-                <span className="theme-option__content">
-                  <strong>{option.label}</strong>
-                  <span>{option.description}</span>
-                </span>
-              </Radio>
-            );
-          })}
-        </div>
-      </Card>
-
-      <Card
-        className="appearance-setting-card"
-        bodyStyle={{ padding: "var(--space-4)" }}
-        header={(
-          <div className="appearance-setting-group__heading">
-            <h3 id="navigation-layout-heading">功能区布局</h3>
-            <p>垂直与水平布局使用同一组功能入口和已打开标签页。</p>
-          </div>
-        )}
-      >
-        <div className="layout-options" role="group" aria-label="功能区布局">
-          {navigationLayoutOptions.map((option) => {
-            const isSelected = navigationLayout === option.value;
-
-            return (
-              <Radio
-                checked={isSelected}
-                className={isSelected ? "theme-option is-selected" : "theme-option"}
-                key={option.value}
-                value={option.value}
-                onChange={() => setNavigationLayout(option.value)}
-              >
-                <span className="theme-option__icon" aria-hidden="true">
-                  <option.icon size={18} />
-                </span>
-                <span className="theme-option__content">
-                  <strong>{option.label}</strong>
-                  <span>{option.description}</span>
-                </span>
-              </Radio>
-            );
-          })}
-        </div>
-      </Card>
+                {option.label}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </SettingsRow>
+      </SettingsGroup>
+      <SettingsGroup title="布局">
+        <SettingsRow
+          title="功能区布局"
+          description={navigationLayoutOptions.find((option) => option.value === navigationLayout)?.description}
+        >
+          <ToggleGroup
+            className="settings-layout-options"
+            type="single"
+            value={navigationLayout}
+            aria-label="功能区布局"
+            onValueChange={(value) => {
+              const option = navigationLayoutOptions.find((item) => item.value === value);
+              if (option) setNavigationLayout(option.value);
+            }}
+          >
+            {navigationLayoutOptions.map((option) => (
+              <ToggleGroupItem key={option.value} value={option.value}>
+                <option.icon size={16} />
+                {option.label}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </SettingsRow>
+      </SettingsGroup>
     </section>
   );
 }

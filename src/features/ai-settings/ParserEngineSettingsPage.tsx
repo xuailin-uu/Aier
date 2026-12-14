@@ -1,11 +1,10 @@
+import { toast } from "sonner";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
-  CircleAlert,
   CircleDashed,
   CircleX,
-  FileArchive,
   FileScan,
   FlaskConical,
   Image,
@@ -17,12 +16,11 @@ import {
 } from "lucide-react";
 
 import "element-theme-default/lib/button.css";
-import "element-theme-default/lib/card.css";
 import "element-theme-default/lib/radio.css";
 
 import {
   ElementButton as Button,
-  ElementCard as Card,
+  SettingsEntry, SettingsEditor, SettingsGroup, SecretField,
   ElementRadio as Radio,
   Select,
   SelectContent,
@@ -114,7 +112,17 @@ export function ParserEngineSettingsPage() {
   const [minerUTest, setMinerUTest] = useState<ParserEngineTestResult | null>(null);
   const [sampleSuite, setSampleSuite] = useState<MarkItDownSampleSuiteResult | null>(null);
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [editor, setEditor] = useState<"markItDown" | "minerU" | null>(null);
+  const closeEditor = () => {
+    setEditor(null);
+    setMarkItDownDraft(null);
+    setMinerUDraft(null);
+    setMarkItDownErrors({});
+    setMinerUErrors({});
+    setMarkItDownTest(null);
+    setMinerUTest(null);
+    setSampleSuite(null);
+  };
 
   useEffect(() => {
     if (!settingsQuery.data || markItDownDraft || minerUDraft) return;
@@ -133,11 +141,10 @@ export function ParserEngineSettingsPage() {
     const errors = validateMarkItDownDraft(markItDownDraft);
     if (Object.keys(errors).length) {
       setMarkItDownErrors(errors);
-      setNotice("请先修正 MarkItDown 配置。");
+      toast.error("请先修正 MarkItDown 配置。");
       return;
     }
     setBusyAction("save-markitdown");
-    setNotice(null);
     try {
       const saved = await commandData(
         commands.saveMarkitdownConfig({ config: markItDownConfigFrom(markItDownDraft) }),
@@ -145,9 +152,10 @@ export function ParserEngineSettingsPage() {
       setMarkItDownDraft(markItDownDraftFrom(saved));
       setMarkItDownTest(null);
       updateSettings((current) => ({ ...current, markItDown: saved }));
+      setEditor(null);
       showSaveSuccessToast("MarkItDown 配置已保存。");
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     } finally {
       setBusyAction(null);
     }
@@ -158,19 +166,19 @@ export function ParserEngineSettingsPage() {
     const errors = validateMarkItDownDraft(markItDownDraft);
     if (Object.keys(errors).length) {
       setMarkItDownErrors(errors);
-      setNotice("请先修正 MarkItDown 配置。");
+      toast.error("请先修正 MarkItDown 配置。");
       return;
     }
     setBusyAction("test-markitdown");
-    setNotice(null);
     try {
       const result = await commandData(
         commands.testMarkitdown({ config: markItDownConfigFrom(markItDownDraft) }),
       );
       setMarkItDownTest(result);
+      toast[result.status === "healthy" ? "success" : "error"]("MarkItDown " + testLabel(result.status));
       await settingsQuery.refetch();
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     } finally {
       setBusyAction(null);
     }
@@ -181,11 +189,10 @@ export function ParserEngineSettingsPage() {
     const errors = validateMarkItDownDraft(markItDownDraft);
     if (Object.keys(errors).length) {
       setMarkItDownErrors(errors);
-      setNotice("请先修正 MarkItDown 配置。");
+      toast.error("请先修正 MarkItDown 配置。");
       return;
     }
     setBusyAction("samples-markitdown");
-    setNotice(null);
     setSampleSuite(null);
     try {
       const result = await commandData(
@@ -193,7 +200,7 @@ export function ParserEngineSettingsPage() {
       );
       setSampleSuite(result);
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     } finally {
       setBusyAction(null);
     }
@@ -204,11 +211,10 @@ export function ParserEngineSettingsPage() {
     const errors = validateMinerUDraft(minerUDraft);
     if (Object.keys(errors).length) {
       setMinerUErrors(errors);
-      setNotice("请先修正 MinerU 配置。");
+      toast.error("请先修正 MinerU 配置。");
       return;
     }
     setBusyAction("save-mineru");
-    setNotice(null);
     try {
       const saved = await commandData(
         commands.saveMineruConfig({
@@ -219,9 +225,10 @@ export function ParserEngineSettingsPage() {
       setMinerUDraft(minerUDraftFrom(saved));
       setMinerUTest(null);
       updateSettings((current) => ({ ...current, minerU: saved }));
+      setEditor(null);
       showSaveSuccessToast("MinerU 配置已保存。");
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     } finally {
       setBusyAction(null);
     }
@@ -232,11 +239,10 @@ export function ParserEngineSettingsPage() {
     const errors = validateMinerUDraft(minerUDraft);
     if (Object.keys(errors).length) {
       setMinerUErrors(errors);
-      setNotice("请先修正 MinerU 配置。");
+      toast.error("请先修正 MinerU 配置。");
       return;
     }
     setBusyAction("test-mineru");
-    setNotice(null);
     try {
       const result = await commandData(
         commands.testMineruConnection({
@@ -245,9 +251,10 @@ export function ParserEngineSettingsPage() {
         }),
       );
       setMinerUTest(result);
+      toast[result.status === "healthy" ? "success" : "error"]("MinerU " + testLabel(result.status));
       await settingsQuery.refetch();
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     } finally {
       setBusyAction(null);
     }
@@ -269,18 +276,11 @@ export function ParserEngineSettingsPage() {
         </div>
       </header>
 
-      {notice && (
-        <div className="settings-notice parser-engine-notice" role="alert">
-          <CircleAlert size={16} aria-hidden="true" />
-          <span>{notice}</span>
-        </div>
-      )}
-
       {settingsQuery.isError ? (
         <div className="settings-state settings-state--error" role="alert">
           <span>{errorMessage(settingsQuery.error)}</span>
           <Button
-            className="settings-action settings-action--test"
+            className="settings-action settings-action--quiet"
             disabled={settingsQuery.isFetching}
             onClick={() => void settingsQuery.refetch()}
           >
@@ -289,348 +289,395 @@ export function ParserEngineSettingsPage() {
         </div>
       ) : settingsQuery.isLoading || !markItDownDraft || !minerUDraft ? (
         <div className="settings-state">
-          <LoaderCircle className="is-spinning" size={18} />正在读取解析引擎配置…
+          <LoaderCircle className="is-spinning" size={18} />
+          正在读取解析引擎配置…
         </div>
       ) : (
-        <div className="parser-engine-settings__content">
-          <Card
-            className="parser-engine-routing-card"
-            bodyStyle={{ padding: "var(--space-4)" }}
-            header={(
-              <CardHeading
-                icon={FileScan}
-                title="知识库解析路由"
-                description="按文档特征选择解析引擎；复杂 PDF 可在知识库导入时切换为 MinerU。"
-              />
-            )}
-          >
-            <div className="parser-engine-routing-grid">
-              <div className="parser-engine-route">
-                <span className="parser-engine-route__icon" aria-hidden="true">
-                  <ScanText size={18} />
-                </span>
-                <div>
-                  <strong>MarkItDown · 通用解析</strong>
-                  <p>保留标题、列表、表格和链接等结构，输出适合检索与分块的 Markdown。</p>
-                  <div className="parser-engine-format-list" aria-label="MarkItDown 支持格式">
-                    {markItDownFormats.map((format) => <span key={format}>{format}</span>)}
-                  </div>
-                </div>
+        <SettingsGroup title="文档解析">
+          <SettingsEntry
+            name="MarkItDown"
+            icon={<ScanText size={19} />}
+            detail={
+              "通用文档 · " + markItDownDraft.executablePath + " · " + testLabel(markItDownDisplay.status)
+            }
+            onEdit={() => setEditor("markItDown")}
+            disabled={isBusy}
+            actions={[
+              {
+                label: "测试引擎",
+                icon: FileScan,
+                run: () => {
+                  setEditor("markItDown");
+                  void testMarkItDown();
+                },
+              },
+              {
+                label: "样例测试",
+                icon: FlaskConical,
+                run: () => {
+                  setEditor("markItDown");
+                  void runMarkItDownSamples();
+                },
+              },
+            ]}
+          />
+          <SettingsEntry
+            name="MinerU"
+            icon={<Image size={19} />}
+            detail={
+              "图片、扫描件与复杂 PDF · " +
+              minerUModeLabels[minerUDraft.mode] +
+              " · " +
+              testLabel(minerUDisplay.status)
+            }
+            onEdit={() => setEditor("minerU")}
+            disabled={isBusy}
+            actions={[
+              {
+                label: "测试引擎",
+                icon: Server,
+                run: () => {
+                  setEditor("minerU");
+                  void testMinerU();
+                },
+              },
+            ]}
+          />
+          {editor === "markItDown" && (
+            <SettingsEditor
+              title="MarkItDown"
+              busy={isBusy}
+              onClose={closeEditor}
+              description="使用本地命令将常规文档转为 Markdown，保留标题、列表、表格和链接。"
+            >
+              <div className="parser-engine-format-list" aria-label="MarkItDown 支持格式">
+                {markItDownFormats.map((format) => (
+                  <span key={format}>{format}</span>
+                ))}
               </div>
-              <div className="parser-engine-route">
-                <span className="parser-engine-route__icon" aria-hidden="true">
-                  <Image size={18} />
-                </span>
-                <div>
-                  <strong>MinerU · 视觉与复杂版面</strong>
-                  <p>用于图片、扫描件、多栏排版、公式、复杂表格及需要 OCR 的 PDF。</p>
-                  <div className="parser-engine-format-list" aria-label="MinerU 适用场景">
-                    <span>图片 / 扫描件</span><span>复杂 PDF</span><span>公式与复杂表格</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </Card>
-
-          <Card
-            className="parser-engine-config-card"
-            bodyStyle={{ padding: "var(--space-4)" }}
-            header={(
-              <CardHeading
-                icon={ScanText}
-                title="MarkItDown"
-                description="Microsoft MarkItDown 本地命令，用于常规知识库文档解析。"
-              />
-            )}
-          >
-            <div className="parser-engine-field-grid">
-              <Field
-                label="可执行文件"
-                required
-                error={markItDownErrors.executablePath}
-                htmlFor="markitdown-executable"
-              >
-                <input
-                  aria-describedby={markItDownErrors.executablePath ? "markitdown-executable-error" : undefined}
-                  aria-invalid={Boolean(markItDownErrors.executablePath)}
-                  className="settings-field-control"
-                  id="markitdown-executable"
-                  placeholder="markitdown 或完整路径"
-                  spellCheck={false}
-                  value={markItDownDraft.executablePath}
-                  onChange={(event) => {
-                    setMarkItDownDraft((current) => current ? { ...current, executablePath: event.target.value } : current);
-                    setMarkItDownErrors((current) => ({ ...current, executablePath: "" }));
-                    setMarkItDownTest(null);
-                    setSampleSuite(null);
-                  }}
-                />
-                <small>仅允许 markitdown / markitdown.exe；应用会自动查找 PATH、uv 与 Python 用户脚本目录。</small>
-              </Field>
-              <Field
-                label="单文件超时"
-                required
-                error={markItDownErrors.timeoutSeconds}
-                htmlFor="markitdown-timeout"
-              >
-                <div className="parser-engine-input-suffix">
-                  <input
-                    aria-describedby={markItDownErrors.timeoutSeconds ? "markitdown-timeout-error" : undefined}
-                    aria-invalid={Boolean(markItDownErrors.timeoutSeconds)}
-                    className="settings-field-control"
-                    id="markitdown-timeout"
-                    inputMode="numeric"
-                    min={5}
-                    max={120}
-                    type="number"
-                    value={markItDownDraft.timeoutSeconds}
-                    onChange={(event) => {
-                      setMarkItDownDraft((current) => current ? { ...current, timeoutSeconds: event.target.value } : current);
-                      setMarkItDownErrors((current) => ({ ...current, timeoutSeconds: "" }));
-                      setMarkItDownTest(null);
-                    }}
-                  />
-                  <span>秒</span>
-                </div>
-              </Field>
-            </div>
-            <EngineTestPanel display={markItDownDisplay} />
-            <div className="parser-engine-actions">
-              <Button
-                className="settings-action settings-action--test"
-                disabled={isBusy}
-                onClick={() => void runMarkItDownSamples()}
-              >
-                {busyAction === "samples-markitdown" ? <LoaderCircle className="is-spinning" size={15} /> : <FlaskConical size={15} aria-hidden="true" />}
-                生成并解析测试文件
-              </Button>
-              <span className="parser-engine-actions__spacer" />
-              <Button
-                className="settings-action settings-action--test"
-                disabled={isBusy}
-                onClick={() => void testMarkItDown()}
-              >
-                {busyAction === "test-markitdown" ? <LoaderCircle className="is-spinning" size={15} /> : <FileScan size={15} aria-hidden="true" />}
-                测试解析
-              </Button>
-              <Button
-                className="settings-action settings-action--primary"
-                disabled={isBusy}
-                onClick={() => void saveMarkItDown()}
-              >
-                {busyAction === "save-markitdown" ? <LoaderCircle className="is-spinning" size={15} /> : <Save size={15} aria-hidden="true" />}
-                保存
-              </Button>
-            </div>
-            {sampleSuite && <SampleSuitePanel suite={sampleSuite} />}
-          </Card>
-
-          <Card
-            className="parser-engine-config-card"
-            bodyStyle={{ padding: "var(--space-4)" }}
-            header={(
-              <CardHeading
-                icon={Server}
-                title="MinerU"
-                description="支持调用本机 MinerU CLI，或连接自托管及云端 V1 API。"
-              />
-            )}
-          >
-            <div className="parser-engine-mode-group" role="radiogroup" aria-label="MinerU 调用方式">
-              {(Object.keys(minerUModeLabels) as MinerUInvocationMode[]).map((mode) => (
-                <Radio
-                  checked={minerUDraft.mode === mode}
-                  className={minerUDraft.mode === mode ? "parser-engine-mode-option is-active" : "parser-engine-mode-option"}
-                  disabled={isBusy}
-                  key={mode}
-                  value={mode}
-                  onChange={() => {
-                    setMinerUDraft((current) => current ? { ...current, mode } : current);
-                    setMinerUErrors({});
-                    setMinerUTest(null);
-                  }}
-                >
-                  <strong>{minerUModeLabels[mode]}</strong>
-                  <span>{mode === "local" ? "直接调用当前计算机上的 mineru 命令" : "通过服务根地址调用 /v1/* 接口"}</span>
-                </Radio>
-              ))}
-            </div>
-
-            <div className="parser-engine-field-grid">
-              {minerUDraft.mode === "local" ? (
+              <div className="parser-engine-field-grid">
                 <Field
                   label="可执行文件"
                   required
-                  error={minerUErrors.executablePath}
-                  htmlFor="mineru-executable"
+                  error={markItDownErrors.executablePath}
+                  htmlFor="markitdown-executable"
                 >
                   <input
-                    aria-describedby={minerUErrors.executablePath ? "mineru-executable-error" : undefined}
-                    aria-invalid={Boolean(minerUErrors.executablePath)}
+                    aria-describedby={
+                      markItDownErrors.executablePath ? "markitdown-executable-error" : undefined
+                    }
+                    aria-invalid={Boolean(markItDownErrors.executablePath)}
                     className="settings-field-control"
-                    id="mineru-executable"
-                    placeholder="mineru、mineru-kit 或完整路径"
+                    id="markitdown-executable"
+                    placeholder="markitdown 或完整路径"
                     spellCheck={false}
-                    value={minerUDraft.executablePath}
+                    value={markItDownDraft.executablePath}
                     onChange={(event) => {
-                      setMinerUDraft((current) => current ? { ...current, executablePath: event.target.value } : current);
-                      setMinerUErrors((current) => ({ ...current, executablePath: "" }));
-                      setMinerUTest(null);
+                      setMarkItDownDraft((current) =>
+                        current ? { ...current, executablePath: event.target.value } : current,
+                      );
+                      setMarkItDownErrors((current) => ({ ...current, executablePath: "" }));
+                      setMarkItDownTest(null);
+                      setSampleSuite(null);
                     }}
                   />
-                  <small>支持 mineru 与 mineru-kit；连接测试验证命令入口，模型状态在首次真实解析时确认。</small>
+                  <small>
+                    仅允许 markitdown / markitdown.exe；应用会自动查找 PATH、uv 与 Python 用户脚本目录。
+                  </small>
                 </Field>
-              ) : (
-                <>
+                <Field
+                  label="单文件超时"
+                  required
+                  error={markItDownErrors.timeoutSeconds}
+                  htmlFor="markitdown-timeout"
+                >
+                  <div className="parser-engine-input-suffix">
+                    <input
+                      aria-describedby={
+                        markItDownErrors.timeoutSeconds ? "markitdown-timeout-error" : undefined
+                      }
+                      aria-invalid={Boolean(markItDownErrors.timeoutSeconds)}
+                      className="settings-field-control"
+                      id="markitdown-timeout"
+                      inputMode="numeric"
+                      min={5}
+                      max={120}
+                      type="number"
+                      value={markItDownDraft.timeoutSeconds}
+                      onChange={(event) => {
+                        setMarkItDownDraft((current) =>
+                          current ? { ...current, timeoutSeconds: event.target.value } : current,
+                        );
+                        setMarkItDownErrors((current) => ({ ...current, timeoutSeconds: "" }));
+                        setMarkItDownTest(null);
+                      }}
+                    />
+                    <span>秒</span>
+                  </div>
+                </Field>
+              </div>
+              <EngineTestPanel display={markItDownDisplay} />
+              {sampleSuite && <SampleSuitePanel suite={sampleSuite} />}
+              <div className="dialog-actions parser-engine-actions">
+                <Button
+                  className="settings-action settings-action--quiet"
+                  disabled={isBusy}
+                  onClick={() => void runMarkItDownSamples()}
+                >
+                  {busyAction === "samples-markitdown" ? (
+                    <LoaderCircle className="is-spinning" size={15} />
+                  ) : (
+                    <FlaskConical size={15} aria-hidden="true" />
+                  )}
+                  生成并解析测试文件
+                </Button>
+                <span className="parser-engine-actions__spacer" />
+                <Button
+                  className="settings-action settings-action--quiet"
+                  disabled={isBusy}
+                  onClick={() => void testMarkItDown()}
+                >
+                  {busyAction === "test-markitdown" ? (
+                    <LoaderCircle className="is-spinning" size={15} />
+                  ) : (
+                    <FileScan size={15} aria-hidden="true" />
+                  )}
+                  测试解析
+                </Button>
+                <Button
+                  className="settings-action settings-action--primary"
+                  disabled={isBusy}
+                  onClick={() => void saveMarkItDown()}
+                >
+                  {busyAction === "save-markitdown" ? (
+                    <LoaderCircle className="is-spinning" size={15} />
+                  ) : (
+                    <Save size={15} aria-hidden="true" />
+                  )}
+                  保存
+                </Button>
+              </div>
+            </SettingsEditor>
+          )}
+          {editor === "minerU" && (
+            <SettingsEditor
+              title="MinerU"
+              busy={isBusy}
+              onClose={closeEditor}
+              description="适用于 OCR、多栏排版、公式与复杂表格。支持本机 CLI、自托管或云端 V1 API。"
+            >
+              <div className="parser-engine-mode-group" role="radiogroup" aria-label="MinerU 调用方式">
+                {(Object.keys(minerUModeLabels) as MinerUInvocationMode[]).map((mode) => (
+                  <Radio
+                    checked={minerUDraft.mode === mode}
+                    className={
+                      minerUDraft.mode === mode
+                        ? "parser-engine-mode-option is-active"
+                        : "parser-engine-mode-option"
+                    }
+                    disabled={isBusy}
+                    key={mode}
+                    value={mode}
+                    onChange={() => {
+                      setMinerUDraft((current) => (current ? { ...current, mode } : current));
+                      setMinerUErrors({});
+                      setMinerUTest(null);
+                    }}
+                  >
+                    <strong>{minerUModeLabels[mode]}</strong>
+                    <span>
+                      {mode === "local"
+                        ? "直接调用当前计算机上的 mineru 命令"
+                        : "通过服务根地址调用 /v1/* 接口"}
+                    </span>
+                  </Radio>
+                ))}
+              </div>
+
+              <div className="parser-engine-field-grid">
+                {minerUDraft.mode === "local" ? (
                   <Field
-                    label="API 服务根地址"
+                    label="可执行文件"
                     required
-                    error={minerUErrors.apiBaseUrl}
-                    htmlFor="mineru-api-url"
+                    error={minerUErrors.executablePath}
+                    htmlFor="mineru-executable"
                   >
                     <input
-                      aria-describedby={minerUErrors.apiBaseUrl ? "mineru-api-url-error" : undefined}
-                      aria-invalid={Boolean(minerUErrors.apiBaseUrl)}
+                      aria-describedby={minerUErrors.executablePath ? "mineru-executable-error" : undefined}
+                      aria-invalid={Boolean(minerUErrors.executablePath)}
                       className="settings-field-control"
-                      id="mineru-api-url"
-                      placeholder="http://127.0.0.1:8000"
+                      id="mineru-executable"
+                      placeholder="mineru、mineru-kit 或完整路径"
                       spellCheck={false}
-                      type="url"
-                      value={minerUDraft.apiBaseUrl}
+                      value={minerUDraft.executablePath}
                       onChange={(event) => {
-                        setMinerUDraft((current) => current ? { ...current, apiBaseUrl: event.target.value } : current);
-                        setMinerUErrors((current) => ({ ...current, apiBaseUrl: "" }));
+                        setMinerUDraft((current) =>
+                          current ? { ...current, executablePath: event.target.value } : current,
+                        );
+                        setMinerUErrors((current) => ({ ...current, executablePath: "" }));
                         setMinerUTest(null);
                       }}
                     />
-                    <small>填写 /v1 之前的地址；测试使用 GET /v1/health。</small>
+                    <small>
+                      支持 mineru 与 mineru-kit；连接测试验证命令入口，模型状态在首次真实解析时确认。
+                    </small>
                   </Field>
-                  <Field
-                    label="API Key"
-                    error={minerUErrors.apiKey}
-                    htmlFor="mineru-api-key"
-                  >
-                    <input
-                      aria-describedby={minerUErrors.apiKey ? "mineru-api-key-error" : undefined}
-                      aria-invalid={Boolean(minerUErrors.apiKey)}
-                      autoComplete="new-password"
-                      className="settings-field-control"
-                      id="mineru-api-key"
-                      placeholder={minerUDraft.hasSavedApiKey && !minerUDraft.apiKeyDirty ? "已安全保存，留空不修改" : "本地匿名服务可留空"}
-                      type="password"
-                      value={minerUDraft.apiKey}
-                      onChange={(event) => {
-                        setMinerUDraft((current) => current ? { ...current, apiKey: event.target.value, apiKeyDirty: true } : current);
-                        setMinerUErrors((current) => ({ ...current, apiKey: "" }));
-                        setMinerUTest(null);
-                      }}
-                    />
-                    {minerUDraft.hasSavedApiKey && !minerUDraft.apiKeyDirty && <small>API Key 已通过 Windows DPAPI 保护。</small>}
-                    {minerUDraft.hasSavedApiKey && minerUDraft.apiKeyDirty && !minerUDraft.apiKey && (
-                      <small>保存后将清除已保护的 API Key。</small>
-                    )}
-                    {minerUDraft.hasSavedApiKey && !minerUDraft.apiKeyDirty && (
-                      <Button
-                        className="settings-action settings-action--delete parser-engine-clear-secret"
-                        disabled={isBusy}
-                        size="small"
-                        onClick={() => {
-                          setMinerUDraft((current) => current ? { ...current, apiKey: "", apiKeyDirty: true } : current);
+                ) : (
+                  <>
+                    <Field
+                      label="API 服务根地址"
+                      required
+                      error={minerUErrors.apiBaseUrl}
+                      htmlFor="mineru-api-url"
+                    >
+                      <input
+                        aria-describedby={minerUErrors.apiBaseUrl ? "mineru-api-url-error" : undefined}
+                        aria-invalid={Boolean(minerUErrors.apiBaseUrl)}
+                        className="settings-field-control"
+                        id="mineru-api-url"
+                        placeholder="http://127.0.0.1:8000"
+                        spellCheck={false}
+                        type="url"
+                        value={minerUDraft.apiBaseUrl}
+                        onChange={(event) => {
+                          setMinerUDraft((current) =>
+                            current ? { ...current, apiBaseUrl: event.target.value } : current,
+                          );
+                          setMinerUErrors((current) => ({ ...current, apiBaseUrl: "" }));
                           setMinerUTest(null);
                         }}
-                      >
-                        <Trash2 size={14} aria-hidden="true" />清除已保存 Key
-                      </Button>
-                    )}
-                  </Field>
-                </>
-              )}
-              <Field label="解析质量" htmlFor="mineru-tier">
-                <Select
-                  value={minerUDraft.tier}
-                  onValueChange={(value) => {
-                    setMinerUDraft((current) => current ? { ...current, tier: value as MinerUTier } : current);
-                    setMinerUTest(null);
-                  }}
-                >
-                  <SelectTrigger id="mineru-tier" aria-label="MinerU 解析质量"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {(Object.keys(minerUTierLabels) as MinerUTier[]).map((tier) => (
-                      <SelectItem value={tier} key={tier}>{minerUTierLabels[tier]}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <small>Flash 最快，Basic 资源占用较低，Standard 适合复杂 PDF，Advanced 质量优先。</small>
-              </Field>
-              <Field
-                label="连接超时"
-                required
-                error={minerUErrors.timeoutSeconds}
-                htmlFor="mineru-timeout"
-              >
-                <div className="parser-engine-input-suffix">
-                  <input
-                    aria-describedby={minerUErrors.timeoutSeconds ? "mineru-timeout-error" : undefined}
-                    aria-invalid={Boolean(minerUErrors.timeoutSeconds)}
-                    className="settings-field-control"
-                    id="mineru-timeout"
-                    inputMode="numeric"
-                    min={5}
-                    max={120}
-                    type="number"
-                    value={minerUDraft.timeoutSeconds}
-                    onChange={(event) => {
-                      setMinerUDraft((current) => current ? { ...current, timeoutSeconds: event.target.value } : current);
-                      setMinerUErrors((current) => ({ ...current, timeoutSeconds: "" }));
+                      />
+                      <small>填写 /v1 之前的地址；测试使用 GET /v1/health。</small>
+                    </Field>
+                    <Field label="API Key" error={minerUErrors.apiKey} htmlFor="mineru-api-key">
+                      <SecretField
+                        label="API Key"
+                        saved={minerUDraft.hasSavedApiKey && !minerUDraft.apiKeyDirty ? { type: "mineru" } : undefined}
+                        aria-describedby={minerUErrors.apiKey ? "mineru-api-key-error" : undefined}
+                        aria-invalid={Boolean(minerUErrors.apiKey)}
+                        autoComplete="new-password"
+                        className="settings-field-control"
+                        id="mineru-api-key"
+                        placeholder="本地匿名服务可留空"
+                        value={minerUDraft.apiKey}
+                        onChange={(event) => {
+                          setMinerUDraft((current) =>
+                            current ? { ...current, apiKey: event.target.value, apiKeyDirty: true } : current,
+                          );
+                          setMinerUErrors((current) => ({ ...current, apiKey: "" }));
+                          setMinerUTest(null);
+                        }}
+                      />
+                      {minerUDraft.hasSavedApiKey && !minerUDraft.apiKeyDirty && (
+                        <small>API Key 已通过 Windows DPAPI 保护。</small>
+                      )}
+                      {minerUDraft.hasSavedApiKey && minerUDraft.apiKeyDirty && !minerUDraft.apiKey && (
+                        <small>保存后将清除已保护的 API Key。</small>
+                      )}
+                      {minerUDraft.hasSavedApiKey && !minerUDraft.apiKeyDirty && (
+                        <Button
+                          className="settings-action settings-action--delete parser-engine-clear-secret"
+                          disabled={isBusy}
+                          size="small"
+                          onClick={() => {
+                            setMinerUDraft((current) =>
+                              current ? { ...current, apiKey: "", apiKeyDirty: true } : current,
+                            );
+                            setMinerUTest(null);
+                          }}
+                        >
+                          <Trash2 size={14} aria-hidden="true" />
+                          清除已保存 Key
+                        </Button>
+                      )}
+                    </Field>
+                  </>
+                )}
+                <Field label="解析质量" htmlFor="mineru-tier">
+                  <Select
+                    value={minerUDraft.tier}
+                    onValueChange={(value) => {
+                      setMinerUDraft((current) =>
+                        current ? { ...current, tier: value as MinerUTier } : current,
+                      );
                       setMinerUTest(null);
                     }}
-                  />
-                  <span>秒</span>
-                </div>
-              </Field>
-            </div>
-            <EngineTestPanel display={minerUDisplay} />
-            <div className="parser-engine-actions">
-              <span className="parser-engine-actions__spacer" />
-              <Button
-                className="settings-action settings-action--test"
-                disabled={isBusy}
-                onClick={() => void testMinerU()}
-              >
-                {busyAction === "test-mineru" ? <LoaderCircle className="is-spinning" size={15} /> : <FileScan size={15} aria-hidden="true" />}
-                {minerUDraft.mode === "api" ? "测试连接" : "测试本地命令"}
-              </Button>
-              <Button
-                className="settings-action settings-action--primary"
-                disabled={isBusy}
-                onClick={() => void saveMinerU()}
-              >
-                {busyAction === "save-mineru" ? <LoaderCircle className="is-spinning" size={15} /> : <Save size={15} aria-hidden="true" />}
-                保存
-              </Button>
-            </div>
-          </Card>
-        </div>
+                  >
+                    <SelectTrigger id="mineru-tier" aria-label="MinerU 解析质量">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(Object.keys(minerUTierLabels) as MinerUTier[]).map((tier) => (
+                        <SelectItem value={tier} key={tier}>
+                          {minerUTierLabels[tier]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <small>Flash 最快，Basic 资源占用较低，Standard 适合复杂 PDF，Advanced 质量优先。</small>
+                </Field>
+                <Field label="连接超时" required error={minerUErrors.timeoutSeconds} htmlFor="mineru-timeout">
+                  <div className="parser-engine-input-suffix">
+                    <input
+                      aria-describedby={minerUErrors.timeoutSeconds ? "mineru-timeout-error" : undefined}
+                      aria-invalid={Boolean(minerUErrors.timeoutSeconds)}
+                      className="settings-field-control"
+                      id="mineru-timeout"
+                      inputMode="numeric"
+                      min={5}
+                      max={120}
+                      type="number"
+                      value={minerUDraft.timeoutSeconds}
+                      onChange={(event) => {
+                        setMinerUDraft((current) =>
+                          current ? { ...current, timeoutSeconds: event.target.value } : current,
+                        );
+                        setMinerUErrors((current) => ({ ...current, timeoutSeconds: "" }));
+                        setMinerUTest(null);
+                      }}
+                    />
+                    <span>秒</span>
+                  </div>
+                </Field>
+              </div>
+              <EngineTestPanel display={minerUDisplay} />
+              <div className="dialog-actions parser-engine-actions">
+                <span className="parser-engine-actions__spacer" />
+                <Button
+                  className="settings-action settings-action--quiet"
+                  disabled={isBusy}
+                  onClick={() => void testMinerU()}
+                >
+                  {busyAction === "test-mineru" ? (
+                    <LoaderCircle className="is-spinning" size={15} />
+                  ) : (
+                    <FileScan size={15} aria-hidden="true" />
+                  )}
+                  {minerUDraft.mode === "api" ? "测试连接" : "测试本地命令"}
+                </Button>
+                <Button
+                  className="settings-action settings-action--primary"
+                  disabled={isBusy}
+                  onClick={() => void saveMinerU()}
+                >
+                  {busyAction === "save-mineru" ? (
+                    <LoaderCircle className="is-spinning" size={15} />
+                  ) : (
+                    <Save size={15} aria-hidden="true" />
+                  )}
+                  保存
+                </Button>
+              </div>
+            </SettingsEditor>
+          )}
+        </SettingsGroup>
       )}
     </section>
   );
 }
 
-function CardHeading({
-  icon: Icon,
-  title,
-  description,
-}: {
-  icon: typeof FileArchive;
-  title: string;
-  description: string;
-}) {
-  return (
-    <div className="parser-engine-card-heading">
-      <span aria-hidden="true"><Icon size={18} /></span>
-      <div><h3>{title}</h3><p>{description}</p></div>
-    </div>
-  );
+function testLabel(status: ParserEngineTestStatus) {
+  return status === "healthy" ? "测试通过" : status === "failed" ? "测试失败" : "尚未测试";
 }
 
 function Field({

@@ -26,6 +26,7 @@ export function Slider({
       </SliderPrimitive.Track>
       {Array.from({ length: thumbCount }, (_, index) => (
         <SliderPrimitive.Thumb
+          aria-label={thumbCount === 1 ? props["aria-label"] : undefined}
           className="ui-slider__thumb"
           data-slot="slider-thumb"
           key={index}

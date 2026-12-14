@@ -1,3 +1,4 @@
+import { SettingsEntry } from "../../components/ui";
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -10,7 +11,6 @@ import {
   History,
   ListChecks,
   LoaderCircle,
-  Pencil,
   Package,
   Search,
   Settings2,
@@ -94,7 +94,6 @@ export function McpPluginsPage() {
   const [busyPluginId, setBusyPluginId] = useState<string | null>(null);
   const busyPluginIdRef = useRef<string | null>(null);
   const [testingPluginId, setTestingPluginId] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   // Keep the selected plugin in one place: router updates may be deferred.
   // Mirroring it in local state can reopen the dialog while closing navigation commits.
   const detailId = searchParams.get("plugin");
@@ -157,11 +156,10 @@ export function McpPluginsPage() {
     if (busyPluginIdRef.current) return;
     busyPluginIdRef.current = pluginId;
     setBusyPluginId(pluginId);
-    setNotice(null);
     try {
       await action();
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     } finally {
       busyPluginIdRef.current = null;
       setBusyPluginId(null);
@@ -199,7 +197,7 @@ export function McpPluginsPage() {
       );
       await refresh(plugin.id);
       if (enabled && !result.enabled) {
-        setNotice(result.lastErrorMessage ?? "连接测试未通过，插件仍保持停用。");
+        toast.error(result.lastErrorMessage ?? "连接测试未通过，插件仍保持停用。");
       }
     });
 
@@ -228,7 +226,6 @@ export function McpPluginsPage() {
     const preview = uninstall;
     busyPluginIdRef.current = preview.pluginId;
     setBusyPluginId(preview.pluginId);
-    setNotice(null);
     try {
       await commandData(commands.uninstallMcpPlugin({
         ownerId,
@@ -240,7 +237,7 @@ export function McpPluginsPage() {
       await refresh();
       showSaveSuccessToast(`${preview.name} 已卸载。`);
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     } finally {
       busyPluginIdRef.current = null;
       setBusyPluginId(null);
@@ -266,27 +263,48 @@ export function McpPluginsPage() {
         </Button>
       </header>
 
-      {pendingPlans.error && <p className="settings-notice settings-notice--error" role="alert">{errorMessage(pendingPlans.error)}</p>}
-      {pendingPlans.data?.map(plan => (
-        <Button key={plan.planId} className="settings-action settings-action--quiet" onClick={() => setInstall(plan)}>
+      {pendingPlans.error && (
+        <p className="settings-notice settings-notice--error" role="alert">
+          {errorMessage(pendingPlans.error)}
+        </p>
+      )}
+      {pendingPlans.data?.map((plan) => (
+        <Button
+          key={plan.planId}
+          className="settings-action settings-action--quiet"
+          onClick={() => setInstall(plan)}
+        >
           继续安装 {plan.name}
         </Button>
       ))}
-      <Dialog.Root open={install !== null} onOpenChange={open => { if (!open) setInstall(null); }}>
-        {install && <Dialog.Portal>
-          <Dialog.Overlay className="dialog-overlay" />
-          <Dialog.Content className="dialog-content">
-            <Dialog.Title className="sr-only">安装 MCP 服务</Dialog.Title>
-            <Dialog.Description className="sr-only">配置本地安装或远程连接</Dialog.Description>
-            <McpInstallPanel {...(install === "direct" ? {} : { preparedPlan: install })}
-              onInstalled={plugin => { void refresh(plugin.id); }}
-              onManage={id => { setInstall(null); openEditor(id, "configuration"); }}
-              onClose={() => setInstall(null)} />
-          </Dialog.Content>
-        </Dialog.Portal>}
+      <Dialog.Root
+        open={install !== null}
+        onOpenChange={(open) => {
+          if (!open) setInstall(null);
+        }}
+      >
+        {install && (
+          <Dialog.Portal>
+            <Dialog.Overlay className="dialog-overlay" />
+            <Dialog.Content className="dialog-content">
+              <Dialog.Title className="sr-only">安装 MCP 服务</Dialog.Title>
+              <Dialog.Description className="sr-only">配置本地安装或远程连接</Dialog.Description>
+              <McpInstallPanel
+                {...(install === "direct" ? {} : { preparedPlan: install })}
+                onInstalled={(plugin) => {
+                  void refresh(plugin.id);
+                }}
+                onManage={(id) => {
+                  setInstall(null);
+                  openEditor(id, "configuration");
+                }}
+                onClose={() => setInstall(null)}
+              />
+            </Dialog.Content>
+          </Dialog.Portal>
+        )}
       </Dialog.Root>
 
-      {notice && <p className="settings-notice settings-notice--error" role="alert">{notice}</p>}
       <div className="settings-filters mcp-plugins__filters">
         <label className="search-field">
           <Search size={15} aria-hidden="true" />
@@ -307,10 +325,14 @@ export function McpPluginsPage() {
             setPage(1);
           }}
         >
-          <SelectTrigger aria-label="插件筛选"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label="插件筛选">
+            <SelectValue />
+          </SelectTrigger>
           <SelectContent align="end">
             {filterOptions.map((option) => (
-              <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
             ))}
           </SelectContent>
         </Select>
@@ -318,7 +340,8 @@ export function McpPluginsPage() {
 
       {listQuery.isLoading && (
         <div className="settings-state" role="status">
-          <LoaderCircle className="is-spinning" size={18} />正在读取插件…
+          <LoaderCircle className="is-spinning" size={18} />
+          正在读取插件…
         </div>
       )}
       {listQuery.error && (
@@ -332,104 +355,58 @@ export function McpPluginsPage() {
       {data && data.items.length === 0 && (
         <div className="settings-state mcp-plugins__empty" role="status">
           <Boxes size={28} aria-hidden="true" />
-          <h3>{data.totalCount === 0 && !query && filter === "all" ? "还没有安装插件" : "没有符合条件的插件"}</h3>
-          <p>{data.totalCount === 0 && !query && filter === "all" ? "添加本地或远程服务，也可以从 MCP 市场选择。" : "请调整搜索词或筛选条件。"}</p>
+          <h3>
+            {data.totalCount === 0 && !query && filter === "all" ? "还没有安装插件" : "没有符合条件的插件"}
+          </h3>
+          <p>
+            {data.totalCount === 0 && !query && filter === "all"
+              ? "添加本地或远程服务，也可以从 MCP 市场选择。"
+              : "请调整搜索词或筛选条件。"}
+          </p>
         </div>
       )}
       {data && data.items.length > 0 && (
         <>
-          <div className="settings-table-wrap">
-            <table className="settings-table mcp-plugins__table">
-              <thead>
-                <tr>
-                  <th>插件</th>
-                  <th>接入方式</th>
-                  <th>连通性</th>
-                  <th>工具数</th>
-                  <th className="mcp-plugins__installed-at">安装时间</th>
-                  <th>启用</th>
-                  <th className="settings-table__actions-column">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.items.map((plugin) => {
-                  const busy = busyPluginId === plugin.id;
-                  return (
-                    <tr key={plugin.id}>
-                      <td className="mcp-plugins__name-cell">
-                        <button
-                          className="settings-entity-link"
-                          type="button"
-                          onClick={() => openEditor(plugin.id, "configuration")}
-                        >
-                          <AiEntityIcon
-                            icon={plugin.icon ? { source: "url", value: plugin.icon } : null}
-                            kind="provider"
-                            size={40}
-                          />
-                          <span><strong>{plugin.name}</strong><small>{plugin.canonicalName}</small></span>
-                        </button>
-                      </td>
-                      <td>
-                        <span className="mcp-plugins__transport">
-                          {plugin.transport === "stdio" ? <Boxes size={14} /> : <Cloud size={14} />}
-                          {transportLabels[plugin.transport]}
-                          {plugin.transport === "legacySse" && <small>兼容</small>}
-                        </span>
-                      </td>
-                      <td><PluginStatus plugin={plugin} /></td>
-                      <td>{plugin.toolCount}</td>
-                      <td className="mcp-plugins__installed-at">
-                        <time
-                          className="settings-table__timestamp"
-                          dateTime={plugin.installedAt}
-                          title={new Date(plugin.installedAt).toLocaleString()}
-                        >
-                          {new Date(plugin.installedAt).toLocaleString()}
-                        </time>
-                      </td>
-                      <td>
-                        <Switch
-                          aria-label={`${plugin.enabled ? "停用" : "启用"} ${plugin.name}`}
-                          checked={plugin.enabled}
-                          disabled={busyPluginId !== null}
-                          onCheckedChange={(checked) => void setEnabled(plugin, checked)}
-                        />
-                      </td>
-                      <td className="settings-table__actions-column">
-                        <div className="row-actions">
-                          <Button
-                            aria-label={`测试 ${plugin.name}`}
-                            className="settings-action settings-action--quiet settings-action--icon"
-                            disabled={busyPluginId !== null}
-                            size="small"
-                            title={busy ? "测试中…" : "测试连接"}
-                            onClick={() => void testPlugin(plugin)}
-                          >{busy ? <LoaderCircle className="is-spinning" size={14} /> : <TestTube2 size={14} />}</Button>
-                          <Button
-                            aria-label={`编辑 ${plugin.name}`}
-                            className="settings-action settings-action--edit settings-action--icon"
-                            disabled={busyPluginId !== null}
-                            size="small"
-                            title="编辑"
-                            onClick={() => openEditor(plugin.id, "configuration")}
-                          ><Pencil size={14} /></Button>
-                          <Button
-                            aria-label={`卸载 ${plugin.name}`}
-                            className="settings-action settings-action--delete settings-action--icon"
-                            disabled={busyPluginId !== null}
-                            size="small"
-                            title="卸载"
-                            onClick={() => void previewUninstall(plugin)}
-                          ><Trash2 size={14} /></Button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          {data.items.map((plugin) => (
+            <SettingsEntry
+              key={plugin.id}
+              name={plugin.name}
+              icon={
+                <AiEntityIcon
+                  icon={plugin.icon ? { source: "url", value: plugin.icon } : null}
+                  kind="provider"
+                  size={24}
+                />
+              }
+              detail={
+                <span title={plugin.canonicalName}>
+                  {transportLabels[plugin.transport]} · {plugin.toolCount} 个工具 ·
+                  <time dateTime={plugin.installedAt} title={new Date(plugin.installedAt).toLocaleString()}>
+                    {" " + new Date(plugin.installedAt).toLocaleDateString()} 安装
+                  </time>
+                </span>
+              }
+              disabled={busyPluginId !== null}
+              onEdit={() => openEditor(plugin.id, "configuration")}
+              actions={[
+                { label: "查看详情", icon: Boxes, run: () => openEditor(plugin.id, "overview") },
+                { label: "测试连接", icon: TestTube2, run: () => void testPlugin(plugin) },
+                { label: "卸载", icon: Trash2, destructive: true, run: () => void previewUninstall(plugin) },
+              ]}
+            >
+              {busyPluginId === plugin.id ? (
+                <LoaderCircle className="is-spinning" size={15} />
+              ) : (
+                <PluginStatus plugin={plugin} />
+              )}
+              <Switch
+                aria-label={`${plugin.enabled ? "停用" : "启用"} ${plugin.name}`}
+                checked={plugin.enabled}
+                disabled={busyPluginId !== null}
+                onCheckedChange={(checked) => void setEnabled(plugin, checked)}
+              />
+            </SettingsEntry>
+          ))}
           <AiSettingsPagination
             ariaLabel="MCP 插件分页"
             currentPage={data.currentPage}
@@ -447,11 +424,13 @@ export function McpPluginsPage() {
         loading={detailQuery.isLoading}
         open={detailId !== null}
         ownerId={ownerId}
-        onAuthorize={(plugin) => void withBusy(plugin.id, async () => {
-          const authorized = await commandData(commands.authorizeMcpPlugin({ ownerId, pluginId: plugin.id }));
-          await refresh(plugin.id);
-          if (authorized.testStatus === "healthy") toast.success("授权完成，连接正常");
-        })}
+        onAuthorize={(plugin) =>
+          void withBusy(plugin.id, async () => {
+            const authorized = await commandData(commands.authorizeMcpPlugin({ ownerId, pluginId: plugin.id }));
+            await refresh(plugin.id);
+            if (authorized.testStatus === "healthy") toast.success("授权完成，连接正常");
+          })
+        }
         onClose={closeDetail}
         onRetry={() => void detailQuery.refetch()}
         onSaved={async (plugin) => {
@@ -461,7 +440,6 @@ export function McpPluginsPage() {
         }}
         onTabChange={setEditorTab}
         onTest={(plugin) => void testPlugin(plugin)}
-        onUninstall={(plugin) => void previewUninstall(plugin)}
         testing={testingPluginId === detailId}
       />
       <AlertDialog.Root open={uninstall !== null} onOpenChange={(open) => !open && setUninstall(null)}>
@@ -474,7 +452,10 @@ export function McpPluginsPage() {
               {uninstall?.removesLocalArtifact ? "，并清理其独占安装文件" : ""}。此操作无法撤销。
             </AlertDialog.Description>
             <div className="dialog-actions">
-              <AlertDialog.Cancel className="el-button settings-action settings-action--quiet" disabled={busyPluginId !== null}>
+              <AlertDialog.Cancel
+                className="el-button settings-action settings-action--quiet"
+                disabled={busyPluginId !== null}
+              >
                 取消
               </AlertDialog.Cancel>
               <AlertDialog.Action
@@ -524,7 +505,6 @@ function PluginEditorDialog({
   onSaved,
   onTabChange,
   onTest,
-  onUninstall,
   testing,
 }: {
   activeTab: PluginEditorTab;
@@ -540,18 +520,14 @@ function PluginEditorDialog({
   onSaved: (plugin: McpPluginDetail) => Promise<void>;
   onTabChange: (tab: PluginEditorTab) => void;
   onTest: (plugin: McpPluginDetail) => void;
-  onUninstall: (plugin: McpPluginDetail) => void;
   testing: boolean;
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
-    setValues(detail?.values ?? {});
-    setSubmitError(null);
+    setValues(open ? detail?.values ?? {} : {});
   }, [detail?.id, open]);
 
   const activeBusy = busy || submitting;
@@ -568,7 +544,6 @@ function PluginEditorDialog({
     if (!detail || activeBusy || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
-    setSubmitError(null);
     try {
       const updated = await commandData(commands.updateMcpPlugin({
         ownerId,
@@ -578,7 +553,7 @@ function PluginEditorDialog({
       setValues(updated.values);
       await onSaved(updated);
     } catch (failure) {
-      setSubmitError(errorMessage(failure));
+      toast.error(errorMessage(failure));
       onTabChange("configuration");
     } finally {
       submittingRef.current = false;
@@ -747,6 +722,7 @@ function PluginEditorDialog({
                         disabled={activeBusy}
                         fields={detail.fields}
                         idPrefix="mcp-edit"
+                        pluginId={detail.id}
                         ownerId={ownerId}
                         secretConfigured={detail.secretConfigured}
                         secretPreviews={detail.secretPreviews}
@@ -758,9 +734,6 @@ function PluginEditorDialog({
                         <p className="mcp-market-detail__empty settings-form-grid__wide">
                           此插件没有可编辑的配置项。
                         </p>
-                      )}
-                      {submitError && (
-                        <p className="form-error settings-form-grid__wide" role="alert">{submitError}</p>
                       )}
                     </form>
                   </PluginDetailTabPanel>
@@ -779,22 +752,13 @@ function PluginEditorDialog({
                 {testing ? "测试中…" : "测试连接"}
               </Button>
             )}
-            {detail && (
+            {detail && activeTab === "configuration" && detail.fields.length > 0 && (
               <Button
                 className="settings-action settings-action--primary"
                 disabled={activeBusy}
                 onClick={() => void submit()}
               >
                 {submitting ? "保存中…" : "保存"}
-              </Button>
-            )}
-            {detail && (
-              <Button
-                className="settings-action settings-action--delete"
-                disabled={activeBusy}
-                onClick={() => onUninstall(detail)}
-              >
-                卸载
               </Button>
             )}
           </div>

@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { toast } from "sonner";
+import { SecretField, SettingsEntry } from "../../components/ui";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Download,
-  Eye,
-  EyeOff,
-  KeyRound,
+  Copy,
   LoaderCircle,
-  Pencil,
+  Cpu,
   Plus,
   Search,
   ServerCog,
@@ -17,7 +17,6 @@ import { AlertDialog, Dialog } from "radix-ui";
 import { useNavigate } from "react-router-dom";
 
 import {
-  CopyButton,
   ElementButton as Button,
   Select,
   SelectContent,
@@ -35,12 +34,11 @@ import {
   type DeleteAiProviderPreview,
   type RemoteAiModel,
 } from "../../lib/ipc/bindings";
-import { AiIconField, AiIconName } from "./AiEntityIcon";
+import { AiEntityIcon, AiIconField, AiIconName } from "./AiEntityIcon";
 import { AiSettingsPagination } from "./AiSettingsPagination";
 import { pageItems } from "./ai-settings-pagination";
 import { AiCommandError, commandData, errorMessage } from "./ipc";
 import { createRemoteModelRequest } from "./model-config";
-import { formatProviderApiKeyPreview } from "./provider-api-key";
 import {
   filterProviders,
   providerApiFormatLabel,
@@ -72,10 +70,13 @@ export function AiProvidersPage() {
   });
   const [editingProvider, setEditingProvider] = useState<AiProvider | "new" | null>(null);
   const [busyProviderId, setBusyProviderId] = useState<string | null>(null);
-  const [catalog, setCatalog] = useState<{ provider: AiProvider; models: RemoteAiModel[]; truncated: boolean } | null>(null);
+  const [catalog, setCatalog] = useState<{
+    provider: AiProvider;
+    models: RemoteAiModel[];
+    truncated: boolean;
+  } | null>(null);
   const [catalogLoading, setCatalogLoading] = useState<AiProvider | null>(null);
   const [deletePreview, setDeletePreview] = useState<DeleteAiProviderPreview | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [apiFormatFilter, setApiFormatFilter] = useState<ProviderApiFormatFilter>("all");
   const [currentPage, setCurrentPage] = useState(1);
@@ -99,11 +100,10 @@ export function AiProvidersPage() {
   const withProviderBusy = async (providerId: string, action: () => Promise<void>) => {
     if (busyProviderId === providerId) return;
     setBusyProviderId(providerId);
-    setNotice(null);
     try {
       await action();
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     } finally {
       setBusyProviderId(null);
     }
@@ -123,9 +123,7 @@ export function AiProvidersPage() {
           icon: value.icon,
           baseUrl: value.baseUrl,
           apiFormat: value.apiFormat,
-          apiKeyChange: value.apiKey
-            ? { type: "replace", value: value.apiKey }
-            : { type: "unchanged" },
+          apiKeyChange: value.apiKey ? { type: "replace", value: value.apiKey } : { type: "unchanged" },
         }),
       );
     }
@@ -140,9 +138,7 @@ export function AiProvidersPage() {
     withProviderBusy(provider.id, async () => {
       setCatalogLoading(provider);
       try {
-        const result = await commandData(
-          commands.fetchAiProviderModels({ providerId: provider.id }),
-        );
+        const result = await commandData(commands.fetchAiProviderModels({ providerId: provider.id }));
         setCatalog({ provider, models: result.models, truncated: result.truncated });
       } finally {
         setCatalogLoading(null);
@@ -151,9 +147,7 @@ export function AiProvidersPage() {
 
   const previewDelete = (provider: AiProvider) =>
     withProviderBusy(provider.id, async () => {
-      const preview = await commandData(
-        commands.previewDeleteAiProvider({ providerId: provider.id }),
-      );
+      const preview = await commandData(commands.previewDeleteAiProvider({ providerId: provider.id }));
       setDeletePreview(preview);
     });
 
@@ -169,7 +163,7 @@ export function AiProvidersPage() {
       setDeletePreview(null);
       await invalidateAiModelsAndProviders(queryClient);
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     }
   };
 
@@ -191,30 +185,17 @@ export function AiProvidersPage() {
           <h2 id="providers-heading">模型供应商</h2>
           <p>管理 OpenAI 或 Anthropic 接口。API Key 使用当前 Windows 用户安全保护。</p>
         </div>
-        <Button
-          className="settings-action settings-action--primary"
-          onClick={() => setEditingProvider("new")}
-        >
+        <Button className="settings-action settings-action--primary" onClick={() => setEditingProvider("new")}>
           <Plus size={15} aria-hidden="true" />
           新增供应商
         </Button>
       </header>
 
-      {notice && (
-        <div className="settings-notice-row" role="alert">
-          <p className="settings-notice settings-notice--error" key={notice}>{notice}</p>
-          <Button
-            className="settings-action settings-action--quiet"
-            size="small"
-            onClick={() => setNotice(null)}
-          >
-            关闭
-          </Button>
-        </div>
-      )}
-
       {providersQuery.isLoading ? (
-        <div className="settings-state"><LoaderCircle className="is-spinning" size={18} />正在读取供应商…</div>
+        <div className="settings-state">
+          <LoaderCircle className="is-spinning" size={18} />
+          正在读取供应商…
+        </div>
       ) : providersQuery.isError ? (
         <div className="settings-state settings-state--error">{errorMessage(providersQuery.error)}</div>
       ) : providers.length === 0 ? (
@@ -222,12 +203,6 @@ export function AiProvidersPage() {
           <ServerCog size={28} aria-hidden="true" />
           <h3>尚未配置模型供应商</h3>
           <p>先添加 API 根地址和密钥，再获取远端模型列表。</p>
-          <Button
-            className="settings-action settings-action--primary"
-            onClick={() => setEditingProvider("new")}
-          >
-            <Plus size={15} />新增供应商
-          </Button>
         </div>
       ) : (
         <>
@@ -251,11 +226,15 @@ export function AiProvidersPage() {
                 setCurrentPage(1);
               }}
             >
-              <SelectTrigger aria-label="API 格式筛选"><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label="API 格式筛选">
+                <SelectValue />
+              </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">全部 API 格式</SelectItem>
                 {providerApiFormatOptions.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -264,73 +243,41 @@ export function AiProvidersPage() {
             <div className="settings-state">没有符合当前筛选条件的模型供应商。</div>
           ) : (
             <>
-              <div className="settings-table-wrap">
-                <table className="settings-table settings-table--providers">
-            <thead>
-              <tr>
-                <th className="provider-name-column">供应商</th>
-                <th>API 格式</th>
-                <th>模型数</th>
-                <th>密钥</th>
-                <th><span className="sr-only">操作</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              {providerPage.items.map((provider) => {
-                const busy = busyProviderId === provider.id;
-                return (
-                  <tr key={provider.id}>
-                    <td className="provider-name-column provider-name-cell">
-                      <button className="settings-entity-link" type="button" title={provider.name} onClick={() => navigate(`/settings/ai/models?provider=${encodeURIComponent(provider.id)}`)}>
-                        <AiIconName icon={provider.icon} kind="provider">{provider.name}</AiIconName>
-                      </button>
-                      <small title={provider.baseUrl}>{provider.baseUrl}</small>
-                    </td>
-                    <td>{providerApiFormatLabel(provider.apiFormat)}</td>
-                    <td>{provider.modelCount}</td>
-                    <td>
-                      <ProviderApiKeyCell provider={provider} />
-                    </td>
-                    <td>
-                      <div className="row-actions">
-                        <Button
-                          aria-label={busy && catalogLoading?.id === provider.id ? `正在获取 ${provider.name} 的模型` : `获取 ${provider.name} 的模型`}
-                          className="settings-action settings-action--quiet settings-action--icon"
-                          disabled={busy}
-                          size="small"
-                          title={busy && catalogLoading?.id === provider.id ? "获取中…" : "获取模型"}
-                          onClick={() => void fetchModels(provider)}
-                        >
-                          {busy && catalogLoading?.id === provider.id ? <LoaderCircle className="is-spinning" size={14} /> : <Download size={14} />}
-                        </Button>
-                        <Button
-                          aria-label={`编辑 ${provider.name}`}
-                          className="settings-action settings-action--edit settings-action--icon"
-                          disabled={busy}
-                          size="small"
-                          title="编辑"
-                          onClick={() => setEditingProvider(provider)}
-                        >
-                          <Pencil size={14} />
-                        </Button>
-                        <Button
-                          aria-label={`删除 ${provider.name}`}
-                          className="settings-action settings-action--delete settings-action--icon"
-                          disabled={busy}
-                          size="small"
-                          title="删除"
-                          onClick={() => void previewDelete(provider)}
-                        >
-                          <Trash2 size={14} />
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-                </table>
-              </div>
+              {providerPage.items.map((provider) => (
+                <SettingsEntry
+                  key={provider.id}
+                  name={provider.name}
+                  icon={<AiEntityIcon icon={provider.icon} kind="provider" size={24} />}
+                  detail={
+                    <span title={provider.baseUrl}>
+                      {providerApiFormatLabel(provider.apiFormat)} · {provider.modelCount} 个模型 ·{" "}
+                      {provider.baseUrl}
+                    </span>
+                  }
+                  disabled={busyProviderId === provider.id}
+                  onEdit={() => setEditingProvider(provider)}
+                  actions={[
+                    { label: "获取模型", icon: Download, run: () => void fetchModels(provider) },
+                    {
+                      label: "查看模型",
+                      icon: Cpu,
+                      run: () => navigate("/settings/ai/models?provider=" + encodeURIComponent(provider.id)),
+                    },
+                    {
+                      label: "复制 API Key",
+                      icon: Copy,
+                      disabled: !provider.hasApiKey,
+                      run: () => void copyProviderKey(provider.id),
+                    },
+                    { label: "删除", icon: Trash2, destructive: true, run: () => void previewDelete(provider) },
+                  ]}
+                >
+                  {catalogLoading?.id === provider.id && (
+                    <LoaderCircle className="is-spinning" size={15} aria-label="正在获取模型" />
+                  )}
+                  {!provider.hasApiKey && <span className="settings-entry__status">缺少密钥</span>}
+                </SettingsEntry>
+              ))}
               <AiSettingsPagination
                 ariaLabel="模型供应商分页"
                 currentPage={providerPage.currentPage}
@@ -363,9 +310,9 @@ export function AiProvidersPage() {
       <AlertDialog.Root open={deletePreview !== null} onOpenChange={(open) => !open && setDeletePreview(null)}>
         <AlertDialog.Portal>
           <AlertDialog.Overlay className="dialog-overlay" />
-            <AlertDialog.Content className="dialog-content dialog-content--small">
-              <AlertDialog.Title>删除模型供应商</AlertDialog.Title>
-              <AlertDialog.Description>
+          <AlertDialog.Content className="dialog-content dialog-content--small">
+            <AlertDialog.Title>删除模型供应商</AlertDialog.Title>
+            <AlertDialog.Description>
               将删除
               {deletePreview && (
                 <AiIconName
@@ -395,68 +342,14 @@ export function AiProvidersPage() {
   );
 }
 
-function ProviderApiKeyCell({ provider }: { provider: AiProvider }) {
-  const [preview, setPreview] = useState<string | null>(null);
-  const [previewFailed, setPreviewFailed] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    setPreview(null);
-    setPreviewFailed(false);
-    if (!provider.hasApiKey) {
-      return () => {
-        active = false;
-      };
-    }
-
-    void commandData(commands.revealAiProviderApiKey({ providerId: provider.id }))
-      .then(({ apiKey }) => {
-        if (active) setPreview(formatProviderApiKeyPreview(apiKey));
-      })
-      .catch(() => {
-        if (active) setPreviewFailed(true);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [provider.hasApiKey, provider.id]);
-
-  if (!provider.hasApiKey) {
-    return (
-      <span className="settings-status">
-        <KeyRound size={12} aria-hidden="true" />未保存
-      </span>
-    );
+async function copyProviderKey(providerId: string) {
+  try {
+    const { apiKey } = await commandData(commands.revealAiProviderApiKey({ providerId }));
+    await navigator.clipboard.writeText(apiKey);
+    toast.success("API Key 已复制");
+  } catch {
+    toast.error("无法复制 API Key");
   }
-
-  return (
-    <div className="provider-api-key">
-      <code
-        className="provider-api-key__preview"
-        title={previewFailed ? "API Key 预览读取失败" : "API Key 已隐藏中间字符"}
-      >
-        {previewFailed ? "读取失败" : preview ?? "读取中…"}
-      </code>
-      <CopyButton
-        aria-label={`复制 ${provider.name} 的完整 API Key`}
-        className="provider-api-key__copy"
-        disabled={!preview && !previewFailed}
-        idleLabel="复制"
-        onCopySuccess={(apiKey) => {
-          setPreview(formatProviderApiKeyPreview(apiKey));
-          setPreviewFailed(false);
-        }}
-        text={async () => {
-          const revealed = await commandData(
-            commands.revealAiProviderApiKey({ providerId: provider.id }),
-          );
-          return revealed.apiKey;
-        }}
-        title="复制完整 API Key"
-      />
-    </div>
-  );
 }
 
 function ProviderDialog({
@@ -474,36 +367,21 @@ function ProviderDialog({
   const [baseUrl, setBaseUrl] = useState("");
   const [apiFormat, setApiFormat] = useState<AiApiFormat>("chatCompletions");
   const [apiKey, setApiKey] = useState("");
-  const [apiKeyDirty, setApiKeyDirty] = useState(false);
-  const [apiKeyVisible, setApiKeyVisible] = useState(false);
-  const [revealingApiKey, setRevealingApiKey] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<ProviderFormErrors>({});
-  const [error, setError] = useState<string | null>(null);
-  const revealRequestId = useRef(0);
 
   useEffect(() => {
-    revealRequestId.current += 1;
     const initialValue = providerFormInitialValue(provider);
     setName(initialValue.name);
     setIcon(initialValue.icon);
     setBaseUrl(initialValue.baseUrl);
     setApiFormat(initialValue.apiFormat);
     setApiKey(initialValue.apiKey);
-    setApiKeyDirty(false);
-    setApiKeyVisible(false);
-    setRevealingApiKey(false);
     setFieldErrors({});
-    setError(null);
   }, [provider]);
 
   const handleOpenChange = (open: boolean) => {
-    if (!open) {
-      revealRequestId.current += 1;
-      setApiKey("");
-      setApiKeyDirty(false);
-      setApiKeyVisible(false);
-    }
+    if (!open) setApiKey("");
     onOpenChange(open);
   };
 
@@ -516,36 +394,6 @@ function ProviderDialog({
     });
   };
 
-  const toggleApiKeyVisibility = async () => {
-    if (apiKeyVisible) {
-      setApiKeyVisible(false);
-      if (existing && !apiKeyDirty) setApiKey("");
-      return;
-    }
-    if (!existing || apiKeyDirty || apiKey) {
-      setApiKeyVisible(true);
-      return;
-    }
-
-    const requestId = revealRequestId.current + 1;
-    revealRequestId.current = requestId;
-    setRevealingApiKey(true);
-    clearFieldError("apiKey");
-    try {
-      const revealed = await commandData(
-        commands.revealAiProviderApiKey({ providerId: existing.id }),
-      );
-      if (revealRequestId.current !== requestId) return;
-      setApiKey(revealed.apiKey);
-      setApiKeyVisible(true);
-    } catch (revealError) {
-      if (revealRequestId.current !== requestId) return;
-      setFieldErrors((current) => ({ ...current, apiKey: errorMessage(revealError) }));
-    } finally {
-      if (revealRequestId.current === requestId) setRevealingApiKey(false);
-    }
-  };
-
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const value: ProviderFormValue = {
@@ -553,17 +401,16 @@ function ProviderDialog({
       icon,
       baseUrl: baseUrl.trim(),
       apiFormat,
-      apiKey: existing && !apiKeyDirty ? "" : apiKey,
+      apiKey,
     };
     const nextFieldErrors = validateProviderForm(value, !existing);
     if (Object.keys(nextFieldErrors).length > 0) {
       setFieldErrors(nextFieldErrors);
-      setError(null);
+      toast.error("请检查供应商的必填项和格式");
       return;
     }
     setSubmitting(true);
     setFieldErrors({});
-    setError(null);
     try {
       await onSave(value);
       setApiKey("");
@@ -572,7 +419,7 @@ function ProviderDialog({
       if (field === "name" || field === "baseUrl" || field === "apiKey") {
         setFieldErrors({ [field]: errorMessage(submitError) });
       } else {
-        setError(errorMessage(submitError));
+        toast.error(errorMessage(submitError));
       }
     } finally {
       setSubmitting(false);
@@ -646,40 +493,23 @@ function ProviderDialog({
                 <label className="field-label__text" htmlFor="provider-api-key">
                   API Key{!existing && <span className="field-required" aria-hidden="true">*</span>}
                 </label>
-                <div className="settings-password-field">
-                  <input
-                    aria-describedby={fieldErrors.apiKey ? "provider-api-key-hint provider-api-key-error" : "provider-api-key-hint"}
-                    aria-invalid={Boolean(fieldErrors.apiKey)}
-                    aria-required={!existing}
-                    autoComplete="off"
-                    className="settings-field-control"
-                    id="provider-api-key"
-                    maxLength={16384}
-                    placeholder={existing && !apiKeyDirty ? "已保存，留空保持不变" : undefined}
-                    type={apiKeyVisible ? "text" : "password"}
-                    value={apiKey}
-                    onChange={(event) => {
-                      setApiKey(event.target.value);
-                      setApiKeyDirty(true);
-                      clearFieldError("apiKey");
-                    }}
-                  />
-                  <button
-                    aria-label={apiKeyVisible ? "隐藏 API Key" : "显示 API Key"}
-                    className="settings-password-field__toggle"
-                    disabled={submitting || revealingApiKey}
-                    title={apiKeyVisible ? "隐藏 API Key" : "显示 API Key"}
-                    type="button"
-                    onClick={() => void toggleApiKeyVisibility()}
-                  >
-                    {revealingApiKey
-                      ? <LoaderCircle className="is-spinning" size={16} aria-hidden="true" />
-                      : apiKeyVisible
-                        ? <EyeOff size={16} aria-hidden="true" />
-                        : <Eye size={16} aria-hidden="true" />}
-                  </button>
-                </div>
-                <small id="provider-api-key-hint">{existing ? "密钥按需读取；再次隐藏或关闭弹窗后会从表单清除。" : "密钥使用 Windows 当前用户安全保护。"}</small>
+                <SecretField
+                  key={existing?.id ?? "new"}
+                  label="API Key"
+                  saved={existing?.hasApiKey ? { type: "provider", providerId: existing.id } : undefined}
+                  aria-describedby={fieldErrors.apiKey ? "provider-api-key-hint provider-api-key-error" : "provider-api-key-hint"}
+                  aria-invalid={Boolean(fieldErrors.apiKey)}
+                  aria-required={!existing}
+                  id="provider-api-key"
+                  maxLength={16384}
+                  disabled={submitting}
+                  value={apiKey}
+                  onChange={(event) => {
+                    setApiKey(event.target.value);
+                    clearFieldError("apiKey");
+                  }}
+                />
+                <small id="provider-api-key-hint">{existing ? "留空保留当前密钥，输入新值可替换。" : "密钥使用 Windows 当前用户安全保护。"}</small>
                 {fieldErrors.apiKey && <small className="field-error" id="provider-api-key-error" role="alert">{fieldErrors.apiKey}</small>}
               </div>
               <div className="field-label settings-form-grid__wide">
@@ -694,9 +524,6 @@ function ProviderDialog({
                 </Select>
               </div>
             </div>
-            {error && (
-              <p className="form-error" key={error} role="alert">{error}</p>
-            )}
             <div className="dialog-actions">
               <Dialog.Close
                 className="el-button settings-action settings-action--quiet"

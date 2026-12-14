@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { toast } from "sonner";
+import { useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Boxes,
@@ -7,9 +8,6 @@ import {
   CircleDashed,
   CircleX,
   Database,
-  Eye,
-  EyeOff,
-  KeyRound,
   Layers3,
   LoaderCircle,
   Network,
@@ -21,14 +19,11 @@ import {
 } from "lucide-react";
 
 import "element-theme-default/lib/button.css";
-import "element-theme-default/lib/card.css";
-import "element-theme-default/lib/radio.css";
 
 import {
   ConfirmDialog,
   ElementButton as Button,
-  ElementCard as Card,
-  ElementRadio as Radio,
+  SettingsEntry, SettingsEditor, SettingsGroup, SecretField,
   Select,
   SelectContent,
   SelectItem,
@@ -53,7 +48,6 @@ import {
   defaultVectorDatabaseDrafts,
   draftMatchesVectorDatabaseConfig,
   draftFromVectorDatabaseConfig,
-  hideVectorDatabaseDraftSecret,
   secretChangeForDraft,
   validateVectorDatabaseDraft,
   vectorDatabaseEngineLabels,
@@ -85,7 +79,7 @@ const weaviateSchemaLabels: Record<WeaviateSchema, string> = {
   https: "HTTPS",
 };
 
-type BusyAction = "save" | "test" | "reveal" | "default" | "delete" | null;
+type BusyAction = "save" | "test" | "default" | "delete" | null;
 
 export function VectorDatabaseSettingsPage() {
   const queryClient = useQueryClient();
@@ -95,10 +89,9 @@ export function VectorDatabaseSettingsPage() {
   });
   const [activeEngine, setActiveEngine] = useState<VectorDatabaseEngine>("postgresql");
   const [drafts, setDrafts] = useState<VectorDatabaseDrafts>(defaultVectorDatabaseDrafts);
-  const [hydrated, setHydrated] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<VectorDatabaseFieldErrors>({});
   const [testResults, setTestResults] = useState<Partial<Record<VectorDatabaseEngine, VectorDatabaseTestResult>>>({});
-  const [notice, setNotice] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
   const [deleteEngine, setDeleteEngine] = useState<VectorDatabaseEngine | null>(null);
 
@@ -107,15 +100,6 @@ export function VectorDatabaseSettingsPage() {
     () => new Map(settings?.configs.map((config) => [config.engine, config]) ?? []),
     [settings?.configs],
   );
-
-  useEffect(() => {
-    if (!settings || hydrated) return;
-    const next = defaultVectorDatabaseDrafts();
-    for (const config of settings.configs) next[config.engine] = draftFromVectorDatabaseConfig(config);
-    setDrafts(next);
-    setActiveEngine(settings.defaultEngine ?? settings.configs[0]?.engine ?? "postgresql");
-    setHydrated(true);
-  }, [hydrated, settings]);
 
   const draft = drafts[activeEngine];
   const savedConfig = configs.get(activeEngine);
@@ -141,46 +125,20 @@ export function VectorDatabaseSettingsPage() {
     }));
     setTestResults((current) => ({ ...current, [activeEngine]: undefined }));
     setFieldErrors({});
-    setNotice(null);
   };
 
-  const switchEngine = (engine: VectorDatabaseEngine) => {
-    if (engine === activeEngine || isBusy) return;
-    updateDraft(activeEngine, hideVectorDatabaseDraftSecret);
+  const openEditor = (engine: VectorDatabaseEngine) => {
+    const config = configs.get(engine);
+    updateDraft(engine, () => config ? draftFromVectorDatabaseConfig(config) : defaultVectorDatabaseDraft(engine));
     setActiveEngine(engine);
     setFieldErrors({});
-    setNotice(null);
+    setEditing(true);
   };
 
-  const toggleSecretVisibility = async () => {
-    if (draft.secretVisible) {
-      updateDraft(activeEngine, (current) => ({
-        ...current,
-        secret: current.secretDirty ? current.secret : "",
-        secretVisible: false,
-      }));
-      return;
-    }
-    if (draft.secretDirty || draft.secret || !draft.hasSavedSecret) {
-      updateDraft(activeEngine, (current) => ({ ...current, secretVisible: true }));
-      return;
-    }
-    setBusyAction("reveal");
-    setNotice(null);
-    try {
-      const revealed = await commandData(
-        commands.revealVectorDatabaseSecret({ engine: activeEngine }),
-      );
-      updateDraft(activeEngine, (current) => ({
-        ...current,
-        secret: revealed.secret,
-        secretVisible: true,
-      }));
-    } catch (error) {
-      setNotice(errorMessage(error));
-    } finally {
-      setBusyAction(null);
-    }
+  const closeEditor = () => {
+    updateDraft(activeEngine, () => defaultVectorDatabaseDraft(activeEngine));
+    setTestResults(current => ({ ...current, [activeEngine]: undefined }));
+    setEditing(false);
   };
 
   const testConnection = async () => {
@@ -188,12 +146,11 @@ export function VectorDatabaseSettingsPage() {
     const errors = validateVectorDatabaseDraft(draft);
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
-      setNotice("请先修正连接信息后再测试。");
+      toast.error("请先修正连接信息后再测试。");
       return;
     }
     setBusyAction("test");
     setFieldErrors({});
-    setNotice(null);
     try {
       const result = await commandData(
         commands.testVectorDatabaseConnection({
@@ -204,8 +161,9 @@ export function VectorDatabaseSettingsPage() {
       setTestResults((current) => ({ ...current, [activeEngine]: result }));
       updateDraft(activeEngine, (current) => ({ ...current, testReceipt: result.receiptId }));
       await settingsQuery.refetch();
+      toast[result.status === "healthy" ? "success" : result.status === "failed" ? "error" : "warning"](testStatusLabel(result.status));
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     } finally {
       setBusyAction(null);
     }
@@ -216,12 +174,11 @@ export function VectorDatabaseSettingsPage() {
     const errors = validateVectorDatabaseDraft(draft);
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
-      setNotice("请检查必填项和字段格式。");
+      toast.error("请检查必填项和字段格式。");
       return;
     }
     setBusyAction("save");
     setFieldErrors({});
-    setNotice(null);
     try {
       const config = await commandData(
         commands.saveVectorDatabaseConfig({
@@ -231,28 +188,32 @@ export function VectorDatabaseSettingsPage() {
           testReceipt: draft.testReceipt,
         }),
       );
+      queryClient.setQueryData(vectorDatabaseSettingsQueryKey, settings && {
+        ...settings, configs: [...settings.configs.filter(item => item.engine !== activeEngine), config],
+      });
+      setEditing(false);
       updateDraft(activeEngine, () => draftFromVectorDatabaseConfig(config));
       setTestResults((current) => ({ ...current, [activeEngine]: undefined }));
       await settingsQuery.refetch();
       showSaveSuccessToast(`${vectorDatabaseEngineLabels[activeEngine]} 配置已保存。`);
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     } finally {
       setBusyAction(null);
     }
   };
 
-  const setDefault = async () => {
-    if (!savedConfig || isBusy) return;
+  const setDefault = async (engine: VectorDatabaseEngine) => {
+    if (!configs.has(engine) || isBusy) return;
     setBusyAction("default");
-    setNotice(null);
     try {
       const next = await commandData(
-        commands.setDefaultVectorDatabaseEngine({ engine: activeEngine }),
+        commands.setDefaultVectorDatabaseEngine({ engine }),
       );
       queryClient.setQueryData(vectorDatabaseSettingsQueryKey, next);
+      toast.success(vectorDatabaseEngineLabels[engine] + " 已设为默认");
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     } finally {
       setBusyAction(null);
     }
@@ -261,7 +222,6 @@ export function VectorDatabaseSettingsPage() {
   const deleteConfig = async () => {
     if (!deleteEngine || isBusy) return;
     setBusyAction("delete");
-    setNotice(null);
     try {
       const next = await commandData(
         commands.deleteVectorDatabaseConfig({ engine: deleteEngine }),
@@ -273,8 +233,10 @@ export function VectorDatabaseSettingsPage() {
       }));
       setTestResults((current) => ({ ...current, [deleteEngine]: undefined }));
       setDeleteEngine(null);
+      setEditing(false);
+      toast.success("已删除连接配置");
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     } finally {
       setBusyAction(null);
     }
@@ -289,110 +251,108 @@ export function VectorDatabaseSettingsPage() {
         </div>
       </header>
 
-      {notice && (
-        <div className="settings-notice vector-database-notice" role="alert">
-          <CircleAlert size={16} aria-hidden="true" />
-          <span>{notice}</span>
-        </div>
-      )}
-
       {settingsQuery.isError ? (
         <div className="settings-state settings-state--error" role="alert">
           <span>{errorMessage(settingsQuery.error)}</span>
           <Button
-            className="settings-action settings-action--test"
+            className="settings-action settings-action--quiet"
             disabled={settingsQuery.isFetching}
             onClick={() => void settingsQuery.refetch()}
           >
             重新加载
           </Button>
         </div>
-      ) : settingsQuery.isLoading || !hydrated ? (
+      ) : settingsQuery.isLoading || !settings ? (
         <div className="settings-state">
-          <LoaderCircle className="is-spinning" size={18} />正在读取向量数据库配置…
+          <LoaderCircle className="is-spinning" size={18} />
+          正在读取向量数据库配置…
         </div>
       ) : (
         <>
-          <Card
-            className="vector-database-basic-card"
-            bodyStyle={{ padding: "var(--space-4)" }}
-            header={<CardHeading icon={KeyRound} title="基本信息" description="名称用于后续知识库选择连接时识别该引擎。" />}
-          >
-            <div className="vector-database-basic-grid">
-              <Field label="配置名称" required error={fieldErrors.name} htmlFor="vector-database-name">
-                <input
-                  className="settings-field-control"
-                  id="vector-database-name"
-                  maxLength={80}
-                  value={draft.name}
-                  onChange={(event) => {
-                    updateDraft(activeEngine, (current) => ({ ...current, name: event.target.value }));
-                    setFieldErrors((current) => ({ ...current, name: "" }));
-                  }}
+          <SettingsGroup title="数据库连接">
+            {vectorDatabaseEngines.map((engine) => {
+              const Icon = engineIcons[engine];
+              const config = configs.get(engine);
+              return (
+                <SettingsEntry
+                  key={engine}
+                  name={vectorDatabaseEngineLabels[engine]}
+                  icon={<Icon size={19} />}
+                  disabled={isBusy}
+                  onEdit={() => openEditor(engine)}
+                  detail={config ? config.name + " · " + testStatusLabel(config.testStatus) : "未配置"}
+                  isDefault={settings?.defaultEngine === engine}
+                  actions={
+                    config
+                      ? [
+                          {
+                            label: "设为默认",
+                            icon: Star,
+                            disabled: settings?.defaultEngine === engine,
+                            run: () => void setDefault(engine),
+                          },
+                          {
+                            label: "删除配置",
+                            icon: Trash2,
+                            destructive: true,
+                            run: () => setDeleteEngine(engine),
+                          },
+                        ]
+                      : []
+                  }
                 />
-              </Field>
-              <div className="vector-database-default-control">
-                <span className="field-label__text">默认引擎</span>
-                {isDefault ? (
-                  <span className="vector-database-default-badge"><Star size={14} aria-hidden="true" />当前默认</span>
-                ) : (
-                  <Button
-                    className="settings-action settings-action--quiet"
-                    disabled={!savedConfig || isBusy}
-                    onClick={() => void setDefault()}
-                  >
-                    <Star size={14} aria-hidden="true" />设为默认
-                  </Button>
-                )}
-                {!savedConfig && <small>保存配置后可设为默认。</small>}
-              </div>
-            </div>
-          </Card>
-
-          <div className="vector-database-workbench">
-            <Card className="vector-database-engine-card" bodyStyle={{ padding: "var(--space-2)" }}>
-              <div className="vector-database-engine-list" role="radiogroup" aria-label="选择数据库引擎">
-                {vectorDatabaseEngines.map((engine) => {
-                  const Icon = engineIcons[engine];
-                  const config = configs.get(engine);
-                  const status = testResults[engine]?.status ?? config?.testStatus ?? "untested";
-                  return (
-                    <Radio
-                      checked={activeEngine === engine}
-                      className={activeEngine === engine ? "vector-database-engine-option is-active" : "vector-database-engine-option"}
-                      disabled={isBusy}
-                      key={engine}
-                      value={engine}
-                      onChange={() => switchEngine(engine)}
-                    >
-                      <span className="vector-database-engine-icon"><Icon size={18} aria-hidden="true" /></span>
-                      <span className="vector-database-engine-copy">
-                        <strong>{vectorDatabaseEngineLabels[engine]}</strong>
-                        <span>{config ? "已配置" : "未配置"}</span>
-                      </span>
-                      {settings?.defaultEngine === engine && <Star className="vector-database-engine-default" size={13} aria-label="默认引擎" />}
-                      <StatusIcon status={status} />
-                    </Radio>
-                  );
-                })}
-              </div>
-            </Card>
-
-            <Card
-              className="vector-database-connection-card"
-              bodyStyle={{ padding: "var(--space-4)" }}
-              header={<CardHeading icon={engineIcons[activeEngine]} title={`${vectorDatabaseEngineLabels[activeEngine]} 连接`} description="测试仅执行只读请求，不会创建表、扩展或 Collection。" />}
+              );
+            })}
+          </SettingsGroup>
+          {editing && (
+            <SettingsEditor
+              title={vectorDatabaseEngineLabels[activeEngine] + " 连接"}
+              description="测试只读取连接信息，不会创建表、扩展或 Collection。"
+              busy={isBusy}
+              onClose={closeEditor}
             >
+              <div className="vector-database-basic-grid">
+                <Field label="配置名称" required error={fieldErrors.name} htmlFor="vector-database-name">
+                  <input
+                    className="settings-field-control"
+                    id="vector-database-name"
+                    maxLength={80}
+                    value={draft.name}
+                    onChange={(event) => {
+                      updateDraft(activeEngine, (current) => ({ ...current, name: event.target.value }));
+                      setFieldErrors((current) => ({ ...current, name: "" }));
+                    }}
+                  />
+                </Field>
+                <div className="vector-database-default-control">
+                  <span className="field-label__text">默认引擎</span>
+                  {isDefault ? (
+                    <span className="vector-database-default-badge">
+                      <Star size={14} aria-hidden="true" />
+                      当前默认
+                    </span>
+                  ) : (
+                    <Button
+                      className="settings-action settings-action--quiet"
+                      disabled={!savedConfig || isBusy}
+                      onClick={() => void setDefault(activeEngine)}
+                    >
+                      <Star size={14} aria-hidden="true" />
+                      设为默认
+                    </Button>
+                  )}
+                  {!savedConfig && <small>保存配置后可设为默认。</small>}
+                </div>
+              </div>
               <ConnectionFields
                 connection={draft.connection}
                 errors={fieldErrors}
                 onChange={updateConnection}
               />
-              <SecretField
+              <VectorSecretField
                 engine={activeEngine}
                 draft={draft}
                 error={fieldErrors.credentials}
-                revealing={busyAction === "reveal"}
                 onChange={(value) => {
                   updateDraft(activeEngine, (current) => ({
                     ...current,
@@ -403,30 +363,27 @@ export function VectorDatabaseSettingsPage() {
                   setTestResults((current) => ({ ...current, [activeEngine]: undefined }));
                   setFieldErrors((current) => ({ ...current, credentials: "" }));
                 }}
-                onToggle={() => void toggleSecretVisibility()}
               />
-              <TestResultPanel
-                config={displayedConfig}
-                result={selectedTestResult}
-                status={displayedStatus}
-              />
-              <div className="vector-database-actions">
-                {savedConfig && (
-                  <Button
-                    className="settings-action settings-action--delete"
-                    disabled={isBusy}
-                    onClick={() => setDeleteEngine(activeEngine)}
-                  >
-                    <Trash2 size={15} aria-hidden="true" />删除配置
-                  </Button>
-                )}
+              <TestResultPanel config={displayedConfig} result={selectedTestResult} status={displayedStatus} />
+              <div className="dialog-actions vector-database-actions">
+                <Button
+                  className="settings-action settings-action--quiet"
+                  disabled={isBusy}
+                  onClick={closeEditor}
+                >
+                  取消
+                </Button>
                 <span className="vector-database-actions__spacer" />
                 <Button
-                  className="settings-action settings-action--test"
+                  className="settings-action settings-action--quiet"
                   disabled={isBusy}
                   onClick={() => void testConnection()}
                 >
-                  {busyAction === "test" ? <LoaderCircle className="is-spinning" size={15} /> : <SearchCheck size={15} aria-hidden="true" />}
+                  {busyAction === "test" ? (
+                    <LoaderCircle className="is-spinning" size={15} />
+                  ) : (
+                    <SearchCheck size={15} aria-hidden="true" />
+                  )}
                   测试连接
                 </Button>
                 <Button
@@ -434,18 +391,24 @@ export function VectorDatabaseSettingsPage() {
                   disabled={isBusy}
                   onClick={() => void save()}
                 >
-                  {busyAction === "save" ? <LoaderCircle className="is-spinning" size={15} /> : <Save size={15} aria-hidden="true" />}
+                  {busyAction === "save" ? (
+                    <LoaderCircle className="is-spinning" size={15} />
+                  ) : (
+                    <Save size={15} aria-hidden="true" />
+                  )}
                   保存
                 </Button>
               </div>
-            </Card>
-          </div>
+            </SettingsEditor>
+          )}
         </>
       )}
 
       <ConfirmDialog
         confirmLabel="删除配置"
-        description={deleteEngine ? `将删除 ${vectorDatabaseEngineLabels[deleteEngine]} 的连接信息和受保护凭证。` : ""}
+        description={
+          deleteEngine ? `将删除 ${vectorDatabaseEngineLabels[deleteEngine]} 的连接信息和受保护凭证。` : ""
+        }
         open={deleteEngine !== null}
         pending={busyAction === "delete"}
         title="删除向量数据库配置？"
@@ -622,40 +585,27 @@ function ConnectionFields({
   );
 }
 
-function SecretField({ engine, draft, error, revealing, onChange, onToggle }: {
+function VectorSecretField({ engine, draft, error, onChange }: {
   engine: VectorDatabaseEngine;
   draft: VectorDatabaseDraft;
   error?: string | undefined;
-  revealing: boolean;
   onChange: (value: string) => void;
-  onToggle: () => void;
 }) {
   const label = engine === "qdrant" || engine === "weaviate" ? "API Key" : "密码";
   return (
     <Field label={label} error={error} htmlFor="vector-database-secret">
-      <div className="settings-password-field">
-        <input
-          autoComplete="off"
-          className="settings-field-control"
-          id="vector-database-secret"
-          maxLength={16 * 1024}
-          placeholder={draft.hasSavedSecret && !draft.secretDirty ? "已保存，留空保持不变" : "可选"}
-          type={draft.secretVisible ? "text" : "password"}
-          value={draft.secret}
-          onChange={(event) => onChange(event.target.value)}
-        />
-        <button
-          aria-label={draft.secretVisible ? `隐藏${label}` : `显示${label}`}
-          className="settings-password-field__toggle"
-          disabled={revealing}
-          title={draft.secretVisible ? `隐藏${label}` : `显示${label}`}
-          type="button"
-          onClick={onToggle}
-        >
-          {revealing ? <LoaderCircle className="is-spinning" size={16} /> : draft.secretVisible ? <EyeOff size={16} /> : <Eye size={16} />}
-        </button>
-      </div>
-      <small>{draft.hasSavedSecret && !draft.secretDirty ? "密钥按需读取；隐藏或切换引擎后会从表单清除。" : "本地无认证时可留空；保存后使用 Windows 当前用户安全保护。"}</small>
+      <SecretField
+        key={engine}
+        id="vector-database-secret"
+        label={label}
+        password={label === "密码"}
+        saved={draft.hasSavedSecret && !draft.secretDirty ? { type: "vector", engine } : undefined}
+        maxLength={16 * 1024}
+        placeholder="可选"
+        value={draft.secret}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      <small>{draft.hasSavedSecret && !draft.secretDirty ? "留空保持不变，输入新值可替换。" : "本地无认证时可留空；保存后使用 Windows 当前用户安全保护。"}</small>
     </Field>
   );
 }
@@ -723,18 +673,5 @@ function AdvancedSection({ children }: { children: ReactNode }) {
       </div>
       {children}
     </section>
-  );
-}
-
-function CardHeading({ icon: Icon, title, description }: {
-  icon: typeof Database;
-  title: string;
-  description: string;
-}) {
-  return (
-    <div className="vector-database-card-heading">
-      <span aria-hidden="true"><Icon size={18} /></span>
-      <div><h3>{title}</h3><p>{description}</p></div>
-    </div>
   );
 }

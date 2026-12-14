@@ -106,6 +106,10 @@
   --ai-chat-chart-series-2: var(--decorative-green);
   --ai-chat-chart-series-3: var(--decorative-purple);
   --ai-chat-chart-series-4: var(--decorative-rose);
+  --settings-editor-hint: color-mix(in oklab, var(--muted-foreground) 96%, var(--card));
+  --settings-parameter-track: color-mix(in oklab, var(--foreground) 13%, var(--card));
+  --settings-parameter-input-width: 8rem;
+  --extra-body-description-background: var(--settings-button);
   --extra-body-action-active-background: var(--settings-navigation-active);
   --ai-chat-subagent-avatar-color-1: var(--decorative-blue);
   --ai-chat-subagent-avatar-color-2: var(--decorative-green);
@@ -386,7 +390,15 @@
   --vertical-sidebar-menu-foreground: #000000;
   --vertical-sidebar-menu-icon: #535457;
   --settings-navigation-background: #f4f2f5;
-  --settings-navigation-hover: #e9ebf1;
+  --settings-content-width: 49rem;
+  --settings-line: color-mix(in oklab, var(--border-subtle) 84%, var(--border));
+  --settings-button: color-mix(in oklab, var(--foreground) 6%, var(--card));
+  --settings-preview-light: #fff;
+  --settings-preview-dark: #24262a;
+  --settings-brand-dark-surface: var(--settings-preview-dark);
+  --settings-preview-gray: #ececef;
+  --settings-preview-ink: #52565c;
+  --settings-navigation-hover: #eceaed;
   --settings-navigation-active: #e9ebf1;
   --settings-navigation-group-foreground: #b1b0b3;
   --settings-primary: var(--primary);
@@ -599,7 +611,7 @@
   --vertical-sidebar-menu-background: var(--menu-background);
   --vertical-sidebar-menu-foreground: var(--menu-foreground);
   --vertical-sidebar-menu-icon: var(--menu-muted-foreground);
-  --settings-navigation-background: var(--vertical-sidebar-background);
+  --settings-navigation-background: var(--background);
   --settings-navigation-hover: var(--muted);
   --settings-navigation-active: color-mix(in oklab, var(--muted) 72%, var(--foreground));
   --settings-navigation-group-foreground: var(--muted-foreground);

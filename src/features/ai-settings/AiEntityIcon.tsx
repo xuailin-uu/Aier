@@ -146,6 +146,7 @@ export function AiEntityIcon({
       <LobeIcon
         aria-hidden={true}
         className="ai-entity-icon ai-entity-icon--brand"
+        data-brand={icon.value}
         size={size}
       />
     );

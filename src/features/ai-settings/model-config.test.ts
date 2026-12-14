@@ -92,6 +92,9 @@ describe("AI 模型配置", () => {
     expect(contextWindowInput(2_000_000)).toEqual({ amount: "2", unit: "m" });
     expect(parseContextWindow("128", "k")).toBe(128_000);
     expect(parseContextWindow("1.5", "m")).toBe(1_500_000);
+    expect(parseContextWindow("1.001", "k")).toBe(1_001);
+    expect(parseContextWindow("1.000001", "m")).toBe(1_000_001);
+    expect(() => parseContextWindow("1.0005", "k")).toThrow("正整数");
     expect(() => parseContextWindow("0", "k")).toThrow("正整数");
   });
 

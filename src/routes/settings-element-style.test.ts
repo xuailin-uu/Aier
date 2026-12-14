@@ -66,6 +66,8 @@ const paginationSource = readFileSync(
   "utf8",
 );
 const appStyles = readFileSync(new URL("../styles/app.css", import.meta.url), "utf8");
+const settingsStyles = readFileSync(new URL("../styles/settings.css", import.meta.url), "utf8");
+const settingsControls = readFileSync(new URL("../components/ui/Settings.tsx", import.meta.url), "utf8");
 const tokens = readFileSync(new URL("../styles/tokens.css", import.meta.url), "utf8");
 const agentRules = readFileSync(new URL("../../AGENTS.md", import.meta.url), "utf8");
 
@@ -80,14 +82,14 @@ describe("设置页 Element 组件与视觉规范", () => {
 
   it("直接复用 Element 基础组件并保留严格类型适配", () => {
     expect(settingsSource).toContain("ElementButton as Button");
-    expect(settingsSource).toContain("ElementCard as Card");
-    expect(settingsSource).toContain("ElementRadio as Radio");
+    expect(settingsSource).toContain("<SettingsRow");
+    expect(settingsSource).toContain("<ToggleGroupItem");
     expect(providersSource).toContain("ElementButton as Button");
     expect(modelsSource).toContain("ElementButton as Button");
     expect(webSearchSource).toContain("ElementButton as Button");
-    expect(webSearchSource).toContain("ElementCard as Card");
+    expect(webSearchSource).toContain("<SettingsEditor");
     expect(parserEngineSource).toContain("ElementButton as Button");
-    expect(parserEngineSource).toContain("ElementCard as Card");
+    expect(parserEngineSource).toContain("<SettingsEditor");
     expect(parserEngineSource).toContain("ElementRadio as Radio");
     expect(elementAdapterSource).toContain("src/button/Button.js");
     expect(elementAdapterSource).toContain("src/card/Card.js");
@@ -118,13 +120,17 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(settingsRoutesSource).toContain("const AiGeneralSettingsPage = lazy");
     expect(appSource).toContain('path="ai/general"');
     expect(aiGeneralSource).toContain("ElementButton as Button");
-    expect(aiGeneralSource).toContain("ElementCard as Card");
+    expect(aiGeneralSource).toContain("<SettingsGroup");
     expect(aiGeneralSource).toContain("commands.getAiGeneralSettings");
     expect(aiGeneralSource).toContain("commands.updateAiGeneralSettings");
     expect(aiGeneralSource).toContain("默认 8000");
     expect(aiGeneralSource).toContain("/压缩");
-    expect(aiGeneralSource).toContain('className="settings-field-control"');
-    expect(appStyles).toContain(".ai-general-settings__card");
+    expect(aiGeneralSource).toContain("<SettingsNumberRow");
+    expect(settingsControls).toContain('className="settings-field-control"');
+    expect(settingsControls).toContain("onBlur=");
+    expect(settingsControls).toContain('event.key === "Enter"');
+    expect(settingsControls).toContain('event.key === "Escape"');
+    expect(aiGeneralSource).not.toContain(">保存</Button>");
   });
 
   it("解析引擎设置使用懒加载路由并覆盖 MarkItDown 与 MinerU 双模式", () => {
@@ -138,32 +144,31 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(parserEngineSource).toContain("commands.runMarkitdownSampleSuite");
     expect(parserEngineSource).toContain("commands.saveMineruConfig");
     expect(parserEngineSource).toContain("commands.testMineruConnection");
-    expect(parserEngineSource).toContain('type="password"');
+    expect(parserEngineSource).toContain('type: "mineru"');
     expect(parserEngineSource).toContain("Windows DPAPI");
-    expect(appStyles).toContain(".parser-engine-settings__content");
+    expect(parserEngineSource).toContain("<SettingsEntry");
   });
 
   it("联网搜索设置覆盖加载、错误、密钥保护、测试和范围边界", () => {
     expect(webSearchSource).toContain("settingsQuery.isLoading");
     expect(webSearchSource).toContain("settingsQuery.isError");
-    expect(webSearchSource).toContain('type="password"');
-    expect(webSearchSource).toContain("API Key 已保存");
+    expect(webSearchSource).toContain('type: "search"');
+    expect(webSearchSource).toContain('type: "firecrawl"');
     expect(webSearchSource).toContain("eligibleDefaultProviders");
     expect(webSearchSource).toContain("commands.testWebSearchProvider");
     expect(webSearchSource).toContain("commands.testFirecrawl");
     expect(webSearchSource).toContain("parseBoundedInteger(generalDraft.resultLimit, 1, 20)");
     expect(webSearchSource).toContain("firecrawlDraft.concurrency, 1, 10");
     expect(webSearchSource).toContain("firecrawlDraft.maxSourcesForLlm");
-    expect(appStyles).toContain(".web-search-settings__content");
+    expect(webSearchSource).toContain("<SettingsNumberRow");
     expect(appStyles).toMatch(
       /\.ui-switch\[data-state="checked"\]\s*\{[^}]*border-color:\s*var\(--settings-primary\);[^}]*color:\s*var\(--settings-primary-foreground\);[^}]*background:\s*var\(--settings-primary\);/s,
     );
     expect(appStyles).toMatch(
       /\.ui-switch__thumb\[data-state="checked"\]\s*\{[^}]*background:\s*var\(--settings-primary-foreground\);/s,
     );
-    expect(appStyles).toMatch(
-      /web-search-notice--error[\s\S]*color:\s*var\(--destructive\);/,
-    );
+    expect(webSearchSource).toContain("toast[kind](message)");
+    expect(webSearchSource).not.toContain("settings-notice");
   });
 
   it("设置保存成功统一复用顶部居中的简约 Sonner Toast", () => {
@@ -219,7 +224,7 @@ describe("设置页 Element 组件与视觉规范", () => {
 
   it("菜单悬停保持中性且新建、保存等主操作使用蓝色令牌", () => {
     expect(tokens).toMatch(/--settings-navigation-background:\s*#f4f2f5;/);
-    expect(tokens).toMatch(/--settings-navigation-hover:\s*#e9ebf1;/);
+    expect(tokens).toMatch(/--settings-navigation-hover:\s*#eceaed;/);
     expect(tokens).toMatch(/--settings-navigation-active:\s*#e9ebf1;/);
     expect(tokens).toMatch(/--settings-navigation-group-foreground:\s*#b1b0b3;/);
     expect(tokens).toMatch(
@@ -243,37 +248,14 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(settingsSource).toContain('aria-label="搜索设置菜单"');
     expect(settingsSource).toContain('type="search"');
     expect(settingsSource).toContain("event.preventDefault()");
-    expect(settingsSource).toContain("<ChevronLeft");
-    expect(settingsSource).not.toContain("<ArrowLeft");
-    expect(settingsSource).toContain('className="sr-only">返回设置前的工作页面');
-    expect(settingsSource).toMatch(
-      /<Button[\s\S]*?<ChevronLeft size=\{18\}[\s\S]*?<\/Button>\s*<h1 className="settings-navigation__title">设置<\/h1>/,
-    );
-    expect(appStyles).toMatch(
-      /settings-navigation__header\s*\{[\s\S]*padding:\s*0 var\(--space-2\) var\(--space-2\);/,
-    );
-    expect(appStyles).not.toMatch(
-      /settings-navigation__header\s*\{[^}]*border-bottom:/,
-    );
-    expect(appStyles).toMatch(
-      /settings-navigation__back\.el-button\s*\{[\s\S]*width:\s*var\(--control-height-sm\);[\s\S]*height:\s*var\(--control-height-sm\);[\s\S]*transform:\s*translateX\(-5px\);/,
-    );
-    expect(appStyles).toMatch(
-      /settings-navigation__title\s*\{[\s\S]*font-size:\s*var\(--text-lg\);/,
-    );
-    expect(appStyles).toMatch(
-      /settings-navigation__label[\s\S]*padding:\s*5px var\(--space-3\);[\s\S]*color:\s*var\(--settings-navigation-group-foreground\);[\s\S]*font-size:\s*var\(--text-base\);/,
-    );
-    expect(appStyles).toMatch(
-      /settings-navigation__search\s*\{[\s\S]*margin:\s*0;/,
-    );
-    expect(appStyles).toMatch(/settings-navigation__menu\s*\{[\s\S]*gap:\s*0;/);
-    expect(appStyles).toMatch(
-      /settings-navigation__item\.el-button\s*\{[\s\S]*font-size:\s*var\(--text-base\);/,
-    );
-    expect(appStyles).toMatch(
-      /settings-navigation__item\.el-button\.is-active[\s\S]*font-weight:\s*var\(--weight-normal\);/,
-    );
+    expect(settingsSource).toContain("<ArrowLeft");
+    expect(settingsSource).toContain("返回应用");
+    expect(settingsSource).toContain("navigate(lastWorkPath)");
+    expect(settingsSource).toContain("protection.request");
+    expect(settingsSource).toContain("筛选设置分类");
+    expect(settingsStyles).toContain("var(--settings-content-width)");
+    expect(settingsStyles).toContain("var(--settings-navigation-hover)");
+    expect(appStyles).toContain(".settings-navigation__item.el-button.is-active");
   });
 
   it("设置页编辑输入框统一使用单层 1px 聚焦边框", () => {
@@ -342,21 +324,22 @@ describe("设置页 Element 组件与视觉规范", () => {
     );
   });
 
-  it("模型池表格每行显示两个能力标签，卡片每行显示三个", () => {
-    expect(modelsSource).toContain("<colgroup>");
-    expect(modelsSource).toContain('model-table-column--capabilities');
-    expect(appStyles).toMatch(
-      /\.settings-table--models\s*\{[^}]*min-width:\s*78rem;[^}]*table-layout:\s*fixed;/s,
-    );
-    expect(appStyles).toMatch(
-      /\.settings-table--models \.model-capabilities\s*\{[^}]*grid-template-columns:\s*repeat\(2, max-content\);/s,
-    );
-    expect(appStyles).toMatch(
-      /\.model-card \.model-capabilities\s*\{[^}]*grid-template-columns:\s*repeat\(3, max-content\);/s,
-    );
-    expect(appStyles).toMatch(
-      /\.settings-table--models \.model-provider-cell small\s*\{[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s,
-    );
+  it("模型池保留排序和筛选，列表菜单与右键菜单共用操作", () => {
+    expect(modelsSource).toContain("<SettingsEntry");
+    expect(modelsSource).toContain("useSortableDrag(");
+    expect(modelsSource).toContain("samePurposeCollisionDetection");
+    expect(modelsSource).toContain('aria-label="筛选模型"');
+    expect(settingsControls).toContain("menu(ContextMenuItem, [editAction, ...actions])");
+    expect(settingsControls).toContain("menu(DropdownMenuItem)");
+    expect(settingsStyles).toContain(".settings-entry:hover .model-sort-handle");
+    expect(settingsStyles).toContain(".model-sort-handle:focus-visible");
+    expect(settingsStyles).toContain("text-overflow: ellipsis");
+  });
+
+  it("供应商列表只使用密钥状态，显示或复制操作才读取凭据", () => {
+    expect(providersSource).toContain("provider.hasApiKey");
+    expect(providersSource).toContain("copyProviderKey(provider.id)");
+    expect(providersSource.slice(0, providersSource.indexOf("async function copyProviderKey"))).not.toContain("commands.revealAiProviderApiKey");
   });
 
   it("AGENTS 规则固定 Element 优先级、主题和宽度约束", () => {

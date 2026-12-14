@@ -122,13 +122,9 @@ export function RemoteModelDialog({
           {actionError && (
             <div className="settings-notice-row remote-model-dialog__notice" role="alert">
               <p className="settings-notice settings-notice--error" key={actionError}>{actionError}</p>
-              <Button
-                className="settings-action settings-action--quiet"
-                size="small"
-                onClick={() => setActionError(null)}
-              >
-                关闭
-              </Button>
+              <button type="button" className="settings-icon" aria-label="关闭提示" onClick={() => setActionError(null)}>
+                <X size={16} aria-hidden="true" />
+              </button>
             </div>
           )}
           <div className="remote-model-list" ref={setScrollElement}>
@@ -173,14 +169,13 @@ export function RemoteModelDialog({
               </div>
             )}
           </div>
-          <div className="dialog-actions">
-            <Dialog.Close className="el-button settings-action settings-action--quiet">关闭</Dialog.Close>
-            {onGoToPool && (
+          {onGoToPool && (
+            <div className="dialog-actions">
               <Button className="settings-action settings-action--primary" onClick={onGoToPool}>
                 前往模型池
               </Button>
-            )}
-          </div>
+            </div>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

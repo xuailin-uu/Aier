@@ -4,6 +4,7 @@ import { Collapsible } from "radix-ui";
 
 import {
   ElementButton as Button,
+  SecretField,
   Select,
   SelectContent,
   SelectItem,
@@ -19,6 +20,7 @@ type Props = {
   fields: McpConfigField[];
   idPrefix: string;
   ownerId: string;
+  pluginId?: string;
   secretConfigured?: Record<string, boolean>;
   secretPreviews?: Record<string, string>;
   values: Record<string, string>;
@@ -30,6 +32,7 @@ export function McpConfigFields({
   fields,
   idPrefix,
   ownerId,
+  pluginId,
   secretConfigured = {},
   secretPreviews = {},
   values,
@@ -63,9 +66,9 @@ export function McpConfigFields({
   const renderField = (field: McpConfigField) => {
     const controlId = `${idPrefix}-${field.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
     const value = values[field.id] ?? "";
-    const secretPreview = secretPreviews[field.id];
+    const password = /password|passwd|passphrase|pwd|密码|口令/i.test(field.id + " " + field.label);
     const hint = field.secret && secretConfigured[field.id]
-      ? "已配置；后端仅返回掩码，留空保持现有凭据。"
+      ? "留空保留当前凭据。"
       : field.description;
 
     return (
@@ -74,7 +77,22 @@ export function McpConfigFields({
           {field.label}
           {field.required && <span className="field-required" aria-hidden="true">*</span>}
         </label>
-        {field.kind === "choice" ? (
+        {field.secret ? (
+          <SecretField
+            key={pluginId ?? ownerId}
+            label={field.label}
+            id={controlId}
+            password={password}
+            saved={pluginId && secretConfigured[field.id] ? { type: "mcp", pluginId, fieldId: field.id } : undefined}
+            preview={secretPreviews[field.id]}
+            aria-required={field.required}
+            disabled={disabled}
+            maxLength={32768}
+            placeholder={field.placeholder ?? undefined}
+            value={value}
+            onChange={(event) => onChange(field.id, event.target.value)}
+          />
+        ) : field.kind === "choice" ? (
           <Select
             value={value}
             disabled={disabled}
@@ -109,14 +127,8 @@ export function McpConfigFields({
               id={controlId}
               maxLength={32768}
               readOnly={field.kind === "path"}
-              placeholder={
-                field.secret && secretPreview
-                  ? `${secretPreview}；输入新值可替换`
-                  : field.secret && secretConfigured[field.id]
-                    ? "******；输入新值可替换"
-                  : field.placeholder ?? undefined
-              }
-              type={field.secret ? "password" : field.kind === "number" ? "number" : "text"}
+              placeholder={field.placeholder ?? undefined}
+              type={field.kind === "number" ? "number" : "text"}
               value={value}
               onChange={(event) => onChange(field.id, event.target.value)}
             />

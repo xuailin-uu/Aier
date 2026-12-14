@@ -177,8 +177,10 @@ export function contextWindowInput(value: number | null): { amount: string; unit
 export function parseContextWindow(amount: string, unit: ContextWindowUnit): number | null {
   const parsed = optionalNumber(amount);
   if (parsed === null) return null;
-  const value = parsed * (unit === "m" ? 1_000_000 : 1_000);
-  if (!Number.isSafeInteger(value) || value <= 0 || value > 4_294_967_295) {
+  const tokens = parsed * (unit === "m" ? 1_000_000 : 1_000);
+  const value = Math.round(tokens);
+  // Decimal slider steps such as 1.001 K can land one floating-point unit below an integer.
+  if (Math.abs(tokens - value) > Number.EPSILON * value || value <= 0 || value > 4_294_967_295) {
     throw new Error("上下文窗口换算后必须是有效的正整数");
   }
   return value;
