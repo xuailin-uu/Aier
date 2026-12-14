@@ -349,6 +349,9 @@ impl TerminalService {
         session_slot: OwnedSemaphorePermit,
         program: Option<TerminalProgram>,
     ) -> AppResult<StartTerminalSessionResponse> {
+        let mut renderer_traits = local_renderer_traits();
+        let separate_wsl_prompt =
+            program.is_none() && configure_wsl_prompt(&request, &mut renderer_traits);
         let (resolved, program_lease, parent_cancellation) = match program {
             Some(program) => {
                 if program.parent_cancellation.is_cancelled() {
@@ -364,7 +367,11 @@ impl TerminalService {
                 )
             }
             None => (
-                profiles::resolve_shell(request.shell_kind, request.starting_directory.as_deref())?,
+                profiles::resolve_shell(
+                    request.shell_kind,
+                    request.starting_directory.as_deref(),
+                    separate_wsl_prompt,
+                )?,
                 None,
                 None,
             ),
@@ -501,7 +508,7 @@ impl TerminalService {
                     .initial_cwd
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned()),
-                renderer_traits: local_renderer_traits(),
+                renderer_traits,
             })
             .is_err()
         {
@@ -538,11 +545,14 @@ impl TerminalService {
         let session = self.session(&request.session_id)?;
         ensure_session_open(&session)?;
         let executes = contains_execution_boundary(&request.data);
-        let command = if session.database_connection_id.is_none() {
-            capture_input(&session.input_buffer, &request.data, executes)
-        } else {
-            None
-        };
+        // Input sent to a running program (including password prompts) must
+        // never be carried over into the next shell command.
+        let command =
+            if session.database_connection_id.is_none() && session.idle.load(Ordering::Acquire) {
+                capture_input(&session.input_buffer, &request.data, executes)
+            } else {
+                None
+            };
         if executes && command.is_some() && session.idle.swap(false, Ordering::AcqRel) {
             let _ = session.enqueue(TerminalStreamPayload::ShellState {
                 phase: ShellPhase::Running,
@@ -1174,6 +1184,24 @@ fn forward_items(items: Vec<ParsedTerminalItem>, session: &Arc<TerminalSession>)
     }
 }
 
+fn configure_wsl_prompt(
+    request: &StartTerminalSessionRequest,
+    traits: &mut TerminalRendererTraits,
+) -> bool {
+    // Same legacy ConPTY boundary as xterm's Windows wrap heuristic.
+    let legacy = traits
+        .windows_pty
+        .as_ref()
+        .and_then(|pty| pty.build_number)
+        .is_some_and(|build| build < 21_376);
+    if !legacy || request.shell_kind != ShellKind::WslDefault || !request.separate_wsl_prompt {
+        return false;
+    }
+    // Readline redraws the editable line itself after SIGWINCH.
+    traits.reflow_cursor_line = false;
+    true
+}
+
 fn local_renderer_traits() -> TerminalRendererTraits {
     #[cfg(windows)]
     let windows_pty = Some(WindowsPtyRendererTraits {
@@ -1184,8 +1212,10 @@ fn local_renderer_traits() -> TerminalRendererTraits {
     let windows_pty = None;
 
     TerminalRendererTraits {
+        // ConPTY redraws the active cursor after resize. Reflow the complete
+        // logical line as well, including output without a trailing newline.
+        reflow_cursor_line: windows_pty.is_some(),
         windows_pty,
-        reflow_cursor_line: false,
     }
 }
 
@@ -1279,7 +1309,7 @@ fn capture_input(buffer: &Mutex<CapturedInput>, data: &str, executes: bool) -> O
                     buffer.text.pop();
                 }
             }
-            '\u{15}' => *buffer = CapturedInput::default(),
+            '\u{3}' | '\u{15}' => *buffer = CapturedInput::default(),
             character if !character.is_control() || character == '\t' => {
                 let mut encoded = [0_u8; 4];
                 append_captured(&mut buffer, character.encode_utf8(&mut encoded));
@@ -1334,6 +1364,39 @@ mod tests {
     use crate::contracts::AcknowledgeTerminalOutputRequest;
     use crate::tasks::TaskRegistry;
 
+    #[test]
+    fn only_opted_in_legacy_wsl_uses_readline_cursor_repaint() {
+        use crate::contracts::{
+            ShellKind, StartTerminalSessionRequest, TerminalRendererTraits, WindowsPtyBackend,
+            WindowsPtyRendererTraits,
+        };
+
+        let mut request: StartTerminalSessionRequest = serde_json::from_value(serde_json::json!({
+            "paneId": "fixture", "shellKind": "wslDefault", "columns": 64, "rows": 18,
+        }))
+        .expect("previous clients omit the prompt option");
+        assert!(!request.separate_wsl_prompt);
+        for (build_number, shell, enabled, expected) in [
+            (Some(19_045), ShellKind::WslDefault, false, false),
+            (Some(19_045), ShellKind::Cmd, true, false),
+            (Some(19_045), ShellKind::WslDefault, true, true),
+            (Some(21_376), ShellKind::WslDefault, true, false),
+            (None, ShellKind::WslDefault, true, false),
+        ] {
+            let mut traits = TerminalRendererTraits {
+                windows_pty: Some(WindowsPtyRendererTraits {
+                    backend: WindowsPtyBackend::Conpty,
+                    build_number,
+                }),
+                reflow_cursor_line: true,
+            };
+            request.shell_kind = shell;
+            request.separate_wsl_prompt = enabled;
+            assert_eq!(super::configure_wsl_prompt(&request, &mut traits), expected);
+            assert_eq!(traits.reflow_cursor_line, !expected);
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn cancelled_database_cli_start_releases_its_lease_and_pane_without_spawning() {
         let service = TerminalService::new(TaskRegistry::default()).expect("terminal service");
@@ -1348,6 +1411,7 @@ mod tests {
                     pane_id: "cancelled-database-pane".into(),
                     shell_kind: crate::contracts::ShellKind::Cmd,
                     starting_directory: None,
+                    separate_wsl_prompt: false,
                     terminal_asset_id: None,
                     columns: 80,
                     rows: 24,
@@ -1395,6 +1459,16 @@ mod tests {
         assert_eq!(
             capture_input(&buffer, "\u{8}m\r", true).as_deref(),
             Some("Get-Item")
+        );
+    }
+
+    #[test]
+    fn interrupted_input_is_not_part_of_the_next_history_entry() {
+        let buffer = Mutex::new(super::CapturedInput::default());
+        assert_eq!(capture_input(&buffer, "aborted\x03", false), None);
+        assert_eq!(
+            capture_input(&buffer, "echo next\r", true).as_deref(),
+            Some("echo next")
         );
     }
 

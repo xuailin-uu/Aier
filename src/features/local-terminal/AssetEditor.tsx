@@ -93,7 +93,7 @@ export function AssetEditor({ request, profiles, library, pending, error, onClos
             {!request.renameOnly && <>
               {request.kind === "localTerminal" && <>
                 <label className="field-label">Shell<Select value={shellKind} onValueChange={(value) => { setShellKind(value as ShellKind); setTestError(null); }} disabled={pending || testing}>
-                  <SelectTrigger aria-label="本地 Shell"><SelectValue /></SelectTrigger><SelectContent>{["cmd", "bash", "powerShell7", "windowsPowerShell", "wslDefault"].map((kind) => {
+                  <SelectTrigger aria-label="本地 Shell"><SelectValue /></SelectTrigger><SelectContent className="terminal-scroll-surface">{["cmd", "bash", "powerShell7", "windowsPowerShell", "wslDefault"].map((kind) => {
                     const profile = profiles.find((profile) => profile.kind === kind);
                     const label = ({ cmd: "CMD", bash: "Bash", powerShell7: "PowerShell 7", windowsPowerShell: "Windows PowerShell", wslDefault: "WSL" } as Record<string, string>)[kind];
                     return <SelectItem key={kind} value={kind} disabled={!profile?.available}>{label}{!profile?.available && "（不可用）"}</SelectItem>;
@@ -108,7 +108,7 @@ export function AssetEditor({ request, profiles, library, pending, error, onClos
                 </div>
                 <label className="field-label">用户名 User<input required maxLength={128} value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" spellCheck={false} /></label>
                 <label className="field-label">校验方式<Select value={method} onValueChange={(value) => { if (passwordRef.current) passwordRef.current.value = ""; setMethod(value as SshAuthentication["method"]); setTestError(null); if (value === "privateKey") setPickerOpen(true); }} disabled={pending || testing}>
-                  <SelectTrigger aria-label="SSH 校验方式"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="password">密码</SelectItem><SelectItem value="privateKey">私钥</SelectItem><SelectItem value="none">不验证</SelectItem></SelectContent>
+                  <SelectTrigger aria-label="SSH 校验方式"><SelectValue /></SelectTrigger><SelectContent className="terminal-scroll-surface"><SelectItem value="password">密码</SelectItem><SelectItem value="privateKey">私钥</SelectItem><SelectItem value="none">不验证</SelectItem></SelectContent>
                 </Select></label>
                 {method === "password" && <label className="field-label">密码 Password<SecretField label="SSH 密码" password saved={request.asset && credentialId ? { type: "terminalPassword", assetId: request.asset.id } : undefined} ref={passwordRef} required={!credentialId} maxLength={4096} autoComplete="new-password" placeholder={credentialId ? "已保存密码，留空保持不变" : "输入 SSH 密码"} /></label>}
                 {method === "privateKey" && <div className="field-label">私钥<button type="button" className="terminal-asset-editor__key" onClick={() => setPickerOpen(true)}><KeyRound size={16} /><span>{selectedKey?.name ?? "请选择私钥"}</span><span className="terminal-asset-editor__key-type">{selectedKey?.algorithm}</span><FolderOpen size={16} /></button></div>}

@@ -185,3 +185,9 @@
   min-height: 0;
   grid-template-rows: minmax(0, 1fr);
 }
+
+/* Keep the first row below the floating history action. Let xterm measure
+   the remaining height without losing columns in the narrow sidebar. */
+.ai-project-terminal .terminal-pane__xterm {
+  top: calc(var(--control-height-sm) + var(--space-2));
+}

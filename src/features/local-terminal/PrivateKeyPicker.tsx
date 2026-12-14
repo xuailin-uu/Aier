@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog } from "radix-ui";
 import { FileKey, FolderOpen, KeyRound, Pencil, Plus, TextCursorInput, Trash2, X } from "lucide-react";
-import { ConfirmDialog, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger, showSaveSuccessToast, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
+import { SecretField, ConfirmDialog, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger, showSaveSuccessToast, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
 import { commands, type SelectedPrivateKeyFile, type SshPrivateKey, type TerminalAssetLibrary } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "./ipc";
 import "./private-key-picker.css";
@@ -37,7 +37,7 @@ export function PrivateKeyPicker({ library, selectedId, onSelect, onClose, onLib
         <Table><TableHeader><TableRow><TableHead>名称</TableHead><TableHead>文件名</TableHead><TableHead>类型</TableHead><TableHead>更新时间</TableHead></TableRow></TableHeader><TableBody>
           {keys.map((key) => <ContextMenu key={key.id}><ContextMenuTrigger asChild><TableRow tabIndex={0} aria-selected={selected === key.id} data-state={selected === key.id ? "selected" : undefined} onClick={() => setSelected(key.id)} onContextMenu={() => setSelected(key.id)} onDoubleClick={() => onSelect(key)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); onSelect(key); } if (event.key === " ") { event.preventDefault(); setSelected(key.id); } if (event.key === "F2") { event.preventDefault(); openEditor({ key, renameOnly: true }); } }}>
             <TableCell><span className="terminal-key-picker__name"><FileKey size={15} /><span title={key.name}>{key.name}</span></span></TableCell><TableCell title={key.fileName}>{key.fileName}</TableCell><TableCell>{key.algorithm}</TableCell><TableCell>{new Date(key.updatedAt).toLocaleString("zh-CN", { hour12: false })}</TableCell>
-          </TableRow></ContextMenuTrigger><ContextMenuContent>
+          </TableRow></ContextMenuTrigger><ContextMenuContent className="terminal-scroll-surface">
             <ContextMenuItem disabled={keys.length >= 128} onSelect={() => openEditor({})}><Plus size={14} /><span>新建</span></ContextMenuItem>
             <ContextMenuItem onSelect={() => openEditor({ key })}><Pencil size={14} /><span>编辑</span></ContextMenuItem>
             <ContextMenuItem onSelect={() => openEditor({ key, renameOnly: true })}><TextCursorInput size={14} /><span>重命名</span></ContextMenuItem>
@@ -91,7 +91,7 @@ function PrivateKeyEditor({ request, revision, onClose, onSaved }: { request: Ke
   return <Dialog.Root open onOpenChange={(open) => !open && !pending && onClose()}><Dialog.Portal><Dialog.Overlay className="dialog-overlay terminal-key-editor-overlay" /><Dialog.Content className="dialog-content terminal-dialog terminal-asset-editor terminal-key-editor" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => pending && event.preventDefault()}><form onSubmit={(event) => void save(event)}>
     <div className="dialog-heading"><div><Dialog.Title>{request.renameOnly ? "重命名私钥" : request.key ? "编辑私钥" : "新建私钥"}</Dialog.Title><Dialog.Description>{request.renameOnly ? "修改私钥在列表中的名称。" : "导入 OpenSSH 或未加密 PEM 私钥，保存时校验文件与口令。"}</Dialog.Description></div><Dialog.Close className="icon-button" aria-label="关闭私钥编辑" disabled={pending}><X size={16} /></Dialog.Close></div>
     <fieldset disabled={pending}><label className="field-label">名称<input required autoFocus maxLength={80} value={name} onChange={(event) => setName(event.target.value)} /></label>
-      {!request.renameOnly && <><div className="field-label">私钥文件<button type="button" className="terminal-asset-editor__key" onClick={() => void selectFile()}><FolderOpen size={16} /><span>{file?.fileName ?? request.key?.fileName ?? "选择本地私钥文件"}</span></button></div><label className="field-label">私钥口令（可选）<input ref={passphrase} type="password" maxLength={1024} autoComplete="new-password" disabled={pending || !file} placeholder="加密私钥需要输入口令" /></label>{request.key && <p className="terminal-asset-editor__hint">重新选择文件可替换此私钥，引用它的 SSH 资产将使用新私钥。</p>}</>}
+      {!request.renameOnly && <><div className="field-label">私钥文件<button type="button" className="terminal-asset-editor__key" onClick={() => void selectFile()}><FolderOpen size={16} /><span>{file?.fileName ?? request.key?.fileName ?? "选择本地私钥文件"}</span></button></div><label className="field-label">私钥口令（可选）<SecretField label="私钥口令" password ref={passphrase} maxLength={1024} autoComplete="new-password" disabled={pending || !file} placeholder="加密私钥需要输入口令" /></label>{request.key && <p className="terminal-asset-editor__hint">重新选择文件可替换此私钥，引用它的 SSH 资产将使用新私钥。</p>}</>}
     </fieldset>{error && <p className="terminal-asset-error" role="alert">{error}</p>}<div className="dialog-actions"><Dialog.Close className="button button--secondary" disabled={pending}>取消</Dialog.Close><button className="button button--primary" type="submit" disabled={pending || !name.trim() || (!request.key && !file)}>{pending ? "处理中…" : "保存"}</button></div>
   </form></Dialog.Content></Dialog.Portal></Dialog.Root>;
 }

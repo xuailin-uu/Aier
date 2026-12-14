@@ -4583,6 +4583,7 @@ export type StartTerminalSessionRequest = {
 	paneId: string,
 	shellKind: ShellKind,
 	startingDirectory: string | null,
+	separateWslPrompt?: boolean,
 	terminalAssetId?: string | null,
 	columns: number,
 	rows: number,

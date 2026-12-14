@@ -144,10 +144,10 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenAsset,
   };
   const onSelect = (asset: TerminalAsset) => setSelectedId(asset.id);
   const list = <AssetTable assets={assets} directoryId={directoryId} selectedId={selectedId} onSelect={onSelect} onDirectory={(id) => { setDirectoryId(id); setSelectedId(id); }} onCreate={onCreate} actions={actions} error={message ?? (query.isError ? errorMessage(query.error) : null)} loading={query.isFetching} />;
-  return <div className="terminal-assets-workspace">
+  return <div className="terminal-assets-workspace split-pane-page terminal-scroll-surface">
     <ResizablePanelGroup orientation="horizontal">
-      <ResizablePanel id="terminal-assets" defaultSize="250px" minSize="210px" maxSize="380px"><AssetSidebar assets={assets} selectedId={selectedId} onSelect={(asset) => { onSelect(asset); if (asset.input.target.kind === "directory") { setDirectoryId(asset.id); onShowList(); } }} onCreate={onCreate} onRoot={() => { setDirectoryId(null); setSelectedId(null); onShowList(); }} actions={actions} /></ResizablePanel>
-      <ResizableHandle className="terminal-assets-resizer" />
+      <ResizablePanel id="terminal-assets" defaultSize="18rem" minSize="14rem" maxSize="45%" groupResizeBehavior="preserve-pixel-size"><AssetSidebar assets={assets} selectedId={selectedId} onSelect={(asset) => { onSelect(asset); if (asset.input.target.kind === "directory") { setDirectoryId(asset.id); onShowList(); } }} onCreate={onCreate} onRoot={() => { setDirectoryId(null); setSelectedId(null); onShowList(); }} actions={actions} /></ResizablePanel>
+      <ResizableHandle aria-label="调整终端资产侧栏宽度" />
       <ResizablePanel id="terminal-content" minSize="400px">{children(list)}</ResizablePanel>
     </ResizablePanelGroup>
     {editor && query.data && <AssetEditor key={`${editor.asset?.id ?? "new"}-${editor.kind}-${Boolean(editor.renameOnly)}`} request={editor} profiles={profiles} library={query.data} onLibraryChange={onLibraryChange} pending={mutationPending} error={message} onClose={() => { setEditor(null); setMessage(null); }} onSave={onSave} />}

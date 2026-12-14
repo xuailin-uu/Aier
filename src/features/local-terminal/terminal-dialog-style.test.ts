@@ -60,7 +60,7 @@ describe("通用弹窗操作按钮", () => {
 
   it("私钥选择弹窗复用通用右键菜单并在列表内滚动", () => {
     expect(privateKeyPicker).toContain("{keys.map((key) => <ContextMenu");
-    expect(privateKeyPicker).toContain("<ContextMenuContent>");
+    expect(privateKeyPicker).toContain('<ContextMenuContent className="terminal-scroll-surface">');
     expect(privateKeyPicker).not.toMatch(/terminal-key-menu|currentPage|pageCount|setPage/);
     expect(privateKeyPickerStyles).not.toMatch(/terminal-key-menu|terminal-key-picker__pagination/);
     expect(privateKeyPickerStyles).toMatch(/\.terminal-key-picker__table \{[^}]*max-height: 22rem;[^}]*overflow: auto;/s);

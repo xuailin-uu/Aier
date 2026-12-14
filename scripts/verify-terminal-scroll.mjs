@@ -24,7 +24,12 @@ import { Terminal } from '@xterm/xterm';
 import { mockIPC } from '@tauri-apps/api/mocks';
 import { commands } from '/src/lib/ipc/bindings.ts';
 import { TerminalPane } from '/src/features/local-terminal/TerminalPane.tsx';
+import { AiChatCompanionPanel } from '/src/features/ai-chat/AiChatCompanionPanel.tsx';
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '/src/components/ui/Resizable.tsx';
+import { toast } from 'sonner';
+import '@fontsource-variable/jetbrains-mono/wght.css';
 import '/src/styles/tokens.css';
+import '/src/features/ai-chat/project-companion.css';
 import '/src/styles/app.css';
 import '@xterm/xterm/css/xterm.css';
 mockIPC(() => null);
@@ -32,6 +37,22 @@ window.writePayloads = [];
 window.acknowledgements = [];
 window.renderEvents = 0;
 window.inputs = [];
+window.resizeRequests = [];
+window.resizeErrors = [];
+toast.error = title => window.resizeErrors.push(title);
+window.endSession = () => window.channel.onmessage({
+  type:'exited',taskId:'task',sessionId:'repro',sequence:++sequence,exitCode:0
+});
+window.records = [];
+commands.listTerminalProfiles = async () => ({status:'ok',data:[{kind:'powerShell7',available:true}]});
+commands.listRecentTerminalCommands = async () => {
+  if (window.failHistory) return {status:'error',error:{message:'fixture read failure'}};
+  return {status:'ok',data:[...window.records,{id:'other',command:'dir',shellKind:'cmd',usedAt:'0'}]};
+};
+commands.recordTerminalCommand = async request => {
+  window.records.unshift({...request,id:String(window.records.length),usedAt:'1'});
+  return {status:'ok',data:{ok:true}};
+};
 let completeObservedWrite;
 const originalOpen = Terminal.prototype.open;
 const originalWrite = Terminal.prototype.write;
@@ -53,22 +74,35 @@ Terminal.prototype.write = function(data, callback) {
 };
 let sequence = 0;
 commands.startTerminalSession = async (_request, channel) => {
+  sequence = 0;
   window.channel = channel;
+  window.sessionStart = _request;
   queueMicrotask(() => channel.onmessage({
     type:'started', taskId:'task', sessionId:'repro', sequence:++sequence, cwd:null,
-    rendererTraits:{windowsPty:{backend:'conpty',buildNumber:22631},reflowCursorLine:false}
+    rendererTraits:{windowsPty:{backend:'conpty',buildNumber:19045},reflowCursorLine:!_request.separateWslPrompt}
   }));
+  if (_request.paneId === 'repro') await new Promise(resolve => { window.completeStart = resolve; });
   return {status:'ok',data:{sessionId:'repro',taskId:'task',capabilities:{commandBlocks:false,cwdTracking:false,exitCode:false,bracketedPaste:false},initialCwd:null}};
 };
 commands.acknowledgeTerminalOutput = async request => {
   window.acknowledgements.push(request.charCount);
   return {status:'ok',data:{ok:true}};
 };
-commands.resizeTerminalSession = commands.closeTerminalSession = async () => ({status:'ok',data:{ok:true}});
+commands.resizeTerminalSession = async request => {
+  window.resizeRequests.push(request);
+  if (window.holdResize) await new Promise(resolve => { window.finishResize = resolve; });
+  const code = window.resizeFailures?.shift();
+  if (code) return {status:'error',error:{code,message:'fixture failure',retryable:false}};
+  return {status:'ok',data:{ok:true}};
+};
+commands.closeTerminalSession = async () => ({status:'ok',data:{ok:true}});
 commands.writeTerminalInput = async request => {
   window.inputs.push(request.data);
   return {status:'ok',data:{ok:true}};
 };
+window.shellState = (phase, command) => window.channel.onmessage({
+  type:'shellState',taskId:'task',sessionId:'repro',sequence:++sequence,phase,command,cwd:null,exitCode:null
+});
 window.output = data => new Promise(resolve => {
   completeObservedWrite = resolve;
   window.channel.onmessage({type:'output',taskId:'task',sessionId:'repro',sequence:++sequence,data});
@@ -78,7 +112,7 @@ window.snapshot = () => ({
   baseY:term.buffer.active.baseY,
   viewportY:term.buffer.active.viewportY,
   length:term.buffer.active.length,
-  rows:term.rows,
+  rows:term.rows,columns:term.cols,
   screen:Array.from({length:term.rows},(_,i)=>term.buffer.active.getLine(term.buffer.active.viewportY+i)?.translateToString(true)),
   writes:window.writePayloads.slice(),
   acknowledgements:window.acknowledgements.slice(),
@@ -87,8 +121,29 @@ window.snapshot = () => ({
 });
 function Harness() {
   const [visible, setVisible] = useState(true);
+  const [project, setProject] = useState(false);
+  const [shellKind, setShell] = useState("powerShell7");
+  window.setShell = setShell;
   window.setTerminalVisible = setVisible;
-  return React.createElement(TerminalPane,{pane:{id:'repro',shellKind:'powerShell7',lastKnownCwd:null},active:visible,visible,recentCommands:[],onActivate(){},onCwdChange(){},onSessionReady(){}});
+  window.setProject = setProject;
+  if (project) return React.createElement(ResizablePanelGroup,
+    {className:'ai-chat-main__panels', 'data-view':'split', orientation:'horizontal'},
+    React.createElement(ResizablePanel, {defaultSize:'62%',minSize:'28.25rem'}),
+    React.createElement(ResizableHandle, {className:'ai-chat-workspace__divider'}),
+    React.createElement(ResizablePanel, {defaultSize:'38%',minSize:'28.25rem'},
+      React.createElement(AiChatCompanionPanel, {
+        activeTabId:'project',visible,expanded:false,models:[],
+        project:{id:'sample',projectDirectory:'D:/fixture'},
+        tabs:[{kind:'projectTerminal',id:'project',title:'终端'}],
+      })
+    )
+  );
+
+  return React.createElement(TerminalPane,{
+    pane:{id:'repro',shellKind,lastKnownCwd:null},
+    historyTarget:document.getElementById("toolbar"),
+    active:visible,visible,onActivate(){},onCwdChange(){},onSessionReady(){}
+  });
 }
 document.documentElement.dataset.theme = 'light';
 const root = createRoot(document.getElementById('root'));
@@ -98,7 +153,7 @@ window.unmount = () => root.unmount();
 const server = await createServer({
   root,
   cacheDir,
-  server: { port: 1421, host: "127.0.0.1", strictPort: true },
+  server: { port: 0, host: "127.0.0.1", strictPort: false },
   plugins: [{
     name: "terminal-repro",
     resolveId(id) { if (id === "virtual:terminal-repro") return "\0terminal-repro"; },
@@ -108,7 +163,7 @@ const server = await createServer({
         response.setHeader("Content-Type", "text/html");
         response.end(await vite.transformIndexHtml(
           "/terminal-repro",
-          '<html><body><div id="root" style="position:fixed;inset:0;display:flex"></div><script type="module" src="/@id/__x00__terminal-repro"></script></body></html>',
+          '<html><body><div id="root" style="position:fixed;inset:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)"></div><div id="toolbar" style="position:fixed;right:8px;top:8px"></div><script type="module" src="/@id/__x00__terminal-repro"></script></body></html>',
         ));
       });
     },
@@ -126,16 +181,51 @@ try {
   const page = await browser.newPage({ viewport: { width: 800, height: 320 } });
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
-  await page.goto("http://127.0.0.1:1421/terminal-repro");
+  await page.goto(new URL("terminal-repro", server.resolvedUrls.local[0]).href);
   await page.waitForFunction(() => window.channel && window.term?.rows < 24);
   await page.waitForTimeout(250);
   const state = () => page.evaluate(() => snapshot());
   const check = (name) => { passed += 1; console.log(`PASS ${name}`); };
 
+  const initialColumns = (await state()).columns;
+  await page.setViewportSize({ width: 430, height: 320 });
+  await page.waitForFunction(cols => window.term.cols < cols, initialColumns);
+  await page.evaluate(() => completeStart());
+  await page.waitForFunction(() => window.resizeRequests.at(-1)?.columns === term.cols);
+  check("an in-progress session start catches up with the final pane size");
+
+  const narrow = (await state()).columns;
+  const wrapped = "W".repeat(narrow);
+  const narrowPayload = wrapped + "\r\n" + "tail\r\nseparate\r\n";
+  await page.evaluate(data => output(data), narrowPayload);
+  assert.deepEqual((await state()).screen.slice(0, 3), [wrapped, "tail", "separate"]);
+  await page.setViewportSize({ width: 800, height: 320 });
+  await page.waitForFunction(cols => term.cols === cols, initialColumns);
+  assert.deepEqual((await state()).screen.slice(0, 2), [wrapped + "tail", "separate"]);
+  assert.deepEqual((await state()).writes, [narrowPayload]);
+  check("legacy ConPTY soft wraps rejoin while hard line breaks survive widening");
+
+  const requests = await page.evaluate(() => {
+    window.holdResize = true;
+    return window.resizeRequests.length;
+  });
+  await page.setViewportSize({ width: 510, height: 320 });
+  await page.waitForFunction(() => window.finishResize !== undefined);
+  const mid = (await state()).columns;
+  await page.setViewportSize({ width: 670, height: 320 });
+  await page.waitForFunction(cols => term.cols > cols, mid);
+  await page.setViewportSize({ width: 800, height: 320 });
+  await page.waitForFunction(cols => term.cols === cols, initialColumns);
+  assert.equal(await page.evaluate(() => window.resizeRequests.length), requests + 1);
+  await page.evaluate(() => { window.holdResize = false; window.finishResize(); });
+  await page.waitForFunction(() => window.resizeRequests.at(-1)?.columns === term.cols);
+  assert.equal(await page.evaluate(() => window.resizeRequests.length), requests + 2);
+  check("while resize is in flight only the final grid is sent next");
+
   const longOutput = Array.from({ length: 160 }, (_, index) => `plain-${index}\r\n`).join("");
   await page.evaluate((data) => output(data), longOutput);
   let view = await state();
-  assert.deepEqual(view.writes, [longOutput]);
+  assert.deepEqual(view.writes, [narrowPayload, longOutput]);
   assert(view.baseY > 0);
   check("raw PTY payload is written exactly once and produces native scrollback");
 
@@ -187,6 +277,278 @@ try {
   assert((await page.evaluate(() => window.inputs.join(""))).includes("\u001b[B"));
   check("small smooth-wheel deltas reach a full-screen alternate-buffer TUI");
   await page.evaluate(() => output("\u001b[?1049l"));
+
+  const history = page.getByRole("button", { name: "最近历史命令" });
+  const commands = page.locator(".terminal-history-popover__list code");
+  await page.evaluate(() => { window.failHistory = true; });
+  await history.hover();
+  await page.getByRole("alert").filter({ hasText: "历史命令读取失败" }).waitFor();
+  await page.mouse.move(20, 200);
+  await page.locator(".terminal-history-popover").waitFor({state:"hidden"});
+  await page.evaluate(() => { window.failHistory = false; });
+  await history.hover();
+  await page.getByText("当前 Shell 暂无历史命令").waitFor();
+  check("failed history reads are distinguished from empty history and recover on reopen");
+  await page.evaluate(() => {
+    shellState("running", "partial input");
+    shellState("finished", "Get-Location");
+  });
+  await page.getByText("Get-Location", {exact:true}).waitFor();
+  assert.deepEqual(await commands.allTextContents(), ["Get-Location"]);
+  await page.evaluate(() => { window.inputs.length = 0; });
+  await commands.first().click();
+  await page.waitForFunction(() => window.inputs.length > 0);
+  assert.equal(await page.evaluate(() => window.inputs.join("")), "Get-Location");
+  check("open history updates only from confirmed PowerShell commands and inserts without execution");
+
+  await page.setViewportSize({ width: 1400, height: 460 });
+  await page.evaluate(() => setProject(true));
+  await page.waitForFunction(() => window.sessionStart.paneId === "project");
+  assert.equal(await page.evaluate(() => sessionStart.separateWslPrompt), false);
+  await history.hover();
+  await page.getByText("Get-Location", {exact:true}).waitFor();
+  await page.evaluate(() => shellState("finished", "Get-Date"));
+  await page.getByText("Get-Date", {exact:true}).waitFor();
+  assert.deepEqual(await commands.allTextContents(), ["Get-Date", "Get-Location"]);
+  await page.mouse.move(20, 200);
+  await page.locator(".terminal-history-popover").waitFor({state:"hidden"});
+  const divider = page.locator(".ai-chat-workspace__divider");
+  const drag = async (distance, finish = true) => {
+    const {x, y, height} = await divider.boundingBox();
+    await page.mouse.move(x, y + height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x + distance, y + height / 2, {steps:12});
+    await page.waitForTimeout(150);
+    if (finish) await page.mouse.up();
+  };
+  await page.evaluate(async () => {
+    await output("same\r\nsame\r\n");
+    window.projectTerm = term;
+    window.resizeRequests.length = 0;
+  });
+  const original = await state();
+  await drag(-240, false);
+  const during = await state();
+  const dragCalls = await page.evaluate(() => resizeRequests.length);
+  await page.evaluate(() => output("live\r\n"));
+  await page.mouse.up();
+  await page.waitForFunction(cols => term.cols > cols && resizeRequests.at(-1)?.columns === term.cols, original.columns);
+  assert.equal(dragCalls, 0, "no PTY resize while holding the project divider");
+  assert.equal(during.columns, original.columns);
+  assert.equal(await page.evaluate(() => resizeRequests.length), 1);
+  assert.deepEqual((await state()).screen.slice(0, 3), ["same", "same", "live"]);
+  assert(await page.evaluate(() => term === projectTerm));
+  check("project divider freezes the grid through a pause, keeps live output and fits once on release");
+
+  await page.evaluate(() => { window.resizeFailures = ["terminal.resize_failed"]; });
+  await drag(120);
+  await page.waitForFunction(() => resizeRequests.length >= 3);
+  const recovery = await page.evaluate(() => resizeRequests.slice(1));
+  assert.equal(recovery.length, 2);
+  assert.deepEqual(recovery[0], recovery[1]);
+  assert.deepEqual(await page.evaluate(() => resizeErrors), []);
+  check("one transient ConPTY error retries only the final grid without reporting a false failure");
+
+  await page.evaluate(() => { window.resizeFailures = ["terminal.resize_failed", "terminal.resize_failed"]; });
+  await drag(-120);
+  await page.waitForFunction(() => resizeErrors.length > 0);
+  await page.waitForTimeout(160);
+  assert.deepEqual(await page.evaluate(() => resizeErrors), ["终端尺寸同步失败"]);
+  assert.equal(await page.evaluate(() => resizeRequests.length), 5);
+  check("a persistent resize failure is reported once and is not retried indefinitely");
+
+  await page.evaluate(async () => {
+    window.resizeErrors.length = 0;
+    window.resizeRequests.length = 0;
+    await output(Array.from({length:240}, (_,i) => "drag-" + i + "\r\n").join(""));
+  });
+  const readHistory = () => page.evaluate(() => {
+    const buffer = term.buffer.normal;
+    return Array.from({length:buffer.length}, (_,i) => buffer.getLine(i).translateToString(true)).filter(Boolean);
+  });
+  const beforeDrags = await readHistory();
+  for (const [index, distance] of [210, -210, 210, -210].entries()) {
+    await drag(distance, false);
+    assert.equal(await page.evaluate(() => resizeRequests.length), index);
+    await page.mouse.up();
+    await page.waitForFunction(count => resizeRequests.length === count && resizeRequests.at(-1).columns === term.cols, index + 1);
+    assert.deepEqual(await readHistory(), beforeDrags);
+  }
+  assert.equal(await page.locator(".ai-project-terminal .xterm").count(), 1);
+  assert(await page.evaluate(() => term === projectTerm));
+  check("repeated long-buffer project drags keep one instance and preserve all rows in order");
+
+  await page.evaluate(() => {
+    window.holdResize = true;
+    window.resizeRequests.length = 0;
+    window.finishResize = undefined;
+    window.resizeFailures = ["terminal.not_found"];
+  });
+  await drag(140);
+  await page.waitForFunction(() => window.finishResize !== undefined);
+  await page.evaluate(() => { endSession(); window.holdResize = false; finishResize(); });
+  await drag(-140);
+  await page.waitForTimeout(160);
+  assert.equal(await page.evaluate(() => resizeRequests.length), 1);
+  assert.deepEqual(await page.evaluate(() => resizeErrors), []);
+  check("late resize failures and subsequent drags after exit never target the dead session");
+  await page.evaluate(() => setProject(false));
+  await page.waitForFunction(() => window.sessionStart.paneId === "repro");
+  await page.evaluate(() => completeStart());
+  await history.hover();
+  await page.getByText("Get-Date", {exact:true}).waitFor();
+  assert.deepEqual(await commands.allTextContents(), ["Get-Date", "Get-Location"]);
+  check("the project sidebar and remounted terminal read the same persisted history");
+
+  await page.mouse.move(20, 200);
+  await page.locator(".terminal-history-popover").waitFor({state:"hidden"});
+  await page.evaluate(() => setShell("cmd"));
+  await page.waitForFunction(() => window.sessionStart.shellKind === "cmd");
+  await page.evaluate(() => completeStart());
+  await history.hover();
+  await page.getByText("dir", {exact:true}).waitFor();
+  await page.evaluate(() => {
+    shellState("running", "echo first");
+    shellState("finished", null);
+    shellState("running", "echo second");
+  });
+  await page.getByText("echo second", {exact:true}).waitFor();
+  assert.deepEqual(await commands.allTextContents(), ["echo second", "echo first", "dir"]);
+  check("the toolbar follows its shell and updates consecutive CMD commands");
+
+  await page.evaluate(() => {
+    window.resizeRequests.length = 0;
+    window.resizeFailures = ["terminal.closed"];
+  });
+  await page.setViewportSize({ width: 1050, height: 460 });
+  await page.waitForFunction(() => resizeRequests.length > 0);
+  await page.setViewportSize({ width: 1300, height: 460 });
+  await page.waitForTimeout(160);
+  assert.equal(await page.evaluate(() => resizeRequests.length), 1);
+  assert.deepEqual(await page.evaluate(() => resizeErrors), []);
+  check("a closed session response stops later resize calls even before the exit event");
+
+  await page.evaluate(() => setShell("windowsPowerShell"));
+  await page.waitForFunction(() => window.sessionStart.shellKind === "windowsPowerShell");
+  const startupColumns = (await state()).columns;
+  await page.evaluate(() => {
+    window.resizeRequests.length = 0;
+    endSession();
+    completeStart();
+  });
+  await page.setViewportSize({ width: 850, height: 460 });
+  await page.waitForFunction(cols => term.cols < cols, startupColumns);
+  assert.equal(await page.evaluate(() => resizeRequests.length), 0);
+  assert.deepEqual(await page.evaluate(() => resizeErrors), []);
+  check("an exit before the start response cannot reconnect an expired session");
+
+  await page.setViewportSize({ width: 1400, height: 445 });
+  await page.evaluate(() => {
+    localStorage.setItem("developer-toolbox.project-terminal", JSON.stringify({ version: 1, shell: "wsl" }));
+    setProject(true);
+  });
+  await page.waitForFunction(() => sessionStart.paneId === "project" && sessionStart.shellKind === "wslDefault");
+  assert.equal(await page.evaluate(() => sessionStart.separateWslPrompt), true);
+  assert.equal(await page.evaluate(() => term.options.reflowCursorLine), false);
+  const directory = "root@fixture:/mnt/d/1resourse/project1/other/本地测试/student_manager";
+  const input = "# echo INPUT_UNIQUE";
+  await page.evaluate(async ({ directory, input }) => {
+    shellState("prompt", null);
+    shellState("commandInput", null);
+    await output("\x1b[?2004h" + directory + "\r\n" + input);
+    window.projectTerm = term;
+    resizeRequests.length = 0;
+  }, { directory, input });
+  check("only the WSL project terminal requests a separate editable prompt");
+
+  for (const [index, distance] of [-280, 312, -96, -200, 264].entries()) {
+    await drag(distance, false);
+    assert.equal(await page.evaluate(() => resizeRequests.length), index);
+    await page.mouse.up();
+    await page.waitForFunction(n => resizeRequests.length === n, index + 1);
+    const layout = await page.evaluate(() => {
+      const { width, height } = term.dimensions.css.cell;
+      const el = term.element;
+      const style = getComputedStyle(el);
+      const { columns, rows } = resizeRequests.at(-1);
+      return {
+        grid: [term.cols, term.rows], sent: [columns, rows],
+        measured: [
+          Math.floor((el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 6) / width),
+          Math.floor((el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / height),
+        ],
+      };
+    });
+    assert.deepEqual(layout.sent, layout.grid);
+    assert.deepEqual(layout.grid, layout.measured);
+    // ConPTY repaints from home, then Readline redraws only the editable row.
+    const pathRows = Math.ceil((directory.length + 4) / layout.grid[0]);
+    const paint = "\x1b[?25l\x1b[H" + directory + "\x1b[K\r\n" + input + "\x1b[K"
+      + "\x1b[" + (pathRows + 1) + ";" + (input.length + 1) + "H\x1b[?25h\r" + input;
+    const frame = await page.evaluate(async paint => {
+      await output(paint);
+      const b = term.buffer.normal;
+      const lines = Array.from({length:b.length}, (_, i) => b.getLine(i).translateToString(true));
+      return { text:lines.join(""), x:b.cursorX, y:b.cursorY, same:term === projectTerm };
+    }, paint);
+    assert.deepEqual(frame, { text: directory + input, x: input.length, y: pathRows, same: true });
+  }
+  assert.deepEqual(await page.evaluate(() => resizeErrors), []);
+  check("WSL path, pending input, cursor and measured grid stay in sync across divider releases");
+
+  const initialWidth = (await state()).columns;
+  const pending = "# " + "x".repeat(initialWidth + 4);
+  await page.evaluate(async pending => {
+    term.reset();
+    shellState("commandInput", null);
+    // Old ConPTY can use a cursor move instead of LF at the wrap boundary.
+    await output("\x1b[?2004h" + pending.slice(0, term.cols) + "\x1b[2;1H" + pending.slice(term.cols));
+    resizeRequests.length = 0;
+    inputs.length = 0;
+  }, pending);
+  for (const distance of [-242, 196, -108]) {
+    const before = (await state()).columns;
+    await drag(distance);
+    await page.waitForFunction(cols => term.cols !== cols, before);
+    await page.waitForFunction(n => term.buffer.normal.cursorX === n % term.cols, pending.length, {timeout:1200});
+    assert.equal((await state()).screen.join(""), pending);
+    assert.equal(await page.evaluate(() => resizeRequests.length), 0);
+  }
+  await page.evaluate(() => shellState("running", null));
+  assert.equal(await page.evaluate(() => resizeRequests.length), 0);
+  await page.evaluate(() => output("\x1b[?2004l\r\n"));
+  await page.waitForFunction(() => resizeRequests.length === 1 && resizeRequests[0].columns === term.cols);
+  await page.evaluate(() => shellState("prompt", null));
+  assert.equal(await page.evaluate(() => resizeRequests.length), 1);
+  assert.deepEqual(await page.evaluate(() => inputs), []);
+  check("wrapped WSL input reflows locally until Readline finishes and synchronizes only the last grid");
+
+  const action = page.locator(".terminal-pane__history-float button");
+  const screen = page.locator(".ai-project-terminal .xterm-screen");
+  const assertUncovered = async () => {
+    const button = await action.boundingBox();
+    assert(button.y + button.height <= (await screen.boundingBox()).y);
+  };
+  for (const [mode, scheme] of [["light","light"],["dark","dark"],["system","light"],["system","dark"]]) {
+    await page.emulateMedia({colorScheme:scheme});
+    await page.evaluate(mode => {
+      const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.dataset.theme = mode === "system" ? (dark ? "dark" : "light") : mode;
+    }, mode);
+    await assertUncovered();
+    await action.hover();
+    await assertUncovered();
+    await page.mouse.down();
+    await assertUncovered();
+    await page.mouse.up();
+    await page.mouse.move(10, 200);
+    await page.keyboard.press("Tab");
+    await action.focus();
+    assert(await action.evaluate(el => el.matches(":focus-visible")));
+    await assertUncovered();
+    await page.keyboard.press("Escape");
+  }
+  check("history action stays clear of the first row in light, dark and both system schemes");
 
   await page.evaluate(() => unmount());
   assert.deepEqual(pageErrors, []);

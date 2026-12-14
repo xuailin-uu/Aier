@@ -1,3 +1,5 @@
+import { finishNativeDrag, leaveNativeDrop } from "../../lib/native-drag";
+import { allowTerminalEntryDrop, dragTerminalEntry, takeTerminalEntryDrop } from "./entry-drag";
 import {
   useCallback,
   useEffect,
@@ -605,7 +607,7 @@ export function FileTree({
     };
     const busy = remote && remoteOperation !== null;
     return (
-      <ContextMenuContent className="file-tree-context-menu">
+      <ContextMenuContent className="file-tree-context-menu terminal-scroll-surface">
         <div className="file-tree-context-menu__shortcuts" role="group" aria-label="常用文件操作">
           <ContextMenuItem
             className="file-tree-context-menu__shortcut"
@@ -692,7 +694,7 @@ export function FileTree({
                 <Cable size={14} aria-hidden="true" />
                 <span>SCP</span>
               </ContextMenuSubTrigger>
-              <ContextMenuSubContent>
+              <ContextMenuSubContent className="terminal-scroll-surface">
                 <MenuItem
                   icon={<Download size={14} />}
                   disabled={busy || entry.isSymlink}
@@ -773,7 +775,7 @@ export function FileTree({
             <MoreHorizontal size={14} aria-hidden="true" />
             <span>更多</span>
           </ContextMenuSubTrigger>
-          <ContextMenuSubContent>
+          <ContextMenuSubContent className="terminal-scroll-surface">
             <MenuItem icon={<Copy size={14} />} onSelect={() => copyPath(entry.displayPath)}>
               复制路径
             </MenuItem>
@@ -951,7 +953,7 @@ export function FileTree({
               <Clock3 size={17} />
             </button>
           </DropdownMenuTrigger>
-            <DropdownMenuContent className="file-tree__history-menu" align="end">
+            <DropdownMenuContent className="file-tree__history-menu terminal-scroll-surface" align="end">
               {[...history].reverse().map((location, reverseIndex) => {
                 const index = history.length - reverseIndex - 1;
                 return (
@@ -972,7 +974,7 @@ export function FileTree({
               <MoreVertical size={18} />
             </button>
           </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent className="terminal-scroll-surface" align="end">
               <DropdownItem icon={<RefreshCw size={14} />} onSelect={() => void refreshCurrent()}>
                 刷新
               </DropdownItem>
@@ -988,7 +990,7 @@ export function FileTree({
               {remote && (
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger>远程显示列</DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent>
+                  <DropdownMenuSubContent className="terminal-scroll-surface">
                     {FILE_TABLE_COLUMNS.map((column) => {
                       const checked = remoteVisibleColumns.has(column.key);
                       return (
@@ -1017,7 +1019,8 @@ export function FileTree({
           <span><RefreshCw className="is-spinning" size={15} />正在读取目录…</span>
         ) : (
           <span>
-            共 <strong>{summary.fileCount}</strong> 个文件，<strong>{summary.directoryCount}</strong> 个文件夹，
+            <span>共 <strong>{summary.fileCount}</strong> 个文件，</span>
+            <span><strong>{summary.directoryCount}</strong> 个文件夹，</span>
             <strong>{formatFileSize(summary.totalBytes)}</strong>
           </span>
         )}
@@ -1056,7 +1059,7 @@ export function FileTree({
         aria-rowcount={loading ? undefined : visibleEntries.length}
       >
         <div className="file-table__header" role="row">
-          {tableColumns.map((column, index) => column.sortKey ? (
+          {tableColumns.map((column) => column.sortKey ? (
             <SortButton
               key={column.key}
               label={column.label}
@@ -1064,11 +1067,10 @@ export function FileTree({
               activeKey={sortKey}
               direction={sortDirection}
               onSelect={changeSort}
-              end={index === tableColumns.length - 1}
             />
           ) : (
             <span
-              className={`file-table__column-header${index === tableColumns.length - 1 ? " is-end" : ""}`}
+              className="file-table__column-header"
               key={column.key}
               role="columnheader"
             >
@@ -1082,12 +1084,12 @@ export function FileTree({
               className={`file-tree__scroll${loading ? " file-tree__scroll--loading" : ""}`}
               ref={scrollRef}
               onClick={() => setSelectedRef(null)}
-              onDragOver={(event) => { if (!remote) event.preventDefault(); }}
+              onDragOver={(event) => { if (!remote) allowTerminalEntryDrop(event, "move"); }}
+              onDragLeave={leaveNativeDrop}
               onDrop={(event) => {
                 if (remote) return;
-                const sourceRef = event.dataTransfer.getData("application/x-tools-entry-ref");
-                if (!sourceRef) return;
-                event.preventDefault();
+                const sourceRef = takeTerminalEntryDrop(event);
+                if (!sourceRef || sourceRef === currentLocation.directoryRef) return;
                 void mutate(() =>
                   runFileOperation((channel) =>
                     commands.moveEntries({
@@ -1107,7 +1109,6 @@ export function FileTree({
                   const entry = visibleEntries[item.index];
                   const classNames = [
                     "file-row",
-                    item.index % 2 === 1 ? "is-alternate" : "",
                     selectedRef === (entry?.entryRef ?? "parent-directory") ? "is-selected" : "",
                   ].filter(Boolean).join(" ");
                   if (!entry) {
@@ -1155,18 +1156,21 @@ export function FileTree({
                             else onOpenEditor(entry, remote ? sessionId : undefined);
                           }}
                           onDragStart={(event) => {
-                            event.dataTransfer.effectAllowed = "copyMove";
-                            event.dataTransfer.setData("application/x-tools-entry-ref", entry.entryRef);
+                            if (!remote && !entry.isSymlink) dragTerminalEntry(event, entry.entryRef, entry.name);
                           }}
+                          onDragEnd={finishNativeDrag}
                           onDragOver={(event) => {
-                            if (!remote && entry.isDirectory && !entry.isSymlink) event.preventDefault();
+                            if (!remote && entry.isDirectory && !entry.isSymlink && allowTerminalEntryDrop(event, "move")) {
+                              event.stopPropagation();
+                            }
                           }}
+                          onDragLeave={leaveNativeDrop}
                           onDrop={(event) => {
                             if (remote || !entry.isDirectory || entry.isSymlink) return;
-                            const sourceRef = event.dataTransfer.getData("application/x-tools-entry-ref");
-                            if (!sourceRef || sourceRef === entry.entryRef) return;
-                            event.preventDefault();
+                            const sourceRef = takeTerminalEntryDrop(event);
+                            if (!sourceRef) return;
                             event.stopPropagation();
+                            if (sourceRef === entry.entryRef) return;
                             void mutate(() =>
                               runFileOperation((channel) =>
                                 commands.moveEntries({
@@ -1200,7 +1204,7 @@ export function FileTree({
               )}
             </div>
           </ContextMenuTrigger>
-            <ContextMenuContent>
+            <ContextMenuContent className="terminal-scroll-surface">
               <MenuItem icon={<RefreshCw size={14} />} onSelect={() => void refreshCurrent()}>
                 刷新
               </MenuItem>
@@ -1324,19 +1328,17 @@ function SortButton({
   activeKey,
   direction,
   onSelect,
-  end = false,
 }: {
   label: string;
   sortKey: FileSortKey;
   activeKey: FileSortKey;
   direction: SortDirection;
   onSelect: (key: FileSortKey) => void;
-  end?: boolean;
 }) {
   const active = activeKey === sortKey;
   return (
     <button
-      className={`file-table__sort${active ? " is-active" : ""}${end ? " is-end" : ""}`}
+      className={`file-table__sort${active ? " is-active" : ""}`}
       type="button"
       role="columnheader"
       aria-sort={active ? direction : "none"}

@@ -1,5 +1,66 @@
 # 终端渲染与 Tab 生命周期验证
 
+## 2026-12-14 复测 AI 侧栏 WSL 长路径与正在输入的命令
+
+### 复现与实现依据
+
+- 上一次联调的 WSL 提示符只有 `FIX> `，未覆盖目录跨行。改用含中文的长目录，在 Windows 10 构建 19045、Ubuntu 22.04 Bash 下，从 64 列拉宽到 99 列，再缩到 60 列，已能在侧栏看见两次相同的用户和主机名。WSL 的 TTY 实测已经是 60 列，ConPTY 输出中的下一次屏幕重绘却已带有上次的提示符残片。另一次在跨行命令尚未提交时测试，WSL 的宽度停在 93 列，后续原生调整返回 HRESULT -2147024664。该错误来自隔离复现，原用户窗口的报错没有对应的数值记录。
+- 对照 [microsoft/vscode（约 195.6k stars）](https://github.com/microsoft/vscode) 的[尺寸传递](https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/terminal/browser/terminalInstance.ts#L841-L865)、[光标行选项](https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/terminal/browser/terminalInstance.ts#L923-L925)、[防抖](https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/terminal/browser/terminalResizeDebouncer.ts)、[Bash 集成](https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/terminal/common/scripts/shellIntegration-bash.sh)和 [ConPTY 重绘说明](https://code.visualstudio.com/docs/terminal/advanced#_windows-and-conpty)。先调整 xterm 再发送实际行列，光标行重排要考虑使用的 ConPTY。项目保留原有尺寸防抖和历史区保护，沿用锁定的 xterm 6.1.0-beta.303 在构建 21376 之前的换行判定边界。下述 Bash 分行与跨行保护是针对本机复现采用的兼容措施。
+- [前端约束](ts-agent/基于DeepAgent-typescript版本本地编程智能体前端约束.md)第 2、4 节、[技术参考](ts-agent/typescript版本DeepAgent与Langchain框架开发技术参考文档.md)第 15 节、[生产实践](ts-agent/typescript版本DeepAgent框架开发常见生产实践.md)第 4、5 节约束输出顺序、终态和重试。模型 SDK 没有 PTY 调整能力，仍走原有的有序终端通道和尺寸命令。按[后端规范](03-backend-standards.md)第 16.1、16.2 节核对 11 月 3 日、11 月 6 日的历史基线，未改变会话预算和入口，未执行专项性能检测（用户未要求）。
+
+### 改动与取舍
+
+- [ProjectTerminalTab](../src/features/ai-chat/ProjectTerminalTab.tsx) 仅对 WSL 请求分行。[TerminalPane](../src/features/local-terminal/TerminalPane.tsx) 通过生成的可选启动参数传递，旧客户端默认关闭。[Rust 会话](../src-tauri/src/modules/terminal/service.rs) 仅在旧系统 ConPTY 上启用该选项，并由 Readline 处理输入行重绘。[Bash 启动脚本](../src-tauri/src/modules/terminal/profiles.rs) 在用户配置加载后，针对含 `\w` 且以 `\$ ` 结尾的单行 PS1，把输入符放到单独一行，保留动态路径、颜色、标题和目录钩子。已有多行格式和其他结尾不改写。不写入用户的 .bashrc，不清屏或按内容去重。
+- [TerminalRuntime](../src/features/local-terminal/terminal-runtime.ts) 松手后按实际网格同步。旧版 WSL 在已确认命令输入且启用括号粘贴模式时，如果输入已经跨行或本次缩窄会使输入跨行，先在本地重排并定位光标。Readline 退出该模式、切换备用屏幕或到达下一个提示符后，只向 PTY 补发最后的尺寸。编辑期间 PTY 暂时保留旧尺寸，避免在 Readline 仍依赖旧输入高度时触发原生重绘。前端光标控制序列只写入 xterm。兼容代码复用了锁定版本的内部行标志，升级 xterm 时需复测缺少换行标志和末列恰好填满的情况。
+- [侧栏布局](../src/features/ai-chat/project-companion.css) 按 [DESIGN.md](../DESIGN.md) 第 7.9 节保留历史浮动按钮，用已有控件高度和间距给首行留出空间，测试窗口中可用高度从 18 行变为 16 行，宽度不变。
+
+### 验证结果
+
+- [浏览器回归](../scripts/verify-terminal-scroll.mjs) 通过 24 项，页面异常 0 个。真实 React 侧栏、分隔条、xterm 和模拟 IPC。新增覆盖范围包括 WSL 启动选项、普通输入、跨行输入、光标、最终网格，以及历史按钮在浅色、深色、系统明暗下与首行无重叠。验证了悬停、按下、键盘聚焦和打开历史，无选中或禁用变体。
+- 另用隔离测试桥连接无头 Chromium 中的实际侧栏与 Windows portable-pty 0.9.0、WSL Bash。用本次 Rust 脚本生成的提示符和隔离的启动配置测试。普通与带色标题两种提示符各测试单行和跨行输入，另加一组已有 42 条长记录的彩色提示符。每组 12 次拖动，列数依次为 64、99、60、72、97、58、92、64、91、57、101、64、87。共 60 次拖动、75 个检查点通过，页面异常和尺寸错误均为 0。每次核对实际内容、光标、容器网格和 WSL TTY 的行列数。单行时松手即同步，跨行编辑两组在提交后由 64 列一次同步到 87 列。命令回显、执行结果、新提示符和历史编号均符合预期。没有操作正在运行的桌面 WebView2，未覆盖任意第三方提示符、任意多行编辑动作或 SSH。
+- Windows 隔离副本和 WSL 执行 cargo test 的 modules::terminal:: 筛选，分别通过 29、30 项。WSL 多一项使用 Bash 实际执行提示符脚本。rustfmt 检查、pnpm typecheck、pnpm bindings:check 和 pnpm exec vite build 通过。构建保留原有 CSS 伪类和大分包提示。终端与拖动专项 Vitest 20 个文件、111 项通过。
+- 验证过程中曾出现可选布尔值赋值类型错误，以及输入恰好填满 70 列后再扩宽光标回到行首的问题，修复后重新通过类型检查和浏览器验证。并发导出期间的绑定检查曾报过期，单独复查通过。第一次 pnpm test 为 1,053 项通过。工作区内同时有文件管理器修改，其中一轮全仓测试为 1,052 项通过、1 项失败，单独执行 [EntryContextMenu.test.tsx](../src/features/file-manager/EntryContextMenu.test.tsx#L94) 也能复现，文件菜单含该断言排除的目录路径。该模块的并行改动更新测试后，最终重新执行 pnpm test，168 个文件、1,063 项全部通过。本任务未改动文件管理器。
+- 已关闭测试桥、浏览器和临时服务。原有开发桌面和 1421 服务保持运行，需重新加载包含 Rust 改动的宿主并新建 WSL 会话才能使用新的启动脚本。
+
+## 2026-12-14 AI 对话侧栏终端拖拽回归
+
+### 复现与依据
+
+- [前端约束](ts-agent/基于DeepAgent-typescript版本本地编程智能体前端约束.md)第 2、4 节、[技术参考](ts-agent/typescript版本DeepAgent与Langchain框架开发技术参考文档.md)第 15 节、[生产实践](ts-agent/typescript版本DeepAgent框架开发常见生产实践.md)第 4、5 节要求单一有序输出、区分终态、重试有界。侧栏的项目终端使用独立的 TerminalStreamEvent 通道，Deep Agents 的模型增量不参与 PTY 回滚。保留 Rust 对会话、输出顺序、行列上限和进程释放的所有权，前端只处理显示、测量和类型化尺寸请求。
+- 此前的单次扩宽验证未覆盖已有多屏历史时的系统重绘。真实分隔条移动 12 步时，旧版在松手前发送了 12 个尺寸请求。Windows 10 构建 19045 的 PowerShell 7 输出 42 条编号记录，从 70 列到 110 列往返四次后只剩 21 个不同编号，另有 4 条重复。原逻辑强制 xterm 重排后，旧版 ConPTY 从视口顶部重绘，覆盖了移回视口的历史，或把当前内容留在回滚区。
+- 旧版也会在 Shell 退出后继续尝试调整尺寸。模拟会话退出、在途请求迟到并继续拖动，原实现多发 1 次请求。现场日志没有这次提示对应的宿主错误码，不能断定当时是会话关闭还是系统调用失败。
+
+### 前端修复
+
+- [TerminalRuntime](../src/features/local-terminal/terminal-runtime.ts) 复用分隔条的布局拖动信号。拖动期间保留原网格并继续处理输出，释放或取消后重新测量。普通窗口调整仍沿用原有缓冲区防抖。旧版 ConPTY 使用临时标记固定回滚区与活动屏幕的分界，局部调整空白行，只向宿主发送最终网格。首行恰好是续行时使用锁定的 xterm 6.1.0-beta.303 的 BufferLineApiView 内部行标记。升级时如结构变化则退回原生布局，需重跑跨边界续行测试。光标下已有内容和备用屏幕保留原生行为。未复制历史或按文字去重。
+- [TerminalPane](../src/features/local-terminal/TerminalPane.tsx) 将可用会话与待关闭的会话区分。退出、失败、会话已关闭或不存在后停止同步，并阻止迟到的启动结果恢复连接。每个窗格至多一个请求在途，最新尺寸发生 terminal.resize_failed 时延迟 100 ms 重试一次，持续失败保留提示。新网格、退出、卸载均取消待执行的重试。
+
+### 验证
+
+- WSL 使用 pnpm 11.14.0。pnpm typecheck 和 pnpm exec vite build 通过，构建保留原有 CSS 伪类和大分包告警。pnpm test 通过 165 个文件、1,051 项，失败 0 项。[终端缓冲测试](../src/features/local-terminal/terminal-transcript.test.ts) 新增两组连续重绘和一组光标下方内容、备用屏幕回归。两组重绘用例在修复前均失败。
+- [浏览器脚本](../scripts/verify-terminal-scroll.mjs) 使用 Playwright 1.62.1、无头 Chromium、真实 AiChatCompanionPanel、ResizableHandle、ProjectTerminalTab 和 xterm，模拟 Tauri IPC。20 项通过、0 项失败、0 个页面异常。包含拖动中停顿和输出、合法同文重复、240 行历史往返、临时与持续失败、退出先于启动回执、关闭先于退出事件。
+- 独立 Windows 验证使用 portable-pty 0.9.0。先将 PowerShell 5.1、PowerShell 7 和 CMD 的真实输出分块回放，5 组共 42 个检查点通过。随后用隔离测试桥把浏览器分隔条的最终列数传给 Windows ConPTY，再将真实重绘送回侧栏。PowerShell 5.1、PowerShell 7、CMD、WSL Bash 分别从 64 列出发，依次扩至 99、98、96、94 列，每次再缩回 64 列。共 32 次拖动，按住期间 0 次尺寸请求，每次松手 1 次。含初始状态的 36 个检查点中，42 条编号内容均完整、有序且仅出现一次，0 个尺寸错误和页面异常。
+- 真实 ConPTY 联调使用测试桥，未在用户运行中的 Tauri WebView2 上执行，也未连接 SSH。未更改样式、启动入口和测量埋点。按[后端规范](03-backend-standards.md)第 16.1、16.2 节核对 11 月 3 日和 11 月 6 日基线，未执行专项性能检测（用户未要求）。
+
+## 2026-12-14 终端历史、宽度变化和 Agent 差异摘要
+
+### 依据与实现
+
+- [本地编程智能体前端约束](ts-agent/基于DeepAgent-typescript版本本地编程智能体前端约束.md)第 2、4 节、[技术参考](ts-agent/typescript版本DeepAgent与Langchain框架开发技术参考文档.md)第 8、15 节和[生产实践](ts-agent/typescript版本DeepAgent框架开发常见生产实践.md)第 3、5 节要求按轮次显示宿主确认的文件变更，将工具结果和正文分开。已有 `latestAgentFileChange` 能提供最新净变更，输入区之前仅在无障碍名称中保留文件数。`AgentDiffPopover` 现在常显文件数和增减行数，撤销归零后入口不可展开。共享的 `AgentFileDiff` 文件行将操作类型保留给读屏，路径和行数仍可见。未改变回执、项目授权、历史查询范围或模型调用。
+- 上述文档的模型流不提供本地 PTY 终端历史或画面重排能力。按 [DESIGN.md](../DESIGN.md) 第 7.9 节，`TerminalPane` 在历史浮层打开时查询当前 Shell 组，取代 AI 项目终端一直传入的空数组。终端页工具栏与 AI 侧边栏共用查询，保存成功后取消旧读并刷新，读取失败可重新打开重试。数据库命令行继续使用客户端自己的历史。Rust 负责 Shell 提示符、命令边界和持久化。Git Bash 用带会话标记的提示符通知恢复采集，运行中程序的输入不参与下一条命令拼接。
+- 本机 Windows 10 构建号为 19045。锁定的 `@xterm/xterm 6.1.0-beta.303` 在 `CoreTerminal` 中为低于 21376 的 ConPTY 推断软换行，但 `Buffer._isReflowEnabled` 同时会关闭重排。`terminal-runtime.ts` 在同步改变列数时暂时只传 ConPTY 后端，随后恢复原构建号。正常解析保留旧版换行判断。宿主允许本地 ConPTY 重排光标行，窗格复显后刷新，启动中及拖动时只同步最新网格。保留 5,000 行回滚预算，未复制屏幕或重写历史输出。应用主动发出的硬换行和全屏程序的布局仍由其自身决定，旧版 ConPTY 恰好占满末列时的换行识别仍受 xterm 启发式判断限制。
+
+### 验证范围
+
+- WSL 执行 `pnpm typecheck`、`pnpm test` 和 `pnpm exec vite build`，类型检查和构建通过，164 个测试文件共 1,046 项通过。构建有 CSS 伪类及大分包告警。
+- `scripts/verify-terminal-scroll.mjs` 使用无头 Chromium、真实 xterm 和模拟 IPC，13 项通过，页面异常为零。覆盖启动中拖动、连续调整尺寸、软换行与硬换行、回滚与隐藏恢复、全屏滚轮、历史失败重试、只插入不执行、侧边栏与工具栏共享以及连续 CMD 命令。
+- 另用真实 React 组件和模拟差异回执检查浅色、深色、跟随系统的明暗两种解析，最窄 452px。悬停、点击固定、文件行展开、键盘 Enter、Escape、归零均通过。范围选择器和待办沿用现有组件，未新增禁用态。
+- Windows 隔离验证用 `portable-pty 0.9.0` 采集 Windows PowerShell 5.1、PowerShell 7、CMD 与 Git Bash 的 ConPTY 输出。48 列扩至 105 列后，四组长文本在 xterm 本地重排和收到系统重绘后都完整出现一次。Windows `cargo test --lib --no-default-features --features binding-export` 筛选终端、存储与 DPAPI 测试，32 项通过。另有 1 项仅在验证副本中执行的读回测试，将两版 PowerShell 的真实标记分块送入项目解析器，校验首个提示符、首条命令、退出码 0 和 7、跨版本去重以及隔离 SQLite 关闭重开后的顺序。
+- WSL 的 `cargo check --lib --no-default-features --features binding-export` 与改动文件的 rustfmt 检查通过。WSL 单测编译仍受 `file_browser/actions.rs` 在非 Windows 下缺少 `Command` 导入、测试构建未识别 MySQL 的 `retry_connection_refused` 方法影响。未改动这两处。未在运行中的桌面 WebView2 窗口或真实 SSH 会话上做整链路测试。
+- 按[后端规范](03-backend-standards.md)第 16.1、16.2 节核对 11 月 3 日、11 月 6 日的历史基线。没有新增入口或改变性能埋点。未执行专项性能检测（用户未要求）。
+
+## 2026-09-06 原始验证记录
+
 日期：2026-09-06。分支：`develop`。基线提交：`416d2f5`，包含本次未提交修改。
 
 ## 实现边界

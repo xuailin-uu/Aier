@@ -1,12 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { commands, type RecentTerminalCommand, type ShellKind, type TerminalPaneSnapshot } from "../../lib/ipc/bindings";
+import { commands, type ShellKind, type TerminalPaneSnapshot } from "../../lib/ipc/bindings";
 import { readProjectTerminalPreference } from "../ai-settings/chat";
 import { TerminalPane } from "../local-terminal";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 
 const ignore = () => undefined;
-const recentCommands: RecentTerminalCommand[] = [];
 
 export function ProjectTerminalTab({ paneId, path, visible }: { paneId: string; path: string; visible: boolean }) {
   const [preference, setPreference] = useState(() => visible ? readProjectTerminalPreference() : null);
@@ -46,9 +45,9 @@ function ProjectTerminal({ paneId, path, shellKind, visible }: { paneId: string;
     <TerminalPane
       key={attempt}
       pane={pane}
+      separateWslPrompt={pane.shellKind === "wslDefault"}
       active={visible}
       visible={visible}
-      recentCommands={recentCommands}
       onActivate={ignore}
       onNewTerminal={ignore}
       canCreateTerminal={false}

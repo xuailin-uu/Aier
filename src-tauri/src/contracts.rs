@@ -102,6 +102,8 @@ pub struct StartTerminalSessionRequest {
     pub shell_kind: ShellKind,
     pub starting_directory: Option<String>,
     #[serde(default)]
+    pub separate_wsl_prompt: bool,
+    #[serde(default)]
     pub terminal_asset_id: Option<String>,
     pub columns: u16,
     pub rows: u16,

@@ -184,8 +184,9 @@ export function CommandBlockList({
   );
 }
 
-export function terminalTheme(): ITheme {
-  const styles = getComputedStyle(document.documentElement);
+export function terminalTheme(host: HTMLElement = document.documentElement): ITheme {
+  // The local workspace scopes its canvas separately from embedded terminals.
+  const styles = getComputedStyle(host);
   const token = (name: string) => styles.getPropertyValue(name).trim();
   const background = token("--terminal-background");
   return {

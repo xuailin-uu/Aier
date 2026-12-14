@@ -140,7 +140,7 @@ export function SshProcessPopover({ sessionId }: { sessionId: string }) {
           </button>
         </PopoverTrigger>
         <PopoverContent
-          className="ssh-process-popover"
+          className="ssh-process-popover terminal-scroll-surface"
           align="end"
           side="top"
           sideOffset={8}
@@ -160,7 +160,7 @@ export function SshProcessPopover({ sessionId }: { sessionId: string }) {
               >
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent align="end">
+              <SelectContent className="terminal-scroll-surface" align="end">
                 {PROCESS_COUNTS.map((count) => (
                   <SelectItem key={count} value={String(count)}>{count}</SelectItem>
                 ))}

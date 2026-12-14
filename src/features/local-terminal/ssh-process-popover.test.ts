@@ -45,7 +45,8 @@ describe("SSH 进程状态栏菜单", () => {
     expect(processSource).toContain("<Table");
     expect(processSource).toContain("<Select");
     expect(processSource).not.toContain("SquareTerminal");
-    expect(appStyles).toMatch(/\.ssh-process-popover \{[^}]*color: var\(--terminal-foreground\);[^}]*background: var\(--terminal-background\);[^}]*font-family: var\(--font-mono\);/s);
+    expect(appStyles).toMatch(/\.ssh-process-popover \{[^}]*color: var\(--popover-foreground\);[^}]*background: var\(--popover\);[^}]*font-family: var\(--font-sans\);/s);
+    expect(processSource).toContain("ssh-process-popover terminal-scroll-surface");
     expect(appStyles).toContain(".ssh-process-popover__stop");
     expect(appStyles).toMatch(/\.ssh-process-popover__stop \{[^}]*border: 0;[^}]*color: var\(--destructive\);[^}]*background: transparent;/s);
   });

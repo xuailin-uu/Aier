@@ -41,14 +41,13 @@ import {
 import { commands } from "../../lib/ipc/bindings";
 import type {
   DirectoryEntry,
-  RecentTerminalCommand,
   ShellCapabilities,
   ShellKind,
   ShellProfile,
   TerminalTabSnapshot,
   TerminalAsset,
 } from "../../lib/ipc/bindings";
-import { beginLayoutDrag } from "../../lib/layout-drag";
+import { trackLayoutDrag } from "../../lib/layout-drag";
 import { FileTree, FileTreeLoadingPlaceholder } from "./FileTree";
 import { commandData, errorMessage } from "./ipc";
 import { ShellIcon } from "./ShellIcon";
@@ -61,7 +60,6 @@ import { type WorkspaceAction } from "./workspace-model";
 import { TerminalAssets } from "./TerminalAssets";
 
 import { menuColorOptions } from "../../lib/menu-colors";
-const EMPTY_RECENT_COMMANDS: RecentTerminalCommand[] = [];
 const TERMINAL_TAB_OVERFLOW_THRESHOLD = 5;
 const TerminalPane = lazy(() => import("./TerminalPane").then((module) => ({ default: module.TerminalPane })));
 const TextEditorDialog = lazy(async () => {
@@ -83,15 +81,11 @@ export function LocalTerminalPage() {
     queryKey: ["terminal-workspace"],
     queryFn: () => commandData(commands.restoreTerminalWorkspace()),
   });
-  const recentQuery = useQuery({
-    queryKey: ["recent-terminal-commands"],
-    queryFn: () => commandData(commands.listRecentTerminalCommands()),
-    enabled: hydrated,
-  });
   const [temporaryMode, setTemporaryMode] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(true);
   const [renameTab, setRenameTab] = useState<TerminalTabSnapshot | null>(null);
   const [fileTreeVisible, setFileTreeVisible] = useState(true);
+  const [historyTarget, setHistoryTarget] = useState<HTMLDivElement | null>(null);
   const [startedTabs, setStartedTabs] = useState<Set<string>>(() => new Set());
   const [sessions, setSessions] = useState<Map<string, PaneSessionState>>(() => new Map());
   const sessionsRef = useRef(sessions);
@@ -299,7 +293,7 @@ export function LocalTerminalPage() {
             aria-pressed={overviewOpen}
             onClick={() => setOverviewOpen(true)}
           >
-            <List size={15} /><span>资产列表</span>
+            <List size={16} /><span>资产列表</span>
           </button>
           {workspace.tabs.map((tab) => {
             const tabPane = tab.panes.find((pane) => pane.id === tab.activePaneId) ?? tab.panes[0];
@@ -318,6 +312,7 @@ export function LocalTerminalPage() {
                   >
                     <button
                       className="terminal-tab__select"
+                      aria-pressed={!overviewOpen && tab.id === workspace.activeTabId}
                       type="button"
                       title={tab.title}
                       onDoubleClick={() => setRenameTab(tab)}
@@ -339,7 +334,7 @@ export function LocalTerminalPage() {
                     </button>
                   </div>
                 </ContextMenuTrigger>
-                  <ContextMenuContent>
+                  <ContextMenuContent className="terminal-scroll-surface">
                     <ContextMenuItem
                       disabled={tab.panes.length >= 2 || !tabPane}
                       onSelect={() =>
@@ -367,7 +362,7 @@ export function LocalTerminalPage() {
                     </ContextMenuItem>
                     <ContextMenuSub>
                       <ContextMenuSubTrigger>标签颜色</ContextMenuSubTrigger>
-                        <ContextMenuSubContent className="terminal-color-menu">
+                        <ContextMenuSubContent className="terminal-color-menu terminal-scroll-surface">
                           {menuColorOptions.map(({ value: color, label }) => (
                             <ContextMenuCheckboxItem
                               key={color}
@@ -406,7 +401,7 @@ export function LocalTerminalPage() {
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent
-              className="terminal-tabs-menu"
+              className="terminal-tabs-menu terminal-scroll-surface"
               align="end"
               sideOffset={6}
             >
@@ -442,7 +437,8 @@ export function LocalTerminalPage() {
         )}
         <div className="terminal-toolbar">
           {temporaryMode && <span className="badge badge--warning">临时模式</span>}
-          <button className="icon-button" type="button" title={fileTreeVisible ? "隐藏文件树" : "显示文件树"} onClick={() => setFileTreeVisible((value) => !value)}>
+          <div ref={setHistoryTarget} className="terminal-toolbar__history" />
+          <button className="icon-button" type="button" aria-pressed={fileTreeVisible} title={fileTreeVisible ? "隐藏文件树" : "显示文件树"} onClick={() => setFileTreeVisible((value) => !value)}>
             {fileTreeVisible ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
           </button>
         </div>
@@ -461,7 +457,7 @@ export function LocalTerminalPage() {
                 tab={tab}
                 visible={visible}
                 dispatch={dispatch}
-                recentCommands={recentQuery.data ?? EMPTY_RECENT_COMMANDS}
+                historyTarget={historyTarget}
                 canCreateTerminal={workspace.tabs.length < 64}
                 onSessionReady={onSessionReady}
                 onCwdChange={onPaneCwdChange}
@@ -527,6 +523,7 @@ export function LocalTerminalPage() {
         <Suspense fallback={null}>
           <TextEditorDialog
             request={editorRequest.request}
+            fileTreeWidth={fileTreeVisible ? workspace.fileTreeWidth : 0}
             onSaved={() => setFileTreeRevisions((current) =>
               new Map(current).set(
                 editorRequest.paneId,
@@ -616,7 +613,7 @@ type TerminalTabViewProps = {
   tab: TerminalTabSnapshot;
   visible: boolean;
   dispatch: (action: WorkspaceAction) => void;
-  recentCommands: RecentTerminalCommand[];
+  historyTarget: HTMLDivElement | null;
   canCreateTerminal: boolean;
   onSessionReady: (
     paneId: string,
@@ -630,7 +627,7 @@ const TerminalTabView = memo(function TerminalTabView({
   tab,
   visible,
   dispatch,
-  recentCommands,
+  historyTarget,
   canCreateTerminal,
   onSessionReady,
   onCwdChange,
@@ -655,7 +652,7 @@ const TerminalTabView = memo(function TerminalTabView({
             pane={pane}
             active={visible && pane.id === tab.activePaneId}
             visible={visible}
-            recentCommands={recentCommands}
+            historyTarget={historyTarget}
             canCreateTerminal={canCreateTerminal}
             onNewTerminal={() => dispatch({
               type: "addTab",
@@ -703,24 +700,15 @@ function PanelResizer({
   useEffect(() => () => cleanupRef.current(), []);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!event.isPrimary || event.button !== 0) return;
     cleanupRef.current();
     const start = event.clientX;
     const originWidth = event.currentTarget.parentElement?.getBoundingClientRect().width ?? 1;
-    const releaseDrag = beginLayoutDrag();
-    const move = (moveEvent: PointerEvent) => onMove(moveEvent.clientX - start, originWidth);
-    const stop = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", stop);
-      window.removeEventListener("pointercancel", stop);
-      cleanupRef.current = () => undefined;
-      releaseDrag();
-    };
-    cleanupRef.current = stop;
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", stop, { once: true });
-    window.addEventListener("pointercancel", stop, { once: true });
+    cleanupRef.current = trackLayoutDrag(event.currentTarget, event.pointerId, {
+      onMove: moveEvent => onMove(moveEvent.clientX - start, originWidth),
+    });
   };
-  return <div className="panel-resizer" role="separator" aria-label={label} onPointerDown={onPointerDown} />;
+  return <div className="panel-resizer" role="separator" aria-orientation="vertical" data-resize-divider="quiet" aria-label={label} onPointerDown={onPointerDown} />;
 }
 
 function preferredShell(profiles: ShellProfile[]): ShellKind {

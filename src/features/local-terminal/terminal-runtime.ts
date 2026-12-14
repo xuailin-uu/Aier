@@ -7,9 +7,10 @@
 // commit 48ac1875628144c02d79ff412e0323af9991dfc7. Application-specific input,
 // paste protection and shell integration remain outside this runtime.
 
-import { Terminal, type IDisposable, type ITheme } from "@xterm/xterm";
+import { Terminal, type IBufferLine, type IDisposable, type ITheme } from "@xterm/xterm";
 
-import type { TerminalRendererTraits } from "../../lib/ipc/bindings";
+import type { ShellPhase, TerminalRendererTraits } from "../../lib/ipc/bindings";
+import { isLayoutDragActive, onLayoutDragEnd } from "../../lib/layout-drag";
 import { TerminalOutputAcknowledger } from "./terminal-output-acknowledger";
 import { TerminalResizeDebouncer } from "./terminal-resize-debouncer";
 import { TerminalWebglRenderer } from "./terminal-webgl-renderer";
@@ -49,6 +50,76 @@ type RuntimeOptions = RuntimeCallbacks & {
 
 let lastValidGrid: TerminalGridSize | null = null;
 
+// The pinned xterm exposes no setter on BufferLineApiView. If the backing
+// line changes in an upgrade, leave the native wrap decision intact.
+function setLegacyWrap(line: IBufferLine, wrapped: boolean): boolean {
+  if (!("_line" in line) || !line._line || typeof line._line !== "object" ||
+      !("isWrapped" in line._line)) return false;
+  line._line.isWrapped = wrapped;
+  return true;
+}
+
+// Legacy ConPTY redraws the viewport from home after a resize, but never
+// brings history back onto the screen. xterm normally bottom-aligns reflowed
+// rows, so that repaint can overwrite history or leave a second copy of it.
+export function resizeTerminalBuffer(terminal: Terminal, columns: number, rows: number): void {
+  const pty = terminal.options.windowsPty;
+  if (columns === terminal.cols || pty?.backend !== "conpty" ||
+      pty.buildNumber === undefined || pty.buildNumber >= 21_376 ||
+      terminal.buffer.active.type !== "normal") {
+    terminal.resize(columns, rows);
+    return;
+  }
+
+  const buffer = terminal.buffer.normal;
+  if (buffer.baseY > 0) {
+    // A program can position its cursor above existing output. Only trim
+    // empty rows. In a cursor-addressed display leave layout to ConPTY.
+    for (let i = buffer.cursorY + 1; i < terminal.rows; i++) {
+      if (buffer.getLine(buffer.baseY + i)?.translateToString(true)) {
+        terminal.resize(columns, rows);
+        return;
+      }
+    }
+    const top = buffer.getLine(buffer.baseY);
+    if (top?.isWrapped) {
+      // ConPTY repaints this row separately from its prefix in history.
+      if (!setLegacyWrap(top, false)) {
+        terminal.resize(columns, rows);
+        return;
+      }
+    }
+  }
+  const anchor = buffer.baseY > 0 ? terminal.registerMarker(-buffer.cursorY) : undefined;
+  try {
+    // Keep the legacy wrap heuristic for writes. Enable reflow only for this
+    // synchronous layout. The PTY receives only the final grid.
+    terminal.options.windowsPty = { backend: pty.backend };
+    // Exclude blank rows before wrapping to a smaller width. Otherwise
+    // xterm pushes live rows into history to keep the gap below the prompt.
+    if (anchor && columns < terminal.cols && buffer.cursorY + 1 < terminal.rows) {
+      terminal.resize(terminal.cols, buffer.cursorY + 1);
+    }
+    terminal.resize(columns, terminal.rows);
+    if (anchor && !anchor.isDisposed) {
+      const offset = anchor.line - buffer.baseY;
+      if (offset > 0) {
+        // Widening exposed old history. Return it above the viewport and
+        // let Windows row growth fill the space below the prompt with blanks.
+        terminal.resize(columns, Math.max(1, buffer.cursorY + 1 - offset));
+      } else if (offset < 0 && terminal.rows < rows) {
+        // Allow only rows from this viewport to use the space freed above.
+        terminal.options.windowsPty = {};
+        terminal.resize(columns, Math.min(rows, terminal.rows - offset));
+      }
+    }
+  } finally {
+    terminal.options.windowsPty = pty;
+    anchor?.dispose();
+  }
+  if (terminal.rows !== rows) terminal.resize(columns, rows);
+}
+
 export class TerminalRuntime {
   readonly terminal: Terminal;
 
@@ -60,7 +131,11 @@ export class TerminalRuntime {
   private readonly disposables: IDisposable[] = [];
   private visible: boolean;
   private disposed = false;
+  private layoutFrame: number | null = null;
+  private stopWaitingForDrag: (() => void) | null = null;
   private conptyDa1Disposable: IDisposable | null = null;
+  private wslEditing = false;
+  private deferPtyResize = false;
   private lastMeasuredGrid: TerminalGridSize | null = lastValidGrid;
 
   constructor(options: RuntimeOptions) {
@@ -101,9 +176,7 @@ export class TerminalRuntime {
       resizeColumns: (columns) => this.resizeGrid(columns, this.terminal.rows),
       resizeRows: (rows) => this.resizeGrid(this.terminal.cols, rows),
     });
-    this.webglRenderer = new TerminalWebglRenderer(this.terminal, () => {
-      window.requestAnimationFrame(() => this.layout(true));
-    });
+    this.webglRenderer = new TerminalWebglRenderer(this.terminal, () => this.scheduleRefresh());
     this.disposables.push(this.terminal.onData(options.onData));
     // VS Code leaves ordinary wheel handling to xterm. Do not intercept it here:
     // alternate-buffer TUIs depend on xterm forwarding wheel input to the PTY.
@@ -140,7 +213,7 @@ export class TerminalRuntime {
   }
 
   layout(immediate = false): void {
-    if (this.disposed) return;
+    if (this.disposed || this.deferDuringDrag()) return;
     const measured = this.measureGrid();
     if (!measured) return;
     this.resizeDebouncer.resize(measured.columns, measured.rows, immediate);
@@ -154,7 +227,7 @@ export class TerminalRuntime {
       return;
     }
     this.resizeDebouncer.flush();
-    window.requestAnimationFrame(() => this.layout(true));
+    this.scheduleRefresh();
   }
 
   setTheme(theme: ITheme): void {
@@ -185,10 +258,32 @@ export class TerminalRuntime {
     }
   }
 
+  get ptyResizeDeferred(): boolean {
+    return this.deferPtyResize;
+  }
+
+  handleWslPhase(phase: ShellPhase): void {
+    if (this.disposed) return;
+    this.wslEditing = phase === "commandInput";
+    // "running" is emitted before the input is written to the PTY. Wait for
+    // Readline to leave bracketed paste mode or the next confirmed prompt.
+    if (phase === "prompt") this.flushWslResize();
+  }
+
+  private flushWslResize(): void {
+    if (this.disposed || !this.deferPtyResize) return;
+    this.deferPtyResize = false;
+    this.callbacks.onGridResize(this.columns, this.rows);
+  }
+
   writeProcessData(sessionId: string, data: string): void {
     if (this.disposed) return;
     this.terminal.write(data, () => {
       this.acknowledger.parsed(sessionId, data.length);
+      if (this.deferPtyResize && (!this.terminal.modes.bracketedPasteMode ||
+          this.terminal.buffer.active.type === "alternate")) {
+        this.flushWslResize();
+      }
     });
   }
 
@@ -212,6 +307,9 @@ export class TerminalRuntime {
     if (this.disposed) return;
     this.disposed = true;
     this.visible = false;
+    if (this.layoutFrame !== null) window.cancelAnimationFrame(this.layoutFrame);
+    this.stopWaitingForDrag?.();
+    this.stopWaitingForDrag = null;
     this.acknowledger.dispose();
     this.resizeDebouncer.dispose();
     this.conptyDa1Disposable?.dispose();
@@ -219,6 +317,29 @@ export class TerminalRuntime {
     this.webglRenderer.dispose();
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
     this.terminal.dispose();
+  }
+
+  // A delayed reflow from before pointerdown can also arrive during the drag.
+  // Measure the final DOM layout once, even if the pointer paused or was cancelled.
+  private deferDuringDrag(): boolean {
+    if (!isLayoutDragActive()) return false;
+    this.stopWaitingForDrag ??= onLayoutDragEnd(() => {
+      this.stopWaitingForDrag?.();
+      this.stopWaitingForDrag = null;
+      this.scheduleRefresh();
+    });
+    return true;
+  }
+
+  private scheduleRefresh(): void {
+    if (this.disposed || this.layoutFrame !== null) return;
+    this.layoutFrame = window.requestAnimationFrame(() => {
+      this.layoutFrame = null;
+      if (!this.visible || this.disposed) return;
+      this.layout(true);
+      // Restoring a hidden pane may not change the grid at all.
+      this.terminal.refresh(0, this.terminal.rows - 1);
+    });
   }
 
   private measureGrid(): TerminalGridSize | null {
@@ -248,16 +369,68 @@ export class TerminalRuntime {
     return measured;
   }
 
+  // Readline moves up by the *old* number of input rows on SIGWINCH.
+  // On legacy ConPTY the input has already been rewrapped by then. While
+  // editing across a wrap, fit locally and keep just the last grid for Bash.
+  private fitWrappedInput(columns: number, rows: number): boolean {
+    const terminal = this.terminal;
+    const buffer = terminal.buffer.active;
+    const build = terminal.options.windowsPty?.buildNumber;
+    if ((!this.wslEditing && !this.deferPtyResize) || build === undefined || build >= 21_376 ||
+        !terminal.modes.bracketedPasteMode || buffer.type !== "normal") return false;
+    let line = buffer.baseY + buffer.cursorY;
+    const current = buffer.getLine(line);
+    if (!current) return false;
+    // A redraw using absolute cursor positioning omits LF, so WindowsMode
+    // can miss a continuation. The separate Bash prompt is a hard boundary.
+    const prompt = /^[#$](?: |$)/;
+    const previous = buffer.getLine(line - 1);
+    if (prompt.test(current.translateToString(true, 0, 2))) {
+      if (current.isWrapped) setLegacyWrap(current, false);
+    } else if (!current.isWrapped && previous?.getCell(terminal.cols - 1)?.getChars() &&
+        prompt.test(previous.translateToString(true, 0, 2))) {
+      setLegacyWrap(current, true);
+    }
+    if (!this.deferPtyResize && !current.isWrapped && !buffer.getLine(line + 1)?.isWrapped &&
+        buffer.cursorX < columns && !current.translateToString(true, columns)) return false;
+
+    let offset = buffer.cursorX;
+    while (line > buffer.baseY && buffer.getLine(line)?.isWrapped) {
+      offset += terminal.cols;
+      line--;
+    }
+    this.deferPtyResize = true;
+    const reflow = terminal.options.reflowCursorLine ?? false;
+    try {
+      terminal.options.reflowCursorLine = true;
+      resizeTerminalBuffer(terminal, columns, rows);
+    } finally {
+      terminal.options.reflowCursorLine = reflow;
+    }
+    // xterm reflows the cells but leaves the cursor at its old column.
+    // CHA affects the local display only. Never send editing keys to a PTY.
+    const column = offset % terminal.cols;
+    if (offset > 0 && column === 0 && buffer.cursorX !== 0) {
+      // Readline puts the cursor at the start of a continuation when the
+      // input fills the last cell exactly. Preserve that wrap on the next fit.
+      terminal.write("\r\n");
+    } else if (column !== buffer.cursorX) {
+      terminal.write("\x1b[" + (column + 1) + "G");
+    }
+    return true;
+  }
+
   private resizeGrid(columns: number, rows: number): void {
-    if (this.disposed) return;
+    if (this.disposed || this.deferDuringDrag()) return;
     const safeColumns = clamp(columns, MIN_COLUMNS, MAX_COLUMNS);
     const safeRows = clamp(rows, MIN_ROWS, MAX_ROWS);
     if (this.terminal.cols === safeColumns && this.terminal.rows === safeRows) return;
-    this.terminal.resize(safeColumns, safeRows);
-    const grid = { columns: safeColumns, rows: safeRows };
+    const local = this.fitWrappedInput(safeColumns, safeRows);
+    if (!local) resizeTerminalBuffer(this.terminal, safeColumns, safeRows);
+    const grid = { columns: this.terminal.cols, rows: this.terminal.rows };
     this.lastMeasuredGrid = grid;
     lastValidGrid = grid;
-    this.callbacks.onGridResize(safeColumns, safeRows);
+    if (!local) this.callbacks.onGridResize(grid.columns, grid.rows);
   }
 
 }

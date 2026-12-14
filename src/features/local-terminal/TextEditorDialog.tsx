@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EditorState, type Text } from "@codemirror/state";
 import {
@@ -19,6 +19,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Circle,
+  GripHorizontal,
   LoaderCircle,
   Save,
   Search,
@@ -26,8 +27,9 @@ import {
 } from "lucide-react";
 import { Dialog } from "radix-ui";
 
-import { closeEditorSearchOnEscape, editorSearchAppearance, openEditorSearch, toggleEditorSearch } from "../../components/editors";
+import { closeEditorSearchOnEscape, editorSearchAppearance, fileLanguage, fileSyntax, openEditorSearch, toggleEditorSearch } from "../../components/editors";
 import { ConfirmDialog, showSaveSuccessToast } from "../../components/ui";
+import { trackLayoutDrag } from "../../lib/layout-drag";
 import { commands } from "../../lib/ipc/bindings";
 import type {
   DirectoryEntry,
@@ -66,6 +68,7 @@ type PendingClose =
 
 type TextEditorDialogProps = {
   request: TextEditorOpenRequest | null;
+  fileTreeWidth: number;
   onSaved: (entry: DirectoryEntry, response: SaveTextFileResponse) => void;
 };
 
@@ -78,8 +81,8 @@ const editorTheme = EditorView.theme({
   "&": {
     height: "100%",
     color: "var(--code-foreground)",
-    backgroundColor: "var(--code-background)",
-    fontSize: "13px",
+    backgroundColor: "var(--split-pane-content-background)",
+    fontSize: "var(--text-sm)",
   },
   ".cm-scroller": {
     fontFamily: "var(--font-mono)",
@@ -96,8 +99,12 @@ const editorTheme = EditorView.theme({
     backgroundColor: "var(--muted)",
     borderRightColor: "var(--border)",
   },
-  ".cm-activeLine, .cm-activeLineGutter": {
-    backgroundColor: "var(--accent)",
+  ".cm-activeLine": {
+    backgroundColor: "var(--document-editor-active-line-background)",
+  },
+  ".cm-activeLineGutter": {
+    backgroundColor: "transparent",
+    color: "var(--document-editor-active-line-number-foreground)",
   },
   ".cm-selectionBackground": {
     backgroundColor: "var(--selection) !important",
@@ -107,7 +114,7 @@ const editorTheme = EditorView.theme({
   },
 });
 
-export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
+export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditorDialogProps) {
   const [open, setOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [tabs, setTabs] = useState<EditorTab[]>([]);
@@ -115,6 +122,8 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
   const [bufferRevision, setBufferRevision] = useState(0);
   const [pendingClose, setPendingClose] = useState<PendingClose>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const releaseDrag = useRef<(() => void) | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const viewEntryRef = useRef<string | null>(null);
@@ -145,6 +154,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
       EditorState.create({
         doc: content,
         extensions: [
+          fileSyntax(entry.name),
           lineNumbers(),
           highlightActiveLineGutter(),
           highlightSpecialChars(),
@@ -154,7 +164,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
           highlightSelectionMatches(),
           searchExtension({ top: true, literal: true, caseSensitive: false, regexp: false }),
           editorSearchAppearance(setSearchOpen),
-          EditorState.phrases.of({ Find: "搜索", Replace: "替换内容", next: "下一个", previous: "上一个", replace: "替换", "replace all": "全部替换", close: "关闭" }),
+          EditorState.phrases.of({ Find: "搜索", Replace: "替换", next: "下一个", previous: "上一个", replace: "替换", "replace all": "全部替换", close: "关闭" }),
           editorTheme,
           EditorView.lineWrapping,
           EditorView.contentAttributes.of({
@@ -412,10 +422,33 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
     closeWindow();
   };
 
+  useEffect(() => () => {
+    releaseDrag.current?.();
+    releaseDrag.current = null;
+  }, [open]);
+
+  function startMoving(event: ReactPointerEvent<HTMLElement>) {
+    const dialog = dialogRef.current;
+    if (!dialog || !event.isPrimary || event.button !== 0
+      || (event.target instanceof Element && event.target.closest(".text-editor__actions"))) return;
+    event.preventDefault();
+    releaseDrag.current?.();
+    const { left, top } = dialog.getBoundingClientRect();
+    const offsetX = event.clientX - left;
+    const offsetY = event.clientY - top;
+    const moveTo = (x: number, y: number) => {
+      dialog.style.setProperty("--editor-window-x", Math.round(x) + "px");
+      dialog.style.setProperty("--editor-window-y", Math.round(y) + "px");
+    };
+    releaseDrag.current = trackLayoutDrag(event.currentTarget, event.pointerId, {
+      onMove: pointer => moveTo(pointer.clientX - offsetX, pointer.clientY - offsetY),
+      onCancel: () => moveTo(left, top),
+    });
+  }
+
   const activeTab = tabs.find((tab) => tab.key === activeEntryRef) ?? null;
-  const hasActiveBuffer = Boolean(
-    activeEntryRef && buffersRef.current.has(activeEntryRef),
-  );
+  const activeBuffer = activeEntryRef ? buffersRef.current.get(activeEntryRef) : undefined;
+  const hasActiveBuffer = Boolean(activeBuffer);
   const activeCanSave = hasActiveBuffer
     && (activeTab?.status === "dirty" || activeTab?.status === "error");
   const activeBufferError = activeTab?.message
@@ -432,18 +465,18 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
       >
         <Dialog.Portal>
           <Dialog.Content
+            ref={dialogRef}
+            style={{ "--editor-file-tree-width": fileTreeWidth + "px" } as CSSProperties}
             className="dialog-content text-editor-dialog terminal-dialog"
             onEscapeKeyDown={closeEditorSearchOnEscape}
             onOpenAutoFocus={(event) => event.preventDefault()}
             onInteractOutside={(event) => event.preventDefault()}
           >
-            <header className="text-editor__heading">
-              <div>
-                <Dialog.Title>文本编辑器</Dialog.Title>
-                <Dialog.Description title={activeTab?.entry.displayPath}>
-                  {activeTab?.entry.displayPath ?? "双击文件可继续添加编辑标签"}
-                </Dialog.Description>
-              </div>
+            <header className="text-editor__heading" onPointerDown={startMoving}>
+              <Dialog.Title title="拖动标题栏移动编辑器">
+                <GripHorizontal size={16} aria-hidden="true" />
+                文本编辑器
+              </Dialog.Title>
               <div className="text-editor__actions">
                 <button
                   className="icon-button"
@@ -454,7 +487,7 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
                   disabled={!hasActiveBuffer}
                   onClick={() => { if (viewRef.current) toggleEditorSearch(viewRef.current); }}
                 >
-                  {searchOpen ? <X size={16} /> : <Search size={16} />}
+                  <Search size={16} />
                 </button>
                 <button
                   className="icon-button"
@@ -526,8 +559,18 @@ export function TextEditorDialog({ request, onSaved }: TextEditorDialogProps) {
               )}
             </div>
             <footer className="text-editor__statusbar">
-              <span>{activeTab ? statusLabel(activeTab.status) : "未打开文件"}</span>
-              <span>UTF-8 · Ctrl+F 搜索 · Ctrl+S 保存</span>
+              <Dialog.Description asChild>
+                <span className="text-editor__path" title={activeTab?.entry.displayPath}>
+                  {activeTab?.entry.displayPath ?? "未打开文件"}
+                </span>
+              </Dialog.Description>
+              {activeTab && <span>{statusLabel(activeTab.status)}</span>}
+              {activeTab && activeBuffer && (
+                <span>
+                  {fileLanguage(activeTab.entry.name)?.name ?? "纯文本"} · {activeBuffer.encoding === "utf8Bom" ? "UTF-8 BOM" : "UTF-8"}
+                </span>
+              )}
+              <span className="text-editor__shortcuts">Ctrl+F 搜索 · Ctrl+S 保存</span>
             </footer>
           </Dialog.Content>
         </Dialog.Portal>

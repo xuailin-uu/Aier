@@ -76,7 +76,11 @@ pub fn capabilities(kind: ShellKind) -> ShellCapabilities {
     }
 }
 
-pub fn resolve_shell(kind: ShellKind, requested_cwd: Option<&str>) -> AppResult<ResolvedShell> {
+pub fn resolve_shell(
+    kind: ShellKind,
+    requested_cwd: Option<&str>,
+    separate_wsl_prompt: bool,
+) -> AppResult<ResolvedShell> {
     let executable = executable_for(kind)
         .ok_or_else(|| AppErrorDto::new("terminal.profile_unavailable", "所选 Shell 当前不可用"))?;
     let nonce = uuid::Uuid::new_v4().simple().to_string();
@@ -135,6 +139,9 @@ pub fn resolve_shell(kind: ShellKind, requested_cwd: Option<&str>) -> AppResult<
             }
         }
         ShellKind::Bash => {
+            // Rearm command capture only when the interactive shell returns to its
+            // prompt. Nested programs must not inherit our prompt marker.
+            command.env("PROMPT_COMMAND", bash_prompt_command(&nonce));
             command.args(["--login", "-i"]);
             if let Some(cwd) = &initial_cwd {
                 command.cwd(cwd);
@@ -151,7 +158,7 @@ pub fn resolve_shell(kind: ShellKind, requested_cwd: Option<&str>) -> AppResult<
                 .map(path_for_wsl_argument)
                 .transpose()?
                 .unwrap_or_else(|| "~".to_string());
-            let integration = wsl_bash_integration_script(&nonce);
+            let integration = wsl_bash_integration_script(&nonce, separate_wsl_prompt);
             let bootstrap = format!(
                 r#"__td_rc="${{TMPDIR:-/tmp}}/.tools-desktop-{nonce}-$$.bash"; trap 'rm -f -- "$__td_rc"' EXIT; umask 077; printf '%s' "$1" > "$__td_rc" || exit 1; exec /bin/bash --rcfile "$__td_rc" -i"#,
             );
@@ -363,7 +370,21 @@ function Global:prompt {{
     )
 }
 
-fn wsl_bash_integration_script(nonce: &str) -> String {
+fn bash_prompt_command(nonce: &str) -> String {
+    format!(r"export -n PROMPT_COMMAND; builtin printf '\033]633;B;{nonce}\007'")
+}
+
+fn wsl_bash_integration_script(nonce: &str, separate_prompt: bool) -> String {
+    // Legacy ConPTY rewraps the path before Readline repaints the old prompt
+    // position. Keep the directory outside its editable line. Match the final
+    // dollar escape, leaving any OSC title and colour escapes intact.
+    let prompt_layout = if separate_prompt {
+        r#"if [[ "${PS1-}" == *'\w'*'\$ ' && "$PS1" != *'\n'* && "$PS1" != *$'\n'* ]]; then
+  PS1="${PS1%'\$ '}"'\n\$ '
+fi"#
+    } else {
+        ""
+    };
     format!(
         r#"
 rm -f -- "${{BASH_SOURCE[0]}}"
@@ -378,6 +399,7 @@ if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
 else
   PROMPT_COMMAND="${{PROMPT_COMMAND:+$PROMPT_COMMAND; }}__tools_desktop_emit_cwd"
 fi
+{prompt_layout}
 PS1="${{PS1-}}"'\[\033]633;B;{nonce}\007\]'
 "#,
     )
@@ -428,6 +450,49 @@ mod tests {
     }
 
     #[test]
+    fn git_bash_signals_each_new_command_input_without_exporting_the_hook() {
+        let hook = super::bash_prompt_command("trusted");
+        assert!(hook.contains(r"\033]633;B;trusted\007"));
+        assert!(hook.starts_with("export -n PROMPT_COMMAND;"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wsl_prompt_keeps_colour_title_and_user_layout() {
+        let script = wsl_bash_integration_script("fixture", true);
+        let (_, hooks) = script
+            .split_once("__tools_desktop_emit_cwd()")
+            .expect("hooks");
+        let test = format!(
+            r#"PS1=$1
+__tools_desktop_emit_cwd(){hooks}
+builtin printf '%s' "$PS1""#
+        );
+        for (prompt, expected) in [
+            (r"\u@\h:\w\$ ", r"\u@\h:\w\n\$ "),
+            (
+                r"\[\e]0;\w\a\]\[\033[01m\]\w\[\033[00m\]\$ ",
+                r"\[\e]0;\w\a\]\[\033[01m\]\w\[\033[00m\]\n\$ ",
+            ),
+            (r"\w\n\$ ", r"\w\n\$ "),
+            ("\\w\n\\$ ", "\\w\n\\$ "),
+            (r"\w> ", r"\w> "),
+            ("custom> ", "custom> "),
+        ] {
+            let result = std::process::Command::new("bash")
+                .env_clear()
+                .args(["--norc", "-c", &test, "test", prompt])
+                .output()
+                .expect("Bash");
+            assert!(result.status.success());
+            assert_eq!(
+                String::from_utf8_lossy(&result.stdout),
+                format!(r"{expected}\[\033]633;B;fixture\007\]")
+            );
+        }
+    }
+
+    #[test]
     fn enables_command_blocks_only_for_integrated_windows_shells() {
         assert!(capabilities(ShellKind::WindowsPowerShell).command_blocks);
         assert!(capabilities(ShellKind::Cmd).command_blocks);
@@ -440,7 +505,9 @@ mod tests {
         assert!(script.contains("__ToolsDesktopFirstPrompt"));
         assert!(script.contains("isBootstrap"));
         assert!(!script.contains("`e]633"));
-        let wsl_script = wsl_bash_integration_script("trusted");
+        let wsl_script = wsl_bash_integration_script("trusted", false);
+        assert!(!wsl_script.contains(r"\n\$ "));
+        assert!(wsl_bash_integration_script("trusted", true).contains(r"\n\$ "));
         assert!(wsl_script.contains("633;W;trusted"));
         assert!(wsl_script.contains("PROMPT_COMMAND"));
         assert!(wsl_script.contains("WSL_DISTRO_NAME"));

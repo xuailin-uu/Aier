@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
+const assetStyles = readFileSync(new URL("./terminal-assets.css", import.meta.url), "utf8");
+const editorSource = readFileSync(new URL("./TextEditorDialog.tsx", import.meta.url), "utf8");
 const terminalPaneSource = readFileSync(new URL("./TerminalPane.tsx", import.meta.url), "utf8");
 const terminalRuntimeSource = readFileSync(
   new URL("./terminal-runtime.ts", import.meta.url),
@@ -30,23 +32,16 @@ function cssRule(selector: string) {
 
 describe("本地终端分割线与滚动条样式", () => {
   it("隐藏分割器的空闲直线，同时保留拖拽命中区和交互反馈", () => {
-    expect(cssRule(".workspace-split-resizer")).toContain("background: transparent;");
-    expect(cssRule(".panel-resizer")).toContain("background: transparent;");
+    expect(localTerminalPageSource).toContain('data-resize-divider="quiet"');
+    expect(cssRule('[data-resize-divider="quiet"]')).toContain("--resize-divider-line: transparent;");
     expect(cssRule(".terminal-workspace__body > .panel-resizer")).toContain("width: 1px;");
-    expect(cssRule(".terminal-workspace__body > .panel-resizer::before")).toContain(
-      "width: var(--space-2);",
-    );
-    expect(
-      cssRule(
-        ".workspace-split-resizer:hover,\n.workspace-split-resizer:active,\n.workspace-split-resizer:focus-visible",
-      ),
-    ).toContain("background: var(--primary);");
-    expect(cssRule(".panel-resizer:hover,\n.panel-resizer:active")).toContain(
-      "background: var(--primary);",
+    expect(appStyles).toMatch(/\[data-resize-divider\]::after \{\s*width: var\(--drag-divider-hit-size\);/u);
+    expect(cssRule('[data-resize-divider]:not([aria-disabled="true"]):is(:active, [data-separator="active"], [data-layout-resizing="true"])')).toContain(
+      "--resize-divider-line: var(--drag-divider-emphasis);",
     );
   });
 
-  it("让 6px 终端滚动条与右侧分割线保持 2px 距离并弱化默认颜色", () => {
+  it("保留嵌入式终端的默认 6px 滚动条", () => {
     expect(cssRule(".terminal-pane__xterm")).toContain(
       "padding: var(--space-2) 0 var(--space-2) var(--space-2);",
     );
@@ -69,7 +64,31 @@ describe("本地终端分割线与滚动条样式", () => {
     ).toMatch(/left: 0 !important;[\s\S]*width: 6px !important;[\s\S]*opacity: 0\.65;/);
   });
 
-  it("让历史命令按钮稳定覆盖 xterm 的滚动条层级", () => {
+  it("主终端画布与 xterm 使用同一分栏主题和滚动槽宽度", () => {
+    expect(assetStyles).toContain("--terminal-background: var(--split-pane-content-background);");
+    expect(commandBlockSource).toContain("getComputedStyle(host)");
+    expect(terminalPaneSource.match(/terminalTheme\(host\)/g)).toHaveLength(2);
+    expect(terminalPaneSource).toContain('host.closest(".terminal-assets-workspace")');
+    expect(terminalPaneSource).toContain('surfaceStyle.getPropertyValue("--ui-scrollbar-content-gap")');
+    expect(assetStyles).toContain(".xterm-scrollbar.xterm-vertical > .xterm-slider {");
+    expect(assetStyles).toContain("left: var(--ui-scrollbar-content-gap) !important;");
+    expect(assetStyles).toContain("width: var(--ui-scrollbar-size) !important;");
+    expect(assetStyles).toContain(".xterm-slider.xterm-active { background: var(--ui-scrollbar-thumb-active)");
+  });
+
+  it("目录文件行保留 32px 虚拟布局，文件编辑器复用文档主题", () => {
+    expect(appStyles).toMatch(/\.file-row \{[^}]*height: var\(--terminal-file-row-height\);/);
+    expect(readFileSync(new URL("../../styles/tokens.css", import.meta.url), "utf8")).toContain("--terminal-file-row-height: 32px;");
+    expect(readFileSync(new URL("./FileTree.tsx", import.meta.url), "utf8")).toContain("const FILE_ROW_HEIGHT = 32;");
+    expect(cssRule(".file-row.is-alternate")).toBe("");
+    expect(appStyles).toContain(".file-row.is-selected:hover {\n  background: var(--split-pane-item-selected);");
+    expect(editorSource).toContain("var(--document-editor-active-line-background)");
+    expect(editorSource).toContain("var(--document-editor-active-line-number-foreground)");
+  });
+
+  it("活动窗格把历史命令入口放进工具栏，嵌入模式仍使用浮动入口", () => {
+    expect(localTerminalPageSource).toContain('ref={setHistoryTarget} className="terminal-toolbar__history"');
+    expect(terminalPaneSource).toContain("createPortal(historyMenu, historyTarget)");
     expect(cssRule(".terminal-pane__history-float")).toContain("z-index: 12;");
     expect(cssRule(".terminal-pane__history-float > .icon-button")).toContain(
       "background: var(--card);",
@@ -118,8 +137,8 @@ describe("本地终端分割线与滚动条样式", () => {
     expect(terminalResizeSource).toContain(
       "this.callbacks.resizeColumns(this.latestColumns);",
     );
-    expect(localTerminalPageSource).toContain("const releaseDrag = beginLayoutDrag();");
-    expect(localTerminalPageSource).toContain("releaseDrag();");
+    expect(localTerminalPageSource).toContain("cleanupRef.current = trackLayoutDrag(event.currentTarget, event.pointerId");
+    expect(localTerminalPageSource).toContain("useEffect(() => () => cleanupRef.current(), []);");
   });
 
   it("普通缓冲与全屏备用缓冲的滚轮都完全交给 xterm", () => {
